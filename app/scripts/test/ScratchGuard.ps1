@@ -438,7 +438,11 @@ public static class FakeServer {
     $log = & $csc /nologo /target:exe "/out:$part" $cs 2>&1
     Remove-Item -LiteralPath $cs -Force
     if (-not (Test-Path -LiteralPath $part)) { throw "the fake server did not compile: $($log -join ' ')" }
-    if (-not (Test-Path -LiteralPath $built)) { Move-Item -LiteralPath $part $built } else { Remove-Item -LiteralPath $part -Force }
+    # Another run may have built the same file meanwhile: keep that one.
+    try { Move-Item -LiteralPath $part $built -ErrorAction Stop } catch {
+      if (-not (Test-Path -LiteralPath $built)) { throw }
+    }
+    Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
   }
   New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
   Copy-Item -LiteralPath $built $Path -Force
@@ -493,7 +497,7 @@ $script:GuardedFunctions = @{
 # Further named parameters of a guarded function that name no real target (a
 # version, a wait, the folder the probe makes its empty folder in), allowed.
 $script:GuardedOptional = @{
-  'install-mcpserver'    = @('ExpectVersion', 'LockWait', 'ProbeRoot', 'ProbeTimeout', 'FindSource')
+  'install-mcpserver'    = @('ExpectVersion', 'LockWait', 'ProbeRoot', 'ProbeTimeout', 'FindSource', 'Status')
   'get-mcpserverversion' = @('TimeoutSec')
 }
 

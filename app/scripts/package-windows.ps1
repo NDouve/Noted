@@ -76,10 +76,10 @@ function Get-McpServerVersion([string]$Exe, [string]$EmptyDir, [int]$TimeoutSec 
     if (-not $task.Wait($TimeoutSec * 1000)) { return @{ Ok = $false; Error = 'no answer to initialize' } }
     $line = $task.Result
     if (-not $line) { return @{ Ok = $false; Error = 'the server closed its output without answering' } }
-    Add-Type -AssemblyName System.Web.Extensions
-    $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
-    $info = $ser.DeserializeObject($line)['result']['serverInfo']
-    return @{ Ok = $true; Name = [string]$info['name']; Version = [string]$info['version']; Error = $null }
+    # ConvertFrom-Json: both Windows PowerShell and PowerShell 7 have it.
+    $info = ($line | ConvertFrom-Json).result.serverInfo
+    if (-not $info) { return @{ Ok = $false; Error = 'the answer has no serverInfo' } }
+    return @{ Ok = $true; Name = [string]$info.name; Version = [string]$info.version; Error = $null }
   } catch {
     return @{ Ok = $false; Error = $_.Exception.Message }
   } finally {
@@ -100,13 +100,16 @@ function Get-McpServerVersion([string]$Exe, [string]$EmptyDir, [int]$TimeoutSec 
 # install once nothing runs it) and the new one moved in. The new copy is
 # staged beside it, checked by hash and by asking it who it is, first. Nothing
 # is overwritten: every move is a plain move, and a failed step puts the old
-# name back. Returns the path of the copy, or $null when there is none.
+# name back. Returns the path of a copy that was checked (or the old one,
+# kept), or $null when there is none or the file at the path was not checked
+# as the server. Sets $Status.Ran once the install lock is held, so a caller
+# can tell "did not run" (no root, lock skipped) from "ran and failed".
 # Never throws. $FindSource, if given, is called under the lock to find the
 # source (it may throw or return nothing). $script:InstallHook, when set (tests
 # only), is called with the name of each step after it ran.
 # NOTE: this function is duplicated in package-windows.ps1 and
 # register-mcp.ps1 (which ships alone in the zip); keep the two identical.
-function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [string]$ExpectVersion, [int]$LockWait = 60, [string]$ProbeRoot = [IO.Path]::GetTempPath(), [int]$ProbeTimeout = 10, [scriptblock]$FindSource) {
+function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [string]$ExpectVersion, [int]$LockWait = 60, [string]$ProbeRoot = [IO.Path]::GetTempPath(), [int]$ProbeTimeout = 10, [scriptblock]$FindSource, [hashtable]$Status) {
   if (-not $Root) { return $null }
   $dir = Join-Path $Root 'Noted\mcp'
   $stable = Join-Path $dir 'noted_mcp.exe'
@@ -145,24 +148,33 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
   function Probe([string]$Exe) {
     Get-McpServerVersion $Exe (Join-Path $ProbeRoot "noted-mcp-probe-$([guid]::NewGuid().ToString('N'))") $ProbeTimeout
   }
-  # Moves the newest aside that answers as the server back to the stable name.
+  # A path as a single-quoted PowerShell string's content.
+  function Quote([string]$Path) { $Path.Replace("'", "''") }
+  # Moves the newest aside that answers as the server back to the stable name
+  # and checks it by hash afterwards. Returns 'ok', 'mismatch' (moved, but it
+  # is not the file that was moved: nothing is registered from it) or 'none'.
   function Restore-Aside {
     foreach ($a in @(Get-Entries $reAside | Sort-Object LastWriteTimeUtc -Descending)) {
       $r = Probe $a.FullName
       if (-not ($r.Ok -and $r.Name -ceq 'noted')) { continue }
       try {
+        $before = Get-Sha $a.FullName
         Move-Plain $a.FullName $stable
+        if ((Get-Sha $stable) -ne $before) {
+          Write-Host "The previous MCP copy was put back at $stable but does not match what was moved; it was not checked as the server. Run package-windows.ps1 or register-mcp.ps1 again."
+          return 'mismatch'
+        }
         Write-Host "Restored the previous MCP copy: $stable"
-        return $true
-      } catch { return $false }
+        return 'ok'
+      } catch { return 'none' }
     }
-    return $false
+    return 'none'
   }
   function Write-NoCopy {
     $a = @(Get-Entries $reAside | Sort-Object LastWriteTimeUtc -Descending) | Select-Object -First 1
     if ($a) {
       Write-Host "There is no MCP copy at $stable. The previous copy is kept; put it back with:"
-      Write-Host "  Move-Item -LiteralPath '$($a.FullName)' -Destination '$stable'"
+      Write-Host "  Move-Item -LiteralPath '$(Quote $a.FullName)' -Destination '$(Quote $stable)'"
       Write-Host 'or run package-windows.ps1 or register-mcp.ps1 again.'
     } else {
       Write-Host "There is no MCP copy at $stable and no previous copy to restore. Run package-windows.ps1 or register-mcp.ps1 again with a built noted_mcp.exe."
@@ -189,6 +201,9 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       Write-Host "Another install of the MCP server is running; this one was skipped (the MCP copy was not changed): $stable"
       return (Get-Result)
     }
+    # From here the install ran: a caller that gets no path back must not
+    # register anything in its place.
+    if ($Status) { $Status.Ran = $true }
     Step '0'
 
     # 1 and 2. Find the source, stage a copy of it and ask the copy who it is.
@@ -205,6 +220,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       [IO.File]::Copy($Source, $staged)
       $fs = [IO.File]::Open($staged, 'Open', 'ReadWrite', 'None')
       try { $fs.Flush($true) } finally { $fs.Dispose() }
+      Step 'copied'
       if ((Get-Sha $staged) -ne $hash) { throw 'the copy does not match the source' }
       Step '1'
       $r = Probe $staged
@@ -218,11 +234,15 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       if ($staged) { [void](Remove-Plain $staged) }
     }
     if ($problem) {
-      Write-Host "The MCP copy was NOT refreshed ($problem); the existing copy is untouched: $stable"
-      if (-not (Test-Path -LiteralPath $stable)) {
-        if (-not (Restore-Aside)) { Write-NoCopy }
+      if (Test-Path -LiteralPath $stable) {
+        Write-Host "The MCP copy was NOT refreshed ($problem); the existing copy is untouched: $stable"
+        return $stable
       }
-      return (Get-Result)
+      Write-Host "The MCP server was NOT installed ($problem); there is no copy at $stable."
+      $restored = Restore-Aside
+      if ($restored -eq 'ok') { return $stable }
+      if ($restored -eq 'none') { Write-NoCopy }
+      return $null
     }
 
     # 3 to 5. Compare with the existing copy, then swap.
@@ -244,8 +264,8 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         try { $again = Get-Sha $stable } catch { }
         if ($again -ne $oldHash) {
           [void](Remove-Plain $staged)
-          Write-Host "The MCP copy was NOT refreshed (it changed while this ran); the existing copy is untouched: $stable"
-          return (Get-Result)
+          Write-Host "The MCP copy was NOT refreshed (it changed while this ran, and the new file was not checked as the server); nothing was changed: $stable"
+          return $null
         }
         Step '5a'
         # (a') Pre-flight: the staged copy must be movable.
@@ -270,8 +290,8 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
           $why = $_.Exception.Message
           if (Test-Path -LiteralPath $stable) {
             [void](Remove-Plain $staged)
-            Write-Host "The MCP copy was NOT refreshed (another program put a file at $stable first; it was kept, and the old copy is beside it as $aside)."
-            return (Get-Result)
+            Write-Host "The MCP copy was NOT refreshed (another program put a file at $stable first; it was kept, not checked as the server, and the old copy is beside it as $aside)."
+            return $null
           }
           try {
             Move-Plain $aside $stable
@@ -279,7 +299,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
             Write-Host "The MCP copy was NOT refreshed ($why); the old copy was put back: $stable"
           } catch {
             Write-Host "The MCP copy could NOT be put back after a failed refresh ($why). The old copy is kept as $aside. Restore it with:"
-            Write-Host "  Move-Item -LiteralPath '$aside' -Destination '$stable'"
+            Write-Host "  Move-Item -LiteralPath '$(Quote $aside)' -Destination '$(Quote $stable)'"
             Write-Host 'or run package-windows.ps1 or register-mcp.ps1 again.'
           }
           return (Get-Result)
@@ -290,7 +310,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         try { $now = Get-Sha $stable } catch { }
         if ($now -ne $hash) {
           Write-Host "The MCP copy at $stable does not match the new server; nothing was deleted. Run package-windows.ps1 or register-mcp.ps1 again."
-          return (Get-Result)
+          return $null
         }
         Step '5d'
       }
@@ -307,10 +327,12 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     # 6. Sweep: only behind a copy that is the probed server.
     $current = $null
     try { $current = Get-Sha $stable } catch { }
-    if ($current -eq $verified) {
-      foreach ($pattern in $reAside, $reStaged, $reLegacy) {
-        foreach ($f in @(Get-Entries $pattern)) { [void](Remove-Plain $f.FullName) }
-      }
+    if ($current -ne $verified) {
+      Write-Host "The MCP copy at $stable is not the server that was checked; nothing was deleted. Run package-windows.ps1 or register-mcp.ps1 again."
+      return $null
+    }
+    foreach ($pattern in $reAside, $reStaged, $reLegacy) {
+      foreach ($f in @(Get-Entries $pattern)) { [void](Remove-Plain $f.FullName) }
     }
     Step '6'
 
