@@ -1002,7 +1002,19 @@ class PullEngine {
       final rec = j.files[k];
       // "3 in a row": a row that doesn't meet RemoteChanged starts over.
       _changedThisRow = false;
-      if (rec == null || rec.retained) {
+      if (rec != null && rec.retained && isInboxPath(rec.path)) {
+        // An inbox file that returns after a round that saw it removed: while
+        // the local bytes are still the last pull, the remote's version is
+        // applied; a local change is never replaced.
+        final (state, _) = await _localState(rec.path, rec);
+        if (state == _Local.same) {
+          rec.retained = false;
+          await _save();
+          await _rowKnown(d, rec);
+        } else {
+          await _rowNew(d, rec);
+        }
+      } else if (rec == null || rec.retained) {
         await _rowNew(d, rec);
       } else {
         await _rowKnown(d, rec);
@@ -1671,7 +1683,9 @@ class PullEngine {
         return;
       }
       final identity = await ContentIdentity.ofFile(copy.path);
-      final isAttachment = d.isAttachment || isAttachmentPath(srcKey);
+      // An inbox file is copied like an attachment, never moved: the user's
+      // Delete is the only thing that removes it.
+      final isAttachment = d.isAttachment || isAttachmentPath(srcKey) || isInboxPath(srcKey);
       if (!isAttachment) {
         // A durable copy of the snapshot, before anything can be deleted (an
         // attachment's source is never deleted, so it needs none).

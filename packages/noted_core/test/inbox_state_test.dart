@@ -111,6 +111,11 @@ void main() {
     }
   });
 
+  test('an identified object with unknown keys only is written back', () {
+    final json = {'format': 1, 'identified': {'future': true}, 'entries': <String, Object?>{}};
+    expect(jsonDecode(jsonEncode(read(json).toJson())), json);
+  });
+
   test('a newer format is read-only', () {
     expect(read({'format': 2}).newerFormat, isTrue);
     expect(read({'format': 1}).newerFormat, isFalse);

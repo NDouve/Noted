@@ -124,6 +124,12 @@ void main() {
       expect(f.entries, isEmpty);
     });
 
+    test('an invalid byte inside the header is not UTF-8 outside entries, whatever follows', () {
+      final f = InboxFile.parse([...b('<!-- noted-inbox 1: x'), 0xFF, ...b(' -->\n\n## 2026-12-15T10:00:00Z · A\n\nhi\n')]);
+      expect(f.problem, InboxFileProblem.notUtf8);
+      expect(f.entries, isEmpty);
+    });
+
     test('over 16 MB is not parsed', () {
       final f = InboxFile.parse(Uint8List(inboxFileMaxBytes + 1));
       expect(f.problem, InboxFileProblem.tooLarge);

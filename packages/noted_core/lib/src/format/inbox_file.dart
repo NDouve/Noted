@@ -219,6 +219,19 @@ final class InboxFile {
     }
     int? version;
     if (hasHeader) {
+      // The whole header line is outside entries: it must be UTF-8.
+      try {
+        _strict.convert(data, bom, first.text);
+      } on FormatException {
+        return InboxFile._(
+          problem: InboxFileProblem.notUtf8,
+          entries: const [],
+          hasHeader: true,
+          version: null,
+          megabytes: 0,
+          headerEnd: first.next,
+        );
+      }
       final digits = RegExp(r'^\d+').firstMatch(_lossy.convert(data, bom + inboxHeaderPrefix.length, first.text));
       version = digits == null ? null : int.tryParse(digits.group(0)!);
     }

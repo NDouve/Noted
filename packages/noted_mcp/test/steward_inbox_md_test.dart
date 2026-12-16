@@ -265,6 +265,102 @@ void main() {
     expect(view['problems'], isNotEmpty);
   });
 
+  test('R-1: another binder\'s copy of the binder file is never read: not its pending text, not its adoption', () async {
+    writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'x', 'HEADERLESS'), header: false);
+    final pendingText = entry('2026-12-15T10:00:00Z', 'x', 'FOREIGN-PENDING');
+    final h = parseInboxEntries(utf8.encode(pendingText))!.single.hash;
+    final foreign = Binder.create(title: 'Other', color: '#FF2E8B57').withInboxState(
+      InboxState.read({
+        'identified': {'at': 't', 'by': 'adopted'},
+        'pending': {'$h:dev': {'text': pendingText, 'n': 1}},
+      }),
+    );
+    expect(foreign.id, isNot(binderId));
+    File('$trips/noted-binder (1).json').writeAsStringSync(foreign.write());
+    final out = await call('read_inbox');
+    expect(out.text, isNot(contains('FOREIGN-PENDING')));
+    expect(out.text, isNot(contains('HEADERLESS')), reason: 'a foreign copy cannot adopt this binder\'s file');
+    // A same-id copy does (the control).
+    final own = Binder.parse(File('$trips/$binderFileName').readAsStringSync()).withInboxState(InboxState.read({'pending': {'$h:dev': {'text': pendingText, 'n': 1}}}));
+    File('$trips/noted-binder (1).json').writeAsStringSync(own.write());
+    expect(texts(await read()), ['FOREIGN-PENDING']);
+    // The folder's own binder file of another id gives nothing.
+    File('$trips/$binderFileName').writeAsStringSync(foreign.write());
+    expect((await call('read_inbox')).text, isNot(contains('FOREIGN-PENDING')));
+  });
+
+  group('pending appends (R-4)', () {
+    final text = entry('2026-12-15T10:00:00Z', 'dev', 'pending text');
+    final h = parseInboxEntries(utf8.encode(text))!.single.hash;
+    List<Map<String, Object?>> entries(Map<String, Object?> v) => [for (final e in v['entries']! as List) (e as Map).cast<String, Object?>()];
+
+    test('two devices\' identical pending appends are one entry', () async {
+      writeInbox('Inbox.md', '');
+      setState({
+        'pending': {'$h:d1': {'text': text, 'n': 1}, '$h:d2': {'text': text, 'n': 1}},
+      });
+      final e = entries(await read());
+      expect(e.map((x) => x['id']), ['md-$h']);
+      expect(e.single['status'], 'open');
+    });
+
+    test('a filed record applies to a pending-only entry', () async {
+      writeInbox('Inbox.md', '');
+      setState({
+        'entries': {h: {'status': 'filed', 'at': 't', 'n': 1}},
+        'pending': {'$h:d1': {'text': text, 'n': 1}},
+      });
+      expect(entries(await read()).single['status'], 'filed');
+    });
+
+    test('a pending count protects an occurrence Inbox.md lacks', () async {
+      writeInbox('Inbox.md', text);
+      setState({
+        'entries': {h: {'status': 'filed', 'at': 't', 'n': 1}},
+        'pending': {'$h:d1': {'text': text, 'n': 2}},
+      });
+      final e = entries(await read()).single;
+      expect(e['status'], 'open', reason: 'the second occurrence (pending) is unfiled');
+      // Without the pending append the one filed occurrence covers it.
+      setState({'entries': {h: {'status': 'filed', 'at': 't', 'n': 1}}});
+      expect(entries(await read()).single['status'], 'filed');
+    });
+  });
+
+  test('R-5: a header-only Inbox.md and 101 box entries are still the union\'s answer: 100 newest first, more, a cursor', () async {
+    writeInbox('Inbox.md', '');
+    for (var i = 0; i < 101; i++) {
+      final added = await call('add_inbox_entry', {'text': 'box entry $i', 'type': 'finding'});
+      expect(added.isError, isFalse, reason: added.text);
+    }
+    final first = await read();
+    expect((first['entries']! as List).length, 100);
+    expect(first['more'], isTrue);
+    final second = await read({'before': first['before']});
+    expect((second['entries']! as List).length, 1);
+    // Cleanup removed the last entry between the requests: still the union's path.
+    File('$trips/Inbox.md').deleteSync();
+    final third = await read({'before': first['before']});
+    expect((third['entries']! as List).length, 1);
+  });
+
+  test('R-6: a 300 KB writer label is cut and marked; the encoded answer stays inside the budget', () async {
+    writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'L' * 300000, 'x'));
+    final out = await call('read_inbox');
+    expect(utf8.encode(out.text).length, lessThan(256 * 1024));
+    final e = ((jsonDecode(out.text) as Map)['entries']! as List).single as Map;
+    expect((e['writer']! as String).length, lessThanOrEqualTo(4096));
+    expect(e['truncated'], isTrue);
+    expect(e['text'], 'x');
+  });
+
+  test('R-8: an invalid byte in the header is named as a problem, nothing is returned', () async {
+    File('$trips/Inbox.md').writeAsBytesSync([...utf8.encode('<!-- noted-inbox 1: x'), 0xFF, ...utf8.encode(' -->\n\n## 2026-12-15T10:00:00Z · A\n\nhi\n')]);
+    final view = await read();
+    expect(view['problems'], ["Inbox.md: Inbox.md isn't UTF-8"]);
+    expect(view['entries'], isEmpty);
+  });
+
   test('a file that is not UTF-8 or too large is named as a problem, never silently dropped', () async {
     File('$trips/Inbox.md').writeAsBytesSync([...utf8.encode('$inboxHeaderLine\n\njunk '), 0xFF, ...utf8.encode('\n\n## 2026-12-15T10:00:00Z · A\n\nhi\n')]);
     final view = await read();

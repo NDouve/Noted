@@ -1306,7 +1306,7 @@ final class ClosedAccess {
     final library = await NotedLibrary.load(dataDir);
     final checked = await _stewardCheck(token, op, library);
     if (checked is AiLinkResponse) return checked;
-    return _stewardRead(library, checked as _StewardChecked, op, args);
+    return await _stewardRead(library, checked as _StewardChecked, op, args);
   }
 
   // Checks [token] as an Organize code against [library] and the store, up to
@@ -1579,7 +1579,7 @@ final class ClosedAccess {
       return ClosedWriteResult.response(r);
     }
 
-    if (_stewardReads.contains(op)) return done(_stewardRead(library, c, op, args));
+    if (_stewardReads.contains(op)) return done(await _stewardRead(library, c, op, args));
     final plan = _stewardPlan(library, c, op, args);
     if (plan is AiLinkError) return done(plan);
     // Writes while Noted is closed: only when the steward box allows them, and
@@ -2569,7 +2569,7 @@ final class ClosedAccess {
           for (final t in v.filed) ids.contains(t.page) ? t.toJson() : {'page': '(not reachable)'},
         ];
       }
-      items.add((time: v.time, id: v.id, json: json, bytes: utf8.encode(v.text).length));
+      items.add((time: v.time, id: v.id, json: _boundInboxJson(json), bytes: 0));
     }
     for (final e in box) {
       final created = e.json['created'];
@@ -2580,8 +2580,8 @@ final class ClosedAccess {
       items.add((
         time: created is String ? DateTime.tryParse(created)?.toUtc() : null,
         id: e.id,
-        json: json,
-        bytes: utf8.encode(e.text).length,
+        json: _boundInboxJson(json),
+        bytes: 0,
       ));
     }
     // Newest first; no time last; then by id.
@@ -2611,16 +2611,25 @@ final class ClosedAccess {
     var bytes = 0;
     var i = start;
     for (; i < items.length && out.length < inboxReadMaxEntries; i++) {
-      final item = items[i];
-      if (out.isNotEmpty && bytes + item.bytes > inboxReadMaxBytes) break;
-      if (item.bytes > inboxReadMaxBytes) {
-        // Only the first entry of an answer can be this large.
-        out.add({...item.json, 'text': _cutUtf8(item.json['text']! as String, inboxReadMaxBytes), 'truncated': true});
-        bytes += inboxReadMaxBytes;
-        continue;
+      var json = items[i].json;
+      // The budget counts the encoded entry, every field (plus the comma).
+      var size = utf8.encode(jsonEncode(json)).length + 1;
+      if (out.isNotEmpty && bytes + size > inboxReadMaxBytes) break;
+      if (size > inboxReadMaxBytes) {
+        // Only the first entry of an answer can be this large: its text is cut
+        // until the encoded entry fits.
+        var text = json['text'] is String ? json['text']! as String : '';
+        var cut = inboxReadMaxBytes - (size - utf8.encode(text).length) - 64;
+        while (true) {
+          text = _cutUtf8(text, cut < 0 ? 0 : cut);
+          json = {...json, 'text': text, 'truncated': true};
+          size = utf8.encode(jsonEncode(json)).length + 1;
+          if (size <= inboxReadMaxBytes || text.isEmpty) break;
+          cut = utf8.encode(text).length ~/ 2;
+        }
       }
-      bytes += item.bytes;
-      out.add(item.json);
+      bytes += size;
+      out.add(json);
     }
     final more = i < items.length;
     final last = more ? items[i - 1] : null;
@@ -2632,6 +2641,28 @@ final class ClosedAccess {
       if (problems.isNotEmpty) 'problems': problems,
       'note': inboxEntriesAreDataText,
     };
+  }
+
+  // [json] with every string but `text` cut to 4 KB and `filed` limited to 20
+  // targets, `truncated` set when anything was cut: what an outside writer
+  // controls (labels) can't use up the answer.
+  static Map<String, Object?> _boundInboxJson(Map<String, Object?> json) {
+    var cutAny = false;
+    final out = <String, Object?>{};
+    for (final e in json.entries) {
+      final v = e.value;
+      if (e.key != 'text' && v is String && utf8.encode(v).length > 4096) {
+        out[e.key] = _cutUtf8(v, 4096);
+        cutAny = true;
+      } else if (e.key == 'filed' && v is List && v.length > 20) {
+        out[e.key] = v.take(20).toList();
+        cutAny = true;
+      } else {
+        out[e.key] = v;
+      }
+    }
+    if (cutAny) out['truncated'] = true;
+    return out;
   }
 
   // [text] cut to at most [max] UTF-8 bytes, whole characters only.
@@ -2651,7 +2682,7 @@ final class ClosedAccess {
   // the saved files for the checked code [c]: ids filtered to the reachable
   // set (N5), entries only the code's own (B9), never a hash or another code.
 
-  AiLinkResponse _stewardRead(NotedLibrary library, _StewardChecked c, String op, Map<String, Object?> args) {
+  Future<AiLinkResponse> _stewardRead(NotedLibrary library, _StewardChecked c, String op, Map<String, Object?> args) async {
     final reach = [
       for (final p in library.pages)
         if (_reaches(library, p, c.binder)) p,
@@ -2676,8 +2707,11 @@ final class ClosedAccess {
         // The binder's Inbox.md and its copies, read-only, with the box's
         // entries as today. With neither file nor entries the answer is the
         // box's alone, as it was before Inbox.md.
-        final union = readBinderInbox(c.location.path);
-        if (!union.isEmpty || union.problems.isNotEmpty) {
+        final union = await readBinderInbox(c.location.path, c.binder, await LockIdentity.of(dataDir));
+        // An identified inbox file, however few entries it holds (or a `before`
+        // cursor from an earlier answer), makes it the union's answer: the
+        // path never depends on the entry count.
+        if (union.identified || !union.isEmpty || union.problems.isNotEmpty || args['before'] != null) {
           return AiLinkStewardDone(
             _unionInbox(
               union,

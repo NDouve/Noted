@@ -352,7 +352,7 @@ final class InboxState {
     ...extra,
     'format': format,
     if (created != null) 'created': created,
-    if (identifiedBy != null || identifiedAt != null)
+    if (identifiedBy != null || identifiedAt != null || identifiedExtra.isNotEmpty)
       'identified': {...identifiedExtra, if (identifiedAt != null) 'at': identifiedAt, if (identifiedBy != null) 'by': identifiedBy},
     'entries': {
       for (final e in entries.entries) e.key: e.value.toJson(),

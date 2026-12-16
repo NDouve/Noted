@@ -115,6 +115,65 @@ void _cases(RemoteKind kind) {
       expect(h.read('B1/Inbox.md'), 'inbox 2', reason: 'never deleted by a pull');
     });
 
+    void seedInboxBinder() {
+      h.remote.addFile('Noted/B1/noted-binder.json', Harness.b('{}'));
+      for (var i = 1; i <= 6; i++) {
+        h.remote.addFile('Noted/B1/c$i.canvas', Harness.b('C$i'));
+      }
+      h.remote.addFile('Noted/B1/Inbox.md', Harness.b('inbox 1'));
+    }
+
+    test('R-2: an Inbox.md recreated remotely after a round saw it removed is applied while the local bytes equal the last pull', () async {
+      seedInboxBinder();
+      await h.round();
+      h.remote.delete('Noted/B1/Inbox.md');
+      await h.round();
+      expect(h.read('B1/Inbox.md'), 'inbox 1');
+      h.remote.addFile('Noted/B1/Inbox.md', Harness.b('inbox 2, longer'));
+      await h.round();
+      expect(h.read('B1/Inbox.md'), 'inbox 2, longer');
+      // Later remote appends keep arriving.
+      h.remote.replaceFile('Noted/B1/Inbox.md', Harness.b('inbox 3, longer still'));
+      await h.round();
+      expect(h.read('B1/Inbox.md'), 'inbox 3, longer still');
+    });
+
+    test('R-2: a returning Inbox.md never replaces a local change', () async {
+      seedInboxBinder();
+      await h.round();
+      h.remote.delete('Noted/B1/Inbox.md');
+      await h.round();
+      h.write('B1/Inbox.md', 'edited here');
+      h.remote.addFile('Noted/B1/Inbox.md', Harness.b('inbox 2, longer'));
+      await h.round();
+      expect(h.read('B1/Inbox.md'), 'edited here');
+    });
+
+    test('R-3: a remote rename of Inbox.md never deletes or moves the local file; local edits stay', () async {
+      seedInboxBinder();
+      await h.round();
+      h.write('B1/Inbox.md', 'edited here');
+      h.remote.rename('Noted/B1/Inbox.md', 'Inbox (1).md');
+      for (var i = 0; i < 3; i++) {
+        h.clock.advance(const Duration(seconds: 31));
+        await h.round();
+      }
+      expect(h.read('B1/Inbox.md'), 'edited here', reason: 'the original stays where it is, edits kept');
+      expect(h.has('B1/Inbox (1).md'), isTrue, reason: 'the new name is mirrored as its own file');
+    });
+
+    test('R-3: an unchanged Inbox.md renamed remotely stays', () async {
+      seedInboxBinder();
+      await h.round();
+      h.remote.rename('Noted/B1/Inbox.md', 'Inbox-conflict-0123abcd.md');
+      for (var i = 0; i < 3; i++) {
+        h.clock.advance(const Duration(seconds: 31));
+        await h.round();
+      }
+      expect(h.read('B1/Inbox.md'), 'inbox 1');
+      expect(h.read('B1/Inbox-conflict-0123abcd.md'), 'inbox 1');
+    });
+
     test('a delete\'s in-place set-aside folder is not mirrored (N12)', () async {
       h.remote.addFile('Noted/a.canvas', Harness.b('A'));
       h.remote.addFile('Noted/a.assets/img.png', Harness.b('IMG'));
