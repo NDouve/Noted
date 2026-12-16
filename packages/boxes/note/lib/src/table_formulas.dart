@@ -362,31 +362,35 @@ final class TableFormulas {
         target.table != copied.table) {
       return original(state);
     }
+    // The editor, its state and the cell stay weakly held across the clipboard
+    // wait, so a box that locks meanwhile is not kept alive by it
+    // (invariant 3). Nothing here reaches [this] after the wait except through
+    // [weakEditor].
+    final weakEditor = WeakReference(editor);
+    final weakState = WeakReference(state);
+    final weakPara = WeakReference(target.para);
+    final copiedText = copied.text;
+    final dRow = target.row - copied.row;
+    final dCol = target.col - copied.col;
+    final start = selection.start.offset;
+    final length = selection.end.offset - start;
     () async {
       final data = await AppFlowyClipboard.getData();
       final text = data.text;
-      final start = selection.start.offset;
-      final shifted = text == null
-          ? null
-          : shiftFormula(
-              text,
-              target.row - copied.row,
-              target.col - copied.col,
-            );
-      if (editor.isDisposed ||
-          text != copied.text ||
-          shifted == null ||
-          start != 0 ||
-          target.para.parent == null) {
+      final editor = weakEditor.target;
+      final state = weakState.target;
+      if (editor == null || state == null || editor.isDisposed) return;
+      final shifted = text == null ? null : shiftFormula(text, dRow, dCol);
+      final para = weakPara.target;
+      if (text != copiedText || shifted == null || start != 0 || para == null || para.parent == null) {
         original(state);
         return;
       }
       final tx = editor.transaction;
-      final length = selection.end.offset - start;
-      if (length > 0) tx.deleteText(target.para, start, length);
-      tx.insertText(target.para, start, shifted);
+      if (length > 0) tx.deleteText(para, start, length);
+      tx.insertText(para, start, shifted);
       tx.afterSelection = Selection.collapsed(
-        Position(path: target.para.path, offset: start + shifted.length),
+        Position(path: para.path, offset: start + shifted.length),
       );
       await editor.apply(tx);
     }();

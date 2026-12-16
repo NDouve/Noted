@@ -310,6 +310,43 @@ void main() {
     });
   });
 
+  // A clipboard answer that has not come yet must not keep the editor state
+  // alive: the editor is collected while the request is pending, and the late
+  // answer then pastes nothing.
+  for (final (name, held) in [
+    ('text', () => clipGate = Completer<void>()),
+    ('image', () {
+      final gate = Completer<void>();
+      FileClipboard.read = () async {
+        await gate.future;
+        return [IncomingFile('SECRET.png', Uint8List.fromList([1, 2, 3]))];
+      };
+      return gate;
+    }),
+  ]) {
+    ends.forEach((how, end) {
+      if (how == 'a page switch') return;
+      testWidgets('a pending $name paste does not keep the editor after $how', (t) async {
+        final read = FileClipboard.read;
+        addTearDown(() => FileClipboard.read = read);
+        final c = await open(t);
+        final weak = WeakReference<EditorState>(ed(t));
+        final nodes = c.page.nodes.length;
+        final gate = held();
+        await ctrl(t, LogicalKeyboardKey.keyV);
+        await end(t, c);
+        await t.pumpAndSettle();
+        await t.pump(const Duration(seconds: 2));
+        await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+        expect(weak.target, isNull, reason: 'the pending $name paste still holds the editor state');
+        gate.complete();
+        await frames(t);
+        expect(t.takeException(), isNull);
+        expect(c.page.nodes.length, how == 'the box deleted' ? nodes - 1 : nodes);
+      });
+    });
+  }
+
   // What is open over the editor when the box ends: nothing, or a menu or
   // dialog that holds the editor in its closures.
   final openOver = <String, Future<void> Function(WidgetTester t)?>{

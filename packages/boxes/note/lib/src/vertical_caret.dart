@@ -90,13 +90,19 @@ final CommandShortcutEvent _linkCommand = showLinkMenuCommand.copyWith(
 /// (not inline); anything else is pasted into the note as before.
 final CommandShortcutEvent _pasteCommand = pasteCommand.copyWith(
   handler: (editorState) {
-    final target = NoteCommandFocus.active.value;
+    // The editor and the note stay weakly held across the clipboard wait, so
+    // a box that locks meanwhile is not kept alive by it (invariant 3).
+    final weakEditor = WeakReference(editorState);
+    final focused = NoteCommandFocus.active.value;
+    final weakTarget = focused == null ? null : WeakReference(focused);
     unawaited(() async {
       final images = await clipboardImages();
+      final editor = weakEditor.target;
+      final target = weakTarget?.target;
       if (images.isNotEmpty && target != null) {
         target.insertFilesBeside(images);
-      } else if (!editorState.isDisposed) {
-        pasteCommand.handler(editorState);
+      } else if (editor != null && !editor.isDisposed) {
+        pasteCommand.handler(editor);
       }
     }());
     return KeyEventResult.handled;

@@ -408,7 +408,14 @@ void main() {
     await frames(t, 20);
     expect(find.text(linkNotAddedNotice), findsOneWidget);
     expect(pageText(t), before);
-    expect(delta(editor).any((op) => op['attributes'] != null), isFalse, reason: 'no link drawn in the old editor');
+    // The old editor is disposed, so its document is empty; any node left in
+    // it must still carry no link.
+    final oldNodes = editor.document.root.children;
+    expect(
+      oldNodes.any((n) => (n.delta?.toJson() ?? const []).cast<Map<String, Object?>>().any((op) => op['attributes'] != null)),
+      isFalse,
+      reason: 'no link drawn in the old editor',
+    );
     expect(lines.last, 'insert link skipped: note gone or not editable');
   });
 
