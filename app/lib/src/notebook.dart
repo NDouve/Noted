@@ -10808,7 +10808,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Copies kept by the rollback (their original changed, or could not be
       // checked) stay in the new folder: said with their folders.
       final kept = [
-        if (leftFiles) 'Some files of the new binder were left in its folder.',
+        if (leftFiles)
+          'Some files of the new binder were left in its folder. '
+              'Delete them there, or choose another folder.',
         _retainedNote(copies.values),
       ].where((s) => s.isNotEmpty).join(' ');
       if (e is NotebookException) {
