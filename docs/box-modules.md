@@ -112,6 +112,17 @@ wire ops, Box API 0.20) for a flow box. Return null for a write the type
 doesn't take. The host checks the box's steward level first
 (`stewardRefusalFor`).
 
+A module may size its boxes from a template with `templateSize(data,
+current)` (Box API 0.23): the frame that fits the data, or null to keep
+`current`. The host calls it once for each box of a page it has just made from
+a template (`fitTemplateBoxes`, after `instantiatePage` or `instantiateBinder`
+and before the first save), for every template, and never on a saved page. The
+answer may grow or shrink the frame and is bounded to 1600 x 1000. A box with
+a managed layout takes only the height (its `x` and width belong to its
+columns); on any other box the width and height change, the position is kept
+and the boxes that would be covered move down or right. The flow box answers
+for a Roadmap and a Flowchart; a module that has no opinion keeps the default.
+
 ## Testing a module
 
 Copy the template's tests and adapt them. They check:

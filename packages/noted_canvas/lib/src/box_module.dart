@@ -123,6 +123,14 @@ abstract class BoxModule<D> {
   /// `height - aspectRatioExtraHeight = width / aspectRatio`.
   double aspectRatioExtraHeight(D data) => 0;
 
+  /// The frame size that fits [data], for a box that comes from a template
+  /// (Box API 0.23, additive), or null to keep [current]. The host asks once
+  /// for each box of a page it has just made from a template (any template),
+  /// and on no other page. The size may be larger or smaller than [current];
+  /// the host bounds it and keeps the box's position. A box with a managed
+  /// layout takes only the height.
+  Size? templateSize(D data, Size current) => null;
+
   /// The same content with its files kept the [to] way (Box API 0.7: "Embed
   /// attachments", "Move attachments to folder"), or null if nothing
   /// changes. Names of files that stay in the folder because they are over
@@ -163,6 +171,9 @@ abstract class BoxModule<D> {
 
   /// Untyped [aspectRatio], for the canvas.
   double? hostAspectRatio(Object? data) => data is D ? aspectRatio(data) : null;
+
+  /// Untyped [templateSize], for the host.
+  Size? hostTemplateSize(Object? data, Size current) => data is D ? templateSize(data, current) : null;
 
   /// Untyped [aspectRatioExtraHeight], for the canvas.
   double hostAspectRatioExtraHeight(Object? data) => data is D ? aspectRatioExtraHeight(data) : 0;
