@@ -993,6 +993,54 @@ void main() {
       expect(textAt(editor, 1, 1), '=A1*2', reason: 'the first copy no longer applies: no shifted paste into the cell');
       expect(t.takeException(), isNull);
     });
+
+    testWidgets('a superseded paste does not start another clipboard read or paste elsewhere', (t) async {
+      final c = await pump(
+        t,
+        doc([
+          table([
+            ['1', '=A1*2'],
+            ['2', '=A1*2'],
+            ['3', '=A1*2'],
+            ['4', 'plain'],
+          ]),
+        ]),
+      );
+      final editor = await edit(t, c);
+      final gate = Completer<void>();
+      var reads = 0;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') {
+          reads++;
+          await gate.future;
+          return {'text': '=A1*2'};
+        }
+        return null;
+      });
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      Node para(int r, int col) => cellAt(editor, r, col).children.first;
+      Future<void> select(int r) async {
+        editor.selection = Selection(
+          start: Position(path: para(r, 1).path),
+          end: Position(path: para(r, 1).path, offset: 5),
+        );
+        await frames(t);
+      }
+
+      await select(0);
+      await chord(t, LogicalKeyboardKey.keyC);
+      await select(1);
+      await chord(t, LogicalKeyboardKey.keyV); // waits for the clipboard
+      await select(2);
+      await chord(t, LogicalKeyboardKey.keyC); // supersedes the first copy
+      await select(3); // a different destination
+      gate.complete();
+      await frames(t);
+      expect(reads, 1, reason: 'the cancelled paste must not read the clipboard again');
+      expect(textAt(editor, 3, 1), 'plain', reason: 'the cancelled paste must not land in the newly selected cell');
+      expect(textAt(editor, 1, 1), '=A1*2');
+      expect(t.takeException(), isNull);
+    });
   });
 }
 

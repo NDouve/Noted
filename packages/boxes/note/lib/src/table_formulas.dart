@@ -339,6 +339,7 @@ final class TableFormulas {
     CommandShortcutEventHandler original,
   ) => (state) {
     _copied = null;
+    final seq = ++_copySeq;
     final selection = state.selection?.normalized;
     if (selection != null && !selection.isCollapsed) {
       final at = _cellOf(selection);
@@ -348,7 +349,7 @@ final class TableFormulas {
           isFormulaText(text) &&
           selection.start.offset == 0 &&
           selection.end.offset == text.length) {
-        _copied = (table: at.table, row: at.row, col: at.col, text: text, seq: ++_copySeq);
+        _copied = (table: at.table, row: at.row, col: at.col, text: text, seq: seq);
       }
     }
     return original(state);
@@ -648,6 +649,10 @@ Future<void> _pasteShifted({
   final live = owner?.editor;
   final at = state.target;
   if (owner == null || live == null || at == null || live.isDisposed) return;
+  // Another copy was made while waiting: this paste is cancelled, not handed
+  // to the ordinary paste (which would read the clipboard again and paste at
+  // whatever is selected now).
+  if (owner._copySeq != copy) return;
   final shifted = text == null ? null : shiftFormula(text, dRow, dCol);
   final cell = para.target;
   final copied = owner._copied;
