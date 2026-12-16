@@ -272,7 +272,11 @@ final class TableFormulas {
 
   /// The last copy of a whole formula cell: where it came from and the text
   /// that went to the clipboard.
-  ({Node table, int row, int col, String text})? _copied;
+  ({Node table, int row, int col, String text, int seq})? _copied;
+
+  /// Numbers each copy, so a paste that waited for the clipboard can tell
+  /// that another copy was made (or this one dropped) meanwhile.
+  int _copySeq = 0;
 
   List<CommandShortcutEvent>? _commands;
 
@@ -344,7 +348,7 @@ final class TableFormulas {
           isFormulaText(text) &&
           selection.start.offset == 0 &&
           selection.end.offset == text.length) {
-        _copied = (table: at.table, row: at.row, col: at.col, text: text);
+        _copied = (table: at.table, row: at.row, col: at.col, text: text, seq: ++_copySeq);
       }
     }
     return original(state);
@@ -362,34 +366,22 @@ final class TableFormulas {
         target.table != copied.table) {
       return original(state);
     }
-    () async {
-      final data = await AppFlowyClipboard.getData();
-      final text = data.text;
-      final start = selection.start.offset;
-      final shifted = text == null
-          ? null
-          : shiftFormula(
-              text,
-              target.row - copied.row,
-              target.col - copied.col,
-            );
-      if (editor.isDisposed ||
-          text != copied.text ||
-          shifted == null ||
-          start != 0 ||
-          target.para.parent == null) {
-        original(state);
-        return;
-      }
-      final tx = editor.transaction;
-      final length = selection.end.offset - start;
-      if (length > 0) tx.deleteText(target.para, start, length);
-      tx.insertText(target.para, start, shifted);
-      tx.afterSelection = Selection.collapsed(
-        Position(path: target.para.path, offset: start + shifted.length),
-      );
-      await editor.apply(tx);
-    }();
+    // The wait is a top-level function that is given weak references and plain
+    // values only (a closure here would keep [this], and its editor, alive;
+    // invariant 3).
+    unawaited(
+      _pasteShifted(
+        original: original,
+        formulas: WeakReference(this),
+        state: WeakReference(state),
+        para: WeakReference(target.para),
+        copy: copied.seq,
+        dRow: target.row - copied.row,
+        dCol: target.col - copied.col,
+        start: selection.start.offset,
+        length: selection.end.offset - selection.start.offset,
+      ),
+    );
     return KeyEventResult.handled;
   };
 
@@ -631,4 +623,43 @@ TextSpan? _formulaSpan(
       if (rest.isNotEmpty) TextSpan(text: rest, style: hidden),
     ],
   );
+}
+
+/// The paste of a copied formula, shifted to the cell it goes in, once the
+/// clipboard answers. Top-level, and given weak references and numbers only,
+/// so the wait holds neither [TableFormulas], nor its editor, nor any text of
+/// the document (a copied formula is read from [formulas] after the wait,
+/// never carried through it; invariant 3): if the box locked meanwhile, nothing
+/// is pasted.
+Future<void> _pasteShifted({
+  required CommandShortcutEventHandler original,
+  required WeakReference<TableFormulas> formulas,
+  required WeakReference<EditorState> state,
+  required WeakReference<Node> para,
+  required int copy,
+  required int dRow,
+  required int dCol,
+  required int start,
+  required int length,
+}) async {
+  final data = await AppFlowyClipboard.getData();
+  final text = data.text;
+  final owner = formulas.target;
+  final live = owner?.editor;
+  final at = state.target;
+  if (owner == null || live == null || at == null || live.isDisposed) return;
+  final shifted = text == null ? null : shiftFormula(text, dRow, dCol);
+  final cell = para.target;
+  final copied = owner._copied;
+  if (copied == null || copied.seq != copy || text != copied.text || shifted == null || start != 0 || cell == null || cell.parent == null) {
+    original(at);
+    return;
+  }
+  final tx = live.transaction;
+  if (length > 0) tx.deleteText(cell, start, length);
+  tx.insertText(cell, start, shifted);
+  tx.afterSelection = Selection.collapsed(
+    Position(path: cell.path, offset: start + shifted.length),
+  );
+  await live.apply(tx);
 }

@@ -83,6 +83,10 @@ class Document {
     for (final node in nodes) {
       node.dispose();
     }
+    // Noted patch: the disposed document no longer holds the text.
+    for (final node in nodes) {
+      node.releaseContent();
+    }
   }
 
   /// Returns the node at the given [path].
