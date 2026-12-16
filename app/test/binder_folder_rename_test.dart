@@ -13,6 +13,7 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart' show RecoveryAiOrigin, RecoveryConsumed, RecoveryLanded;
+import 'package:noted/src/save_trouble.dart' show TroubleKind;
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_mcp/noted_mcp.dart' show NotedLibrary;
 import 'package:noted_core/noted_core.dart';
@@ -1315,6 +1316,40 @@ void main() {
   group('a folder renamed elsewhere, followed by discovery', () {
     BoxRecord extra(String id) =>
         BoxRecord.create(id: id, typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'extra', rev: 'r-$id');
+
+    test('an open page whose edits neither saved nor were kept stays open, and the move waits (R-1)', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.open(x);
+      await nb.flush();
+      // Recovery refuses a keep: a file where its folder should be.
+      final recDir = nb.recoveryStoreForTest!.directory;
+      if (recDir.existsSync()) recDir.deleteSync(recursive: true);
+      File(recDir.path).writeAsStringSync('in the way');
+      final newer = '${binderRoot().path}/Work';
+      Directory(a.path).renameSync(newer);
+      nb.current!.insertBox(extra('typed'));
+      await nb.flush(); // the folder is gone: the save fails, and so does the keep
+      expect(nb.trouble.kind, TroubleKind.recoveryFailing);
+      await nb.checkFolders();
+      await nb.discoverBinders();
+      await nb.settleRenamesForTest();
+      expect(nb.currentId, x, reason: 'the editor was not dropped');
+      expect(nb.current!.page.node('typed'), isNotNull, reason: 'the only copy of the edit is still on screen');
+      expect(nb.binders.single.path, a.path, reason: 'the move waits');
+      // Recovery works again: the next look follows the folder and keeps the edit.
+      File(recDir.path).deleteSync();
+      await nb.retrySave();
+      await nb.checkFolders();
+      await nb.discoverBinders();
+      await nb.settleRenamesForTest();
+      expect(name(nb.binders.single.path), 'Work');
+      await until(nb, () => File('$newer/$x.canvas').readAsStringSync().contains('typed'));
+      final kept = (await nb.recoveryStoreForTest!.list()).entries.isNotEmpty;
+      expect(File('$newer/$x.canvas').readAsStringSync().contains('typed') || nb.current?.page.node('typed') != null || kept, isTrue, reason: 'the edit is not lost');
+    });
 
     test('a conflict copy that came with the folder is merged at once (R-8)', () async {
       final nb = make();

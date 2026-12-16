@@ -24418,6 +24418,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await flush();
       if (_disposed) return;
     }
+    // The editor is dropped only when what it holds is in a file or in recovery
+    // (R-1): a save still waiting, or one the recovery write refused too, defers
+    // the move; discovery looks again later.
+    final editing = currentId;
+    if (editing != null && _loc[editing] == from && (_pendingSave?.id == editing || (_trouble.kind == TroubleKind.recoveryFailing && _trouble.pageId == editing))) return;
     if (!identical(_binders[from], old)) return;
     final ids = [for (final e in _loc.entries) if (e.value == from) e.key];
     final openId = currentId;
