@@ -5,6 +5,7 @@
 import 'dart:collection' show UnmodifiableListView;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:noted_core/noted_core.dart';
 
 import 'editor_focus_hold.dart';
@@ -519,12 +520,44 @@ class CanvasController extends ChangeNotifier {
   /// saved with the page. An encrypted box's editor never registers one: its
   /// plaintext doesn't reach the page model (invariant 3), and its own commits
   /// are sealed as they are made.
+  ///
+  /// Listeners are told only when this is the first registration (so
+  /// [hasOpenEditorCommits] turned true), never for a later one.
   void addEditorCommit(VoidCallback commit) {
-    if (!_editorCommits.contains(commit)) _editorCommits.add(commit);
+    if (_editorCommits.contains(commit)) return;
+    _editorCommits.add(commit);
+    if (_editorCommits.length == 1) _notify();
   }
 
   /// Ends the registration of [commit] (a no-op when it isn't registered).
-  void removeEditorCommit(VoidCallback commit) => _editorCommits.remove(commit);
+  /// It never notifies listeners synchronously (an editor unregisters while
+  /// the tree is being unmounted, when a listener can't rebuild): when the
+  /// last registration goes, one notification is scheduled after the frame
+  /// (skipped if the controller is disposed by then).
+  void removeEditorCommit(VoidCallback commit) {
+    if (!_editorCommits.remove(commit) || _editorCommits.isNotEmpty) return;
+    SchedulerBinding.instance.addPostFrameCallback((_) => _notify());
+    SchedulerBinding.instance.scheduleFrame();
+  }
+
+  /// Whether any editor commit is registered, that is, an inline editor holds
+  /// a draft or an editing session that [commitOpenEditors] would put in the
+  /// page as an undo step (Box API 0.24, additive). Listeners are told when it
+  /// turns true; when it turns false they are told after the next frame.
+  bool get hasOpenEditorCommits => _editorCommits.isNotEmpty;
+
+  /// Records a content undo step for box [id] whose [undo] restores the data
+  /// the box held before a change that is already in the page (Box API 0.24,
+  /// additive). The page isn't changed and [onChanged] isn't called; it works
+  /// on a read-only controller too (the code editor records a session that
+  /// was open when the page turned read-only). A no-op for a box that is gone
+  /// or not a record. Returns whether a step was recorded.
+  bool recordContentStep(String id, BoxEdit undo) {
+    if (_disposed || _page.node(id) is! BoxRecord) return false;
+    _history.record(PageChange.content(id, undo));
+    _notify();
+    return true;
+  }
 
   /// Asks every open editor holding a draft to commit it. The notebook calls
   /// it before it captures the page for saving and closes the page (a
@@ -786,8 +819,12 @@ class CanvasController extends ChangeNotifier {
     _set(_page.removeNode(id));
   }
 
+  /// Undoes the last step. Open editors commit first ([commitOpenEditors]),
+  /// so a draft or editing session still open becomes the step that is
+  /// undone.
   void undo() {
     if (_readOnly) return;
+    commitOpenEditors();
     _applyStep(
       _history.undo(_page, modules.codecs, blockedTypes: _blocked),
       redo: false,

@@ -129,6 +129,26 @@ void main() {
     expect(find.byKey(const ValueKey('flow-roadmap-editor')), findsNothing);
   });
 
+  testWidgets('closing the page with a draft open raises nothing (Box API 0.24)', (
+    t,
+  ) async {
+    final (c, _) = await pump(t, sampleFlow());
+    await doubleTap(
+      t,
+      t.getCenter(find.byKey(const ValueKey('flow-cell-a-title'))),
+    );
+    await t.enterText(
+      find.byKey(const ValueKey('flow-cell-editor')),
+      'Typed draft',
+    );
+    expect(c.hasOpenEditorCommits, isTrue);
+    // The view's dispose unregisters its commit while the tree unmounts.
+    await t.pumpWidget(const SizedBox());
+    await t.pump();
+    expect(t.takeException(), isNull);
+    expect(c.hasOpenEditorCommits, isFalse);
+  });
+
   testWidgets('a read-only canvas commits nothing', (t) async {
     final (c, id) = await pump(t, sampleFlow());
     await doubleTap(
