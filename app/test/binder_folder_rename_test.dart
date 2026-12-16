@@ -417,6 +417,31 @@ void main() {
       expect(File('${pathOf(t.nb, t.a.binder!.id)}/${t.x}.canvas').readAsStringSync(), contains('hello there'));
     });
 
+    test('an open that waits for the rename does not replace a later open in another binder (R-3)', () async {
+      final t = await lockable();
+      final b = await t.nb.createBinder();
+      final y = await t.nb.createPage(binderPath: b.path);
+      await t.nb.createPage();
+      await t.nb.flush();
+      final gate = Completer<void>();
+      final held = t.locks.run(binderRoot(), () => gate.future);
+      expect(await t.nb.updateBinder(t.a.path, title: 'Work'), isTrue);
+      final first = t.nb.open(t.x); // waits for the rename
+      // no-fixed-wait: a negative check: the open of x is still waiting for the rename job
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await t.nb.open(y);
+      expect(t.nb.currentId, y);
+      t.nb.current!.insertBox(
+        BoxRecord.create(id: 'typed', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(10, 10, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'typed', rev: 'r-typed'),
+      );
+      gate.complete();
+      await held;
+      await first;
+      await t.nb.settleRenamesForTest();
+      expect(t.nb.currentId, y, reason: 'the earlier open ended with its wait: y is still the page on screen');
+      expect(t.nb.current!.page.nodes.any((n) => n.id == 'typed'), isTrue, reason: 'its unsaved edit is still there');
+    });
+
     test('removing the binder waits for the job and then removes it at its new folder', () async {
       final locks = FolderLocks();
       final settings = AppSettings(settingsFile);

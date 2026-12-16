@@ -25646,9 +25646,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _openFresh(String id) async {
     // A page of a binder whose folder is being renamed waits for the job, then
     // is read from where the binder is now (the choke point of task 6).
-    await _waitRenamed(id);
-    var otherPage = false;
+    // The open's place is taken before the wait: a later open of another page
+    // (it may be in another binder) then stays the newer, and this one ends
+    // with the wait, instead of replacing it.
     final token = ++_openToken;
+    await _waitRenamed(id);
+    _checkOpen(token);
+    var otherPage = false;
     _openingId = id;
     _openingLoc = _loc[id] ?? _standalone;
     try {
