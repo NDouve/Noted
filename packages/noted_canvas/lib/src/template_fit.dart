@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
 import 'dart:ui' show Size;
 
 import 'package:noted_core/noted_core.dart';
@@ -22,12 +23,12 @@ const Size templateFitMaxSize = Size(1600, 1000);
 /// `x` and width belong to its columns, so it stays in the layout, and the
 /// reflow of the page moves the boxes below it. On any other box the width
 /// and height both change, the position is kept, and the other boxes that
-/// would be covered move: a box whose top is at or below the old bottom edge
-/// and that overlaps the old frame horizontally moves down by the growth in
-/// height; one whose left is at or right of the old right edge and that
-/// overlaps it vertically moves right by the growth in width (a box in both
-/// moves both ways). A frame that shrinks pulls nothing. Boxes with a layout
-/// are never moved by it.
+/// would be covered by the new frame move, whatever they are (boxes, text
+/// nodes, groups; diagonal ones too): a node whose top is at or below the old
+/// bottom edge moves down, else one whose left is at or right of the old right
+/// edge moves right, by the growth; what that pushes is pushed in turn until
+/// nothing moves. A frame that shrinks pulls nothing. Boxes with a layout are
+/// never moved by it.
 ///
 /// Call it once, on a page made by `instantiatePage` or `instantiateBinder`,
 /// before it is first saved. It runs on no other page.
@@ -58,31 +59,64 @@ NotedPage fitTemplateBoxes(NotedPage page, ModuleRegistry registry) {
   }
   if (fitted.isEmpty) return page;
 
-  // The moves of the boxes the fits would cover, from the frames as they were.
-  final dx = <String, double>{};
-  final dy = <String, double>{};
-  for (final box in boxes) {
-    final to = fitted[box.id];
-    if (to == null || box.layout != null) continue;
-    final o = box.bounds;
-    final growW = to.width - o.width;
-    final growH = to.height - o.height;
-    for (final other in boxes) {
-      if (other.id == box.id || other.layout != null) continue;
-      final p = other.bounds;
-      final overlapX = p.x < o.right && o.x < p.right;
-      final overlapY = p.y < o.bottom && o.y < p.bottom;
-      if (growH > 0 && p.y >= o.bottom && overlapX) dy[other.id] = (dy[other.id] ?? 0) + growH;
-      if (growW > 0 && p.x >= o.right && overlapY) dx[other.id] = (dx[other.id] ?? 0) + growW;
+  // The frames now, by node id; every node with a place counts, a box Noted
+  // owns or not (text nodes, groups). A node with a layout never moves.
+  final cur = <String, Bounds>{};
+  final first = <String, Bounds>{};
+  final movable = <String>{};
+  for (final n in page.nodes) {
+    final b = n.bounds;
+    if (b == null) continue;
+    final to = n is BoxRecord ? fitted[n.id] : null;
+    cur[n.id] = to ?? b;
+    first[n.id] = b;
+    if (!(n is BoxRecord && n.layout != null)) movable.add(n.id);
+  }
+
+  // Push what a changed frame covers, again for what that pushes, until
+  // nothing moves (at most one pass for each node). A node whose top is at or
+  // below the pusher's old bottom moves down; else one whose left is at or
+  // right of the pusher's old right edge moves right; one that already
+  // overlapped the old frame stays. A shrinking frame pulls nothing.
+  const eps = 1.0;
+  for (var pass = 0; pass <= cur.length; pass++) {
+    var moved = false;
+    for (final p in [...cur.keys]) {
+      if (!movable.contains(p)) continue;
+      final o = first[p]!;
+      final c = cur[p]!;
+      if (c == o) continue;
+      for (final m in movable) {
+        if (m == p) continue;
+        final r = cur[m]!;
+        final covered = r.x < c.right && c.x < r.right && r.y < c.bottom && c.y < r.bottom;
+        if (!covered) continue;
+        if (r.y >= o.bottom - eps) {
+          cur[m] = Bounds(r.x, r.y + math.max(c.bottom - o.bottom, c.bottom - r.y), r.width, r.height);
+        } else if (r.x >= o.right - eps) {
+          cur[m] = Bounds(r.x + math.max(c.right - o.right, c.right - r.x), r.y, r.width, r.height);
+        } else {
+          continue;
+        }
+        moved = true;
+      }
     }
+    if (!moved) break;
   }
 
   var out = page;
-  for (final box in boxes) {
-    final to = fitted[box.id] ?? box.bounds;
-    final next = Bounds(to.x + (dx[box.id] ?? 0), to.y + (dy[box.id] ?? 0), to.width, to.height);
-    if (next != box.bounds) out = out.replaceNode(box.withBounds(next));
+  for (final n in page.nodes) {
+    final to = cur[n.id];
+    if (to == null || to == n.bounds) continue;
+    switch (n) {
+      case BoxRecord():
+        out = out.replaceNode(n.withBounds(to));
+      case ForeignNode():
+        final o = RawObject.parse(n.raw.text)
+            .set('x', RawJson.encode(to.x.round()))
+            .set('y', RawJson.encode(to.y.round()));
+        out = out.replaceNode(ForeignNode.read(o.toRaw(), fallbackId: n.id));
+    }
   }
   return out;
 }
-

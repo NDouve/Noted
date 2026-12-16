@@ -156,6 +156,39 @@ void main() {
       expect(_at(out, 'above'), const Bounds(150, 0, 100, 50));
     });
 
+    test('a diagonal box the new frame covers moves too', () {
+      final out = fitTemplateBoxes(
+        _page([fit, _box('diag', 't.null', at: const Bounds(450, 210, 100, 50))]),
+        registry,
+      );
+      expect(_at(out, 'diag'), const Bounds(450, 360, 100, 50));
+    });
+
+    test('what a moved box now covers is pushed in turn', () {
+      final out = fitTemplateBoxes(
+        _page([
+          fit,
+          _box('b', 't.null', at: const Bounds(150, 220, 400, 50)),
+          _box('c', 't.null', at: const Bounds(500, 400, 100, 50)),
+        ]),
+        registry,
+      );
+      expect(_at(out, 'b'), const Bounds(150, 370, 400, 50));
+      expect(_at(out, 'c'), const Bounds(500, 550, 100, 50));
+    });
+
+    test('a text node (not a box) is moved too, its other fields kept', () {
+      final text = ForeignNode.read(
+        RawJson.trusted('{"id":"t","type":"text","x":150,"y":220,"width":100,"height":50,"text":"hi","color":"3"}'),
+        fallbackId: 't',
+      );
+      final out = fitTemplateBoxes(_page([fit]).insertNode(text), registry);
+      final t = out.node('t')! as ForeignNode;
+      expect(t.bounds, const Bounds(150, 370, 100, 50));
+      expect(t.text, 'hi');
+      expect(t.raw.text, contains('"color":"3"'));
+    });
+
     test('a box with a layout is not moved', () {
       final laid = _laid(_box('laid', 't.null', at: const Bounds(150, 220, 100, 50)));
       final out = fitTemplateBoxes(_page([fit, laid]), registry);
