@@ -556,7 +556,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0050 — Binder file and binders.json
 - **Date:** 2026-10-25
-- **Status:** Active; the damaged-binder display is superseded by 0060; the corrupt-list rename is superseded by 0146; binder-file writes and a missing or foreign binder file amended by 0165; the binder file's `inboxState` member amended by 0278
+- **Status:** Active; the damaged-binder display is superseded by 0060; the corrupt-list rename is superseded by 0146; binder-file writes and a missing or foreign binder file amended by 0165; the binder file's `inboxState` member amended by 0286
 - **Decision:**
   - **The binder file:** `noted-binder.json` in the binder folder: `{"format":1,"binderId":"<16 hex>","title":"…","description":"…","owner":"…","color":"#AARRGGBB","created":<ms since the epoch>}`.
     - It is read and written so unknown fields round-trip byte for byte.
@@ -602,7 +602,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0053 — Cloud conflict-copy files (OneDrive)
 - **Date:** 2026-10-25
-- **Status:** Active; extended by 0120 (landed boxes); deletion of a copy amended by 0124 and 0183; verification amended by 0132; other providers amended by 0163; conflict-copy names amended by 0171; the merged header's AI access amended by 0183; "same `rev`: the same version" amended by 0199 (also the same content); the header of an open page's own-copy merge amended by 0200; a page with no base amended by 0209; the original's page id checked by 0218; a copy whose original can't be told amended by 0232; copies of `Inbox.md` amended by 0278
+- **Status:** Active; extended by 0120 (landed boxes); deletion of a copy amended by 0124 and 0183; verification amended by 0132; other providers amended by 0163; conflict-copy names amended by 0171; the merged header's AI access amended by 0183; "same `rev`: the same version" amended by 0199 (also the same content); the header of an open page's own-copy merge amended by 0200; a page with no base amended by 0209; the original's page id checked by 0218; a copy whose original can't be told amended by 0232; copies of `Inbox.md` amended by 0286
 - **Decision:**
   - **Detection:** a file `<stem>-<suffix>.canvas` is a conflict copy when `<stem>.canvas` exists in the same folder and both have the same page id. OneDrive appends `-<COMPUTERNAME>`, then `-<COMPUTERNAME>-<n>`. This naming is *unverified*, so a broader suffix pattern is accepted. *(Amended by 0171: the recognised suffixes now also include Drive for desktop ` (n)`, Nextcloud ` (conflicted copy …)`, older ownCloud `_conflict-…` and Finder-style ` n`, and every combination of suffixes is tried, shortest stem first. A chosen file (0137, 0149) is never a copy and is preferred as the original.)*
   - **Merge**, box by box into the original. There is no common base, so revisions decide:
@@ -2309,7 +2309,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0163 — Every in-scope cloud works fully, conflict copies included
 - **Date:** 2026-11-14
-- **Status:** Active (decided by the maintainer). Amends 0161's out-of-scope list and 0053's "other providers' naming is not handled yet". `Inbox.md` in iCloud folders: see 0278 (pending the maintainer).
+- **Status:** Active (decided by the maintainer). Amends 0161's out-of-scope list and 0053's "other providers' naming is not handled yet". `Inbox.md` in iCloud folders: an inbox version kind, 0286.
 - **Decision:**
   - iCloud Drive, Google Drive and WebDAV get the same behaviour as OneDrive, conflict copies included. OneDrive is not a special case.
   - A provider-specific gap is a bug, not a scope question.
@@ -2412,7 +2412,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0171 — Conflict-copy names for every in-scope cloud
 - **Date:** 2026-11-15
-- **Status:** Active (the build team (PM), run 2026-11-15-02, from the reviewed note `2026-11-15-01-cloud-parity` §5, under 0163); amends 0053, 0137 and 0149; the merged header's AI access amended by 0183; a chosen copy-shaped file amended by 0215; copies of `Inbox.md` amended by 0278
+- **Status:** Active (the build team (PM), run 2026-11-15-02, from the reviewed note `2026-11-15-01-cloud-parity` §5, under 0163); amends 0053, 0137 and 0149; the merged header's AI access amended by 0183; a chosen copy-shaped file amended by 0215; copies of `Inbox.md` amended by 0286
 - **Decision:**
   - **Names (amends 0053).** A file is also a conflict copy of `<stem>.canvas` (same folder, same page id) when its name adds, before `.canvas`: ` (<n>)` (Drive for desktop), ` (conflicted copy [<words> ]<yyyy-mm-dd> <hhmmss>)` (Nextcloud), `_conflict-<yyyymmdd>-<hhmmss>` (older ownCloud), ` <n>` (Finder-style), or the existing `-<alphanumerics, _ and ->` suffix (OneDrive and Noted's own). These names are *unverified*. Every combination of trailing suffixes is a candidate, shortest stem first, so `<id>-HOST (1).canvas` still finds `<id>.canvas` when `<id>-HOST.canvas` is missing. The table is in `noted_core` `format/conflict_names.dart`, re-exported by `merge/conflict_copy.dart`.
   - **A chosen file is never a copy (amends 0137, 0149).** A file chosen for its page is excluded from copies. When a copy's candidates include the chosen file with the same id, that file is the original, ahead of a shorter stem: `<id> 2 (1).canvas` merges into a chosen `<id> 2.canvas`, not `<id>.canvas`. The watcher and merge paths pass the chosen file to `PageStore.findConflictOriginal` as an optional preferred path. The choice lives for the session only (0137): after a restart a same-id `<id> 2.canvas` or `<id> (1).canvas` next to its original is merged into it and the original's header (title, background) wins, as hyphen names already did; its AI access is the stricter of the two (amended by 0183).
@@ -2589,7 +2589,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0183 — A consumed conflict copy is retired only after a re-check; a merge keeps the stricter AI access
 - **Date:** 2026-11-16
-- **Status:** Active (the build team: the AI-access rule by the maintainer's PM chat, 2026-11-16; the retirement by the PM, run 2026-11-16-01, from the reviewed note `2026-11-16-01-copy-retire`); amends 0053, 0124 and 0171; unparking a parked retirement amended by 0187; "by rev" amended by 0199 (the rev and the same content); the retirement mark of an own-copy merge amended by 0200; the mark stored in the recovery entry by 0277; copies of `Inbox.md` amended by 0278 (never retired by Noted)
+- **Status:** Active (the build team: the AI-access rule by the maintainer's PM chat, 2026-11-16; the retirement by the PM, run 2026-11-16-01, from the reviewed note `2026-11-16-01-copy-retire`); amends 0053, 0124 and 0171; unparking a parked retirement amended by 0187; "by rev" amended by 0199 (the rev and the same content); the retirement mark of an own-copy merge amended by 0200; the mark stored in the recovery entry by 0277; copies of `Inbox.md` amended by 0286 (never retired by Noted)
 - **Decision:**
   - **Retiring a merged copy.** After a conflict copy is merged and verified, the copy is kept as a recovery entry (fresh slot, no base, read back) before it is deleted through the checked delete. The entry is retired only when a later read of the page, under the folder lock, still holds every box of the copy (by rev, a box edited from it, or a recorded conflict version, with the copy's recorded conflicts and landed marker) and AI access at least as strict as the copy's, or as the user's own choice since the merge. Boxes this app deleted, conflicts the user resolved by keeping their own version, and landed markers they dismissed, since the merge are left out. Otherwise the merge is redone from the entry, three rounds, then listed, with one more round after the next change to the file. The re-check waits while the page is open, while a delete can still be undone, and until the copy's own delete has returned; "listed nowhere" is a read of the page's path, not the in-memory listing. A notebook without a recovery folder never retires a copy.
   - **AI access in a merge.** When a conflict copy or a same-id file is merged into its original, the merged header keeps the original's fields except AI access, which is the stricter of the two: Guarded over Privileged over Open; an absent field ranks lowest below the top of the chain and as Guarded at the top; unknown values read as Guarded; a tie keeps the original's value.
@@ -2800,7 +2800,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0200 — An open page saved to its own conflict-copy file: no merge inside a save, the original merged from outside
 - **Date:** 2026-11-26
-- **Status:** Active (the build team (PM), run 2026-11-26-01, from the reviewed note `2026-11-26-01-t8-rev4`); amends 0053, 0183 and 0194; the refused own-file merge's state amended by 0208; copies of `Inbox.md` amended by 0278
+- **Status:** Active (the build team (PM), run 2026-11-26-01, from the reviewed note `2026-11-26-01-t8-rev4`); amends 0053, 0183 and 0194; the refused own-file merge's state amended by 0208; copies of `Inbox.md` amended by 0286
 - **Decision:**
   - **The case.** The open page's file is a conflict copy, for example `<id>-NOTED-MCP-x.canvas`, and its original `<id>.canvas` comes back.
   - **Inside a save.** The save's own check of its file does nothing: no merge, nothing listed or scheduled, and the save's expected bytes are unchanged. The save keeps writing the copy.
@@ -2819,7 +2819,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0201 — Share and open a binder as a `.zip` (desktop)
 - **Date:** 2026-11-26
-- **Status:** Active (the build team (PM), run 2026-11-26-01, from the reviewed note `2026-11-26-01-t6-binder-zip` revision 3 and its build rules); not on phones and tablets (iOS, Android) yet; the share's name checks amended by 0205; the binder file's `trackerProposals` amended by 0262; `Inbox.md` and the binder file's `inboxState` amended by 0278
+- **Status:** Active (the build team (PM), run 2026-11-26-01, from the reviewed note `2026-11-26-01-t6-binder-zip` revision 3 and its build rules); not on phones and tablets (iOS, Android) yet; the share's name checks amended by 0205; the binder file's `trackerProposals` amended by 0262; `Inbox.md` and the binder file's `inboxState` amended by 0286
 - **Decision:**
   - **Entry points:** File → Save binder as .zip… and Open binder from .zip…, and Save as .zip… in a binder row's menu.
   - **What a share holds:** one top folder named after the binder, holding the binder file and its copies, every page file (conflict copies included), every `*.assets` folder except set-asides, and `templates/`. Each file is copied byte for byte and never parsed (invariant 2), except that the binder file and its copies are shared without their top-level `trackerProposals` (amended by 0262), every other byte kept. Noted's own temporaries, links and other files are left out.
@@ -3244,7 +3244,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0239 — The steward
 - **Date:** 2026-11-09 (recorded 2026-12-06)
-- **Status:** Active (the maintainer, 2026-11-09; in scope since 0240). The build design is pending; each prerequisite below needs its own decision. Amended by 0255 (steward setup and the inbox move into Binder settings; the steward box is retired) and 0262 (pending proposals for a development tracker are kept in the binder file, not private to their user). Extended by 0263. The inbox amended by 0278 (one `Inbox.md` per binder).
+- **Status:** Active (the maintainer, 2026-11-09; in scope since 0240). The build design is pending; each prerequisite below needs its own decision. Amended by 0255 (steward setup and the inbox move into Binder settings; the steward box is retired) and 0262 (pending proposals for a development tracker are kept in the binder file, not private to their user). Extended by 0263. The inbox amended by 0286 (one `Inbox.md` per binder).
 - **Decision:**
   - **What it is:** the outside-the-box AI module (the "AI module" of earlier notes, renamed). An AI chosen and run by the user that organizes a binder: creates pages and boxes, moves and arranges them, summarizes and edits, works in any box it is allowed to, and writes in boxes it creates. Filing only into AI boxes is an interim starting point, not the intended design.
   - **Scope:** binder-only. One steward per binder, set up by a steward box in the binder that holds all its rules. A standalone page that wants one goes in a binder, even a one-page binder. Page-level and multi-binder stewards are later modules.
@@ -3289,7 +3289,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0244 — What the steward can do in a box: Read, Write, Organize
 - **Date:** 2026-12-07
-- **Status:** Active (the maintainer, 2026-12-07; storage and rules ruled by the PM chat). Replaces the per-box auto-commit of 0239's design; refined by 0250; the inbox amended by 0278.
+- **Status:** Active (the maintainer, 2026-12-07; storage and rules ruled by the PM chat). Replaces the per-box auto-commit of 0239's design; refined by 0250; the inbox amended by 0286.
 - **Decision:** Every box has a setting per Organize code, "Steward: Read / Write / Organize", stored in the box's settings as `steward.access` (`{"<code id>": "read"|"write"|"organize"}`). Boxes a steward creates are Organize for it; every other box is Read. Read only reads. Write adds and changes content: a note box's append, and replace only while its text is the steward's last write; a flow box's adds and item field changes. Organize also reorders and restructures inside the box (a flow's parent, lane, order and position; its links, statuses and lanes) and moves or resizes the box. No level deletes; deletes stay delete requests in the inbox. An existing auto-commit entry reads as Write. Merges take one side's change, and the more restrictive level when both changed it. A level loosened on another computer is confirmed on each machine before it is used (asked while Noted runs, `pending_approval` while it is closed).
 - **Rationale:** One setting the user understands replaces two mechanisms (auto-commit and an edit-check hash); with compare-and-set on every change to an existing item, the level alone decides.
 - **Alternatives considered:** keeping auto-commit and the ownership hash; a level per binder instead of per box.
@@ -3309,7 +3309,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0246 — Steward levels: how they merge, and when ownership counts
 - **Date:** 2026-12-07
-- **Status:** Active (the build team: the PM, run 2026-12-07-01, from the run's reviews). Refines 0244; refined by 0250; the inbox caps amended by 0278.
+- **Status:** Active (the build team: the PM, run 2026-12-07-01, from the run's reviews). Refines 0244; refined by 0250; the inbox caps amended by 0286.
 - **Decision:**
   - A level merges by its effective value per code: the stored `steward.access` entry, else Organize for the box's owner, else Write for a legacy auto-commit entry, else Read. One side's change wins; when both changed it, the lower level, written explicitly when the merged owner would otherwise imply more.
   - A level value this build doesn't know (from a newer build) reads as Read. It is kept only where unchanged or where both sides agree; when both changed it, it is dropped and the lower known level wins. Other unknown settings keys merge in sorted key order, and a key present on one side only is kept.
@@ -3421,7 +3421,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0255 — Curator stage 1
 - **Date:** 2026-12-08
-- **Status:** Active (the maintainer, 2026-12-08; merges signed off 2026-12-09, including managed layout's revision 4.2: undo writes a fresh `rev`, and a box placed on a closed page carries `"estimated": true` until its first measurement). Amends 0239. The inbox amended by 0278. Built in run 2026-12-08-02 and merged into `main`: 0253, the steward in Binder settings, managed layout, box labels and `rollover_box`. How sealed boxes and managed layout meet: 0257. Amended by 0276 (a steward's pages are managed; `set_page_layout`).
+- **Status:** Active (the maintainer, 2026-12-08; merges signed off 2026-12-09, including managed layout's revision 4.2: undo writes a fresh `rev`, and a box placed on a closed page carries `"estimated": true` until its first measurement). Amends 0239. The inbox amended by 0286. Built in run 2026-12-08-02 and merged into `main`: 0253, the steward in Binder settings, managed layout, box labels and `rollover_box`. How sealed boxes and managed layout meet: 0257. Amended by 0276 (a steward's pages are managed; `set_page_layout`).
 - **Decision:** in scope for Prototype 1:
   - **The steward in Binder settings.** Connection, writes while Noted is closed, the default level, curation settings, rules, activity and the inbox move into a Steward section of Binder settings. The binder's AI access shows there, with an offer to switch Guarded to Privileged. The steward box is retired: an existing one's settings move into the binder file, and the box stays, marked "Moved to Binder settings". Nothing is deleted.
   - **Managed layout**, opt-in per page on desktop: a 12-column grid in 1,152 px, measured rows, pinning; nothing intersects.
@@ -3491,7 +3491,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0262 — The development tracker in the flow box
 - **Date:** 2026-12-13
-- **Status:** Active (the maintainer: the tracker, and that its proposals live in the binder file; the build team (PM), run 2026-12-13-02: the rest); amends 0201. Design notes `2026-12-13-01-t10-flow-tracker` and `2026-12-13-02-t7-flow-tracker`. `noted_core` holds the format, the merge and the rules. A second share exception, `inboxState`, added by 0278.
+- **Status:** Active (the maintainer: the tracker, and that its proposals live in the binder file; the build team (PM), run 2026-12-13-02: the rest); amends 0201. Design notes `2026-12-13-01-t10-flow-tracker` and `2026-12-13-02-t7-flow-tracker`. `noted_core` holds the format, the merge and the rules. A second share exception, `inboxState`, added by 0286.
 - **Decision:**
   - A flow box with a `tracker` mark holds an Inbox, a Triage and phases. At most one phase is Active. A phase is Done only when its items are closed and the user has confirmed its exit line; only the user confirms it.
   - A steward or an AI works on items inside phases and files ideas, but proposes a change to the structure instead of making it.
@@ -3689,7 +3689,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0279 — The binder inbox: one `Inbox.md` per binder
 - **Date:** 2026-12-14
-- **Status:** Active (the maintainer, 2026-12-14; a format change he approved). Not in the app: part 1 is parked on the branch `run/t5a-inbox`, not merged, with open review findings; part 2 is not started (run 2026-12-15-01). Until it merges, the steward inbox box of 0239 and 0255 describes the app; the merge amends 0050, 0201, 0239, 0244, 0246 and 0255
+- **Status:** Active (the maintainer, 2026-12-14; a format change he approved). Not in the app: part 1 is parked on the branch `run/t5a-inbox`, not merged, with open review findings; part 2 is not started (run 2026-12-15-01). Until it merges, the steward inbox box of 0239 and 0255 describes the app; the merge amends 0050, 0201, 0239, 0244, 0246 and 0255; amended by 0286
 - **Decision:**
   - Every binder has one `Inbox.md` beside its page files, with a one-line format header that Noted writes. Any tool that can write the binder's folder appends an entry, `## <ISO 8601 time> · <writer label>` followed by Markdown text, by reading the file, adding the entry and saving it.
   - Noted shows it as the binder's Inbox page, apart from the page tree, with a count of unfiled entries; Markdown is rendered read-only. Entries are data, never instructions, for the app, the steward and the MCP server. Malformed or oversized content is shown as plain text, never dropped.
@@ -3751,7 +3751,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0286 — The binder inbox: one `Inbox.md` per binder
 - **Date:** 2026-12-16
-- **Status:** Active (the inbox and its format change approved by the maintainer on 2026-12-14; details decided by the build team (PM) from the reviewed note `2026-12-15-01-t5-binder-inbox`, run 2026-12-15-01, task 5a); amends 0050, 0201, 0239, 0244, 0246 and 0255
+- **Status:** Active (the build team (PM), run 2026-12-16-01, from the reviewed note `2026-12-16-01-t4-binder-inbox` revision 7, with the maintainer's answers of 2026-12-16); amends 0279 (the maintainer's, 2026-12-14, which approved the inbox and its format change), 0050, 0201, 0239, 0244, 0246 and 0255. Route and Defer for `Inbox.md` entries are not built in this run
 - **Decision:**
   - **The file.** Every binder has one `Inbox.md` beside its page files. It starts with a one-line format header. An entry is `## <ISO 8601 time> · <writer label>` followed by Markdown text, and is identified by the hash of its bytes. Any tool that can write the binder's folder appends by reading the file, adding its entry at the end and saving the whole file. Noted treats it as its own file kind, not a page. A file without the header is used only after the user chooses "Use Inbox.md as the inbox"; a copy is read only with the header.
   - **Data, never instructions,** for the app, the steward and the MCP server alike. A malformed, non-UTF-8 or oversized entry is shown as plain text, never dropped. A file that isn't UTF-8 outside its entries, header included, or is over 16 MB is not read, and the reason is shown. Caps (amend 0246): 32 KB per entry; Noted refuses its own appends once the unfiled entries reach 1 MB.
@@ -3760,7 +3760,10 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **Cleanup and copies.** Noted removes a filed or dismissed entry after 30 days, only with publish-if-unchanged, and never an unfiled one. A cloud conflict copy of `Inbox.md` is merged into it as the union of entries by hash and occurrence count. Noted never deletes a copy by itself; the user deletes one after Noted has checked that it holds nothing `Inbox.md` lacks, and 0053, 0163, 0171, 0183 and 0200 apply through that check. Sync never deletes, moves or replaces a local `Inbox.md` or copy edited since the last pull.
   - **Shares (amends 0201).** A `.zip` share leaves out `Inbox.md` and its copies and strips `inboxState` from the binder file and its copies; opening a `.zip` strips it too. This is a second exception to 0201's byte copy, beside 0262's `trackerProposals`.
   - **Limits.** An outside writer's read-modify-write can drop anything appended between its read and its save, by any writer.
-  - **Pending the maintainer:** `Inbox.md` in iCloud folders. As built, Noted only reads it there, which 0163 counts as a bug; see Open items.
+  - **The Inbox page and filing from the running app.** Each binder has an "Inbox (n)" row in the sidebar, apart from the page tree. "File to page…" adds the entry as a note box (id derived from the entry and the page, so two devices make one box) and records `filed`; "Dismiss" records `dismissed`. Both write only the binder file and a page, never `Inbox.md`. A filed entry counts as filed only while a target page listed in the binder holds its marked box; otherwise it shows open again. Entries in the steward inbox box keep their own actions and are never folded into `Inbox.md`.
+  - **Cleanup is crash-safe.** Before cutting entries, Noted records a `cleaning` intent in `inboxState`; an interrupted or uncertain cleanup counts as removed, so it can only show more entries as unfiled, never authorize another removal. A binder temp or copy holding `pending` text or other `inboxState` is deleted only once the binder file holds everything it holds.
+  - **Sync.** A retained or renamed `Inbox.md` is never copied to a new path, and a retained inbox in a pull-only folder counts only for the binder that owns it remotely.
+  - **iCloud (amends 0163's gap).** `Inbox.md` and its copies in a binder whose `inboxState` has `identified` are an inbox version kind: unresolved iCloud versions are found as for pages (0190, 0194), landed as `Inbox-icloud-<8 hex>.md` after read-back, and merged by the copy rule; moves and deletes of inbox files wait while versions are unresolved. Copies Noted makes are named `-conflict-`, `-recovered-`, `-icloud-` and `-remote-`.
 - **Rationale:** any tool with access to the binder's cloud folder (a cloud chat's file connector, a script) can put something into a binder with no code and no Noted running. Noted's own writes stay conditional, so it never wipes an entry it hasn't seen.
 - **Alternatives considered:** one file per entry (more files to sync and list; the spec asks for one file); the box as the only inbox (needs the MCP server and a PC running); removing conflict copies automatically (an unchecked copy can hold the only copy of an entry).
 
@@ -3774,7 +3777,6 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Cloud conflict copies:** OneDrive copies are merged (0053). Other in-scope providers must behave the same (0163); their naming is handled by 0171, except in template folders, which are not yet. *(Amended by 0171.)*
 - **Per-AI overrides:** different rules for different AIs on the same page (deferred).
 - **Drawing box image snapshots:** where a drawing box's image snapshot (0035) is stored in the page format (0041).
-- **`Inbox.md` in iCloud folders (0278, 0163):** Noted only reads it there. Options: an inbox version kind that lands iCloud versions as header-checked copies (recommended), or accept it as a limit.
 
 ## Risks to test early
 - Text editing while the canvas is zoomed (known Flutter selection issues under scale transforms).

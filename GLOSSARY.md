@@ -36,8 +36,8 @@ One entry per project term, with the decisions that define it. Use these terms i
 - **AI link:** the local connection between the MCP server and the running app; `ai-link/3` checks the app with a challenge-response before any code is sent. (0110, 0225)
 - **Steward:** an AI the user runs from outside Noted that organizes one binder: creates, moves and edits pages and boxes within the Organize permission its binder's steward settings grant, including while Noted is closed. One per binder; personal to each user; set up in Binder settings. The steward box is retired: an existing one is migrated into the binder file and shows "Moved to Binder settings". *Being built.* (0239, 0241)
 - **Steward level:** what a steward may do in one box: Read, Write or Organize; never delete. Stored per Organize code in the box's settings; confirmed per machine when loosened elsewhere. (0244) Levels apply to note, flow and AI boxes only (0249, 0250).
-- **Inbox:** a binder's one `Inbox.md`, beside its page files. Any tool that can write the folder appends entries (`## <time> · <writer>` and Markdown text). Noted files or dismisses them, keyed by the entry's hash, in the binder file's `inboxState`. With Noted closed, the steward's closed writes go to its steward inbox box, and `read_inbox` shows both. (0278)
-- **Pending append:** an entry Noted wrote to `Inbox.md` but hasn't yet seen in the file, kept in `inboxState` so a lost race doesn't lose it. (0278)
+- **Inbox:** a binder's one `Inbox.md`, beside its page files. Any tool that can write the folder appends entries (`## <time> · <writer>` and Markdown text). Noted files or dismisses them, keyed by the entry's hash, in the binder file's `inboxState`. With Noted closed, the steward's closed writes go to its steward inbox box, and `read_inbox` shows both. (0286)
+- **Pending append:** an entry Noted wrote to `Inbox.md` but hasn't yet seen in the file, kept in `inboxState` so a lost race doesn't lose it. (0286)
 
 ## Encryption
 
