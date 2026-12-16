@@ -87,6 +87,32 @@ void main() {
     ),
   );
 
+  // While Noted runs, add_inbox_entry writes Inbox.md (binder inbox design, R-4);
+  // these tests are about the steward inbox box, so they put the entry in it.
+  Future<AiLinkResponse> boxAdd(String code, Map<String, Object?> args) async {
+    final inbox = boxOf(stewardInboxTypeId)!;
+    final c = nb.current!;
+    final live = nb.modules.codecs.resolve(c.page.node(inbox)! as BoxRecord) as LiveBox;
+    final id = newId();
+    c.replaceBoxData({
+      inbox: (live.data! as StewardInboxData).withEntry(
+        StewardEntry.bySteward(
+          id: id,
+          code: parseAiToken(code)!.id,
+          label: 'Mine',
+          text: args['text']! as String,
+          type: args['type'] as String? ?? 'finding',
+          commitment: 'none',
+          reason: '',
+          source: '',
+          created: DateTime.now(),
+        ),
+      ),
+    });
+    await nb.flush();
+    return AiLinkStewardDone({'entry': id});
+  }
+
   // A steward box, as an older build left it: two codes (one revoked), closed
   // writes on and rules.
   Future<(String box, String k1, String k2)> olderBox() async {
@@ -620,7 +646,7 @@ void main() {
   group('the inbox', () {
     Future<(String code, String entry, String note)> withEntry() async {
       final code = await connected();
-      final r = await tool(code, 'add_inbox_entry', {
+      final r = await boxAdd(code, {
         'text': '# Decision\nShip on Friday.',
         'type': 'decision',
       });
@@ -924,7 +950,7 @@ void main() {
         );
         final r = await io(
           t,
-          () => tool(code, 'add_inbox_entry', {
+          () => boxAdd(code, {
             'text': '# Decision\nShip on **Friday**.',
             'type': 'decision',
           }),

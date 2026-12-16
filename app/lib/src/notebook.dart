@@ -12646,6 +12646,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Binder? topBinder() => hitPage != null ? _aiBinderOf(hitPage) : (hitSection == null ? null : _aiBinderFor(hitSection));
     final inboxes = await _binderBoxesOf(binder, stewardInboxTypeId);
     final inbox = inboxes.isEmpty ? null : inboxes.single;
+    // While running, the inbox is Inbox.md (design R-4): an add, a delete request
+    // and an update of an md-<H> entry never need a steward inbox box.
+    final inboxMd = hit.binderPath != null && inboxMdOp(op, args);
     final pageArg = str('page_id');
     final parentArg = str('parent_id');
     // The pages the job touches, and those that must stay reachable.
@@ -12655,9 +12658,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       case 'add_inbox_entry':
       case 'update_inbox_entry':
       case 'request_delete':
-        if (inbox == null) return AiLinkResponse.error(AiLinkCode.noBox, 'This binder has no steward inbox.');
+        if (!inboxMd && inbox == null) return AiLinkResponse.error(AiLinkCode.noBox, 'This binder has no steward inbox.');
         if (pageArg != null) targets.add(pageArg);
-        declared = {inbox.$1, ...targets};
+        declared = {?inbox?.$1, ...targets};
       case 'create_page':
         if (parentArg != null) targets.add(parentArg);
         declared = {...targets};
@@ -12767,6 +12770,34 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return null;
     }
 
+    if (inboxMd) {
+      // Inbox.md ops run outside the job queue (their own per-binder order). The
+      // authority is checked here and again right before each write.
+      final again = await aiFindStewardCode(hit.code.id);
+      if (again == null || again.blocked != null || again.data.revoked.contains(hit.code.id) || (again.box?.isConflicted ?? false)) {
+        return AiLinkResponse.error(AiLinkCode.badCode);
+      }
+      AiLinkCode? checkInbox() {
+        final r = recheck();
+        if (r != null) return r;
+        if (hit.code.toAiCode().isExpired(DateTime.now())) return AiLinkCode.expired;
+        if (hit.inFile) {
+          final held = _stewardStillHolds(hit);
+          if (held != null) return held;
+        }
+        for (final id in writes) {
+          if (_deleteHolds(id)) return AiLinkCode.noBox;
+        }
+        for (final id in targets) {
+          if (!_stewardReaches(id, binder)) return AiLinkCode.noBox;
+        }
+        return null;
+      }
+
+      final denied = checkInbox();
+      if (denied != null) return AiLinkResponse.error(denied);
+      return inboxStewardOp(op, args, hit, hit.binderPath!, checkInbox);
+    }
     _stewardJobs.add(writes);
     final failures = {for (final id in writes) id: _saveFailures[id] ?? 0};
     var jobRan = false;
@@ -13880,6 +13911,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       case 'add_inbox_entry':
       case 'request_delete':
       case 'update_inbox_entry':
+        // An Inbox.md op is routed before the job: nothing here publishes after a binder-file write.
+        assert(hit.binderPath == null || !inboxMdOp(op, args), 'an Inbox.md op never runs in the steward job');
         final (inboxPage, inboxBox) = inbox!;
         final String id;
         StewardInboxData? Function(StewardInboxData d) change;

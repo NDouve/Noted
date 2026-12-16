@@ -73,6 +73,34 @@ void main() {
   Future<AiLinkResponse> tool(String code, String op, [Map<String, Object?> args = const {}]) =>
       nb.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: op, args: args));
 
+  // While Noted runs, add_inbox_entry and request_delete write Inbox.md (binder
+  // inbox design, R-4), so tests of the steward inbox box's own behaviour put
+  // their entries in it directly, as the steward's op used to.
+  Future<AiLinkResponse> boxAdd(String code, String op, Map<String, Object?> args) async {
+    final inbox = boxOf(stewardInboxTypeId)!;
+    final c = nb.current!;
+    final live = nb.modules.codecs.resolve(c.page.node(inbox)! as BoxRecord) as LiveBox;
+    final isDelete = op == 'request_delete';
+    final id = newId();
+    c.replaceBoxData({
+      inbox: (live.data! as StewardInboxData).withEntry(
+        StewardEntry.bySteward(
+          id: id,
+          code: parseAiToken(code)!.id,
+          label: 'Mine',
+          text: isDelete ? (args['reason'] as String? ?? '') : (args['text'] as String? ?? ''),
+          type: isDelete ? 'delete_request' : (args['type'] as String? ?? 'finding'),
+          commitment: 'none',
+          reason: args['reason'] as String? ?? '',
+          source: isDelete ? 'page:${args['page_id']}${args['box_id'] == null ? '' : ' box:${args['box_id']}'}' : (args['source'] as String? ?? ''),
+          created: DateTime.now(),
+        ),
+      ),
+    });
+    await nb.flush();
+    return AiLinkStewardDone({'entry': id});
+  }
+
   // A steward box as an older build left it, with one live code; its token.
   Future<(String box, String token)> olderBox() async {
     await nb.insertSteward();
@@ -137,7 +165,7 @@ void main() {
   group('Codex R-1: Keep this one', () {
     test('the other inbox changing during the kept box\'s write keeps both, and the new entry', () async {
       final code = await nb.connectBinderSteward(binderPath, 'Mine');
-      expect((await tool(code, 'add_inbox_entry', {'text': 'First', 'type': 'finding'})).ok, isTrue);
+      expect((await boxAdd(code, 'add_inbox_entry', {'text': 'First', 'type': 'finding'})).ok, isTrue);
       final kept = boxOf(stewardInboxTypeId)!;
       final away = await nb.createPage(binderPath: binderPath);
       await nb.open(home);
@@ -185,7 +213,7 @@ void main() {
 
     test('File\'s marker search skips note boxes where notes are off', () async {
       final code = await nb.connectBinderSteward(binderPath, 'Mine');
-      expect((await tool(code, 'add_inbox_entry', {'text': 'Entry', 'type': 'finding'})).ok, isTrue);
+      expect((await boxAdd(code, 'add_inbox_entry', {'text': 'Entry', 'type': 'finding'})).ok, isTrue);
       final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single;
       final target = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
       nb.current!.insertBox(target);
@@ -238,7 +266,7 @@ void main() {
       final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
       nb.current!.insertBox(note);
       await nb.flush();
-      final r = await tool(code, 'request_delete', {'page_id': home, 'box_id': note.id, 'reason': 'old'});
+      final r = await boxAdd(code, 'request_delete', {'page_id': home, 'box_id': note.id, 'reason': 'old'});
       expect(r.ok, isTrue, reason: '$r');
       final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single.id;
       final asked = <String>[];
@@ -443,7 +471,7 @@ void main() {
 
     test('Codex R-2: Keep this one with both inboxes on the same page', () async {
       final code = await nb.connectBinderSteward(binderPath, 'Mine');
-      expect((await tool(code, 'add_inbox_entry', {'text': 'First', 'type': 'finding'})).ok, isTrue);
+      expect((await boxAdd(code, 'add_inbox_entry', {'text': 'First', 'type': 'finding'})).ok, isTrue);
       final kept = boxOf(stewardInboxTypeId)!;
       await nb.open(await nb.createPage(binderPath: binderPath));
       await nb.flush();
@@ -458,7 +486,7 @@ void main() {
 
     test('re-reported: an entry kept with older text doesn\'t let the only newer text be deleted', () async {
       final code = await nb.connectBinderSteward(binderPath, 'Mine');
-      expect((await tool(code, 'add_inbox_entry', {'text': 'First', 'type': 'finding'})).ok, isTrue);
+      expect((await boxAdd(code, 'add_inbox_entry', {'text': 'First', 'type': 'finding'})).ok, isTrue);
       final kept = boxOf(stewardInboxTypeId)!;
       final away = await nb.createPage(binderPath: binderPath);
       await nb.open(await nb.createPage(binderPath: binderPath));
@@ -563,7 +591,7 @@ void main() {
 
       test('an entry added over the link', () async {
         final code = await withInbox();
-        expect((await tool(code, 'add_inbox_entry', {'text': 'Linked', 'type': 'finding'})).ok, isTrue);
+        expect((await boxAdd(code, 'add_inbox_entry', {'text': 'Linked', 'type': 'finding'})).ok, isTrue);
         await until(() => nb.stewardBadgeOf(binderPath).count == 1);
         expect(nb.stewardBadgeOf(binderPath).count, 1);
       });
@@ -587,7 +615,7 @@ void main() {
 
       test('a deferral that runs out', () async {
         final code = await withInbox();
-        expect((await tool(code, 'add_inbox_entry', {'text': 'Later', 'type': 'finding'})).ok, isTrue);
+        expect((await boxAdd(code, 'add_inbox_entry', {'text': 'Later', 'type': 'finding'})).ok, isTrue);
         await nb.stewardView(binderPath);
         final id = nb.stewardViewOf(binderPath)!.inbox!.data.entries.single.id;
         await nb.deferStewardEntry(binderPath, id, DateTime.now().add(const Duration(milliseconds: 600)));
@@ -698,7 +726,7 @@ void main() {
       await io(t, () => nb.stewardView(binderPath));
       await t.pump();
       expect(find.text('Arrived over the link'), findsNothing);
-      await io(t, () => tool(code, 'add_inbox_entry', {'text': 'Arrived over the link', 'type': 'finding'}));
+      await io(t, () => boxAdd(code, 'add_inbox_entry', {'text': 'Arrived over the link', 'type': 'finding'}));
       for (var i = 0; i < 50 && find.text('Arrived over the link').evaluate().isEmpty; i++) {
         await t.runAsync(() async {
           await realIoPause(20);
@@ -717,7 +745,7 @@ void main() {
       final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
       nb.current!.insertBox(note);
       await io(t, () => nb.flush());
-      await io(t, () => tool(code, 'request_delete', {'page_id': home, 'box_id': note.id, 'reason': 'old'}));
+      await io(t, () => boxAdd(code, 'request_delete', {'page_id': home, 'box_id': note.id, 'reason': 'old'}));
       final view = (await io(t, () => nb.stewardView(binderPath, settle: false)))!;
       final entry = view.inbox!.data.entries.single.id;
       await t.pumpWidget(MaterialApp(home: Scaffold(body: SettingsPanel.binder(notebook: nb, binderPath: binderPath))));

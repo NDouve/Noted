@@ -125,6 +125,18 @@ final class InboxPageData {
   int get unfiledCount => items.where((i) => i.unfiled > 0).length;
 }
 
+/// A refusal of an inbox write the steward's answer follows: [busy] is
+/// "try again later", otherwise the inbox can't take entries until the user acts.
+class InboxRefused extends NotebookException {
+  const InboxRefused(super.message) : busy = false;
+  const InboxRefused.busy() : busy = true, super(inboxBusyText);
+
+  final bool busy;
+}
+
+/// What a steward is told when the inbox can't be written now.
+const String inboxBusyText = "The inbox can't be written now. Try again later.";
+
 /// What an append said.
 enum InboxAppendResult { appended, alreadyThere }
 
@@ -558,35 +570,34 @@ extension NotebookInbox on Notebook {
     return _inboxAppendText(binderPath, entryText);
   }
 
-  Future<InboxAppendResult> _inboxAppendText(String binderPath, String entryText) async {
+  Future<InboxAppendResult> _inboxAppendText(String binderPath, String entryText, {bool steward = false}) async {
     final bs = await _inboxBinderStates(binderPath);
-    if (!bs.ok) throw const NotebookException("The binder file can't be read now.");
-    if (bs.state.newerFormat) throw const NotebookException('Inbox.md is from a newer Noted. Update Noted.');
+    if (!bs.ok) throw const InboxRefused.busy();
+    if (bs.state.newerFormat) throw const InboxRefused('Inbox.md is from a newer Noted. Update Noted.');
     final data = await _inboxReadNow(binderPath);
     if (data.headerless) {
-      throw const NotebookException("This binder's Inbox.md isn't a Noted inbox. Choose 'Use Inbox.md as the inbox' in Noted.");
+      throw const InboxRefused("This binder's Inbox.md isn't a Noted inbox. Choose 'Use Inbox.md as the inbox' in Noted.");
     }
-    if (data.newerFormat) throw const NotebookException('Inbox.md is from a newer Noted. Update Noted.');
+    if (data.newerFormat) throw const InboxRefused('Inbox.md is from a newer Noted. Update Noted.');
     if (data.problems.any((p) => p.startsWith('$inboxFileName:'))) {
-      throw NotebookException(data.problems.firstWhere((p) => p.startsWith('$inboxFileName:')).substring(inboxFileName.length + 2));
+      throw InboxRefused(data.problems.firstWhere((p) => p.startsWith('$inboxFileName:')).substring(inboxFileName.length + 2));
     }
-    if (data.full) throw const NotebookException(inboxFullText);
-    if (!data.exists) throw const NotebookException("The inbox can't be written now. Try again later.");
+    if (data.full) throw const InboxRefused(inboxFullText);
+    if (!data.exists || data.busy != null) throw const InboxRefused.busy();
     final parsed = parseInboxEntries(utf8.encode(entryText));
     if (parsed == null || parsed.length != 1 || parsed.single.pseudo) throw const NotebookException("That isn't an inbox entry.");
     final h = parsed.single.hash;
     final path = _inboxPath(binderPath);
     for (var attempt = 0; attempt < 5; attempt++) {
       final r = await _read(path);
-      if (r is! StoredBytes) throw const NotebookException("The inbox can't be written now. Try again later.");
+      if (r is! StoredBytes) throw const InboxRefused.busy();
       final before = InboxFile.parse(r.bytes, adopted: bs.state.adopted);
-      if (before.problem != null) throw const NotebookException("The inbox can't be written now. Try again later.");
+      if (before.problem != null) throw const InboxRefused.busy();
       final have = before.counts[h] ?? 0;
       final want = have + 1;
       final ap = inboxAppend(r.bytes, entryText);
       if (ap == null) throw const NotebookException("That isn't an inbox entry.");
-      // The intent first: if the file never gets it, the next pass appends it.
-      await _inboxStateWriteOrThrow(binderPath, (st) {
+      Future<void> writePending() => _inboxStateWriteOrThrow(binderPath, (st) {
         final key = '$h:$_inboxDevice';
         final old = st.pending[key];
         return st.copyWith(
@@ -596,9 +607,24 @@ extension NotebookInbox on Notebook {
           },
         );
       });
-      _inboxSeam('pending-written');
+      if (!steward) {
+        // The intent first: if the file never gets it, the next pass appends it.
+        await writePending();
+        _inboxSeam('pending-written');
+      }
       final published = await _inboxPublishBytes(binderPath, r.bytes, [...r.bytes, ...ap.appended]);
       if (published) {
+        if (steward) {
+          // The steward's order: publish, read back, `pending` last (the
+          // answer follows the file; a stale overwrite is re-appended).
+          _inboxSeam('published');
+          _inboxSeam('read-back');
+          try {
+            await writePending();
+          } on Object {
+            // The entry is in the file or the next pass sees it missing.
+          }
+        }
         await _inboxRefreshQuiet(binderPath);
         return InboxAppendResult.appended;
       }
@@ -896,7 +922,9 @@ extension NotebookInbox on Notebook {
 
   /// File to page…: the entry [hash] becomes a note box on page [pageId] of this
   /// binder (E, as the user). Throws when the page can't take it.
-  Future<void> inboxFileToPage(String binderPath, String hash, String pageId) => _inboxSerial(binderPath, () async {
+  Future<void> inboxFileToPage(String binderPath, String hash, String pageId) => _inboxSerial(binderPath, () => _inboxFileLocked(binderPath, hash, pageId));
+
+  Future<void> _inboxFileLocked(String binderPath, String hash, String pageId, {String by = 'user'}) async {
     _stewardWritable(binderPath);
     if (_loc[pageId] != binderPath) throw const NotebookException("That page isn't in this binder.");
     if (isReadOnlyPage(pageId) || disallowedBoxTypesFor(pageId).contains('noted.note')) {
@@ -913,14 +941,138 @@ extension NotebookInbox on Notebook {
       return st.copyWith(
         entries: {
           ...st.entries,
-          hash: rec.copyWith(filing: InboxFiling(pageId, box, by: 'user', c: c, r: r)),
+          hash: rec.copyWith(filing: InboxFiling(pageId, box, by: by, c: c, r: r)),
         },
       );
     });
     _inboxSeam('filing-written');
     await _inboxFinishFiling(binderPath, hash, item.entry, pageId, box, c, r);
     await _inboxRefreshQuiet(binderPath);
-  });
+  }
+
+  // Steward ops while Noted runs (design part 2, "Steward ops while running") -----
+  //
+  // Run outside the steward job queue: the inbox jobs are serialized per binder
+  // and write the binder file and a page through their own paths.
+
+  /// Whether [op] with [args] is an inbox op for `Inbox.md` (an add, a delete
+  /// request, or an update naming an `md-<H>` entry).
+  bool inboxMdOp(String op, Map<String, Object?> args) =>
+      op == 'add_inbox_entry' ||
+      op == 'request_delete' ||
+      (op == 'update_inbox_entry' && args['entry_id'] is String && _inboxHashOfId(args['entry_id']! as String) != null);
+
+  String? _inboxHashOfId(String id) {
+    final prefix = inboxEntryId('');
+    if (!id.startsWith(prefix)) return null;
+    final h = id.substring(prefix.length);
+    return RegExp(r'^[0-9a-f]{32}$').hasMatch(h) ? h : null;
+  }
+
+  /// One steward inbox op on `Inbox.md`. [check] is the authority right before
+  /// each write (null: still allowed).
+  Future<AiLinkResponse> inboxStewardOp(
+    String op,
+    Map<String, Object?> args,
+    StewardHit hit,
+    String binderPath,
+    AiLinkCode? Function() check,
+  ) async {
+    String? str(String k) => args[k] is String ? args[k]! as String : null;
+    AiLinkResponse busy() => AiLinkResponse.error(AiLinkCode.busy, inboxBusyText);
+    try {
+      if (op == 'update_inbox_entry') return await _inboxSerial(binderPath, () => _inboxStewardUpdate(args, hit, binderPath, check));
+      if (op == 'add_inbox_entry' && str('type') == 'delete_request') {
+        return AiLinkResponse.error(AiLinkCode.badRequest, 'Use request_delete to ask for a delete.');
+      }
+      final text = op == 'request_delete' ? (str('reason') ?? '') : (str('text') ?? '');
+      if (text.isEmpty || text.length > stewardEntryMaxChars) {
+        return AiLinkResponse.error(AiLinkCode.badRequest, 'The entry needs text of at most 20,000 characters.');
+      }
+      final boxArg = str('box_id');
+      final body = op == 'request_delete'
+          ? 'Delete request: page ${str('page_id')}${boxArg == null ? '' : ' box $boxArg'}\n\n$text'
+          : text;
+      final tags = op == 'request_delete' ? 'delete_request' : (str('type') ?? 'finding');
+      final label = hit.code.label;
+      return await _inboxSerial(binderPath, () async {
+        _stewardWritable(binderPath);
+        await _inboxCreateIfDue(binderPath);
+        final denied = check();
+        if (denied != null) return AiLinkResponse.error(denied);
+        final entryText = inboxEntryText(time: now(), label: label, body: body, tags: tags);
+        await _inboxAppendText(binderPath, entryText, steward: true);
+        final h = parseInboxEntries(utf8.encode(entryText))!.single.hash;
+        return AiLinkStewardDone({'entry': inboxEntryId(h)});
+      });
+    } on InboxRefused catch (e) {
+      return e.busy ? busy() : AiLinkResponse.error(AiLinkCode.notWritable, e.message);
+    } on NotebookException {
+      return busy();
+    }
+  }
+
+  Future<AiLinkResponse> _inboxStewardUpdate(
+    Map<String, Object?> args,
+    StewardHit hit,
+    String binderPath,
+    AiLinkCode? Function() check,
+  ) async {
+    String? str(String k) => args[k] is String ? args[k]! as String : null;
+    final hash = _inboxHashOfId(str('entry_id') ?? '')!;
+    final status = str('status');
+    if (status != 'filed' && status != 'dismissed') {
+      return AiLinkResponse.error(AiLinkCode.badRequest, 'status must be "filed" or "dismissed".');
+    }
+    _stewardWritable(binderPath);
+    final bs = await _inboxBinderStates(binderPath);
+    if (!bs.ok) return AiLinkResponse.error(AiLinkCode.busy, inboxBusyText);
+    if (bs.state.entries[hash]?.filing?.by == 'user') return AiLinkResponse.error(AiLinkCode.busy, 'The user is filing this entry in Noted.');
+    final data = await _inboxReadNow(binderPath);
+    if (data.busy != null || !data.writable) return AiLinkResponse.error(AiLinkCode.busy, inboxBusyText);
+    final item = data.items.where((i) => i.hash == hash).firstOrNull;
+    if (item == null) return AiLinkResponse.error(AiLinkCode.noBox, 'That entry is no longer in the inbox.');
+    final denied = check();
+    if (denied != null) return AiLinkResponse.error(denied);
+    final id = inboxEntryId(hash);
+    if (status == 'dismissed') {
+      await _inboxMarkHandled(binderPath, hash, item, filed: null);
+      return AiLinkStewardDone({'entry': id});
+    }
+    final page = str('page_id');
+    if (page == null) return AiLinkResponse.error(AiLinkCode.badRequest, 'Filing an entry needs page_id.');
+    if (_loc[page] != binderPath) return AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
+    final box = str('box_id');
+    if (box != null) {
+      // A box id is recorded only once that box is found on that page with the marker.
+      if (!await _inboxBoxHeld(binderPath, page, hash, boxId: box)) {
+        return AiLinkResponse.error(AiLinkCode.noBox, 'That box is not on the page, or does not hold the entry.');
+      }
+      await _inboxMarkHandled(binderPath, hash, item, filed: InboxTarget(page, box));
+      return AiLinkStewardDone({'entry': id, 'box': box});
+    }
+    await _inboxFileLocked(binderPath, hash, page, by: 'steward');
+    return AiLinkStewardDone({'entry': id, 'box': inboxFileBoxId(hash, page)});
+  }
+
+  Future<void> _inboxMarkHandled(String binderPath, String hash, InboxItem item, {required InboxTarget? filed}) async {
+    final c = item.count, r = item.removed;
+    await _inboxStateWriteOrThrow(binderPath, (st) {
+      final rec = st.entries[hash] ?? const InboxRecord(n: 0);
+      return st.copyWith(
+        entries: {
+          ...st.entries,
+          hash: rec.copyWith(
+            status: filed != null || rec.status == 'filed' ? 'filed' : 'dismissed',
+            at: _inboxNowIso(),
+            n: _max(rec.n, r + c),
+            filed: filed == null ? rec.filed : InboxTarget.mergeLists(rec.filed, [filed], firstWins: true),
+          ),
+        },
+      );
+    });
+    await _inboxRefreshQuiet(binderPath);
+  }
 
   // E steps 2 and 3: the box (made if absent, accepted only if it is a marked
   // note box), then the re-read of the saved page, then `filed`.

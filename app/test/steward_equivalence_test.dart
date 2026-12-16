@@ -69,7 +69,9 @@ void main() {
   });
 
   // The ops, in one order, with the ids of what earlier ops made.
-  Future<Map<String, Object?>> sequence(Future<Map<String, Object?>> Function(String op, Map<String, Object?> args) call) async {
+  // [inbox]: the steward inbox box ops. While Noted runs they write Inbox.md (binder
+  // inbox design), so only the closed writer still gives the box bytes.
+  Future<Map<String, Object?>> sequence(Future<Map<String, Object?>> Function(String op, Map<String, Object?> args) call, {bool inbox = false}) async {
     final made = <String, Object?>{};
     final page = (await call('create_page', {'title': 'Fresh'}))['page']! as String;
     made['page'] = page;
@@ -83,9 +85,11 @@ void main() {
     final ai = (await call('create_ai_box', {'page_id': pageA, 'width': 400}))['box']! as String;
     made['ai'] = ai;
     await call('move_box', {'page_id': pageA, 'box_id': ai, 'x': 60.0, 'y': 400.0, 'width': 380.0});
-    final entry = (await call('add_inbox_entry', {'text': 'Found it', 'type': 'finding'}))['entry']! as String;
-    made['entry'] = entry;
-    await call('update_inbox_entry', {'entry_id': entry, 'status': 'filed', 'page_id': pageA});
+    if (inbox) {
+      final entry = (await call('add_inbox_entry', {'text': 'Found it', 'type': 'finding'}))['entry']! as String;
+      made['entry'] = entry;
+      await call('update_inbox_entry', {'entry_id': entry, 'status': 'filed', 'page_id': pageA});
+    }
     // Managed layout (run 2026-12-14-02): two boxes on a free page, the switch,
     // and one box placed again by its area.
     final b1 = (await call('create_box', {'page_id': pageB, 'content': 'b one', 'x': 10.0, 'y': 10.0, 'width': 300.0}))['box']! as String;
@@ -94,7 +98,7 @@ void main() {
     made['b2'] = b2;
     await call('set_page_layout', {'page_id': pageB, 'layout': 'managed'});
     await call('move_box', {'page_id': pageB, 'box_id': b2, 'area': 'side', 'y': 0.0});
-    made['delete'] = (await call('request_delete', {'page_id': pageB, 'reason': 'obsolete'}))['entry']! as String;
+    if (inbox) made['delete'] = (await call('request_delete', {'page_id': pageB, 'reason': 'obsolete'}))['entry']! as String;
     return made;
   }
 
@@ -127,7 +131,7 @@ void main() {
     }
   }
 
-  Future<Map<String, Object?>> viaClosedWriter() async {
+  Future<Map<String, Object?>> viaClosedWriter({bool inbox = false}) async {
     restore();
     final toolbox = NotedToolbox(
       data,
@@ -140,7 +144,7 @@ void main() {
       final out = await toolbox.steward(op, code: code, args: args);
       expect(out.isError, isFalse, reason: '$op: ${out.text}');
       return jsonDecode(out.text) as Map<String, Object?>;
-    });
+    }, inbox: inbox);
   }
 
   test('every write tool: the app with a touched page open, the steward page open, an unrelated page open and the closed writer give the same notebook', () async {
@@ -172,8 +176,17 @@ void main() {
     expect(text, contains('B renamed'));
     expect(text, contains('three'));
     expect(text, contains('noted.ai'), reason: 'the steward-made AI box is in every world');
-    expect(text, contains('delete_request'));
   }, timeout: const Timeout(Duration(minutes: 5)));
+
+  // The closed writer is unchanged (binder inbox design, "Kept"): an add, a
+  // filing and a delete request still write the steward inbox box.
+  test('the closed writer still answers the inbox ops and writes the steward inbox box', () async {
+    final made = await viaClosedWriter(inbox: true);
+    expect(made['entry'], isNotNull);
+    final world = jsonEncode(await _world(data, made));
+    expect(world, contains('Found it'));
+    expect(world, contains('delete_request'));
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('the app started after a closed write shows it, and the code still works', () async {
     final made = await viaClosedWriter();
@@ -377,8 +390,8 @@ Future<Map<String, Object?>> _world(Directory data, Map<String, Object?> made) a
       made['ai']! as String: 'NEWAI',
       made['b1']! as String: 'NEWB1',
       made['b2']! as String: 'NEWB2',
-      made['entry']! as String: 'NEWENTRY',
-      made['delete']! as String: 'NEWDELETE',
+      if (made['entry'] != null) made['entry']! as String: 'NEWENTRY',
+      if (made['delete'] != null) made['delete']! as String: 'NEWDELETE',
     };
     Map<String, Object?> node(PageMeta m) => {
       'id': ids[m.id] ?? m.id,

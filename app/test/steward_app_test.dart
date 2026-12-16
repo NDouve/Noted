@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -269,7 +270,8 @@ void main() {
     awayFile.writeAsStringSync(writePage(awayPage.insertNode(inbox).withMeta(awayPage.meta.withBoxType(stewardInboxTypeId, false))));
     final homeBefore = homeFile.readAsBytesSync();
     final awayBefore = awayFile.readAsBytesSync();
-    final r = await tool(code, 'add_inbox_entry', {'text': 'x', 'type': 'finding'});
+    // A box entry id still takes the steward inbox box's path (an add runs on Inbox.md while Noted runs).
+    final r = await tool(code, 'update_inbox_entry', {'entry_id': 'x', 'status': 'dismissed'});
     expect(r.ok, isFalse, reason: '$r');
     expect(homeFile.readAsBytesSync(), homeBefore);
     expect(awayFile.readAsBytesSync(), awayBefore);
@@ -674,25 +676,25 @@ void main() {
     StewardInboxData inboxData() =>
         (nb.modules.codecs.resolve(nb.current!.page.node(boxOf(stewardInboxTypeId)!)! as BoxRecord) as LiveBox).data! as StewardInboxData;
 
-    test('dismissed and filed entries do not count; an add succeeds beside them', () async {
+    test('dismissed and filed entries do not count: a box entry update still works beside them; an add goes to Inbox.md', () async {
       final code = await connected();
       expect((await tool(code, 'steward_info')).ok, isTrue);
       fill(code, {'a': 'dismissed', 'b': 'filed', 'c': 'dismissed'}, stewardInboxMaxBytes ~/ 2);
       final r = await tool(code, 'add_inbox_entry', {'text': 'one more', 'type': 'finding'});
       expect(r.ok, isTrue, reason: '$r');
-      expect(inboxData().entries, hasLength(4));
+      expect(inboxData().entries, hasLength(3), reason: 'the box is untouched');
+      expect(File('$binderPath/Inbox.md').readAsStringSync(), contains('one more'));
     });
 
-    test('a full inbox refuses an add; dismissing frees it; an oversized inbox takes status updates', () async {
+    test('a full steward inbox box takes status updates, and an add (on Inbox.md) is not held to its cap', () async {
       final code = await connected();
       expect((await tool(code, 'steward_info')).ok, isTrue);
       fill(code, {'a': 'open', 'b': 'open'}, stewardInboxMaxBytes - 100);
-      expect((await tool(code, 'add_inbox_entry', {'text': 'z', 'type': 'finding'})).ok, isFalse);
+      expect((await tool(code, 'add_inbox_entry', {'text': 'z', 'type': 'finding'})).ok, isTrue);
       final first = await tool(code, 'update_inbox_entry', {'entry_id': 'a', 'status': 'dismissed'});
       expect(first.ok, isTrue, reason: '$first');
       final second = await tool(code, 'update_inbox_entry', {'entry_id': 'b', 'status': 'dismissed'});
       expect(second.ok, isTrue, reason: '$second');
-      expect((await tool(code, 'add_inbox_entry', {'text': 'z', 'type': 'finding'})).ok, isTrue);
     });
 
     test('the user can add an entry beside a long filed history', () async {
@@ -741,13 +743,12 @@ void main() {
       await expectLater(nb.deleteRequestedBySteward(inbox, 'forged', ''), throwsA(isA<NotebookException>()));
       expect(asked, isEmpty);
       expect(nb.pageTitleOf(guarded), isNotNull);
-      // A real request for a reachable page: the page list's flow is asked.
+      // While Noted runs a real request is an Inbox.md entry (no Delete action there); the box has only the forged one.
       expect((await tool(code, 'request_delete', {'page_id': open, 'reason': 'empty'})).ok, isTrue);
+      expect(File('$binderPath/Inbox.md').readAsStringSync(), contains('Delete request: page $open'));
       final entry = (nb.modules.codecs.resolve(nb.current!.page.node(inbox)! as BoxRecord) as LiveBox).data! as StewardInboxData;
-      final request = entry.entries.firstWhere((e) => e.type == 'delete_request' && e.id != 'forged');
-      expect(nb.stewardDeleteTarget(inbox, request.id).box, isNull);
-      await nb.deleteRequestedBySteward(inbox, request.id, '');
-      expect(asked, [open]);
+      expect(entry.entries.where((e) => e.type == 'delete_request'), hasLength(1));
+      expect(asked, isEmpty);
     });
   });
 
@@ -777,6 +778,144 @@ void main() {
     c.applyExternal(c.page.replaceNode(stw.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)])));
     await nb.flush();
     expect((await read()).ok, isFalse);
+  });
+
+  // The steward's ops on Inbox.md while Noted runs (binder inbox design, part 2,
+  // R-4 and "Steward ops while running").
+  group('Inbox.md ops while Noted runs', () {
+    File inboxMd() => File('$binderPath/Inbox.md');
+    File binderJson() => File('$binderPath/$binderFileName');
+    InboxState inboxState() => Binder.parse(binderJson().readAsStringSync()).inboxState;
+    String entryOf(String time, String body) => '## $time · Other\n\n$body\n';
+    String idOf(String text) => inboxEntryId(parseInboxEntries(utf8.encode(text))!.single.hash);
+
+    Future<(String, String)> withEntry(String body) async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.inboxPass(binderPath);
+      final text = entryOf('2026-12-15T09:00:00Z', body);
+      final f = inboxMd();
+      f.writeAsStringSync('${f.readAsStringSync()}\n$text');
+      return (code, text);
+    }
+
+    test('R-4: a running add writes Inbox.md, the steward inbox box keeps its bytes, and no inbox box is needed', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.flush();
+      final boxBefore = (nb.current!.page.node(boxOf(stewardInboxTypeId)!)! as BoxRecord).toRaw().text;
+      final r = await tool(code, 'add_inbox_entry', {'text': 'Found a thing', 'type': 'finding'});
+      expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+      expect(inboxMd().readAsStringSync(), contains('Found a thing'));
+      expect((nb.current!.page.node(boxOf(stewardInboxTypeId)!)! as BoxRecord).toRaw().text, boxBefore);
+      // No inbox box: the add and a dismiss of an md entry still work.
+      nb.current!.delete(boxOf(stewardInboxTypeId)!);
+      await nb.flush();
+      expect((await tool(code, 'add_inbox_entry', {'text': 'Second', 'type': 'finding'})).ok, isTrue);
+    });
+
+    test('R-4: a running dismiss and filing of md-<H> succeed, filing makes the marked box with the derived id', () async {
+      final (code, text) = await withEntry('Sort me out');
+      final id = idOf(text);
+      final dismissed = await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'dismissed'});
+      expect(dismissed.ok, isTrue, reason: '$dismissed');
+      expect(inboxState().record(id.substring(3))!.status, 'dismissed');
+      final filed = await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'filed', 'page_id': nb.currentId});
+      expect(filed.ok, isTrue, reason: '$filed');
+      final rec = inboxState().record(id.substring(3))!;
+      expect(rec.status, 'filed');
+      expect(rec.filed.single.box, inboxFileBoxId(id.substring(3), nb.currentId!));
+    });
+
+    test('a box_id is recorded only once that box is found on that page with the marker', () async {
+      final (code, text) = await withEntry('Needs a box');
+      final id = idOf(text);
+      final missing = await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'filed', 'page_id': nb.currentId, 'box_id': 'nope'});
+      expect((missing as AiLinkError).code, AiLinkCode.noBox);
+      expect(inboxState().record(id.substring(3))?.filed ?? const [], isEmpty);
+      final made = await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'filed', 'page_id': nb.currentId});
+      final box = (made as AiLinkStewardDone).result['box']! as String;
+      final again = await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'filed', 'page_id': nb.currentId, 'box_id': box});
+      expect(again.ok, isTrue, reason: '$again');
+    });
+
+    test('a user filing in progress answers busy to a steward update', () async {
+      final (code, text) = await withEntry('Mid-filing');
+      final id = idOf(text);
+      nb.inboxSeamForTest = (s) {
+        if (s == 'filing-written') throw StateError('kill');
+      };
+      await expectLater(nb.inboxFileToPage(binderPath, id.substring(3), nb.currentId!), throwsStateError);
+      nb.inboxSeamForTest = null;
+      final r = await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'dismissed'});
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+    });
+
+    test('the steward order: publish, read back, then pending last', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.inboxPass(binderPath);
+      final seen = <String>[];
+      nb.inboxSeamForTest = (s) {
+        seen.add(s);
+        if (s == 'published') {
+          expect(inboxMd().readAsStringSync(), contains('Ordered'));
+          expect(inboxState().pending, isEmpty, reason: 'pending is written last');
+        }
+      };
+      expect((await tool(code, 'add_inbox_entry', {'text': 'Ordered', 'type': 'finding'})).ok, isTrue);
+      nb.inboxSeamForTest = null;
+      expect(seen, ['published', 'read-back']);
+      expect(inboxState().pending, isNotEmpty);
+    });
+
+    test('no usable Inbox.md: each answer and its text (reviewer 8)', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.inboxPass(binderPath);
+      Future<AiLinkError> add() async => (await tool(code, 'add_inbox_entry', {'text': 'x', 'type': 'finding'})) as AiLinkError;
+      final good = inboxMd().readAsBytesSync();
+      // Headerless and not adopted.
+      inboxMd().writeAsStringSync('plain text\n');
+      var e = await add();
+      expect(e.code, AiLinkCode.notWritable);
+      expect(e.message, "This binder's Inbox.md isn't a Noted inbox. Choose 'Use Inbox.md as the inbox' in Noted.");
+      // Newer format.
+      inboxMd().writeAsStringSync('<!-- noted-inbox 99: x -->\n');
+      e = await add();
+      expect(e.code, AiLinkCode.notWritable);
+      expect(e.message, 'Inbox.md is from a newer Noted. Update Noted.');
+      // Not UTF-8.
+      inboxMd().writeAsBytesSync([...good, 0xFF, 0xFE]);
+      e = await add();
+      expect(e.code, AiLinkCode.notWritable);
+      // Over 1 MB unfiled.
+      inboxMd().writeAsStringSync('${String.fromCharCodes(good)}\n## 2026-12-15T09:00:00Z · Big\n\n${'x' * 1100000}\n');
+      e = await add();
+      expect(e.code, AiLinkCode.notWritable);
+      expect(e.message, inboxFullText);
+      // Deleted after it was created: A does not recreate it, so busy.
+      inboxMd().deleteSync();
+      e = await add();
+      expect(e.code, AiLinkCode.busy);
+      expect(e.message, "The inbox can't be written now. Try again later.");
+    });
+
+    test('a revoked code is refused before any write (revocation seam)', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.inboxPass(binderPath);
+      final box = nb.current!.page.node(boxOf(stewardBoxTypeId)!)! as BoxRecord;
+      final revoked = StewardBoxData.decode(box.data!.decode()).withRevoked([parseAiToken(code)!.id]);
+      nb.current!.applyExternal(
+        nb.current!.page.replaceNode(box.withContent(data: RawJson.encode(revoked.json), dataVersion: stewardBoxVersion, snapshotText: '', newRev: 'rv')),
+      );
+      await nb.flush();
+      final before = inboxMd().readAsBytesSync();
+      final r = await tool(code, 'add_inbox_entry', {'text': 'late', 'type': 'finding'});
+      expect(r.ok, isFalse);
+      expect(inboxMd().readAsBytesSync(), before);
+    });
   });
 }
 
