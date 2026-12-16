@@ -25697,15 +25697,37 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final files = <String>{};
     final unchecked = <String>{};
     var unasked = 0;
-    for (final n in page.nodes) {
-      if (n is! BoxRecord) continue;
+    void check(BoxRecord n) {
       final r = off.contains(n.typeId) ? null : modules.codecs.resolve(n);
       if (r is! LiveBox) {
         unasked++;
-        continue;
+        return;
       }
       for (final name in r.codec.folderFiles(r.data)) {
         (isAttachmentFileName(name) ? files : unchecked).add(name);
+      }
+    }
+
+    for (final n in page.nodes) {
+      if (n is! BoxRecord) continue;
+      check(n);
+      // A recorded other version keeps its files too (0051, 0138): it is read
+      // only as far as its module may be asked, and one that can't be read
+      // counts as not checked.
+      for (final k in n.conflicts) {
+        final node = k.node;
+        if (node == null) continue; // the other side deleted the box
+        BoxRecord? other;
+        try {
+          other = BoxRecord.tryRead(RawObject.parse(node.text), node);
+        } on FormatException {
+          other = null;
+        }
+        if (other == null) {
+          unasked++;
+        } else {
+          check(other);
+        }
       }
     }
     return (files: files.toList(), unchecked: unchecked.toList(), unasked: unasked);

@@ -26,6 +26,8 @@ class _Codec extends BoxCodec<String> {
   @override
   String snapshotText(String data) => data;
   @override
+  bool isEmpty(String data) => data.trim().isEmpty;
+  @override
   AiExposure aiExposure(String data) => AiText(data);
 }
 
@@ -70,6 +72,27 @@ void main() {
     modules,
     onChanged: saved.add,
   );
+
+  group('empty box removal', () {
+    test('a conflicted box left empty keeps its box and its other version', () {
+      final c = controllerOf(
+        _box('a', '').withConflict(BoxConflict.other(node: theirs.toRaw(), at: 5)),
+      );
+      c.setEditing('a', true);
+      c.setEditing('a', false);
+      final n = c.page.node('a');
+      expect(n, isA<BoxRecord>());
+      expect((n! as BoxRecord).isConflicted, isTrue);
+      expect(c.page.nodes, hasLength(1));
+    });
+
+    test('an empty box with no conflict is still removed', () {
+      final c = controllerOf(_box('a', ''));
+      c.setEditing('a', true);
+      c.setEditing('a', false);
+      expect(c.page.nodes, isEmpty);
+    });
+  });
 
   group('resolutions', () {
     test('keep mine, and undo', () {

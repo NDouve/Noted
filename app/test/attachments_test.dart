@@ -1293,6 +1293,35 @@ void main() {
       expect(said, contains('not copied'));
     });
 
+    test('a file only a recorded other version refers to, and that is missing, is named', () async {
+      final nb = make(pick: () async => dest.path);
+      await nb.load();
+      final a = nb.currentId!;
+      await attach(nb);
+      // The other version's file never arrived: made through the store, then gone.
+      final otherBytes = Uint8List.fromList(utf8.encode('the other device\'s file'));
+      final otherHash = contentHash(otherBytes);
+      final (data, size) = (await const FileModule().createFromFile(
+        IncomingFile('b.txt', otherBytes),
+        nb.attachments!,
+      ))!;
+      const codec = FileCodec();
+      final theirs = commitBox(createBox(codec, Bounds(10, 10, size.width, size.height)), codec, data);
+      File('${assets(pages, a).path}/$otherHash.txt').deleteSync();
+      final c = nb.current!;
+      final mine = c.page.nodes.whereType<BoxRecord>().single;
+      c.applyExternal(
+        c.page.replaceNode(
+          mine.withConflict(BoxConflict.other(node: theirs.withId(mine.id).toRaw(), at: 5)),
+        ),
+      );
+      await nb.flush();
+      final said = await nb.saveCopyElsewhere();
+      expect(said, startsWith('Saved a copy to ${dest.path}, but '));
+      expect(said, contains('$otherHash.txt'));
+      expect(said, contains('not copied'));
+    });
+
     test('a different file already under the name is reported, and left as it is', () async {
       final nb = make(pick: () async => dest.path);
       await nb.load();
