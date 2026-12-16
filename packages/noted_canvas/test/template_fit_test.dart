@@ -177,16 +177,14 @@ void main() {
       expect(_at(out, 'c'), const Bounds(500, 550, 100, 50));
     });
 
-    test('a text node (not a box) is moved too, its other fields kept', () {
-      final text = ForeignNode.read(
-        RawJson.trusted('{"id":"t","type":"text","x":150,"y":220,"width":100,"height":50,"text":"hi","color":"3"}'),
-        fallbackId: 't',
-      );
+    test('a foreign node below the grown frame keeps its exact bytes and position', () {
+      const source = '{ "id":"t",  "type":"text", "x":150.0,"y":220,"width":100,"height":50,"text":"hi" }';
+      final text = ForeignNode.read(RawJson.trusted(source), fallbackId: 't');
       final out = fitTemplateBoxes(_page([fit]).insertNode(text), registry);
+      expect(_at(out, 'fit'), const Bounds(100, 100, 500, 250));
       final t = out.node('t')! as ForeignNode;
-      expect(t.bounds, const Bounds(150, 370, 100, 50));
-      expect(t.text, 'hi');
-      expect(t.raw.text, contains('"color":"3"'));
+      expect(t.raw.text, source);
+      expect(t.bounds, const Bounds(150, 220, 100, 50));
     });
 
     test('a box with a layout is not moved', () {

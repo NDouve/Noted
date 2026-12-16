@@ -23,12 +23,12 @@ const Size templateFitMaxSize = Size(1600, 1000);
 /// `x` and width belong to its columns, so it stays in the layout, and the
 /// reflow of the page moves the boxes below it. On any other box the width
 /// and height both change, the position is kept, and the other boxes that
-/// would be covered by the new frame move, whatever they are (boxes, text
-/// nodes, groups; diagonal ones too): a node whose top is at or below the old
-/// bottom edge moves down, else one whose left is at or right of the old right
-/// edge moves right, by the growth; what that pushes is pushed in turn until
-/// nothing moves. A frame that shrinks pulls nothing. Boxes with a layout are
-/// never moved by it.
+/// would be covered by the new frame move (boxes only; a node Noted does not
+/// own is written back as read and stays; diagonal ones move too): a box whose
+/// top is at or below the old bottom edge moves down, else one whose left is at
+/// or right of the old right edge moves right, by the growth; what that pushes
+/// is pushed in turn until nothing moves. A frame that shrinks pulls nothing.
+/// Boxes with a layout are never moved by it.
 ///
 /// Call it once, on a page made by `instantiatePage` or `instantiateBinder`,
 /// before it is first saved. It runs on no other page.
@@ -59,18 +59,18 @@ NotedPage fitTemplateBoxes(NotedPage page, ModuleRegistry registry) {
   }
   if (fitted.isEmpty) return page;
 
-  // The frames now, by node id; every node with a place counts, a box Noted
-  // owns or not (text nodes, groups). A node with a layout never moves.
+  // The frames now, by box id. Only boxes move: a node Noted does not own (a
+  // JSON Canvas text node, a group) is written back as read (file format 4.4),
+  // so a frame that covers one leaves it where it is. A box with a layout never
+  // moves.
   final cur = <String, Bounds>{};
   final first = <String, Bounds>{};
   final movable = <String>{};
   for (final n in page.nodes) {
-    final b = n.bounds;
-    if (b == null) continue;
-    final to = n is BoxRecord ? fitted[n.id] : null;
-    cur[n.id] = to ?? b;
-    first[n.id] = b;
-    if (!(n is BoxRecord && n.layout != null)) movable.add(n.id);
+    if (n is! BoxRecord) continue;
+    cur[n.id] = fitted[n.id] ?? n.bounds;
+    first[n.id] = n.bounds;
+    if (n.layout == null) movable.add(n.id);
   }
 
   // Push what a changed frame covers, again for what that pushes, until
@@ -106,17 +106,9 @@ NotedPage fitTemplateBoxes(NotedPage page, ModuleRegistry registry) {
 
   var out = page;
   for (final n in page.nodes) {
+    if (n is! BoxRecord) continue;
     final to = cur[n.id];
-    if (to == null || to == n.bounds) continue;
-    switch (n) {
-      case BoxRecord():
-        out = out.replaceNode(n.withBounds(to));
-      case ForeignNode():
-        final o = RawObject.parse(n.raw.text)
-            .set('x', RawJson.encode(to.x.round()))
-            .set('y', RawJson.encode(to.y.round()));
-        out = out.replaceNode(ForeignNode.read(o.toRaw(), fallbackId: n.id));
-    }
+    if (to != null && to != n.bounds) out = out.replaceNode(n.withBounds(to));
   }
   return out;
 }
