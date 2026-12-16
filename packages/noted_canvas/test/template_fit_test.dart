@@ -47,55 +47,130 @@ class _Module extends BoxModule<String> {
   Size? templateSize(String data, Size current) => size;
 }
 
-BoxRecord _box(String id, String type) => BoxRecord.create(
-  id: id,
-  typeId: type,
-  dataVersion: 1,
-  bounds: const Bounds(10, 20, 300, 100),
-  data: RawJson.encode('x'),
-  snapshotText: 'x',
-  rev: 'r1',
+class _ThrowingModule extends _Module {
+  _ThrowingModule(String id) : super(id, null);
+  @override
+  Size? templateSize(String data, Size current) => throw StateError('no');
+}
+
+BoxRecord _box(String id, String type, {Bounds at = const Bounds(10, 20, 300, 100), Object data = 'x'}) =>
+    BoxRecord.create(
+      id: id,
+      typeId: type,
+      dataVersion: 1,
+      bounds: at,
+      data: RawJson.encode(data),
+      snapshotText: 'x',
+      rev: 'r1',
+    );
+
+BoxRecord _laid(BoxRecord b) => b.withRawLayout(
+  BoxLayout(area: LayoutArea.main, order: 'a0000').toRaw(),
 );
+
+NotedPage _page(List<BoxRecord> boxes) {
+  var p = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0));
+  for (final b in boxes) {
+    p = p.insertNode(b);
+  }
+  return p;
+}
+
+Bounds _at(NotedPage p, String id) => (p.node(id)! as BoxRecord).bounds;
 
 void main() {
   late ModuleRegistry registry;
-  late NotedPage page;
 
   setUp(() {
     registry = ModuleRegistry()
       ..register(_Module('t.fit', const Size(500, 250)))
       ..register(_Module('t.huge', const Size(9000, 9000)))
-      ..register(_Module('t.null', null));
-    page = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0))
-        .insertNode(_box('a', 't.fit'))
-        .insertNode(_box('b', 't.null'))
-        .insertNode(_box('c', 't.huge'))
-        .insertNode(_box('d', 't.unregistered'));
+      ..register(_Module('t.null', null))
+      ..register(_ThrowingModule('t.throws'))
+      ..register(_Module('t.off', const Size(500, 250)));
+    registry.setEnabled('t.off', false);
   });
-
-  Bounds at(NotedPage p, String id) => (p.node(id)! as BoxRecord).bounds;
 
   test('a module that answers a size gets it, its position kept', () {
-    final out = fitTemplateBoxes(page, registry);
-    expect(at(out, 'a'), const Bounds(10, 20, 500, 250));
+    final out = fitTemplateBoxes(_page([_box('a', 't.fit')]), registry);
+    expect(_at(out, 'a'), const Bounds(10, 20, 500, 250));
   });
 
-  test('a module that answers null, and a box of no module, keep their frames', () {
-    final out = fitTemplateBoxes(page, registry);
-    expect(at(out, 'b'), const Bounds(10, 20, 300, 100));
-    expect(at(out, 'd'), const Bounds(10, 20, 300, 100));
+  test('null, unregistered, switched off, throwing and undecodable boxes keep their frames', () {
+    final keep = const Bounds(10, 20, 300, 100);
+    final out = fitTemplateBoxes(
+      _page([
+        _box('null', 't.null'),
+        _box('none', 't.unregistered'),
+        _box('off', 't.off'),
+        _box('throws', 't.throws'),
+        _box('bad', 't.fit', data: 7),
+      ]),
+      registry,
+    );
+    for (final id in ['null', 'none', 'off', 'throws', 'bad']) {
+      expect(_at(out, id), keep, reason: id);
+    }
   });
 
-  test('the size is bounded', () {
-    final b = at(fitTemplateBoxes(page, registry), 'c');
-    expect((b.width, b.height), (templateFitMaxSize.width, templateFitMaxSize.height));
+  test('the size is bounded to 1600 x 1000', () {
+    final b = _at(fitTemplateBoxes(_page([_box('c', 't.huge')]), registry), 'c');
+    expect((b.width, b.height), (1600.0, 1000.0));
   });
 
   test('only geometry changes: data and revision stay', () {
-    final out = fitTemplateBoxes(page, registry);
-    final a = out.node('a')! as BoxRecord;
-    final before = page.node('a')! as BoxRecord;
+    final before = _box('a', 't.fit');
+    final a = fitTemplateBoxes(_page([before]), registry).node('a')! as BoxRecord;
     expect(a.rev, before.rev);
     expect(a.data!.text, before.data!.text);
   });
+
+  test('a box with a layout takes only the height; x, width and layout stay', () {
+    final laid = _laid(_box('a', 't.fit', at: const Bounds(0, 0, 760, 100)));
+    final out = fitTemplateBoxes(_page([laid]), registry);
+    final a = out.node('a')! as BoxRecord;
+    expect(a.bounds, const Bounds(0, 0, 760, 250));
+    expect(a.layout, isNotNull);
+    expect(layoutMismatch(a, a.layout!), isFalse);
+  });
+
+  group('boxes the grown frame would cover', () {
+    // The fit box is (100, 100, 300 x 100) and grows to 500 x 250 (+200, +150).
+    final fit = _box('fit', 't.fit', at: const Bounds(100, 100, 300, 100));
+
+    test('a box below and overlapping moves down; one right and overlapping moves right', () {
+      final out = fitTemplateBoxes(
+        _page([
+          fit,
+          _box('below', 't.null', at: const Bounds(150, 220, 100, 50)),
+          _box('right', 't.null', at: const Bounds(420, 120, 100, 50)),
+          _box('away', 't.null', at: const Bounds(900, 900, 100, 50)),
+          _box('above', 't.null', at: const Bounds(150, 0, 100, 50)),
+        ]),
+        registry,
+      );
+      expect(_at(out, 'fit'), const Bounds(100, 100, 500, 250));
+      expect(_at(out, 'below'), const Bounds(150, 370, 100, 50));
+      expect(_at(out, 'right'), const Bounds(620, 120, 100, 50));
+      expect(_at(out, 'away'), const Bounds(900, 900, 100, 50));
+      expect(_at(out, 'above'), const Bounds(150, 0, 100, 50));
+    });
+
+    test('a box with a layout is not moved', () {
+      final laid = _laid(_box('laid', 't.null', at: const Bounds(150, 220, 100, 50)));
+      final out = fitTemplateBoxes(_page([fit, laid]), registry);
+      expect(_at(out, 'laid'), const Bounds(150, 220, 100, 50));
+    });
+
+    test('a shrinking frame pulls nothing up or left', () {
+      final big = _box('big', 't.fit', at: const Bounds(100, 100, 900, 600));
+      final out = fitTemplateBoxes(
+        _page([big, _box('below', 't.null', at: const Bounds(150, 720, 100, 50))]),
+        registry,
+      );
+      expect(_at(out, 'big'), const Bounds(100, 100, 500, 250));
+      expect(_at(out, 'below'), const Bounds(150, 720, 100, 50));
+    });
+  });
 }
+

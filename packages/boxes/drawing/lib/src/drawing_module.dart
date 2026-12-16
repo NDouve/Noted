@@ -201,8 +201,8 @@ class _DrawingViewState extends State<DrawingView> {
             ),
           );
           // An empty box shows its area, on screen only: not in the raster
-          // of an export.
-          if (data.strokes.isNotEmpty || widget.box.offscreen) return ink;
+          // of an export, and not in a read-only box.
+          if (data.strokes.isNotEmpty || widget.box.offscreen || widget.box.readOnly) return ink;
           return Stack(
             fit: StackFit.expand,
             children: [ink, const EmptyDrawingHint()],
@@ -229,12 +229,12 @@ class EmptyDrawingHint extends StatelessWidget {
       child: DecoratedBox(
         decoration: BoxDecoration(
           border: Border.all(color: scheme.outlineVariant),
-          borderRadius: BorderRadius.circular(6),
+          borderRadius: BorderRadius.circular(DesignMetrics.radiusMd),
         ),
         child: Center(
           child: Text(
             hint,
-            style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant),
+            style: DesignType.body.copyWith(color: scheme.onSurfaceVariant),
           ),
         ),
       ),

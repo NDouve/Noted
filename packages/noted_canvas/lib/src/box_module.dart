@@ -125,8 +125,10 @@ abstract class BoxModule<D> {
 
   /// The frame size that fits [data], for a box that comes from a template
   /// (Box API 0.23, additive), or null to keep [current]. The host asks once
-  /// for each box of a page it has just made from a template, never for a
-  /// box the user placed or resized, and keeps the box's position.
+  /// for each box of a page it has just made from a template (any template),
+  /// and on no other page. The size may be larger or smaller than [current];
+  /// the host bounds it and keeps the box's position. A box with a managed
+  /// layout takes only the height.
   Size? templateSize(D data, Size current) => null;
 
   /// The same content with its files kept the [to] way (Box API 0.7: "Embed
