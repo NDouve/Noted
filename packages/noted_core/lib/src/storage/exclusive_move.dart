@@ -623,6 +623,108 @@ int _linkOnce(String from, String to, void Function()? hook) {
 const int _unknownError = -1;
 const int _eexist = -2; // lstatRename found the target
 
+// --- Creating a folder without taking an existing one -----------------------
+
+/// What [createFolderExclusive] did.
+enum CreateOutcome {
+  /// The folder was made by this call.
+  created,
+
+  /// Something is at the path (before the call, or the call failed and
+  /// something is there now). Untouched.
+  exists,
+
+  /// The call failed for a reason that may pass. Nothing was made.
+  busy,
+}
+
+typedef _MkdirWinC = Int32 Function(Pointer<Uint16>, Pointer<Void>);
+typedef _MkdirWinD = int Function(Pointer<Uint16>, Pointer<Void>);
+typedef _MkdirC = Int32 Function(Pointer<Uint8>, Uint32);
+typedef _MkdirD = int Function(Pointer<Uint8>, int);
+
+/// A test seam: makes the OS call of [createFolderExclusive] fail with this
+/// error code without calling. Null in production. Not exported by
+/// `noted_core.dart`.
+int? debugCreateFolderErrno;
+
+/// Makes the folder [path] only if nothing is there at the moment of the call:
+/// an existing folder, file or link is [CreateOutcome.exists] and is never
+/// touched (`Directory.create` succeeds on an existing folder, so it can't
+/// tell). The parent must exist; a missing parent throws a
+/// [FileSystemException], as does a name Windows can't use.
+///
+/// Windows: `CreateDirectoryW`. POSIX: `mkdir(2)`. One coordinated call (a
+/// write on the parent's folder), made in the caller's isolate; a
+/// [StorageBusy] is [CreateOutcome.busy].
+///
+/// Host-only, like [moveExclusive]: it is outside the MCP server's import
+/// graph.
+Future<CreateOutcome> createFolderExclusive(String path) async {
+  try {
+    return await coordinated(
+      CoordinatedWrite([CoordinationIntent(folderOf(path), CoordinationKind.write)]),
+      () async => createFolderExclusiveUncoordinated(path),
+    );
+  } on StorageBusy {
+    return CreateOutcome.busy;
+  }
+}
+
+/// [createFolderExclusive] without the coordination hook. Not exported by the
+/// package's libraries.
+CreateOutcome createFolderExclusiveUncoordinated(String path) {
+  if (Platform.isWindows) checkWindowsName(path);
+  if (_taken(path)) return CreateOutcome.exists;
+  final int code;
+  try {
+    code = _mkdirOs(path);
+  } on FileSystemException {
+    rethrow;
+  } catch (e) {
+    throw FileSystemException('Creating the folder failed: $e', path);
+  }
+  if (code == 0) return CreateOutcome.created;
+  if (_taken(path)) return CreateOutcome.exists;
+  if (_isAbsent(folderOf(path))) {
+    throw FileSystemException('The parent folder is missing', path);
+  }
+  return CreateOutcome.busy;
+}
+
+int _mkdirOs(String path) {
+  final fake = debugCreateFolderErrno;
+  if (fake != null) return fake;
+  if (Platform.isWindows) {
+    final k32 = DynamicLibrary.open('kernel32.dll');
+    final create = k32.lookupFunction<_MkdirWinC, _MkdirWinD>('CreateDirectoryW');
+    final lastError = k32.lookupFunction<_LastErrorC, _LastErrorD>(
+      'GetLastError',
+      isLeaf: true,
+    );
+    final a = allocWide(windowsPath(path));
+    lastError();
+    try {
+      if (create(a, nullptr) != 0) return 0;
+      final e = lastError();
+      return e == 0 ? _unknownError : e;
+    } finally {
+      freeNative(a.cast());
+    }
+  }
+  final libc = DynamicLibrary.process();
+  final mkdir = libc.lookupFunction<_MkdirC, _MkdirD>('mkdir');
+  final errno = _errnoReader(libc);
+  final a = allocCString(path);
+  try {
+    if (mkdir(a, 0x1ff) == 0) return 0; // 0777, as Directory.create
+    final e = errno().value;
+    return e == 0 ? _unknownError : e;
+  } finally {
+    freeNative(a);
+  }
+}
+
 // --- Placeholders and sync roots (H) ----------------------------------------
 
 /// Whether a file's data is on this device.

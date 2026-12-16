@@ -13,7 +13,7 @@ import 'package:noted_core/src/storage/file_stamp.dart' show allocWide, freeNati
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugResetDataless;
 import 'support/coordination_support.dart';
 import 'package:noted_core/src/storage/exclusive_move.dart'
-    show MoveStrategy, debugMoveStrategy, debugNoReplaceErrno, moveExclusiveUncoordinated;
+    show MoveStrategy, debugCreateFolderErrno, debugMoveStrategy, debugNoReplaceErrno, moveExclusiveUncoordinated;
 
 void suite() {
   late Directory dir;
@@ -550,6 +550,35 @@ void suite() {
       expect(File(p('a.bin')).existsSync(), isTrue);
       expect(File(p('b.bin')).existsSync(), isFalse);
     }, skip: (Platform.isMacOS || Platform.isIOS) ? 'a real lstat exists: nothing fails closed' : null);
+  });
+
+  group('createFolderExclusive', () {
+    tearDown(() => debugCreateFolderErrno = null);
+
+    test('makes a folder that is not there', () async {
+      expect(await createFolderExclusive(p('new')), CreateOutcome.created);
+      expect(Directory(p('new')).existsSync(), isTrue);
+    });
+
+    test('an existing folder, file or link is exists, and untouched', () async {
+      Directory(p('d')).createSync();
+      File(p('d/keep.txt')).writeAsStringSync('k');
+      File(p('f')).writeAsStringSync('f');
+      expect(await createFolderExclusive(p('d')), CreateOutcome.exists);
+      expect(await createFolderExclusive(p('f')), CreateOutcome.exists);
+      expect(File(p('d/keep.txt')).readAsStringSync(), 'k');
+      expect(File(p('f')).readAsStringSync(), 'f');
+    });
+
+    test('a missing parent throws', () async {
+      await expectLater(createFolderExclusive(p('nope/child')), throwsA(isA<FileSystemException>()));
+    });
+
+    test('a failed call is busy and makes nothing', () async {
+      debugCreateFolderErrno = 5;
+      expect(await createFolderExclusive(p('x')), CreateOutcome.busy);
+      expect(Directory(p('x')).existsSync(), isFalse);
+    });
   });
 }
 
