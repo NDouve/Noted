@@ -10682,6 +10682,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final written = <NotedPage>[];
     final copies = <String, AttachmentCopy>{}; // by new page id: its copy of its template files
     var binderWritten = false;
+    var leftFiles = false; // a rollback kept a page or the binder file
     try {
       final binderIdentity = _identityOf(() => made.binder.write());
       // C: published without replacing, under the folder's lock.
@@ -10690,7 +10691,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           final sw = await binders.sweepLeftovers(restore: false);
           if (sw.copies.any((c) => c.isTemp && c.binder != null)) return null;
         }
-        final r = await binders.create(made.binder);
+        final r = await binders.create(made.binder, expect: folderCheck);
         if (r == BinderCreated.created) {
           _emitPublished(binders.file.path, binderIdentity, () => made.binder.write());
         }
@@ -10716,8 +10717,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final published = await folderLocks.run(pages.directory, () async {
           // Checked again inside the job, and its decision rides with the publish (R-4).
           _assertTested(dir.path);
-          final check = captureCoordinationCheck([pages.directory.path]);
-          if (!await pages.saveNew(p, expect: check)) return false;
+          if (!await pages.saveNew(p, expect: folderCheck)) return false;
           _emitPublished(pages.pathFor(p.id), pageIdentity, () => writePage(p));
           return true;
         });
@@ -10768,11 +10768,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             return r;
           });
           if (!r.deleted && r.outcome != DeleteOutcome.absent) {
+            leftFiles = true;
             debugPrint('Keeping page ${p.id}: it changed');
           } else {
-            await removeCreated(copies[p.id]);
+            await removeCreated(copies[p.id], allow: folderCheck.holds, expect: folderCheck);
           }
         } on Object catch (e2) {
+          leftFiles = true;
           debugPrint('Removing page ${p.id} failed: $e2');
         }
       }
@@ -10785,6 +10787,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             return r;
           });
           if (!r.deleted && r.outcome != DeleteOutcome.absent) {
+            leftFiles = true;
             debugPrint('Keeping the binder file: it changed');
             // It stays in the folder, so discovery must not list it as new.
             _markRemoved(made.binder.id);
@@ -10793,16 +10796,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         } on StorageBusy catch (e2) {
           // The folder's coordination changed since the binder was made: the file stays, so
           // discovery must not list it as new.
+          leftFiles = true;
           debugPrint('Keeping the binder file: $e2');
           _markRemoved(made.binder.id);
           await _saveSettings();
         } on Object catch (e2) {
+          leftFiles = true;
           debugPrint('Removing binder file failed: $e2');
         }
       }
       // Copies kept by the rollback (their original changed, or could not be
       // checked) stay in the new folder: said with their folders.
-      final kept = _retainedNote(copies.values);
+      final kept = [
+        if (leftFiles) 'Some files of the new binder were left in its folder.',
+        _retainedNote(copies.values),
+      ].where((s) => s.isNotEmpty).join(' ');
       if (e is NotebookException) {
         if (kept.isEmpty) rethrow;
         throw NotebookException('${e.message} $kept', needsAction: true);

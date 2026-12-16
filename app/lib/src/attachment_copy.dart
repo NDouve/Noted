@@ -1163,8 +1163,8 @@ class RemoveResult {
 
 /// [removeCreatedDetailed] reduced to whether everything was removed. The
 /// copies it kept are in [AttachmentCopy.retained].
-Future<bool> removeCreated(AttachmentCopy? copy, {bool Function(String)? isPlaceholder, bool Function()? allow}) async =>
-    (await removeCreatedDetailed(copy, isPlaceholder: isPlaceholder, allow: allow)).complete;
+Future<bool> removeCreated(AttachmentCopy? copy, {bool Function(String)? isPlaceholder, bool Function()? allow, CoordinationCheck? expect}) async =>
+    (await removeCreatedDetailed(copy, isPlaceholder: isPlaceholder, allow: allow, expect: expect)).complete;
 
 /// Removes what [copyAttachmentTree] recorded in `created`: the files, then
 /// the folders it made (deepest first), each only if it is empty by then.
@@ -1176,11 +1176,14 @@ Future<bool> removeCreated(AttachmentCopy? copy, {bool Function(String)? isPlace
 /// says whether a source is a cloud placeholder (default: the platform's state).
 /// [allow] is the caller's own synchronous check, asked just before each unlink
 /// with the source check; a false keeps the file ([RetainReason.blocked]).
+/// [expect] is the caller's coordination check: it rides every unlink and folder
+/// removal, and a no keeps what is left (t2c).
 /// What was kept is in [RemoveResult.retained] and [AttachmentCopy.retained].
 Future<RemoveResult> removeCreatedDetailed(
   AttachmentCopy? copy, {
   bool Function(String)? isPlaceholder,
   bool Function()? allow,
+  CoordinationCheck? expect,
 }) async {
   if (copy == null) return const RemoveResult(true, []);
   var all = true;
@@ -1206,6 +1209,7 @@ Future<RemoveResult> removeCreatedDetailed(
           res = await deleteFileIfMatches(
             p,
             identity: identity,
+            expect: expect,
             stillRedundant: () {
               if (allow != null && !allow()) {
                 blocked = true;
@@ -1244,7 +1248,7 @@ Future<RemoveResult> removeCreatedDetailed(
           }
         }
       } else {
-        await removeFolderCoordinated(Directory(p));
+        await removeFolderCoordinated(Directory(p), expect: expect);
       }
     } on Object catch (e) {
       all = false;

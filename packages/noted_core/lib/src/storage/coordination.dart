@@ -241,6 +241,11 @@ void unregisterCoordinator(String realRoot) {
 /// holds, or the call is under a root that ended, [StorageBusy] is thrown
 /// without running [body], before the fast path, and again right before the
 /// body starts (after a grant wait of up to [coordinationStartTimeout]).
+///
+/// For a call that goes to a coordinator, the registration it started under is
+/// always captured (the caller's [expect], or one taken at the start), so a root
+/// that ended, was released or was registered again while the grant was pending
+/// also ends the call, whether or not [expect] was given.
 Future<T> coordinated<T>(
   CoordinatedWrite write,
   Future<T> Function() body, {

@@ -649,7 +649,9 @@ class BinderStore {
   /// call wrote and didn't publish is deleted by its bytes.
   ///
   /// [beforePublish] is a test seam, run after the temporary file is written.
-  Future<BinderCreated> create(Binder binder, {void Function()? beforePublish}) async {
+  /// [expect] is the caller's coordination check (t2c): a no is a [StorageBusy]
+  /// with nothing published.
+  Future<BinderCreated> create(Binder binder, {void Function()? beforePublish, CoordinationCheck? expect}) async {
     if (await file.exists() || isDataless(file.path)) return BinderCreated.exists;
     // One coordinated write on the folder that holds it (N4): a refusal is a
     // StorageBusy with nothing made, never a failure to fall back from.
@@ -659,6 +661,7 @@ class BinderStore {
         () async {
           await directory.create(recursive: true);
         },
+        expect: expect,
       );
     }
     final tmp = newTempFile();
@@ -668,7 +671,7 @@ class BinderStore {
       beforePublish?.call();
       final bool published;
       try {
-        published = await publishExclusive(tmp, file.path);
+        published = await publishExclusive(tmp, file.path, expect: expect);
       } on StorageBusy {
         // A refusal is not a drive that can't publish safely (C2).
         rethrow;

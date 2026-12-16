@@ -7,9 +7,11 @@
 // root released while the publication waits for its grant publishes nothing.
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
+import 'package:noted/src/attachment_copy.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -133,4 +135,48 @@ void main() {
     expect(canvasFiles(target), hasLength(1), reason: 'the first page was deleted with no coordination');
     expect(File('${target.path}/$binderFileName').existsSync(), isTrue, reason: 'the binder file was deleted with no coordination');
   });
+
+  test('a binder from a template whose pages have attachments: the root released after the first page\'s rollback delete keeps the copies', () async {
+    final nb = make();
+    await nb.load();
+    final src = await Directory('$real/src').create();
+    final section = await nb.addBinder(src.path);
+    for (var n = 1; n <= 2; n++) {
+      final id = await nb.createPage(binderPath: section.path);
+      final bytes = [n, 2, 3];
+      final dir = await Directory('${src.path}/${assetsFolderName(id)}').create();
+      File('${dir.path}/${attachmentFileName(contentHash(Uint8List.fromList(bytes)), 'bin')}').writeAsBytesSync(bytes);
+    }
+    await nb.flush();
+    final t = await nb.saveBinderAsTemplate(section.path, name: 'Tpl');
+    await nb.removeBinder(section.path);
+    final target = await Directory('$real/binders/Made').create(recursive: true);
+    registerCoordinator(real, _PassThrough());
+    var publishes = 0;
+    var removes = 0;
+    attachmentBeforePublishHook = (path) async {
+      if (++publishes == 2) throw const FileSystemException('the second copy fails');
+    };
+    attachmentBeforeRemoveHook = (path) async {
+      if (++removes == 1) unregisterCoordinator(real); // after the first page's rollback delete
+    };
+    addTearDown(() {
+      attachmentBeforePublishHook = null;
+      attachmentBeforeRemoveHook = null;
+    });
+    try {
+      await nb.createBinderFromTemplate(t, target.path, openCover: false);
+    } on Object {
+      // The second copy failed: what matters is what is on disk.
+    }
+    expect(removes, greaterThan(0), reason: 'the rollback reached the first copy');
+    final left = [for (final e in target.listSync(recursive: true)) if (e is File && e.path.endsWith('.bin')) e.path];
+    expect(left, isNotEmpty, reason: 'the copies were deleted with no coordination');
+  });
+}
+
+/// Runs every call's body at once.
+class _PassThrough implements StorageCoordinator {
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) => body();
 }
