@@ -13,7 +13,6 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart' show MaterialApp, Scaffold, SizedBox, TextButton, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_code/noted_box_code.dart';
-import 'package:noted_box_code/src/text_file_codec.dart' show debugDecodes;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
