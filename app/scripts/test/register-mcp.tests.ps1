@@ -238,22 +238,52 @@ foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
       $st.Ran | Should Be $true
     }
 
-    It 'keeps a file put at the name between the compare and the rename, unchecked and unswept, and returns no path (R-1)' {
+    It 'puts a file put at the name between the compare and the rename back at the name, unchecked, and returns no path (R-1)' {
       Invoke-Install $script:v1 '0.1' | Out-Null
       $script:InstallHook = { param($s) if ($s -eq '5a2') { [IO.File]::WriteAllText($script:stable, 'competing bytes') } }
       $out = Invoke-Install $script:v2 '0.2'
       $script:InstallHook = $null
       Get-Returned $out | Should BeNullOrEmpty
       Get-Said $out | Should Match 'was not the copy that was checked'
+      [IO.File]::ReadAllText($script:stable) | Should Be 'competing bytes'
+      (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 0
+      Get-Leftover | Should BeNullOrEmpty
+    }
+
+    It 'keeps it as noted_mcp.unexpected-*, which no sweep deletes, when the name is taken again (R-1)' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $script:InstallHook = { param($s)
+        if ($s -eq '5a2') { [IO.File]::WriteAllText($script:stable, 'competing bytes') }
+        if ($s -eq 'unexpected') { [IO.File]::WriteAllText($script:stable, 'a third program') }
+      }
+      $out = Invoke-Install $script:v2 '0.2'
+      $script:InstallHook = $null
+      Get-Returned $out | Should BeNullOrEmpty
       $kept = Get-Mcp 'noted_mcp.unexpected-*.exe'
       $kept.Count | Should Be 1
       [IO.File]::ReadAllText($kept[0].FullName) | Should Be 'competing bytes'
-      (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 0
-      Get-Leftover | Should BeNullOrEmpty
-      # A later install does not sweep it.
+      Remove-Item -LiteralPath $script:stable
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      (Get-Mcp 'noted_mcp.unexpected-*.exe').Count | Should Be 1
+    }
+
+    It 'never deletes an old-* file that does not answer as the server, when it can be neither moved back nor renamed (R-1)' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $script:InstallHook = { param($s)
+        if ($s -eq '5a2') { [IO.File]::WriteAllText($script:stable, 'competing bytes') }
+        if ($s -eq 'unexpected') { Hold-File ((Get-Mcp 'noted_mcp.old-*.exe')[0].FullName) 'Read' | Out-Null }
+      }
+      $out = Invoke-Install $script:v2 '0.2'
+      $script:InstallHook = $null
+      Release-Held
+      Get-Returned $out | Should BeNullOrEmpty
+      $aside = Get-Mcp 'noted_mcp.old-*.exe'
+      $aside.Count | Should Be 1
       Invoke-Install $script:v2 '0.2' | Out-Null
       Test-SameFile $script:stable $script:v2 | Should Be $true
-      (Get-Mcp 'noted_mcp.unexpected-*.exe').Count | Should Be 1
+      $aside = Get-Mcp 'noted_mcp.old-*.exe'
+      $aside.Count | Should Be 1
+      [IO.File]::ReadAllText($aside[0].FullName) | Should Be 'competing bytes'
     }
 
     It 'returns no path when another program takes the vacant name first (R-3)' {
@@ -1105,13 +1135,15 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
       if ($script:calls -eq 2) { [IO.File]::WriteAllText($Path, $script:theirs) }
       , $got
     }
-    $out = (Write-DesktopConfig $script:pkgCfg 'noted' $script:exe 3>&1 6>&1 | Out-String -Width 4000)
-    $out | Should Match 'UNRESOLVED CONFLICT'
-    $out | Should Not Match 'was merged'
+    # It must fail (exit 1 from the script), not print success.
+    $msg = ''
+    try { Write-DesktopConfig $script:pkgCfg 'noted' $script:exe 6>$null } catch { $msg = $_.Exception.Message }
+    $msg | Should Match 'UNRESOLVED CONFLICT'
+    $msg | Should Not Match 'was merged'
     $d = Get-Displaced
     $d.Count | Should Be 1
     Read-Text $d[0].FullName | Should BeExactly $theirs
-    $out.Contains($d[0].FullName) | Should Be $true
+    $msg.Contains($d[0].FullName) | Should Be $true
   }
 
   foreach ($case in @(@{ n = 'a save that is not JSON'; later = $false }, @{ n = 'another save before the merge re-reads the config'; later = $true })) {

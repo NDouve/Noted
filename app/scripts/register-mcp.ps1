@@ -371,15 +371,23 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
           return (Get-Result)
         }
         # What went aside must be the copy that was compared; anything else
-        # was put at the name in between, and is kept under a name nothing
-        # sweeps, unchecked.
+        # was put at the name in between. It goes back to the name (a plain
+        # move, so nothing is overwritten); if that fails, it is kept as
+        # noted_mcp.unexpected-<guid>.exe, which nothing sweeps; if that fails
+        # too, it stays where it is, and the sweep deletes an old-* file only
+        # when it answers as the Noted server, so unchecked bytes are never
+        # deleted.
         $asideHash = $null
         try { $asideHash = Get-Sha $aside } catch { }
         if ($asideHash -ne $oldHash) {
-          $kept = Join-Path $dir "noted_mcp.unexpected-$([guid]::NewGuid().ToString('N')).exe"
-          try { Move-Plain $aside $kept } catch { $kept = $aside }
+          Step 'unexpected'
+          $kept = $aside
+          try { Move-Plain $aside $stable; $kept = $stable } catch {
+            $other = Join-Path $dir "noted_mcp.unexpected-$([guid]::NewGuid().ToString('N')).exe"
+            try { Move-Plain $aside $other; $kept = $other } catch { }
+          }
           [void](Remove-Plain $staged)
-          Write-Host "The MCP copy was NOT refreshed: the file at $stable was not the copy that was checked (another program replaced it). It was not deleted or checked as the server; it is kept as $kept. Look at it, then move it back with: Move-Item -LiteralPath '$(Quote $kept)' -Destination '$(Quote $stable)' (or delete it), and run package-windows.ps1 or register-mcp.ps1 again."
+          Write-Host "The MCP copy was NOT refreshed: the file at $stable was not the copy that was checked (another program replaced it). It was not deleted or checked as the server; it is now at $kept. Look at it, and run package-windows.ps1 or register-mcp.ps1 again."
           return $null
         }
         Step '5b'
@@ -431,8 +439,15 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       Write-Host "The MCP copy at $stable is not the server that was checked; nothing was deleted. Run package-windows.ps1 or register-mcp.ps1 again."
       return $null
     }
-    foreach ($pattern in $reAside, $reStaged, $reLegacy) {
+    foreach ($pattern in $reStaged, $reLegacy) {
       foreach ($f in @(Get-Entries $pattern)) { [void](Remove-Plain $f.FullName) }
+    }
+    # An aside is deleted only if it answers as the Noted server: a file that
+    # does not was not checked, and may be bytes another program put there.
+    foreach ($f in @(Get-Entries $reAside)) {
+      $r = Probe $f.FullName
+      if ($r.Ok -and $r.Name -ceq 'noted') { [void](Remove-Plain $f.FullName) }
+      else { Write-Host "Kept $($f.FullName): it does not answer as the Noted server, so it is not deleted." }
     }
     Step '6'
 
@@ -791,8 +806,7 @@ function Write-DesktopConfig([string]$Path, [string]$Name, [string]$Exe) {
   # The other program's change to this very entry is not ours to replace: its
   # arguments or environment would survive only in the kept file.
   if ((Get-EntryText $text) -cne (Get-EntryText $otherText)) {
-    Write-Warning "UNRESOLVED CONFLICT: another program changed mcpServers.$Name in $Path while this script wrote it. $Path now holds this script's entry; the other program's version of the whole file, including its mcpServers.$Name, is kept as $kept. Compare the two and merge by hand; do not delete the kept file before."
-    return
+    throw "$stop UNRESOLVED CONFLICT: another program changed mcpServers.$Name itself; compare $kept with $Path and merge by hand. $Path holds this script's entry on the text this script read."
   }
   try { $r2 = Publish-Bytes ($utf8.GetBytes($merged)) $newBytes } catch { throw "$stop $($_.Exception.Message)" }
   $left2 = Remove-DisplacedIfSame $r2.Displaced $r2.Now
