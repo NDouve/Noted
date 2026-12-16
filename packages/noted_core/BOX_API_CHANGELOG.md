@@ -13,6 +13,8 @@ Versions are listed newest first.
 - In noted_core `NotedLink`, `NotedLinkKind`, `parseNotedLink` (strict: `noted:page/` or `noted:box/` and 16 lowercase hex digits, nothing else), `notedPageLink` and `notedBoxLink`, exported by both libraries. The markdown importer (`markdownToNoteBlocks`, used by the steward's `create_box` and `edit_box`, AI writes and file imports) keeps the `href` of exactly those two forms and still drops every other `noted:` form, `file:` and other schemes. Exports still write only the text of a `noted:` link (`exportLinkTarget` is unchanged).
 - Additive: no member with no default is added to an interface a module implements. Under 0.x `canHost` matches the exact version, so every 0.21 module must be rebuilt for 0.22. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
 
+Host-only (not the Box API): the app registers the new package noted_box_code (`CodeModule`, type `noted.code`; `TextFileModule`, type `noted.textfile`); no API change.
+
 Host-only (not the Box API), same task: `PageCanvas.revealRequests` (a `ValueNotifier<BoxRevealRequest?>`; the canvas selects the box and brings it into view); in noted_mcp, the AI read filter (`_linkTarget`) keeps a page or box link only when the page, or the page the box id resolves to, is readable, and reduces every other `noted:` form to its text.
 
 ## 0.21 — 2026-12-08

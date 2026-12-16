@@ -296,7 +296,8 @@ void main() {
         if (f.path.endsWith('.dart') && f.path.replaceAll('\\', '/').contains('/lib/')) f.path,
     ];
     // Box types with a codec that the server deliberately doesn't render.
-    const unrendered = {'noted.template.sticky-label'};
+    // The code block and text file show as [unsupported box] over MCP (rendering is parked).
+    const unrendered = {'noted.template.sticky-label', 'noted.code', 'noted.textfile'};
 
     /// type id -> data version, for every codec class in [codecFiles].
     Map<String, int> moduleVersions() {

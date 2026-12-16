@@ -261,6 +261,9 @@ const ToolbarLayout _insertTools = [
   [
     'noted.image.insert',
     'noted.file.insert',
+    'noted.code.insert',
+    'noted.textfile.insert',
+    'noted.textfile.new',
     'app.import',
     'noted.ai.insert',
     'noted.flow.insert',
