@@ -539,6 +539,19 @@ void main() {
       expect(ran, 0);
     });
 
+    test('a grant pending when the root ends and is registered again is busy even with no expect', () async {
+      c.beforeBody = (_) async {
+        endCoordinator(realA);
+        registerCoordinator(realA, c); // clears the ended root: a new epoch
+      };
+      var ran = 0;
+      await expectLater(
+        coordinated(CoordinatedWrite([w(a('f.canvas'))]), () async => ran++),
+        throwsA(isA<StorageBusy>().having((e) => e.reason, 'reason', StorageBusyReason.coordination)),
+      );
+      expect(ran, 0);
+    });
+
     test('expect failing before the fast path: busy, the body does not run, the coordinator is not asked', () async {
       final check = captureCoordinationCheck([a('f.canvas')]);
       unregisterCoordinator(realA);

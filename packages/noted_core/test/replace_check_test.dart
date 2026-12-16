@@ -170,6 +170,22 @@ void main() {
       expect(names().where((n) => n.endsWith(verifiedSuffix)), hasLength(1), reason: 'not deleted without the check');
     });
 
+    test('the root released during the aside\'s final read: the verified aside is not unlinked', () async {
+      registerCoordinator(real, c);
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      final r = await replaceIfUnchanged(
+        tmp,
+        p('a.bin'),
+        [1, 2, 3],
+        expect: captureCoordinationCheck([p('a.bin')]),
+        afterFinalRead: (_) async => unregisterCoordinator(real), // after the rename's check, before the unlink
+      );
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(File(p('a.bin')).readAsBytesSync(), [7, 8]);
+      expect(names().where((n) => n.endsWith(verifiedSuffix)), hasLength(1), reason: 'unlinked without the final check');
+    });
+
     test('without expect nothing changes: the same release does not stop it', () async {
       registerCoordinator(real, c);
       File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
@@ -218,6 +234,24 @@ void main() {
         throwsA(predicate(isStorageBusy)),
       );
       expect(names(), ['a.bin']);
+    });
+
+    test('the root released during the aside\'s final read: the verified file is not unlinked', () async {
+      registerCoordinator(real, c);
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      try {
+        await deleteFileIfMatches(
+          p('a.bin'),
+          bytes: [1, 2, 3],
+          expect: captureCoordinationCheck([p('a.bin')]),
+          afterFinalRead: (_) async => unregisterCoordinator(real),
+        );
+      } on FileSystemException {
+        // Kept under its aside name: what matters is that it is there.
+      }
+      final kept = names();
+      expect(kept, hasLength(1), reason: 'the data is kept under some name: $kept');
+      expect(File(p(kept.single)).readAsBytesSync(), [1, 2, 3]);
     });
 
     test('the root released after the move aside: the verified file is not deleted', () async {

@@ -256,6 +256,10 @@ Future<T> coordinated<T>(
   final c = _coordinator;
   if (c == null || _roots.isEmpty) return body();
   if (!_anyUnderRoot(paths)) return body();
+  // The registration this call starts under: the caller's check, or one taken
+  // now. A grant that arrives after the root ended (even if it was registered
+  // again, a new epoch) or was released does not run the body.
+  final grantCheck = expect ?? captureCoordinationCheck(paths);
   var started = false;
   var abandoned = false;
   Object? bodyError;
@@ -269,7 +273,7 @@ Future<T> coordinated<T>(
     if (abandoned) {
       throw StorageBusy(StorageBusyReason.coordination, paths);
     }
-    if (expect != null && !expect.holds()) {
+    if (!grantCheck.holds()) {
       throw StorageBusy(StorageBusyReason.coordination, paths, 'The folder\'s coordination changed');
     }
     // A root that ended while the grant was pending ends the call too, with
