@@ -15798,8 +15798,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // of its judgement (0264).
     if (req.expectRevision != null) {
       if (req.entryId == null && _boxUnsaved(c, req.box)) {
+        // The gates on the saved page come first (locked, sealed, a code that is
+        // gone, Ask changed); the unsaved typing is `stale` after them (rule 3).
         final gone = recheck();
-        return AiLinkResponse.error(gone ?? AiLinkCode.stale, gone == null ? aiStaleText(null) : null);
+        if (gone != null) return AiLinkResponse.error(gone);
+        final taken = await _aiSnapFromFile(loc, pageId, req.box);
+        if (taken.no != null) return taken.no!;
+        final snap = taken.snap!;
+        final p = _aiPrepare(snap.page, loc, c.readOnly, code, req, recheck, saved: true, snap: snap, asked: asked);
+        return p.error ?? AiLinkResponse.error(AiLinkCode.stale, aiStaleText(null));
       }
       return _aiReplaceOpen(c, loc, code, req, recheck, asked);
     }

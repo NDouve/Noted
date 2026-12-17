@@ -5280,6 +5280,32 @@ void main() {
       });
     }
 
+    // Rule 3's order: the gates on the saved page answer before the unsaved
+    // typing's `stale`.
+    test('open page, typing not saved yet and the page read-only: locked, not stale', () async {
+      final t = await page(false, saveDelay: const Duration(hours: 1));
+      final read = savedRevision(t.a);
+      t.nb.current!.replaceBoxData({'ba': {'by': null, 'text': 'typed'}});
+      t.nb.current!.readOnly = true;
+      final r = await append(t.nb, t.code, expect: read);
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, AiLinkCode.locked);
+    });
+
+    test('open page, typing not saved yet and the box now asks before each write: busy with the ask text, not stale', () async {
+      final t = await page(false, saveDelay: const Duration(hours: 1));
+      final read = savedRevision(t.a);
+      t.nb.current!.replaceBoxData({'ba': {'by': null, 'text': 'typed'}});
+      t.nb.aiLookupHook = (_) async {
+        t.nb.aiLookupHook = null;
+        await service.setAskBeforeWrite('ba', true);
+      };
+      final r = await append(t.nb, t.code, expect: read);
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).wireCode, 'busy');
+      expect(r.message, aiAskChangedText);
+    });
+
     test('open page, ask before each write: typing in another box not saved yet: the refusal as stale saves it, and the AI text is nowhere', () async {
       final t = await page(false, saveDelay: const Duration(hours: 1));
       final read = savedRevision(t.a);
