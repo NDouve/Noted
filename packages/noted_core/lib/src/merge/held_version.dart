@@ -68,6 +68,18 @@ bool mayHold(BoxRecord d, BoxRecord c) => sameBoxContent(d, c) && (d.rev == null
 /// the `rev` ([BoxRecord.unsealedCopy] drops the seal and nothing else).
 bool placedAs(BoxRecord d, BoxRecord c) => d.id != c.id && sameBoxContent(d, c) && _revHolds(d, c);
 
+/// Whether [d] carries [c] forward after Place both: [placedAs] (the exact
+/// copy), or another box edited from [c]'s `rev` (`d.baseRev == c.rev`), seals
+/// ignored. Place both rewrites the copy's settings in two more ways, each
+/// minting a new `rev` whose `baseRev` is the recorded `rev`: `commitBox` when
+/// the copy has settings (codes or not), and `rawBoxForCopy` when no codec
+/// decodes it (a disallowed type or unreadable data; note, AI and flow boxes
+/// at data version 1).
+///
+/// For N sites only, where a true answer only keeps a record required. Never
+/// where a true answer drops or retires something: it is wider than a version.
+bool carriedBy(BoxRecord d, BoxRecord c) => placedAs(d, c) || (d.id != c.id && c.rev != null && d.baseRev == c.rev);
+
 /// Whether [d] has [c]'s `rev` (a claim key; an H test decides afterwards).
 bool claimByRev(BoxRecord d, BoxRecord c) => c.rev != null && d.rev == c.rev;
 

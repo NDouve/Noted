@@ -179,6 +179,19 @@ void main() {
       expect(placedAs(_rec(id: 'n', rev: null), sealed), isFalse);
     });
 
+    test('carriedBy: the exact copy, or a copy edited from the recorded rev (settings rewritten), seals ignored', () {
+      expect(carriedBy(copy, sealed), isTrue, reason: 'the exact copy');
+      // commitBox / rawBoxForCopy: a new rev, baseRev = the recorded rev, other content.
+      final rewritten = _rec(id: 'n', data: '"B"', rev: 'r9', baseRev: 's1');
+      expect(carriedBy(rewritten, sealed), isTrue);
+      expect(placedAs(rewritten, sealed), isFalse, reason: 'placedAs stays exact');
+      // Not the same id, not another lineage, not a record without a rev.
+      expect(carriedBy(_rec(id: 'a', data: '"B"', rev: 'r9', baseRev: 's1'), sealed), isFalse);
+      expect(carriedBy(_rec(id: 'n', data: '"B"', rev: 'r9', baseRev: 'other'), sealed), isFalse);
+      expect(carriedBy(_rec(id: 'n', data: '"B"', rev: 'r9', baseRev: 's1'), _rec(rev: null)), isFalse);
+      expect(carriedBy(_rec(id: 'n', data: '"B"', rev: 'r9'), sealed), isFalse);
+    });
+
     test('claimByRev is the rev alone', () {
       expect(claimByRev(_rec(data: '"B"'), _rec()), isTrue);
       expect(claimByRev(_rec(rev: null), _rec()), isFalse);
