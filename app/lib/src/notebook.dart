@@ -12274,7 +12274,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // again in a moment"), before the question. A file a sync client replaced
     // that the screen has not taken in is not one: the job takes it in and
     // compares the screen with its snapshot.
-    if (no == null && c != null && snap != null && _boxUnsaved(c, req.box)) {
+    // A `stale` of the snapshot gate would name its revision: with typing not
+    // saved yet the answer names none (rule 3).
+    if ((no == null || (no is AiLinkError && no.code == AiLinkCode.stale)) && c != null && snap != null && _boxUnsaved(c, req.box)) {
       no = AiLinkResponse.error(AiLinkCode.stale, aiStaleText(null));
     }
     if (req.entryId != null) {
@@ -16092,6 +16094,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final bySaved = _aiGate(s.page, loc, c.readOnly, code, req, recheck, snap: s, ask: gate);
       if (bySaved != null) {
         if (gate != null && gate.refused) return (code: bySaved, answer: AiLinkResponse.error(AiLinkCode.busy, aiAskChangedText));
+        // A `stale` names no revision while the screen holds a change the file
+        // doesn't have yet (rule 3).
+        if (bySaved == AiLinkCode.stale && _screenDiffers(c, s, req.box)) {
+          return (code: bySaved, answer: AiLinkResponse.error(AiLinkCode.stale, aiStaleText(null)));
+        }
         return (code: bySaved, answer: _aiRefusal(s.page, req.box, bySaved, staleOn: s.page, snap: s));
       }
       // The box record apart from its place and size, and the page's gating

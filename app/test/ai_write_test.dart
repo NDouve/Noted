@@ -5304,6 +5304,23 @@ void main() {
       expect(aiStaleRevisionIn(r.message), isNull);
     });
 
+    for (final id in [null, 'e1']) {
+      test('open page, ask before each write, typing not saved yet and an old revision (${id == null ? 'no entry_id' : 'with an entry_id'}): stale names no revision, and no question is asked', () async {
+        final t = await page(false, saveDelay: const Duration(hours: 1));
+        final read = savedRevision(t.a);
+        expectWritten(await append(t.nb, t.code, content: ' other'));
+        await t.nb.flush();
+        await service.setAskBeforeWrite('ba', true);
+        asked.clear();
+        t.nb.current!.replaceBoxData({'ba': {'by': null, 'text': 'typed'}});
+        final r = await append(t.nb, t.code, id: id, expect: read);
+        expectStale(r);
+        expect((r as AiLinkError).message, aiStaleUnsavedText);
+        expect(aiStaleRevisionIn(r.message), isNull);
+        expect(asked.where((a) => a.perWrite), isEmpty);
+      });
+    }
+
     test('open page, typing not saved yet and the box now asks before each write: busy with the ask text, not stale', () async {
       final t = await page(false, saveDelay: const Duration(hours: 1));
       final read = savedRevision(t.a);
