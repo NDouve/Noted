@@ -201,6 +201,24 @@ const List<Site> deleteSites = [
     _call,
   ),
   (
+    'packages/boxes/drawing/lib/src/drawing_tools.dart',
+    'c.delete(id, undoTo: _before[id]);',
+    1,
+    _call,
+  ),
+  (
+    'packages/boxes/note/lib/src/table_formulas.dart',
+    'if (endOld > start) change.delete(endOld - start);',
+    1,
+    'not a file: a text change in a table cell',
+  ),
+  (
+    'packages/boxes/note/lib/src/table_menu.dart',
+    'TableActions.delete(node, position, editor, dir);',
+    1,
+    'not a file: a table row or column delete in the editor',
+  ),
+  (
     'packages/noted_sync/lib/src/journal.dart',
     'await part.delete();',
     1,
@@ -402,6 +420,12 @@ final List<Site> renameSites = [
     1,
     'the journal (app-private)',
   ),
+  (
+    'packages/boxes/attachments/lib/src/image_module.dart',
+    'await tmp.rename(cache.path);',
+    1,
+    'app-private: the display-copy cache entry, its own fixed-name temp renamed over it',
+  ),
 ];
 
 // Every create and write of a file or folder (`.create(`, `createSync(`,
@@ -558,6 +582,8 @@ const List<Site> writeSites = [
   ),
   ('app/lib/src/webdav_sync.dart', 'await file.parent.create(recursive: true);', 1, _appState),
   ('app/lib/src/webdav_sync.dart', 'await tmp.writeAsString(jsonEncode(conn.toJson()), flush: true);', 1, _appTemp),
+  ('packages/boxes/attachments/lib/src/image_module.dart', 'await cache.parent.create(recursive: true);', 1, '$_outsideMark: the display-copy cache folder in app data'),
+  ('packages/boxes/attachments/lib/src/image_module.dart', 'await tmp.writeAsBytes(copy, flush: true);', 1, _appTemp),
   ('packages/noted_core/lib/src/ai/locked_file.dart', 'if (!dir.existsSync()) dir.createSync(recursive: true);', 2, _appState),
   ('packages/noted_core/lib/src/ai/locked_file.dart', "final lock = File('\${file.path}.lock').openSync(mode: FileMode.append);", 1, _appState),
   ('packages/noted_core/lib/src/ai/locked_file.dart', 'tmp.writeAsStringSync(text, flush: true);', 1, _appTemp),
@@ -708,8 +734,12 @@ void main() {
       Directory('${root.path}/app/lib'),
       for (final p in Directory(
         '${root.path}/packages',
-      ).listSync().whereType<Directory>())
+      ).listSync().whereType<Directory>()) ...[
         Directory('${p.path}/lib'),
+        if (p.path.replaceAll(r'\', '/').endsWith('/boxes'))
+          for (final b in p.listSync().whereType<Directory>())
+            Directory('${b.path}/lib'),
+      ],
     ];
     final out = <(String, String), int>{};
     for (final d in dirs.where((d) => d.existsSync())) {
