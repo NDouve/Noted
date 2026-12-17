@@ -82,18 +82,49 @@ const String flowArrangeFlowchartOnly = 'Open the Flowchart to arrange it';
 /// Commits [ops] to [box] as one undo step: through the page's controller
 /// with a [FlowEdit] when the box is on a page canvas, else through
 /// [BoxContext.commit]. Returns the new data, or the refusal.
-FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) {
-  final r = applyFlowOps(data, ops);
+FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) =>
+    commitFlowOpsOn(context.findAncestorStateOfType<PageCanvasState>()?.controller, box, data, ops);
+
+/// [commitFlowOps] on [c] (null: a box hosted alone). On a page the ops are
+/// built from, and checked against, the page's live record, not the view's
+/// copy of it: a sync merge (`applyExternal`) replaces the record at once and
+/// the view learns of it only at its next build, and an undo step built on the
+/// stale copy would revert the merged change (0204). A change that leaves the
+/// live data as it is records nothing.
+@visibleForTesting
+FlowOpsResult commitFlowOpsOn(CanvasController? c, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) {
+  const blocked = FlowOpError('This box can\'t be changed now.');
+  var base = data;
+  if (c != null) {
+    const codec = FlowCodec();
+    final node = c.page.node(box.boxId);
+    if (node is! BoxRecord ||
+        node.isSealed ||
+        node.typeId != codec.typeId ||
+        !c.modules.codecs.isEnabled(node.typeId) ||
+        c.disallowedTypes.contains(node.typeId) ||
+        node.dataVersion > codec.dataVersion) {
+      return blocked;
+    }
+    final raw = node.data;
+    if (raw == null) return blocked;
+    try {
+      base = codec.decode(raw.decode(), node.dataVersion);
+    } on Object {
+      return blocked;
+    }
+  }
+  final r = applyFlowOps(base, ops);
   if (r is! FlowOpsApplied) return r;
   // Every user commit runs the tracker's rules first; undo and redo don't (0204
-  // refuses a step over an outside change).
-  final why = flowTrackerUserRefusal(data, r.data);
+  // refuses a step over an outside change). The live record is `before`, so a
+  // synced change is never taken for the user's own.
+  final why = flowTrackerUserRefusal(base, r.data);
   if (why != null) return FlowOpError(why);
-  final c = context.findAncestorStateOfType<PageCanvasState>()?.controller;
   if (c != null) {
-    if (c.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse)) == null) {
-      return const FlowOpError('This box can\'t be changed now.');
-    }
+    const codec = FlowCodec();
+    if (RawJson.encode(codec.encode(r.data)) == RawJson.encode(codec.encode(base))) return r;
+    if (c.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse)) == null) return blocked;
   } else {
     box.commit(r.data);
   }
@@ -1030,13 +1061,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
         try {
           final op = cellEditOp(data, cell, text);
           if (op == null) return;
-          final r = applyFlowOps(data, [op]);
-          if (r is! FlowOpsApplied || flowTrackerUserRefusal(data, r.data) != null) return;
-          if (canvas != null) {
-            canvas.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse));
-          } else {
-            box.commit(r.data);
-          }
+          commitFlowOpsOn(canvas, box, data, [op]);
         } on FlowOpError {
           // A value the column can't take is dropped with the view.
         }
