@@ -126,6 +126,39 @@ void main() {
       expect(out, [for (var i = 0; i < 3000; i++) 'n$i${brk[i]}'].join());
     });
 
+    test('a sparse edit of a huge file still matches its untouched lines (R-11)', () {
+      const count = 100000;
+      String brk(int i) => i.isEven ? '\r\n' : '\n';
+      final raw = [for (var i = 0; i < count; i++) 'line $i${brk(i)}'].join();
+      final next = [
+        'inserted',
+        for (var i = 0; i < count; i++) i >= count - 51 ? 'changed $i' : 'line $i',
+      ];
+      final sw = Stopwatch()..start();
+      final out = utf8.decode(encodeEditedTextFile(decodeTextFile(b(raw))!, next.join('\n')));
+      sw.stop();
+      // ignore: avoid_print
+      print('100000 lines, 52 changed: ${sw.elapsedMilliseconds} ms');
+      final back = decodeTextFile(b(out))!;
+      expect(back.text, next.join('\n'));
+      final got = back.lineBreaks;
+      for (var i = 0; i < count - 51; i++) {
+        if (got[i + 1] != brk(i)) fail('line $i lost its own break');
+      }
+    });
+
+    test('a diff of two files with no line in common ends at the cap and falls back to one hunk', () {
+      const count = 5000;
+      final raw = [for (var i = 0; i < count; i++) 'o$i${i.isEven ? '\r\n' : '\n'}'].join();
+      final text = [for (var i = 0; i < count; i++) 'n$i'].join('\n');
+      final sw = Stopwatch()..start();
+      final out = utf8.decode(encodeEditedTextFile(decodeTextFile(b(raw))!, text));
+      sw.stop();
+      // ignore: avoid_print
+      print('5000 vs 5000 distinct lines: ${sw.elapsedMilliseconds} ms');
+      expect(out, [for (var i = 0; i < count; i++) 'n$i${i.isEven ? '\r\n' : '\n'}'].join());
+    });
+
     test('random edits: the text is the new text and untouched lines keep their breaks', () {
       final rnd = Random(7);
       for (var round = 0; round < 200; round++) {

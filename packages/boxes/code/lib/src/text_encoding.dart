@@ -220,7 +220,7 @@ Uint8List _withBom(List<int> body, bool bom) => bom
         ..setRange(3, body.length + 3, body))
     : Uint8List.fromList(body);
 
-/// The work a diff may do, as (lines in both) x (edit distance reached).
+/// The work a diff may do: diagonals visited plus lines compared along them.
 const int _diffWorkCap = 20000000;
 
 /// The edit distance past which the diff gives up (its trace is about half
@@ -332,7 +332,9 @@ Uint8List encodeEditedTextFile(DecodedTextFile original, String text) {
 
 /// The lines [a] and [b] have in common as a longest common subsequence
 /// (indices into each, ascending), by Myers' diff; none when the diff passes
-/// its work or distance cap.
+/// its work or distance cap. The work is counted as it is done, so a sparse
+/// edit of a long file matches even where the distance times the length is
+/// large.
 ({List<int> oldAt, List<int> newAt}) _myersMatches(Int32List a, Int32List b) {
   const none = (oldAt: <int>[], newAt: <int>[]);
   final n = a.length, m = b.length;
@@ -343,17 +345,20 @@ Uint8List encodeEditedTextFile(DecodedTextFile original, String text) {
   // trace[d]: v after round d, for k = -d, -d + 2 .. d.
   final trace = <Int32List>[];
   var found = -1;
+  var work = 0;
   for (var d = 0; d <= maxD && found < 0; d++) {
-    if ((n + m) * d > _diffWorkCap) return none;
     for (var k = -d; k <= d; k += 2) {
+      if (++work > _diffWorkCap) return none;
       var x = k == -d || (k != d && v[off + k - 1] < v[off + k + 1])
           ? v[off + k + 1]
           : v[off + k - 1] + 1;
       var y = x - k;
+      final snakeFrom = x;
       while (x < n && y < m && a[x] == b[y]) {
         x++;
         y++;
       }
+      work += x - snakeFrom;
       v[off + k] = x;
       if (x >= n && y >= m) found = d;
     }
