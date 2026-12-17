@@ -57,6 +57,11 @@ String _cantOpenInPlace(String name) =>
 const String textFileReadBackNotice =
     'Not saved to the file yet: the saved file can\'t be read back. Your text is kept in the page.';
 
+/// [s] with CRLF and CR breaks as LF.
+String _asLf(String s) => s.contains('\r')
+    ? s.replaceAll('\r\n', '\n').replaceAll('\r', '\n')
+    : s;
+
 String _failureNotice(Object e) {
   final reason = e.toString().replaceFirst(
     RegExp(r'^\w*(Exception|Error): '),
@@ -239,7 +244,7 @@ final class TextFileModule extends BoxModule<TextFileData> {
       data.file.name,
       decoded == null
           ? encodeTextFile(draft, const TextFileFormat())
-          : encodeEditedTextFile(decoded, draft),
+          : encodeEditedTextFile(decoded, _asLf(draft)),
     );
   }
 
@@ -344,6 +349,7 @@ class _TextFileBoxState extends State<_TextFileBox> {
   String? get _owner => widget.module._draftOwner();
   bool get _mine => _isMine(_data);
   bool _isMine(TextFileData d) => d.draftBy != null && d.draftBy == _owner;
+  bool get _holdsMyDraft => _data.draft != null && _mine;
 
   @override
   void initState() {
@@ -545,8 +551,11 @@ class _TextFileBoxState extends State<_TextFileBox> {
 
   Future<void> _saveOnce(bool force) async {
     final d = _data;
-    final draft = d.draft;
-    if (draft == null) return;
+    final raw = d.draft;
+    if (raw == null) return;
+    // The editor holds LF only; a draft with CRLF or CR breaks (another
+    // build's, or an edited page file) saves as the LF text it reads as.
+    final draft = _asLf(raw);
     if (!force && !_mine) return;
     final loaded = _loaded;
     if (_status != _Status.ok || _loadedRef != d.file || loaded == null) {
@@ -576,8 +585,9 @@ class _TextFileBoxState extends State<_TextFileBox> {
       }
       ref = await storeIncoming(IncomingFile(d.file.name, written), store);
     } on Object catch (e) {
-      // A failure of a save that is no longer current is dropped.
-      if (mounted && _isCurrent(d)) {
+      // A failure is dropped once the box holds no draft of this install's
+      // (the save was abandoned); a newer draft of its own still warns.
+      if (mounted && _holdsMyDraft) {
         setState(() => _failure = _failureNotice(e));
       }
       return;
@@ -608,7 +618,7 @@ class _TextFileBoxState extends State<_TextFileBox> {
             !(readBack.format.finalBreak &&
                 !loaded.format.finalBreak &&
                 '${readBack.text}\n' == draft))) {
-      if (_isCurrent(d)) setState(() => _failure = textFileReadBackNotice);
+      if (_holdsMyDraft) setState(() => _failure = textFileReadBackNotice);
       return;
     }
     // More typing, or an outside change, since the save began: the file is a

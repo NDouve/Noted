@@ -570,6 +570,42 @@ void main() {
       expect(find.textContaining('went away'), findsNothing);
     });
 
+    codeTest('R-7: a failed put warns while this install\'s newer draft is in the box', (t) async {
+      final store = _LateStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(t, store: store, data: base);
+      await h.focusEditor(t);
+      await h.type(t, 'A');
+      store.failPutAfterGate = true;
+      store.gate = Completer<void>();
+      await h.blur(t); // the put of the draft with A waits
+      await h.focusEditor(t);
+      await h.type(t, 'B'); // a newer draft of this install, not yet saved
+      expect(h.saved.draft, contains('B'));
+      store.gate!.complete(); // the put fails
+      await h.settle(t);
+      expect(h.saved.draft, contains('B'));
+      expect(find.text('Unsaved'), findsOneWidget);
+      expect(find.textContaining('went away'), findsOneWidget);
+    });
+
+    codeTest('a draft that reads back as other text is kept with the notice (R-6)', (t) async {
+      // A byte order mark at the start of a file that has none: written as
+      // the bytes of a BOM, it reads back as a BOM, not as text.
+      final store = FakeStore();
+      final base = await textData(store, 'start');
+      const bad = '\uFEFFstart';
+      final h = await TextHarness.pump(
+        t,
+        store: store,
+        data: base.copyWith(draft: bad, draftBy: TextHarness.device),
+      );
+      expect(h.saved.draft, bad);
+      expect(h.saved.file, base.file);
+      expect(find.text(_readBackNotice), findsOneWidget);
+      expect(find.text('Unsaved'), findsOneWidget);
+    });
+
     codeTest('reload equivalence: the page saved and read again holds the same box, whose draft saves on load', (t) async {
       final store = _LyingStore();
       final base = await textData(store, 'start');
