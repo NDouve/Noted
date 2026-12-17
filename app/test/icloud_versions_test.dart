@@ -651,7 +651,6 @@ void main() {
       expect(text('Inbox.md'), '<!-- noted-inbox 1: x -->\ncurrent');
       expect(channel.unresolvedOf(file.path), isEmpty);
       expect(inboxNameKind(name), InboxNameKind.copyShaped);
-      expect(isNotedInboxCopyName(name), isTrue);
       expect(temps(), isEmpty);
     });
 

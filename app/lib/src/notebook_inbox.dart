@@ -72,8 +72,8 @@ final class InboxFileRow {
   /// Why it isn't read ("Inbox.md isn't UTF-8"), or null.
   final String? problem;
 
-  /// Counted as an inbox copy (the header, or Noted's own name, or an adopted
-  /// inbox). A copy that isn't is a "not identified" row.
+  /// Counted as an inbox copy (it has the header; a copy without it is never
+  /// merged or counted). A copy that isn't is a "not identified" row.
   final bool identified;
 
   /// Everything in it is in `Inbox.md` (or was removed from it): its Delete
@@ -153,7 +153,7 @@ const String inboxDeleteRequestWrittenText = 'Written to Inbox.md; there is no s
 typedef InboxOwnerOf = ({String folder, bool retained, String? here})? Function(String file, String dir);
 
 /// What an append said.
-enum InboxAppendResult { appended, alreadyThere }
+enum InboxAppendResult { appended }
 
 extension NotebookInbox on Notebook {
   // Reading -------------------------------------------------------------------
@@ -1070,14 +1070,7 @@ extension NotebookInbox on Notebook {
   bool inboxMdOp(String op, Map<String, Object?> args, {required bool hasInboxBox}) =>
       op == 'add_inbox_entry' ||
       (op == 'request_delete' && !hasInboxBox) ||
-      (op == 'update_inbox_entry' && args['entry_id'] is String && _inboxHashOfId(args['entry_id']! as String) != null);
-
-  String? _inboxHashOfId(String id) {
-    final prefix = inboxEntryId('');
-    if (!id.startsWith(prefix)) return null;
-    final h = id.substring(prefix.length);
-    return RegExp(r'^[0-9a-f]{32}$').hasMatch(h) ? h : null;
-  }
+      (op == 'update_inbox_entry' && args['entry_id'] is String && inboxHashOfId(args['entry_id']! as String) != null);
 
   /// One steward inbox op on `Inbox.md`. [check] is the authority right before
   /// each write (null: still allowed).
@@ -1143,7 +1136,7 @@ extension NotebookInbox on Notebook {
   ) async {
     String? str(String k) => args[k] is String ? args[k]! as String : null;
     final busy = AiLinkResponse.error(AiLinkCode.busy, inboxBusyText);
-    final hash = _inboxHashOfId(str('entry_id') ?? '')!;
+    final hash = inboxHashOfId(str('entry_id') ?? '')!;
     final status = str('status');
     if (status != 'filed' && status != 'dismissed') {
       return AiLinkResponse.error(AiLinkCode.badRequest, 'status must be "filed" or "dismissed".');

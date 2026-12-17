@@ -634,7 +634,7 @@ class BinderStore {
         if (e.lengthSync() > inboxFileMaxBytes) continue;
         final r = readStoredSync(e.path);
         if (r is! StoredBytes) continue;
-        final f = InboxFile.parse(r.bytes, adopted: state.adopted || (name != inboxFileName && isNotedInboxCopyName(name)));
+        final f = InboxFile.parse(r.bytes, adopted: name == inboxFileName && state.adopted);
         if (f.problem != null) continue;
         for (final c in f.counts.entries) {
           if ((counts[c.key] ?? 0) < c.value) counts[c.key] = c.value;

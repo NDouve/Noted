@@ -115,16 +115,16 @@ Future<List<int>?> _read(LockIdentity identity, String path, {bool capped = true
   }
 }
 
-/// Reads the inbox of the binder folder [folder] of binder [binderId] now. The
-/// folder's binder file must be that binder's, and only copies of it with the
-/// same id count (a foreign copy's state is never read). Files not downloaded
-/// or unreadable are left out; a headerless Inbox.md counts only when the
-/// state says it was adopted; a copy only with the header.
+/// Reads the inbox of the binder folder [folder] of binder [binderId] now: only
+/// `Inbox.md` by that exact name (a copy reaches the steward through the union a
+/// running Noted makes into it). The state comes from the binder file and its
+/// copies of the same id (a foreign copy's state is never read). Files not
+/// downloaded or unreadable are left out; a headerless Inbox.md counts only when
+/// the state says it was adopted.
 ///
 /// The binder file must be downloaded, read through [identity], parsed and hold
 /// [binderId], or nothing is returned and [InboxRead.busy] is set (design R-3).
-/// An adopted inbox's copies are parsed as adopted too; with the header, the
-/// copies Noted makes are ([isNotedInboxCopyName]). [filedBoxHeld] says whether
+/// [filedBoxHeld] says whether
 /// a page listed in this binder still holds the marked box of a filed entry;
 /// without one a filed record counts only as the entry's filed state: with it,
 /// a filed entry whose box is gone is open again ("Its filed box is gone").
@@ -177,7 +177,6 @@ Future<InboxRead> readBinderInbox(
   final problems = <String>[];
   var identified = false;
   final mainCounts = <String, int>{};
-  final copyCounts = <String, List<int>>{};
   final first = <String, InboxEntry>{};
   names.sort();
   for (final name in names) {
@@ -197,10 +196,7 @@ Future<InboxRead> readBinderInbox(
     }
     final bytes = await _read(identity, path);
     if (bytes == null) continue;
-    final isMain = inboxNameKind(name) == InboxNameKind.inbox;
-    // An adopted inbox's copies are headerless too; with the header, the
-    // copies Noted makes are parsed as adopted (design Format).
-    final file = InboxFile.parse(bytes, adopted: state.adopted || (!isMain && isNotedInboxCopyName(name)));
+    final file = InboxFile.parse(bytes, adopted: state.adopted);
     if (file.problem == InboxFileProblem.notIdentified) continue;
     identified = true;
     if (file.problemText != null) {
@@ -208,11 +204,7 @@ Future<InboxRead> readBinderInbox(
       continue;
     }
     for (final e in file.counts.entries) {
-      if (isMain) {
-        mainCounts[e.key] = e.value;
-      } else {
-        (copyCounts[e.key] ??= []).add(e.value);
-      }
+      mainCounts[e.key] = e.value;
     }
     for (final e in file.entries) {
       first.putIfAbsent(e.hash, () => e);
@@ -247,7 +239,7 @@ Future<InboxRead> readBinderInbox(
         filedBoxHeld != null &&
         !filedBoxHeld(h, rec.filed);
     // R-1: the same rule a copy's merge uses.
-    final unfiled = inboxUnfiledOccurrences(state, h, mainCount, copyCounts[h] ?? const [], ignoreFiled: boxGone);
+    final unfiled = inboxUnfiledOccurrences(state, h, mainCount, const [], ignoreFiled: boxGone);
     views.add(
       InboxView(
         hash: h,

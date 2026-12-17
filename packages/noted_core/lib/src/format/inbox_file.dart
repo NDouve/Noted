@@ -79,13 +79,6 @@ InboxNameKind inboxNameKind(String name) {
   return conflictCopyOriginalStems(stem).contains('Inbox') ? InboxNameKind.copyShaped : InboxNameKind.other;
 }
 
-/// Whether [name] is a copy Noted itself makes (`Inbox-conflict-…`,
-/// `-recovered-`, `-icloud-` or `-remote-`). Such a copy is parsed as adopted
-/// (headerless counts) in every inbox (design Format).
-bool isNotedInboxCopyName(String name) =>
-    inboxNameKind(name) == InboxNameKind.copyShaped &&
-    RegExp(r'^Inbox-(conflict|recovered|icloud|remote)-[^/\\]+\.md$').hasMatch(name);
-
 /// The id tools and the app use for the Inbox.md entry with hash [hash].
 String inboxEntryId(String hash) => 'md-$hash';
 
@@ -168,9 +161,6 @@ final class InboxEntry {
   String get id => inboxEntryId(hash);
 
   int get length => end - start;
-
-  /// Whether cleanup may remove it (valid UTF-8 and a real heading).
-  bool get removable => validUtf8 && !pseudo;
 }
 
 /// Why an inbox file isn't parsed further.
@@ -411,10 +401,6 @@ InboxEntry _make(Uint8List d, int start, int end, {required bool pseudo}) {
   );
 }
 
-/// The first 32 hex of SHA-256 over [bytes] as they are: how a cleanup names
-/// the `Inbox.md` it started from and meant to publish (`cleaning.from`, `to`).
-String inboxBytesHash32(List<int> bytes) => sha256.convert(bytes).toString().substring(0, 32);
-
 /// The id of the note box File to page… makes for the entry with hash [hash] on
 /// page [pageId]: the first 16 hex of SHA-256 of `"noted-inbox-file\0" + H +
 /// "\0" + page id`, so two devices filing one entry onto one page make one box.
@@ -532,19 +518,4 @@ InboxAppend? inboxAppend(List<int> existing, String entryText) {
   final entries = parseInboxEntries(bytes);
   if (entries == null || entries.length != 1 || entries.single.pseudo) return null;
   return InboxAppend(bytes, entries.single.hash);
-}
-
-/// [file]'s bytes without the entries at the byte ranges of [remove] (whole
-/// entries only), every other byte kept.
-Uint8List inboxWithout(List<int> bytes, Iterable<InboxEntry> remove) {
-  final drop = remove.toList()..sort((a, b) => a.start.compareTo(b.start));
-  final out = BytesBuilder(copy: false);
-  var at = 0;
-  for (final e in drop) {
-    if (e.start < at) continue;
-    out.add(bytes.sublist(at, e.start));
-    at = e.end;
-  }
-  out.add(bytes.sublist(at));
-  return out.takeBytes();
 }

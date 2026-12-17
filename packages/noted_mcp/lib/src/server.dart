@@ -439,7 +439,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       'page_id': _s('Where it was filed (for "filed").'),
       'box_id': _s('The box it was filed into, if any.'),
     }, ['entry_id', 'status']),
-    _stewardTool('request_delete', 'Asks the user to delete a page or a box: a Delete button in the steward inbox; without one, an Inbox.md entry the user acts on by hand. Nothing is deleted.', {
+    _stewardTool('request_delete', 'Asks the user to delete a page or a box: a Delete button in the steward inbox. Without an inbox box, while Noted runs, an Inbox.md entry the user acts on by hand; with Noted closed and no inbox box it is refused. Nothing is deleted.', {
       'page_id': _s('The page.'),
       'box_id': _s('The box, to delete only that box.'),
       'reason': _s('Why.'),

@@ -2708,7 +2708,7 @@ final class ClosedAccess {
       case 'read_inbox':
         final inbox = _inboxOf(library, c);
         final status = args['status'] is String ? args['status']! as String : null;
-        // The binder's Inbox.md and its copies, read-only, with the box's
+        // The binder's Inbox.md (a copy is never read), read-only, with the box's
         // entries as today. With neither file nor entries the answer is the
         // box's alone, as it was before Inbox.md.
         final identity = await LockIdentity.of(dataDir);
