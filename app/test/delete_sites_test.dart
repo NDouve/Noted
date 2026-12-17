@@ -468,6 +468,8 @@ const List<Site> writeSites = [
   ),
   ('app/lib/src/app_settings.dart', 'f.parent.createSync(recursive: true);', 1, _appState),
   ('app/lib/src/app_settings.dart', 'tmp.writeAsStringSync(jsonEncode(_raw), flush: true);', 1, _appTemp),
+  ('app/lib/src/device_id.dart', 'file.parent.createSync(recursive: true);', 1, _appState),
+  ('app/lib/src/device_id.dart', 'file.writeAsStringSync(jsonEncode({\'format\': 1, \'id\': id, \'fingerprint\': ?fingerprint}));', 1, _appState),
   (
     'app/lib/src/attachment_copy.dart',
     'await dir.create(recursive: recursive);',
