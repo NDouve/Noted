@@ -303,6 +303,38 @@ void main() {
   });
 
   group('codex round 1', () {
+    test('R-10: the filed-box check reads the target through the steward read gate', () async {
+      await start();
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'filed');
+      outsideAppend(text);
+      final h = hashOf(text);
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      final phases = <String>[];
+      NotebookSteward.stewardPageReadHookForTest = (phase) {
+        phases.add(phase);
+        return null;
+      };
+      addTearDown(() => NotebookSteward.stewardPageReadHookForTest = null);
+      await nb.refreshInbox(binderPath, pass: false);
+      expect(phases, contains('reading'), reason: 'the page was read through the gate');
+    });
+
+    test('R-10: an unreadable target page is not a missing box: the entry stays filed', () async {
+      await start();
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'filed');
+      outsideAppend(text);
+      final h = hashOf(text);
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      await nb.flush();
+      File('$binderPath$sep$pageId.canvas').writeAsStringSync('{ not a page');
+      final i = await item(h);
+      expect(i.boxGone, isFalse, reason: 'unreadable is told apart from a verified absence');
+      expect(i.status, 'filed');
+      // A verified absence (the page file gone) reopens it.
+      File('$binderPath$sep$pageId.canvas').deleteSync();
+      expect((await item(h)).boxGone, isTrue);
+    });
+
     test('R-3: Delete of a redundant copy after the binder file was replaced by another binder\'s keeps the copy', () async {
       await start();
       outsideAppend(entry('2026-12-15T09:00:00Z', 'A', 'in both'));

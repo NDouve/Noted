@@ -278,14 +278,17 @@ extension NotebookInbox on Notebook {
   }
 
   // The marked box of [hash] on page [pageId] of this binder, read from the
-  // saved page (the filed-box check).
-  Future<bool> _inboxBoxHeld(String binderPath, String pageId, String hash, {String? boxId}) async {
+  // saved page through the steward read gate (the filed-box check). True: held;
+  // false: verified absent (the page or the box is gone, the page isn't this
+  // binder's, or the file reads without it); null: the page can't be read now,
+  // which says nothing about the box.
+  Future<bool?> _inboxBoxState(String binderPath, String pageId, String hash, {String? boxId}) async {
     if (_loc[pageId] != binderPath) return false;
     try {
-      final page = await _loadPage(_storeOf(binderPath), pageId);
+      final page = await _stewardPageRead(() => _loadPage(_storeOf(binderPath), pageId));
       return _noteHasMarked(page, hash, boxId: boxId);
     } on Object {
-      return false;
+      return File(_storeOf(binderPath).pathFor(pageId)).existsSync() ? null : false;
     }
   }
 
@@ -429,7 +432,8 @@ extension NotebookInbox on Notebook {
       if (rec != null && rec.knownStatus == 'filed') {
         var held = false;
         for (final t in rec.filed) {
-          if (await _inboxBoxHeld(binderPath, t.page, h)) {
+          // Unreadable (null) says nothing: only a verified absence reopens it.
+          if (await _inboxBoxState(binderPath, t.page, h) != false) {
             held = true;
             break;
           }
@@ -1132,6 +1136,7 @@ extension NotebookInbox on Notebook {
     AiLinkCode? Function() check,
   ) async {
     String? str(String k) => args[k] is String ? args[k]! as String : null;
+    final busy = AiLinkResponse.error(AiLinkCode.busy, inboxBusyText);
     final hash = _inboxHashOfId(str('entry_id') ?? '')!;
     final status = str('status');
     if (status != 'filed' && status != 'dismissed') {
@@ -1158,7 +1163,9 @@ extension NotebookInbox on Notebook {
     final box = str('box_id');
     if (box != null) {
       // A box id is recorded only once that box is found on that page with the marker.
-      if (!await _inboxBoxHeld(binderPath, page, hash, boxId: box)) {
+      final held = await _inboxBoxState(binderPath, page, hash, boxId: box);
+      if (held == null) return busy;
+      if (!held) {
         return AiLinkResponse.error(AiLinkCode.noBox, 'That box is not on the page, or does not hold the entry.');
       }
       _inboxCheck(check);
@@ -1206,7 +1213,7 @@ extension NotebookInbox on Notebook {
     var refused = false;
     var restricted = false;
     var unreached = false;
-    final published = await _stewardPublishPage(binderPath, pageId, authorize: check, (p) {
+    await _stewardPublishPage(binderPath, pageId, authorize: check, (p) {
       // The bytes being replaced are read: the authority is asked on them now
       // (the saved steward page can't be read once the replace set it aside).
       if (steward) _inboxCheck(check);
@@ -1299,17 +1306,19 @@ extension NotebookInbox on Notebook {
       throw const InboxRefused('A box with this id already exists on this page.');
     }
     _inboxSeam('box-written');
-    // Re-read the saved page: the box is there, or it was deleted meanwhile.
-    final there = await _inboxBoxHeld(binderPath, pageId, hash, boxId: box);
+    // Re-read the saved page (through the read gate): the box is there, it was
+    // deleted meanwhile, or the page can't be read now (null: says nothing).
+    final there = await _inboxBoxState(binderPath, pageId, hash, boxId: box);
     if (steward) {
       // No `filing` record: the entry stays unfiled unless this last write lands.
+      if (there == null) throw const InboxRefused.busy();
       if (!there) throw const NotebookException("The box wasn't saved.");
       _inboxCheck(check);
-    } else if (!there && published == null && !await _inboxPageReadable(binderPath, pageId)) {
-      return; // keeps `filing`
+    } else if (there == null) {
+      return; // keeps `filing`: the resume finds the box on the next pass
     }
     await _inboxStateWriteOrThrow(binderPath, check: steward ? check : null, (st) {
-      if (!there) return _withoutFiling(st, hash);
+      if (there != true) return _withoutFiling(st, hash);
       final rec = st.entries[hash] ?? const InboxRecord(n: 0);
       final targets = InboxTarget.mergeLists(rec.filed, [InboxTarget(pageId, box)], firstWins: true);
       return st.copyWith(
@@ -1325,15 +1334,6 @@ extension NotebookInbox on Notebook {
         },
       );
     });
-  }
-
-  Future<bool> _inboxPageReadable(String binderPath, String pageId) async {
-    try {
-      await _loadPage(_storeOf(binderPath), pageId);
-      return true;
-    } on Object {
-      return false;
-    }
   }
 
   InboxState _withoutFiling(InboxState st, String hash) {
