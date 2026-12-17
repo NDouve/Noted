@@ -14,7 +14,8 @@
 // notebooks are dropped and new ones started on the same files, and:
 //  1. the Inbox page's data read from the live notebooks equals what the
 //     restarted ones read;
-//  2. no entry was lost: every entry anyone appended is in `Inbox.md`, or was
+//  2. no occurrence was lost: every occurrence anyone appended is in the count of
+//     `Inbox.md` (also while it is absent), or was
 //     owed by a `pending` record (nothing cuts `Inbox.md`);
 //  3. settling is idempotent: another pass changes neither `Inbox.md`
 //     nor the saved inbox state.
@@ -131,7 +132,13 @@ Future<void> _run(int seed, {required bool icloud}) async {
   final sep = Platform.pathSeparator;
   File inboxFile() => File('$binderPath${sep}Inbox.md');
   File binderFile() => File('$binderPath$sep$binderFileName');
-  final appended = <String>{};
+  // Occurrences added directly to Inbox.md (an outside append, or a Noted append that returned):
+  // Inbox.md only grows, so each is in its count (or owed by a pending record).
+  final appended = <String, int>{};
+  void add(String h) => appended[h] = (appended[h] ?? 0) + 1;
+  // Entries that came by a copy (a conflict copy, or an iCloud version landed as one): merged by the
+  // larger count, so only their presence anywhere is certain.
+  final copied = <String>{};
   final log = <String>[];
   var copyN = 0;
 
@@ -171,7 +178,7 @@ Future<void> _run(int seed, {required bool icloud}) async {
         final e = _pool[rnd.nextInt(_pool.length)];
         // An outside writer: reads, appends at the end, saves.
         if (inboxFile().existsSync()) {
-          appended.add(parseInboxEntries(utf8.encode(e))!.single.hash);
+          add(parseInboxEntries(utf8.encode(e))!.single.hash);
           final cur = inboxFile().readAsStringSync();
           inboxFile().writeAsStringSync('$cur${cur.endsWith('\n') ? '\n' : '\n\n'}$e');
         }
@@ -181,7 +188,7 @@ Future<void> _run(int seed, {required bool icloud}) async {
           final r = Random(rnd.nextInt(1 << 20)).nextInt(_pool.length);
           final parsed = parseInboxEntries(utf8.encode(_pool[r]))!.single;
           await d.nb.inboxAppendEntry(binderPath, label: 'Writer $r', body: parsed.body.trim());
-          appended.add(parseInboxEntries(utf8.encode(inboxEntryText(time: clock, label: 'Writer $r', body: parsed.body.trim())))!.single.hash);
+          add(parseInboxEntries(utf8.encode(inboxEntryText(time: clock, label: 'Writer $r', body: parsed.body.trim())))!.single.hash);
         });
       case 4:
       case 5:
@@ -210,7 +217,7 @@ Future<void> _run(int seed, {required bool icloud}) async {
         copyN++;
         final pick = [for (final e in _pool) if (rnd.nextBool()) e];
         for (final e in pick) {
-          appended.add(parseInboxEntries(utf8.encode(e))!.single.hash);
+          copied.add(parseInboxEntries(utf8.encode(e))!.single.hash);
         }
         File('$binderPath${sep}Inbox-conflict-${copyN.toString().padLeft(8, '0')}.md').writeAsStringSync('$inboxHeaderLine\n\n${pick.join('\n')}');
       case 9:
@@ -228,12 +235,12 @@ Future<void> _run(int seed, {required bool icloud}) async {
     for (final x in devices) {
       await x.nb.reopenForTest(binderPath); // the scan a running device does
     }
-    _checkNoLoss(binderDir, appended, 'seed $seed op $i (case $which, ${d.name}, kill: $kill) ${log.join(" ")}');
+    _checkNoLoss(binderDir, appended, copied, 'seed $seed op $i (case $which, ${d.name}, kill: $kill) ${log.join(" ")}');
     if (world != null && rnd.nextInt(6) == 0 && inboxFile().existsSync()) {
       // iCloud keeps another device's version of Inbox.md; landing it makes a copy.
       final cur = inboxFile().readAsStringSync();
       final e = _pool[rnd.nextInt(_pool.length)];
-      appended.add(parseInboxEntries(utf8.encode(e))!.single.hash);
+      copied.add(parseInboxEntries(utf8.encode(e))!.single.hash);
       world.channel.addVersion(inboxFile().path, utf8.encode('$cur\n$e'));
       await world.folders.first.landVersions([inboxFile().path]);
     }
@@ -254,6 +261,17 @@ Future<void> _run(int seed, {required bool icloud}) async {
   }
 
   final live = [for (final d in devices) await view(d.nb)];
+  if (world == null) {
+    // An independent replica: a new device (its own profile and id) on the same files reads what
+    // the live ones do, and the two live ones agree.
+    final replica = await launch('R');
+    try {
+      expect(await view(replica.nb), live.first, reason: 'seed $seed: an independent replica reads another view than device A');
+    } finally {
+      replica.nb.dispose();
+    }
+    expect(live[1], live.first, reason: 'seed $seed: the two devices read different views');
+  }
   await drop();
   for (final n in names) {
     devices.add(await launch(n));
@@ -278,15 +296,9 @@ Future<void> _run(int seed, {required bool icloud}) async {
   final st = Binder.parse(binderFile().readAsStringSync()).inboxState;
   expect(jsonEncode(st.toJson()), jsonEncode(Binder.parse(stateBefore).inboxState.toJson()), reason: 'seed $seed: settling again changed the inbox state');
 
-  // Nothing lost: an entry anyone appended is in Inbox.md or still owed by a `pending` record (nothing cuts Inbox.md).
-  if (inboxFile().existsSync()) {
-    final file = InboxFile.parse(inboxFile().readAsBytesSync(), adopted: st.adopted);
-    for (final h in appended) {
-      final inFile = (file.counts[h] ?? 0) > 0;
-      final pending = st.pending.keys.any((k) => k.startsWith('$h:'));
-      expect(inFile || pending, isTrue, reason: 'seed $seed: entry $h was lost');
-    }
-  }
+  // Nothing lost, counted: each occurrence anyone appended is in Inbox.md's count or still owed by a
+  // `pending` record (nothing cuts Inbox.md).
+  _checkNoLoss(binderDir, appended, copied, 'seed $seed, settled');
 
   await drop();
   if (world != null) {
@@ -296,23 +308,32 @@ Future<void> _run(int seed, {required bool icloud}) async {
   }
 }
 
-// An entry anyone appended is in Inbox.md, or
-// still owed by a `pending` record.
-void _checkNoLoss(Directory dir, Set<String> appended, String where) {
+// Every occurrence anyone appended is in Inbox.md's count, or owed by a
+// `pending` record that wants that many; an entry that came by a copy is
+// somewhere (Inbox.md, a copy, or `pending`). Checked also while Inbox.md is
+// absent: then nothing may have been appended.
+void _checkNoLoss(Directory dir, Map<String, int> appended, Set<String> copied, String where) {
   final sep = Platform.pathSeparator;
-  final inbox = File('${dir.path}${sep}Inbox.md');
-  if (!inbox.existsSync()) return;
   final st = Binder.parse(File('${dir.path}$sep$binderFileName').readAsStringSync()).inboxState;
-  final held = <String>{};
+  final inbox = File('${dir.path}${sep}Inbox.md');
+  final main = inbox.existsSync() ? InboxFile.parse(inbox.readAsBytesSync(), adopted: st.adopted).counts : <String, int>{};
+  final anywhere = <String>{};
   for (final e in dir.listSync()) {
     final name = e.path.split(sep).last;
     if (e is File && inboxNameKind(name) != InboxNameKind.other) {
-      held.addAll(InboxFile.parse(e.readAsBytesSync(), adopted: true).counts.keys);
+      anywhere.addAll(InboxFile.parse(e.readAsBytesSync(), adopted: true).counts.keys);
     }
   }
-  for (final h in appended) {
-    final inFile = held.contains(h);
-    final pending = st.pending.keys.any((k) => k.startsWith('$h:'));
-    expect(inFile || pending, isTrue, reason: '$where: entry $h was lost; state ${jsonEncode(st.toJson())}');
+  int owed(String h) => [
+    for (final p in st.pending.entries)
+      if (p.key.startsWith('$h:')) p.value.n,
+    0,
+  ].reduce(max);
+  for (final a in appended.entries) {
+    final have = max(main[a.key] ?? 0, owed(a.key));
+    expect(have, greaterThanOrEqualTo(a.value), reason: '$where: ${a.value} occurrences of ${a.key} were appended, ${main[a.key] ?? 0} in Inbox.md; state ${jsonEncode(st.toJson())}');
+  }
+  for (final h in copied) {
+    expect(anywhere.contains(h) || owed(h) > 0, isTrue, reason: '$where: entry $h (from a copy) was lost');
   }
 }

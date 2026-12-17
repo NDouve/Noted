@@ -891,6 +891,61 @@ void main() {
       expect(p2.nodes.whereType<BoxRecord>().where((x) => x.id == b), hasLength(1));
     });
 
+    test('codex R-13: two devices that have not seen each other\'s work file the same entry to the same page: concurrently, and after one is killed between its writes', () async {
+      await start();
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'filed by two devices at once');
+      outsideAppend(text);
+      final h = hashOf(text);
+      await nb.flush();
+      final data2 = await Directory('${root.path}/data2b').create();
+      final nb2 = Notebook(
+        PageStore(await Directory('${data2.path}/pages').create()),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: File('${data2.path}/binders.json'),
+        deviceName: 'second',
+        inboxDeviceId: 'bbbbbbbbbbbbbbbb',
+      );
+      int boxes() => readPage(File('$binderPath$sep$pageId.canvas').readAsStringSync()).nodes.whereType<BoxRecord>().where((x) => x.toRaw().text.contains(inboxEntryId(h))).length;
+      try {
+        await nb2.load();
+        await nb2.addBinder(binderPath);
+        await nb2.inboxPass(binderPath);
+        // Both start before either has published anything.
+        await Future.wait([
+          nb.inboxFileToPage(binderPath, h, pageId).then<void>((_) {}, onError: (Object _) {}),
+          nb2.inboxFileToPage(binderPath, h, pageId).then<void>((_) {}, onError: (Object _) {}),
+        ]);
+        await nb.inboxPass(binderPath);
+        await nb2.inboxPass(binderPath);
+        expect(boxes(), 1, reason: 'concurrent: one box');
+        expect(state().record(h)!.status, 'filed');
+
+        // Killed between its writes: the first device's filing record is there, its box is not;
+        // the second (which never saw it) files the entry, and the first then resumes.
+        final other = entry('2026-12-15T10:00:00Z', 'A', 'filed after a kill');
+        outsideAppend(other);
+        final h2 = hashOf(other);
+        await nb.refreshInbox(binderPath);
+        await nb2.refreshInbox(binderPath);
+        nb.inboxSeamForTest = (s) {
+          if (s == 'filing-written') throw StateError('kill');
+        };
+        await expectLater(nb.inboxFileToPage(binderPath, h2, pageId), throwsStateError);
+        nb.inboxSeamForTest = null;
+        await nb2.inboxFileToPage(binderPath, h2, pageId);
+        await nb.inboxPass(binderPath);
+        await nb2.inboxPass(binderPath);
+        final p = readPage(File('$binderPath$sep$pageId.canvas').readAsStringSync());
+        expect(p.nodes.whereType<BoxRecord>().where((x) => x.toRaw().text.contains(inboxEntryId(h2))), hasLength(1), reason: 'after the kill: one box');
+        expect(state().record(h2)!.status, 'filed');
+        expect(state().record(h2)!.filing, isNull, reason: 'the resumed filing is done');
+      } finally {
+        await nb2.flush();
+        nb2.dispose();
+      }
+    });
+
     test('two devices filing the same entry to the same page make one box (the derived id)', () async {
       await start();
       final text = entry('2026-12-15T09:00:00Z', 'A', 'filed by two devices');
