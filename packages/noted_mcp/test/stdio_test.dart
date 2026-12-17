@@ -36,7 +36,7 @@ void main() {
         )
         .timeout(const Duration(seconds: 90));
     expect(init.serverInfo.name, 'noted');
-    expect(init.serverInfo.version, '0.14.0');
+    expect(init.serverInfo.version, '0.15.0');
     expect(init.capabilities.tools, isNotNull);
     server.notifyInitialized();
     return server;

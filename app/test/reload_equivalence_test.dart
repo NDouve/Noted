@@ -5617,6 +5617,9 @@ const _aiEditsKind = 'ai:replaceExpectRevisionWithEdits';
 // The kind of the AI sequences with a retried append.
 const _aiRetryKind = 'ai:appendRetriedAfterSaveFail';
 
+// The kind of the AI sequences with a conditional append whose folder goes (0264).
+const _aiGoneKind = 'ai:conditionalAppendFolderGone';
+
 String _xName(String path) => path.split(RegExp(r'[\\/]')).last;
 
 /// The folder at [path] holds exactly [files] (name to bytes).
@@ -5728,6 +5731,8 @@ extension _XSteps on _Run {
         return _xAiReplaceExpect(kind);
       case _aiEditsKind:
         return _xAiReplaceWithEdits(kind);
+      case _aiGoneKind:
+        return _xAiConditionalGone(kind);
       case _aiRetryKind:
         return _xAiAppendRetried(kind);
       case 'delete:inPlaceRenamed':
@@ -7312,6 +7317,83 @@ extension _XSteps on _Run {
     return kind;
   }
 
+  // `ai:conditionalAppendFolderGone` (0264, rule 5a, Codex R-10): an AI append
+  // that names `expect_revision` on a closed page whose folder goes away at the
+  // publish is refused as `save_failed` and not kept: a replay would drop its
+  // condition. The folder comes back with an independent addition (the box at
+  // another revision); nothing replays, and the box holds only that text.
+  // Guard: an append without a revision is kept and replayed once.
+  Future<String?> _xAiConditionalGone(String kind) async {
+    await _removeDups();
+    final candidates = [for (final e in model.entries) if (e.value.loc == 'x' || e.value.loc == 'a') e.key];
+    if (candidates.isEmpty) return null;
+    final id = candidates[rng.nextInt(candidates.length)];
+    final m = model[id]!;
+    final others = [for (final e in model.entries) if (e.value.loc != m.loc) e.key];
+    if (others.isEmpty) return null;
+    final (:boxId, :code) = await _xAiBox(id);
+    BoxRecord aiOnDisk() => _disk(id).node(boxId)! as BoxRecord;
+    final read = boxContentRevision(aiOnDisk().data!.decode());
+    await nb.open(others[rng.nextInt(others.length)]); // `id` is closed now
+    final dir = dirs[m.loc]!;
+    final awayDir = '${dir.path}-away';
+    // The folder goes as the store is about to publish (after every check).
+    void goAtPublish() => storeOf(m.loc).beforeWrite = () => _busySync(() => dir.renameSync(awayDir));
+
+    goAtPublish();
+    final r = await nb.handleAiLink(
+      AiLinkWriteBox(
+        code: code,
+        session: 'reload',
+        box: boxId,
+        mode: AiLinkMode.append,
+        content: 'with revision $seed',
+        entryId: 'c-$seed',
+        expectRevision: read,
+      ),
+    );
+    storeOf(m.loc).beforeWrite = null;
+    expect(Directory(awayDir).existsSync(), isTrue, reason: 'seed $seed: $kind: the folder went at the publish');
+    expect(r, isA<AiLinkError>(), reason: 'seed $seed: $kind');
+    expect((r as AiLinkError).code, AiLinkCode.saveFailed, reason: 'seed $seed: $kind: ${r.message}');
+    expect(r.message, isNot(aiKeptText), reason: 'seed $seed: $kind: it is not kept');
+    await nb.checkFolders();
+    expect((await nb.pendingRecovery()).entries, isEmpty, reason: 'seed $seed: $kind: nothing kept for recovery');
+    // An independent addition arrives while the folder is away; then it is back.
+    final y = _newBox(_text('sync'));
+    final f = File('$awayDir$sep$id.canvas');
+    await _busyRetry(() => PageStore(Directory(awayDir)).save(readPage(f.readAsStringSync()).insertNode(y)));
+    m.boxes[y.id] = _val(y);
+    await _busyRetry(() async => Directory(awayDir).renameSync(dir.path));
+    await nb.checkFolders();
+    await _replayAll();
+    expect(aiOnDisk().snapshotText, isNot(contains('with revision')), reason: 'seed $seed: $kind: nothing replayed');
+
+    // Guard: without a revision the append is still kept, and replayed once.
+    goAtPublish();
+    final u = await nb.handleAiLink(
+      AiLinkWriteBox(code: code, session: 'reload', box: boxId, mode: AiLinkMode.append, content: 'no revision $seed'),
+    );
+    storeOf(m.loc).beforeWrite = null;
+    expect(u, isA<AiLinkError>(), reason: 'seed $seed: $kind');
+    expect((u as AiLinkError).message, aiKeptText, reason: 'seed $seed: $kind: an append without a revision is kept');
+    await nb.checkFolders();
+    await _busyRetry(() async => Directory(awayDir).renameSync(dir.path));
+    await nb.checkFolders();
+    await _replayAll();
+    expect('no revision $seed'.allMatches(aiOnDisk().snapshotText), hasLength(1), reason: 'seed $seed: $kind: replayed once');
+    expect(aiOnDisk().snapshotText, isNot(contains('with revision')), reason: 'seed $seed: $kind: the condition was not replayed');
+
+    m.boxes[boxId] = _val(aiOnDisk());
+    await _settle();
+    await verify(kind, fresh: true);
+    await nb.open(id);
+    nb.current!.delete(boxId);
+    m.boxes.remove(boxId);
+    await nb.flush();
+    return kind;
+  }
+
   // A listing of the page's folder that fails counts as the page: kept.
   Future<String?> _xListingFails(String kind) async {
     final d = await _xDeleted(1, inPlace: false, locs: {'pages'});
@@ -7472,7 +7554,7 @@ const _expectedKinds = {
   'delete:restoredBeforeWatcherQuit', 'delete:trashRestoredBeforeWatcherExpiry', //
   'delete:trashRestoredBeforeWatcherQuit', 'delete:restoredMidExpiry', 'delete:expiryKeptThenRestored', //
   'delete:expiryHeld', 'delete:expiryListingFails', 'delete:subpageOtherFolder', 'kept:replaceTarget', //
-  'ai:replaceExpectRevisionDuringPublish', 'ai:replaceExpectRevisionWithEdits', 'ai:appendRetriedAfterSaveFail', //
+  'ai:replaceExpectRevisionDuringPublish', 'ai:replaceExpectRevisionWithEdits', 'ai:appendRetriedAfterSaveFail', 'ai:conditionalAppendFolderGone', //
   'drop:sameLengthRewrite', //
   'merge:originalHoldsOtherPage', //
 };
@@ -7943,6 +8025,15 @@ void main() {
     test(
       'AI sequence with a retried append, seed $seed: the files and a fresh notebook equal the model',
       () => sequence(seed, ai: true, aiKind: _aiRetryKind),
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
+
+  // A conditional append whose folder goes at the publish is not kept (0264).
+  for (final seed in [7301, 7302]) {
+    test(
+      'AI sequence with a conditional append and a vanishing folder, seed $seed: the files and a fresh notebook equal the model',
+      () => sequence(seed, ai: true, aiKind: _aiGoneKind),
       timeout: const Timeout(Duration(minutes: 3)),
     );
   }

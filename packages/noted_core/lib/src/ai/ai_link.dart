@@ -40,8 +40,8 @@
 ///   - `write_box`: `box`, `mode` (`append`|`replace_ai`|`replace`; the box's
 ///     Writer permission decides which are allowed, else `not_permitted`),
 ///     `content` (markdown), and optionally `expect_revision` (a content
-///     revision from a read, [boxContentRevision]; only `replace` and
-///     `replace_ai` use it), and for an `append` `entry_id` (1 to 64 letters,
+///     revision from a read, [boxContentRevision]; every mode uses it,
+///     an append only when the app lists `revision2`), and for an `append` `entry_id` (1 to 64 letters,
 ///     digits, `-` and `_`: a retry with the same id lands once, run
 ///     2026-12-13-02). Answer: `{"ok":true,"box":BOX_ID}`, with
 ///     `"revision"` (of the content this write made) when the box has one; the
@@ -240,8 +240,18 @@ const String aiLinkFeatureEntry = 'entry1';
 /// `request_writer_code` with the alias, never the code (0272).
 const String aiLinkFeatureAlias = 'alias1';
 
+/// The feature that says the app also compares `expect_revision` on an append
+/// (0264, run 2026-12-16-01): an older app ignores it there, so the server
+/// sends it on an append only to an app that lists this.
+const String aiLinkFeatureRevisionAppend = 'revision2';
+
 /// What this build of the app takes beyond the base protocol.
-const List<String> aiLinkFeatures = [aiLinkFeatureRevision, aiLinkFeatureEntry, aiLinkFeatureAlias];
+const List<String> aiLinkFeatures = [
+  aiLinkFeatureRevision,
+  aiLinkFeatureEntry,
+  aiLinkFeatureAlias,
+  aiLinkFeatureRevisionAppend,
+];
 
 /// The proof line (without the newline) the app answers a hello with.
 /// [features] is [aiLinkFeatures] for the app; an empty list is left out.
@@ -488,10 +498,12 @@ final class AiLinkWriteBox extends AiLinkRequest {
   /// Markdown.
   final String content;
 
-  /// The content revision the AI read ([boxContentRevision]): a `replace` or
-  /// `replace_ai` is refused as `stale` unless the box as saved has it. Not
-  /// sent for an append, and not sent to an app that lacks
-  /// [aiLinkFeatureRevision].
+  /// The content revision the AI read ([boxContentRevision]): a write of any
+  /// mode is refused as `stale` unless the box as saved has
+  /// it. Not sent to an app that lacks [aiLinkFeatureRevision], and on an
+  /// append not sent to an app that lacks [aiLinkFeatureRevisionAppend]; the
+  /// write is then refused as `not_supported`. Without one the revision check
+  /// is skipped.
   final String? expectRevision;
 
   /// The AI's own id for this append ([isAiEntryId]): sent again, the entry is
@@ -708,7 +720,8 @@ enum AiLinkCode {
   stale('stale', 'The box changed since you read it. Read it again, then write.'),
 
   /// Used by the client only: the app is older than the server and would
-  /// ignore `expect_revision`, so the write was not sent.
+  /// ignore `expect_revision` (on an append: an app without `revision2`), so
+  /// the write was not sent.
   notSupported(
     'not_supported',
     'Noted is older than this server, so it cannot check expect_revision. Update Noted, or write without expect_revision.',
