@@ -518,6 +518,27 @@ void main() {
         expect(r.page.node('p'), isNotNull);
       });
 
+      // Only a record this side removed is skipped, and only a flat one: what
+      // theirs added can record another version or be the sealed record.
+      test('a record only theirs added, equal to the placed version but recording another one: kept', () {
+        final placed = recorded.withId('p');
+        final nested = box('b', 'test.plain', 'nested', rev: 'r-nested');
+        final c2 = BoxConflict.other(
+          node: recorded.withConflict(BoxConflict.other(node: nested.toRaw(), at: 4)).toRaw(),
+          at: 6,
+        );
+        final r = merge(withC, pageOf([plain, placed]), pageOf([replaced.withConflict(c).withConflict(c2)]));
+        expect(conflictsOf(r.page), [c2]);
+      });
+
+      test('a record only theirs added, equal to the placed version but sealed: kept', () {
+        final placed = recorded.withId('p');
+        final sealed = recorded.withSeal(BoxSeal(rev: recorded.rev, at: 1, by: 'steward'));
+        final c3 = BoxConflict.other(node: sealed.toRaw(), at: 6);
+        final r = merge(withC, pageOf([plain, placed]), pageOf([replaced.withConflict(c).withConflict(c3)]));
+        expect(conflictsOf(r.page), [c3]);
+      });
+
       test('theirs unchanged: the removed record stays removed', () {
         final r = merge(withC, settled, withC);
         expect(dataOf(r.page.node('b')), 'two');

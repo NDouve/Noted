@@ -246,6 +246,15 @@ void main() {
       expect(verifyConflictCopyMerge(original, original, copy, topOfChain: true), isNotNull);
     });
 
+    test('a copy box whose seal names another id: the merge still verifies', () {
+      final original = _node('s', rev: 's1', label: '"snapshot"');
+      final copy = _node('s', rev: 's1', label: '"snapshot"', seal: '{"box":"other","rev":"s1","at":1,"by":"steward"}');
+      final m = mergeConflictCopy(_page([original]), _page([copy]), _codecs(), copyTime: 5, topOfChain: true);
+      final back = readPage(writePage(m.page));
+      expect(verifyConflictCopyMerge(back, _page([original]), _page([copy]), topOfChain: true), isNull);
+      expect(consumedCopyHeld(back, _page([copy]), topOfChain: true), isNull);
+    });
+
     test('the same revision, data and snapshot with two different seals: the other sealed version is recorded', () {
       const other = '{"box":"s","rev":"s1","at":2000,"by":"steward","reason":"Other"}';
       final mine = _sealed();

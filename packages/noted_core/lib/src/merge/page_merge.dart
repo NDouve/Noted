@@ -316,17 +316,17 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
           x.noted['seal']?.text == own.noted['seal']?.text;
     }
 
-    // A version this side placed as a box of its own (Place both) is on the
+    // A flat record this side removed whose version it placed as a box of its own (Place both) is on the
     // page: restoring its record would make it twice.
     bool placed(BoxConflict c) {
       final x = read(c);
-      return x != null && boxesHere.any((b) => b.id != r.id && sameBoxVersion(b, x));
+      return x != null && x.conflicts.isEmpty && boxesHere.any((b) => b.id != r.id && sameBoxVersion(b, x));
     }
 
     want = [];
     for (final c in [...mc, ...bc, ...tc]) {
       if (want.contains(c) || isOwn(c)) continue;
-      if (!mc.contains(c) && placed(c)) continue;
+      if (!mc.contains(c) && bc.contains(c) && placed(c)) continue;
       want.add(c);
     }
   } else if (_sameList(tc, bc)) {
