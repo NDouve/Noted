@@ -5355,6 +5355,97 @@ void main() {
       }
     }
 
+    // Rule 4 (0264, revision 5): Ask is read on the record being judged. Ask is
+    // off when the authority decides and on by the time the job judges: the
+    // answer is busy before any row, and the retry is asked.
+    for (final kind in ['open conditional', 'closed conditional', 'closed conditional, entry_id', 'closed unconditional, entry_id']) {
+      test('ask turned on after the authority decided ($kind): busy with the ask text, no row, nothing written, and the retry is asked', () async {
+        final t = await page(kind.startsWith('closed'));
+        final conditional = !kind.contains('unconditional');
+        final id = kind.contains('entry_id') ? 'e1' : null;
+        final read = savedRevision(t.a);
+        final bytes = fileOf(t.a).readAsBytesSync();
+        t.nb.aiLookupHook = (_) async {
+          t.nb.aiLookupHook = null;
+          await service.setAskBeforeWrite('ba', true);
+        };
+        final r = await append(t.nb, t.code, id: id, expect: conditional ? read : null);
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).wireCode, 'busy');
+        expect(r.message, aiAskChangedText);
+        expect(states(), isEmpty, reason: 'no unfinished try');
+        expect(fileOf(t.a).readAsBytesSync(), bytes);
+        expect(asked.where((a) => a.perWrite), isEmpty);
+        expectWritten(await append(t.nb, t.code, id: id, expect: conditional ? read : null));
+        expect(asked.where((a) => a.perWrite), hasLength(1), reason: 'the retry is asked');
+        expect(copies(savedText(t.a)), 1);
+      });
+    }
+
+    // Rule 6: a failure before the last check said yes voids the try; the retry
+    // lands once.
+    for (final closed in [true, false]) {
+      test('${closed ? 'closed' : 'open'} page: the save fails before the last check: the try is void, nothing is written, the retry lands', () async {
+        final store = _SyncingStore(pages);
+        final t = await page(closed, store: store);
+        final read = savedRevision(t.a);
+        store.beforeWrite = () => throw const FileSystemException('disk error before the replace');
+        final r = await append(t.nb, t.code, id: 'e1', expect: read);
+        expect(r, isA<AiLinkError>());
+        expect(states(), ['started', 'void']);
+        expect(savedText(t.a), 'old');
+        expectWritten(await append(t.nb, t.code, id: 'e1', expect: read));
+        expect(copies(savedText(t.a)), 1);
+        expect(states(), ['started', 'void', 'started', 'landed']);
+      });
+    }
+
+    // Rule 5 and 7 of the one-snapshot design: a file that changes between the
+    // snapshot and the publish is judged again on the new file: stale, its
+    // bytes untouched, the first round's row void.
+    test('closed page: the file changes between the snapshot and the publish: stale on the new file, the other writer\'s bytes kept, the first row void', () async {
+      final store = _SyncingStore(pages);
+      final t = await page(true, store: store);
+      final read = savedRevision(t.a);
+      store.beforeWrite = () => syncWrites(t.a, 'old plus sync');
+      final r = await append(t.nb, t.code, id: 'e1', expect: read);
+      expectStale(r, revision: savedRevision(t.a));
+      expect(savedText(t.a), 'old plus sync');
+      expect(states(), ['started', 'void']);
+    });
+
+    // Rule 2: the saved parent of the page says the box type is not allowed, the
+    // index does not know yet: the saved chain refuses, and nothing is decoded.
+    test('closed page: the saved parentId moves the page under a parent that disallows the box type: not writable, nothing decoded, file untouched', () async {
+      final t = await page(true);
+      final parent = t.nb.currentId!;
+      await t.nb.setBoxType(parent, 'test.ai', false);
+      await t.nb.flush();
+      final read = savedRevision(t.a);
+      final disk = readPage(fileOf(t.a).readAsStringSync());
+      fileOf(t.a).writeAsStringSync(writePage(disk.withMeta(disk.meta.withParent(parent))));
+      final bytes = fileOf(t.a).readAsBytesSync();
+      _Codec.decodes = 0;
+      final r = await append(t.nb, t.code, expect: read);
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, AiLinkCode.notWritable);
+      expect(_Codec.decodes, 0);
+      expect(fileOf(t.a).readAsBytesSync(), bytes);
+    });
+
+    // The screen shows the page's AI box disallowed, the file does not: the
+    // difference is stale with no revision, never judged.
+    test('open page: a restriction typed on screen while the replace waits: stale with no revision, nothing written', () async {
+      final store = _SyncingStore(pages);
+      final t = await page(false, store: store);
+      final read = savedRevision(t.a);
+      store.pauseBeforeWrite = () async => t.nb.current!.updateMeta(t.nb.current!.page.meta.withBoxType('test.ai', false));
+      final r = await append(t.nb, t.code, expect: read);
+      expectStale(r);
+      expect(aiStaleRevisionIn((r as AiLinkError).message), isNull);
+      expect(copies(savedText(t.a)), 0);
+    });
+
     // The screen shows a conflict that sync has already resolved in the file:
     // the file decides, so the append that names the file's revision lands.
     test('open page: the screen shows a conflict the file has resolved since: an append naming the file\'s revision lands', () async {

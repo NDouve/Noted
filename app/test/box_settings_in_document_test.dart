@@ -611,6 +611,45 @@ void main() {
     expect(a.asked, hasLength(1), reason: 'the record asks, so the write was put to the user: $r');
   });
 
+  // 0264, rule 4: Ask is read on the record being judged. A document code's
+  // box turns Ask on after the authority decided: busy, no row, nothing written;
+  // the retry is asked.
+  for (final conditional in [true, false]) {
+    test('a document code: Ask turned on in the box after the authority decided (${conditional ? 'with' : 'without'} expect_revision): busy, nothing written, the retry is asked', () async {
+      final a = await machine('a');
+      final id = await withBox(a);
+      final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+      expect((await a.write(code, content: 'warm up')).ok, isTrue, reason: 'the connection is approved once');
+      a.asked.clear();
+      await a.nb.flush();
+      final file = File('${pages.path}/$id.canvas');
+      final box = readPage(file.readAsStringSync()).node('aibox')! as BoxRecord;
+      final read = boxContentRevision(box.data!.decode());
+      a.nb.aiLookupHook = (_) async {
+        a.nb.aiLookupHook = null;
+        await syncedIn(a, (access) => access['askBeforeWrite'] = true);
+      };
+      Future<AiLinkResponse> send() => a.nb.handleAiLink(
+        AiLinkWriteBox(
+          code: code,
+          session: 's',
+          app: 'Test',
+          box: 'aibox',
+          mode: AiLinkMode.append,
+          content: 'hello',
+          expectRevision: conditional ? read : null,
+        ),
+      );
+      final r = await send();
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+      expect(r.message, aiAskChangedText);
+      expect(a.asked, isEmpty);
+      final r2 = await send();
+      expect(a.asked, hasLength(1), reason: 'the retry is asked: $r2');
+    });
+  }
+
   test('a page that fails to load is not a "no objection" for an unmarked entry (3j)', () async {
     final (a, id, _, _) = await crashedAt('afterCommit', role: AiCodeRole.reader);
     final entry = a.service.store.codes().single;
