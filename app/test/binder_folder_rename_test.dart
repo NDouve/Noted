@@ -1520,6 +1520,25 @@ void main() {
       expect(folders(), [want]);
     });
 
+    test('R-12: where no candidate fits the path budget, creation is refused: no fallback name past the room', () async {
+      final nb = make();
+      nb.budgetOnAnyPlatformForTest = true;
+      await nb.load();
+      final base = Directory('${root.path}/pad')..createSync(recursive: true);
+      nb.settings!.defaultBinderFolder = base.path;
+      final cur = nb.defaultBinderFolderPath.length;
+      // The room is 257 - the binder file's length - the parent's length: make it 2.
+      final want = 255 - binderFileName.length;
+      final pad = Directory('${base.path}/${'p' * (want - cur - 1)}')..createSync();
+      nb.settings!.defaultBinderFolder = pad.path;
+      expect(nb.defaultBinderFolderPath.length, want);
+      Directory('${pad.path}/AB').createSync(); // the first two-unit name is taken
+      await expectLater(nb.createBinder(name: 'AB'), throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('path is too long'))));
+      Directory('${pad.path}/Ne').createSync(); // the fallback, cut to the room, is taken too
+      await expectLater(nb.createBinder(name: '...'), throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('path is too long'))), reason: 'the empty-title fallback has no room either');
+      expect([for (final e in pad.listSync()) if (e is Directory) name(e.path)]..sort(), ['AB', 'Ne']);
+    });
+
     test('S8: an entry kept for a folder that is absent keeps its name out of a new binder', () async {
       final nb = make();
       await nb.load();

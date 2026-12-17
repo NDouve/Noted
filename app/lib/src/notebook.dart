@@ -9458,10 +9458,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // (S8: the same reservation test as a rename's, and the room a long
       // Windows path leaves: R2-R-10.)
       final room = _pathBudget(root, _createdInside);
-      String nameFor(int n) => binderFolderNameForTitle(name, number: n, maxUnits: room) ?? (n == 1 ? 'New binder' : 'New binder $n');
+      // The empty-title fallback keeps to the same room; with none left, creation is refused (R-12).
+      String? nameFor(int n) =>
+          binderFolderNameForTitle(name, number: n, maxUnits: room) ?? binderFolderNameForTitle('New binder', number: n, maxUnits: room);
       for (var n = 1;; n++) {
+        final fit = nameFor(n);
+        if (fit == null) {
+          throw const NotebookException('Could not create the binder: the folder path is too long for a name. Choose a shorter folder.');
+        }
         final path = _normalizePath(
-          '$root${Platform.pathSeparator}${nameFor(n)}',
+          '$root${Platform.pathSeparator}$fit',
         );
         if (await _folderNameReserved(path)) continue;
         // Exclusive: a name taken since the check above is the next number.
