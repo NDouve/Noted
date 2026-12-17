@@ -252,10 +252,10 @@ void main() {
           final h = consumedCopyHeld(disk, copy, topOfChain: false);
           if (h != null) failures.add('held $why: $h');
           final shown = disk.node('a')! as BoxRecord;
-          if (!(isAncestry(o, c) || isAncestry(c, o))) {
-            if (!preserved(o, shown)) failures.add('lost the original $why');
-            if (!preserved(c, shown)) failures.add('lost the copy $why');
-          }
+          // Only a version that is the other's ancestor may go unrecorded; a
+          // lost successor is a failure.
+          if (!isAncestry(c, o) && !preserved(o, shown)) failures.add('lost the original $why');
+          if (!isAncestry(o, c) && !preserved(c, shown)) failures.add('lost the copy $why');
         }
       }
       expect(pairs, greaterThan(4000));
