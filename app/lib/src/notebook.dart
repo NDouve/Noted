@@ -10292,10 +10292,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final mover = renameMoverForTest ?? moveExclusive;
       var o = MoveOutcome.busy;
       var replaced = false;
-      for (var i = 0; i < 3 && !replaced; i++) {
+      // The destination was reserved by someone else after the check above (R-6).
+      var reservedLate = false;
+      for (var i = 0; i < 3 && !replaced && !reservedLate; i++) {
         await _binderSeam('rename-attempt', from);
         if (_binderIdSync(from) != id || fileStamp(binderFile) != stamp) {
           replaced = true;
+          break;
+        }
+        // Our own claim is the only one on this name: every other reservation counts.
+        if (folderNameReservedNow(target, ignoreClaim: true)) {
+          reservedLate = true;
           break;
         }
         final walk = appleMode() ? folderWalk(from) : null;
@@ -10314,6 +10321,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
                 tripped = true;
                 throw const _SourceReplaced();
               }
+              if (folderNameReservedNow(target, ignoreClaim: true)) {
+                tripped = true;
+                reservedLate = true;
+                throw const _SourceReplaced();
+              }
             },
           );
         } on Object {
@@ -10322,7 +10334,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             _clearMoving(id); // nothing moved
             rethrow;
           }
-          replaced = true;
+          if (!reservedLate) replaced = true;
           break;
         }
         if (o != MoveOutcome.busy) break;
@@ -10333,6 +10345,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _clearMoving(id);
         _dueFor(id, from, 'Another binder is in this folder now.');
         return null;
+      }
+      if (reservedLate) {
+        unclaim();
+        continue; // the next numbered name
       }
       if (o == MoveOutcome.targetExists) {
         unclaim();

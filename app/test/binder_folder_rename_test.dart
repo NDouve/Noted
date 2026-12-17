@@ -1849,6 +1849,30 @@ void main() {
       expect(t.nb.folderRenamesForTest[t.id]?.moving, isNull);
     });
 
+    test('R-6: a destination reserved before an attempt is not moved to: the next numbered name is', () async {
+      final t = await started();
+      t.nb.binderHook = (point, path) async {
+        if (point == 'rename-attempt') t.nb.settings!.defaultPageFolder = '${binderRoot().path}/Work';
+      };
+      expect(await t.nb.updateBinder(t.a.path, title: 'Work'), isTrue);
+      await t.nb.settleRenamesForTest();
+      t.nb.binderHook = null;
+      expect(folders(), ['Work 2']);
+      expect(Directory('${binderRoot().path}/Work').existsSync(), isFalse);
+    });
+
+    test('R-6: a destination reserved exactly at beforeOsCall is not moved to either', () async {
+      final t = await started();
+      t.nb.renameBeforeOsCallForTest = (from) {
+        t.nb.settings!.defaultPageFolder = '${binderRoot().path}/Work';
+      };
+      expect(await t.nb.updateBinder(t.a.path, title: 'Work'), isTrue);
+      await t.nb.settleRenamesForTest();
+      expect(folders(), ['Work 2']);
+      expect(Directory('${binderRoot().path}/Work').existsSync(), isFalse);
+      expect(t.nb.folderRenamesForTest[t.id]?.moving, isNull);
+    });
+
     test('a user rename while the job is pending stops it: nothing is renamed back, the listing says it moved', () async {
       final locks = FolderLocks();
       final settings = AppSettings(settingsFile);
