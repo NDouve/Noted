@@ -41,7 +41,9 @@ void main() {
         expect(p, isNot(contains('String')));
         expect(p, isNot(contains('TextEditingValue')));
         // Before the wait nothing of the field is read into the frame.
-        final body = source.substring(start + p.length, source.indexOf('await', start));
+        // (Comments are stripped, so one cannot shorten the slice.)
+        final rest = source.substring(start + p.length).replaceAll(RegExp(r'//[^\n]*'), '');
+        final body = rest.substring(0, rest.indexOf('await '));
         expect(body, isNot(contains('ontroller')), reason: 'the field is read after the wait, not before');
         expect(body, isNot(contains('.value')));
         expect(body, isNot(contains('.text')));
