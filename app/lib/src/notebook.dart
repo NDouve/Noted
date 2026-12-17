@@ -12387,7 +12387,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // pending appends were checked since launch.
   final Map<String, InboxPageData> _inboxData = {};
   final Map<String, Future<void>> _inboxQueue = {};
-  final Map<String, DateTime> _inboxCleanedAt = {};
   final Set<String> _inboxLaunchChecked = {};
   // The passes queued or running per binder (the folder tick queues none while
   // one is), and what the page data was last read from (the pass refreshes the

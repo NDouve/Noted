@@ -247,113 +247,63 @@ void main() {
     });
   });
 
-  group('C: cleanup with its durable intent', () {
-    late String a, h;
-    setUp(() async {
+  group('C is not built (revision 10): Noted never cuts Inbox.md', () {
+    test('filed and dismissed entries stay in Inbox.md after 62 days and many passes; removed and cleaning are never written', () async {
       await start();
-      a = entry('2026-12-15T09:00:00Z', 'A', 'same words');
+      final a = entry('2026-12-15T09:00:00Z', 'A', 'filed long ago');
+      final b = entry('2026-12-15T10:00:00Z', 'B', 'dismissed long ago');
       outsideAppend(a);
-      h = hashOf(a);
-      // One occurrence filed, then the identical entry arrives again.
-      await nb.inboxFileToPage(binderPath, h, pageId);
-      outsideAppend(a);
-      final cur = (await nb.refreshInbox(binderPath, pass: false)).items.single;
-      expect(cur.count, 2);
-      expect(cur.unfiled, 1);
-    });
-
-    void later() => nb.now = () => DateTime.now().add(const Duration(days: 31));
-
-    test('two identical occurrences, one filed 31 days ago: cleanup cuts one; the unfiled one survives every later cleanup', () async {
-      later();
-      expect(await nb.inboxCleanup(binderPath), 1);
-      expect(parsed().counts[h], 1);
-      expect(state().record(h)!.removed, 1);
-      expect(state().cleaning, isEmpty);
+      outsideAppend(b);
+      await nb.inboxFileToPage(binderPath, hashOf(a), pageId);
+      await nb.inboxDismiss(binderPath, hashOf(b));
+      final before = inboxFile().readAsBytesSync();
+      nb.now = () => DateTime.now().add(const Duration(days: 62));
       for (var i = 0; i < 3; i++) {
-        expect(await nb.inboxCleanup(binderPath), 0);
+        await nb.inboxPass(binderPath);
       }
-      expect(parsed().counts[h], 1);
-      final it = await item(h);
-      expect(it.unfiled, 1);
-      expect(it.status, 'open');
-    });
-
-    test('killed after the publish and before the settle: restart settles it as removed; the unfiled occurrence survives', () async {
-      later();
-      nb.inboxSeamForTest = (s) {
-        if (s == 'cleaning-published') throw StateError('kill');
-      };
-      await expectLater(nb.inboxCleanup(binderPath), throwsStateError);
-      nb.inboxSeamForTest = null;
-      expect(state().cleaning, isNotEmpty);
-      expect(parsed().counts[h], 1);
-      await nb.inboxSettleForTest(binderPath);
+      expect(inboxFile().readAsBytesSync(), before);
+      expect(state().record(hashOf(a))!.removed, 0);
+      expect(state().record(hashOf(b))!.removed, 0);
       expect(state().cleaning, isEmpty);
-      expect(state().record(h)!.removed, 1);
-      for (var i = 0; i < 3; i++) {
-        await nb.inboxCleanup(binderPath);
-      }
-      expect(parsed().counts[h], 1, reason: 'the unfiled occurrence is never cut');
+      expect((await item(hashOf(a))).status, 'filed');
+      expect((await item(hashOf(b))).status, 'dismissed');
     });
 
-    test('killed after the intent and before the publish: the record is dropped and nothing is removed', () async {
-      later();
-      nb.inboxSeamForTest = (s) {
-        if (s == 'cleaning-written') throw StateError('kill');
-      };
-      await expectLater(nb.inboxCleanup(binderPath), throwsStateError);
-      nb.inboxSeamForTest = null;
-      await nb.inboxSettleForTest(binderPath);
-      expect(state().cleaning, isEmpty);
-      expect(state().record(h)!.removed, 0);
-      expect(parsed().counts[h], 2);
-    });
-
-    test('killed after the publish with an outside append before the restart: the occurrence shows unfiled, nothing more is cut', () async {
-      later();
-      nb.inboxSeamForTest = (s) {
-        if (s == 'cleaning-published') throw StateError('kill');
-      };
-      await expectLater(nb.inboxCleanup(binderPath), throwsStateError);
-      nb.inboxSeamForTest = null;
-      final other = entry('2026-12-16T09:00:00Z', 'B', 'arrived meanwhile');
-      outsideAppend(other);
-      await nb.inboxSettleForTest(binderPath);
-      expect(state().record(h)!.removed, 1, reason: 'the file changed since: counted as removed');
-      for (var i = 0; i < 3; i++) {
-        expect(await nb.inboxCleanup(binderPath), 0);
-      }
-      expect(parsed().counts[h], 1);
-      expect(parsed().counts[hashOf(other)], 1);
-      expect((await item(h)).unfiled, 1);
-    });
-
-    test('never cuts an unfiled entry, one with pending or a filing, or one filed less than 30 days ago', () async {
-      expect(await nb.inboxCleanup(binderPath), 0, reason: 'filed today');
-      later();
-      final lone = entry('2026-12-15T10:00:00Z', 'B', 'never filed');
-      outsideAppend(lone);
-      await nb.inboxCleanup(binderPath);
-      expect(parsed().counts[hashOf(lone)], 1);
+    test('removed and cleaning written by another version pass through every state write', () async {
+      await start();
+      final e = entry('2026-12-15T09:00:00Z', 'A', 'carried');
+      outsideAppend(e);
+      final base = Binder.parse(binderFile().readAsStringSync());
+      binderFile().writeAsStringSync(
+        base
+            .withInboxState(
+              base.inboxState.merge(
+                InboxState.read({
+                  'entries': {hashOf(e): {'status': 'dismissed', 'n': 1, 'removed': 1, 'at': '2026-01-01T00:00:00Z'}},
+                  'cleaning': {'dev-x': {'from': 'a', 'to': 'b', 'k': {hashOf(e): 1}, 'removedTo': {hashOf(e): 2}, 'at': '2026-01-01T00:00:00Z'}},
+                }),
+              ),
+            )
+            .write(),
+      );
+      await nb.inboxFileToPage(binderPath, hashOf(e), pageId);
+      await nb.inboxPass(binderPath);
+      expect(state().record(hashOf(e))!.removed, 1);
+      expect(state().cleaning.keys, ['dev-x']);
     });
   });
 
-  group('R-5: filing after a cleanup clears the entry', () {
-    test('file, clean up, append the identical entry, file again: it clears; the same with Dismiss', () async {
+  group('R-5: filing again after an identical append clears the entry', () {
+    test('file, append the identical entry, file again: it clears; the same with Dismiss', () async {
       await start();
       final e = entry('2026-12-15T09:00:00Z', 'A', 'again and again');
       final h = hashOf(e);
       outsideAppend(e);
       await nb.inboxFileToPage(binderPath, h, pageId);
-      nb.now = () => DateTime.now().add(const Duration(days: 31));
-      expect(await nb.inboxCleanup(binderPath), 1);
       outsideAppend(e);
       expect((await item(h)).unfiled, 1);
       await nb.inboxFileToPage(binderPath, h, pageId);
       expect((await item(h)).unfiled, 0);
-      nb.now = () => DateTime.now().add(const Duration(days: 62));
-      expect(await nb.inboxCleanup(binderPath), 1);
       outsideAppend(e);
       await nb.inboxDismiss(binderPath, h);
       expect((await item(h)).unfiled, 0);
@@ -376,7 +326,6 @@ void main() {
       expect(d.files.firstWhere((f) => f.name == 'Inbox.md').leftBySync, isTrue);
       await expectLater(nb.inboxAppendEntry(binderPath, label: 'Me', body: 'mine'), throwsA(isA<NotebookException>()));
       await nb.inboxPass(binderPath);
-      expect(await nb.inboxCleanup(binderPath), 0);
       expect(inboxFile().readAsBytesSync(), before, reason: 'X\'s file is never written or merged into');
       // The owner's own record (not retained): the file is the binder's inbox.
       nb.inboxOwnerHooks
@@ -516,38 +465,32 @@ void main() {
       expect((await item(h)).status, 'filed');
     });
 
-    test('the box deleted, +31 days, cleanup: the entry is still in Inbox.md and shown unfiled', () async {
+    test('the box deleted: the entry is still in Inbox.md and shown unfiled', () async {
       await nb.inboxFileToPage(binderPath, h, pageId);
       final f = pageFile(pageId);
       f.writeAsStringSync(writePage(readPage(f.readAsStringSync()).removeNode(inboxFileBoxId(h, pageId))));
-      nb.now = () => DateTime.now().add(const Duration(days: 31));
-      expect(await nb.inboxCleanup(binderPath), 0);
       expect(parsed().counts[h], 1);
       final i = await item(h);
       expect(i.status, 'open');
       expect(i.unfiled, 1);
     });
 
-    test('the page file replaced by earlier bytes (an older sync copy): the entry is shown unfiled and cleanup keeps it', () async {
+    test('the page file replaced by earlier bytes (an older sync copy): the entry is shown unfiled', () async {
       final before = pageFile(pageId).readAsBytesSync();
       await nb.inboxFileToPage(binderPath, h, pageId);
       await nb.flush();
       expect((await item(h)).status, 'filed');
       pageFile(pageId).writeAsBytesSync(before);
-      nb.now = () => DateTime.now().add(const Duration(days: 31));
-      expect(await nb.inboxCleanup(binderPath), 0);
       expect(parsed().counts[h], 1);
       expect((await item(h)).unfiled, 1);
     });
 
-    test('a conflict resolved by keeping the side without the box: the entry shows unfiled, cleanup keeps it', () async {
+    test('a conflict resolved by keeping the side without the box: the entry shows unfiled', () async {
       await nb.inboxFileToPage(binderPath, h, pageId);
       final f = pageFile(pageId);
       final withBox = readPage(f.readAsStringSync());
       // The other side of the conflict (the page without the box) wins.
       f.writeAsStringSync(writePage(withBox.removeNode(inboxFileBoxId(h, pageId))));
-      nb.now = () => DateTime.now().add(const Duration(days: 62));
-      expect(await nb.inboxCleanup(binderPath), 0);
       expect(parsed().counts[h], 1);
       expect((await item(h)).boxGone, isTrue);
     });

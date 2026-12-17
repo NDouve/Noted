@@ -5,27 +5,20 @@
 part of 'notebook.dart';
 
 // The binder inbox in the app (design 2026-12-16-01-t4-binder-inbox, part 2):
-// the union read for the Inbox page, the append (B), cleanup (C) with its
-// durable intent and settle, the copy merge (D), File to page… (E) and
-// Dismiss (F), and the pass that runs them.
+// the union read for the Inbox page, the append (B), the copy merge (D), File
+// to page… (E) and Dismiss (F), and the pass that runs them. Cleanup (C) is not
+// built (revision 10): Noted never cuts entries from `Inbox.md`, and nothing
+// here raises `removed` or writes `cleaning` (both pass through, 0050).
 //
 // Files written, in order: `Inbox.md` only by publish-if-unchanged
 // ([replaceIfUnchanged]) and, for a copy's Delete, [deleteFileIfMatches]; the
 // binder file's `inboxState` only through [_binderMemberUpdate] (0165); a
 // filed entry's box through the page's normal publish, never an undo step.
 // Every step re-reads what it is about to change, and a crash between two of
-// them leaves what the design's rows say: an uncertain cleanup counts as
-// removed, so it can only show an occurrence as unfiled.
-
-/// How long an entry stays in `Inbox.md` after it was filed or dismissed.
-const Duration inboxKeepFiledFor = Duration(days: 30);
+// them leaves what the design's rows say.
 
 /// How long a `pending` append is kept before it is checked against the file.
 const Duration inboxPendingCheckAfter = Duration(minutes: 1);
-
-/// How old another device's unsettled `cleaning` record must be to be settled
-/// here.
-const Duration inboxCleaningStaleAfter = Duration(minutes: 10);
 
 /// One entry of the Inbox page, by hash.
 final class InboxItem {
@@ -384,7 +377,7 @@ extension NotebookInbox on Notebook {
       }
     }
     for (final e in parsedCopies.entries) {
-      final missing = inboxMissingOccurrences(e.value.counts, mainCounts, state);
+      final missing = inboxMissingOccurrences(e.value.counts, mainCounts, InboxState.empty);
       files.add(InboxFileRow(e.key, redundant: missing.isEmpty && !e.value.entries.any((x) => x.pseudo)));
     }
     final pendingCount = <String, int>{};
@@ -420,7 +413,7 @@ extension NotebookInbox on Notebook {
       final unfiled = inboxUnfiledOccurrences(state, h, mainCount, copies, ignoreFiled: boxGone);
       var extra = 0;
       for (final c in copies) {
-        final x = c - mainCount - (rec?.removed ?? 0);
+        final x = c - mainCount;
         if (x > extra) extra = x;
       }
       final status = unfiled > 0 || rec?.knownStatus == null ? 'open' : rec!.knownStatus!;
@@ -509,16 +502,10 @@ extension NotebookInbox on Notebook {
       await _lockRun(Directory(binderPath), () async {
         await sweepAsideFiles(Directory(binderPath), extension: '.md', only: (n) => inboxNameKind(n) != InboxNameKind.other);
       });
-      await _inboxSettle(binderPath);
       await _inboxCreateIfDue(binderPath);
       await _inboxResumeFilings(binderPath);
       await _inboxCheckPending(binderPath);
       await _inboxMergeCopies(binderPath);
-      final last = _inboxCleanedAt[binderPath];
-      if (last == null || now().difference(last) >= const Duration(hours: 24)) {
-        _inboxCleanedAt[binderPath] = now();
-        await _inboxCleanup(binderPath);
-      }
     } on NotebookException {
       // A binder that can't be written now: the next pass tries again.
     } on FileSystemException {
@@ -531,46 +518,6 @@ extension NotebookInbox on Notebook {
     } on FileSystemException {
       // The folder vanished: the next pass reads again.
     }
-  }
-
-  // Settle: this device's `cleaning` record, and another device's after
-  // [inboxCleaningStaleAfter]. `Inbox.md` still holding `from` means nothing
-  // landed and the record is dropped; anything else (landed, or uncertain)
-  // counts as removed.
-  Future<void> _inboxSettle(String binderPath) async {
-    final bs = await _inboxBinderStates(binderPath);
-    if (!bs.ok || bs.state.cleaning.isEmpty) return;
-    final r = await _read(_inboxPath(binderPath));
-    final current = r is StoredBytes ? inboxBytesHash32(r.bytes) : null;
-    final mine = _inboxDevice;
-    final nowAt = now();
-    final settle = <String, InboxCleaning>{};
-    for (final e in bs.state.cleaning.entries) {
-      final c = e.value;
-      final at = c.at == null ? null : DateTime.tryParse(c.at!);
-      final stale = at == null || nowAt.difference(at) >= inboxCleaningStaleAfter;
-      if (e.key == mine || stale) settle[e.key] = c;
-    }
-    if (settle.isEmpty) return;
-    await _inboxStateWriteOrThrow(binderPath, (st) {
-      final entries = {...st.entries};
-      final cleaning = {...st.cleaning};
-      for (final e in settle.entries) {
-        final c = cleaning[e.key];
-        if (c == null) continue;
-        // `from` still current: nothing landed. A file we can't read now is
-        // uncertain: counted as removed.
-        if (current != c.from) {
-          for (final t in c.removedTo.entries) {
-            final rec = entries[t.key];
-            if (rec == null) continue;
-            if (t.value > rec.removed) entries[t.key] = rec.copyWith(removed: t.value);
-          }
-        }
-        cleaning.remove(e.key);
-      }
-      return st.copyWith(entries: entries, cleaning: cleaning);
-    });
   }
 
   // A. Create `Inbox.md` with its header when there is none and `created` is
@@ -789,97 +736,6 @@ extension NotebookInbox on Notebook {
     return out;
   }
 
-  // C. Cleanup ---------------------------------------------------------------------
-
-  /// Cleanup now (C): removes whole entries filed or dismissed [inboxKeepFiledFor]
-  /// ago, never an unfiled one, never one with a `filing` or `pending` or in
-  /// another device's unsettled cleanup. Returns how many occurrences it cut.
-  Future<int> inboxCleanup(String binderPath) => _inboxSerial(binderPath, () => _inboxCleanup(binderPath));
-
-  Future<int> _inboxCleanup(String binderPath) async {
-    if (_isLocked(binderPath)) return 0;
-    await _inboxSettle(binderPath);
-    final path = _inboxPath(binderPath);
-    if (_inboxLeftBySync(binderPath, path)) return 0;
-    for (var attempt = 0; attempt < 5; attempt++) {
-      final bs = await _inboxBinderStates(binderPath);
-      if (!bs.ok || bs.state.newerFormat) return 0;
-      final st = bs.state;
-      // A cleanup of this device not settled yet: settled first.
-      if (st.cleaning.containsKey(_inboxDevice)) {
-        await _inboxSettle(binderPath);
-        return 0;
-      }
-      final r = await _read(path);
-      if (r is! StoredBytes) return 0;
-      final file = InboxFile.parse(r.bytes, adopted: st.adopted);
-      if (file.problem != null || file.newerVersion) return 0;
-      final others = <String>{
-        for (final c in st.cleaning.entries)
-          if (c.key != _inboxDevice) ...c.value.k.keys,
-      };
-      final pendingHashes = {for (final k in st.pending.keys) k.split(':').first};
-      final cut = <InboxEntry>[];
-      final k = <String, int>{};
-      final removedTo = <String, int>{};
-      final byHash = <String, List<InboxEntry>>{};
-      for (final e in file.entries) {
-        (byHash[e.hash] ??= []).add(e);
-      }
-      final limit = now().subtract(inboxKeepFiledFor);
-      for (final e in st.entries.entries) {
-        final h = e.key;
-        final rec = e.value;
-        final occ = byHash[h];
-        if (occ == null || rec.knownStatus == null || rec.filing != null) continue;
-        if (pendingHashes.contains(h) || others.contains(h)) continue;
-        final at = rec.at == null ? null : DateTime.tryParse(rec.at!);
-        if (at == null || at.isAfter(limit)) continue;
-        final held = rec.held;
-        if (held <= 0) continue;
-        if (rec.knownStatus == 'filed') {
-          var boxed = false;
-          for (final t in rec.filed) {
-            if (await _inboxBoxHeld(binderPath, t.page, h)) {
-              boxed = true;
-              break;
-            }
-          }
-          if (!boxed) continue;
-        }
-        final take = <InboxEntry>[
-          for (final x in occ)
-            if (x.removable) x,
-        ].take(held).toList();
-        if (take.isEmpty) continue;
-        cut.addAll(take);
-        k[h] = take.length;
-        removedTo[h] = rec.removed + take.length;
-      }
-      if (cut.isEmpty) return 0;
-      final next = inboxWithout(r.bytes, cut);
-      final from = inboxBytesHash32(r.bytes), to = inboxBytesHash32(next);
-      // The intent first (R-1): settled whatever happens next.
-      await _inboxStateWriteOrThrow(
-        binderPath,
-        (s) => s.copyWith(
-          cleaning: {...s.cleaning, _inboxDevice: InboxCleaning(from: from, to: to, k: k, removedTo: removedTo, at: _inboxNowIso())},
-        ),
-      );
-      _inboxSeam('cleaning-written');
-      final published = await _inboxPublishBytes(binderPath, r.bytes, next);
-      if (!published) {
-        // The target was untouched: one write drops the record, then again.
-        await _inboxStateWriteOrThrow(binderPath, (s) => s.copyWith(cleaning: {...s.cleaning}..remove(_inboxDevice)));
-        continue;
-      }
-      _inboxSeam('cleaning-published');
-      await _inboxSettle(binderPath);
-      return cut.length;
-    }
-    return 0;
-  }
-
   // A seam tests use to stop a step between two writes.
   void _inboxSeam(String name) => inboxSeamForTest?.call(name);
 
@@ -912,10 +768,6 @@ extension NotebookInbox on Notebook {
     }
   }
 
-  /// Settle only (what a restart runs first), for tests that stop between steps.
-  @visibleForTesting
-  Future<void> inboxSettleForTest(String binderPath) => _inboxSerial(binderPath, () => _inboxSettle(binderPath));
-
   // D. Copy merge -------------------------------------------------------------------
 
   Future<void> _inboxMergeCopies(String binderPath) async {
@@ -946,14 +798,12 @@ extension NotebookInbox on Notebook {
         if (cr is! StoredBytes) continue;
         final c = InboxFile.parse(cr.bytes, adopted: st.adopted || isNotedInboxCopyName(name));
         if (c.problem != null) continue;
-        final unsettled = {for (final x in st.cleaning.values) ...x.k.keys};
         final have = <String, int>{};
         for (final x in c.entries) {
-          if (x.pseudo || unsettled.contains(x.hash)) continue;
-          final removed = st.record(x.hash)?.removed ?? 0;
+          if (x.pseudo) continue;
           final inMain = (mainCounts[x.hash] ?? 0) + (need[x.hash] ?? 0);
           have[x.hash] = (have[x.hash] ?? 0) + 1;
-          if (have[x.hash]! > inMain + removed) {
+          if (have[x.hash]! > inMain) {
             need[x.hash] = (need[x.hash] ?? 0) + 1;
             append[x] = Uint8List.fromList(cr.bytes.sublist(x.start, x.end));
             final sep = bytes.length == 0 ? (r.bytes.isEmpty || r.bytes.last == 0x0A ? '\n' : '\n\n') : '\n';
@@ -972,8 +822,8 @@ extension NotebookInbox on Notebook {
     }
   }
 
-  /// Delete of the copy [name]: only while everything in it is in `Inbox.md`
-  /// (or was removed from it), re-read right before the unlink.
+  /// Delete of the copy [name]: only while everything in it is in `Inbox.md`,
+  /// re-read right before the unlink.
   Future<void> inboxDeleteCopy(String binderPath, String name) => _inboxSerial(binderPath, () async {
     if (inboxNameKind(name) != InboxNameKind.copyShaped) throw const NotebookException("That isn't an inbox copy.");
     if (_inboxLeftBySync(binderPath, _inboxPath(binderPath, name))) {
@@ -999,7 +849,7 @@ extension NotebookInbox on Notebook {
 
   // The check right before a copy's unlink, read synchronously: no
   // placeholder, no pseudo-entry, every hash of the copy at most as often as in
-  // `Inbox.md` plus what cleanup removed. Any doubt keeps it.
+  // `Inbox.md`. Any doubt keeps it.
   bool _inboxCopyRedundantSync(String binderPath, List<int> copyBytes) {
     try {
       final main = readStoredSync(_inboxPath(binderPath));
@@ -1025,7 +875,7 @@ extension NotebookInbox on Notebook {
       final m = InboxFile.parse(main.bytes, adopted: st.adopted);
       if (c.problem != null || m.problem != null) return false;
       if (c.entries.any((e) => e.pseudo)) return false;
-      return inboxMissingOccurrences(c.counts, m.counts, st).isEmpty;
+      return inboxMissingOccurrences(c.counts, m.counts, InboxState.empty).isEmpty;
     } on Object {
       return false;
     }

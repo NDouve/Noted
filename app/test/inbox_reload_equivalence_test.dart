@@ -8,15 +8,15 @@
 // Two notebooks (two devices) on one binder folder and an outside writer run a
 // seeded sequence: appends by each (B), outside appends, File to page… and
 // Dismiss (E, F), a filing killed between its writes, a filed box deleted, an
-// inbox copy, a fake clock +31 days, cleanup (C) with a kill at one of its
+// inbox copy, a fake clock +31 days (nothing is ever cut: C is not built), a kill at one of its
 // seams, the copy merge and its Delete (D), and passes (S, A). A kill throws at
 // the chosen step seam of one op; what the files hold then stays. At the end the
 // notebooks are dropped and new ones started on the same files, and:
 //  1. the Inbox page's data read from the live notebooks equals what the
 //     restarted ones read;
 //  2. no entry was lost: every entry anyone appended is in `Inbox.md`, or was
-//     handled and counted as removed (never cut unfiled);
-//  3. settling is idempotent: another pass and cleanup change neither `Inbox.md`
+//     owed by a `pending` record (nothing cuts `Inbox.md`);
+//  3. settling is idempotent: another pass changes neither `Inbox.md`
 //     nor the saved inbox state.
 // A second variant runs one notebook on an iCloud root (the fake channel) and
 // lands a version of `Inbox.md` as `Inbox-icloud-<h>.md`, which D merges.
@@ -214,9 +214,8 @@ Future<void> _run(int seed, {required bool icloud}) async {
       case 9:
         clock = clock.add(const Duration(days: 31));
       case 10:
-        await quietly(() async {
-          await d.nb.inboxCleanup(binderPath);
-        });
+        // A pass long after (the clock moved): nothing is ever cut.
+        await quietly(() => d.nb.inboxPass(binderPath));
       case 11:
         await quietly(() => d.nb.inboxPass(binderPath));
       default:
@@ -260,13 +259,10 @@ Future<void> _run(int seed, {required bool icloud}) async {
   final restarted = [for (final d in devices) await view(d.nb)];
   expect(restarted, live, reason: 'seed $seed: the restarted view differs from the live one');
 
-  // Settle: passes and a cleanup on every device, twice; the second changes nothing.
+  // Settle: a pass on every device, twice; the second changes nothing.
   Future<void> settle() async {
     for (final d in devices) {
       await quietly(() => d.nb.inboxPass(binderPath));
-      await quietly(() async {
-        await d.nb.inboxCleanup(binderPath);
-      });
     }
   }
 
@@ -280,14 +276,13 @@ Future<void> _run(int seed, {required bool icloud}) async {
   final st = Binder.parse(binderFile().readAsStringSync()).inboxState;
   expect(jsonEncode(st.toJson()), jsonEncode(Binder.parse(stateBefore).inboxState.toJson()), reason: 'seed $seed: settling again changed the inbox state');
 
-  // Nothing lost: an entry anyone appended is in Inbox.md, or handled and counted as removed.
+  // Nothing lost: an entry anyone appended is in Inbox.md or still owed by a `pending` record (nothing cuts Inbox.md).
   if (inboxFile().existsSync()) {
     final file = InboxFile.parse(inboxFile().readAsBytesSync(), adopted: st.adopted);
     for (final h in appended) {
       final inFile = (file.counts[h] ?? 0) > 0;
-      final removed = (st.record(h)?.removed ?? 0) > 0;
       final pending = st.pending.keys.any((k) => k.startsWith('$h:'));
-      expect(inFile || removed || pending, isTrue, reason: 'seed $seed: entry $h was lost');
+      expect(inFile || pending, isTrue, reason: 'seed $seed: entry $h was lost');
     }
   }
 
@@ -299,7 +294,7 @@ Future<void> _run(int seed, {required bool icloud}) async {
   }
 }
 
-// An entry anyone appended is in Inbox.md, or handled and counted as removed, or
+// An entry anyone appended is in Inbox.md, or
 // still owed by a `pending` record.
 void _checkNoLoss(Directory dir, Set<String> appended, String where) {
   final sep = Platform.pathSeparator;
@@ -315,8 +310,7 @@ void _checkNoLoss(Directory dir, Set<String> appended, String where) {
   }
   for (final h in appended) {
     final inFile = held.contains(h);
-    final removed = (st.record(h)?.removed ?? 0) > 0;
     final pending = st.pending.keys.any((k) => k.startsWith('$h:'));
-    expect(inFile || removed || pending, isTrue, reason: '$where: entry $h was lost; state ${jsonEncode(st.toJson())}');
+    expect(inFile || pending, isTrue, reason: '$where: entry $h was lost; state ${jsonEncode(st.toJson())}');
   }
 }

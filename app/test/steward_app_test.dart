@@ -880,15 +880,13 @@ void main() {
       expect(busy.ok, isFalse);
       expect(inboxState().record(h)?.filing, isNull);
       expect(await nb.inboxWorkOwed(binderPath), isFalse);
-      // The same entry, dismissed and 31 days on, is cleaned up.
+      // The same entry can still be dismissed (nothing is left to block it).
       expect((await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'dismissed'})).ok, isTrue);
-      nb.now = () => DateTime.now().add(const Duration(days: 31));
-      expect(await nb.inboxCleanup(binderPath), 1);
       // A filing that succeeds never has a record either.
       final text2 = entryOf('2026-12-15T10:00:00Z', 'Second');
       inboxMd().writeAsStringSync('${inboxMd().readAsStringSync()}\n$text2');
       final h2 = idOf(text2).substring(3);
-      final ok = await tool(code,'update_inbox_entry', {'entry_id': idOf(text2), 'status': 'filed', 'page_id': nb.currentId});
+      final ok = await tool(code, 'update_inbox_entry', {'entry_id': idOf(text2), 'status': 'filed', 'page_id': nb.currentId});
       nb.inboxSeamForTest = null;
       expect(ok.ok, isTrue, reason: '$ok');
       expect(during, [true]);
