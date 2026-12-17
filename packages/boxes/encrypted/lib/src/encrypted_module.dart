@@ -1006,13 +1006,25 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
 
   /// Whether the text went to the secure copy; Cut deletes only when it did.
-  Future<bool> _copy(String text) async {
+  // Not async, and the wait is static: a wait that holds this state keeps it
+  // (and what it reaches) through a lock or removal (invariant 3).
+  Future<bool> _copy(String text) {
     if (!_access.canCopy) {
       _say('Copying from an encrypted box isn’t available on this device');
-      return false;
+      return Future.value(false);
     }
+    Future<bool> copying;
     try {
-      return await _access.secureCopy(text);
+      copying = _access.secureCopy(text);
+    } on Object {
+      return Future.value(false);
+    }
+    return _copied(copying);
+  }
+
+  static Future<bool> _copied(Future<bool> copying) async {
+    try {
+      return await copying;
     } on Object {
       return false;
     }

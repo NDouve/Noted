@@ -1159,30 +1159,41 @@ KeyEventResult _copyTo(
   final selection = editor.selection?.normalized;
   if (selection == null || selection.isCollapsed) return KeyEventResult.ignored;
   final text = editor.getTextInSelection(selection).join('\n');
-  unawaited(_copyThenCut(editor, selection, text, handler, cut: cut));
+  // The wait below keeps only a weak reference to the editor and a fingerprint
+  // of the text, never the editor or the text (invariant 3): a lock during the
+  // wait must be able to release them. The text goes to the handler here, in
+  // this synchronous frame, so the waiting frame never holds it.
+  FutureOr<bool> copied = true;
+  if (text.isNotEmpty) {
+    try {
+      copied = handler(text);
+    } on Object {
+      copied = false;
+    }
+  }
+  unawaited(_copyThenCut(WeakReference(editor), selection, textFingerprint(text), copied, cut: cut));
   return KeyEventResult.handled;
 }
 
 // Cut deletes only once the handler reports that the text was copied: a
 // refused or failed copy must not lose the text.
 Future<void> _copyThenCut(
-  EditorState editor,
+  WeakReference<EditorState> weak,
   Selection selection,
-  String text,
-  FutureOr<bool> Function(String text) handler, {
+  (int, int) fingerprint,
+  FutureOr<bool> pending, {
   required bool cut,
 }) async {
   var copied = true;
-  if (text.isNotEmpty) {
-    try {
-      copied = await handler(text);
-    } on Object {
-      copied = false;
-    }
+  try {
+    copied = await pending;
+  } on Object {
+    copied = false;
   }
-  if (!cut || !copied || editor.isDisposed) return;
+  final editor = weak.target;
+  if (!cut || !copied || editor == null || editor.isDisposed) return;
   // The text may have changed while the copy was going.
-  if (editor.getTextInSelection(selection).join('\n') != text) return;
+  if (textFingerprint(editor.getTextInSelection(selection).join('\n')) != fingerprint) return;
   await editor.deleteSelection(selection);
 }
 
