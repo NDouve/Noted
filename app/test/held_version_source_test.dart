@@ -177,7 +177,7 @@ void main() {
     expect(sources.keys, contains(_helper), reason: 'the helper was found');
     expect(sources.length, greaterThan(100), reason: 'the sources were found');
     final unlisted = <String>[];
-    final used = <int>{};
+    final hitsPerEntry = List<int>.filled(_allowed.length, 0);
     for (final e in sources.entries) {
       if (e.key == _helper) continue;
       for (final line in _hits(e.value.readAsStringSync())) {
@@ -185,7 +185,7 @@ void main() {
         if (at < 0) {
           unlisted.add('${e.key}: ${line.trim()}');
         } else {
-          used.add(at);
+          hitsPerEntry[at]++;
         }
       }
     }
@@ -194,13 +194,15 @@ void main() {
       isEmpty,
       reason: 'compare versions with heldVersion, sameVersion, mayHold or placedAs (held_version.dart), or add an entry for a line that is no version test',
     );
-    final stale = [
+    // One entry covers exactly one line: none with no hit (stale), none with
+    // two (a second line would pass unseen).
+    final notOnce = [
       for (var i = 0; i < _allowed.length; i++)
-        if (!used.contains(i)) '${_allowed[i].path}: ${_allowed[i].snippet}',
+        if (hitsPerEntry[i] != 1) '${hitsPerEntry[i]} hits: ${_allowed[i].path}: ${_allowed[i].snippet}',
     ];
-    expect(stale, isEmpty, reason: 'entries with no hit: remove them');
-    // One entry covers one line: a hit has exactly one entry.
+    expect(notOnce, isEmpty, reason: 'each allow entry matches exactly one line: remove a stale entry, or make a broad one exact');
     expect(_allowed.length, 20);
+    expect(hitsPerEntry.fold<int>(0, (a, b) => a + b), 20);
   });
 
   test('the removed names are not named anywhere, and no allow entry lets one back', () {
