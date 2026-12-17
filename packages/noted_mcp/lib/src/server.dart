@@ -287,9 +287,12 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'typed, or another AI wrote), nothing is written and the answer is '
         'stale, with the box\'s current revision. Read it again, then write. '
         'To chain appends, give each the revision from the answer to the last '
-        'one. An append without expect_revision always lands, and the '
+        'one. An append without expect_revision skips the revision check (the '
+        'user, the permission and the box can still refuse it), and the '
         'revision it answers with also covers text that was already in the '
-        'box: read the box again before a replace. '
+        'box: read the box again before a replace. An append that names a '
+        'revision needs a Noted that lists revision2; with an older one it is '
+        'refused as not_supported and nothing is sent. '
         'Give each "append" an entry_id of your own, new for every entry. If '
         'the answer is lost, times out or fails, send the same append again '
         'with the same entry_id: it lands at most once, and one that had '
@@ -311,7 +314,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'expect_revision': Schema.string(
           description:
               'Optional, for every mode: the revision of the box as you read it, or as the last write answered. '
-              'The write is refused as stale if the box has changed since, an append too.',
+              'The write is refused as stale if the box has changed since, an append too (an append needs a Noted '
+              'that lists revision2, else it is refused as not_supported). Left out, the revision is not checked.',
         ),
         'entry_id': Schema.string(
           description:

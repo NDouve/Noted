@@ -498,10 +498,12 @@ final class AiLinkWriteBox extends AiLinkRequest {
   /// Markdown.
   final String content;
 
-  /// The content revision the AI read ([boxContentRevision]): a `replace` or
-  /// `replace_ai` is refused as `stale` unless the box as saved has it. Not
-  /// sent for an append, and not sent to an app that lacks
-  /// [aiLinkFeatureRevision].
+  /// The content revision the AI read ([boxContentRevision]): a write of any
+  /// mode is refused as `stale` unless the box as saved has
+  /// it. Not sent to an app that lacks [aiLinkFeatureRevision], and on an
+  /// append not sent to an app that lacks [aiLinkFeatureRevisionAppend]; the
+  /// write is then refused as `not_supported`. Without one the revision check
+  /// is skipped.
   final String? expectRevision;
 
   /// The AI's own id for this append ([isAiEntryId]): sent again, the entry is

@@ -12161,9 +12161,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final c = _current;
     final NotedPage page;
     var readOnly = false;
-    if (c != null && c.page.id == pageId) {
+    // [page] is the page as the file holds it (not the screen).
+    var fromFile = c == null || c.page.id != pageId;
+    if (!fromFile) {
       if (_trouble.isTrouble && _trouble.pageId == pageId) return _aiTroubled();
-      page = c.page;
+      if (req.expectRevision != null && !_boxUnsaved(c, req.box)) {
+        // The revision is judged on the saved file, which a sync client's
+        // replacement may have changed before the screen took it in. (The
+        // user's typing in this box is judged on the screen: read again in a
+        // moment.) Edits elsewhere on the page are saved first.
+        await flush();
+        if (_trouble.isTrouble && _trouble.pageId == pageId) return _aiTroubled();
+        try {
+          page = await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
+          fromFile = true;
+        } on Object catch (e) {
+          return AiLinkResponse.error(await _pageFileGone(e, pageId) ? AiLinkCode.noBox : AiLinkCode.busy);
+        }
+      } else {
+        page = c.page;
+      }
       readOnly = c.readOnly;
     } else {
       try {
@@ -12174,7 +12191,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return AiLinkResponse.error(await _pageFileGone(e, pageId) ? AiLinkCode.noBox : AiLinkCode.busy);
       }
     }
-    final no = _aiPrepare(page, loc, readOnly, code, req, recheck, saved: c == null || c.page.id != pageId).error;
+    final no = _aiPrepare(page, loc, readOnly, code, req, recheck, saved: fromFile).error;
     if (req.entryId != null) {
       // A `stale` is held until the entry check has run: a retry of an entry
       // that landed is not stale (0264, rule 3). Once no earlier try may have
@@ -12196,7 +12213,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
       }
     }
-    return await _aiStaleOpenAnswer(no, pageId, req);
+    // A page judged as the file holds it already names the file's revision.
+    return fromFile ? no : await _aiStaleOpenAnswer(no, pageId, req);
   }
 
   // [no], an answer a write was refused with, made right for an open page: a
@@ -15525,9 +15543,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (loc == null) return AiLinkResponse.error(AiLinkCode.noBox);
     if (_issuingNow(pageId, req.box)) return AiLinkResponse.error(AiLinkCode.busy, _issuingBusyText);
     if (_trouble.isTrouble && _trouble.pageId == pageId) return _aiTroubled();
-    // With an `entry_id` the screen's `stale` waits for the entry check, which
-    // the job runs ahead of its judgement of the file (0264).
-    if (req.expectRevision != null && req.entryId != null) return _aiReplaceOpen(c, loc, code, req, recheck);
+    // A write that names a revision is judged on the saved file, which a sync
+    // client's replacement may have changed before the screen took it in: the
+    // job takes the file in first. Only the user's own unsaved typing in the box
+    // is answered from the screen, as `stale` (read again in a moment). With an
+    // `entry_id` the `stale` waits for the entry check, which the job runs ahead
+    // of its judgement (0264).
+    if (req.expectRevision != null && (req.entryId != null || !_boxUnsaved(c, req.box))) {
+      return _aiReplaceOpen(c, loc, code, req, recheck);
+    }
     final p = _aiPrepare(c.page, loc, c.readOnly, code, req, recheck);
     if (p.error != null) return (await _aiStaleOpenAnswer(p.error, pageId, req))!;
     if (req.expectRevision != null) return _aiReplaceOpen(c, loc, code, req, recheck);
@@ -15537,6 +15561,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final after = await _aiSaveOpen(c, req.box);
     if (after == null) return AiLinkResponse.error(AiLinkCode.saveFailed, aiKeptText);
     return AiLinkWritten(box: req.box, rolloverDue: after.due, revision: after.revision);
+  }
+
+  // Whether the box [boxId] on the screen of [c] differs from the page as last
+  // read from or written to its file ([_base]): the user's typing that is not
+  // saved yet. A file a sync client changed and the app has not taken in is not.
+  bool _boxUnsaved(CanvasController c, String boxId) {
+    final shown = c.page.node(boxId);
+    final known = _base?.id == c.page.id ? _base!.node(boxId) : null;
+    return shown?.toRaw() != known?.toRaw();
   }
 
   // Saves the change just made to the box [boxId] of the open page [c]; null
@@ -16187,6 +16220,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // [onFile] is the box as the file holds it, the bytes the publish below
       // guards (the page read as [base] while the file is unchanged): what a
       // write's `expect_revision` is compared with, never [toSave].
+      // A conditional write has no file to be conditional on when the saved
+      // input is absent (the folder is gone): it is refused, never judged on
+      // [base] nor published as a new page (0264).
+      if (conditional && again.page == null) throw _notKept();
       final onFile = again.page ?? base;
       final refused = check(toSave, onFile);
       if (refused != null) throw _SaveRefused(_aiRefusal(toSave, origin.box, refused, staleOn: onFile));

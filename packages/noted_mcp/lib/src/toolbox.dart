@@ -107,6 +107,9 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     AiLinkCode.busy when e.message == notedBusyText => notedBusyText,
     AiLinkCode.busy when e.message == aiEntryLogText => aiEntryLogText,
     AiLinkCode.busy when e.message == aiEntryOpenNotedText => aiEntryOpenNotedText,
+    // Ask before each write: a retry the app can't settle is not asked about,
+    // and the AI is told the first try may have landed.
+    AiLinkCode.busy when e.message == aiEntryUnsureText => aiEntryUnsureText,
     AiLinkCode.busy when e.message == storeUnreadableText => storeUnreadableText,
     AiLinkCode.busy when e.message == lockUnusableText => lockUnusableText,
     AiLinkCode.busy when e.message == openNotedOnceText => openNotedOnceText,

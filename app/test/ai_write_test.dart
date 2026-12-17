@@ -4528,7 +4528,7 @@ void main() {
         final appended = await write(t.nb, t.code, 'append', ' more');
         expect(appended.ok, isTrue, reason: appended is AiLinkError ? appended.message : '');
         final returned = json(appended)['revision']! as String;
-        expect(writePage(await reloaded(t.nb, t.a)), contains('plus sync'), reason: 'merged into the append');
+        expect(fileOf(t.a).readAsStringSync(), contains('plus sync'), reason: 'merged into the append');
 
         final r = await write(t.nb, t.code, 'replace', 'lost update', expect: returned);
 
@@ -5147,6 +5147,7 @@ void main() {
         final r = await append(t.nb, t.code, id: 'e1');
         expect(r, isA<AiLinkError>());
         expect((r as AiLinkError).code, AiLinkCode.busy);
+        expect(r.message, aiEntryUnsureText, reason: 'the AI is told the first try may have landed');
         expect(asked.where((a) => a.perWrite), isEmpty);
         expect(fileOf(t.a).readAsBytesSync(), bytes);
       });
@@ -5217,6 +5218,63 @@ void main() {
         expect(asked.where((a) => a.perWrite), isEmpty);
       });
     }
+
+    // R-2: a sync client replaced the file and the app has not taken it in (the
+    // screen still shows the box as it was): the revision is judged on the file.
+    for (final ask in [false, true]) {
+      for (final id in [null, 'e1']) {
+        final what = '${ask ? 'ask before each write, ' : ''}${id == null ? 'no entry_id' : 'with an entry_id'}';
+
+        test('open page, file replaced and not yet taken in ($what): an append that names the file\'s revision lands, with one question when asked', () async {
+          final t = await page(false);
+          if (ask) await service.setAskBeforeWrite('ba', true);
+          syncWrites(t.a, 'old plus sync');
+          final onFile = savedRevision(t.a);
+          expectWritten(await append(t.nb, t.code, id: id, expect: onFile));
+          expect(savedText(t.a), 'old plus sync wombat');
+          expect(asked.where((a) => a.perWrite), hasLength(ask ? 1 : 0));
+        });
+
+        test('open page, file replaced and not yet taken in ($what): an append that names the screen\'s old revision is stale, with no question', () async {
+          final t = await page(false);
+          final read = savedRevision(t.a);
+          if (ask) await service.setAskBeforeWrite('ba', true);
+          syncWrites(t.a, 'old plus sync');
+          final onFile = savedRevision(t.a);
+          final bytes = fileOf(t.a).readAsBytesSync();
+          expectStale(await append(t.nb, t.code, id: id, expect: read), revision: onFile);
+          expect(asked.where((a) => a.perWrite), isEmpty);
+          expect(fileOf(t.a).readAsBytesSync(), bytes);
+        });
+      }
+    }
+
+    // R-3: the saved input is absent at the re-reads (the folder was removed),
+    // and an empty folder is back by the time the replace gets its lock.
+    test('closed page: a conditional append whose folder is gone at both re-reads and comes back without the page: nothing is created', () async {
+      final t = await page(true);
+      final read = savedRevision(t.a);
+      final away = Directory('${pages.path}-away');
+      final lock = Completer<void>();
+      t.nb.syncHook = (p, _) async {
+        if (p != 'closed-reread' || !pages.existsSync()) return;
+        pages.renameSync(away.path);
+        // Another job holds the folder; the write waits for it, and an empty
+        // folder is back by the time it is let go.
+        unawaited(t.nb.folderLocks.run(pages, () => lock.future));
+        unawaited(
+          Future<void>.delayed(const Duration(milliseconds: 1200), () {
+            pages.createSync(recursive: true);
+            lock.complete();
+          }),
+        );
+      };
+      final r = await append(t.nb, t.code, expect: read);
+      expect(r, isA<AiLinkError>(), reason: 'refused');
+      expect((r as AiLinkError).code, AiLinkCode.saveFailed);
+      expect(fileOf(t.a).existsSync(), isFalse, reason: 'the page was not created again');
+      expect(File('${away.path}/${t.a}.canvas').existsSync(), isTrue);
+    });
   });
 
   group('entry_id', () {

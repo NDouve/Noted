@@ -233,9 +233,20 @@ void main() {
         f.answer = (r) => AiLinkResponse.error(AiLinkCode.saveFailed, text).encode();
         expect((await append()).text, text);
       }
+      // The app's ask-before-each-write check answers an undecided retry `busy`.
+      f.answer = (r) => AiLinkResponse.error(AiLinkCode.busy, aiEntryUnsureText).encode();
+      expect((await append()).text, aiEntryUnsureText);
       f.answer = (r) => AiLinkResponse.error(AiLinkCode.saveFailed, 'made up').encode();
       expect((await append()).text, contains('Nothing was changed'));
     });
+  });
+
+  test('the write_box text: an omitted revision skips the check, and an append that names one needs revision2 (R-5)', () {
+    final tool = NotedMcpServer.writeBoxTool.description!;
+    expect(tool, isNot(contains('always lands')));
+    expect(tool, contains('skips the revision check'));
+    expect(tool, contains(aiLinkFeatureRevisionAppend));
+    expect(jsonEncode(NotedMcpServer.writeBoxTool.inputSchema.properties!['expect_revision']), contains(aiLinkFeatureRevisionAppend));
   });
 
   test('the write_box tool lists entry_id', () {
