@@ -1162,7 +1162,7 @@ void main() {
       };
       expect((await tool(code, 'add_inbox_entry', {'text': 'Ordered', 'type': 'finding'})).ok, isTrue);
       nb.inboxSeamForTest = null;
-      expect(seen, ['published', 'read-back']);
+      expect(seen, ['publish-locked', 'published', 'read-back', 'state-locked']);
       expect(inboxState().pending, isNotEmpty);
     });
 
