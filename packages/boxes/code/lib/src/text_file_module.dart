@@ -62,6 +62,13 @@ String _asLf(String s) => s.contains('\r')
     ? s.replaceAll('\r\n', '\n').replaceAll('\r', '\n')
     : s;
 
+/// [lf] without ONE leading U+FEFF when the file has no byte order mark: the
+/// saved bytes would start with that character's bytes, which read as a mark
+/// and not as text. The file keeps having none, and the text saved is what a
+/// reload shows (0285).
+String _withoutLeadingFeff(String lf, bool fileHasBom) =>
+    !fileHasBom && lf.startsWith('\uFEFF') ? lf.substring(1) : lf;
+
 String _failureNotice(Object e) {
   final reason = e.toString().replaceFirst(
     RegExp(r'^\w*(Exception|Error): '),
@@ -244,7 +251,10 @@ final class TextFileModule extends BoxModule<TextFileData> {
       data.file.name,
       decoded == null
           ? encodeTextFile(draft, const TextFileFormat())
-          : encodeEditedTextFile(decoded, _asLf(draft)),
+          : encodeEditedTextFile(
+              decoded,
+              _withoutLeadingFeff(_asLf(draft), decoded.format.bom),
+            ),
     );
   }
 
@@ -564,7 +574,7 @@ class _TextFileBoxState extends State<_TextFileBox> {
     if (raw == null) return;
     // The editor holds LF only; a draft with CRLF or CR breaks (another
     // build's, or an edited page file) saves as the LF text it reads as.
-    final draft = _asLf(raw);
+    final lfDraft = _asLf(raw);
     if (!force && !_mine) return;
     final loaded = _loaded;
     if (_status != _Status.ok || _loadedRef != d.file || loaded == null) {
@@ -579,6 +589,7 @@ class _TextFileBoxState extends State<_TextFileBox> {
     // replaced, sealed or taken over since, or the page is read-only. The draft
     // stays and is saved on the next writable load.
     if (!widget.editable || _canvas?.readOnly == true) return;
+    final draft = _withoutLeadingFeff(lfDraft, loaded.format.bom);
     // A check with no side effects: [_isCurrent] on the mounted editor loads
     // what the page holds now when it differs, which a stale save must not do.
     final canvas = _canvas;
@@ -632,17 +643,12 @@ class _TextFileBoxState extends State<_TextFileBox> {
     // The bytes must also read as the text being saved: no break sequence of
     // the file may have merged lines. (A file without a final break, saved
     // with an empty last line, reads back with that line's break as the final
-    // one. A draft that starts with U+FEFF, in a file without a byte order
-    // mark, is saved as the file gaining one: it reads back with the mark and
-    // without the character.)
+    // one.)
     if (readBack == null ||
         (readBack.text != draft &&
             !(readBack.format.finalBreak &&
                 !loaded.format.finalBreak &&
-                '${readBack.text}\n' == draft) &&
-            !(readBack.format.bom &&
-                !loaded.format.bom &&
-                '\uFEFF${readBack.text}' == draft))) {
+                '${readBack.text}\n' == draft))) {
       if (_holdsMyDraft) setState(() => _failure = textFileReadBackNotice);
       return;
     }

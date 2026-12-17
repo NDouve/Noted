@@ -697,7 +697,7 @@ void main() {
       expect(find.textContaining('went away'), findsNothing);
     });
 
-    codeTest('a draft starting with U+FEFF in a file without a BOM saves as the file gaining a BOM', (t) async {
+    codeTest('a draft starting with U+FEFF in a file without a BOM drops it: no BOM, no notice, and the next edit saves too', (t) async {
       final store = FakeStore();
       final base = await textData(store, 'start');
       final h = await TextHarness.pump(
@@ -706,16 +706,32 @@ void main() {
         data: base.copyWith(draft: '\uFEFFstart', draftBy: TextHarness.device),
       );
       expect(h.saved.draft, isNull, reason: 'the draft was saved on load');
-      expect(h.saved.file, isNot(base.file));
       expect(find.text(_readBackNotice), findsNothing);
       expect(find.text('Unsaved'), findsNothing);
       expect(store.puts, 2, reason: 'one save: the first file and the new one');
-      final bytes = store.folder[h.saved.file.file!]!;
-      expect(bytes.sublist(0, 3), [0xEF, 0xBB, 0xBF]);
-      expect(utf8.decode(bytes.sublist(3)), 'start');
-      final reopened = decodeTextFile(bytes)!;
-      expect(reopened.format.bom, isTrue);
-      expect(reopened.text, 'start');
+      expect(store.folder[h.saved.file.file!]!, utf8.encode('start'));
+      expect(h.saved.preview, 'start');
+      await h.focusEditor(t);
+      await h.type(t, 'X');
+      await h.blur(t);
+      expect(h.saved.draft, isNull);
+      expect(find.text(_readBackNotice), findsNothing);
+      expect(store.puts, 3);
+      expect(utf8.decode(store.folder[h.saved.file.file!]!), 'startX');
+    });
+
+    codeTest('a leading U+FEFF with a missing final break saves without a notice', (t) async {
+      final store = FakeStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(
+        t,
+        store: store,
+        data: base.copyWith(draft: '\uFEFFstart\n', draftBy: TextHarness.device),
+      );
+      expect(h.saved.draft, isNull);
+      expect(find.text(_readBackNotice), findsNothing);
+      expect(find.text('Unsaved'), findsNothing);
+      expect(utf8.decode(store.folder[h.saved.file.file!]!), 'start\n');
     });
 
     codeTest('reload equivalence: the page saved and read again holds the same box, whose draft saves on load', (t) async {
