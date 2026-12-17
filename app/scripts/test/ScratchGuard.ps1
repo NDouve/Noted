@@ -521,6 +521,20 @@ function Assert-RunnableImage([string]$Path) {
   if (-not $r.Ok) { throw "scratch guard: refusing to start '$Path': $($r.Error)" }
 }
 
+# Hands a scratch file straight to the launcher, with no check of its own, to
+# test the launcher's refusal: a text file must throw from Start-CheckedProcess
+# itself. Returns the process when it started (a test must not call it on a
+# file it expects to run).
+function Invoke-CheckedStart([string]$Path) {
+  Assert-ScratchPath $Path 'exe'
+  Initialize-Launcher
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = $Path
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  Start-CheckedProcess $psi
+}
+
 # Starts a fake server (checked, through Start-CheckedProcess) with
 # --error-mode and returns what it reports as its inherited error mode, with
 # this process's error mode before and after: @{ Child; Before; After }.

@@ -796,7 +796,7 @@ Describe 'Install-McpServer is defined once, in mcp-install.ps1 (R-6)' {
   }
 
   It 'reads the probe answer with ConvertFrom-Json, which Windows PowerShell and PowerShell 7 both have (R-2)' {
-    $t = Get-ScriptFunctionText (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess'
+    $t = Get-ScriptFunctionText (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion'
     $t | Should Match 'ConvertFrom-Json'
     $t | Should Not Match 'JavaScriptSerializer|System\.Web'
   }
@@ -815,7 +815,7 @@ Describe 'the probe isolates the server from everything real (R-7)' {
       @{ n = 'APPDATA'; cut = '$psi.EnvironmentVariables[''APPDATA''] = $EmptyDir' },
       @{ n = 'LOCALAPPDATA'; cut = '$psi.EnvironmentVariables[''LOCALAPPDATA''] = $EmptyDir' })) {
     It "fails when the probe leaves out $($case.n)" {
-      $text = Get-ScriptFunctionText (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess'
+      $text = Get-ScriptFunctionText (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion'
       $mut = $text.Replace($case.cut, '').Replace('function Get-McpServerVersion', 'function Get-McpServerVersionCut')
       $mut | Should Not Be ($text.Replace('function Get-McpServerVersion', 'function Get-McpServerVersionCut'))
       $f = Join-Path $TestDrive "cut-$([guid]::NewGuid().ToString('N')).ps1"
@@ -2239,7 +2239,7 @@ Describe 'a file that is not a program image is never started' {
     New-FakeMcpServer $script:good '0.1' 'guard'
   }
   AfterEach {
-    Remove-Item function:\global:Start-CheckedProcess -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath 'function:\Start-CheckedProcess' -Force -ErrorAction SilentlyContinue
     Remove-Variable StubStarts -Scope Global -ErrorAction SilentlyContinue
     Initialize-Launcher
   }
@@ -2342,10 +2342,7 @@ Describe 'a file that is not a program image is never started' {
   }
   It 'Start-CheckedProcess refuses a text-filled exe by throwing, before CreateProcess' {
     $text = New-Planted ([Text.Encoding]::ASCII.GetBytes('x'))
-    $psi = New-Object Diagnostics.ProcessStartInfo
-    $psi.FileName = $text
-    $psi.UseShellExecute = $false
-    { Start-CheckedProcess $psi } | Should Throw 'refusing to start'
+    { Invoke-CheckedStart $text } | Should Throw 'refusing to start'
   }
   It 'Start-ScratchExe refuses a text-filled exe by throwing' {
     $text = New-Planted ([Text.Encoding]::ASCII.GetBytes('x'))
