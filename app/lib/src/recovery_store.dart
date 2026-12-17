@@ -1449,6 +1449,7 @@ class RecoveryStore {
   /// converting or deleting anything: for a process that doesn't hold the
   /// recovery lock (it only reads).
   Future<void> indexReadOnly() => _serial((tx) async {
+    await hook?.call('index');
     final entries = <RecoveryEntry>[];
     if (await directory.exists()) {
       await for (final f in directory.list()) {

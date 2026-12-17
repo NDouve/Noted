@@ -245,7 +245,13 @@ class BinderZipOpen {
       final to = '$parent$_sep${n == 1 ? name : '$name ($n)'}';
       // S8: a name another folder is named for, or an entry is kept under, is
       // skipped; the same test runs again beside the read-back.
-      if (await notebook.folderNameReserved(to)) continue;
+      final bool reserved;
+      try {
+        reserved = await notebook.folderNameReserved(to);
+      } on NotebookException catch (e) {
+        throw folderNotMade(e.message.replaceAll(RegExp(r'\.$'), ''));
+      }
+      if (reserved) continue;
       // The move may wrap what the check throws (a native move turns it into a
       // FileSystemException): the flags say which refusal it was (R-11).
       var readBackFailed = false;

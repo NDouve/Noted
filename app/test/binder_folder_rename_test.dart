@@ -1896,6 +1896,40 @@ void main() {
       expect(folders(), ['New binder'], reason: 'only the launch request and the command act on a remote title');
     });
 
+    // R-2: a valid entry kept under an absent folder, and a recovery store that
+    // can't be listed when a binder is created.
+    Future<Notebook> afterFailedListing(bool indexFails) async {
+      final first = make();
+      await first.load();
+      final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Waits', order: 0));
+      await first.recoveryStoreForTest!.write(folder: '${binderRoot().path}/New binder', page: stray, baseText: null, time: DateTime.now());
+      await first.flush();
+      first.dispose();
+      opened.remove(first);
+      final nb = make();
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'list' || (indexFails && p == 'index')) throw const FileSystemException('recovery is not readable');
+      };
+      await nb.load();
+      return nb;
+    }
+
+    test('R-2: after a failed first listing, a new binder still keeps clear of the name an entry is kept under', () async {
+      final nb = await afterFailedListing(false);
+      final a = await nb.createBinder();
+      expect(name(a.path), 'New binder 2');
+      expect(nb.recoveryStoreForTest!.indexed, isTrue);
+    });
+
+    test('R-2: while the recovery store can not be read at all, no binder is created; after it can, the name is not reused', () async {
+      final nb = await afterFailedListing(true);
+      await expectLater(nb.createBinder(), throwsA(isA<NotebookException>()));
+      expect(folders(), isEmpty, reason: 'nothing was created');
+      nb.recoveryStoreForTest!.hook = null;
+      final a = await nb.createBinder();
+      expect(name(a.path), 'New binder 2');
+    });
+
     test('R-4: an unrelated local change does not turn a remote title into a local one', () async {
       final nb = make();
       await nb.load();

@@ -9455,7 +9455,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return path;
   }
 
+  // R-2: no folder name is given while the recovery listing has not succeeded:
+  // an entry kept under an absent folder would not reserve it. Reads the entry
+  // files once more when no index was built yet; refuses when that fails too.
+  // (A damaged entry has no known folder: the limit of decision 0287 stays.)
+  Future<void> _requireRecoveryIndex() async {
+    final rec = _recovery;
+    if (rec == null || rec.indexed) return;
+    try {
+      await rec.indexReadOnly();
+    } on Object catch (e) {
+      debugPrint('Reading the recovery folder failed: $e');
+    }
+    if (!rec.indexed) {
+      throw const NotebookException("Kept edits can't be checked right now, so no folder name can be given. Try again.");
+    }
+  }
+
   Future<String> _newBinderFolderInTurn(String name) async {
+    await _requireRecoveryIndex();
     final root = defaultBinderFolderPath;
     if (_pullOnly(root)) throw NotebookException(pullOnlyMessageFor(root));
     _assertTested(root);
@@ -9617,7 +9635,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   /// S8's whole test for a folder the `.zip` open is about to name.
-  Future<bool> folderNameReserved(String path) => _folderNameReserved(path);
+  ///
+  /// Throws a [NotebookException] while the recovery listing has not succeeded (R-2).
+  Future<bool> folderNameReserved(String path) async {
+    await _requireRecoveryIndex();
+    return _folderNameReserved(path);
+  }
 
   // S8: whether [path] (a folder Noted is about to name) is reserved, by any of:
   // a listed binder or standalone folder (available or not), a default folder, a
