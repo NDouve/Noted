@@ -5321,6 +5321,29 @@ void main() {
       });
     }
 
+    // The open job's judge: typing that arrives after the job's flush, before
+    // its snapshot, with an old revision: stale names no revision.
+    test('open page, with an entry_id: typing arrives after the job\'s flush, before its snapshot, with an old revision: stale names no revision, nothing written', () async {
+      final t = await page(false, saveDelay: const Duration(hours: 1));
+      final read = savedRevision(t.a);
+      expectWritten(await append(t.nb, t.code, content: ' other'));
+      await t.nb.flush();
+      var typed = false;
+      t.nb.syncHook = (point, _) async {
+        if (point != 'check-read' || typed) return;
+        typed = true;
+        t.nb.current!.replaceBoxData({'ba': {'by': null, 'text': 'typed'}});
+      };
+      final r = await append(t.nb, t.code, id: 'e1', expect: read);
+      t.nb.syncHook = null;
+      expect(typed, isTrue);
+      expectStale(r);
+      expect((r as AiLinkError).message, aiStaleUnsavedText);
+      expect(aiStaleRevisionIn(r.message), isNull);
+      expect(states(), isNot(contains('landed')));
+      expect(copies(savedText(t.a)), 0, reason: 'the incoming append is not in the file');
+    });
+
     test('open page, typing not saved yet and the box now asks before each write: busy with the ask text, not stale', () async {
       final t = await page(false, saveDelay: const Duration(hours: 1));
       final read = savedRevision(t.a);
