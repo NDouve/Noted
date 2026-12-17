@@ -774,6 +774,10 @@ class _TextFileBoxState extends State<_TextFileBox> {
       fileExtra: d.fileExtra,
     ),
     undoFor: TextFileEdit.new,
+    // The file's text is in the editor only when this widget read this file
+    // (or the draft holds the text): else an adopted record's editor still
+    // shows another file's text.
+    textReady: (d) => d.draft != null || (d.file == _loadedRef && _status == _Status.ok),
     maxBytes: textFileEditMaxBytes,
     capNotice: textFileCapNotice,
     extraBytes: (lines) {

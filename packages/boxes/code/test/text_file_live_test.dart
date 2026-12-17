@@ -291,6 +291,55 @@ void main() {
     });
   });
 
+  group('run-diff R-4: no input before the adopted file\'s text loads', () {
+    Future<(TextHarness, _SlowReadStore, TextFileData)> held(WidgetTester t) async {
+      final store = _SlowReadStore();
+      final a = await textData(store, 'aye', name: 'a.txt');
+      final b = await textData(store, 'bee', name: 'b.txt');
+      final h = await TextHarness.pump(t, store: store, data: a);
+      await h.focusEditor(t);
+      expect(h.controllerIn(t).text, 'aye');
+      store.readGates[b.file.file!] = Completer<void>();
+      h.c.editBox(h.id, b); // the record points at B; the editor still shows A
+      return (h, store, b);
+    }
+
+    codeTest('B\'s read held, two keystrokes before a frame: no draft is written', (t) async {
+      final (h, store, b) = await held(t);
+      h.controllerIn(t).replaceSelection('1');
+      h.controllerIn(t).replaceSelection('2');
+      expect(h.saved.draft, isNull, reason: 'A\'s text is not typed into B');
+      expect(h.saved.file, b.file);
+      store.readGates[b.file.file!]!.complete();
+      await h.settle(t);
+      expect(h.saved.draft, isNull);
+      expect(h.controllerIn(t).text, 'bee');
+    });
+
+    codeTest('B\'s read finishing between the keystrokes, before a frame: no draft is written', (t) async {
+      final (h, store, b) = await held(t);
+      h.controllerIn(t).replaceSelection('1');
+      store.readGates[b.file.file!]!.complete();
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      h.controllerIn(t).replaceSelection('2'); // still the editor that was on screen
+      expect(h.saved.draft, isNull);
+      await h.settle(t);
+      expect(h.saved.draft, isNull);
+      expect(h.controllerIn(t).text, 'bee');
+    });
+
+    codeTest('after B loads, typing works on B\'s text', (t) async {
+      final (h, store, _) = await held(t);
+      store.readGates.values.single.complete();
+      await h.settle(t);
+      await h.focusEditor(t);
+      await h.type(t, 'Z');
+      expect(h.saved.draft, contains('bee'));
+      expect(h.saved.draft, contains('Z'));
+      expect(h.saved.draft, isNot(contains('aye')));
+    });
+  });
+
   group('R-5: a read belongs to its request', () {
     codeTest('back at the loaded file while another one is read: the late read is dropped', (t) async {
       final store = _SlowReadStore();

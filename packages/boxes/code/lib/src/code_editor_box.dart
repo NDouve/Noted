@@ -112,6 +112,7 @@ class CodeEditorBox<D> extends StatefulWidget {
     this.onData,
     this.onOutside,
     this.extraBytes,
+    this.textReady,
   });
 
   final BoxContext<D> box;
@@ -159,6 +160,15 @@ class CodeEditorBox<D> extends StatefulWidget {
   /// line break). Counted against [maxBytes].
   final int Function(int lineCount)? extraBytes;
 
+  /// Whether the editor's text, as [textOf] gives it for [data], is the text
+  /// of the record's content (package-internal). Asked when the editor loads
+  /// its text (at the start, and for each outside change), never per
+  /// keystroke: while false the editor takes no input and shows read-only. A
+  /// host whose text arrives after its record (the text file's file read) uses
+  /// it so that text from another file is never typed into the adopted record.
+  /// Null: always ready.
+  final bool Function(D data)? textReady;
+
   @override
   State<CodeEditorBox<D>> createState() => CodeEditorBoxState<D>();
 }
@@ -185,6 +195,8 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   late int _lastLines;
   late CodeLineEditingValue _lastValue;
   bool _applying = false;
+  // Whether the text loaded is the record's own (see CodeEditorBox.textReady).
+  late bool _ready;
   bool _blocked = false;
   String? _notice;
 
@@ -206,6 +218,7 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   void initState() {
     super.initState();
     _data = widget.box.data;
+    _ready = widget.textReady?.call(_data) ?? true;
     _ownJson = widget.codec.encode(_data);
     _ctl = CodeLineEditingController.fromText(widget.textOf(_data));
     _lastText = _ctl.text;
@@ -275,6 +288,7 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     _epoch++;
     _dropSession();
     _data = incoming;
+    _ready = widget.textReady?.call(incoming) ?? true;
     _ownJson = widget.codec.encode(incoming);
     _ownRaw = raw;
     (raw == null ? widget.onData : widget.onOutside ?? widget.onData)?.call(incoming);
@@ -298,6 +312,13 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     final text = _ctl.text;
     if (text == _lastText) {
       _lastValue = _ctl.value;
+      return;
+    }
+    if (!_ready) {
+      // The text is not this record's: back to the last accepted value.
+      _applying = true;
+      _ctl.value = _lastValue;
+      _applying = false;
       return;
     }
     if (_refusedByCap(text)) {
@@ -463,7 +484,7 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   /// Copies the whole text to the clipboard.
   Future<void> copyText() => Clipboard.setData(ClipboardData(text: _ctl.text));
 
-  bool get _readOnly => widget.readOnly || _blocked;
+  bool get _readOnly => widget.readOnly || _blocked || !_ready;
 
   @override
   Widget build(BuildContext context) {
