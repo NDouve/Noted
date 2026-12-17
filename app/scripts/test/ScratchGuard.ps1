@@ -56,6 +56,7 @@ if (-not $global:NotedImported) { $global:NotedImported = New-Object Collections
 $script:ScriptTargets = @{
   'register-mcp.ps1'          = @('AppData', 'LocalAppData', 'ClaudeCommand', 'ClaudeConfigDir')
   'package-windows.ps1'       = @('LocalAppData')
+  'mcp-install.ps1'           = @()
   'install-shortcuts.ps1'     = @('LocalAppData', 'StartMenu', 'Desktop', 'RegistryRoot')
   'run-integration-tests.ps1' = @()
 }

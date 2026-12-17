@@ -50,7 +50,7 @@ function Get-RegisterTargets([string]$App) {
   }
 }
 
-foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
+foreach ($name in 'mcp-install.ps1') {
   Describe "Install-McpServer in $name" {
     BeforeEach {
       $ErrorActionPreference = 'Stop'  # as the scripts run
@@ -725,7 +725,7 @@ Set-Content -LiteralPath $Marker 'returned'
 
   BeforeEach {
     $ErrorActionPreference = 'Stop'
-    Import-ScriptFunction (Join-Path $scripts 'register-mcp.ps1') 'Get-McpServerVersion', 'Install-McpServer'
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Install-McpServer'
     $script:root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $script:local = Join-Path $script:root 'local'
     $script:mcp = Join-Path $script:local 'Noted\mcp'
@@ -757,7 +757,7 @@ Set-Content -LiteralPath $Marker 'returned'
     It "killed after step $($case.step): complete files only, no lock, and the next install ends clean" {
       Install-McpServer $script:v1 $script:local -ExpectVersion '0.1' -ProbeRoot $script:probe 6>$null | Out-Null
       $marker = Join-Path $script:root 'returned.txt'
-      $args2 = @('-Guard', (Join-Path $scripts 'test\ScratchGuard.ps1'), '-Script', (Join-Path $scripts 'register-mcp.ps1'), '-Source', $script:v2, '-Local', $script:local, '-Probe', $script:probe, '-Version', '0.2', '-Marker', $marker)
+      $args2 = @('-Guard', (Join-Path $scripts 'test\ScratchGuard.ps1'), '-Script', (Join-Path $scripts 'mcp-install.ps1'), '-Source', $script:v2, '-Local', $script:local, '-Probe', $script:probe, '-Version', '0.2', '-Marker', $marker)
       Invoke-ScratchPowerShell $script:childFile $args2 $script:root @{ NOTED_TEST_KILL_AT = $case.step } | Out-Null
       # The install was killed at the step, not run to its end.
       Test-Path $marker | Should Be $false
@@ -777,17 +777,23 @@ Set-Content -LiteralPath $Marker 'returned'
   }
 }
 
-Describe 'Install-McpServer is the same in both scripts' {
+Describe 'Install-McpServer is defined once, in mcp-install.ps1 (R-6)' {
   foreach ($fn in 'Install-McpServer', 'Get-McpServerVersion') {
-    It "has one $fn in register-mcp.ps1 and package-windows.ps1" {
-      $a = (Get-ScriptFunctionText (Join-Path $scripts 'register-mcp.ps1') $fn) -replace "`r`n", "`n"
-      $b = (Get-ScriptFunctionText (Join-Path $scripts 'package-windows.ps1') $fn) -replace "`r`n", "`n"
-      $a | Should BeExactly $b
+    It "defines $fn in mcp-install.ps1 and in neither register-mcp.ps1 nor package-windows.ps1" {
+      { Get-ScriptFunctionText (Join-Path $scripts 'mcp-install.ps1') $fn } | Should Not Throw
+      { Get-ScriptFunctionText (Join-Path $scripts 'register-mcp.ps1') $fn } | Should Throw 'not found'
+      { Get-ScriptFunctionText (Join-Path $scripts 'package-windows.ps1') $fn } | Should Throw 'not found'
+    }
+  }
+
+  It 'both scripts dot-source it from their own folder' {
+    foreach ($s in 'register-mcp.ps1', 'package-windows.ps1') {
+      (Get-Content -LiteralPath (Join-Path $scripts $s) -Raw) | Should Match "mcp-install\.ps1"
     }
   }
 
   It 'reads the probe answer with ConvertFrom-Json, which Windows PowerShell and PowerShell 7 both have (R-2)' {
-    $t = Get-ScriptFunctionText (Join-Path $scripts 'package-windows.ps1') 'Get-McpServerVersion'
+    $t = Get-ScriptFunctionText (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion'
     $t | Should Match 'ConvertFrom-Json'
     $t | Should Not Match 'JavaScriptSerializer|System\.Web'
   }
@@ -806,7 +812,7 @@ Describe 'the probe isolates the server from everything real (R-7)' {
       @{ n = 'APPDATA'; cut = '$psi.EnvironmentVariables[''APPDATA''] = $EmptyDir' },
       @{ n = 'LOCALAPPDATA'; cut = '$psi.EnvironmentVariables[''LOCALAPPDATA''] = $EmptyDir' })) {
     It "fails when the probe leaves out $($case.n)" {
-      $text = Get-ScriptFunctionText (Join-Path $scripts 'register-mcp.ps1') 'Get-McpServerVersion'
+      $text = Get-ScriptFunctionText (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion'
       $mut = $text.Replace($case.cut, '').Replace('function Get-McpServerVersion', 'function Get-McpServerVersionCut')
       $mut | Should Not Be ($text.Replace('function Get-McpServerVersion', 'function Get-McpServerVersionCut'))
       $f = Join-Path $TestDrive "cut-$([guid]::NewGuid().ToString('N')).ps1"
@@ -816,7 +822,7 @@ Describe 'the probe isolates the server from everything real (R-7)' {
     }
   }
   It 'answers when the probe is whole' {
-    Import-ScriptFunction (Join-Path $scripts 'register-mcp.ps1') 'Get-McpServerVersion'
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion'
     (Get-McpServerVersion $fake (Join-Path $TestDrive "e$([guid]::NewGuid().ToString('N'))") 5).Ok | Should Be $true
   }
 }
@@ -832,7 +838,8 @@ Describe 'register-mcp.ps1' {
     Set-Content (Join-Path $script:tree 'packages\noted_mcp\pubspec.yaml') "name: noted_mcp`nversion: 0.3"
     $script:reg = Join-Path $script:app 'scripts\register-mcp.ps1'
     Copy-Item (Join-Path $scripts 'register-mcp.ps1') $script:reg
-    $script:release = Join-Path $script:app 'build\windows\x64\runner\Release\noted_mcp.exe'
+    Copy-Item (Join-Path $scripts 'mcp-install.ps1') (Join-Path $script:app 'scripts')
+    $script:release =Join-Path $script:app 'build\windows\x64\runner\Release\noted_mcp.exe'
     $script:held = Join-Path $script:app 'build\noted_mcp.new.exe'
     $script:local = Join-Path $script:app 'local'
   }
@@ -847,6 +854,17 @@ Describe 'register-mcp.ps1' {
   # In place is for a machine with no %LOCALAPPDATA% (0133, 0285), and the exe
   # is still checked (R-4).
   function Run-RegisterInPlace([hashtable]$More = @{}) { Run-Register ($More + @{ NoCopy = $true; LocalAppData = '' }) }
+
+  It 'stops with nothing changed when mcp-install.ps1 is not beside it (R-6)' {
+    Remove-Item -LiteralPath (Join-Path $script:app 'scripts\mcp-install.ps1')
+    New-FakeMcpServer $script:release '0.3' 'x'
+    $msg = ''
+    try { Run-Register | Out-Null } catch { $msg = $_.Exception.Message }
+    $msg | Should Match 'mcp-install\.ps1 is missing'
+    $msg | Should Match 'unzip the whole package'
+    Test-Path (Join-Path $script:local 'Noted') | Should Be $false
+    Test-Path (Join-Path $script:app 'fakebin\claude.log') | Should Be $false
+  }
 
   It 'warns with -NoCopy that the build-output exe is registered in place, when there is no LOCALAPPDATA' {
     New-FakeMcpServer $script:release '0.3' 'x'
@@ -1164,7 +1182,8 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
     New-Item -ItemType Directory -Force (Join-Path $script:app 'scripts') | Out-Null
     $script:reg = Join-Path $script:app 'scripts\register-mcp.ps1'
     Copy-Item (Join-Path $scripts 'register-mcp.ps1') $script:reg
-    $script:roam = Join-Path $script:app 'roaming'
+    Copy-Item (Join-Path $scripts 'mcp-install.ps1') (Join-Path $script:app 'scripts')
+    $script:roam =Join-Path $script:app 'roaming'
     $script:local = Join-Path $script:app 'local'
     New-Item -ItemType Directory -Force $script:roam, $script:local | Out-Null
     $script:fakeClaude = New-FakeClaude (Join-Path $script:app 'fakebin')
@@ -1684,6 +1703,7 @@ Describe 'package-windows.ps1' {
     Set-Content (Join-Path $s 'install-shortcuts.ps1') '# fake'
     # The real registration script: the test below runs what the zip carries.
     Copy-Item (Join-Path $scripts 'register-mcp.ps1') $s
+    Copy-Item (Join-Path $scripts 'mcp-install.ps1') $s
     Set-Content (Join-Path $script:app 'pubspec.yaml') 'version: 1.2.3'
     New-Item -ItemType Directory -Force (Join-Path $script:tree 'packages\noted_mcp') | Out-Null
     Set-Content (Join-Path $script:tree 'packages\noted_mcp\pubspec.yaml') "name: noted_mcp`nversion: 0.7.0"
@@ -1720,7 +1740,7 @@ Describe 'package-windows.ps1' {
     $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
     $built = Join-Path $script:app 'build\package\Noted\noted_mcp.exe'
     (Get-FileHash $dest).Hash | Should Be (Get-FileHash $built).Hash
-    Import-ScriptFunction (Join-Path $scripts 'package-windows.ps1') 'Get-McpServerVersion'
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion'
     $r = Get-McpServerVersion $dest (Join-Path $script:app 'probe') 5
     $r.Ok | Should Be $true
     $r.Version | Should Be '0.7.0'
@@ -1863,7 +1883,7 @@ Describe 'package-windows.ps1' {
     $exe = Join-Path $script:release 'noted.exe'
     $h = Hold $exe
     try { Run-Pkg | Out-Null } finally { $h.Dispose() }
-    Import-ScriptFunction (Join-Path $scripts 'package-windows.ps1') 'Get-McpServerVersion'
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion'
     (Get-McpServerVersion (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') (Join-Path $script:app 'probe') 5).Version | Should Be '0.8.0'
     $adds = @($global:GitCalls | Where-Object { $_ -match ' worktree add --detach ' })
     $adds.Count | Should Be 1
