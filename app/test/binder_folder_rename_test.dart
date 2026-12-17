@@ -1651,6 +1651,14 @@ void main() {
       expect(out.safe, isTrue);
       final entries = t.nb.recoveryStoreForTest!.indexEntries.where((e) => e.pageId == page.id);
       expect(entries.map((e) => name(e.folder)), ['New binder'], reason: 'the listing still names P, so the keep stays under P');
+      // The session map is dropped too: once the binder leaves the list, a keep
+      // for P is still written under P, not redirected to Q.
+      await t.nb.removeBinder(p);
+      final page2 = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Later', order: 0));
+      final out2 = await t.nb.keepClosedForTest(page2, NotedPage.create(page2.meta), p);
+      expect(out2.safe, isTrue);
+      final later = t.nb.recoveryStoreForTest!.indexEntries.where((e) => e.pageId == page2.id);
+      expect(later.map((e) => name(e.folder)), ['New binder']);
     });
 
     test('S2: a keep queued for the old folder after the move is written under the new one; the old folder is not re-created', () async {
