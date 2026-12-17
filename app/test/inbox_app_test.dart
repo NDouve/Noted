@@ -303,6 +303,17 @@ void main() {
   });
 
   group('codex round 1', () {
+    test('R-3: Delete of a redundant copy after the binder file was replaced by another binder\'s keeps the copy', () async {
+      await start();
+      outsideAppend(entry('2026-12-15T09:00:00Z', 'A', 'in both'));
+      final copy = File('$binderPath${sep}Inbox-conflict-0a1b2c3d.md')..writeAsStringSync(inboxFile().readAsStringSync());
+      await nb.refreshInbox(binderPath, pass: false);
+      // Another binder's file lands before the watcher notices.
+      binderFile().writeAsStringSync(Binder.create(title: 'Other', color: '#FF2E8B57').write());
+      await expectLater(nb.inboxDeleteCopy(binderPath, 'Inbox-conflict-0a1b2c3d.md'), throwsA(isA<NotebookException>()));
+      expect(copy.existsSync(), isTrue);
+    });
+
     test('R-2: a resumed user filing onto a target whose file now disallows note boxes writes nothing and drops the filing', () async {
       await start();
       final text = entry('2026-12-15T09:00:00Z', 'A', 'to file');

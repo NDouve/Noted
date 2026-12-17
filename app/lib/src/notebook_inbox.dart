@@ -934,16 +934,26 @@ extension NotebookInbox on Notebook {
       throw const NotebookException('Sync left this file here from another folder. Noted keeps it.');
     }
     _stewardWritable(binderPath);
+    // The binder this folder holds, as the notebook knows it: a binder file of
+    // another binder (replaced before the watcher noticed) stops the Delete.
+    final expectedId = _binderIds[Notebook._key(binderPath)] ?? _binders[binderPath]?.saved?.id;
+    if (expectedId == null || !(await _inboxBinderStates(binderPath)).ok) {
+      throw const NotebookException("The binder file can't be read now, so the copy is kept.");
+    }
     await _inboxMergeCopies(binderPath);
     final path = _inboxPath(binderPath, name);
     final r = await _inboxReadBounded(path);
-    if (r is! StoredBytes) throw const NotebookException("That copy can't be read now.");
+    if (r == null) throw const NotebookException("That copy can't be read now.");
     final probe = InboxFile.parse(r.bytes, adopted: true);
     if (probe.problem != null) throw const NotebookException("That copy can't be read, so it is kept.");
-    final res = await deleteFileIfMatches(
-      path,
-      bytes: r.bytes,
-      stillRedundant: () => _inboxCopyRedundantSync(binderPath, r.bytes),
+    // Under the gated folder lock, like every other delete in the folder.
+    final res = await _lockRun(
+      Directory(binderPath),
+      () => deleteFileIfMatches(
+        path,
+        bytes: r.bytes,
+        stillRedundant: () => _inboxCopyRedundantSync(binderPath, r.bytes, expectedId),
+      ),
     );
     if (res.outcome != DeleteOutcome.deleted && res.outcome != DeleteOutcome.absent) {
       throw const NotebookException('That copy holds something Inbox.md lacks, so it is kept.');
@@ -954,12 +964,15 @@ extension NotebookInbox on Notebook {
   // The check right before a copy's unlink, read synchronously: no
   // placeholder, no pseudo-entry, every hash of the copy at most as often as in
   // `Inbox.md`. Any doubt keeps it.
-  bool _inboxCopyRedundantSync(String binderPath, List<int> copyBytes) {
+  bool _inboxCopyRedundantSync(String binderPath, List<int> copyBytes, String expectedId) {
     try {
-      final main = readStoredSync(_inboxPath(binderPath));
+      final mainPath = _inboxPath(binderPath);
+      if (File(mainPath).lengthSync() > inboxFileMaxBytes) return false;
+      final main = readStoredSync(mainPath);
       final binder = readStoredSync(_inboxPath(binderPath, binderFileName));
       if (main is! StoredBytes || binder is! StoredBytes) return false;
       final b = Binder.parse(binder.text);
+      if (b.id != expectedId) return false;
       final states = [b.inboxState];
       for (final e in Directory(binderPath).listSync(followLinks: false)) {
         if (e is! File) continue;
