@@ -17,10 +17,11 @@ skipped or loosened.
   matches more than one started test, a crash or timeout (any
   other exit code), a cut stream (no `done`, or `success: null` for an engine
   closed early), an error for an unknown test.
-- A test the test runner timed out (`TimeoutException after ...` or `Test
-  timed out after ...`) fails even if an entry names it. A test's own wait
-  that fails (`fail('timed out waiting...')`, `pumpAndSettle timed out`, a bare
-  `TimeoutException: ...`) is an ordinary failure and can be quarantined.
+- A test the test runner timed out (error text `Test timed out after ...`)
+  fails even if an entry names it. A test's own wait that fails
+  (`fail('timed out waiting...')`, `pumpAndSettle timed out`, a `.timeout()`
+  `TimeoutException after ...: Future not completed`) is an ordinary failure
+  and can be quarantined.
 - A quarantined test that passes: `::notice`, so the entry can be removed. A
   skipped test is neither.
 - An expired, malformed or forbidden entry: `::error`; the job fails.

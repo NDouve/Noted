@@ -235,9 +235,9 @@ class _T {
   final String? file;
   // Failed: an `error` event, or a terminal result other than `success`.
   bool failed = false;
-  // The test runner's own timeout ("TimeoutException after ..." or "Test timed
-  // out after ..."), not a test's own wait that fails: that is an ordinary
-  // failure.
+  // The test runner's own timeout (the text "Test timed out after ..."), not a
+  // test's own wait that fails (a `.timeout()` TimeoutException, `fail(...)`):
+  // that is an ordinary failure.
   bool timedOut = false;
   bool passed = false;
   bool finished = false;
@@ -290,8 +290,7 @@ Verdict judge({
           } else {
             t.failed = true;
             final text = '${ev['error']}';
-            if (text.contains('TimeoutException after') ||
-                text.contains('Test timed out after')) {
+            if (text.contains('Test timed out after')) {
               t.timedOut = true;
             }
           }

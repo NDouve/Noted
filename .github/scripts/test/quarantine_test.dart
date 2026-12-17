@@ -386,16 +386,34 @@ void main() {
     ).map((l) => l.replaceAll('boom', 'pumpAndSettle timed out')).toList(),
   );
   check(!v.fail, 'pumpAndSettle timed out is an ordinary failure: ${v.lines}');
+  // only the runner's own text is a timeout: other wording is an ordinary failure
+  for (final text in [
+    'watcher timed out after 5 s',
+    'TimeoutException after 0:00:05.000000: Future not completed',
+  ]) {
+    v = run(
+      [entry()],
+      stream(
+        'flaky_test.dart',
+        one,
+      ).map((l) => l.replaceAll('boom', text)).toList(),
+    );
+    check(!v.fail, 'a failure saying "$text" is excused: ${v.lines}');
+  }
 
-  // a stream that contradicts itself fails (these passed before the change)
-  final okTest = stream('flaky_test.dart', {'other': false});
+  // a stream that contradicts itself fails. The quarantined failure is in each
+  // stream, so only the contradiction stands between the run and an excuse.
+  final okTest = stream('flaky_test.dart', {
+    'group flaky one': true,
+    'other': false,
+  });
   v = run(
     [entry()],
     [
       ...okTest.take(okTest.length - 1),
       jsonEncode({
         'type': 'error',
-        'testID': 1,
+        'testID': 2,
         'error': 'late',
         'stackTrace': '',
       }),
@@ -403,14 +421,17 @@ void main() {
     ],
   );
   check(v.fail, 'an error after a successful testDone fails: ${v.lines}');
-  final twice = stream('flaky_test.dart', {'other': true});
+  final twice = stream('flaky_test.dart', {
+    'group flaky one': true,
+    'other': true,
+  });
   v = run(
     [entry()],
     [
       ...twice.take(twice.length - 1),
       jsonEncode({
         'type': 'testDone',
-        'testID': 1,
+        'testID': 2,
         'result': 'success',
         'skipped': false,
         'hidden': false,
