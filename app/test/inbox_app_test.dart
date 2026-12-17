@@ -399,6 +399,20 @@ void main() {
       expect(told, 0, reason: 'the file and the state are as the last read saw them');
     });
 
+    test('a filed target page that loses its box is seen by the next pass (stamps of the target pages are part of the signature)', () async {
+      await nb.refreshInbox(binderPath);
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'filed then lost');
+      outsideAppend(text);
+      final h = hashOf(text);
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      await nb.flush();
+      expect(nb.inboxCount(binderPath), 0);
+      final f = File('$binderPath$sep$pageId.canvas');
+      f.writeAsStringSync(writePage(readPage(f.readAsStringSync()).removeNode(inboxFileBoxId(h, pageId))));
+      await nb.inboxPass(binderPath);
+      expect(nb.inboxCount(binderPath), 1, reason: 'the entry shows open again with no page refresh');
+    });
+
     test('the folder tick queues no second pass while one is queued or running', () async {
       await nb.refreshInbox(binderPath);
       final before = nb.inboxPassesQueuedForTest;

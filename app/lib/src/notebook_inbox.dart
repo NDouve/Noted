@@ -173,19 +173,31 @@ extension NotebookInbox on Notebook {
         return data;
       });
 
-  // What the page data depends on: the bytes of `Inbox.md` and of the binder
-  // file, and the names of the inbox files beside them.
+  // What the page data depends on, by file stamps (size and modification time,
+  // no reads): `Inbox.md` and its copies, the binder file and its copies, and
+  // the pages the filed entries point at.
   Future<String> _inboxSignature(String binderPath) async {
     final parts = <String>[];
+    String stamp(String path) {
+      final s = fileStamp(path);
+      return s == null ? '-' : '${s.size}:${s.modifiedNs}:${s.fileId}';
+    }
+
     try {
       final names = <String>[
         for (final e in Directory(binderPath).listSync(followLinks: false))
           if (e is File) e.path.split(RegExp(r'[\\/]')).last,
       ]..sort();
       for (final n in names) {
-        if (n != binderFileName && inboxNameKind(n) == InboxNameKind.other) continue;
-        final r = await _read(_inboxPath(binderPath, n));
-        parts.add('$n=${r is StoredBytes ? inboxBytesHash32(r.bytes) : '-'}');
+        if (n != binderFileName && inboxNameKind(n) == InboxNameKind.other && !isStewardCopyName(n)) continue;
+        parts.add('$n=${stamp(_inboxPath(binderPath, n))}');
+      }
+      final pages = <String>{
+        for (final i in _inboxData[binderPath]?.items ?? const <InboxItem>[])
+          for (final t in i.filed) t.page,
+      };
+      for (final p in pages.toList()..sort()) {
+        parts.add('page $p=${stamp(_storeOf(binderPath).pathFor(p))}');
       }
     } on FileSystemException {
       parts.add('gone');
