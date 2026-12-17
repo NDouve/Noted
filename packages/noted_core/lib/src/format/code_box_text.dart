@@ -54,6 +54,22 @@ String _cut(String s, int maxBytes) {
 
 int _utf8Length(String s) => utf8.encode(s).length;
 
+// Whether a file of [size] bytes holds text its [preview] leaves out. The
+// preview is the text with line breaks normalised to LF and no BOM, so a
+// complete file can be a few bytes larger: a BOM (3), one more byte for each
+// CRLF, and a final break (up to 2). Only a larger gap, or a preview that
+// reached the codec's 16 KiB cut, means text was left out.
+bool _previewOmits(int size, String preview) {
+  final bytes = _utf8Length(preview);
+  if (size <= bytes) return false;
+  if (bytes > textFileReadMaxBytes - 4) return true;
+  var breaks = 0;
+  for (final u in preview.codeUnits) {
+    if (u == 0x0a) breaks++;
+  }
+  return size > bytes + 3 + breaks + 2;
+}
+
 /// A fence of backticks that [text] can't close: one longer than its longest
 /// run of backticks, at least three.
 String _fenceFor(String text) {
@@ -120,7 +136,7 @@ String? textFileAiText(Object? json) {
 
   final String body = draft is String ? draft : preview;
   final shown = _cut(body, textFileReadMaxBytes);
-  final cut = shown.length < body.length || (draft is! String && size > _utf8Length(shown));
+  final cut = shown.length < body.length || (draft is! String && _previewOmits(size, shown));
   final total = draft is String ? _utf8Length(draft) : size;
   final fence = _fenceFor(shown);
   return [

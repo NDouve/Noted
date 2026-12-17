@@ -72,7 +72,7 @@ void main() {
     test('size over the preview', () => check(TextFileData(file: ref('a.txt', 6000), preview: 'abc')));
     test('a long draft', () => check(TextFileData(file: ref('a.txt', 0), preview: '', draft: 'é' * 9000)));
     test('an embedded empty file', () => check(codec.create()));
-    test('backticks in the text', () => check(TextFileData(file: ref('a.txt', 12), preview: 'a ``` b')));
+    test('backticks in the text', () => check(TextFileData(file: ref('a.txt', 7), preview: 'a ``` b')));
   });
 
   test('new behaviour: the reader\'s name class equals cleanNameForDisplay\'s', () {

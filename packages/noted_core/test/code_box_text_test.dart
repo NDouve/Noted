@@ -116,10 +116,22 @@ void main() {
       expect(out.endsWith('\n… (5.0 MB in all)'), isTrue);
     });
 
-    test('a CRLF file reads as cut, as its snapshot does', () {
-      // 3 lines of "ab" with CRLF: 10 bytes on disk, 8 in the LF preview.
+    test('a complete CRLF file is not marked cut', () {
+      // 3 lines of "ab" with CRLF: 8 bytes in the LF preview, 10 on disk.
       final out = textFileAiText(tf(file: ref(size: 10), preview: 'ab\nab\nab'))!;
-      expect(out.endsWith('\n… (10 B in all)'), isTrue);
+      expect(out, '[text file: a.txt]\n```\nab\nab\nab\n```');
+    });
+
+    test('a complete file with a BOM or a final line break is not marked cut', () {
+      expect(textFileAiText(tf(file: ref(size: 6), preview: 'abc')), isNot(contains('in all')), reason: 'BOM');
+      expect(textFileAiText(tf(file: ref(size: 4), preview: 'ab\n')), isNot(contains('in all')), reason: 'final CRLF');
+      expect(textFileAiText(tf(file: ref(size: 7), preview: '\n')), isNot(contains('in all')), reason: 'BOM and CRLF');
+    });
+
+    test('a CRLF file whose preview reached the 16 KiB cut is marked cut', () {
+      final preview = '${'a' * 16383}\n'; // 16 KiB; the file goes on
+      final out = textFileAiText(tf(file: ref(size: 16384 + 40), preview: preview))!;
+      expect(out.endsWith('\n… (16 KB in all)'), isTrue);
     });
 
     test('the fence is computed over the shown text', () {
