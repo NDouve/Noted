@@ -268,9 +268,7 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   Future<bool> secureCopy(String text) {
     if (!canCopy) return Future.value(false);
     try {
-      // (Not a file copy: the storage-site check reads `.copy(`.)
-      final Future<bool> Function(String) send = clipboard.copy;
-      return _copied(send(text));
+      return _copied(clipboard.copy(text));
     } on Object {
       return Future.value(false);
     }
