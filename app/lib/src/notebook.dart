@@ -18089,9 +18089,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [mine] (an Undo, a discarded change) counts again, and an AI access equal
   // to the copy's again is no longer the user's own change. A box it moved or
   // edited is still required: a revert brings it back in the copy's version.
-  void _noteOwnEdits(String id, NotedPage? base, NotedPage mine) {
+  void _noteOwnEdits(String id, NotedPage? base, NotedPage mine, {NotedPage? fileBase}) {
     if (base == null || !_consumedCopies.values.any((m) => m.pageId == id)) return;
-    final edits = _ownEditsOf(base, mine);
+    final edits = _ownEditsOf(base, mine, fileBase: fileBase);
     for (final m in _consumedCopies.values) {
       if (m.pageId != id) continue;
       final before = m.record;
@@ -18103,7 +18103,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // What changing [base] into [mine] means for the marks of the page: pure, so the
   // first write of a mark can hold it.
-  static _OwnEdits _ownEditsOf(NotedPage base, NotedPage mine) {
+  static _OwnEdits _ownEditsOf(NotedPage base, NotedPage mine, {NotedPage? fileBase}) {
     final kept = {for (final n in mine.nodes) n.id};
     final ids = {
       for (final n in base.nodes)
@@ -18114,6 +18114,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // a landed marker base's box has and mine's doesn't. Back in mine: no
     // longer settled.
     final baseBoxes = {for (final n in base.nodes) if (n is BoxRecord) n.id: n};
+    // The boxes the file held when last read: a box of mine outside them was added since.
+    final fileIds = {for (final n in (fileBase ?? base).nodes) n.id};
     final settled = <String, List<BoxConflict>>{};
     final cleared = <String>{};
     final mineBoxes = [for (final n in mine.nodes) if (n is BoxRecord) n];
@@ -18133,7 +18135,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       settled[n.id] = [
         for (final k in b.conflicts)
           if (!n.conflicts.contains(k) &&
-              !mineBoxes.any((x) => _recordHeldBy(k, x, own: x.id == n.id, baseBoxes: baseBoxes)))
+              !mineBoxes.any((x) => _recordHeldBy(k, x, own: x.id == n.id, fileIds: fileIds)))
             k,
       ];
     }
@@ -18171,19 +18173,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // before: a box with the content and no revision counts too), when [carriedBy]
   // says so (a Place-both copy: exact, or with its settings rewritten, a new
   // revision made from the recorded one), or when it is a box of the record's type
-  // that is not in
-  // [baseBoxes], the page as last seen in the file: a placed copy, however often it
-  // was edited before the save lands (this runs against that base on every change).
+  // whose id is not in [fileIds], the boxes the file held when last read (after a
+  // merge: the page just published): a placed copy, however often it was edited
+  // before the save lands (this runs against that on every change).
   static bool _recordHeldBy(
     BoxConflict k,
     BoxRecord b, {
     required bool own,
-    required Map<String, BoxRecord> baseBoxes,
+    required Set<String> fileIds,
   }) {
     final x = readRecorded(k);
     if (x == null) return false;
     if (own) return heldVersion(b, x) == Held.same;
-    return carriedBy(b, x) || mayHold(b, x) || (!baseBoxes.containsKey(b.id) && b.typeId == x.typeId);
+    return carriedBy(b, x) || mayHold(b, x) || (!fileIds.contains(b.id) && b.typeId == x.typeId);
   }
 
   // The copy's node [n] as a consumed copy's re-check requires it, without
@@ -22322,7 +22324,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [screen], when given, is the page as the user has it now: what it lacks or
   // settled of [copy] is the user's own (deleted or settled before the mark
   // existed), and the mark's re-check leaves it out.
-  Future<void> _keepAndDeleteCopy(PageStore st, String copyPath, NotedPage copy, int time, String consumed, {NotedPage Function()? screen}) async {
+  Future<void> _keepAndDeleteCopy(PageStore st, String copyPath, NotedPage copy, int time, String consumed, {NotedPage Function()? screen, NotedPage? fileBase}) async {
     // Kept before it is deleted: a sync client may put the pre-merge original
     // back after the check above, and then the copy's content would be in no
     // file. Also when the merge wrote nothing (it may have been written before
@@ -22340,10 +22342,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } else {
       // The own changes go into the mark's first write; a retried keep applies
       // them to the mark it has and writes it (_noteOwnEdits).
-      mark = await _keepConsumedCopy(st, copy, time, own: screen == null ? null : _ownEditsOf(copy, screen()));
+      mark = await _keepConsumedCopy(st, copy, time, own: screen == null ? null : _ownEditsOf(copy, screen(), fileBase: fileBase));
       _consumedForCopy[ck] = (text: consumed, mark: mark);
     }
-    if (screen != null) _noteOwnEdits(copy.id, copy, screen());
+    if (screen != null) _noteOwnEdits(copy.id, copy, screen(), fileBase: fileBase);
     final DeleteResult deleted;
     try {
       // Deleted only if it still holds exactly the text that was merged, checked
@@ -22607,6 +22609,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           copy,
           copyTime,
           copyText,
+          fileBase: merged, // the file as just published: boxes the merge brought are not the user's additions
           screen: () {
             final now = identical(_current, c) ? c.page : snapshot;
             return NotedPage.fromParts(now.top, snapshot.meta, now.nodes);

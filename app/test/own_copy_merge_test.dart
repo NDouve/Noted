@@ -448,6 +448,42 @@ void main() {
       );
     });
 
+    // The box the original brings (`a`, of the same type) is absent from the copy but
+    // is in the file just published: it is not "added since" and carries no record.
+    // Red when the added-since test is made against the copy alone.
+    test('an issue settled before the merge stays settled with a same-type box the merge brought', () async {
+      await start();
+      final unrelated = noteBox('unrelated', at: const Bounds(10, 400, 200, 40));
+      nb.current!.insertBox(unrelated);
+      await nb.flush();
+      final theirs = noteBox('theirs', at: const Bounds(10, 900, 200, 40));
+      final conflicted = baseBox.withConflicts([
+        BoxConflict.other(node: theirs.toRaw(), at: 1),
+      ]);
+      File(
+        copyPath(),
+      ).writeAsStringSync(writePage(read(copyPath()).replaceNode(conflicted)));
+      await nb.checkFile(copyPath()).timeout(within); // the page takes it in
+      final c = nb.current!;
+      expect((c.page.node(baseBox.id)! as BoxRecord).isConflicted, isTrue);
+      c.resolveKeepMine(baseBox.id); // not saved yet
+      final a = noteBox(
+        'only in the original',
+        at: const Bounds(400, 10, 200, 40),
+      );
+      File(originalPath()).writeAsStringSync(
+        writePage(read(copyPath()).replaceNode(baseBox).insertNode(a)),
+      );
+      await nb.checkFile(copyPath()).timeout(within);
+      expect(nb.pageFileForTest(id), originalPath());
+      await nb.createPage();
+      await nb.recheckConsumedCopiesForTest();
+      final disk = read(originalPath());
+      expect((disk.node(baseBox.id)! as BoxRecord).isConflicted, isFalse, reason: 'the user settled it');
+      expect(disk.node(unrelated.id), isNotNull);
+      expect(await entries(), isEmpty);
+    });
+
     test('an issue settled before the merge is not brought back by the copy\'s re-check', () async {
       await start();
       final theirs = noteBox('theirs', at: const Bounds(10, 900, 200, 40));
