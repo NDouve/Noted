@@ -12557,6 +12557,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         stewardReaches(aiAccessFor(id).value);
   }
 
+  @visibleForTesting
+  Future<List<(String, String)>> binderBoxesForTest(String binderId, String typeId, {void Function(Object? error)? onUnreadable}) =>
+      _binderBoxesOf(binderId, typeId, onUnreadable: onUnreadable);
+
   // The boxes of [typeId] in binder [binderId], across every listed folder
   // with that id (B5, N9, N12): each folder's own tree and store, so a copied
   // folder with the same page ids counts too. As (page, box id).
