@@ -4640,7 +4640,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           final oldTitle = s.saved?.title;
           s.saved = done.binder;
           s.pending.remove(c);
-          if (oldTitle != null && oldTitle != done.binder.title) _titleLanded(s.path, oldTitle);
+          // A setting never edits the title: one that changed is another writer's (R-4).
+          if (oldTitle != null && oldTitle != done.binder.title) _titleLanded(s.path, oldTitle, remote: true);
           if (done.wrote) s.lastEdited = now();
           _recompute(s);
           notifyListeners();
@@ -9852,10 +9853,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (id == null || !_namedFolders.containsKey(id)) return;
     final title = _binders[path]?.saved?.title.trim() ?? '';
     if (!remote) _remoteDue.remove(id);
-    // The folder carried the old title's name: it is due for the new one.
-    if (oldTitle != null && title.isNotEmpty && _folderFits(path, oldTitle) && !_folderFits(path, title)) {
+    // The folder carried the old title's name, or a rename is already due: it is
+    // due for the new title, and the latest title's origin is recorded (R-5).
+    if (oldTitle != null &&
+        title.isNotEmpty &&
+        (_folderFits(path, oldTitle) || (remote && _folderRenames[id] != null)) &&
+        !_folderFits(path, title)) {
       final cand = _candidateFor(path, title);
-      if (cand != null) _setDue(id, _folderName(path), cand, save: remote, remote: remote);
+      if (cand != null) {
+        _setDue(id, _folderName(path), cand, save: false, remote: remote);
+        // The write is its own job, outside the save chain and the check queue this ran in.
+        if (remote) {
+          _dueUnsaved.remove(id);
+          _spawnOutside(() => unawaited(_saveSettings()));
+        }
+      }
     }
     if (remote) return;
     // Outside the save chain and the check queue the title landed in: the job waits for both.
@@ -12485,7 +12497,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             if (s.available) {
               final oldTitle = s.saved?.title;
               s.saved = r.binder;
-              if (oldTitle != null && oldTitle != r.binder.title) _titleLanded(s.path, oldTitle);
+              // Local only when this change edited the title; else the title is another writer's (R-4).
+              if (oldTitle != null && oldTitle != r.binder.title) _titleLanded(s.path, oldTitle, remote: !c.fields.containsKey('title'));
               _recompute(s);
             } else {
               reconcile = true; // the file changed under a state that can't take the result

@@ -1873,6 +1873,47 @@ void main() {
       expect(File(target).existsSync(), isTrue);
     });
 
+    test('R-5: a remote title arriving while a local rename is due replaces it and is flagged: leaving the page renames nothing', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.open(x);
+      expect(await nb.updateBinder(a.path, title: 'Work'), isTrue); // due, a page is open
+      await nb.settleRenamesForTest();
+      expect(nb.folderRenamesForTest[id]?.to, 'Work');
+      final file = File('${a.path}/$binderFileName');
+      final json = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+      json['title'] = 'Plans';
+      file.writeAsStringSync(jsonEncode(json));
+      await nb.checkBinderFile(file.path, force: true);
+      await until(nb, () => nb.folderRenamesForTest[id]?.to == 'Plans');
+      expect(nb.folderRenamesForTest[id]?.to, 'Plans');
+      expect(nb.isRemoteDueForTest(id), isTrue);
+      await nb.createPage(); // leave the binder's page
+      await until(nb, () => false);
+      expect(folders(), ['New binder'], reason: 'only the launch request and the command act on a remote title');
+    });
+
+    test('R-4: an unrelated local change does not turn a remote title into a local one', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      // Another device wrote a title; the watcher has not run.
+      final file = File('${a.path}/$binderFileName');
+      final json = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+      json['title'] = 'From elsewhere';
+      file.writeAsStringSync(jsonEncode(json));
+      expect(await nb.updateBinder(a.path, description: 'A note'), isTrue);
+      await nb.settleRenamesForTest();
+      await until(nb, () => false);
+      expect(folders(), ['New binder'], reason: 'the description edit did not rename for the remote title');
+      expect(nb.folderRenamesForTest[id]?.to, 'From elsewhere');
+      expect(nb.isRemoteDueForTest(id), isTrue);
+    });
+
     test('R-6: a destination reserved before an attempt is not moved to: the next numbered name is', () async {
       final t = await started();
       t.nb.binderHook = (point, path) async {
