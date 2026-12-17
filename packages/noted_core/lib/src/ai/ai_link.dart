@@ -1106,6 +1106,11 @@ String? aiStaleRevisionIn(String message) {
   return m?.group(1);
 }
 
+/// `busy` when the box asks before each write and this write was not put to
+/// the user: it asked after the app decided not to (the file the write was
+/// judged on says so). Nothing was written and no unfinished try is left.
+const String aiAskChangedText = 'This box now asks before each write. Send it again.';
+
 /// `save_failed` when the app holds the change on screen or in recovery: sent
 /// again, an append would land twice. The same text on both sides of the link.
 const String aiKeptText = "Noted kept the change on screen but couldn't save it; don't retry an append.";
