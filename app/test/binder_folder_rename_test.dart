@@ -23,6 +23,7 @@ import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, d
 import 'support/binder_seams.dart';
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 // Binder folders take the binder's name and follow renames (task 6).
 
@@ -1966,9 +1967,8 @@ void main() {
         Zone.root.run(() => unawaited(t.nb.updateBinder(t.a.path, description: 'typed before the turn')));
       };
       expect(await t.nb.updateBinder(t.a.path, title: 'Work'), isTrue);
-      // Only the rename queue and the clock: a replay pass would start the rename itself.
-      await t.nb.settleRenamesForTest();
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // A poll on the folder alone: a replay pass (`until`) would start the rename itself.
+      await realIoUntil(() => folders().contains('Work'), 'the rename once the cover landed', limit: const Duration(seconds: 5));
       await t.nb.settleRenamesForTest();
       t.nb.binderHook = null;
       expect(edited, isTrue);
