@@ -12714,7 +12714,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // once, here; the job's assert uses the same answer.
     // A steward still in a box (no binder steward) has no binder path of its own: its
     // page's binder is where Inbox.md is.
-    final inboxPath = hit.binderPath ?? (hitPage == null ? null : _loc[hitPage]);
+    final inboxPath = _stewardInboxPath(hit);
     final inboxMd = inboxPath != null && inboxMdOp(op, args, hasInboxBox: inbox != null);
     final pageArg = str('page_id');
     final parentArg = str('parent_id');
@@ -14004,6 +14004,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return denied == AiLinkCode.notApproved ? AdoptVerdict.unconfirmed : AdoptVerdict.refused;
   }
 
+  // The binder folder whose Inbox.md a steward's inbox ops reach: the binder
+  // steward's own, or (a steward still in a box) its page's binder. One rule for
+  // the routing and the job's assert.
+  String? _stewardInboxPath(StewardHit hit) => hit.binderPath ?? (hit.pageId == null ? null : _loc[hit.pageId]);
+
   // One steward write, inside its job.
   Future<AiLinkResponse> _stewardDo(
     String op,
@@ -14030,7 +14035,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       case 'request_delete':
       case 'update_inbox_entry':
         // An Inbox.md op is routed before the job: nothing here publishes after a binder-file write.
-        assert((hit.binderPath ?? (hit.pageId == null ? null : _loc[hit.pageId])) == null || !inboxMdOp(op, args, hasInboxBox: inbox != null), 'an Inbox.md op never runs in the steward job');
+        assert(_stewardInboxPath(hit) == null || !inboxMdOp(op, args, hasInboxBox: inbox != null), 'an Inbox.md op never runs in the steward job');
         // A box removed between routing and here answers noBox.
         if (inbox == null) return AiLinkResponse.error(AiLinkCode.noBox, 'This binder has no steward inbox.');
         final (inboxPage, inboxBox) = inbox;

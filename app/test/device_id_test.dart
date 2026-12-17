@@ -6,7 +6,9 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart' show buildAppNotebook;
 import 'package:noted/src/device_storage.dart';
+import 'package:noted/src/notebook.dart' show defaultBindersFile;
 import 'package:noted/src/device_id.dart';
 
 import 'support/notebook_folder.dart';
@@ -95,5 +97,22 @@ void main() {
     expect(f.path, '${root.path}${sep}pkg${sep}no_backup$sep$deviceIdFileName');
     await initDeviceStorage(cache: () async => Directory('${root.path}${sep}pkg${sep}elsewhere'), documents: () async => root, support: () async => root);
     expect(defaultDeviceIdFile(dataFolder: root), isNull);
+  });
+
+  test('codex round 2: a test factory without bindersFile never reads or writes the installed app\'s id file', () {
+    final installed = defaultDeviceIdFile(dataFolder: defaultBindersFile().absolute.parent);
+    final existed = installed?.existsSync() ?? false;
+    final before = existed ? installed!.readAsBytesSync() : null;
+    final nb = buildAppNotebook();
+    try {
+      final id = nb.inboxDevice;
+      expect(id, matches(RegExp(r'^[0-9a-f]{16}$')));
+      expect(installed?.existsSync() ?? false, existed, reason: 'no id file was made in the installed profile');
+      if (existed) expect(installed!.readAsBytesSync(), before, reason: 'the installed id is untouched');
+    } finally {
+      nb.aiAccess?.dispose();
+      nb.dispose();
+      if (!existed && installed != null && installed.existsSync()) installed.deleteSync();
+    }
   });
 }

@@ -99,8 +99,9 @@ File? defaultDeviceIdFile({required Directory dataFolder}) {
 
 /// This install's id as the app reads it: [loadDeviceId] on [file] (else on
 /// [defaultDeviceIdFile]), with the desktop fingerprint; an in-memory id when
-/// there is no file.
-String startupDeviceId({required Directory dataFolder, String? hostName, File? file}) {
+/// there is no file, or when [inMemory] says so (a test factory with no profile).
+String startupDeviceId({required Directory dataFolder, String? hostName, File? file, bool inMemory = false}) {
+  if (inMemory) return newDeviceId();
   final target = file ?? defaultDeviceIdFile(dataFolder: dataFolder);
   if (target == null) return newDeviceId();
   final desktop = !isMobilePlatform;

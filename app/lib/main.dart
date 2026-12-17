@@ -172,7 +172,7 @@ Future<void> main(List<String> args) async {
     profileData: defaultPagesDirectory(),
     profileBinders: defaultBindersDirectory(),
   );
-  final notebook = buildAppNotebook(settings: settings, recoveryLock: recoveryLock);
+  final notebook = buildAppNotebook(settings: settings, recoveryLock: recoveryLock, installedProfile: true);
   FileClipboard.read = readClipboardFiles;
   final openFiles = OpenFileService(notebook);
   // Null in a build without NOTED_MS_CLIENT_ID: no Microsoft sign-in at all.
@@ -377,6 +377,10 @@ Notebook buildAppNotebook({
   RecoveryLock? recoveryLock,
   IcloudFolders? icloud,
   FolderLocks? folderLocks,
+  // True only for the running app: its install id lives in the installed
+  // profile. A factory a test builds has an in-memory id, or one beside the
+  // `bindersFile` it was given, so no test resolves the installed app's id path.
+  bool installedProfile = false,
 }) {
   final binders = bindersFile ?? defaultBindersFile();
   final locks = folderLocks ?? FolderLocks();
@@ -446,7 +450,8 @@ Notebook buildAppNotebook({
     inboxDeviceLoader: () => startupDeviceId(
       dataFolder: binders.absolute.parent,
       hostName: computerName(),
-      file: bindersFile == null ? null : File('${binders.absolute.parent.path}${Platform.pathSeparator}$deviceIdFileName'),
+      file: installedProfile ? null : (bindersFile == null ? null : File('${binders.absolute.parent.path}${Platform.pathSeparator}$deviceIdFileName')),
+      inMemory: !installedProfile && bindersFile == null,
     ),
     settings: settings,
     aiAccess: aiAccess,
