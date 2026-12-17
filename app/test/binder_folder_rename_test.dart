@@ -1612,6 +1612,47 @@ void main() {
       expect(ran, isTrue, reason: 'a caller that captured the new binder writes');
     });
 
+    test('a blocker found after a taken name clears moving: the record is due and nothing is written as moving', () async {
+      final t = await started();
+      var calls = 0;
+      t.nb.renameMoverForTest = (from, to, {beforeOsCall, alsoMoved = const [], ask, walk}) async {
+        calls++;
+        // The name is taken, and an entry is kept under the folder meanwhile (S1 blocks the next look).
+        final stray = NotedPage.create(PageMeta.create(id: 'dddddddddddddddd', title: 'Waits', order: 0));
+        await t.nb.recoveryStoreForTest!.write(folder: from, page: stray, baseText: null, time: DateTime.now());
+        return MoveOutcome.targetExists;
+      };
+      expect(await t.nb.updateBinder(t.a.path, title: 'Work'), isTrue);
+      await t.nb.settleRenamesForTest();
+      expect(calls, 1);
+      expect(folders(), ['New binder']);
+      expect(t.nb.folderRenamesForTest[t.id]?.to, 'Work');
+      expect(t.nb.folderRenamesForTest[t.id]?.moving, isNull, reason: 'nothing moved: no moving');
+      await t.nb.flush();
+      expect(((saved()['folderRenames'] as Map)[t.id] as Map)['moving'], isNull);
+    });
+
+    test('item 6: after a failed step 6 a keep for the binder is written under the old folder, not the new one', () async {
+      final t = await started();
+      final p = t.a.path;
+      File? aside;
+      t.nb.binderHook = (point, path) async {
+        if (point != 'renamed-moved') return;
+        final f = File('$path/$binderFileName');
+        aside = File('$path/$binderFileName.away')..writeAsBytesSync(f.readAsBytesSync());
+        f.deleteSync();
+      };
+      expect(await t.nb.updateBinder(p, title: 'Work'), isTrue);
+      await t.nb.settleRenamesForTest();
+      t.nb.binderHook = null;
+      expect(aside, isNotNull);
+      final page = NotedPage.create(PageMeta.create(id: 'cccccccccccccccc', title: 'Late', order: 0));
+      final out = await t.nb.keepClosedForTest(page, NotedPage.create(page.meta), p);
+      expect(out.safe, isTrue);
+      final entries = t.nb.recoveryStoreForTest!.indexEntries.where((e) => e.pageId == page.id);
+      expect(entries.map((e) => name(e.folder)), ['New binder'], reason: 'the listing still names P, so the keep stays under P');
+    });
+
     test('S2: a keep queued for the old folder after the move is written under the new one; the old folder is not re-created', () async {
       final t = await started();
       final p = t.a.path;

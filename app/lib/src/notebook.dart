@@ -10172,6 +10172,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // 3.2: every step-1 condition again, the name, and the claim.
       final blocked = _renameBlocker(from);
       if (blocked != null) {
+        _clearMoving(id); // a taken name before this look wrote `moving`
         _dueFor(id, from, blocked);
         return null;
       }
@@ -10186,7 +10187,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return null;
       }
       final title = s.saved?.title.trim() ?? '';
-      if (title.isEmpty) return null;
+      if (title.isEmpty) {
+        _clearMoving(id);
+        return null;
+      }
       if (n == 1) _renameBudget(from, parentPath, fresh: true); // measured once in this turn
       if (_folderFits(from, title)) {
         if (_folderRenames.remove(id) != null) {
@@ -10196,7 +10200,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return null;
       }
       final cand = binderFolderNameForTitle(title, number: n, maxUnits: _renameBudget(from, parentPath));
-      if (cand == null) return null;
+      if (cand == null) {
+        _clearMoving(id);
+        return null;
+      }
       if (cand.toLowerCase() == name.toLowerCase()) {
         if (_folderRenames.remove(id) != null) {
           _remoteDue.remove(id);
