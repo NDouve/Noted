@@ -12560,13 +12560,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The boxes of [typeId] in binder [binderId], across every listed folder
   // with that id (B5, N9, N12): each folder's own tree and store, so a copied
   // folder with the same page ids counts too. As (page, box id).
-  Future<List<(String, String)>> _binderBoxesOf(String binderId, String typeId, {void Function()? onUnreadable}) async {
+  Future<List<(String, String)>> _binderBoxesOf(String binderId, String typeId, {void Function(Object? error)? onUnreadable}) async {
     final out = <(String, String)>[];
     for (final section in _binders.values.toList()) {
       final st = section.store;
-      if (section.binder?.id != binderId || st == null) continue;
-      if (_isLocked(section.path)) {
-        onUnreadable?.call();
+      if (section.binder?.id != binderId) continue;
+      // A section of this binder with no store can't be read: the box might
+      // be in it. A pull-only or held section is still walked (reading is
+      // allowed); a read that fails reports its own error.
+      if (st == null) {
+        onUnreadable?.call(null);
         continue;
       }
       final ids = <String>[];
@@ -12584,10 +12587,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         } else {
           try {
             page = await _stewardPageRead(() => _loadPage(st, id));
-          } on Object {
+          } on Object catch (e) {
             // A page that can't be read now might hold the box: "no box" is
             // only said when every page was read.
-            onUnreadable?.call();
+            onUnreadable?.call(e);
             continue;
           }
         }
@@ -12673,13 +12676,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final hitSection = hit.binderPath == null ? null : _binders[hit.binderPath];
     Binder? topBinder() => hitPage != null ? _aiBinderOf(hitPage) : (hitSection == null ? null : _aiBinderFor(hitSection));
     var inboxUnreadable = false;
-    final inboxes = await _binderBoxesOf(binder, stewardInboxTypeId, onUnreadable: () => inboxUnreadable = true);
+    Object? inboxError;
+    final inboxes = await _binderBoxesOf(
+      binder,
+      stewardInboxTypeId,
+      onUnreadable: (e) {
+        inboxUnreadable = true;
+        inboxError ??= e;
+      },
+    );
     final inbox = inboxes.isEmpty ? null : inboxes.single;
     // "No steward inbox" is said only when every page that could hold it was
     // read; a page that can't be read now answers busy and never falls back to
     // Inbox.md (revision 10, R-6).
     if (op == 'request_delete' && inbox == null && inboxUnreadable) {
-      return AiLinkResponse.error(AiLinkCode.busy, 'The steward inbox can\'t be read now. Try again later.');
+      // A held or locked section says its own reason; otherwise the general one.
+      final own = inboxError;
+      return AiLinkResponse.error(AiLinkCode.busy, own is NotebookException ? own.message : 'The steward inbox can\'t be read now. Try again later.');
     }
     // While running, an add and an update of an md-<H> entry act on Inbox.md
     // (design R-4); a delete request does only when the binder has no steward

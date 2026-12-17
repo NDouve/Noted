@@ -1095,6 +1095,29 @@ void main() {
       expect(nb.stewardIsPublishing('p'), isFalse);
     });
 
+    test('R-6: a pull-only binder is still walked: its box is found, so a request_delete is not told the inbox "can\'t be read now", and nothing is written', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.inboxPass(binderPath);
+      await nb.flush();
+      final before = inboxMd().readAsBytesSync();
+      nb.dispose();
+      nb = Notebook(
+        PageStore(Directory('${data.path}/pages')),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: File('${data.path}/binders.json'),
+        aiAccess: service,
+        readOnlyRoots: [binderPath],
+      );
+      nb.aiApprover = (r) async => true;
+      await nb.load();
+      final r = await tool(code, 'request_delete', {'page_id': nb.binders.single.tree.roots.single.id, 'reason': 'empty'});
+      expect(r.ok, isFalse, reason: 'a pull-only binder is never written: $r');
+      expect(r is AiLinkError ? r.message : '', isNot(contains("can't be read now")), reason: 'the box was found');
+      expect(inboxMd().readAsBytesSync(), before);
+    });
+
     test('R-7: a code revoked while the append waits for the folder lock: nothing lands in Inbox.md, and the denial is not retried', () async {
       final code = await connected();
       expect((await tool(code, 'steward_info')).ok, isTrue);
