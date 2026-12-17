@@ -46,11 +46,16 @@ RawObject mergeTop(RawObject base, RawObject mine, RawObject theirs) =>
 
 /// The sealed keep rule (task 6), for two versions of one box of which
 /// either is sealed: the version to keep is the one whose `rev` is its seal's
-/// ([BoxRecord.isCertifiedSeal]), [mine] if both or neither are. The other
-/// version's content is recorded, never written onto the kept one, and never
+/// ([BoxRecord.isCertifiedSeal]), [mine] if both or neither are. When neither
+/// is certified and [mine]'s seal is foreign (it names another id, so [mine] is
+/// not sealed) while [other]'s names its own, [other] is kept, so the merged
+/// box stays sealed and read-only (design revision 7). The other version's
+/// content is recorded, never written onto the kept one, and never
 /// codec-merged.
-BoxRecord sealedKeep(BoxRecord mine, BoxRecord other) =>
-    mine.isCertifiedSeal || !other.isCertifiedSeal ? mine : other;
+BoxRecord sealedKeep(BoxRecord mine, BoxRecord other) {
+  if (!(mine.isCertifiedSeal || !other.isCertifiedSeal)) return other;
+  return !mine.isSealed && mine.noted.containsKey('seal') && other.isSealed ? other : mine;
+}
 
 /// [kept] sealed when either it or [other] is (the seal is sticky): a record
 /// that has any `seal` keeps it, even one naming another id (it isn't sealed,
