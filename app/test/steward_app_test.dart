@@ -1047,6 +1047,43 @@ void main() {
       expect(inboxState().pending, isEmpty);
     });
 
+    test('R-9: the box a steward files is the steward\'s (it can edit and replace it); a box the user filed at the same id is not (E)', () async {
+      final (code, text) = await withEntry('Mine to edit');
+      final id = idOf(text);
+      final page = nb.currentId!;
+      final made = await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'filed', 'page_id': page});
+      final box = (made as AiLinkStewardDone).result['box']! as String;
+      final edit = await tool(code, 'edit_box', {'page_id': page, 'box_id': box, 'content': 'second thoughts', 'mode': 'replace'});
+      expect(edit.ok, isTrue, reason: 'the steward owns the box it filed: $edit');
+      // The same entry filed by the user (a second one), on the same page.
+      final text2 = entryOf('2026-12-15T10:00:00Z', 'User filed');
+      inboxMd().writeAsStringSync('${inboxMd().readAsStringSync()}\n$text2');
+      final h2 = idOf(text2).substring(3);
+      await nb.inboxFileToPage(binderPath, h2, page);
+      final userBox = inboxFileBoxId(h2, page);
+      expect(nb.current!.page.node(userBox), isNotNull);
+      final denied = await tool(code, 'edit_box', {'page_id': page, 'box_id': userBox, 'content': 'x', 'mode': 'append'});
+      expect(denied.ok, isFalse, reason: 'a user-filed box is never the steward\'s: $denied');
+    });
+
+    test('R-9: a user filing accepts the box a steward filed and leaves its owner unchanged', () async {
+      final (code, text) = await withEntry('Filed by both');
+      final id = idOf(text);
+      final h = id.substring(3);
+      final page = nb.currentId!;
+      final made = await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'filed', 'page_id': page});
+      final box = (made as AiLinkStewardDone).result['box']! as String;
+      String? ownerOf() => jsonEncode(((nb.current!.page.node(box)! as BoxRecord).data!.decode() as Map)[boxSettingsKey]);
+      final before = ownerOf();
+      expect(before, contains('owner'));
+      // The record is dropped (a sync of an older binder file), then the user files it again.
+      nb.inboxSeamForTest = null;
+      await nb.inboxFileToPage(binderPath, h, page);
+      expect(ownerOf(), before, reason: 'the owner never changes');
+      expect(inboxState().record(h)!.status, 'filed');
+      expect(nb.current!.page.nodes.whereType<BoxRecord>().where((b) => b.id == box), hasLength(1));
+    });
+
     test('R-7: a code revoked while the append waits for the folder lock: nothing lands in Inbox.md, and the denial is not retried', () async {
       final code = await connected();
       expect((await tool(code, 'steward_info')).ok, isTrue);

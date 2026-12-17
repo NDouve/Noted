@@ -960,7 +960,7 @@ extension NotebookInbox on Notebook {
 
   // [by] 'steward' (a running steward's one call, E): no `filing` record; the
   // page publication comes first, then `filed` as the job's last write.
-  Future<void> _inboxFileLocked(String binderPath, String hash, String pageId, {String by = 'user', AiLinkCode? Function()? check}) async {
+  Future<void> _inboxFileLocked(String binderPath, String hash, String pageId, {String by = 'user', AiLinkCode? Function()? check, ({String code, String? stewardId})? owner}) async {
     _stewardWritable(binderPath);
     if (_loc[pageId] != binderPath) throw const NotebookException("That page isn't in this binder.");
     if (isReadOnlyPage(pageId) || disallowedBoxTypesFor(pageId).contains('noted.note')) {
@@ -984,7 +984,7 @@ extension NotebookInbox on Notebook {
       });
       _inboxSeam('filing-written');
     }
-    await _inboxFinishFiling(binderPath, hash, item.entry, pageId, box, c, r, steward: by != 'user', check: check);
+    await _inboxFinishFiling(binderPath, hash, item.entry, pageId, box, c, r, steward: by != 'user', check: check, owner: owner);
     await _inboxRefreshQuiet(binderPath);
   }
 
@@ -1105,7 +1105,7 @@ extension NotebookInbox on Notebook {
       await _inboxMarkHandled(binderPath, hash, item, filed: InboxTarget(page, box), check: check);
       return AiLinkStewardDone({'entry': id, 'box': box});
     }
-    await _inboxFileLocked(binderPath, hash, page, by: 'steward', check: check);
+    await _inboxFileLocked(binderPath, hash, page, by: 'steward', check: check, owner: (code: hit.code.id, stewardId: hit.boundId));
     return AiLinkStewardDone({'entry': id, 'box': inboxFileBoxId(hash, page)});
   }
 
@@ -1140,6 +1140,7 @@ extension NotebookInbox on Notebook {
     int r, {
     bool steward = false,
     AiLinkCode? Function()? check,
+    ({String code, String? stewardId})? owner,
   }) async {
     var refused = false;
     final published = await _stewardPublishPage(binderPath, pageId, authorize: check, (p) {
@@ -1169,7 +1170,28 @@ extension NotebookInbox on Notebook {
       final fd = first['data'] is Map ? Map<String, Object?>.from(first['data']! as Map) : <String, Object?>{};
       fd[stewardEntryAttribute] = inboxEntryId(hash);
       blocks[0] = {...first, 'data': fd};
-      final data = codec.decode({'document': {'type': 'page', 'children': blocks}}, 1);
+      final Object? data;
+      if (owner != null) {
+        // A steward's filing is its own create (like create_box): the box is
+        // the steward's, with its last-write hash taken over the document that
+        // carries the marker (revision 10, R-9).
+        final made = stewardNewNoteData('', code: owner.code, stewardId: owner.stewardId);
+        final document = <String, Object?>{'type': 'page', 'children': blocks};
+        final settings = settingsOfData(made);
+        data = codec.decode(
+          dataWithSettings(
+            {...made, 'document': document},
+            boxSettingsWith(settings, (s) {
+              final st = s['steward'] is Map ? Map<String, Object?>.from(s['steward']! as Map) : <String, Object?>{};
+              st['text'] = stewardDocumentHash(document);
+              s['steward'] = st;
+            }),
+          ),
+          1,
+        );
+      } else {
+        data = codec.decode({'document': {'type': 'page', 'children': blocks}}, 1);
+      }
       var bottom = 0.0;
       for (final b in p.nodes.whereType<BoxRecord>()) {
         if (b.bounds.bottom > bottom) bottom = b.bounds.bottom;
