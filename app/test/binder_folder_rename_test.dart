@@ -1652,6 +1652,21 @@ void main() {
       expect(ran, isTrue, reason: 'a caller that captured the new binder writes');
     });
 
+    test('R-7: a paired lock (a page move) carries the captured binder id through the gate', () async {
+      final t = await started();
+      final p = t.a.path;
+      await retitle(t.nb, p, 'Work');
+      final q = pathOf(t.nb, t.id);
+      // Another binder arrives at the old folder (sync) and is listed.
+      Directory(p).createSync();
+      final text = File('$q/$binderFileName').readAsStringSync();
+      File('$p/$binderFileName').writeAsStringSync(text.replaceAll(t.id, 'abcdefabcdefabcd'));
+      expect((await t.nb.addBinder(p)).binder?.id, 'abcdefabcdefabcd');
+      var ran = false;
+      await t.nb.underPairForTest(p, q, () async => ran = true);
+      expect(ran, isTrue, reason: 'both folders hold the binders captured when the pair was queued');
+    });
+
     test('a blocker found after a taken name clears moving: the record is due and nothing is written as moving', () async {
       final t = await started();
       var calls = 0;

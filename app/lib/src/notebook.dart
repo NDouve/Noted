@@ -1321,6 +1321,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return run;
   }
 
+  /// Test seam: a job under the paired locks of [a] and [b], as a page move runs it.
+  @visibleForTesting
+  Future<T> underPairForTest<T>(String a, String b, Future<T> Function() job) => _underPair(Directory(a), Directory(b), job);
+
   /// Test seam: a gated folder job as a caller that captured [expectId] runs it.
   @visibleForTesting
   Future<T> lockRunForTest<T>(String folder, Future<T> Function() job, {String? expectId}) =>
@@ -7848,7 +7852,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [job] under [dir]'s lock, waited for at most [pairLockLimit]: past that the
   // queued job is cancelled (it returns at once if it ever starts) and the
   // caller gets a [_LockTimeout].
-  Future<T> _lockLimited<T>(Directory dir, Future<T> Function() job, {bool gate = true, Duration? limit}) {
+  Future<T> _lockLimited<T>(Directory dir, Future<T> Function() job, {bool gate = true, Duration? limit, String? expectId}) {
+    // S4: the binder id captured when the job is queued, as `_lockRun` does (R-7).
+    final want = expectId ?? _capturedId(dir);
     final out = Completer<T>();
     var state = 0; // 0 waiting, 1 started, 2 cancelled
     final timer = Timer(limit ?? pairLockLimit, () {
@@ -7862,7 +7868,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (state == 2) throw const _LockTimeout('');
       state = 1;
       timer.cancel();
-      return gate ? _gated(dir, job) : job();
+      return gate ? _gated(dir, job, expectId: want) : job();
     });
     _afterLockJob(run);
     run.then<void>(
@@ -7887,9 +7893,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (ka == kb) return _lockLimited(a, job, gate: gate);
     final first = ka.compareTo(kb) < 0 ? a : b;
     final second = identical(first, a) ? b : a;
+    // S4: each folder's binder id as captured when the pair was queued (R-7).
+    final idFirst = _capturedId(first), idSecond = _capturedId(second);
     for (var i = 1; ; i++) {
       try {
-        return await _lockLimited(first, () => _lockLimited(second, job, gate: gate), gate: gate);
+        return await _lockLimited(
+          first,
+          () => _lockLimited(second, job, gate: gate, expectId: idSecond),
+          gate: gate,
+          expectId: idFirst,
+        );
       } on _LockTimeout {
         if (i >= tries || _disposed) rethrow;
         await Future<void>.delayed(pairRetryDelay);
