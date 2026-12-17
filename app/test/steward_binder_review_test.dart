@@ -357,6 +357,22 @@ void main() {
   });
 
   group('the rest', () {
+    test('codex round 1: a legacy box steward (no binder steward) with no inbox box adds and requests deletes through Inbox.md while Noted runs', () async {
+      final (_, token) = await olderBox();
+      final info = await tool(token, 'steward_info');
+      expect(info.ok, isTrue, reason: '$info ${info is AiLinkError ? info.message : ''}');
+      await nb.inboxPass(binderPath);
+      final inbox = File('$binderPath/Inbox.md');
+      nb.current!.delete(boxOf(stewardInboxTypeId)!);
+      await nb.flush();
+      final r = await tool(token, 'add_inbox_entry', {'text': 'From a legacy steward', 'type': 'finding'});
+      expect(r.ok, isTrue, reason: '${r is AiLinkError ? r.message : r}');
+      expect(inbox.readAsStringSync(), contains('From a legacy steward'));
+      final d = await tool(token, 'request_delete', {'page_id': home, 'reason': 'legacy reason'});
+      expect(d.ok, isTrue, reason: '$d');
+      expect(inbox.readAsStringSync(), contains('legacy reason'));
+    });
+
     test('a page mid-replace is not a page that lost the migrated box (rule 4)', () async {
       final (box, _) = await olderBox();
       final code = await nb.connectSteward(box, 'New');

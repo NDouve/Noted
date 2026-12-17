@@ -12707,7 +12707,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // (design R-4); a delete request does only when the binder has no steward
     // inbox box (revision 8: with one it is a box entry with Delete…). Decided
     // once, here; the job's assert uses the same answer.
-    final inboxMd = hit.binderPath != null && inboxMdOp(op, args, hasInboxBox: inbox != null);
+    // A steward still in a box (no binder steward) has no binder path of its own: its
+    // page's binder is where Inbox.md is.
+    final inboxPath = hit.binderPath ?? (hitPage == null ? null : _loc[hitPage]);
+    final inboxMd = inboxPath != null && inboxMdOp(op, args, hasInboxBox: inbox != null);
     final pageArg = str('page_id');
     final parentArg = str('parent_id');
     // The pages the job touches, and those that must stay reachable.
@@ -12888,7 +12891,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
       final denied = checkInbox();
       if (denied != null) return AiLinkResponse.error(denied);
-      return inboxStewardOp(op, args, hit, hit.binderPath!, checkInbox);
+      return inboxStewardOp(op, args, hit, inboxPath, checkInbox);
     }
     _stewardJobs.add(writes);
     final failures = {for (final id in writes) id: _saveFailures[id] ?? 0};
@@ -14022,7 +14025,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       case 'request_delete':
       case 'update_inbox_entry':
         // An Inbox.md op is routed before the job: nothing here publishes after a binder-file write.
-        assert(hit.binderPath == null || !inboxMdOp(op, args, hasInboxBox: inbox != null), 'an Inbox.md op never runs in the steward job');
+        assert((hit.binderPath ?? (hit.pageId == null ? null : _loc[hit.pageId])) == null || !inboxMdOp(op, args, hasInboxBox: inbox != null), 'an Inbox.md op never runs in the steward job');
         // A box removed between routing and here answers noBox.
         if (inbox == null) return AiLinkResponse.error(AiLinkCode.noBox, 'This binder has no steward inbox.');
         final (inboxPage, inboxBox) = inbox;
