@@ -4,6 +4,9 @@
      configuration, all in shared preferences) is not backed up: its keystore
      keys don't come back on a restore, so the copy would be useless. -->
 <full-backup-content>
+    <!-- The inbox's per-install id (lib/src/device_id.dart): a restore must not clone it. -->
+    <exclude domain="root" path="no_backup/device-id"/>
+    <exclude domain="file" path="device-id"/>
     <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
     <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
     <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration.xml"/>

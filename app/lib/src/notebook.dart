@@ -23,6 +23,7 @@ import 'ai/ai_merge_service.dart';
 import 'ai/approval_attention.dart';
 import 'app_settings.dart';
 import 'attachment_copy.dart';
+import 'device_id.dart' show newDeviceId;
 import 'device_storage.dart';
 import 'icloud_folders.dart';
 import 'page_attachments.dart';
@@ -1093,6 +1094,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     this.watchFiles = false,
     this.watchDebounce = const Duration(milliseconds: 300),
     this.deviceName,
+    String? inboxDeviceId,
     this.templatesDirectory,
     this.folderCheckInterval = const Duration(seconds: 3),
     this.recoveryDirectory,
@@ -1116,6 +1118,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Map<String, String> readOnlyRootNames = const {},
     this.icloud,
   }) : folderLocks = folderLocks ?? FolderLocks(),
+       inboxDevice = inboxDeviceId ?? newDeviceId(),
        _readOnlyRoots = [for (final r in readOnlyRoots) _normalizePath(r)],
        _readOnlyRootNamesIn = readOnlyRootNames {
     assert(liveForTest.add(this)); // debug and test builds only
@@ -2598,6 +2601,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// The folder of app-wide templates. Null: `templates` next to
   /// [bindersFile]; with neither, templates can't be saved.
   final Directory? templatesDirectory;
+
+  /// This install's id, the key of its `pending` inbox records (never the host
+  /// name; made at startup, or in memory when there is no id file).
+  final String inboxDevice;
 
   /// This computer's name, stamped on box content written here (0020).
   final String? deviceName;

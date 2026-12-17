@@ -3,13 +3,18 @@
      the data, the wrapped AES key and the cipher configuration, all in shared
      preferences) is left out of cloud backup and device-to-device transfer. -->
 <data-extraction-rules>
+    <!-- The inbox's per-install id (lib/src/device_id.dart): never backed up or transferred. -->
     <cloud-backup>
+        <exclude domain="root" path="no_backup/device-id"/>
+        <exclude domain="file" path="device-id"/>
         <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
         <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
         <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration.xml"/>
         <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration:FlutterSecureStorage.xml"/>
     </cloud-backup>
     <device-transfer>
+        <exclude domain="root" path="no_backup/device-id"/>
+        <exclude domain="file" path="device-id"/>
         <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
         <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
         <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration.xml"/>

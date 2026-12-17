@@ -97,7 +97,7 @@ void main() {
       await nb.inboxAppendEntry(binderPath, label: 'Me', body: 'hello there');
       final f = parsed();
       expect(f.entries.map((e) => e.body.trim()), ['from outside', 'hello there']);
-      expect(state().pending.keys.single, endsWith(':${nb.deviceName ?? 'this device'}'));
+      expect(state().pending.keys.single, endsWith(':${nb.inboxDevice}'));
       await start();
       expect(state().pending, isEmpty);
     });
@@ -388,6 +388,126 @@ void main() {
       expect(await row((folder: 'x', retained: false, here: null)), isTrue, reason: 'a folder this binder does not mirror');
       expect(await row((folder: 'y', retained: true, here: 'y')), isTrue, reason: 'retained is never read');
       expect(await row((folder: 'y', retained: false, here: 'y')), isFalse);
+    });
+  });
+
+  group('the per-install id and pending (revisions 8, 9 and 10)', () {
+    const other = 'feedfeedfeedfeed';
+    void put(Map<String, Object?> json) {
+      final base = Binder.parse(binderFile().readAsStringSync());
+      binderFile().writeAsStringSync(base.withInboxState(base.inboxState.merge(InboxState.read(json))).write());
+    }
+
+    String nowIso() => nb.now().toUtc().toIso8601String();
+
+    test('two notebooks with the same host name and different ids key pending by id; the host name is never written', () async {
+      await start();
+      final pagesA = await Directory('${root.path}/dataA/pages').create(recursive: true);
+      final pagesB = await Directory('${root.path}/dataB/pages').create(recursive: true);
+      Notebook make(Directory pages, String id) => Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: File('${pages.parent.path}/binders.json'),
+        deviceName: 'SHARED-HOST',
+        inboxDeviceId: id,
+      );
+      final a = make(pagesA, 'aaaaaaaaaaaaaaaa'), b = make(pagesB, 'bbbbbbbbbbbbbbbb');
+      try {
+        for (final n in [a, b]) {
+          await n.load();
+          await n.addBinder(binderPath);
+        }
+        for (final n in [a, b]) {
+          await n.inboxPass(binderPath);
+        }
+        expect(a.inboxDevice, isNot(a.deviceName));
+        // A is killed after its pending write (the seam throws); B's pass leaves A's record alone.
+        a.inboxSeamForTest = (s) {
+          if (s == 'pending-written') throw StateError('kill');
+        };
+        await expectLater(a.inboxAppendEntry(binderPath, label: 'A', body: 'from A'), throwsStateError);
+        a.inboxSeamForTest = null;
+        expect(state().pending.keys.single, endsWith(':aaaaaaaaaaaaaaaa'));
+        await b.inboxPass(binderPath);
+        await b.inboxPass(binderPath);
+        expect(state().pending.keys.single, endsWith(':aaaaaaaaaaaaaaaa'), reason: 'B never clears or re-appends A\'s pending for 7 days');
+        expect(parsed().entries, isEmpty);
+        await b.inboxAppendEntry(binderPath, label: 'B', body: 'from B');
+        expect(state().pending.keys.where((k) => k.endsWith(':bbbbbbbbbbbbbbbb')), hasLength(1));
+        expect(inboxFile().readAsStringSync(), isNot(contains('SHARED-HOST')));
+        expect(binderFile().readAsStringSync(), isNot(contains('SHARED-HOST')));
+        expect(await a.inboxWorkOwed(binderPath), isTrue);
+        expect(await b.inboxWorkOwed(binderPath), isFalse, reason: 'B\'s own entry is in the file: complete, nothing owed');
+      } finally {
+        for (final n in [a, b]) {
+          await n.flush();
+          n.dispose();
+        }
+      }
+    });
+
+    test('another install\'s incomplete pending is resumed verbatim after 7 days; its Inbox.md then arrives as a copy: one occurrence, its key removed', () async {
+      await start();
+      final text = entry('2026-12-15T09:00:00Z', 'Phone', 'written offline');
+      final h = hashOf(text);
+      put({
+        'pending': {'$h:$other': {'text': text, 'n': 1, 'at': nowIso()}},
+      });
+      await start();
+      expect(parsed().counts[h], isNull, reason: 'under 7 days: left alone');
+      final base = DateTime.now();
+      nb.now = () => base.add(const Duration(days: 8));
+      await start();
+      expect(parsed().counts[h], 1, reason: 'resumed with the stored text');
+      expect(inboxFile().readAsStringSync(), contains(text.trimRight()), reason: 'verbatim: the same bytes, the same H');
+      // The other install's Inbox.md arrives as a copy with the same entry.
+      File('$binderPath${sep}Inbox-conflict-0a1b2c3d.md').writeAsStringSync('$inboxHeaderLine\n\n$text');
+      nb.now = () => base.add(const Duration(days: 8, minutes: 2));
+      await start();
+      await start();
+      expect(parsed().counts[h], 1, reason: 'D\'s union takes the larger count, not the sum');
+      expect(state().pending.keys.where((k) => k.startsWith('$h:')), isEmpty);
+    });
+
+    test('a pending record whose entry is present is complete: any install removes it at once and it blocks nothing', () async {
+      await start();
+      final text = entry('2026-12-15T09:00:00Z', 'Phone', 'already there');
+      final h = hashOf(text);
+      outsideAppend(text);
+      put({
+        'pending': {
+          '$h:$other': {'text': text, 'n': 1, 'at': nowIso()},
+          '$h:${nb.inboxDevice}': {'text': text, 'n': 1, 'at': nowIso()},
+        },
+      });
+      expect(await nb.inboxWorkOwed(binderPath), isFalse, reason: 'complete: nothing is owed');
+      await start();
+      expect(state().pending.keys.where((k) => k.endsWith(':$other')), isEmpty);
+      // The same with the entry only in a copy.
+      final text2 = entry('2026-12-15T10:00:00Z', 'Phone', 'only in a copy');
+      final h2 = hashOf(text2);
+      File('$binderPath${sep}Inbox-recovered-0a1b2c3d.md').writeAsStringSync('$inboxHeaderLine\n\n$text2');
+      put({
+        'pending': {'$h2:$other': {'text': text2, 'n': 1, 'at': nowIso()}},
+      });
+      await start();
+      expect(state().pending.keys.where((k) => k.startsWith('$h2:')), isEmpty);
+    });
+
+    test('a pending record that needs two occurrences is complete only at a count of two', () async {
+      await start();
+      final text = entry('2026-12-15T09:00:00Z', 'Phone', 'twice');
+      final h = hashOf(text);
+      outsideAppend(text);
+      put({
+        'pending': {'$h:$other': {'text': text, 'n': 2, 'at': nowIso()}},
+      });
+      await start();
+      expect(state().pending.keys, contains('$h:$other'));
+      outsideAppend(text);
+      await start();
+      expect(state().pending.keys.where((k) => k.endsWith(':$other')), isEmpty);
     });
   });
 

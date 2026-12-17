@@ -92,6 +92,8 @@ Future<void> _run(int seed, {required bool icloud}) async {
         saveDelay: Duration.zero,
         bindersFile: File('${data.path}/binders.json'),
         deviceName: name,
+        // The same install after a restart keeps its id.
+        inboxDeviceId: contentHash(utf8.encode(name)).substring(0, 16),
       );
     }
     lived.add(nb);

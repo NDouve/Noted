@@ -20,6 +20,10 @@ part of 'notebook.dart';
 /// How long a `pending` append is kept before it is checked against the file.
 const Duration inboxPendingCheckAfter = Duration(minutes: 1);
 
+/// How old another install's incomplete `pending` record must be to be resumed
+/// here (revision 8).
+const Duration inboxPendingTakeoverAfter = Duration(days: 7);
+
 /// One entry of the Inbox page, by hash.
 final class InboxItem {
   const InboxItem({
@@ -473,7 +477,7 @@ extension NotebookInbox on Notebook {
 
   String _inboxNowIso() => now().toUtc().toIso8601String();
 
-  String get _inboxDevice => deviceName ?? 'this device';
+  String get _inboxDevice => inboxDevice;
 
   // The pass ---------------------------------------------------------------------
 
@@ -686,28 +690,32 @@ extension NotebookInbox on Notebook {
     return res.outcome == ReplaceOutcome.replaced;
   }
 
-  // Pending appends: this device's, checked a minute after they were written
-  // (or at the next launch's first pass). Seen in a file: removed. Missing:
-  // appended again.
+  // Pending appends. A record is complete once the union of `Inbox.md` and its
+  // copies holds its entry at a count of at least its `n` (revision 10, R-5):
+  // never resumed, never blocking, and whatever device sees it removes it from
+  // the main binder file (this device's own after a minute, or at the next
+  // launch's first pass). An incomplete record of this install is appended again;
+  // an incomplete record of another install once it is [inboxPendingTakeoverAfter]
+  // old, with its stored text verbatim (the same bytes, so the same `H`).
   Future<void> _inboxCheckPending(String binderPath) async {
     final bs = await _inboxBinderStates(binderPath);
     if (!bs.ok || bs.state.pending.isEmpty) return;
     final data = await _inboxReadNow(binderPath);
     if (data.busy != null || !data.exists || data.headerless) return;
     final nowAt = now();
-    // The count in files only (not counting pending itself).
-    final inFiles = await _inboxFileCounts(binderPath, bs.state);
+    final counts = await _inboxUnionCounts(binderPath, bs.state);
+    final mine = ':$_inboxDevice';
     final done = <String>[];
     final again = <String, InboxPending>{};
     for (final e in bs.state.pending.entries) {
-      if (!e.key.endsWith(':$_inboxDevice')) continue;
       final h = e.key.split(':').first;
+      final own = e.key.endsWith(mine);
       final at = e.value.at == null ? null : DateTime.tryParse(e.value.at!);
-      final fresh = _inboxLaunchChecked.contains(binderPath) && at != null && nowAt.difference(at) < inboxPendingCheckAfter;
+      final fresh = own && _inboxLaunchChecked.contains(binderPath) && at != null && nowAt.difference(at) < inboxPendingCheckAfter;
       if (fresh) continue;
-      if ((inFiles[h] ?? 0) >= e.value.n || ((bs.state.record(h)?.removed ?? 0) > 0)) {
+      if ((counts[h] ?? 0) >= e.value.n) {
         done.add(e.key);
-      } else {
+      } else if (own || (at != null && nowAt.difference(at) >= inboxPendingTakeoverAfter)) {
         again[e.key] = e.value;
       }
     }
@@ -724,14 +732,26 @@ extension NotebookInbox on Notebook {
     }
   }
 
-
-  Future<Map<String, int>> _inboxFileCounts(String binderPath, InboxState state) async {
+  // The count of each entry in the union of `Inbox.md` and its copies (the
+  // larger of the files, as the union read counts), not counting `pending`.
+  Future<Map<String, int>> _inboxUnionCounts(String binderPath, InboxState state) async {
     final out = <String, int>{};
-    final r = await _read(_inboxPath(binderPath));
-    if (r is StoredBytes) {
-      for (final e in InboxFile.parse(r.bytes, adopted: state.adopted).counts.entries) {
-        out[e.key] = e.value;
+    try {
+      for (final e in Directory(binderPath).listSync(followLinks: false)) {
+        if (e is! File) continue;
+        final name = e.path.split(RegExp(r'[\\/]')).last;
+        final kind = inboxNameKind(name);
+        if (kind == InboxNameKind.other || _inboxLeftBySync(binderPath, e.path) || isDataless(e.path)) continue;
+        final r = await _read(e.path);
+        if (r is! StoredBytes) continue;
+        final f = InboxFile.parse(r.bytes, adopted: state.adopted || (name != inboxFileName && isNotedInboxCopyName(name)));
+        if (f.problem != null) continue;
+        for (final c in f.counts.entries) {
+          if ((out[c.key] ?? 0) < c.value) out[c.key] = c.value;
+        }
       }
+    } on FileSystemException {
+      // Nothing counted: nothing complete.
     }
     return out;
   }
@@ -762,7 +782,10 @@ extension NotebookInbox on Notebook {
       if (!bs.ok) return false;
       final st = bs.state;
       final dev = _inboxDevice;
-      return st.pending.keys.any((k) => k.endsWith(':$dev')) || st.entries.values.any((r) => r.filing?.byUser ?? false);
+      if (st.entries.values.any((r) => r.filing?.byUser ?? false)) return true;
+      // A record whose entry is present is complete: nothing is owed for it.
+      final counts = await _inboxUnionCounts(binderPath, st);
+      return st.pending.entries.any((e) => e.key.endsWith(':$dev') && (counts[e.key.split(':').first] ?? 0) < e.value.n);
     } on Object {
       return false;
     }
