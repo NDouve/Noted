@@ -1145,6 +1145,21 @@ void main() {
         expect(c.canUndo, isFalse);
       });
 
+      test('a certified box with the same seal, unchanged: the source still matches', () {
+        final sealed = sealedOf(_box('a', 'mine')).withConflict(
+          BoxConflict.other(node: _box('a', 'theirs').toRaw(), at: 5, device: 'Laptop'),
+        );
+        final c = controllerOf([sealed]);
+        final source = MergeSource.ofConflicted(c.page.node('a')! as BoxRecord);
+        expect(c.sourceUnchanged('a', source: source), isTrue);
+        final reloaded = controllerOf([for (final n in readPage(writePage(c.page)).nodes) n as BoxRecord]);
+        expect(reloaded.sourceUnchanged('a', source: source), isTrue);
+        // A sealed box takes no content write: the data is refused whatever the match.
+        final before = c.page.node('a')!.toRaw();
+        expect(c.resolveWithData('a', 'merged', source: source), isFalse);
+        expect(c.page.node('a')!.toRaw(), before);
+      });
+
       test('an unchanged box after a save and reload: the proposal is still accepted', () {
         final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
         final source = MergeSource.ofConflicted(c.page.node('a')! as BoxRecord);
