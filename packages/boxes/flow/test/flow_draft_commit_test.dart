@@ -342,6 +342,38 @@ void main() {
     expect(saved(c, id).itemsById['a']!.title, 'Review');
   });
 
+  // Reproduction (fails without the fix): the same bug in the flowchart title.
+  testWidgets('an untouched flowchart title editor keeps a same-field synced edit', (t) async {
+    final (c, id) = await pump(t, sampleFlow().withTop({'view': 'flow'}));
+    final s = t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+    final chart = t.renderObject<RenderBox>(find.byKey(const ValueKey('flow-flowchart')));
+    await doubleTap(t, chart.localToGlobal(s.flowchart.nodes['a']!.center - s.flowchartScroll));
+    expect(find.byKey(const ValueKey('flow-node-editor')), findsOneWidget);
+    syncChange(c, id, [FlowWireOp.updateItem('a', {'title': 'Review'})]);
+    await t.pump();
+    final rev = (c.page.node(id)! as BoxRecord).rev;
+    c.commitOpenEditors();
+    await t.pump();
+    expect(saved(c, id).itemsById['a']!.title, 'Review');
+    expect((c.page.node(id)! as BoxRecord).rev, rev);
+  });
+
+  // Reproduction (fails without the fix): the same bug in a Roadmap title.
+  testWidgets('an untouched Roadmap title editor keeps a same-field synced edit', (t) async {
+    final (c, id) = await pump(t, roadmapFlow());
+    final s = t.state<RoadmapViewState>(find.byType(RoadmapView));
+    final chart = t.renderObject<RenderBox>(find.byKey(const ValueKey('flow-roadmap')));
+    await doubleTap(t, chart.localToGlobal(s.contentToLocal(s.layout.byRow['s1']!.$2.rect.center)));
+    expect(find.byKey(const ValueKey('flow-roadmap-editor')), findsOneWidget);
+    syncChange(c, id, [FlowWireOp.updateItem('s1', {'title': 'Review'})]);
+    await t.pump();
+    final rev = (c.page.node(id)! as BoxRecord).rev;
+    c.commitOpenEditors();
+    await t.pump();
+    expect(saved(c, id).itemsById['s1']!.title, 'Review');
+    expect((c.page.node(id)! as BoxRecord).rev, rev);
+  });
+
   // Guard: the item is gone from the live record.
   testWidgets('a draft on an item a sync deleted is refused and commits nothing', (t) async {
     final (c, id) = await pump(t, sampleFlow());

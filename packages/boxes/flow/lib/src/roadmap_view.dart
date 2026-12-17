@@ -98,6 +98,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   final FocusNode _editorFocus = FocusNode(debugLabel: 'flow roadmap editor');
   _Edit? _edit;
   final TextEditingController _editor = TextEditingController();
+  String? _editStart; // the editor's text when editing began
   Offset? _doubleTapAt;
 
   _Drag? _drag;
@@ -593,6 +594,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
     setState(() {
       _edit = e;
       _editor.text = text;
+      _editStart = text;
       _editor.selection = TextSelection(baseOffset: 0, extentOffset: text.length);
     });
     hookDraft();
@@ -632,7 +634,9 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
     switch (e) {
       case _EditTitle(:final id):
         final item = _data.itemsById[id];
-        if (item != null && item.title != text) {
+        // An editor left as it started records nothing, whatever a sync made
+        // of the title meanwhile.
+        if (item != null && text != _editStart && item.title != text) {
           apply([FlowWireOp.updateItem(id, {'title': text})]);
         }
       case _AddStep(:final phase):

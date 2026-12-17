@@ -207,6 +207,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   String? _fcLinkItem;
   String? _fcEditing;
   final TextEditingController _fcEditor = TextEditingController();
+  String? _fcEditStart; // the flowchart editor's text when editing began
   Offset? _fcDoubleTapAt;
   FlowchartLayout? _fcLayout;
   // The direction an automatic direction last came to (memory only), so a
@@ -1505,6 +1506,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     setState(() {
       _fcEditing = id;
       _fcEditor.text = item.title;
+      _fcEditStart = _fcEditor.text;
       _fcEditor.selection = TextSelection(baseOffset: 0, extentOffset: _fcEditor.text.length);
     });
     _focusEditor();
@@ -1517,7 +1519,9 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     setState(() => _fcEditing = null);
     if (_editing == null) unhookDraft();
     final item = _data.itemsById[id];
-    if (commit && item != null && item.title != _fcEditor.text) {
+    // An editor left as it started records nothing, whatever a sync made of
+    // the title meanwhile.
+    if (commit && item != null && _fcEditor.text != _fcEditStart && item.title != _fcEditor.text) {
       apply([
         FlowWireOp.updateItem(id, {'title': _fcEditor.text}),
       ]);
