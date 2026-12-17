@@ -1495,7 +1495,7 @@ extension NotebookSteward on Notebook {
     if (_current?.page.id == pageId) await flush();
     // While an authorized publish runs, a missing steward page file is this
     // write's own (the replace has moved it aside).
-    if (authorize != null) _stewardPublishing = pageId;
+    if (authorize != null) stewardPublishBegin(pageId);
     final NotedPage? published;
     try {
       published = await _updateClosedPage(
@@ -1506,7 +1506,7 @@ extension NotebookSteward on Notebook {
         adoptMeta: false,
       );
     } finally {
-      if (authorize != null) _stewardPublishing = null;
+      if (authorize != null) stewardPublishEnd(pageId);
     }
     if (published == null) return null;
     final c = _current;

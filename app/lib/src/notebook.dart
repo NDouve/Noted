@@ -12794,7 +12794,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // replace has moved the file aside, and the publish is over the bytes
         // read (checked when they were moved aside), so a missing file there
         // is this write's own.
-        final ownPublish = now == null && _stewardPublishing == watchPage;
+        final ownPublish = now == null && stewardIsPublishing(watchPage);
         if (now != stewardStamp && !ownPublish) return AiLinkCode.busy;
       }
       if (op == 'create_page' && parentArg == null && !topLevelReached()) return AiLinkCode.noBox;
@@ -12837,7 +12837,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           // The file of a page being published over is set aside: that is this
           // write's own, and the bytes being replaced were checked when they
           // were read (the change callback asks first).
-          if (page == null && _stewardPublishing == watchPage) {
+          if (page == null && stewardIsPublishing(watchPage)) {
             // Own publish.
           } else if (page == null) {
             return AiLinkCode.busy;
@@ -13027,9 +13027,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return out;
   }
 
-  // The page a steward job is writing through [_stewardEdit] while it writes
-  // it (jobs run one at a time on the save chain); null otherwise.
-  String? _stewardPublishing;
+  // The pages a steward write is publishing, each with how many publishes are
+  // running (the inbox ops run beside the job queue, so two can overlap on one
+  // page): while it is above zero a missing steward page file or a changed
+  // stamp is the write's own.
+  final Map<String, int> _stewardPublishing = {};
+
+  @visibleForTesting
+  void stewardPublishBegin(String pageId) => _stewardPublishing[pageId] = (_stewardPublishing[pageId] ?? 0) + 1;
+
+  @visibleForTesting
+  void stewardPublishEnd(String pageId) {
+    final n = (_stewardPublishing[pageId] ?? 1) - 1;
+    if (n <= 0) {
+      _stewardPublishing.remove(pageId);
+    } else {
+      _stewardPublishing[pageId] = n;
+    }
+  }
+
+  @visibleForTesting
+  bool stewardIsPublishing(String? pageId) => pageId != null && (_stewardPublishing[pageId] ?? 0) > 0;
 
   // Set by an edit_box on the open page: rollover_due is read from the saved
   // file after the page's save, in [aiStewardWrite] (never from the screen).
@@ -13689,7 +13707,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     NotedPage? published;
     AiLinkCode? denied;
     Object? failure;
-    _stewardPublishing = pageId;
+    stewardPublishBegin(pageId);
     try {
       published = await _updateClosedPage(
         loc,
@@ -13704,7 +13722,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object catch (e) {
       failure = e;
     } finally {
-      _stewardPublishing = null;
+      stewardPublishEnd(pageId);
     }
     // A code the last check said yes to: reconcile with the file, whatever
     // ended the publish.
@@ -13824,13 +13842,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
 
     NotedPage? published;
-    _stewardPublishing = pageId;
+    stewardPublishBegin(pageId);
     try {
       published = await _updateClosedPage(loc, pageId, changed, authorize: () => null, adoptMeta: false);
     } on Object catch (e) {
       debugPrint('Revoking an unsaved alias code failed for page $pageId: ${e.runtimeType}');
     } finally {
-      _stewardPublishing = null;
+      stewardPublishEnd(pageId);
     }
     await _reconcileIssued(plan, loc, pageId, key, published, revoking: true);
     try {
@@ -14595,14 +14613,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
     try {
       try {
-        _stewardPublishing = archiveId == watchedPage ? archiveId : null;
+        stewardPublishBegin(archiveId);
         published[archiveId] = await _updateClosedPage(archiveLoc, archiveId, archiveChange, authorize: authorize, adoptMeta: false, onPublishedStamp: archiveId == watchedPage ? _rebaseStewardStamp : null);
       } on _StewardDenied catch (e) {
         return AiLinkResponse.error(e.code);
       } on NotebookException catch (e) {
         return AiLinkResponse.error(AiLinkCode.saveFailed, e.message);
       } finally {
-        _stewardPublishing = null;
+        stewardPublishEnd(archiveId);
       }
       if (fail != null) return fail!;
       if (copyId == null || rolloverId == null || blocks == null) return AiLinkResponse.error(AiLinkCode.saveFailed);
@@ -14677,7 +14695,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
 
       try {
-        _stewardPublishing = liveId == watchedPage ? liveId : null;
+        stewardPublishBegin(liveId);
         published[liveId] = await _updateClosedPage(
           liveLoc,
           liveId,
@@ -14692,7 +14710,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       } on NotebookException catch (e) {
         return AiLinkResponse.error(AiLinkCode.saveFailed, e.message);
       } finally {
-        _stewardPublishing = null;
+        stewardPublishEnd(liveId);
       }
       if (fail != null) return fail!;
       if (published[liveId] == null) return AiLinkResponse.error(AiLinkCode.noBox);
@@ -14772,7 +14790,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     var refusedClosed = false;
     var unreached = false;
-    _stewardPublishing = pageId;
+    stewardPublishBegin(pageId);
     NotedPage? saved;
     try {
       saved = await _updateClosedPage(loc, pageId, (p) {
@@ -14789,7 +14807,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return null;
       }, authorize: authorize);
     } finally {
-      _stewardPublishing = null;
+      stewardPublishEnd(pageId);
     }
     if (unreached) return AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
     if (refusedClosed || saved == null) return refusedClosed ? null : AiLinkResponse.error(AiLinkCode.noBox);

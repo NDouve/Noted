@@ -1084,6 +1084,17 @@ void main() {
       expect(nb.current!.page.nodes.whereType<BoxRecord>().where((b) => b.id == box), hasLength(1));
     });
 
+    test('own publishes of one page are counted: one ending does not clear the marker of another still running', () {
+      expect(nb.stewardIsPublishing('p'), isFalse);
+      nb.stewardPublishBegin('p');
+      nb.stewardPublishBegin('p');
+      nb.stewardPublishEnd('p');
+      expect(nb.stewardIsPublishing('p'), isTrue, reason: 'the second publish is still running');
+      expect(nb.stewardIsPublishing('q'), isFalse);
+      nb.stewardPublishEnd('p');
+      expect(nb.stewardIsPublishing('p'), isFalse);
+    });
+
     test('R-7: a code revoked while the append waits for the folder lock: nothing lands in Inbox.md, and the denial is not retried', () async {
       final code = await connected();
       expect((await tool(code, 'steward_info')).ok, isTrue);
