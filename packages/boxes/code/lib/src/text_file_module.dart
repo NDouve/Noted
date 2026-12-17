@@ -382,9 +382,14 @@ class _TextFileBoxState extends State<_TextFileBox> {
   bool _isMine(TextFileData d) => d.draftBy != null && d.draftBy == _owner;
   bool get _holdsMyDraft => _data.draft != null && _mine;
 
-  /// A forced save (the Save button) of a draft that is still the box's.
+  /// A forced save (the Save button) of a draft that is still the box's: the
+  /// same file, owner and text, not another record that has the same text.
   bool _holdsForced(TextFileData d, bool force) =>
-      force && _data.draft != null && _data.draft == d.draft;
+      force &&
+      _data.draft != null &&
+      _data.draft == d.draft &&
+      _data.file == d.file &&
+      _data.draftBy == d.draftBy;
 
   @override
   void initState() {

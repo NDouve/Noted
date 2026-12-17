@@ -844,6 +844,49 @@ void main() {
       expect(find.text(_bomNotice), findsOneWidget);
     });
 
+    // Reproduction (fails without the fix): only the text was compared.
+    codeTest('a forced Save that fails after another file and owner took the record with the same text: no notice', (t) async {
+      final store = _LateStore();
+      final base = await textData(store, 'start');
+      final other = await textData(store, 'other', name: 'b.txt');
+      final h = await TextHarness.pump(
+        t,
+        store: store,
+        data: base.copyWith(draft: 'from elsewhere', draftBy: 'device-b'),
+      );
+      store.failPutAfterGate = true;
+      store.gate = Completer<void>();
+      await t.tap(find.widgetWithText(TextButton, 'Save')); // the put waits
+      h.c.editBox(h.id, other.copyWith(draft: 'from elsewhere', draftBy: 'device-c'));
+      await h.settle(t);
+      expect(h.saved.file, other.file);
+      store.gate!.complete(); // the first put fails
+      await h.settle(t);
+      expect(h.saved.draftBy, 'device-c');
+      expect(find.text('Unsaved'), findsNothing);
+      expect(find.textContaining('went away'), findsNothing);
+    });
+
+    // Guard: the record lost its draft before the forced put failed.
+    codeTest('a forced Save that fails after the record lost its draft: no notice', (t) async {
+      final store = _LateStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(
+        t,
+        store: store,
+        data: base.copyWith(draft: 'from elsewhere', draftBy: 'device-b'),
+      );
+      store.failPutAfterGate = true;
+      store.gate = Completer<void>();
+      await t.tap(find.widgetWithText(TextButton, 'Save'));
+      h.c.editBox(h.id, base);
+      store.gate!.complete();
+      await h.settle(t);
+      expect(h.saved.draft, isNull);
+      expect(find.text('Unsaved'), findsNothing);
+      expect(find.textContaining('went away'), findsNothing);
+    });
+
     codeTest('a leading U+FEFF in a file with a BOM is kept and reads back equal', (t) async {
       final store = FakeStore();
       final ref = await storeText(store, '\uFEFFstart'); // encodes as a BOM and start
