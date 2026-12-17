@@ -604,10 +604,8 @@ enum _Inner {
   /// A note this build can edit.
   note,
 
-  /// A note saved by a newer build: shown, never edited.
-  newerNote,
-
-  /// Another inner type: "Editable on other devices".
+  /// Another inner type, or a note saved by a newer build (its data never goes
+  /// to the codec): "Editable on other devices".
   unknown,
 }
 
@@ -768,12 +766,15 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final type = inner['type']! as String;
     final version = inner['dataVersion']! as int;
     const codec = NoteCodec();
-    if (type == NoteCodec.id) {
+    // A note newer than this build's codec never reaches decode (the Box API's
+    // guarantee, decision 0035): it shows as "Editable on other devices", the
+    // same as another type, and its body is not touched.
+    if (type == NoteCodec.id && version <= codec.dataVersion) {
       try {
         final note = codec.decode(inner['data'], version);
         _plain = note;
         _lastJson = jsonEncode(codec.encode(note));
-        _inner = version > codec.dataVersion ? _Inner.newerNote : _Inner.note;
+        _inner = _Inner.note;
         return;
       } on FormatException {
         // Shown as another type.
