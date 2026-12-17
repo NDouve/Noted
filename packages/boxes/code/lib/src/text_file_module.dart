@@ -57,6 +57,24 @@ String _cantOpenInPlace(String name) =>
 const String textFileReadBackNotice =
     'Not saved to the file yet: the saved file can\'t be read back. Your text is kept in the page.';
 
+/// [s] with CRLF and CR breaks as LF.
+String _asLf(String s) => s.contains('\r')
+    ? s.replaceAll('\r\n', '\n').replaceAll('\r', '\n')
+    : s;
+
+/// [lf] without every leading U+FEFF when the file has no byte order mark: the
+/// saved bytes would start with that character's bytes, which read as a mark
+/// and not as text. The file keeps having none, and the text saved is what a
+/// reload shows (0285).
+String _withoutLeadingFeff(String lf, bool fileHasBom) {
+  if (fileHasBom) return lf;
+  var i = 0;
+  while (i < lf.length && lf.codeUnitAt(i) == 0xFEFF) {
+    i++;
+  }
+  return i == 0 ? lf : lf.substring(i);
+}
+
 String _failureNotice(Object e) {
   final reason = e.toString().replaceFirst(
     RegExp(r'^\w*(Exception|Error): '),
@@ -238,8 +256,14 @@ final class TextFileModule extends BoxModule<TextFileData> {
     return ExportedFile(
       data.file.name,
       decoded == null
-          ? encodeTextFile(draft, const TextFileFormat())
-          : encodeEditedTextFile(decoded, draft),
+          ? encodeTextFile(
+              _withoutLeadingFeff(_asLf(draft), false),
+              const TextFileFormat(),
+            )
+          : encodeEditedTextFile(
+              decoded,
+              _withoutLeadingFeff(_asLf(draft), decoded.format.bom),
+            ),
     );
   }
 
@@ -344,6 +368,7 @@ class _TextFileBoxState extends State<_TextFileBox> {
   String? get _owner => widget.module._draftOwner();
   bool get _mine => _isMine(_data);
   bool _isMine(TextFileData d) => d.draftBy != null && d.draftBy == _owner;
+  bool get _holdsMyDraft => _data.draft != null && _mine;
 
   @override
   void initState() {
@@ -364,7 +389,21 @@ class _TextFileBoxState extends State<_TextFileBox> {
   @override
   void didUpdateWidget(_TextFileBox oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final wasSaving = _saving;
     _outsideChange(widget.box.data);
+    if (widget.editable && !oldWidget.editable) {
+      // Writable again (the State survived a read-only spell): a draft of this
+      // install's left meanwhile is saved, as on a first load. A save the
+      // outside change above already started is not asked for twice; one that
+      // was running before it ends on the older text, so it runs once more.
+      widget.module._live[widget.box.boxId] = this;
+      if (_saving) {
+        if (wasSaving && _holdsMyDraft) _again = true;
+        return;
+      }
+      if (_holdsMyDraft) _wantLoadSave = true;
+      _afterLoad();
+    }
   }
 
   // An outside change: undo, redo, reload, a merge, a conflict choice. From the
@@ -545,8 +584,11 @@ class _TextFileBoxState extends State<_TextFileBox> {
 
   Future<void> _saveOnce(bool force) async {
     final d = _data;
-    final draft = d.draft;
-    if (draft == null) return;
+    final raw = d.draft;
+    if (raw == null) return;
+    // The editor holds LF only; a draft with CRLF or CR breaks (another
+    // build's, or an edited page file) saves as the LF text it reads as.
+    final lfDraft = _asLf(raw);
     if (!force && !_mine) return;
     final loaded = _loaded;
     if (_status != _Status.ok || _loadedRef != d.file || loaded == null) {
@@ -555,6 +597,26 @@ class _TextFileBoxState extends State<_TextFileBox> {
       _waitingSave = true;
       _waitForce = _waitForce || force;
       if (mounted) setState(() {});
+      return;
+    }
+    // A save that is stale or can't commit writes no file: the record was
+    // replaced, sealed or taken over since, or the page is read-only. The draft
+    // stays and is saved on the next writable load.
+    if (!widget.editable || _canvas?.readOnly == true) return;
+    final draft = _withoutLeadingFeff(lfDraft, loaded.format.bom);
+    // A check with no side effects: [_isCurrent] on the mounted editor loads
+    // what the page holds now when it differs, which a stale save must not do.
+    final canvas = _canvas;
+    if (canvas == null) {
+      if (!_isCurrent(d)) return;
+    } else if (liveRecordMatches<TextFileData>(
+          canvas,
+          widget.box.boxId,
+          _codec,
+          ownRaw: null,
+          ownJson: _codec.encode(d),
+        )
+        is! LiveMatch<TextFileData>) {
       return;
     }
     final store = _store;
@@ -568,7 +630,11 @@ class _TextFileBoxState extends State<_TextFileBox> {
       }
       ref = await storeIncoming(IncomingFile(d.file.name, written), store);
     } on Object catch (e) {
-      if (mounted) setState(() => _failure = _failureNotice(e));
+      // A failure is dropped once the box holds no draft of this install's
+      // (the save was abandoned); a newer draft of its own still warns.
+      if (mounted && _holdsMyDraft) {
+        setState(() => _failure = _failureNotice(e));
+      }
       return;
     }
     // The writer's answer is not trusted: the new ref is read back, and only
@@ -588,8 +654,16 @@ class _TextFileBoxState extends State<_TextFileBox> {
             listEquals(backBytes, written)
         ? decodeTextFile(backBytes)
         : null;
-    if (readBack == null) {
-      setState(() => _failure = textFileReadBackNotice);
+    // The bytes must also read as the text being saved: no break sequence of
+    // the file may have merged lines. (A file without a final break, saved
+    // with an empty last line, reads back with that line's break as the final
+    // one.)
+    if (readBack == null ||
+        (readBack.text != draft &&
+            !(readBack.format.finalBreak &&
+                !loaded.format.finalBreak &&
+                '${readBack.text}\n' == draft))) {
+      if (_holdsMyDraft) setState(() => _failure = textFileReadBackNotice);
       return;
     }
     // More typing, or an outside change, since the save began: the file is a
@@ -755,6 +829,10 @@ class _TextFileBoxState extends State<_TextFileBox> {
       fileExtra: d.fileExtra,
     ),
     undoFor: TextFileEdit.new,
+    // The file's text is in the editor only when this widget read this file
+    // (or the draft holds the text): else an adopted record's editor still
+    // shows another file's text.
+    textReady: (d) => d.draft != null || (d.file == _loadedRef && _status == _Status.ok),
     maxBytes: textFileEditMaxBytes,
     capNotice: textFileCapNotice,
     extraBytes: (lines) {
@@ -767,7 +845,11 @@ class _TextFileBoxState extends State<_TextFileBox> {
           (f.finalBreak ? (crlf ? 2 : 1) : 0);
     },
     headerBuilder: (context, editor) => _header(context, editor),
-    onSessionEnded: () => unawaited(save()),
+    // After the page's own switch (it commits open editors, then turns
+    // read-only): a save then finds the page read-only and writes nothing.
+    onSessionEnded: () => scheduleMicrotask(() {
+      if (mounted) unawaited(save());
+    }),
     onOutside: _outsideChange,
     onData: (d) {
       // The header shows whose draft this is and whether there is one.

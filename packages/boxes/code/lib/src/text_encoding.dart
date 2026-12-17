@@ -161,7 +161,16 @@ DecodedTextFile? decodeTextFile(Uint8List bytes) {
       bytes[2] == 0xBF;
   final String raw;
   try {
-    raw = utf8.decode(bom ? Uint8List.sublistView(bytes, 3) : bytes);
+    final body = bom ? Uint8List.sublistView(bytes, 3) : bytes;
+    // utf8.decode drops a leading mark: a second one, after the file's own, is
+    // the text's U+FEFF. (Without a mark of the file's own there is none.)
+    final second =
+        bom &&
+        body.length >= 3 &&
+        body[0] == 0xEF &&
+        body[1] == 0xBB &&
+        body[2] == 0xBF;
+    raw = '${second ? '\uFEFF' : ''}${utf8.decode(body)}';
   } on FormatException {
     return null;
   }
@@ -220,8 +229,10 @@ Uint8List _withBom(List<int> body, bool bom) => bom
         ..setRange(3, body.length + 3, body))
     : Uint8List.fromList(body);
 
-/// The work a diff may do, as (lines in both) x (edit distance reached).
-const int _diffWorkCap = 20000000;
+/// The work a diff may do: diagonals visited plus lines compared along them. A
+/// time bound; no input found reaches it before the distance cap. Only a test
+/// lowers it (a test hook: the package's barrel hides it).
+int debugDiffWorkCap = 20000000;
 
 /// The edit distance past which the diff gives up (its trace is about half
 /// this squared, in ints, so about 8 MB).
@@ -285,6 +296,7 @@ Uint8List encodeEditedTextFile(DecodedTextFile original, String text) {
   final (:oldAt, :newAt) = _myersMatches(
     Int32List.sublistView(a, prefix, n - suffix),
     Int32List.sublistView(b, prefix, m - suffix),
+    debugDiffWorkCap,
   );
   for (var k = 0; k < oldAt.length; k++) {
     matched(prefix + oldAt[k], prefix + newAt[k]);
@@ -306,23 +318,40 @@ Uint8List encodeEditedTextFile(DecodedTextFile original, String text) {
   }
   hunk(n - suffix, m - suffix);
 
+  // The break written after each line ('' after a last line without one).
+  final written = List<String>.generate(m, (j) {
+    if (j < m - 1) return out[j] ?? dflt;
+    if (!format.finalBreak) return '';
+    final br = out[j];
+    return br == null || br.isEmpty ? dflt : br;
+  });
+  // A bare CR before an empty line whose break is a bare LF would read back as
+  // one CRLF and lose the empty line: that line's break becomes CRLF.
+  for (var j = 1; j < m; j++) {
+    if (written[j - 1] == '\r' && newLines[j].isEmpty && written[j] == '\n') {
+      written[j] = '\r\n';
+    }
+  }
+
   final buf = StringBuffer();
   for (var j = 0; j < m; j++) {
-    buf.write(newLines[j]);
-    if (j < m - 1) {
-      buf.write(out[j] ?? dflt);
-    } else if (format.finalBreak) {
-      final br = out[j];
-      buf.write(br == null || br.isEmpty ? dflt : br);
-    }
+    buf
+      ..write(newLines[j])
+      ..write(written[j]);
   }
   return _withBom(utf8.encode(buf.toString()), format.bom);
 }
 
 /// The lines [a] and [b] have in common as a longest common subsequence
 /// (indices into each, ascending), by Myers' diff; none when the diff passes
-/// its work or distance cap.
-({List<int> oldAt, List<int> newAt}) _myersMatches(Int32List a, Int32List b) {
+/// its work or distance cap. The work is counted as it is done, so a sparse
+/// edit of a long file matches even where the distance times the length is
+/// large.
+({List<int> oldAt, List<int> newAt}) _myersMatches(
+  Int32List a,
+  Int32List b,
+  int workCap,
+) {
   const none = (oldAt: <int>[], newAt: <int>[]);
   final n = a.length, m = b.length;
   if (n == 0 || m == 0) return none;
@@ -332,17 +361,20 @@ Uint8List encodeEditedTextFile(DecodedTextFile original, String text) {
   // trace[d]: v after round d, for k = -d, -d + 2 .. d.
   final trace = <Int32List>[];
   var found = -1;
+  var work = 0;
   for (var d = 0; d <= maxD && found < 0; d++) {
-    if ((n + m) * d > _diffWorkCap) return none;
     for (var k = -d; k <= d; k += 2) {
+      if (++work > workCap) return none;
       var x = k == -d || (k != d && v[off + k - 1] < v[off + k + 1])
           ? v[off + k + 1]
           : v[off + k - 1] + 1;
       var y = x - k;
+      final snakeFrom = x;
       while (x < n && y < m && a[x] == b[y]) {
         x++;
         y++;
       }
+      work += x - snakeFrom;
       v[off + k] = x;
       if (x >= n && y >= m) found = d;
     }
