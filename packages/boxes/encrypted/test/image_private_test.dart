@@ -52,20 +52,14 @@ final _document = {
   },
 };
 
-class _Recorder extends HttpOverrides {
-  final List<String> created = [];
-  @override
-  HttpClient createHttpClient(SecurityContext? context) {
-    created.add('client');
-    return super.createHttpClient(context);
-  }
-}
-
 void main() {
   late FakeEncryptedAccess access;
   late ModuleRegistry modules;
   late GlobalKey<PageCanvasState> key;
-  late _Recorder http;
+  // Flutter's NetworkImage keeps one static HttpClient, so a client made by an
+  // earlier test would hide a request; this hook is asked for the client on
+  // every load.
+  late List<String> requests;
 
   setUp(() {
     debugAllowWeakKdf = true;
@@ -74,12 +68,23 @@ void main() {
     modules = ModuleRegistry()
       ..register(const NoteModule(), alwaysOn: true, isDefault: true)
       ..register(EncryptedModule(access: access, derive: fakeDerive));
-    http = _Recorder();
-    HttpOverrides.global = http;
+    requests = [];
+    debugNetworkImageHttpClientProvider = () {
+      requests.add('request');
+      return HttpClient();
+    };
     PaintingBinding.instance.imageCache.clear();
     PaintingBinding.instance.imageCache.clearLiveImages();
   });
-  tearDown(() => HttpOverrides.global = null);
+  // The binding checks that painting debug variables are unset when the test
+  // body ends, before any tear-down.
+  void widgetTest(String name, Future<void> Function(WidgetTester t) body) => testWidgets(name, (t) async {
+    try {
+      await body(t);
+    } finally {
+      debugNetworkImageHttpClientProvider = null;
+    }
+  });
 
   Future<void> frames(WidgetTester t, [int n = 8]) async {
     for (var i = 0; i < n; i++) {
@@ -116,7 +121,7 @@ void main() {
     expect(cache.pendingImageCount, 0, reason: '$when: the shared image cache has a pending image');
   }
 
-  testWidgets('control: a plain note\'s image goes through the shared image cache', (t) async {
+  widgetTest('control: a plain note\'s image goes through the shared image cache', (t) async {
     final note = BoxRecord.create(
       id: 'n',
       typeId: 'noted.note',
@@ -130,9 +135,10 @@ void main() {
     await decoded(t);
     final cache = PaintingBinding.instance.imageCache;
     expect(cache.currentSize + cache.liveImageCount + cache.pendingImageCount, greaterThan(0));
+    expect(requests, isNotEmpty, reason: 'the hook sees the URL image\'s request, so the checks below can fail');
   });
 
-  testWidgets('an encrypted note\'s images use no shared image cache and no network', (t) async {
+  widgetTest('an encrypted note\'s images use no shared image cache and no network', (t) async {
     final (data, _) = await sealedData(
       passphrase: _pass,
       inner: bodyPlaintext('noted.note', 1, jsonEncode(_document)),
@@ -154,8 +160,8 @@ void main() {
     await t.tap(find.byKey(const ValueKey('enc-ok')));
     await t.pumpAndSettle();
     await decoded(t);
+    expect(requests, isEmpty, reason: 'no request for the URL image');
     expectCacheEmpty('unlocked');
-    expect(http.created, isEmpty, reason: 'no request for the URL image');
     expect(find.byType(RawImage), findsOneWidget, reason: 'the base64 image is drawn');
     expect(find.byKey(const ValueKey('private-image-placeholder')), findsOneWidget, reason: 'the URL image is a placeholder');
     // The same in the editor the box opens when it is clicked.
@@ -166,11 +172,11 @@ void main() {
     expect(find.byType(RawImage), findsOneWidget);
     expect(find.byKey(const ValueKey('private-image-placeholder')), findsOneWidget);
     expectCacheEmpty('editing');
-    expect(http.created, isEmpty);
+    expect(requests, isEmpty);
     access.lockAllNow();
     await t.pumpAndSettle();
     expect(find.byType(RawImage), findsNothing);
     expectCacheEmpty('after the lock');
-    expect(http.created, isEmpty);
+    expect(requests, isEmpty);
   });
 }
