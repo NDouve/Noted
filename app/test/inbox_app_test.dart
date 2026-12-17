@@ -306,6 +306,19 @@ void main() {
   });
 
   group('codex round 1', () {
+    test('0286: a copy without the header is never merged, whatever its name', () async {
+      await start();
+      final text = entry('2026-12-15T09:00:00Z', 'Phone', 'only in a headerless copy');
+      final copy = File('$binderPath${sep}Inbox-conflict-0a1b2c3d.md')..writeAsStringSync('\n$text');
+      final mainBefore = inboxFile().readAsBytesSync();
+      await start();
+      await start();
+      expect(inboxFile().readAsBytesSync(), mainBefore, reason: 'not merged');
+      expect(copy.existsSync(), isTrue);
+      expect(copy.readAsStringSync(), contains('only in a headerless copy'));
+      expect(await nb.inboxDeleteCopy(binderPath, 'Inbox-conflict-0a1b2c3d.md').then((_) => true, onError: (_) => false), isFalse, reason: 'not redundant: Delete refused');
+    });
+
     test('R-12: the install id is loaded at first use, once, never at construction or load', () async {
       var loads = 0;
       final other = Notebook(

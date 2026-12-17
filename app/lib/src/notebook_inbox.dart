@@ -375,7 +375,7 @@ extension NotebookInbox on Notebook {
       }
       final r = await _inboxReadBounded(path);
       if (r is! StoredBytes) continue;
-      final file = InboxFile.parse(r.bytes, adopted: state.adopted || (!isMain && isNotedInboxCopyName(name)));
+      final file = InboxFile.parse(r.bytes, adopted: isMain && state.adopted);
       if (isMain) {
         exists = true;
         mainBytes = r.bytes;
@@ -835,7 +835,7 @@ extension NotebookInbox on Notebook {
         if (kind == InboxNameKind.other || _inboxLeftBySync(binderPath, e.path) || isDataless(e.path)) continue;
         final r = await _inboxReadBounded(e.path);
         if (r is! StoredBytes) continue;
-        final f = InboxFile.parse(r.bytes, adopted: state.adopted || (name != inboxFileName && isNotedInboxCopyName(name)));
+        final f = InboxFile.parse(r.bytes, adopted: name == inboxFileName && state.adopted);
         if (f.problem != null) continue;
         for (final c in f.counts.entries) {
           if ((out[c.key] ?? 0) < c.value) out[c.key] = c.value;
@@ -910,7 +910,7 @@ extension NotebookInbox on Notebook {
       for (final name in names) {
         final cr = await _inboxReadBounded(_inboxPath(binderPath, name));
         if (cr is! StoredBytes) continue;
-        final c = InboxFile.parse(cr.bytes, adopted: st.adopted || isNotedInboxCopyName(name));
+        final c = InboxFile.parse(cr.bytes, adopted: false);
         if (c.problem != null) continue;
         final have = <String, int>{};
         for (final x in c.entries) {
