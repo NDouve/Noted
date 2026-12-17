@@ -60,13 +60,14 @@ final Random _nameRandom = Random.secure();
 /// file (same page id), box by box.
 ///
 /// There is no common base, so what each side did to a box is derived from
-/// content revisions (0020). Per box:
+/// content revisions (0020), by [heldVersion]. Per box:
 ///
-/// - identical, or the same `rev`: the original is kept.
-/// - the copy's `baseRev` is the original's `rev`: the copy edited it further,
-///   so the copy's box is taken.
-/// - the original's `baseRev` is the copy's `rev`: the original is newer and
-///   kept.
+/// - the same version (revision, content and seal), or the original already
+///   holds the copy's (it is the same version or was edited from it): the
+///   original is kept.
+/// - the copy holds the original's version, or was edited from it
+///   (`baseRev`, both with a `rev`, no cycle), and the original doesn't hold
+///   the copy's: the copy's box is taken.
 /// - otherwise both changed: without a base the box codec can't merge, so the
 ///   original is kept and the copy's version is recorded in the box's
 ///   `conflicts` (at [copyTime], ms since the epoch).

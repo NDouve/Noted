@@ -378,6 +378,21 @@
 //     the first 30 seeds fail (seeds 1, 2, 4-7, 11, 13-15, 17, 18, 20-23, 26-28,
 //     30 among the first 20 failures seen).
 //
+// Rows 52 to 55 are for the held-version rule (run 2026-12-17-01, task T2b-A, design
+// t2b-held-version): `conflict:sealNoRev`, `conflict:revlessSuccessor` and
+// `conflict:placeBothSealedRevert` (drawn by `_jrng`, from `_heldVersionStep`). Each
+// row is the mutation, made in `held_version.dart` or in `Notebook._recordHeldBy`, run
+// over the 48 seeds; the seeds that fail are the seeds that draw the variant named:
+//
+// 52. `heldVersion` ignores a missing holder `rev` (`_revHolds` accepts a holder with
+//     none): the 18 seeds that draw `sealNoRev` fail, and only those.
+// 53. `successor` without the holder's `rev` (the holder's `rev` need not be present):
+//     the 17 seeds that draw `revlessSuccessor` fail, and only those.
+// 54. The seal text ignored (`_sealHolds` without the text test): the 25 seeds that
+//     draw `placeBothSealedRevert` fail, and only those (the merge records no other seal).
+// 55. The other-box clause of `_recordHeldBy` strict (`heldVersion`, as revision 4 of the
+//     design had it): the same 25 seeds fail, at "the other seal is on the page again".
+//
 // Wait for watchers: none is used. The notebook runs with `watchFiles` off,
 // and the steps call `checkFile` and `checkFolders` themselves, the way the
 // watcher would, so a step is over when its calls return. Folder renames and
@@ -3477,9 +3492,9 @@ class _Run {
   /// the old file put back with a version the held rule must tell from the
   /// copy's; the re-check merges the copy again, and the state after
   /// `_verifyFresh` is the state before.
-  ///  - `sealNoRev`: the copy's sealed box is put back with the same content and
-  ///    seal but no `rev`. It doesn't hold the copy's version, so the re-check
-  ///    takes the copy's box (the same content, a `rev`), recording nothing;
+  ///  - `sealNoRev`: the copy's sealed box (changed after sealing) is put back
+  ///    with the same content and seal but no `rev`. It doesn't hold the copy's
+  ///    version, so the re-check records it;
   ///  - `revlessSuccessor`: the box is put back without a `rev` of its own and
   ///    with `baseRev` the copy's `rev` and other content. It is no successor, so
   ///    the copy's version is recorded in it;
@@ -3524,7 +3539,10 @@ class _Run {
       case 0:
         {
           final disk = _disk(id);
-          final z = sealed(_newBox(_text('copy')), 5);
+          // Sealed, not certified (its rev is not the seal's: an older build's edit),
+          // so only the missing rev tells the put-back box from the copy's.
+          final z = _newBox(_text('copy')).withSeal(BoxSeal(rev: 'sx', at: 5, by: 'steward'));
+          expect(z.isSealed && !z.isCertifiedSeal, isTrue);
           File(path).writeAsStringSync(writePage(disk.insertNode(z)));
           m.boxes[z.id] = _val(z);
           final back = withoutRev(z);
@@ -3532,9 +3550,8 @@ class _Run {
           expect((_disk(id).node(z.id)! as BoxRecord).rev, isNull, reason: 'seed $seed: the old file is back');
           await _recheckConsumed();
           final now = _disk(id).node(z.id)! as BoxRecord;
-          expect(now.rev, z.rev, reason: 'seed $seed: the re-check took the copy\'s version of the box');
-          expect(now.noted['seal']?.text, z.noted['seal']?.text, reason: 'seed $seed: and its seal');
-          expect(now.conflicts, isEmpty, reason: 'seed $seed: nothing recorded');
+          expect(now.noted['seal']?.text, z.noted['seal']?.text, reason: 'seed $seed: the seal');
+          expect(now.isConflicted, isTrue, reason: 'seed $seed: the re-check recorded the copy\'s version, which the box without a rev does not hold');
           await _recheckConsumed();
           await dropBox(z.id);
         }

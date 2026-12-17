@@ -218,6 +218,11 @@ void main() {
                 ),
     ];
 
+    // The test's own definition of a true successor (not the helper's): [d] was
+    // edited from [c], both have a rev, and they don't name each other.
+    bool isAncestry(BoxRecord d, BoxRecord c) =>
+        d.rev != null && c.rev != null && d.rev != c.rev && d.baseRev == c.rev && c.baseRev != d.rev && !c.isSealed;
+
     bool preserved(BoxRecord v, BoxRecord shown) {
       final recorded = [
         shown,
@@ -247,8 +252,7 @@ void main() {
           final h = consumedCopyHeld(disk, copy, topOfChain: false);
           if (h != null) failures.add('held $why: $h');
           final shown = disk.node('a')! as BoxRecord;
-          final trueSuccessor = heldVersion(o, c) == Held.successor || heldVersion(c, o) == Held.successor;
-          if (!trueSuccessor) {
+          if (!(isAncestry(o, c) || isAncestry(c, o))) {
             if (!preserved(o, shown)) failures.add('lost the original $why');
             if (!preserved(c, shown)) failures.add('lost the copy $why');
           }
