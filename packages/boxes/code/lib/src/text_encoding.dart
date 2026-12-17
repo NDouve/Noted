@@ -306,15 +306,26 @@ Uint8List encodeEditedTextFile(DecodedTextFile original, String text) {
   }
   hunk(n - suffix, m - suffix);
 
+  // The break written after each line ('' after a last line without one).
+  final written = List<String>.generate(m, (j) {
+    if (j < m - 1) return out[j] ?? dflt;
+    if (!format.finalBreak) return '';
+    final br = out[j];
+    return br == null || br.isEmpty ? dflt : br;
+  });
+  // A bare CR before an empty line whose break is a bare LF would read back as
+  // one CRLF and lose the empty line: that line's break becomes CRLF.
+  for (var j = 1; j < m; j++) {
+    if (written[j - 1] == '\r' && newLines[j].isEmpty && written[j] == '\n') {
+      written[j] = '\r\n';
+    }
+  }
+
   final buf = StringBuffer();
   for (var j = 0; j < m; j++) {
-    buf.write(newLines[j]);
-    if (j < m - 1) {
-      buf.write(out[j] ?? dflt);
-    } else if (format.finalBreak) {
-      final br = out[j];
-      buf.write(br == null || br.isEmpty ? dflt : br);
-    }
+    buf
+      ..write(newLines[j])
+      ..write(written[j]);
   }
   return _withBom(utf8.encode(buf.toString()), format.bom);
 }

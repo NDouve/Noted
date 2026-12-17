@@ -150,6 +150,26 @@ void main() {
       expect(savedText(h, store), 'a\r\nb\nX\rd');
     });
 
+    codeTest('emptying a line after a CR break keeps the blank line (R-3)', (t) async {
+      final (h, store) = await open(t, utf8.encode('a\rb\nc'));
+      select(h, t, 1, 0, 1);
+      await h.type(t, '');
+      await h.blur(t);
+      expect(h.saved.draft, isNull);
+      expect(savedText(h, store), 'a\r\r\nc');
+      final read = await t.runAsync(() => readAttachment(h.saved.file, store));
+      expect(decodeTextFile(read!.bytes!)!.text, 'a\n\nc');
+    });
+
+    codeTest('a new empty last line in a file without a final break still saves', (t) async {
+      final (h, store) = await open(t, utf8.encode('a\nb'));
+      select(h, t, 1, 1, 1);
+      await h.type(t, '\n');
+      await h.blur(t);
+      expect(h.saved.draft, isNull);
+      expect(savedText(h, store), 'a\nb\n');
+    });
+
     codeTest('a line added at the end of a file without a final break', (t) async {
       final (h, store) = await open(t, utf8.encode('a\nb'));
       select(h, t, 1, 1, 1);

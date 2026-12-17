@@ -106,6 +106,17 @@ void main() {
       expect(encodeEditedTextFile(decodeTextFile(raw)!, 'a\nbc'), [0xEF, 0xBB, 0xBF, ...utf8.encode('a\r\nbc')]);
     });
 
+    test('an emptied line after a CR break keeps its own line (R-3)', () {
+      // The empty line's LF becomes CRLF, so the CR is not read as half of one.
+      expect(edit('a\rb\nc', 'a\n\nc'), 'a\r\r\nc');
+      expect(decodeTextFile(b(edit('a\rb\nc', 'a\n\nc')))!.text, 'a\n\nc');
+    });
+
+    test('an emptied last line after a CR break, with a final break (R-3)', () {
+      expect(edit('a\rb\n', 'a\n'), 'a\r\r\n');
+      expect(decodeTextFile(b(edit('a\rb\n', 'a\n')))!.text, 'a\n');
+    });
+
     test('a diff past the cap is one changed hunk, paired by position', () {
       final old = [for (var i = 0; i < 3000; i++) 'o$i'];
       final brk = [for (var i = 0; i < 3000; i++) i.isEven ? '\r\n' : '\n'];
@@ -136,6 +147,37 @@ void main() {
         for (var j = 0; j < next.length - 1; j++) {
           if (breaks.containsKey(next[j])) expect(got[j], breaks[next[j]], reason: '$raw -> $out');
         }
+      }
+    });
+
+    test('random edits with empty lines and mixed breaks: the text survives a write and a read (R-3)', () {
+      final rnd = Random(11);
+      const all = ['\n', '\r\n', '\r'];
+      String pick() => rnd.nextInt(3) == 0 ? '' : 'w${rnd.nextInt(4)}';
+      for (var round = 0; round < 3000; round++) {
+        final n = 1 + rnd.nextInt(8);
+        final raw = StringBuffer();
+        for (var i = 0; i < n; i++) {
+          raw.write(pick());
+          if (i < n - 1 || rnd.nextBool()) raw.write(all[rnd.nextInt(3)]);
+        }
+        final orig = decodeTextFile(b(raw.toString()))!;
+        final lines = orig.text.split('\n');
+        final next = <String>[];
+        for (final l in lines) {
+          final r = rnd.nextInt(6);
+          if (r == 0) continue;
+          next.add(r == 1 ? '' : l);
+          if (r == 2) next.add(pick());
+        }
+        if (next.isEmpty) next.add('');
+        final text = next.join('\n');
+        final out = encodeEditedTextFile(orig, text);
+        final back = decodeTextFile(out)!;
+        // A file without a final break whose text ends in an empty line is
+        // written with a break there, and reads back with it as the final one.
+        final got = back.format.finalBreak && !orig.format.finalBreak ? '${back.text}\n' : back.text;
+        expect(got, text, reason: '${jsonEncode(raw.toString())} -> ${jsonEncode(text)}');
       }
     });
 

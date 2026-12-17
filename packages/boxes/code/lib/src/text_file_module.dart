@@ -588,7 +588,15 @@ class _TextFileBoxState extends State<_TextFileBox> {
             listEquals(backBytes, written)
         ? decodeTextFile(backBytes)
         : null;
-    if (readBack == null) {
+    // The bytes must also read as the text being saved: no break sequence of
+    // the file may have merged lines. (A file without a final break, saved
+    // with an empty last line, reads back with that line's break as the final
+    // one.)
+    if (readBack == null ||
+        (readBack.text != draft &&
+            !(readBack.format.finalBreak &&
+                !loaded.format.finalBreak &&
+                '${readBack.text}\n' == draft))) {
       setState(() => _failure = textFileReadBackNotice);
       return;
     }
