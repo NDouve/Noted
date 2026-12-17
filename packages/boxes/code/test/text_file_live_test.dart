@@ -273,6 +273,24 @@ void main() {
     });
   });
 
+  group('R-2: a session ending at a read-only switch does not save', () {
+    codeTest('commit open editors, then read-only: put is never called; the draft saves on the next writable load', (t) async {
+      final (h, store) = await _typedIn(t);
+      final puts = store.puts;
+      h.c.commitOpenEditors(); // the app commits first ...
+      h.c.readOnly = true; // ... then turns the page read-only, in one block
+      await h.settle(t);
+      expect(store.puts, puts);
+      expect(h.saved.draft, contains('B'), reason: 'the draft stays in the page');
+      expect(h.c.canUndo, isTrue, reason: 'the session was one undo step');
+      // Writable again and the box loads: the draft saves.
+      final again = await TextHarness.pump(t, store: store, data: h.saved);
+      expect(again.saved.draft, isNull);
+      expect(store.puts, greaterThan(puts));
+      expect(utf8.decode(store.folder[again.saved.file.file!]!), contains('B'));
+    });
+  });
+
   group('R-5: a read belongs to its request', () {
     codeTest('back at the loaded file while another one is read: the late read is dropped', (t) async {
       final store = _SlowReadStore();

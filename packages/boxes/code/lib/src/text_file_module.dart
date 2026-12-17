@@ -786,7 +786,11 @@ class _TextFileBoxState extends State<_TextFileBox> {
           (f.finalBreak ? (crlf ? 2 : 1) : 0);
     },
     headerBuilder: (context, editor) => _header(context, editor),
-    onSessionEnded: () => unawaited(save()),
+    // After the page's own switch (it commits open editors, then turns
+    // read-only): a save then finds the page read-only and writes nothing.
+    onSessionEnded: () => scheduleMicrotask(() {
+      if (mounted) unawaited(save());
+    }),
     onOutside: _outsideChange,
     onData: (d) {
       // The header shows whose draft this is and whether there is one.
