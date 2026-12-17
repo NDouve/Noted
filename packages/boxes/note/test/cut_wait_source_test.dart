@@ -19,7 +19,85 @@ String _parameters(String source, String signature) {
   return source.substring(start, source.indexOf(') async {', start));
 }
 
+bool _ident(String c) => RegExp(r'[A-Za-z0-9_]').hasMatch(c);
+
+/// [source] without its comments and the text of its string literals, scanned
+/// left to right so a quote in a comment or a slash in a string cannot confuse
+/// it. The code in `${...}` and the name in `$name` stays; a raw string
+/// (`r'...'`) has no escapes and no interpolation.
+String stripNonCode(String source) {
+  final s = source;
+  final out = StringBuffer();
+  var i = 0;
+  while (i < s.length) {
+    final c = s[i];
+    if (s.startsWith('//', i)) {
+      while (i < s.length && s[i] != '\n') {
+        i++;
+      }
+      out.write(' ');
+      continue;
+    }
+    if (s.startsWith('/*', i)) {
+      final end = s.indexOf('*/', i + 2);
+      i = end < 0 ? s.length : end + 2;
+      out.write(' ');
+      continue;
+    }
+    final raw = c == 'r' && i + 1 < s.length && (s[i + 1] == "'" || s[i + 1] == '"') && (i == 0 || !_ident(s[i - 1]));
+    if (raw || c == "'" || c == '"') {
+      final quote = raw ? s[i + 1] : c;
+      i += raw ? 2 : 1;
+      out.write(' ');
+      while (i < s.length && s[i] != quote) {
+        if (!raw && s[i] == r'\') {
+          i += 2;
+        } else if (!raw && s[i] == r'$' && i + 1 < s.length && s[i + 1] == '{') {
+          i += 2;
+          var depth = 1;
+          out.write(' ');
+          while (i < s.length && depth > 0) {
+            if (s[i] == '{') depth++;
+            if (s[i] == '}') depth--;
+            if (depth > 0) out.write(s[i]);
+            i++;
+          }
+          out.write(' ');
+        } else if (!raw && s[i] == r'$') {
+          i++;
+          out.write(' ');
+          while (i < s.length && _ident(s[i])) {
+            out.write(s[i]);
+            i++;
+          }
+          out.write(' ');
+        } else {
+          i++;
+        }
+      }
+      i++;
+      out.write(' ');
+      continue;
+    }
+    out.write(c);
+    i++;
+  }
+  return out.toString();
+}
+
 void main() {
+  test('stripNonCode drops comments and string text but keeps what a string runs', () {
+    expect(stripNonCode(r"final a = 'cut ${_controller.text.length}';"), contains('_controller.text.length'));
+    expect(stripNonCode(r"final a = '$_controller';"), contains('_controller'));
+    expect(stripNonCode(r"""final a = "x ${f('y')} z";"""), contains("f('y')"));
+    expect(stripNonCode(r"final a = r'\' + _controller.text + 'x';"), contains('_controller.text'));
+    expect(stripNonCode(r"final a = r'$_controller';"), isNot(contains('_controller')));
+    expect(stripNonCode("final u = 'https://x.example/a'; await y;"), allOf(isNot(contains('https')), contains('await y')));
+    expect(stripNonCode('/* await */ x'), isNot(contains('await')));
+    expect(stripNonCode("// don't\nawait y"), contains('await y'));
+    expect(stripNonCode("a /* it's */ b 'c' d"), allOf(contains('a'), contains('b'), contains('d'), isNot(contains('c'))));
+  });
+
   test('the editor\'s cut waits with a weak editor and a fingerprint', () {
     final source = File('lib/src/note_module.dart').readAsStringSync();
     final p = _parameters(source, 'Future<void> _copyThenCut(');
@@ -41,12 +119,10 @@ void main() {
         expect(p, isNot(contains('String')));
         expect(p, isNot(contains('TextEditingValue')));
         // Before the wait nothing of the field is read into the frame.
-        // Comments and string literals are stripped (in one pass, so a quote in
-        // a comment or a slash in a string cannot confuse it): neither can
-        // shorten the slice.
-        final rest = source
-            .substring(start + p.length)
-            .replaceAll(RegExp(r'''//[^\n]*|/\*[\s\S]*?\*/|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"'''), ' ');
+        // Comments and the text of string literals are stripped (the code in a
+        // literal's interpolations stays): neither can shorten the slice or
+        // hide a read.
+        final rest = stripNonCode(source.substring(start + p.length));
         final body = rest.substring(0, rest.indexOf('await '));
         expect(body, isNot(contains('ontroller')), reason: 'the field is read after the wait, not before');
         expect(body, isNot(contains('.value')));
