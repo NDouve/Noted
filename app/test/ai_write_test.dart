@@ -5585,6 +5585,32 @@ void main() {
       expect(copies(dataOf(t.nb, 'ba')['text']! as String), 1);
     });
 
+    // Revision 6, rule 1 (0027): a parent the location doesn't hold, or a parent
+    // loop, ends the chain where the page tree ends it; the write is not busy.
+    for (final closed in [true, false]) {
+      test('${closed ? 'closed' : 'open'} page whose saved parent is not in the folder (an orphan): a conditional append lands', () async {
+        final t = await page(closed);
+        final read = savedRevision(t.a);
+        syncMeta(t.a, (m) => m.withParent('0000000000000000'));
+        final bytes = fileOf(t.a).readAsBytesSync();
+        final r = await append(t.nb, t.code, expect: savedRevision(t.a));
+        expectWritten(r);
+        expect(fileOf(t.a).readAsBytesSync(), isNot(bytes));
+        expect(copies(savedText(t.a)), 1);
+        expect(read, isNotEmpty);
+      });
+    }
+
+    test('closed page in a parent loop: a conditional append lands', () async {
+      final t = await page(true);
+      final other = t.nb.currentId!;
+      final read = savedRevision(t.a);
+      syncMeta(t.a, (m) => m.withParent(other));
+      syncMeta(other, (m) => m.withParent(t.a));
+      expectWritten(await append(t.nb, t.code, expect: read));
+      expect(copies(savedText(t.a)), 1);
+    });
+
     // The screen shows a conflict that sync has already resolved in the file:
     // the file decides, so the append that names the file's revision lands.
     test('open page: the screen shows a conflict the file has resolved since: an append naming the file\'s revision lands', () async {

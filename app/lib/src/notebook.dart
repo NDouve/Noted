@@ -12323,8 +12323,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The snapshot of [page], read from [text] under [loc]: its parents' saved
   // headers (nearest first), the binder file read in the same step, and the
-  // content revision of box [boxId] when the type check allows it. `busy` when a
-  // parent is missing, unreadable or loops, or the binder file can't be read.
+  // content revision of box [boxId] when the type check allows it. A parent the
+  // location doesn't hold, or a loop, ends the chain there; `busy` when a parent
+  // exists but can't be read, or the binder file can't be read.
   Future<({_AiSnap? snap, AiLinkResponse? no})> _takeSnap(String loc, NotedPage page, String text, String boxId) async {
     ({_AiSnap? snap, AiLinkResponse? no}) busy() => (snap: null, no: AiLinkResponse.error(AiLinkCode.busy));
     final chain = <PageMeta>[page.meta];
@@ -12333,9 +12334,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       final st = _storeOf(loc);
       while (parent != null) {
-        if (!seen.add(parent)) return busy();
+        // A loop ends at the first repeat, as the page tree and the server end it.
+        if (!seen.add(parent)) break;
         final at = parent;
-        final p = readPage(await _stewardPageRead(() => st.readText(at)));
+        final String parentText;
+        try {
+          parentText = await _stewardPageRead(() => st.readText(at));
+        } on Object catch (e) {
+          // A parent the location doesn't hold ends the chain there (0027: the
+          // page shows at the top level); one that exists but can't be read is busy.
+          if (await _pageFileGone(e, at)) break;
+          return busy();
+        }
+        final p = readPage(parentText);
         if (p.id != at) return busy();
         chain.add(p.meta);
         parent = p.meta.parentId;
