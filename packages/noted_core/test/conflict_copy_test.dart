@@ -775,6 +775,26 @@ void main() {
       expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
     });
 
+    test('a foreign-id collision with another box of the same version: the recorded alternative is not dropped', () {
+      const f = '{"id":"x","type":"text","x":0,"y":0,"width":5,"height":5,"text":"A"}';
+      final alt = BoxConflict.other(node: edit(box('x', 'v'), 'alt').toRaw(), at: 5);
+      final x = box('x', 'v').withConflict(alt);
+      final y = box('x', 'v').withId('y'); // x's version, without its record
+      final original = pageOf([raw(f, 'x'), y]);
+      final copy = pageOf([x]);
+      final m = mergeConflictCopy(original, copy, registry(), copyTime: 777, topOfChain: false, forRecovery: true);
+      final disk = readPage(writePage(m.page));
+      expect(
+        disk.nodes.whereType<BoxRecord>().any((n) => n.conflicts.contains(alt)),
+        isTrue,
+        reason: 'the alternative is in the file',
+      );
+      expect(verifyMerge(disk, original, copy, forRecovery: true), isNull);
+      expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
+      // Verification doesn't accept the original, which lacks the record.
+      expect(verifyMerge(original, original, copy, forRecovery: true), isNotNull);
+    });
+
     test('an unsupported type is compared byte for byte', () {
       BoxRecord u(String data) => BoxRecord.create(
         id: 'u',

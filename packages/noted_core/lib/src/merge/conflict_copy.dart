@@ -272,7 +272,12 @@ Set<CanvasNode> _heldCopyNodes(NotedPage original, NotedPage copy) {
       if (claimed.contains(i)) continue;
       final n = nodes[i];
       final same = switch (c) {
-        BoxRecord() => n is BoxRecord && heldVersion(n, c, collided: original.node(c.id) is ForeignNode) == Held.same,
+        // A box that holds the version and every alternative the copy's box
+        // recorded: otherwise skipping the copy's box would drop them.
+        BoxRecord() =>
+            n is BoxRecord &&
+            heldVersion(n, c, collided: original.node(c.id) is ForeignNode) == Held.same &&
+            c.conflicts.every(n.conflicts.contains),
         ForeignNode() => _sameModuloId(n, c),
       };
       if (!same) continue;
