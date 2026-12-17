@@ -33,7 +33,8 @@ void main() {
     final body = service.substring(start + signature.length, service.indexOf('\n  }', start));
     expect(body, isNot(contains('async')), reason: 'no async frame (or closure) holds the text');
     expect(body, isNot(contains('=>')), reason: 'no closure holds the text');
-    final calls = {for (final m in RegExp(r'([\w.]+)\s*\(').allMatches(body)) m.group(1)};
+    expect(RegExp(r'\)\s*\(').hasMatch(body), isFalse, reason: 'no call of a call result (an immediate closure)');
+    final calls = {for (final m in RegExp(r'([\w.]+)\s*(<[^()]*>)?\s*\(').allMatches(body)) m.group(1)};
     expect(calls, {'if', '_copied', 'clipboard.copy', 'Future.value'});
   });
 
