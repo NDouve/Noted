@@ -384,6 +384,30 @@ void main() {
     });
   });
 
+  group('the pass keeps the sidebar count current', () {
+    test('an outside append is counted after the next pass, with no page refresh; a pass that changes nothing tells nobody', () async {
+      await nb.refreshInbox(binderPath);
+      expect(nb.inboxCount(binderPath), 0);
+      outsideAppend(entry('2026-12-15T09:00:00Z', 'X', 'arrived outside'));
+      await nb.inboxPass(binderPath);
+      expect(nb.inboxCount(binderPath), 1);
+      var told = 0;
+      nb.addListener(() => told++);
+      await nb.inboxPass(binderPath);
+      expect(told, 0, reason: 'the file and the state are as the last read saw them');
+    });
+
+    test('the folder tick queues no second pass while one is queued or running', () async {
+      await nb.refreshInbox(binderPath);
+      final before = nb.inboxPassesQueuedForTest;
+      await Future.wait([nb.folderTickForTest(), nb.folderTickForTest(), nb.folderTickForTest()]);
+      expect(nb.inboxPassesQueuedForTest - before, 1);
+      await nb.refreshInbox(binderPath, pass: false); // waits behind the queued pass
+      await nb.folderTickForTest();
+      expect(nb.inboxPassesQueuedForTest - before, 2, reason: 'a later tick, with none running, queues one');
+    });
+  });
+
   group('R-6: the ownership rule is retained or another folder', () {
     test('a record that is not retained but belongs to another remote folder is left by sync; a retained one is too; an owned, live one is read', () async {
       final x = entry('2026-12-15T09:00:00Z', 'X', 'only in this file');

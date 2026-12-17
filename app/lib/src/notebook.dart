@@ -12389,6 +12389,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<String, Future<void>> _inboxQueue = {};
   final Map<String, DateTime> _inboxCleanedAt = {};
   final Set<String> _inboxLaunchChecked = {};
+  // The passes queued or running per binder (the folder tick queues none while
+  // one is), and what the page data was last read from (the pass refreshes the
+  // data when the files or the state moved on).
+  final Map<String, int> _inboxPassing = {};
+  final Map<String, String> _inboxSeen = {};
+
+  /// How many inbox passes were queued, for tests.
+  @visibleForTesting
+  int inboxPassesQueuedForTest = 0;
 
   /// A seam for tests: called with a step's name between two writes of a
   /// cleanup or a filing; it may throw to stop there.
@@ -24034,7 +24043,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await checkFolders();
     // The binder inbox pass (settle, create, merge copies, daily cleanup).
     for (final b in binders) {
-      if (b.available && !b.missing && !b.readOnly && b.other == null) {
+      // None while one is queued or running: a slow folder can't pile them up.
+      if (b.available && !b.missing && !b.readOnly && b.other == null && (_inboxPassing[b.path] ?? 0) == 0) {
         unawaited(inboxPass(b.path).then<void>((_) {}, onError: (Object e) => debugPrint('The inbox pass failed: $e')));
       }
     }

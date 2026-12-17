@@ -165,11 +165,33 @@ extension NotebookInbox on Notebook {
   Future<InboxPageData> refreshInbox(String binderPath, {bool pass = true}) =>
       _inboxSerial(binderPath, () async {
         if (pass) await _inboxPassNow(binderPath);
+        final seen = await _inboxSignature(binderPath);
         final data = await _inboxReadNow(binderPath);
         _inboxData[binderPath] = data;
+        _inboxSeen[binderPath] = seen;
         notifyListeners();
         return data;
       });
+
+  // What the page data depends on: the bytes of `Inbox.md` and of the binder
+  // file, and the names of the inbox files beside them.
+  Future<String> _inboxSignature(String binderPath) async {
+    final parts = <String>[];
+    try {
+      final names = <String>[
+        for (final e in Directory(binderPath).listSync(followLinks: false))
+          if (e is File) e.path.split(RegExp(r'[\\/]')).last,
+      ]..sort();
+      for (final n in names) {
+        if (n != binderFileName && inboxNameKind(n) == InboxNameKind.other) continue;
+        final r = await _read(_inboxPath(binderPath, n));
+        parts.add('$n=${r is StoredBytes ? inboxBytesHash32(r.bytes) : '-'}');
+      }
+    } on FileSystemException {
+      parts.add('gone');
+    }
+    return parts.join('|');
+  }
 
   // One inbox job of a binder at a time (the steps of B, C, D, E and F each
   // read what they are about to change, and these never interleave on one
@@ -454,7 +476,18 @@ extension NotebookInbox on Notebook {
   /// for binder [binderPath]: what a binder opening, the Inbox page opening and
   /// the daily timer run. Safe to call at any time; does nothing in a binder
   /// that can't be written.
-  Future<void> inboxPass(String binderPath) => _inboxSerial(binderPath, () => _inboxPassNow(binderPath));
+  Future<void> inboxPass(String binderPath) {
+    inboxPassesQueuedForTest++;
+    _inboxPassing[binderPath] = (_inboxPassing[binderPath] ?? 0) + 1;
+    return _inboxSerial(binderPath, () => _inboxPassNow(binderPath)).whenComplete(() {
+      final n = (_inboxPassing[binderPath] ?? 1) - 1;
+      if (n <= 0) {
+        _inboxPassing.remove(binderPath);
+      } else {
+        _inboxPassing[binderPath] = n;
+      }
+    });
+  }
 
   Future<void> _inboxPassNow(String binderPath) async {
     final s = _binders[binderPath];
@@ -478,6 +511,13 @@ extension NotebookInbox on Notebook {
       // A binder that can't be written now: the next pass tries again.
     } on FileSystemException {
       // A folder that vanished between two steps: nothing changed.
+    }
+    // An outside append, a synced copy or another device's state: the count the
+    // sidebar shows follows the files when they moved on since the last read.
+    try {
+      if (await _inboxSignature(binderPath) != _inboxSeen[binderPath]) await _inboxRefreshQuiet(binderPath);
+    } on FileSystemException {
+      // The folder vanished: the next pass reads again.
     }
   }
 
@@ -578,7 +618,9 @@ extension NotebookInbox on Notebook {
   });
 
   Future<void> _inboxRefreshQuiet(String binderPath) async {
+    final seen = await _inboxSignature(binderPath);
     _inboxData[binderPath] = await _inboxReadNow(binderPath);
+    _inboxSeen[binderPath] = seen;
     notifyListeners();
   }
 
