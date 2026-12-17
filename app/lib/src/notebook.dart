@@ -15806,6 +15806,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (taken.no != null) return taken.no!;
         final snap = taken.snap!;
         final p = _aiPrepare(snap.page, loc, c.readOnly, code, req, recheck, saved: true, snap: snap, asked: asked);
+        // A `stale` of the snapshot gate would name its revision: with typing
+        // not saved yet the answer names none (rule 3).
+        if (p.error case AiLinkError(code: AiLinkCode.stale)) return AiLinkResponse.error(AiLinkCode.stale, aiStaleText(null));
         return p.error ?? AiLinkResponse.error(AiLinkCode.stale, aiStaleText(null));
       }
       return _aiReplaceOpen(c, loc, code, req, recheck, asked);

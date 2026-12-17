@@ -5292,6 +5292,18 @@ void main() {
       expect((r as AiLinkError).code, AiLinkCode.locked);
     });
 
+    test('open page, typing not saved yet and an old revision (no entry_id): stale says to read again in a moment, no revision named', () async {
+      final t = await page(false, saveDelay: const Duration(hours: 1));
+      final read = savedRevision(t.a);
+      expectWritten(await append(t.nb, t.code, content: ' other'));
+      await t.nb.flush();
+      t.nb.current!.replaceBoxData({'ba': {'by': null, 'text': 'typed'}});
+      final r = await append(t.nb, t.code, expect: read);
+      expectStale(r);
+      expect((r as AiLinkError).message, aiStaleUnsavedText);
+      expect(aiStaleRevisionIn(r.message), isNull);
+    });
+
     test('open page, typing not saved yet and the box now asks before each write: busy with the ask text, not stale', () async {
       final t = await page(false, saveDelay: const Duration(hours: 1));
       final read = savedRevision(t.a);
