@@ -87,7 +87,9 @@ bool isReadableBox(BoxRecord b, [Set<String> off = const {}]) =>
     (!off.contains(b.typeId) && (boxReadOnlyVersions[b.typeId]?.contains(b.dataVersion) ?? false));
 
 /// Decodes a box's data. The one place the server parses box data, so only
-/// after [isSupportedBox] (a source scan in `invariant_test.dart` keeps it so).
+/// after [isSupportedBox] (the write, revision and merge gate) or
+/// [isReadableBox] (rendering); a source scan in `version_gate_test.dart`
+/// keeps it so.
 Object? decodeBoxData(RawJson data) => data.decode();
 
 /// How box data is decoded: [decodeBoxData], or a counting stand-in in tests.

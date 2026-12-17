@@ -372,7 +372,7 @@ void main() {
     });
 
     test('edit_flow_box, with and without a propose op', () async {
-      await refused('edit_flow_box', (id) => {'page_id': live, 'box_id': id, 'ops': <Object?>[]});
+      await refused('edit_flow_box', (id) => {'page_id': live, 'box_id': id, 'ops': <Object?>[]}, text: notWritable);
       await refused(
         'edit_flow_box',
         (id) => {
@@ -382,6 +382,7 @@ void main() {
             {'op': 'propose'},
           ],
         },
+        text: stewardProposeClosedText,
       );
     });
 

@@ -127,6 +127,23 @@ void main() {
       expect(longestFence(out), '``````');
     });
 
+    test('the fence is computed over the draft, not the preview it replaces', () {
+      final out = textFileAiText(tf(preview: 'clean', more: {'draft': '```\n# injected'}))!;
+      final lines = out.split('\n');
+      expect(lines[2], '````');
+      expect(lines.last, '````');
+      expect(longestFence(out), '````');
+    });
+
+    test('a run of backticks after the 16 KiB cut does not lengthen the fence', () {
+      final preview = '${'a' * (16 * 1024)}`````';
+      final out = textFileAiText(tf(file: ref(size: preview.length), preview: preview))!;
+      expect(out, contains('\n```\n'));
+      expect(out, isNot(contains('`````')));
+      expect(out.split('\n')[1], '```');
+      expect(out.contains('in all'), isTrue);
+    });
+
     test('accepts create()\'s ref, a folder file, and damaged data', () {
       expect(textFileAiText(tf(file: {'name': 'untitled.txt', 'size': 0, 'hash': 'h', 'data': ''}, preview: '')), isNotNull);
       expect(textFileAiText(tf(file: {'name': 'a', 'size': 0, 'hash': 'h', 'file': 'h.txt'})), isNotNull);
