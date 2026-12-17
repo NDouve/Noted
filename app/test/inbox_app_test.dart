@@ -273,14 +273,17 @@ void main() {
       await start();
       final e = entry('2026-12-15T09:00:00Z', 'A', 'carried');
       outsideAppend(e);
+      // A cleaning record with a key this version doesn't know, and a record with removed.
+      final cleaningJson = <String, Object?>{'from': 'a', 'to': 'b', 'k': {hashOf(e): 1}, 'removedTo': {hashOf(e): 2}, 'at': '2026-01-01T00:00:00Z', 'future': {'x': [1, 2]}};
+      final recordJson = <String, Object?>{'status': 'dismissed', 'n': 1, 'removed': 1, 'at': '2026-01-01T00:00:00Z', 'future': 'kept'};
       final base = Binder.parse(binderFile().readAsStringSync());
       binderFile().writeAsStringSync(
         base
             .withInboxState(
               base.inboxState.merge(
                 InboxState.read({
-                  'entries': {hashOf(e): {'status': 'dismissed', 'n': 1, 'removed': 1, 'at': '2026-01-01T00:00:00Z'}},
-                  'cleaning': {'dev-x': {'from': 'a', 'to': 'b', 'k': {hashOf(e): 1}, 'removedTo': {hashOf(e): 2}, 'at': '2026-01-01T00:00:00Z'}},
+                  'entries': {hashOf(e): recordJson},
+                  'cleaning': {'dev-x': cleaningJson},
                 }),
               ),
             )
@@ -290,6 +293,12 @@ void main() {
       await nb.inboxPass(binderPath);
       expect(state().record(hashOf(e))!.removed, 1);
       expect(state().cleaning.keys, ['dev-x']);
+      Map<String, Object?> json() => (jsonDecode(jsonEncode(state().toJson())) as Map).cast();
+      expect(((json()['cleaning']! as Map)['dev-x']), cleaningJson, reason: 'the cleaning record comes back as it was, the unknown key too');
+      final rec = ((json()['entries']! as Map)[hashOf(e)]! as Map).cast<String, Object?>();
+      expect(rec['removed'], 1);
+      expect(rec['future'], 'kept', reason: 'an unknown key of a record');
+      expect(rec['n'], greaterThanOrEqualTo(1));
     });
   });
 
