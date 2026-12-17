@@ -1433,11 +1433,20 @@ void main() {
         await settle();
         await service.setAskBeforeWrite('ba', turnOn);
         h.hold.complete();
-        expect((await a).ok && (await b).ok, isTrue);
-        // On: only B is asked (A came before the change). Off: only A is.
+        final ra = await a;
+        final rb = await b;
+        expect(rb.ok, isTrue);
+        if (turnOn) {
+          // A was decided before the change: it is not written unasked (0264,
+          // rule 4); it answers busy and B, decided after, is asked.
+          expect(ra.ok, isFalse);
+          expect((ra as AiLinkError).message, aiAskChangedText);
+        } else {
+          expect(ra.ok, isTrue);
+        }
         expect(asked.where((r) => r.perWrite).map((r) => r.preview), [turnOn ? 'Add: B' : 'Replace with: A']);
         await t.nb.open(t.a);
-        expect(dataOf(t.nb, 'ba')['text'], 'AB');
+        expect(dataOf(t.nb, 'ba')['text'], turnOn ? 'warm upB' : 'AB');
       });
     }
 
@@ -4654,17 +4663,17 @@ void main() {
         expect((page.node('ba')! as BoxRecord).snapshotText, 'ai text');
       });
 
-      test('the box is moved before the replace is published: stale, the move stays', () async {
+      test('the box is moved before the replace is published: the move is not a difference (0264, rule 3), both stay', () async {
         final t = await openTwo();
         t.store.pauseBeforeWrite = () async => t.nb.current!.requestBounds('ba', const Bounds(300, 300, 200, 80));
         final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
-        expectStale(r);
+        expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
         final ba = (await reloaded(t.nb, t.a)).node('ba')! as BoxRecord;
         expect(ba.bounds, const Bounds(300, 300, 200, 80));
-        expect(ba.snapshotText, 'old');
+        expect(ba.snapshotText, 'ai text');
       });
 
-      test('AI boxes are disallowed in Page settings while the replace waits: refused, nothing written', () async {
+      test('AI boxes are disallowed in Page settings while the replace waits: the unsaved restriction is a difference, stale, nothing written', () async {
         final t = await openTwo();
         t.store.pauseBeforeWrite = () async {
           final c = t.nb.current!;
@@ -4672,7 +4681,7 @@ void main() {
         };
         final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
         expect(r, isA<AiLinkError>());
-        expect((r as AiLinkError).code, AiLinkCode.notWritable);
+        expect((r as AiLinkError).code, AiLinkCode.stale);
         await t.nb.flush();
         expect(writePage(t.nb.current!.page), isNot(contains('ai text')));
         expect(fileOf(t.a).readAsStringSync(), isNot(contains('ai text')));
@@ -5311,7 +5320,7 @@ void main() {
     // answer must not say that nothing was changed.
     for (final gone in [true, false]) {
       for (final id in ['e1', null]) {
-        test('closed page: a conditional append whose publish fails after the replace, with the folder ${gone ? 'gone' : 'still there'}${id == null ? ' (no entry_id)' : ''}: unsure, ${id == null ? '' : 'the try stays unfinished, and the retry with the same entry_id writes nothing twice'}', () async {
+        test('closed page: a conditional append whose publish fails after the replace, with the folder ${gone ? 'gone' : 'still there'}${id == null ? ' (no entry_id)' : ''}: ${gone ? 'unsure' : 'landed'}, ${id == null ? '' : 'the try stays unfinished, and the retry with the same entry_id writes nothing twice'}', () async {
           final store = _SyncingStore(pages);
           final t = await page(true, store: store);
           final read = savedRevision(t.a);
@@ -5324,6 +5333,13 @@ void main() {
 
           final r = await append(t.nb, t.code, id: id, expect: read);
 
+          if (!gone) {
+            // The file is read back and holds the candidate: landed (0264, rule 6).
+            expectWritten(r);
+            expect(copies(savedText(t.a)), 1);
+            if (id != null) expect(states(), ['started', 'landed']);
+            return;
+          }
           expect(r, isA<AiLinkError>());
           expect((r as AiLinkError).code, AiLinkCode.saveFailed);
           expect(r.message, id == null ? aiReplaceUnsureText : aiEntryUnsureText);

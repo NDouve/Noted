@@ -404,8 +404,10 @@ abstract interface class AiLinkHost {
   /// (0239): the record, on its own page, whose settings list it (B5), with
   /// the tombstones of that box and its conflict versions. Null if no such
   /// record is found (a copy grants nothing). Looks at the open page as it is
-  /// now, else at saved pages.
-  Future<DocCodeHit?> aiFindCode(String codeId);
+  /// now, else at saved pages. With [persisted], the saved pages only, the open
+  /// one read from its file, never the screen (a write that names a revision is
+  /// judged on the saved file, so its Ask is read there too).
+  Future<DocCodeHit?> aiFindCode(String codeId, {bool persisted = false});
 
   /// Why the box's record refuses [code], an older build's code for a box, as
   /// it is now (the record governs; a legacy row can only be more
@@ -421,8 +423,9 @@ abstract interface class AiLinkHost {
 
   /// Whether the settings of [code]'s box on [pageId], the one page (the open
   /// page if it is), list [code] bound and ask before each write. False if
-  /// they don't, or the page can't be read. Never looks at another page.
-  Future<bool> aiLegacyCodeAsks(AiCode code, String pageId);
+  /// they don't, or the page can't be read. Never looks at another page. With
+  /// [persisted], the open page is read from its file, never the screen.
+  Future<bool> aiLegacyCodeAsks(AiCode code, String pageId, {bool persisted = false});
 
   /// The binder steward box whose codes list the Organize code [codeId],
   /// bound to that box and binder (B5), with its page and binder title; null
@@ -1537,17 +1540,19 @@ class AiLinkAuthority {
   AiWriterPermission _permission(AiCode code, String box, DocCodeHit? hit) =>
       hit != null ? hit.access.writerPermission : service.store.writerPermission(box);
 
-  // Whether every write to [box] asks first, as it is now (0108).
-  Future<bool> _askBefore(AiCode code, String box) async {
+  // Whether every write to [box] asks first, as it is now (0108). [persisted]:
+  // the settings are read from the saved files, never the screen (a write that
+  // names a revision is judged on the saved file).
+  Future<bool> _askBefore(AiCode code, String box, {bool persisted = false}) async {
     if (!isDocumentCode(code)) {
       if (service.store.askBeforeWrite(box)) return true;
       // An unmarked migrated code (a crash before the mark): the box's
       // settings list it, so they may ask too; either one asking asks.
       final page = code.target.page;
-      return page != null && await host.aiLegacyCodeAsks(code, page);
+      return page != null && await host.aiLegacyCodeAsks(code, page, persisted: persisted);
     }
     try {
-      final hit = await host.aiFindCode(code.id);
+      final hit = await host.aiFindCode(code.id, persisted: persisted);
       return hit?.access.askBeforeWrite ?? true;
     } on AiLookupBusy {
       return true; // the write is refused busy; the safe side meanwhile
@@ -2055,7 +2060,8 @@ class AiLinkAuthority {
     // One question per code: an earlier write of this code is being asked. Read
     // here only to turn a write away at once; whether to ask is read again after
     // the wait.
-    if (await _askBefore(code, req.box) && _askingAhead(ticket)) {
+    final persisted = req.expectRevision != null;
+    if (await _askBefore(code, req.box, persisted: persisted) && _askingAhead(ticket)) {
       return AiLinkResponse.error(AiLinkCode.busy);
     }
     // Wait for the writes ahead, up to the deadline.
@@ -2073,7 +2079,7 @@ class AiLinkAuthority {
     // Nobody is waiting for the answer: nothing else happens.
     if (!open()) return AiLinkResponse.error(AiLinkCode.busy);
     // The setting as it is now, after the wait (0108).
-    final ask = await _askBefore(code, req.box);
+    final ask = await _askBefore(code, req.box, persisted: persisted);
     return host.aiWriteBox(
       req,
       code,
