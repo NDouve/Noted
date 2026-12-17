@@ -195,6 +195,10 @@ RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
   // a new object, so identity can't be asked later).
   final loser = identical(r, o) ? c : o;
   r = withStickySeal(r, loser);
+  // A losing version whose seal the kept box doesn't carry can't be accounted
+  // for by the kept box (verification wants the seal too): it is recorded.
+  final loserSeal = loser.noted['seal'];
+  if (!isConflict && loserSeal != null && r.noted['seal']?.text != loserSeal.text) isConflict = true;
 
   // Conflicts already recorded on either side are all kept.
   final want = <BoxConflict>[...r.conflicts];
@@ -269,12 +273,12 @@ Set<CanvasNode> _heldCopyNodes(NotedPage original, NotedPage copy) {
       if (_pairedAt(nodes[i], copyById)) i,
   };
   final held = Set<CanvasNode>.identity();
-  bool find(CanvasNode c) {
+  bool find(CanvasNode c, {bool collided = false}) {
     for (var i = 0; i < nodes.length; i++) {
       if (claimed.contains(i)) continue;
       final n = nodes[i];
       final same = switch (c) {
-        BoxRecord() => n is BoxRecord && sameBoxVersion(n, c),
+        BoxRecord() => n is BoxRecord && _sameHeldVersion(n, c, collided: collided),
         ForeignNode() => _sameModuloId(n, c),
       };
       if (!same) continue;
@@ -287,7 +291,7 @@ Set<CanvasNode> _heldCopyNodes(NotedPage original, NotedPage copy) {
   for (final o in nodes) {
     final c = copyById[o.id];
     if (c == null || o is BoxRecord || o.toRaw() == c.toRaw()) continue;
-    if (find(c)) held.add(c);
+    if (find(c, collided: true)) held.add(c);
   }
   for (final c in copy.nodes) {
     if (originalIds.contains(c.id) || c is! ForeignNode || !_synthetic(c)) continue;
@@ -395,7 +399,7 @@ String? verifyConflictCopyMerge(
   for (final byRev in [true, false]) {
     for (final c in boxes) {
       if ((c.rev != null) != byRev) continue;
-      if (!take((d) => d is BoxRecord && _sameHeldVersion(d, c))) lacking.add(c);
+      if (!take((d) => d is BoxRecord && _sameHeldVersion(d, c, collided: originalById[c.id] is ForeignNode))) lacking.add(c);
     }
   }
   for (final c in lacking) {
@@ -471,8 +475,8 @@ String? consumedCopyHeld(
   // box's own records and landed marker on the kept box there, while the exact
   // version may sit under the new id.
   String? holds(BoxRecord c, BoxRecord d, {BoxRecord? alt}) {
-    final same = _sameHeldVersion(d, c);
-    final derived = _derivedFrom(d, c) && _sealKept(d, c);
+    final same = _sameHeldVersion(d, c, collided: onDisk.node(c.id) is ForeignNode);
+    final derived = _derivedFrom(d, c) && _sealKept(d, c, collided: onDisk.node(c.id) is ForeignNode);
     final recorded = d.conflicts.any((k) => k.node == _recordedForm(c, false) || k.node == _recordedForm(c, true));
     if (!same && !derived && !recorded) return 'box ${c.id} holds an older version';
     for (final x in c.conflicts) {
@@ -525,9 +529,9 @@ String? consumedCopyHeld(
         (d) =>
             d is BoxRecord &&
             switch (pass) {
-              0 => _sameHeldVersion(d, c),
+              0 => _sameHeldVersion(d, c, collided: onDisk.node(c.id) is ForeignNode),
               1 => d.rev == c.rev,
-              _ => sameBoxContent(d, c) && (!strict || _sealKept(d, c)),
+              _ => sameBoxContent(d, c) && (!strict || _sealKept(d, c, collided: onDisk.node(c.id) is ForeignNode)),
             },
       );
       if (i != null) claimedAt[c] = i;
@@ -570,14 +574,16 @@ bool sameBoxVersion(BoxRecord a, BoxRecord b) =>
 /// Whether [d] carries [c]'s seal as stored, or [c] carries none. A box that
 /// carries a seal (certified or not) is held only with an equal seal: an
 /// unsealed box, or one sealed otherwise, with the same revision and content is
-/// not the certified version.
-bool _sealKept(BoxRecord d, BoxRecord c) {
+/// not the certified version. A seal that names another id certifies nothing
+/// ([BoxRecord.isSealed]), so [d] must be sealed exactly when [c] is.
+bool _sealKept(BoxRecord d, BoxRecord c, {bool collided = false}) {
   final s = c.noted['seal'];
-  return s == null || d.noted['seal']?.text == s.text;
+  return s == null || (d.noted['seal']?.text == s.text && (collided || d.isSealed == c.isSealed));
 }
 
 /// [sameBoxVersion] and the seal rule ([_sealKept]).
-bool _sameHeldVersion(BoxRecord d, BoxRecord c) => sameBoxVersion(d, c) && _sealKept(d, c);
+bool _sameHeldVersion(BoxRecord d, BoxRecord c, {bool collided = false}) =>
+    sameBoxVersion(d, c) && _sealKept(d, c, collided: collided);
 
 /// Whether [x] was edited from [m]'s version. Never for a sealed [m]: a later
 /// rev on a sealed box is "changed after sealing", not a newer version that

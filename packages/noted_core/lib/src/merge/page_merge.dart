@@ -87,7 +87,7 @@ PageMerge mergePage(
       continue;
     }
     if (m is BoxRecord && t is BoxRecord && (b == null || b is BoxRecord)) {
-      final (node, isConflict) = _mergeBox(b as BoxRecord?, m, t, codecs, theirsTime);
+      final (node, isConflict) = _mergeBox(b as BoxRecord?, m, t, codecs, theirsTime, mine.nodes.whereType<BoxRecord>());
       out.add(node);
       if (isConflict) conflicted.add(m.id);
       continue;
@@ -192,6 +192,7 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   BoxRecord t,
   CodecRegistry codecs,
   int theirsTime,
+  Iterable<BoxRecord> boxesHere,
 ) {
   if (m.toRaw() == t.toRaw()) return (m, false);
 
@@ -294,21 +295,39 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     // chooses again. An ordered union without repeats, and no record of the
     // box's own version (it is already kept).
     final own = r.withoutConflicts();
-    bool isOwn(BoxConflict c) {
+    BoxRecord? read(BoxConflict c) {
       final node = c.node;
-      if (c.deleted || node == null || !node.isObject) return false;
-      if (node == own.toRaw()) return true;
+      if (c.deleted || node == null || !node.isObject) return null;
       try {
-        final x = BoxRecord.tryRead(RawObject.parse(node.text), node);
-        return x != null && sameBoxVersion(x, own) && x.noted['seal']?.text == own.noted['seal']?.text;
+        return BoxRecord.tryRead(RawObject.parse(node.text), node);
       } on FormatException {
-        return false;
+        return null;
       }
+    }
+
+    // A record that is the displayed version loses nothing when dropped, unless
+    // it records another version itself.
+    bool isOwn(BoxConflict c) {
+      if (c.node == own.toRaw()) return true;
+      final x = read(c);
+      return x != null &&
+          x.conflicts.isEmpty &&
+          sameBoxVersion(x, own) &&
+          x.noted['seal']?.text == own.noted['seal']?.text;
+    }
+
+    // A version this side placed as a box of its own (Place both) is on the
+    // page: restoring its record would make it twice.
+    bool placed(BoxConflict c) {
+      final x = read(c);
+      return x != null && boxesHere.any((b) => b.id != r.id && sameBoxVersion(b, x));
     }
 
     want = [];
     for (final c in [...mc, ...bc, ...tc]) {
-      if (!want.contains(c) && !isOwn(c)) want.add(c);
+      if (want.contains(c) || isOwn(c)) continue;
+      if (!mc.contains(c) && placed(c)) continue;
+      want.add(c);
     }
   } else if (_sameList(tc, bc)) {
     want = mc;

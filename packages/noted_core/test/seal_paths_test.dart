@@ -219,8 +219,42 @@ void main() {
       final copy = _page([_sealed()]);
       expect(consumedCopyHeld(_page([stripped]), copy, topOfChain: true), isNotNull);
       expect(consumedCopyHeld(_page([stripped.withId('n')]), copy, topOfChain: true), isNotNull);
-      expect(consumedCopyHeld(_page([_sealed().withId('n')]), copy, topOfChain: true), isNull);
+      expect(consumedCopyHeld(_page([_sealed().withId('n')]), copy, topOfChain: true), isNotNull);
       expect(verifyConflictCopyMerge(_page([stripped]), _page([_edited()]), copy, topOfChain: true), isNotNull);
+    });
+
+    // Codex run-diff round 1: a seal that names another id no longer certifies.
+    test('a box that kept the seal but took another id is not sealed, so it does not hold the sealed box', () {
+      final copy = _page([_sealed()]);
+      final moved = _sealed().withId('n');
+      expect(moved.isSealed, isFalse);
+      expect(consumedCopyHeld(_page([moved]), copy, topOfChain: true), isNotNull);
+    });
+
+    test('a node foreign to Noted at the box\'s id and an unsealed twin: the certified box is still added', () {
+      final foreign = readNode(
+        const RawJson.trusted('{"id":"s","type":"text","x":0,"y":0,"width":5,"height":5,"text":"A"}'),
+        fallbackId: 's',
+      );
+      final twin = _node('y', rev: 's1', label: '"snapshot"'); // s1's revision and content, no seal
+      final original = _page([foreign, twin]);
+      final copy = _page([_sealed()]);
+      final m = mergeConflictCopy(original, copy, _codecs(), copyTime: 5, topOfChain: true);
+      expect(m.page.nodes.whereType<BoxRecord>().where((b) => b.noted['seal']?.text == _sealS1), hasLength(1), reason: 'the sealed box is kept, under a new id');
+      expect(verifyConflictCopyMerge(readPage(writePage(m.page)), original, copy, topOfChain: true), isNull);
+      // The page without it does not pass.
+      expect(verifyConflictCopyMerge(original, original, copy, topOfChain: true), isNotNull);
+    });
+
+    test('the same revision, data and snapshot with two different seals: the other sealed version is recorded', () {
+      const other = '{"box":"s","rev":"s1","at":2000,"by":"steward","reason":"Other"}';
+      final mine = _sealed();
+      final theirs = _node('s', rev: 's1', seal: other, label: '"snapshot"');
+      final m = mergeConflictCopy(_page([mine]), _page([theirs]), _codecs(), copyTime: 5, topOfChain: true);
+      final s = _box(m.page, 's');
+      expect(_seal(s), _sealS1);
+      expect(s.conflicts, hasLength(1), reason: 'the version with the other seal is recorded');
+      expect(verifyConflictCopyMerge(readPage(writePage(m.page)), _page([mine]), _page([theirs]), topOfChain: true), isNull);
     });
   });
 

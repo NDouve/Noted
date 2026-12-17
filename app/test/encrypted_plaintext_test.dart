@@ -226,6 +226,17 @@ void main() {
     check('gated keep, page', writePage(c.page));
     access.lockAllNow();
     await t.pumpAndSettle();
+    // Undo and redo of the keep itself, locked: the conflict leaves and comes
+    // back with nothing but ciphertext in the page.
+    expect(c.canUndo, isTrue);
+    c.undo();
+    await t.pump();
+    expect(c.hasConflicts, isTrue, reason: 'Undo brings the recorded version back');
+    check('gated keep undone, page', writePage(c.page));
+    c.redo();
+    await t.pump();
+    expect(c.hasConflicts, isFalse, reason: 'Redo settles it again');
+    check('gated keep redone, page', writePage(c.page));
     await openPrompt();
     final atPrompt = c.page.node(box.id)! as BoxRecord;
     final replaced = BoxRecord.create(

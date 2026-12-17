@@ -497,6 +497,27 @@ void main() {
         expect(conflictsOf(r.page), [cs]);
       });
 
+      // Codex run-diff round 1, R-1: the record equal to the displayed version
+      // records another version itself; dropping it would lose that one.
+      test('theirs is the recorded version, which records another one: that record stays', () {
+        final nested = box('b', 'test.plain', 'nested', rev: 'r-nested');
+        final bWithC = recorded.withConflict(BoxConflict.other(node: nested.toRaw(), at: 4));
+        final cb = BoxConflict.other(node: bWithC.toRaw(), at: 5);
+        final d = BoxConflict.other(node: box('b', 'test.plain', 'd', rev: 'r-d').toRaw(), at: 6);
+        final r = merge(pageOf([plain.withConflicts([d, cb])]), pageOf([plain.withConflicts([cb])]), pageOf([recorded]));
+        expect(dataOf(r.page.node('b')), 'recorded');
+        expect(conflictsOf(r.page), [cb, d], reason: 'the nested version is still recorded');
+      });
+
+      // R-3: Place both put the version into a box of its own.
+      test('the record was placed as a box of its own here: it is not restored', () {
+        final placed = recorded.withId('p');
+        final r = merge(withC, pageOf([plain, placed]), pageOf([replaced.withConflict(c)]));
+        expect(dataOf(r.page.node('b')), 'replaced');
+        expect(conflictsOf(r.page), isEmpty);
+        expect(r.page.node('p'), isNotNull);
+      });
+
       test('theirs unchanged: the removed record stays removed', () {
         final r = merge(withC, settled, withC);
         expect(dataOf(r.page.node('b')), 'two');

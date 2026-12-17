@@ -210,6 +210,7 @@ void main() {
           });
           gate.complete(true);
           await t.pumpAndSettle();
+          expect(controller.hasConflicts, isTrue, reason: 'nothing settled on the open page controller');
           await t.runAsync(() async {
             expect(recorded(readAlpha()), conflict, reason: 'the file keeps both versions');
           });
