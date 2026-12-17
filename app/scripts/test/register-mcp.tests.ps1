@@ -20,6 +20,9 @@
 $scripts = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'ScratchGuard.ps1')
 $script:realBefore = Get-RealTargetSnapshot
+# For the last Describe: no program this run started may have left a Windows
+# dialog event naming a scratch path.
+$script:suiteStart = Get-Date
 
 
 function New-Exe([string]$Path, [string]$Content) {
@@ -54,7 +57,7 @@ foreach ($name in 'mcp-install.ps1') {
   Describe "Install-McpServer in $name" {
     BeforeEach {
       $ErrorActionPreference = 'Stop'  # as the scripts run
-      Import-ScriptFunction (Join-Path $scripts $name) 'Get-McpServerVersion', 'Install-McpServer'
+      Import-ScriptFunction (Join-Path $scripts $name) 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess', 'Install-McpServer'
       $script:InstallHook = $null
       $global:TestHeld = @()
       $script:procs = @()
@@ -716,7 +719,7 @@ Describe 'Install-McpServer killed between steps' {
 param([string]$Guard, [string]$Script, [string]$Source, [string]$Local, [string]$Probe, [string]$Version, [string]$Marker)
 $ErrorActionPreference = 'Stop'
 . $Guard
-Import-ScriptFunction $Script 'Get-McpServerVersion', 'Install-McpServer'
+Import-ScriptFunction $Script 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess', 'Install-McpServer'
 $global:InstallHook = { param($s) if ($s -eq $env:NOTED_TEST_KILL_AT) { Stop-Process -Id $PID -Force } }
 Install-McpServer $Source $Local -ExpectVersion $Version -LockWait 0 -ProbeRoot $Probe -ProbeTimeout 5 | Out-Null
 # Only reached when the install was not killed.
@@ -725,7 +728,7 @@ Set-Content -LiteralPath $Marker 'returned'
 
   BeforeEach {
     $ErrorActionPreference = 'Stop'
-    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Install-McpServer'
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess', 'Install-McpServer'
     $script:root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $script:local = Join-Path $script:root 'local'
     $script:mcp = Join-Path $script:local 'Noted\mcp'
@@ -793,7 +796,7 @@ Describe 'Install-McpServer is defined once, in mcp-install.ps1 (R-6)' {
   }
 
   It 'reads the probe answer with ConvertFrom-Json, which Windows PowerShell and PowerShell 7 both have (R-2)' {
-    $t = Get-ScriptFunctionText (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion'
+    $t = Get-ScriptFunctionText (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess'
     $t | Should Match 'ConvertFrom-Json'
     $t | Should Not Match 'JavaScriptSerializer|System\.Web'
   }
@@ -812,17 +815,18 @@ Describe 'the probe isolates the server from everything real (R-7)' {
       @{ n = 'APPDATA'; cut = '$psi.EnvironmentVariables[''APPDATA''] = $EmptyDir' },
       @{ n = 'LOCALAPPDATA'; cut = '$psi.EnvironmentVariables[''LOCALAPPDATA''] = $EmptyDir' })) {
     It "fails when the probe leaves out $($case.n)" {
-      $text = Get-ScriptFunctionText (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion'
+      $text = Get-ScriptFunctionText (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess'
       $mut = $text.Replace($case.cut, '').Replace('function Get-McpServerVersion', 'function Get-McpServerVersionCut')
       $mut | Should Not Be ($text.Replace('function Get-McpServerVersion', 'function Get-McpServerVersionCut'))
       $f = Join-Path $TestDrive "cut-$([guid]::NewGuid().ToString('N')).ps1"
       [IO.File]::WriteAllText($f, $mut)
       Import-ScriptFunction $f 'Get-McpServerVersionCut'
+      Initialize-Launcher
       (Get-McpServerVersionCut $fake (Join-Path $TestDrive "e$([guid]::NewGuid().ToString('N'))") 3).Ok | Should Be $false
     }
   }
   It 'answers when the probe is whole' {
-    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion'
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess'
     (Get-McpServerVersion $fake (Join-Path $TestDrive "e$([guid]::NewGuid().ToString('N'))") 5).Ok | Should Be $true
   }
 }
@@ -1740,7 +1744,7 @@ Describe 'package-windows.ps1' {
     $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
     $built = Join-Path $script:app 'build\package\Noted\noted_mcp.exe'
     (Get-FileHash $dest).Hash | Should Be (Get-FileHash $built).Hash
-    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion'
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess'
     $r = Get-McpServerVersion $dest (Join-Path $script:app 'probe') 5
     $r.Ok | Should Be $true
     $r.Version | Should Be '0.7.0'
@@ -1883,7 +1887,7 @@ Describe 'package-windows.ps1' {
     $exe = Join-Path $script:release 'noted.exe'
     $h = Hold $exe
     try { Run-Pkg | Out-Null } finally { $h.Dispose() }
-    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion'
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess'
     (Get-McpServerVersion (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') (Join-Path $script:app 'probe') 5).Version | Should Be '0.8.0'
     $adds = @($global:GitCalls | Where-Object { $_ -match ' worktree add --detach ' })
     $adds.Count | Should Be 1
@@ -2223,6 +2227,158 @@ Describe 'the real targets' {
   }
 }
 
+Describe 'a file that is not a program image is never started' {
+  # Nothing here starts a bad file: the check is asked, or the launcher is
+  # replaced by a stub that records what it was handed. Planted files are
+  # kept as images with one header field wrong, or as text, and are only read.
+  BeforeEach {
+    $ErrorActionPreference = 'Stop'
+    Initialize-Launcher
+    $script:dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    $script:good = Join-Path $script:dir 'good\noted_mcp.exe'
+    New-FakeMcpServer $script:good '0.1' 'guard'
+  }
+  AfterEach {
+    Remove-Item function:\global:Start-CheckedProcess -Force -ErrorAction SilentlyContinue
+    Remove-Variable StubStarts -Scope Global -ErrorAction SilentlyContinue
+    Initialize-Launcher
+  }
+
+  # A copy of the good fake with bytes changed at $Offset (from the start of
+  # the file, or from the PE header when $FromPe).
+  function New-Patched([byte[]]$Bytes, [int]$Offset, [switch]$FromPe) {
+    $copy = Join-Path $script:dir ([guid]::NewGuid().ToString('N') + '\noted_mcp.exe')
+    New-Item -ItemType Directory -Force (Split-Path -Parent $copy) | Out-Null
+    $all = [IO.File]::ReadAllBytes($script:good)
+    if ($FromPe) { $Offset += [BitConverter]::ToInt32($all, 0x3C) }
+    for ($i = 0; $i -lt $Bytes.Length; $i++) { $all[$Offset + $i] = $Bytes[$i] }
+    [IO.File]::WriteAllBytes($copy, $all)
+    $copy
+  }
+  function New-Planted([byte[]]$Bytes) {
+    $copy = Join-Path $script:dir ([guid]::NewGuid().ToString('N') + '\noted_mcp.exe')
+    New-Item -ItemType Directory -Force (Split-Path -Parent $copy) | Out-Null
+    [IO.File]::WriteAllBytes($copy, $Bytes)
+    $copy
+  }
+  function Get-OsIsArm64 { ([string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture) -eq 'Arm64' }
+
+  It 'accepts a real fake server (the control for every refusal below)' {
+    $r = Test-RunnableImage $script:good
+    $r.Ok | Should Be $true
+  }
+
+  foreach ($case in @(
+      @{ n = 'a text file'; error = 'no MZ header'; bytes = [Text.Encoding]::ASCII.GetBytes('competing bytes, long enough to pass the length check, so it is the header that is refused') },
+      @{ n = 'a one-byte file'; error = 'too short'; bytes = [byte[]](0x78) },
+      @{ n = 'an empty file'; error = 'too short'; bytes = [byte[]]@() },
+      @{ n = 'MZ and nothing else'; error = 'too short'; bytes = [byte[]](0x4D, 0x5A) })) {
+    It "refuses $($case.n)" {
+      $f = New-Planted $case.bytes
+      $r = Test-RunnableImage $f
+      $r.Ok | Should Be $false
+      $r.Error | Should Match $case.error
+    }
+  }
+
+  It 'refuses an image whose e_lfanew points outside the file' {
+    $f = New-Patched ([byte[]](0xFF, 0xFF, 0xFF, 0x7F)) 0x3C
+    $r = Test-RunnableImage $f
+    $r.Ok | Should Be $false
+    $r.Error | Should Match 'outside the file'
+  }
+  It 'refuses an image with no PE signature' {
+    $f = New-Patched ([byte[]](0x58, 0x58)) 0 -FromPe
+    $r = Test-RunnableImage $f
+    $r.Ok | Should Be $false
+    $r.Error | Should Match 'no PE signature'
+  }
+  It 'refuses a 32-bit (I386) image' {
+    $f = New-Patched ([byte[]](0x4C, 0x01)) 4 -FromPe
+    $r = Test-RunnableImage $f
+    $r.Ok | Should Be $false
+    $r.Error | Should Match 'machine 0x014C'
+  }
+  It 'refuses an image for the other 64-bit architecture' {
+    # ARM64 on x64 (on an ARM64 OS, AMD64 is accepted, so the test is the one
+    # for an image of neither architecture, IA64).
+    $m = if (Get-OsIsArm64) { [byte[]](0x00, 0x02) } else { [byte[]](0x64, 0xAA) }
+    $f = New-Patched $m 4 -FromPe
+    $r = Test-RunnableImage $f
+    $r.Ok | Should Be $false
+    $r.Error | Should Match 'machine'
+  }
+  It 'refuses a DLL' {
+    $f = New-Patched ([byte[]](0x22, 0x20)) 22 -FromPe
+    $r = Test-RunnableImage $f
+    $r.Ok | Should Be $false
+    $r.Error | Should Match 'not an executable'
+  }
+  It 'refuses an image with a PE32 optional header' {
+    $f = New-Patched ([byte[]](0x0B, 0x01)) 24 -FromPe
+    $r = Test-RunnableImage $f
+    $r.Ok | Should Be $false
+    $r.Error | Should Match 'PE32\+'
+  }
+  It 'refuses a file it cannot read' {
+    $r = Test-RunnableImage (Join-Path $script:dir 'nothing-here.exe')
+    $r.Ok | Should Be $false
+    $r.Error | Should Match 'cannot read'
+  }
+
+  It 'Get-McpServerVersion starts nothing for a text-filled exe, and says it is not a Noted server executable' {
+    $global:StubStarts = @()
+    function global:Start-CheckedProcess { $global:StubStarts += $args[0].FileName; throw 'stubbed start' }
+    $text = New-Planted ([Text.Encoding]::ASCII.GetBytes('competing bytes, long enough to pass the length check, so it is the header that is refused'))
+    $r = Get-McpServerVersion $text (Join-Path $script:dir 'probe1') 3
+    $r.Ok | Should Be $false
+    $r.Error | Should Match 'not a Noted server executable'
+    @($global:StubStarts).Count | Should Be 0
+    # The control: the stub does see a start of a real image, so the empty list above means something.
+    $r = Get-McpServerVersion $script:good (Join-Path $script:dir 'probe2') 3
+    $r.Ok | Should Be $false
+    @($global:StubStarts).Count | Should Be 1
+    $global:StubStarts[0] | Should Be $script:good
+  }
+  It 'Start-CheckedProcess refuses a text-filled exe by throwing, before CreateProcess' {
+    $text = New-Planted ([Text.Encoding]::ASCII.GetBytes('x'))
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $text
+    $psi.UseShellExecute = $false
+    { Start-CheckedProcess $psi } | Should Throw 'refusing to start'
+  }
+  It 'Start-ScratchExe refuses a text-filled exe by throwing' {
+    $text = New-Planted ([Text.Encoding]::ASCII.GetBytes('x'))
+    { Start-ScratchExe $text } | Should Throw 'refusing to start'
+  }
+  It 'Start-ScratchExe refuses an exe outside the temp folder, even a real image' {
+    $real = Join-Path $env:SystemRoot 'System32\whoami.exe'
+    { Start-ScratchExe $real } | Should Throw 'outside the temp folder'
+  }
+
+  It 'starts the child with the error mode 0x8003 inherited, and puts the old mode back' {
+    $r = Get-LaunchedErrorMode $script:good
+    ($r.Child -band 0x8003) | Should Be 0x8003
+    $r.After | Should Be $r.Before
+  }
+}
+
+Describe 'the dialog events of a run' {
+  It 'finds a Wow64 1109 and an Application Popup event that name a scratch path, and no other' {
+    $root = Join-Path ([IO.Path]::GetTempPath()) 'noted-dialog-scratch'
+    $events = @(
+      (New-Object PSObject -Property @{ Message = "The application $root\x\noted_mcp.exe could not be started" }),
+      (New-Object PSObject -Property @{ Message = "The application $($root.ToUpper())\y.exe could not be started" }),
+      (New-Object PSObject -Property @{ Message = 'The application C:\Program Files\Other\other.exe could not be started' }))
+    $q = { param($since) $events }.GetNewClosure()
+    @(Get-DialogEvent (Get-Date) @($root) $q).Count | Should Be 2
+    @(Get-DialogEvent (Get-Date) @() $q).Count | Should Be 0
+  }
+  It 'reads the real logs without failing' {
+    { Get-DialogEvent (Get-Date).AddSeconds(-1) @([IO.Path]::GetTempPath()) | Out-Null } | Should Not Throw
+  }
+}
+
 Describe 'the imported script functions' {
   It 'are removed again, so a later call cannot reach a script default such as the real LOCALAPPDATA' {
     Remove-ImportedScriptFunction
@@ -2230,5 +2386,13 @@ Describe 'the imported script functions' {
     Get-Command Install-McpServer -ErrorAction SilentlyContinue | Should BeNullOrEmpty
     Get-Command Get-McpServerVersion -ErrorAction SilentlyContinue | Should BeNullOrEmpty
     Get-Command Write-DesktopConfig -ErrorAction SilentlyContinue | Should BeNullOrEmpty
+  }
+}
+
+# Last: the run's own check that no program it started left a dialog.
+Describe 'no Windows dialog was shown for a program this run started' {
+  It 'left no Wow64 1109 or Application Popup event that names a scratch path' {
+    $found = @(Get-DialogEvent $script:suiteStart @([IO.Path]::GetTempPath()))
+    ($found | ForEach-Object { "$($_.TimeCreated) $($_.ProviderName) $(([string]$_.Message) -replace '\s+', ' ')" }) -join "`n" | Should BeNullOrEmpty
   }
 }

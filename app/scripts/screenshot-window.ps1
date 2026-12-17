@@ -231,7 +231,8 @@ $psi.WorkingDirectory = Split-Path $Exe
 $psi.UseShellExecute = $false
 $psi.EnvironmentVariables['APPDATA'] = $roaming
 $psi.EnvironmentVariables['LOCALAPPDATA'] = $local
-$proc = [System.Diagnostics.Process]::Start($psi)
+. (Join-Path $PSScriptRoot 'mcp-install.ps1')   # Start-CheckedProcess: checked image, error mode set
+$proc = Start-CheckedProcess $psi
 
 function Stop-Started {
   if ($KeepOpen -or $proc.HasExited) { return }

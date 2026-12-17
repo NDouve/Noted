@@ -408,7 +408,9 @@ function New-FakeMcpServer([string]$Path, [string]$Version, [string]$Payload = '
   $template = @'
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 public static class FakeServer {
+  [DllImport("kernel32.dll")] static extern uint SetErrorMode(uint mode);
   static readonly string Payload = "@PAYLOAD@";
   static readonly string Mode = "@MODE@";
   static bool Same(string a, string b) {
@@ -416,6 +418,8 @@ public static class FakeServer {
   }
   public static int Main(string[] args) {
     if (args.Length > 0 && args[0] == "--payload") Console.Out.WriteLine(Payload);
+    // The error mode this process inherited (a test asserts the launcher set it).
+    if (args.Length > 0 && args[0] == "--error-mode") { Console.Out.WriteLine(SetErrorMode(0)); return 0; }
     // The probe must point every place the real server reads or writes
     // (--data-dir, --alias-dir, APPDATA, LOCALAPPDATA) at one empty folder.
     // A fake started for another purpose says so with --no-isolation-check.
@@ -445,7 +449,7 @@ public static class FakeServer {
 '@
   $safe = { param($s) ($s -replace '[^A-Za-z0-9 ._-]', '_') }
   $src = $template.Replace('@PAYLOAD@', (& $safe $Payload)).Replace('@MODE@', $Mode).Replace('@VERSION@', (& $safe $Version))
-  $key = Get-TextHash $src
+  $key = Get-TextHash ($src + '/platform:x64')
   $cache = Join-Path $global:NotedRealEnv.TempPath 'noted-fake-mcp-cache'
   Assert-ScratchPath $cache 'fake server cache'
   New-Item -ItemType Directory -Force $cache | Out-Null
@@ -458,7 +462,9 @@ public static class FakeServer {
     $part = Join-Path $cache "$id.exe"
     $cs = Join-Path $cache "$id.cs"
     [IO.File]::WriteAllText($cs, $src)
-    $log = & $csc /nologo /target:exe "/out:$part" $cs 2>&1
+    # x64: an AnyCPU .NET Framework exe is a 32-bit (I386) image, which the
+    # runnable-image check refuses on a 64-bit OS, as it must.
+    $log = & $csc /nologo /target:exe /platform:x64 "/out:$part" $cs 2>&1
     Remove-Item -LiteralPath $cs -Force
     if (-not (Test-Path -LiteralPath $part)) { throw "the fake server did not compile: $($log -join ' ')" }
     # Another run may have built the same file meanwhile: keep that one.
@@ -471,10 +477,78 @@ public static class FakeServer {
   Copy-Item -LiteralPath $built $Path -Force
 }
 
+# The Windows events a "this application could not be started" dialog leaves:
+# Application log, provider 'Wow64 Emulation Layer', id 1109, and System log,
+# provider 'Application Popup'. Returns those since $Since whose text names a
+# path under $Roots (the 8.3 form of a root counts too). $Query, for tests,
+# replaces the log read: a scriptblock taking ($Since) that returns events.
+function Get-DialogEvent([datetime]$Since, [string[]]$Roots, [scriptblock]$Query) {
+  $needles = @()
+  foreach ($r in $Roots) {
+    if (-not $r) { continue }
+    $full = [IO.Path]::GetFullPath($r).TrimEnd('\')
+    $needles += $full
+    try { $needles += (New-Object -ComObject Scripting.FileSystemObject).GetFolder($full).ShortPath } catch { }
+  }
+  $events = if ($Query) { & $Query $Since } else {
+    @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Wow64 Emulation Layer'; Id = 1109; StartTime = $Since } -ErrorAction SilentlyContinue) +
+    @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Application Popup'; StartTime = $Since } -ErrorAction SilentlyContinue)
+  }
+  @($events | Where-Object {
+      $m = [string]$_.Message
+      $hit = $false
+      foreach ($n in $needles) { if ($n -and $m.IndexOf($n, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $hit = $true } }
+      $hit
+    })
+}
+
+# The launcher the tests start every exe through is the production one
+# (mcp-install.ps1: Test-RunnableImage and Start-CheckedProcess), so a test
+# runs exactly the check and the error mode the installer does. Loaded on
+# demand, because Remove-ImportedScriptFunction removes imported functions.
+function Initialize-Launcher {
+  if (-not (Get-Command Start-CheckedProcess -ErrorAction SilentlyContinue) -or -not (Get-Command Test-RunnableImage -ErrorAction SilentlyContinue)) {
+    Import-ScriptFunction (Join-Path (Split-Path -Parent $PSScriptRoot) 'mcp-install.ps1') 'Test-RunnableImage', 'Start-CheckedProcess'
+  }
+}
+
+# Throws, starting nothing, unless $Path is a program image this machine runs
+# (and is under the temp folder). Every exe a test may start passes this first.
+function Assert-RunnableImage([string]$Path) {
+  Assert-ScratchPath $Path 'exe'
+  Initialize-Launcher
+  $r = Test-RunnableImage $Path
+  if (-not $r.Ok) { throw "scratch guard: refusing to start '$Path': $($r.Error)" }
+}
+
+# Starts a fake server (checked, through Start-CheckedProcess) with
+# --error-mode and returns what it reports as its inherited error mode, with
+# this process's error mode before and after: @{ Child; Before; After }.
+function Get-LaunchedErrorMode([string]$Path) {
+  Assert-RunnableImage $Path
+  if (-not ('NotedErrorModeProbe' -as [type])) {
+    Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class NotedErrorModeProbe { [DllImport("kernel32.dll")] static extern uint SetErrorMode(uint mode); public static uint Get() { uint m = SetErrorMode(0); SetErrorMode(m); return m; } }'
+  }
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = $Path
+  $psi.Arguments = '--error-mode'
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $before = [NotedErrorModeProbe]::Get()
+  $p = Start-CheckedProcess $psi
+  try {
+    $said = $p.StandardOutput.ReadToEnd()
+    [void]$p.WaitForExit(5000)
+  } finally { $p.Dispose() }
+  @{ Child = [uint32]$said.Trim(); Before = $before; After = [NotedErrorModeProbe]::Get() }
+}
+
 # Starts a scratch exe (a fake server) with stdin held open, and waits until
 # it has answered `initialize` (so its image is loaded). Returns the process.
 function Start-ScratchExe([string]$Path, [string[]]$ArgList = @()) {
   Assert-ScratchPath $Path 'exe'
+  Assert-RunnableImage $Path
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = $Path
   $psi.Arguments = (@('--no-isolation-check') + $ArgList) -join ' '
@@ -482,7 +556,7 @@ function Start-ScratchExe([string]$Path, [string[]]$ArgList = @()) {
   $psi.CreateNoWindow = $true
   $psi.RedirectStandardInput = $true
   $psi.RedirectStandardOutput = $true
-  $p = [Diagnostics.Process]::Start($psi)
+  $p = Start-CheckedProcess $psi
   $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize"}')
   $p.StandardInput.Flush()
   [void]$p.StandardOutput.ReadLineAsync().Wait(5000)

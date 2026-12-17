@@ -6,14 +6,88 @@
 # (dot-sourced; it defines functions only). It ships in the package beside
 # register-mcp.ps1.
 
+# Reads the headers of $Path and says whether it is a program image Windows
+# can run on this machine: 'MZ', an e_lfanew inside the file, 'PE\0\0', a
+# 64-bit optional header, an executable (not a DLL) and a Machine of this
+# OS's architecture (AMD64 0x8664 or ARM64 0xAA64; ARM64 Windows also runs
+# AMD64 images). Starts nothing. Returns @{ Ok; Error }. Never throws.
+# Anything that may start a file checks it with this first: a file that is
+# not an image (text, a half-written copy, a wrong-architecture build) must
+# be refused here, never handed to CreateProcess, which can show a dialog.
+function Test-RunnableImage([string]$Path) {
+  $fs = $null
+  try {
+    $fs = [IO.File]::Open($Path, 'Open', 'Read', ([IO.FileShare]'ReadWrite, Delete'))
+    $len = $fs.Length
+    if ($len -lt 64) { return @{ Ok = $false; Error = 'too short to be a program image' } }
+    $head = New-Object byte[] 64
+    if ($fs.Read($head, 0, 64) -ne 64) { return @{ Ok = $false; Error = 'too short to be a program image' } }
+    if ($head[0] -ne 0x4D -or $head[1] -ne 0x5A) { return @{ Ok = $false; Error = 'no MZ header' } }
+    $lfanew = [BitConverter]::ToInt32($head, 0x3C)
+    # The PE header (signature, file header, the optional header's magic) must lie inside the file.
+    if ($lfanew -lt 64 -or $lfanew -gt $len - 26) { return @{ Ok = $false; Error = 'the PE header offset is outside the file' } }
+    [void]$fs.Seek($lfanew, 'Begin')
+    $pe = New-Object byte[] 26
+    if ($fs.Read($pe, 0, 26) -ne 26) { return @{ Ok = $false; Error = 'the PE header is cut short' } }
+    if ($pe[0] -ne 0x50 -or $pe[1] -ne 0x45 -or $pe[2] -ne 0 -or $pe[3] -ne 0) { return @{ Ok = $false; Error = 'no PE signature' } }
+    $machine = [BitConverter]::ToUInt16($pe, 4)
+    $characteristics = [BitConverter]::ToUInt16($pe, 22)
+    $magic = [BitConverter]::ToUInt16($pe, 24)
+    $os = $null
+    try { $os = [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture } catch { }
+    if (-not $os) { $os = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE } }
+    $ok = switch -Regex ($os) {
+      '^(X64|AMD64)$' { @(0x8664) }
+      '^ARM64$' { @(0xAA64, 0x8664) }
+      default { @() }
+    }
+    if (-not $ok) { return @{ Ok = $false; Error = "this OS's architecture ($os) is not one a Noted server runs on" } }
+    if ($ok -notcontains [int]$machine) { return @{ Ok = $false; Error = ('the image is for machine 0x{0:X4}, not this OS ({1})' -f $machine, $os) } }
+    if ($magic -ne 0x20B) { return @{ Ok = $false; Error = 'not a 64-bit (PE32+) image' } }
+    if (($characteristics -band 0x0002) -eq 0 -or ($characteristics -band 0x2000) -ne 0) { return @{ Ok = $false; Error = 'not an executable image' } }
+    return @{ Ok = $true; Error = $null }
+  } catch {
+    return @{ Ok = $false; Error = "cannot read it: $($_.Exception.Message)" }
+  } finally {
+    if ($fs) { $fs.Dispose() }
+  }
+}
+
+# Starts the program in $Psi, the one way a script in this folder starts one:
+# refuses (throws, starts nothing) a file Test-RunnableImage does not pass,
+# sets the error mode SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX |
+# SEM_NOOPENFILEERRORBOX (0x8003) in this process before CreateProcess, so
+# the child inherits it (CREATE_DEFAULT_ERROR_MODE is not passed) and a
+# failed start is an exception here, never a Windows dialog, and puts the
+# old mode back afterwards. Returns the process; throws on a refusal or a
+# failed start.
+function Start-CheckedProcess([Diagnostics.ProcessStartInfo]$Psi) {
+  $check = Test-RunnableImage $Psi.FileName
+  if (-not $check.Ok) { throw "refusing to start '$($Psi.FileName)': $($check.Error)" }
+  if (-not ('NotedErrorMode' -as [type])) {
+    Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class NotedErrorMode { [DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode); }'
+  }
+  $old = [NotedErrorMode]::SetErrorMode(0x8003)
+  try {
+    [void][NotedErrorMode]::SetErrorMode($old -bor 0x8003)
+    [Diagnostics.Process]::Start($Psi)
+  } finally {
+    [void][NotedErrorMode]::SetErrorMode($old)
+  }
+}
+
 # Asks the server at $Exe who it is: starts it with $EmptyDir as its data
 # folder, alias folder, APPDATA and LOCALAPPDATA (so nothing real is read),
 # sends `initialize` and reads the answer. Returns @{ Ok; Name; Version;
 # Error }. Never throws; kills only the process it started and removes
-# $EmptyDir afterwards.
+# $EmptyDir afterwards. A file that is not a program image for this machine
+# (Test-RunnableImage) is not started at all: Error says it is not a Noted
+# server executable. It is started only through Start-CheckedProcess.
 function Get-McpServerVersion([string]$Exe, [string]$EmptyDir, [int]$TimeoutSec = 10) {
   $p = $null
   try {
+    $image = Test-RunnableImage $Exe
+    if (-not $image.Ok) { return @{ Ok = $false; Error = "not a Noted server executable ($($image.Error))" } }
     New-Item -ItemType Directory -Force $EmptyDir | Out-Null
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = $Exe
@@ -25,7 +99,7 @@ function Get-McpServerVersion([string]$Exe, [string]$EmptyDir, [int]$TimeoutSec 
     $psi.RedirectStandardError = $true
     $psi.EnvironmentVariables['APPDATA'] = $EmptyDir
     $psi.EnvironmentVariables['LOCALAPPDATA'] = $EmptyDir
-    $p = [Diagnostics.Process]::Start($psi)
+    $p = Start-CheckedProcess $psi
     $null = $p.StandardError.ReadToEndAsync()
     $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"noted-install","version":"1"}}}')
     $p.StandardInput.Flush()
