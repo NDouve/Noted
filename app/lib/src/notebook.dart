@@ -18167,9 +18167,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Whether [b] holds the version recorded in [k]: the user kept it, in that box
   // (a true answer settles nothing, so the record stays required).
   // [own]: [b] is the user's own box, which must hold exactly that version
-  // (heldVersion). Any other box carries it when [carriedBy] says so (a Place-both
-  // copy: exact, or with its settings rewritten, a new revision made from the
-  // recorded one), or when it is a box of the record's type that is not in
+  // (heldVersion). Any other box carries it when [mayHold] (the loose test, as
+  // before: a box with the content and no revision counts too), when [carriedBy]
+  // says so (a Place-both copy: exact, or with its settings rewritten, a new
+  // revision made from the recorded one), or when it is a box of the record's type
+  // that is not in
   // [baseBoxes], the page as last seen in the file: a placed copy, however often it
   // was edited before the save lands (this runs against that base on every change).
   static bool _recordHeldBy(
@@ -18181,7 +18183,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final x = readRecorded(k);
     if (x == null) return false;
     if (own) return heldVersion(b, x) == Held.same;
-    return carriedBy(b, x) || (!baseBoxes.containsKey(b.id) && b.typeId == x.typeId);
+    return carriedBy(b, x) || mayHold(b, x) || (!baseBoxes.containsKey(b.id) && b.typeId == x.typeId);
   }
 
   // The copy's node [n] as a consumed copy's re-check requires it, without

@@ -2756,16 +2756,17 @@ void main() {
     // Run 2026-12-17-01 (design t2b-held-version): two seals of one version. The
     // original holds the certified box sealed at [at: 5]; the copy holds the
     // same version sealed at [at: 6]. The merge records the other seal.
-    Future<BoxRecord> twoSeals() async {
+    Future<BoxRecord> twoSeals({BoxRecord Function()? also}) async {
       late BoxRecord sealB;
       await withCopy(
         shape: (c) {
           sealB = box.withSeal(BoxSeal(rev: box.rev, at: 6, by: 'user'));
-          return c.replaceNode(sealB);
+          final r = c.replaceNode(sealB);
+          return also == null ? r : r.insertNode(also());
         },
       );
       final sealA = box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward'));
-      before = writePage(readPage(before).replaceNode(sealA));
+      before = writePage(also == null ? readPage(before).replaceNode(sealA) : readPage(before).replaceNode(sealA).insertNode(also()));
       File(pathOf(id)).writeAsStringSync(before);
       await nb.checkFile(pathOf(id));
       await nb.checkFile(copy);
@@ -2786,6 +2787,34 @@ void main() {
       await recheck();
       expect(await entries(), isEmpty, reason: 'the user chose; the other seal is not required');
       expect(diskBox(box.id).conflicts, isEmpty, reason: 'and not recorded again');
+    });
+
+    // Run 2026-12-17-01 (revision 7, review): a box already on the page that holds
+    // the recorded content and has no revision still carries the record (the loose
+    // test, as before), so Keep mine doesn't settle it.
+    test('(R-3) a box with the record\'s content and no revision keeps the sealed record required', () async {
+      await start();
+      BoxRecord revless() {
+        final text = box.withId('rl').toRaw().text.replaceFirst(RegExp(r'"rev":"[^"]*",?'), '');
+        final r = readNode(RawJson.trusted(text), fallbackId: 'rl') as BoxRecord;
+        expect(r.rev, isNull);
+        return r;
+      }
+
+      final sealB = await twoSeals(also: revless);
+      final away = nb.currentId!;
+      await nb.open(id);
+      nb.current!.resolveKeepMine(box.id);
+      await nb.flush();
+      await nb.open(away);
+      File(pathOf(id)).writeAsStringSync(before); // sync restores the pre-merge page
+      await recheck();
+      await recheck();
+      expect(
+        onDisk(id).nodes.whereType<BoxRecord>().any((b) => b.conflicts.any((k) => k.node == sealB.toRaw())),
+        isTrue,
+        reason: 'the sealed record is recorded again: it stayed required',
+      );
     });
 
     test('(R-1) Place both of a sealed record keeps it required until the re-check, across a restart', () async {
