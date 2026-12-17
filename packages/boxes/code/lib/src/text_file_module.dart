@@ -371,6 +371,13 @@ class _TextFileBoxState extends State<_TextFileBox> {
   void didUpdateWidget(_TextFileBox oldWidget) {
     super.didUpdateWidget(oldWidget);
     _outsideChange(widget.box.data);
+    if (widget.editable && !oldWidget.editable) {
+      // Writable again (the State survived a read-only spell): a draft of this
+      // install's left meanwhile is saved, as on a first load.
+      widget.module._live[widget.box.boxId] = this;
+      if (_holdsMyDraft) _wantLoadSave = true;
+      _afterLoad();
+    }
   }
 
   // An outside change: undo, redo, reload, a merge, a conflict choice. From the
@@ -570,10 +577,21 @@ class _TextFileBoxState extends State<_TextFileBox> {
     // replaced, sealed or taken over since, or the page is read-only. The draft
     // stays and is saved on the next writable load.
     if (!widget.editable || _canvas?.readOnly == true) return;
-    // The first check can be the one that makes the editor load what the page
-    // holds now (the host's rebuild reaches this widget before its editor): a
-    // save asked for by that very change then passes the second.
-    if (!_isCurrent(d) && !_isCurrent(d)) return;
+    // A check with no side effects: [_isCurrent] on the mounted editor loads
+    // what the page holds now when it differs, which a stale save must not do.
+    final canvas = _canvas;
+    if (canvas == null) {
+      if (!_isCurrent(d)) return;
+    } else if (liveRecordMatches<TextFileData>(
+          canvas,
+          widget.box.boxId,
+          _codec,
+          ownRaw: null,
+          ownJson: _codec.encode(d),
+        )
+        is! LiveMatch<TextFileData>) {
+      return;
+    }
     final store = _store;
     final AttachmentRef ref;
     // Each line keeps its own break; the next save diffs against the bytes

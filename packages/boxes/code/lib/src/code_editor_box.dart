@@ -288,10 +288,12 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     _epoch++;
     _dropSession();
     _data = incoming;
-    _ready = widget.textReady?.call(incoming) ?? true;
     _ownJson = widget.codec.encode(incoming);
     _ownRaw = raw;
     (raw == null ? widget.onData : widget.onOutside ?? widget.onData)?.call(incoming);
+    // After the host heard of the change: [CodeEditorBox.textReady] reads what
+    // the host now knows (the text file's status for the new ref).
+    _ready = widget.textReady?.call(incoming) ?? true;
     _applying = true;
     _ctl.text = widget.textOf(incoming);
     _ctl.clearHistory();

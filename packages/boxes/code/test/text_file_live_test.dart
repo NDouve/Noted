@@ -291,6 +291,75 @@ void main() {
     });
   });
 
+  group('R-2: the host turns read-only in the step that commits', () {
+    // The module relies on this: the session's end schedules the save as a
+    // microtask, and the save's read-only check passes only if the host has
+    // already turned the canvas read-only by then. The app commits the open
+    // editors and sets read-only in one synchronous step (design revision 3).
+    // Guard: passes without the change (the same test as above, with frames
+    // pumped and a delay awaited after the switch).
+    codeTest('commit and read-only in one step, then an await: put is never called', (t) async {
+      final (h, store) = await _typedIn(t);
+      final puts = store.puts;
+      h.c.commitOpenEditors();
+      h.c.readOnly = true;
+      await t.pump();
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump();
+      expect(store.puts, puts);
+      expect(h.saved.draft, contains('B'));
+    });
+  });
+
+  group('R-4: an editor made ready by the host\'s status after an outside load', () {
+    codeTest('C (with a draft) in flight, back to A with no draft, a keystroke before a frame: A accepts input', (t) async {
+      final store = _SlowReadStore();
+      final a = await textData(store, 'aye', name: 'a.txt');
+      final c = await textData(store, 'sea', name: 'c.txt');
+      final h = await TextHarness.pump(t, store: store, data: a);
+      await h.focusEditor(t);
+      store.readGates[c.file.file!] = Completer<void>();
+      h.c.editBox(h.id, c.copyWith(draft: 'sea!', draftBy: 'other'));
+      await t.pump(); // the host is reading C
+      h.c.editBox(h.id, a); // back to A, no draft
+      h.controllerIn(t).replaceSelection('1'); // before a frame: the guard loads A
+      await t.pump();
+      await h.settle(t);
+      expect(h.controllerIn(t).text, 'aye');
+      await h.type(t, 'Z');
+      expect(h.saved.draft, contains('Z'));
+      expect(h.saved.draft, contains('aye'));
+    });
+  });
+
+  group('R-2: a draft left at a read-only switch saves when the box is writable again', () {
+    // A sealed record renders through the view while the canvas stays writable,
+    // so the widget (and its State) survives the switch back; a read-only
+    // canvas rebuilds it (the host wraps an editable box differently).
+    codeTest('sealed and unsealed on the same widget: one put, the draft is cleared', (t) async {
+      final store = FakeStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(t, store: store, data: base);
+      Object stateNow() =>
+          (find.byWidgetPredicate((w) => w.runtimeType.toString() == '_TextFileBox').evaluate().single as StatefulElement).state;
+      final before = stateNow();
+      final plain = h.c.page.node(h.id)! as BoxRecord;
+      // This install's draft arrives with the seal.
+      final draft = base.copyWith(draft: 'start edited', draftBy: TextHarness.device);
+      final withDraft = commitBox(plain, textCodec, draft);
+      h.c.applyExternal(h.c.page.replaceNode(withDraft.withSeal(BoxSeal(rev: withDraft.rev, at: 1, by: 'steward'))));
+      await h.settle(t);
+      expect(h.saved.draft, 'start edited');
+      final puts = store.puts;
+      h.c.applyExternal(h.c.page.replaceNode(withDraft)); // unsealed
+      await h.settle(t);
+      expect(identical(stateNow(), before), isTrue, reason: 'the State survived');
+      expect(store.puts, puts + 1);
+      expect(h.saved.draft, isNull);
+      expect(utf8.decode(store.folder[h.saved.file.file!]!), 'start edited');
+    });
+  });
+
   group('run-diff R-4: no input before the adopted file\'s text loads', () {
     Future<(TextHarness, _SlowReadStore, TextFileData)> held(WidgetTester t) async {
       final store = _SlowReadStore();
