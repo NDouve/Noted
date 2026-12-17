@@ -12255,15 +12255,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     CoverText? applied,
     String? shownId,
   }) async {
-    // A cover edit made while the binder's folder is being renamed waits for the
-    // job and then goes to the binder at its new folder (by id).
-    if (!_insideCheckJob && !_chain.insideJob && _renaming.contains(_key(path))) {
-      final renamedId = _binderIds[_key(path)];
-      while (!_disposed && _renaming.contains(_key(path))) {
-        await _renameIdle.future;
-      }
-      if (!_binders.containsKey(path) && renamedId != null) path = _pathOfId(renamedId) ?? path;
-    }
     // A delayed update (a cover closed while its binder's folder was renamed) carries
     // the binder it showed: it goes to that binder where it is now.
     if (shownId != null && _binderIds[_key(path)] != shownId) {
@@ -12320,8 +12311,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _recompute(s);
     }
     notifyListeners();
-    await _tryCovers(s.path);
-    final landed = !(_coverPending[key]?.contains(change) ?? false);
+    // A cover edit made while the binder's folder is being renamed is recorded
+    // above, before any wait (a quit asks about it, R-1); it waits for the job
+    // and goes to the binder at its new folder (by id: the swap moves the cover
+    // state), and lands there.
+    var at = s.path;
+    var landKey = key;
+    if (!_insideCheckJob && !_chain.insideJob && _renaming.contains(key)) {
+      final renamedId = _binderIds[key];
+      while (!_disposed && _renaming.contains(_key(at))) {
+        await _renameIdle.future;
+      }
+      if (!_binders.containsKey(at) && renamedId != null) at = _pathOfId(renamedId) ?? at;
+      landKey = _key(at);
+    }
+    await _tryCovers(at);
+    final landed = !(_coverPending[landKey]?.contains(change) ?? false);
     return landed;
   }
 

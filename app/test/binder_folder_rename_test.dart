@@ -14,6 +14,7 @@ import 'package:noted/src/binder_zip/binder_zip_flow.dart';
 import 'package:noted/src/export/export_write.dart';
 import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/save_trouble.dart' show UserQuestion;
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_mcp/noted_mcp.dart' show NotedLibrary;
 import 'package:noted_core/noted_core.dart';
@@ -1913,6 +1914,35 @@ void main() {
       await nb.load();
       return nb;
     }
+
+    test('R-1: a cover edit typed while a rename is stalled is recorded at once: a quit past the wait asks about it', () async {
+      final t = await started();
+      final asked = <UserQuestion>[];
+      t.nb.questioner = (q, title) async {
+        asked.add(q);
+        return false; // stay
+      };
+      final reached = Completer<void>();
+      final gate = Completer<void>();
+      t.nb.binderHook = (point, path) async {
+        if (point != 'renamed-moved') return;
+        reached.complete();
+        await gate.future;
+      };
+      expect(await t.nb.updateBinder(t.a.path, title: 'Work'), isTrue);
+      await reached.future;
+      final typing = t.nb.updateBinder(t.a.path, description: 'typed while moving'); // waits for the rename
+      expect(t.nb.coverPendingFor(t.a.path), hasLength(1), reason: 'recorded before the wait');
+      final exit = await t.nb.prepareToExit(limit: const Duration(milliseconds: 200));
+      expect(exit, isFalse, reason: 'quit asked about the unsaved cover change and the answer was to stay');
+      expect(asked, contains(UserQuestion.leaveCoverUnsaved));
+      t.nb.binderHook = null;
+      gate.complete();
+      expect(await typing, isTrue, reason: 'it lands at the new folder once the rename is done');
+      await t.nb.settleRenamesForTest();
+      expect(folders(), ['Work']);
+      expect(File('${binderRoot().path}/Work/$binderFileName').readAsStringSync(), contains('typed while moving'));
+    });
 
     test('R-2: after a failed first listing, a new binder still keeps clear of the name an entry is kept under', () async {
       final nb = await afterFailedListing(false);
