@@ -419,7 +419,8 @@ void main() {
     // Mine's box records [recorded]; the file now shows [shown] (0156).
     BoxRecord after(BoxRecord recorded, BoxRecord shown) {
       final mine = pageOf([a1.withConflict(BoxConflict.other(node: recorded.toRaw(), at: 3))]);
-      return boxOf(fix(base, mine, mine, pageOf([shown])), 'a');
+      // As saved and read back, not only in memory.
+      return boxOf(readPage(writePage(fix(base, mine, mine, pageOf([shown])))), 'a');
     }
 
     test('the file shows that version without its seal: the certified one stays recorded', () {
