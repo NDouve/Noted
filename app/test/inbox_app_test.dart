@@ -384,6 +384,24 @@ void main() {
     });
   });
 
+  group('R-6: the ownership rule is retained or another folder', () {
+    test('a record that is not retained but belongs to another remote folder is left by sync; a retained one is too; an owned, live one is read', () async {
+      final x = entry('2026-12-15T09:00:00Z', 'X', 'only in this file');
+      inboxFile().writeAsStringSync('$inboxHeaderLine\n\n$x');
+      Future<bool> row(({String folder, bool retained, String? here}) o) async {
+        nb.inboxOwnerHooks
+          ..clear()
+          ..add((file, dir) => o);
+        return (await nb.refreshInbox(binderPath, pass: false)).files.any((f) => f.name == 'Inbox.md' && f.leftBySync);
+      }
+
+      expect(await row((folder: 'x', retained: false, here: 'y')), isTrue);
+      expect(await row((folder: 'x', retained: false, here: null)), isTrue, reason: 'a folder this binder does not mirror');
+      expect(await row((folder: 'y', retained: true, here: 'y')), isTrue, reason: 'retained is never read');
+      expect(await row((folder: 'y', retained: false, here: 'y')), isFalse);
+    });
+  });
+
   group('Remove binder: work this device still owes', () {
     test('inboxWorkOwed is true while an append is pending or a filing is in progress, and false once both are done', () async {
       await start();

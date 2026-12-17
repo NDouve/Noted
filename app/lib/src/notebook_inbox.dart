@@ -252,12 +252,13 @@ extension NotebookInbox on Notebook {
     return false;
   }
 
-  // Whether the sync holds [path] as a retained inbox file of another remote
-  // folder than the one this binder's folder mirrors.
+  // Whether the sync's record of [path] is retained, or belongs to another
+  // remote folder than the one this binder's folder mirrors (design R-6: a file
+  // counts only when its record is live and this binder's).
   bool _inboxLeftBySync(String binderPath, String path) {
     for (final hook in inboxOwnerHooks) {
       final o = hook(path, binderPath);
-      if (o != null && o.retained && o.folder != o.here) return true;
+      if (o != null && (o.retained || o.folder != o.here)) return true;
     }
     return false;
   }
@@ -842,8 +843,9 @@ extension NotebookInbox on Notebook {
   bool isIdentifiedInboxFolderForTest(String dir) => _isIdentifiedInboxFolder(dir);
 
   /// Whether this device still owes the binder inbox work: an entry in
-  /// `pending` (not yet confirmed in `Inbox.md`) or a `filing` in progress.
-  /// Removing the binder from the sidebar asks first.
+  /// `pending` (not yet confirmed in `Inbox.md`) or a user's `filing` in
+  /// progress (a filing record names no device, and a steward's call writes
+  /// none). Removing the binder from the sidebar asks first.
   Future<bool> inboxWorkOwed(String binderPath) async {
     try {
       final bs = await _inboxBinderStates(binderPath);

@@ -252,6 +252,19 @@ void _cases(RemoteKind kind) {
       expect(h.engine.remoteFolderOf(h.file('B1').path), 'b1');
     });
 
+    test('design R-6: a mixed-case binder folder gives the same folder from inboxOwner and remoteFolderOf', () async {
+      h.remote.addFile('Noted/My Binder/noted-binder.json', Harness.b('{}'));
+      h.remote.addFile('Noted/My Binder/c1.canvas', Harness.b('C1'));
+      h.remote.addFile('Noted/My Binder/Inbox.md', Harness.b('inbox 1'));
+      await h.round();
+      final owner = h.engine.inboxOwner(h.file('My Binder/Inbox.md').path);
+      final here = h.engine.remoteFolderOf(h.file('My Binder').path);
+      expect(owner, isNotNull);
+      expect(here, isNotNull);
+      expect(owner!.folder, here, reason: 'the app compares them as written');
+      expect(owner.retained, isFalse);
+    });
+
     test('R-3: an unchanged Inbox.md renamed remotely stays', () async {
       seedInboxBinder();
       await h.round();
