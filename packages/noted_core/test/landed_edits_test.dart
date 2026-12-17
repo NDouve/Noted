@@ -402,6 +402,39 @@ void main() {
     });
   });
 
+  group('recordLostEdits: a recorded certified version', () {
+    // A version of box 'a' as stored; [rev] null leaves the key out.
+    BoxRecord rec(String data, {String? rev, bool sealed = false}) {
+      final seal = sealed ? ',"seal":{"box":"a","rev":"$rev","at":1000,"by":"steward"}' : '';
+      final noted = '"type":"test.plain","v":1${rev == null ? '' : ',"rev":"$rev"'},"data":"$data"$seal';
+      return readNode(
+            RawJson.trusted(
+              '{"id":"a","type":"text","x":0,"y":0,"width":100,"height":50,"text":"snap:$data","noted":{$noted}}',
+            ),
+            fallbackId: 'a',
+          )
+          as BoxRecord;
+    }
+
+    // Mine's box records [recorded]; the file now shows [shown] (0156).
+    BoxRecord after(BoxRecord recorded, BoxRecord shown) {
+      final mine = pageOf([a1.withConflict(BoxConflict.other(node: recorded.toRaw(), at: 3))]);
+      return boxOf(fix(base, mine, mine, pageOf([shown])), 'a');
+    }
+
+    test('the file shows that version without its seal: the certified one stays recorded', () {
+      final certified = rec('B', rev: 'rB', sealed: true);
+      final x = after(certified, rec('B', rev: 'rB'));
+      expect(x.conflicts.map((k) => k.node), contains(certified.toRaw()));
+    });
+
+    test('the file shows that content without its revision: the recorded one stays recorded', () {
+      final recorded = rec('B', rev: 'rB');
+      final x = after(recorded, rec('B'));
+      expect(x.conflicts.map((k) => k.node), contains(recorded.toRaw()));
+    });
+  });
+
   group('recordLostEdits: foreign nodes', () {
     ForeignNode foreign(String id, String extra) => ForeignNode.read(
       RawJson.trusted('{"id":"$id","type":"group","x":0,"y":0,"width":10,"height":10,"label":"$extra"}'),

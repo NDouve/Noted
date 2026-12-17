@@ -533,6 +533,14 @@ bool _recordIsVersionOf(BoxConflict k, BoxRecord x) {
   return rec != null && heldVersion(rec, x) == Held.same;
 }
 
+/// Whether [x] (the displayed box) holds the version recorded in [k]: the
+/// direction that decides whether a record can be left out. A recorded
+/// certified version isn't held by an unsealed box of its content.
+bool _holdsRecorded(BoxRecord x, BoxConflict k) {
+  final rec = readRecorded(k);
+  return rec != null && heldVersion(x, rec) == Held.same;
+}
+
 /// [m]'s own recorded `conflicts` that [x] lacks, to be combined into [x]
 /// without nesting: a version recorded by `node` that [x] doesn't hold and
 /// isn't [x]'s own, and a `deleted` flag when [x] has none.
@@ -542,7 +550,7 @@ List<BoxConflict> _missingRecords(BoxRecord x, BoxRecord m) {
   for (final c in m.conflicts) {
     if (c.deleted) {
       if (!have.any((k) => k.deleted) && !out.any((k) => k.deleted)) out.add(c);
-    } else if (!have.any((k) => k.node == c.node) && !_recordIsVersionOf(c, x) && !out.any((k) => k.node == c.node)) {
+    } else if (!have.any((k) => k.node == c.node) && !_holdsRecorded(x, c) && !out.any((k) => k.node == c.node)) {
       out.add(c);
     }
   }
