@@ -1944,6 +1944,37 @@ void main() {
       expect(File('${binderRoot().path}/Work/$binderFileName').readAsStringSync(), contains('typed while moving'));
     });
 
+    test('R-10 follow-up: a parent that can not be listed makes creation refuse, and it returns', () async {
+      final nb = make();
+      await nb.load();
+      nb.listFolderForTest = (dir) => Stream<FileSystemEntity>.error(const FileSystemException('not listable'));
+      await expectLater(
+        nb.createBinder().timeout(const Duration(seconds: 30)),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('no free name'))),
+      );
+      nb.listFolderForTest = null;
+      expect(name((await nb.createBinder()).path), 'New binder', reason: 'nothing was created, and the queue is free');
+    });
+
+    test('R-1 follow-up: a cover edit that holds a due rename up does not postpone it: the rename runs once the cover lands', () async {
+      final t = await started();
+      var edited = false;
+      t.nb.binderHook = (point, path) async {
+        if (point != 'rename-due-written' || edited) return;
+        edited = true;
+        // As the cover does: outside the rename job's own zone.
+        Zone.root.run(() => unawaited(t.nb.updateBinder(t.a.path, description: 'typed before the turn')));
+      };
+      expect(await t.nb.updateBinder(t.a.path, title: 'Work'), isTrue);
+      // Only the rename queue and the clock: a replay pass would start the rename itself.
+      await t.nb.settleRenamesForTest();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await t.nb.settleRenamesForTest();
+      t.nb.binderHook = null;
+      expect(edited, isTrue);
+      expect(folders(), ['Work']);
+    });
+
     test('R-2: after a failed first listing, a new binder still keeps clear of the name an entry is kept under', () async {
       final nb = await afterFailedListing(false);
       final a = await nb.createBinder();

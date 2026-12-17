@@ -9493,7 +9493,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // The empty-title fallback keeps to the same room; with none left, creation is refused (R-12).
       String? nameFor(int n) =>
           binderFolderNameForTitle(name, number: n, maxUnits: room) ?? binderFolderNameForTitle('New binder', number: n, maxUnits: room);
-      for (var n = 1;; n++) {
+      for (var n = 1; n <= 999; n++) {
         final fit = nameFor(n);
         if (fit == null) {
           throw const NotebookException('Could not create the binder: the folder path is too long for a name. Choose a shorter folder.');
@@ -9512,6 +9512,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         await icloud?.bookmarkCreated(path);
         return path;
       }
+      // Every name up to 999 reads as taken (a parent that can't be listed does
+      // too): refuse, and free the queue.
+      throw const NotebookException('Could not create the binder: no free name was found in that folder.');
     } on StorageBusy {
       throw const NotebookException('Could not create the binder: the folder is busy. Try again.');
     } on FileSystemException catch (e) {
@@ -9634,6 +9637,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return false;
   }
 
+  /// Test seam: how the reservation test lists the parent folder.
+  @visibleForTesting
+  Stream<FileSystemEntity> Function(Directory dir)? listFolderForTest;
+
   /// S8's whole test for a folder the `.zip` open is about to name.
   ///
   /// Throws a [NotebookException] while the recovery listing has not succeeded (R-2).
@@ -9657,7 +9664,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final dir = File(path).parent;
       if (await FileSystemEntity.type(dir.path, followLinks: false) == FileSystemEntityType.notFound) return false;
       final want = _folderName(path).toLowerCase();
-      await for (final e in dir.list(followLinks: false)) {
+      await for (final e in (listFolderForTest ?? (d) => d.list(followLinks: false))(dir)) {
         if (_folderName(e.path).toLowerCase() == want) return true;
       }
       return false;
@@ -12521,7 +12528,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             // One synchronous step: the change leaves the pending list as the
             // saved copy takes its result.
             list.remove(c);
-            if (list.isEmpty) _coverPending.remove(key);
+            if (list.isEmpty) {
+              _coverPending.remove(key);
+              // A rename this cover held up (its blocker) is asked for again, outside the save chain.
+              if (_folderRenames.containsKey(id) && !_disposed) _spawnOutside(() => unawaited(_requestRename(id)));
+            }
             if (s.available) {
               final oldTitle = s.saved?.title;
               s.saved = r.binder;

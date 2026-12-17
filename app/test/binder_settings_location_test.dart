@@ -81,6 +81,10 @@ void main() {
           await t.tap(
             find.byKey(const ValueKey('settings-binder-rename-folder')),
           );
+          // The rename runs on the real clock: wait for it, not a fixed pause (a loaded machine is slower).
+          for (var i = 0; i < 100 && !Directory('${root.path}/Plans').existsSync(); i++) {
+            await realIoPause(50);
+          }
           await realIoPause(200);
         });
         await t.pump();
