@@ -259,7 +259,15 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   void didUpdateWidget(CodeEditorBox<D> oldWidget) {
     super.didUpdateWidget(oldWidget);
     final incoming = widget.box.data;
-    if (jsonDeepEquals(widget.codec.encode(incoming), _ownJson)) return;
+    if (jsonDeepEquals(widget.codec.encode(incoming), _ownJson)) {
+      // The same record whose text has become available since the editor took
+      // it (the text file's read finished): it loads that text, which it
+      // could not before, and takes input.
+      if (!_ready && (widget.textReady?.call(incoming) ?? true)) {
+        _loadOutside(incoming, null);
+      }
+      return;
+    }
     _loadOutside(incoming, null);
   }
 

@@ -516,6 +516,35 @@ void main() {
       expect(h.controllerIn(t).text, 'aye');
     });
 
+    // Reproduction (fails without the fix): the guard adopted the record while
+    // the file was still unread (empty and read-only); the read then finished
+    // and the editor, seeing unchanged data, never loaded the text.
+    codeTest('a same-file reread that finishes after the guard adopted the record loads the text and is editable', (t) async {
+      final store = _SlowReadStore();
+      final a = await textData(store, 'aye', name: 'a.txt');
+      final bytes = store.folder.remove(a.file.file)!; // the attachment has not arrived
+      final h = await TextHarness.pump(
+        t,
+        store: store,
+        data: a.copyWith(draft: 'from another install', draftBy: 'device-b'),
+      );
+      expect(h.controllerIn(t).text, 'from another install');
+      store.readGates[a.file.file!] = Completer<void>();
+      store.arrive(a.file.file!, bytes); // its reread is held
+      await t.pump();
+      h.c.editBox(h.id, a); // the same file, no draft
+      h.controllerIn(t).replaceSelection('Z'); // before a frame: the guard adopts the record
+      expect(h.saved.draft, isNull);
+      store.readGates[a.file.file!]!.complete();
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await h.settle(t);
+      expect(h.controllerIn(t).text, 'aye');
+      await h.focusEditor(t);
+      await h.type(t, 'Z');
+      expect(h.saved.draft, contains('aye'));
+      expect(h.saved.draft, contains('Z'));
+    });
+
     codeTest('a save commits while a read of another file is held: the late read is dropped', (t) async {
       final store = _SlowReadStore();
       final a = await textData(store, 'aye', name: 'a.txt');
