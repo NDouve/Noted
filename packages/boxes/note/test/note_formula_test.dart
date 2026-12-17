@@ -1202,12 +1202,11 @@ void main() {
             ['2', '=A2*2'],
           ]),
           para('first'),
-          para('second'),
-          para('third'),
           {
-            ...para('fourth'),
-            'children': [para('child')],
+            ...para('second'),
+            'children': [para('child')], // at [1, 0]: where the detached formula cell's paragraph points
           },
+          para('third'),
         ]),
       );
       final editor = await edit(t, c);
@@ -1223,13 +1222,24 @@ void main() {
       }
 
       final table0 = editor.document.root.children.first;
-      // Two transactions in one event: the row insert queues the rewrite of
-      // the formulas, the delete comes before the microtask that runs it.
-      TableActions.add(table0, 0, editor, TableDirection.row);
+      // Two transactions in one event: the row delete queues the rewrite of
+      // the formulas, the table delete comes before the microtask that runs it.
+      // (appflowy's own row actions apply several transactions in turn, so the
+      // row is deleted in one transaction here.)
+      final cells = [...table0.children];
+      final deleteRow = editor.transaction
+        // The cells are in column order: row 0 is cells 0 and 2.
+        ..updateNode(cells[1], {'rowPosition': 0})
+        ..updateNode(cells[3], {'rowPosition': 0})
+        ..updateNode(table0, {'rowsLen': 1})
+        // Operations apply in order and paths are taken now: last cell first.
+        ..deleteNode(cells[2])
+        ..deleteNode(cells[0]);
+      unawaited(editor.apply(deleteRow));
       unawaited(editor.apply(editor.transaction..deleteNode(table0)));
       expect(table0.parent, isNull);
       await frames(t, 10);
-      expect(texts(), ['first', 'second', 'third', 'fourth', 'child']);
+      expect(texts(), ['first', 'second', 'child', 'third']);
       expect(t.takeException(), isNull);
     });
 
