@@ -282,6 +282,29 @@ void main() {
       );
     });
 
+    // Codex 2026-12-17 R-1: the page changed between the first comparison and
+    // the move aside, and the writer put the changed file back: nothing was
+    // published, so the try is void and the retry lands.
+    test('changed after the commit, the changed file put back: the try is void, and the automatic retry lands once', () async {
+      final synced = editedText();
+      var fired = false;
+      final out = await appendWith(
+        onWriter: (w) async => w.beforeAside = () async {
+          if (fired) return;
+          fired = true;
+          page().writeAsStringSync(synced);
+        },
+      );
+      expect(fired, isTrue);
+      expect(out.isError, isFalse, reason: out.text);
+      expect(
+        states(),
+        [AiEntryState.started, AiEntryState.voided, AiEntryState.started, AiEntryState.landed],
+        reason: 'the first try published nothing: it is void, and not a try that cannot be told',
+      );
+      expect(copies(), 1);
+    });
+
     test('a sharing violation, the commit taken back, then busy: the try is void', () async {
       final holder = <RandomAccessFile>[];
       addTearDown(() {

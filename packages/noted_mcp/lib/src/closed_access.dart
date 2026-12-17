@@ -710,13 +710,12 @@ final class ClosedAccess {
     // even while a read or a temp write is still blocked, unless the page has
     // been changed (committed).
     var expired = false;
-    var committed = false;
     // Whether the commit was given and not taken back: the page may have been
-    // replaced, so a try of an entry that fails now stays `started` (0264). Set
-    // when [mayCommit] says yes; cleared only by [uncommit], which the writer
-    // calls only when the move aside failed and the page did not move. Not the
-    // timer's [committed].
-    var pastCommit = false;
+    // replaced, so a try of an entry that fails with `busy` or `refused` now
+    // stays `started` (0264). Set when [mayCommit] says yes; cleared only by
+    // [uncommit], which the writer calls only when the move aside failed and the
+    // page did not move.
+    var committed = false;
     var timerDue = false; // the limit passed while committed
     final timer = Timer(holdLimit, () {
       if (committed) {
@@ -735,7 +734,6 @@ final class ClosedAccess {
     // out meanwhile (0144).
     void uncommit() {
       committed = false;
-      pastCommit = false;
       if (timerDue && !expired) {
         expired = true;
         unawaited(hold.release());
@@ -750,7 +748,6 @@ final class ClosedAccess {
         return false;
       }
       committed = true;
-      pastCommit = true;
       return true;
     }
 
@@ -905,18 +902,20 @@ final class ClosedAccess {
           final revision = _revisionIn(next, boxId);
           if (row case final r?) await logEntry(r.to(AiEntryState.landed, _clock().toUtc(), after: revision));
           return _Written(wrote is BoxRecord && rolloverDue(wrote), revision);
-        // Before the commit (or after it was taken back) the page was not
-        // touched: the try is void. Past it the page may or may not hold the
-        // write: a try of an entry stays `started`, and the box settles it later.
+        // `changed`: the page differed from what was read, and any changed
+        // file was put back, so nothing was published: the try is void, also
+        // after the commit. Before the commit (or after it was taken back) the
+        // page was not touched either. For `busy` and `refused` past the commit
+        // the page may or may not hold the write: a try of an entry stays
+        // `started`, and the box settles it later.
         case PageReplace.changed:
-          final retry = attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
-          return pastCommit ? retry : stop(retry);
+          return stop(attempt == 0 ? null : _Refusal(AiLinkCode.busy, page));
         case PageReplace.busy:
           final refusal = _Refusal(passedExpiry ? AiLinkCode.expired : AiLinkCode.busy, page);
-          return pastCommit ? refusal : stop(refusal);
+          return committed ? refusal : stop(refusal);
         case PageReplace.refused:
           final refusal = _Refusal(AiLinkCode.saveFailed, page);
-          return pastCommit ? refusal : stop(refusal);
+          return committed ? refusal : stop(refusal);
       }
     }
 
