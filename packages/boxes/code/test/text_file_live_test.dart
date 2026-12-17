@@ -734,6 +734,20 @@ void main() {
       expect(utf8.decode(store.folder[h.saved.file.file!]!), 'start\n');
     });
 
+    codeTest('a leading U+FEFF in a file with a BOM is kept and reads back equal', (t) async {
+      final store = FakeStore();
+      final ref = await storeText(store, '\uFEFFstart'); // encodes as a BOM and start
+      final base = TextFileData(file: ref, preview: 'start');
+      final h = await TextHarness.pump(
+        t,
+        store: store,
+        data: base.copyWith(draft: '\uFEFFstart', draftBy: TextHarness.device),
+      );
+      expect(h.saved.draft, isNull);
+      expect(find.text(_readBackNotice), findsNothing);
+      expect(store.folder[h.saved.file.file!]!, [0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, ...utf8.encode('start')]);
+    });
+
     codeTest('reload equivalence: the page saved and read again holds the same box, whose draft saves on load', (t) async {
       final store = _LyingStore();
       final base = await textData(store, 'start');

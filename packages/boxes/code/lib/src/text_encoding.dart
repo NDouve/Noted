@@ -161,7 +161,16 @@ DecodedTextFile? decodeTextFile(Uint8List bytes) {
       bytes[2] == 0xBF;
   final String raw;
   try {
-    raw = utf8.decode(bom ? Uint8List.sublistView(bytes, 3) : bytes);
+    final body = bom ? Uint8List.sublistView(bytes, 3) : bytes;
+    // utf8.decode drops a leading mark: a second one, after the file's own, is
+    // the text's U+FEFF. (Without a mark of the file's own there is none.)
+    final second =
+        bom &&
+        body.length >= 3 &&
+        body[0] == 0xEF &&
+        body[1] == 0xBB &&
+        body[2] == 0xBF;
+    raw = '${second ? '\uFEFF' : ''}${utf8.decode(body)}';
   } on FormatException {
     return null;
   }

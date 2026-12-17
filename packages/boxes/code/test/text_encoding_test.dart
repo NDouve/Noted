@@ -21,6 +21,16 @@ void main() {
     expect(encodeTextFile(d.text, d.format), raw);
   });
 
+  test('a second byte order mark opens as U+FEFF and an edit keeps it', () {
+    final raw = Uint8List.fromList([0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, ...utf8.encode('x')]);
+    final d = decodeTextFile(raw)!;
+    expect(d.text, '\uFEFFx');
+    expect(d.format.bom, isTrue);
+    final edited = encodeEditedTextFile(d, '\uFEFFxy');
+    expect(edited, [0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, ...utf8.encode('xy')]);
+    expect(decodeTextFile(edited)!.text, '\uFEFFxy');
+  });
+
   test('LF without a final break is kept too', () {
     final raw = b('one\ntwo');
     final d = decodeTextFile(raw)!;
