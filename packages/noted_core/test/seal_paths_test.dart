@@ -149,6 +149,24 @@ void main() {
       expect(_recordedRevs(s), ['s2']);
     });
 
+    test('mine has a foreign seal, theirs a changed-after-sealing own-id seal: theirs is kept and sealed, mine recorded', () {
+      const foreign = '{"box":"zzz","rev":"s1","at":1000}';
+      final base = _page([_node('s', rev: 'r0')]);
+      final mine = _page([_node('s', rev: 'r1', seal: foreign)]);
+      final theirs = _page([_edited()]);
+      expect(_box(mine, 's').isSealed, isFalse);
+      final merged = mergePage(base, mine, theirs, _codecs(), theirsTime: 5).page;
+      final s = _box(readPage(writePage(merged)), 's');
+      expect(s.isSealed, isTrue, reason: 'the merged box stays read-only');
+      expect(_seal(s), _sealS1);
+      expect(s.data!.text, '"two"');
+      expect(_recordedRevs(s), ['r1']);
+      expect(
+        () => s.withContent(data: RawJson.encode('x'), dataVersion: 1, snapshotText: 'x', newRev: 'n1'),
+        throwsA(isA<SealedBoxError>()),
+      );
+    });
+
     test('both sides changed a sealed box: no codec merge, mine kept, theirs recorded', () {
       final base = _page([_sealed()]);
       final mine = _page([_node('s', data: '"m"', text: 'snap:m', rev: 'm1', baseRev: 's1', seal: _sealS1)]);
@@ -390,6 +408,8 @@ void main() {
       expect(consumedCopyHeld(readPage(writePage(m.page)), copy, topOfChain: true), isNull);
     });
 
+    // A guard (green under the revision-6 rule too): it turns red if the tie-break
+    // keeps `other` whenever `mine` isn't certified (sealedKeep).
     test('a foreign seal on the copy, an own-id seal on the original: the original is kept', () {
       const foreign = '{"box":"zzz","rev":"s1","at":1000}';
       final original = _page([_edited()]);
