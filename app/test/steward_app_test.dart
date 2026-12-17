@@ -1048,6 +1048,27 @@ void main() {
       expect((await nb.refreshInbox(binderPath, pass: false)).items.firstWhere((i) => i.hash == h).unfiled, 0);
     });
 
+    for (final (name, restrict) in [
+      ('disallows note boxes', (NotedPage p) => p.withMeta(p.meta.withBoxType('noted.note', false))),
+      ('is Guarded', (NotedPage p) => p.withMeta(p.meta.withAiAccess(AiAccess.guarded))),
+    ]) {
+      test('codex R-2: a steward filing onto a closed target whose file now $name writes nothing', () async {
+        final (code, text) = await withEntry('Restricted target');
+        final id = idOf(text);
+        final target = await nb.createPage(binderPath: binderPath);
+        await nb.open(nb.currentId!);
+        await nb.flush();
+        final file = File('$binderPath/$target.canvas');
+        // The header changed on disk (a sync); the notebook's metadata has not caught up.
+        file.writeAsStringSync(writePage(restrict(readPage(file.readAsStringSync()))));
+        final before = file.readAsBytesSync();
+        final r = await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'filed', 'page_id': target});
+        expect(r.ok, isFalse, reason: '$r');
+        expect(file.readAsBytesSync(), before);
+        expect(inboxState().record(id.substring(3))?.status, isNull);
+      });
+    }
+
     test('codex R-1: an append lost after the publish, with no pending record, is answered busy, never done', () async {
       final code = await connected();
       expect((await tool(code, 'steward_info')).ok, isTrue);

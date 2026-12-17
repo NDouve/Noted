@@ -1191,6 +1191,8 @@ extension NotebookInbox on Notebook {
     ({String code, String? stewardId})? owner,
   }) async {
     var refused = false;
+    var restricted = false;
+    var unreached = false;
     final published = await _stewardPublishPage(binderPath, pageId, authorize: check, (p) {
       // The bytes being replaced are read: the authority is asked on them now
       // (the saved steward page can't be read once the replace set it aside).
@@ -1201,6 +1203,18 @@ extension NotebookInbox on Notebook {
         // refuses and nothing is written.
         if (existing is BoxRecord && _noteHasMarked(p, hash, boxId: box)) return null;
         refused = true;
+        return null;
+      }
+      // The restrictions of the page as its file holds it now, on every try
+      // (a header synced in since the notebook last looked): the steward must
+      // still reach it, and note boxes must be allowed there.
+      final chain = [p.meta, ..._metaChain(p.id).skip(1)];
+      if (steward && !stewardReaches(effectiveAiAccess(chain, binder: _aiBinderOf(p.id)).value)) {
+        unreached = true;
+        return null;
+      }
+      if (!effectiveBoxTypeAllowed('noted.note', chain, binder: _binderOf(p.id)).allowed) {
+        restricted = true;
         return null;
       }
       final codec = modules.codecs.codecFor('noted.note');
@@ -1262,6 +1276,11 @@ extension NotebookInbox on Notebook {
       record = _stewardPlaced(p, const {}, record, noteMarkdown: entry.body, estimated: true);
       return p.insertNode(record);
     });
+    if (unreached) throw const _StewardDenied(AiLinkCode.noBox);
+    if (restricted) {
+      if (!steward) await _inboxStateWriteOrThrow(binderPath, (st) => _withoutFiling(st, hash));
+      throw const InboxRefused("That page doesn't allow note boxes.");
+    }
     if (refused) {
       if (!steward) await _inboxStateWriteOrThrow(binderPath, (st) => _withoutFiling(st, hash));
       throw const InboxRefused('A box with this id already exists on this page.');

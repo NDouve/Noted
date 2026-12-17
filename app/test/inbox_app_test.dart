@@ -303,6 +303,27 @@ void main() {
   });
 
   group('codex round 1', () {
+    test('R-2: a resumed user filing onto a target whose file now disallows note boxes writes nothing and drops the filing', () async {
+      await start();
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+      outsideAppend(text);
+      final h = hashOf(text);
+      final target = await nb.createPage(binderPath: binderPath);
+      await nb.flush();
+      final file = File('$binderPath$sep$target.canvas');
+      final onDisk = readPage(file.readAsStringSync());
+      file.writeAsStringSync(writePage(onDisk.withMeta(onDisk.meta.withBoxType('noted.note', false))));
+      final before = file.readAsBytesSync();
+      final base = Binder.parse(binderFile().readAsStringSync());
+      binderFile().writeAsStringSync(
+        base.withInboxState(base.inboxState.merge(InboxState.read({'entries': {h: {'n': 0, 'filing': {'page': target, 'box': inboxFileBoxId(h, target), 'by': 'user'}}}}))).write(),
+      );
+      await start();
+      expect(file.readAsBytesSync(), before);
+      expect(state().record(h)?.filing, isNull);
+      expect(state().record(h)?.status, isNull);
+    });
+
     test('R-4: Dismiss of an entry whose filed box is gone takes effect, and it stays dismissed', () async {
       await start();
       final text = entry('2026-12-15T09:00:00Z', 'A', 'filed then its box deleted');
