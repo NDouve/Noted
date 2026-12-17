@@ -15563,13 +15563,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return AiLinkWritten(box: req.box, rolloverDue: after.due, revision: after.revision);
   }
 
-  // Whether the box [boxId] on the screen of [c] differs from the page as last
-  // read from or written to its file ([_base]): the user's typing that is not
-  // saved yet. A file a sync client changed and the app has not taken in is not.
+  // Whether the content of box [boxId] on the screen of [c] differs from the
+  // page as last read from or written to its file ([_base]): the user's typing
+  // that is not saved yet. A file a sync client changed and the app has not
+  // taken in is not, and neither is an unsaved move, resize or label.
   bool _boxUnsaved(CanvasController c, String boxId) {
-    final shown = c.page.node(boxId);
-    final known = _base?.id == c.page.id ? _base!.node(boxId) : null;
-    return shown?.toRaw() != known?.toRaw();
+    final base = _base;
+    if (base == null || base.id != c.page.id) return true;
+    return _contentRevision(c.page, boxId) != _contentRevision(base, boxId);
   }
 
   // Saves the change just made to the box [boxId] of the open page [c]; null

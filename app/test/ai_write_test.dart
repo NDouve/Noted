@@ -4998,8 +4998,8 @@ void main() {
 
     // The open page `a` with boxes 'ba' (a full Writer code) and 'bb'; with
     // [closed], the page is not the open one.
-    Future<({Notebook nb, String a, String code})> page(bool closed, {PageStore? store}) async {
-      final nb = make(store: store, recovery: Directory('${root.path}/rec'));
+    Future<({Notebook nb, String a, String code})> page(bool closed, {PageStore? store, Duration? saveDelay}) async {
+      final nb = make(store: store, recovery: Directory('${root.path}/rec'), saveDelay: saveDelay);
       await nb.load();
       final a = nb.currentId!;
       nb.current!.insertBox(box('ba', text: 'old'));
@@ -5247,6 +5247,62 @@ void main() {
           expect(fileOf(t.a).readAsBytesSync(), bytes);
         });
       }
+    }
+
+    // The user's typing that is not saved yet is never overwritten or lost by a
+    // conditional append that is refused as stale.
+    for (final id in [null, 'e1']) {
+      test('open page, typing in the same box not saved yet (${id == null ? 'no entry_id' : 'with an entry_id'}): stale, the typing is kept on the screen and in the file, the AI text is in neither', () async {
+        final t = await page(false, saveDelay: const Duration(hours: 1));
+        final read = savedRevision(t.a);
+        t.nb.current!.replaceBoxData({'ba': {'by': null, 'text': 'typed'}});
+        expect(savedText(t.a), 'old', reason: 'the typing is not saved yet');
+
+        final r = await append(t.nb, t.code, id: id, expect: read);
+
+        expectStale(r);
+        // Without an entry_id the user is told to read again in a moment.
+        if (id == null) expect((r as AiLinkError).message, aiStaleUnsavedText);
+        expect(dataOf(t.nb, 'ba')['text'], 'typed');
+        await t.nb.flush();
+        expect(savedText(t.a), 'typed');
+        expect(dataOf(t.nb, 'ba')['text'], isNot(contains('wombat')));
+        expect(savedText(t.a), isNot(contains('wombat')));
+      });
+    }
+
+    test('open page, ask before each write: typing in another box not saved yet: the refusal as stale saves it, and the AI text is nowhere', () async {
+      final t = await page(false, saveDelay: const Duration(hours: 1));
+      final read = savedRevision(t.a);
+      expectWritten(await append(t.nb, t.code, content: ' other'));
+      await service.setAskBeforeWrite('ba', true);
+      t.nb.current!.replaceBoxData({'bb': {'by': null, 'text': 'typed in b'}});
+      String bText() => ((readPage(fileOf(t.a).readAsStringSync()).node('bb')! as BoxRecord).data!.decode()! as Map)['text']! as String;
+      expect(bText(), 'b-old');
+
+      expectStale(await append(t.nb, t.code, expect: read));
+
+      expect(asked.where((a) => a.perWrite), isEmpty);
+      expect(dataOf(t.nb, 'bb')['text'], 'typed in b');
+      expect(bText(), 'typed in b', reason: 'the page was saved before the answer');
+      expect(dataOf(t.nb, 'ba')['text'], isNot(contains('wombat')));
+      expect(savedText(t.a), isNot(contains('wombat')));
+    });
+
+    // An unsaved change to the box that is not its content (a label stands for
+    // a move or a resize) is not unsaved typing: the revision is judged on the
+    // file.
+    for (final ask in [false, true]) {
+      test('open page${ask ? ', ask before each write' : ''}: an unsaved label on the box and a file replaced by sync: an append naming the file\'s revision lands', () async {
+        final t = await page(false, saveDelay: const Duration(hours: 1));
+        if (ask) await service.setAskBeforeWrite('ba', true);
+        expect(t.nb.current!.setLabel('ba', BoxLabel.digest), isTrue);
+        syncWrites(t.a, 'old plus sync');
+        final onFile = savedRevision(t.a);
+        expectWritten(await append(t.nb, t.code, expect: onFile));
+        expect(savedText(t.a), 'old plus sync wombat');
+        expect((readPage(fileOf(t.a).readAsStringSync()).node('ba')! as BoxRecord).label, BoxLabel.digest);
+      });
     }
 
     // R-3: the saved input is absent at the re-reads (the folder was removed),
