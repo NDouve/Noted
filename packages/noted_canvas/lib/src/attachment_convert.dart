@@ -146,11 +146,14 @@ Future<AttachmentConversion> convertPageAttachments(
 /// How often a box that changed during its conversion is converted again.
 const _maxAttempts = 3;
 
-/// A box's revision and raw data: the revision alone can't tell edits apart
-/// on a box without one (a hand-edited page).
-typedef _Stamp = (String?, String?);
+/// A box's type, data version, snapshot, revision and raw data: the revision
+/// alone can't tell edits apart on a box without one (a hand-edited page), and
+/// a record from a newer Noted can keep its revision and raw data while its
+/// data version moves on.
+typedef _Stamp = (String, int, String, String?, String?);
 
-_Stamp _stampOf(BoxRecord box) => (box.rev, box.data?.text);
+_Stamp _stampOf(BoxRecord box) =>
+    (box.typeId, box.dataVersion, box.snapshotText, box.rev, box.data?.text);
 
 /// Whether box [id] is still the way [stamp] saw it.
 bool _isCurrent(CanvasController controller, String id, _Stamp stamp) {
