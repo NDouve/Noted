@@ -221,7 +221,13 @@ void main() {
     // The test's own definition of a true successor (not the helper's): [d] was
     // edited from [c], both have a rev, and they don't name each other.
     bool isAncestry(BoxRecord d, BoxRecord c) =>
-        d.rev != null && c.rev != null && d.rev != c.rev && d.baseRev == c.rev && c.baseRev != d.rev && !c.isSealed;
+        d.rev != null &&
+        c.rev != null &&
+        d.rev != c.rev &&
+        d.baseRev == c.rev &&
+        c.baseRev != d.rev &&
+        !c.isSealed &&
+        (c.noted['seal'] == null || d.noted['seal']?.text == c.noted['seal']!.text);
 
     bool preserved(BoxRecord v, BoxRecord shown) {
       final recorded = [
