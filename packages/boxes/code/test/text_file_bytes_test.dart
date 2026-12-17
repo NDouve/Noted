@@ -249,15 +249,28 @@ void main() {
       expect(f!.bytes, bytesOf(raw));
     });
 
-    test('the export of a draft of a file that is not text drops its leading U+FEFF', () async {
+    test('the export of a draft that starts with U+FEFF in a file without a BOM is refused', () async {
       final store = FakeStore();
-      final ref = await storeIncoming(IncomingFile('f.txt', Uint8List.fromList([0xFF, 0xFE, 0x41])), store);
+      for (final raw in [<int>[], [0xFF, 0xFE, 0x41], utf8.encode('a')]) {
+        final ref = await storeIncoming(IncomingFile('f.txt', Uint8List.fromList(raw)), store);
+        final f = await TextFileModule().export(
+          TextFileData(file: ref, draft: '\uFEFF\uFEFFa\r\nb'),
+          ExportFormat.original,
+          ExportContext(attachments: store, size: const Size(520, 320)),
+        );
+        expect(f, isNull, reason: '$raw');
+      }
+    });
+
+    test('the export of a draft that starts with U+FEFF in a file with a BOM keeps it', () async {
+      final store = FakeStore();
+      final ref = await storeIncoming(IncomingFile('f.txt', Uint8List.fromList([0xEF, 0xBB, 0xBF, 0x61])), store);
       final f = await TextFileModule().export(
-        TextFileData(file: ref, draft: '\uFEFF\uFEFFa\r\nb'),
+        TextFileData(file: ref, draft: '\uFEFFa'),
         ExportFormat.original,
         ExportContext(attachments: store, size: const Size(520, 320)),
       );
-      expect(f!.bytes, bytesOf('a\nb'));
+      expect(f!.bytes, [0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, 0x61]);
     });
 
     codeTest('reload equivalence: the page and the file are the same after a save and a reload', (t) async {

@@ -62,18 +62,15 @@ String _asLf(String s) => s.contains('\r')
     ? s.replaceAll('\r\n', '\n').replaceAll('\r', '\n')
     : s;
 
-/// [lf] without every leading U+FEFF when the file has no byte order mark: the
-/// saved bytes would start with that character's bytes, which read as a mark
-/// and not as text. The file keeps having none, and the text saved is what a
-/// reload shows (0285).
-String _withoutLeadingFeff(String lf, bool fileHasBom) {
-  if (fileHasBom) return lf;
-  var i = 0;
-  while (i < lf.length && lf.codeUnitAt(i) == 0xFEFF) {
-    i++;
-  }
-  return i == 0 ? lf : lf.substring(i);
-}
+/// Shown when Save keeps a draft that starts with U+FEFF in a file with no byte
+/// order mark: those bytes would read back as a mark, not as text.
+const String textFileBomNotice =
+    'Can\'t save: the text starts with a byte-order mark this file doesn\'t use.';
+
+/// Whether [lf] starts with U+FEFF in a file with no byte order mark: it can't
+/// be saved or exported as it is, and no text is dropped to make it fit (0285).
+bool _cantKeepLeadingFeff(String lf, bool fileHasBom) =>
+    !fileHasBom && lf.isNotEmpty && lf.codeUnitAt(0) == 0xFEFF;
 
 String _failureNotice(Object e) {
   final reason = e.toString().replaceFirst(
@@ -253,17 +250,14 @@ final class TextFileModule extends BoxModule<TextFileData> {
       return fileBytes == null ? null : ExportedFile(data.file.name, fileBytes);
     }
     final decoded = fileBytes == null ? null : decodeTextFile(fileBytes);
+    final lf = _asLf(draft);
+    // Refused, never exported with text dropped.
+    if (_cantKeepLeadingFeff(lf, decoded?.format.bom ?? false)) return null;
     return ExportedFile(
       data.file.name,
       decoded == null
-          ? encodeTextFile(
-              _withoutLeadingFeff(_asLf(draft), false),
-              const TextFileFormat(),
-            )
-          : encodeEditedTextFile(
-              decoded,
-              _withoutLeadingFeff(_asLf(draft), decoded.format.bom),
-            ),
+          ? encodeTextFile(lf, const TextFileFormat())
+          : encodeEditedTextFile(decoded, lf),
     );
   }
 
@@ -607,7 +601,14 @@ class _TextFileBoxState extends State<_TextFileBox> {
     // replaced, sealed or taken over since, or the page is read-only. The draft
     // stays and is saved on the next writable load.
     if (!widget.editable || _canvas?.readOnly == true) return;
-    final draft = _withoutLeadingFeff(lfDraft, loaded.format.bom);
+    final draft = lfDraft;
+    if (_cantKeepLeadingFeff(draft, loaded.format.bom)) {
+      // The draft stays; nothing is put.
+      if (mounted && (_holdsMyDraft || _holdsForced(d, force))) {
+        setState(() => _failure = textFileBomNotice);
+      }
+      return;
+    }
     // A check with no side effects: [_isCurrent] on the mounted editor loads
     // what the page holds now when it differs, which a stale save must not do.
     final canvas = _canvas;

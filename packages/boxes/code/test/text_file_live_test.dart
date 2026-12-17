@@ -91,6 +91,7 @@ class _LateStore extends FakeStore {
   }
 }
 
+const _bomNotice = 'Can\'t save: the text starts with a byte-order mark this file doesn\'t use.';
 const _readBackNotice = 'Not saved to the file yet: the saved file can\'t be read back. Your text is kept in the page.';
 
 /// The box's record with [data], as another device's version of it.
@@ -765,7 +766,7 @@ void main() {
       expect(find.textContaining('went away'), findsOneWidget);
     });
 
-    codeTest('a draft starting with U+FEFF in a file without a BOM drops it: no BOM, no notice, and the next edit saves too', (t) async {
+    codeTest('a draft starting with U+FEFF in a file without a BOM is kept, not saved, with a notice; removing it saves', (t) async {
       final store = FakeStore();
       final base = await textData(store, 'start');
       final h = await TextHarness.pump(
@@ -773,22 +774,20 @@ void main() {
         store: store,
         data: base.copyWith(draft: '\uFEFFstart', draftBy: TextHarness.device),
       );
-      expect(h.saved.draft, isNull, reason: 'the draft was saved on load');
-      expect(find.text(_readBackNotice), findsNothing);
+      expect(h.saved.draft, '\uFEFFstart', reason: 'the draft stays: no text is dropped');
+      expect(h.saved.file, base.file);
+      expect(store.puts, 1, reason: 'only the first file was put');
+      expect(find.text(_bomNotice), findsOneWidget);
+      expect(find.text('Unsaved'), findsOneWidget);
+      h.c.editBox(h.id, h.saved.copyWith(draft: 'start', draftBy: TextHarness.device));
+      await h.settle(t);
+      expect(h.saved.draft, isNull, reason: 'the draft without the mark saves');
+      expect(find.text(_bomNotice), findsNothing);
       expect(find.text('Unsaved'), findsNothing);
-      expect(store.puts, 2, reason: 'one save: the first file and the new one');
-      expect(store.folder[h.saved.file.file!]!, utf8.encode('start'));
-      expect(h.saved.preview, 'start');
-      await h.focusEditor(t);
-      await h.type(t, 'X');
-      await h.blur(t);
-      expect(h.saved.draft, isNull);
-      expect(find.text(_readBackNotice), findsNothing);
-      expect(store.puts, 3);
-      expect(utf8.decode(store.folder[h.saved.file.file!]!), 'startX');
+      expect(utf8.decode(store.folder[h.saved.file.file!]!), 'start');
     });
 
-    codeTest('two leading U+FEFF in a file without a BOM both go: one save, no notice', (t) async {
+    codeTest('two leading U+FEFF in a file without a BOM are kept too: no put, a notice', (t) async {
       final store = FakeStore();
       final base = await textData(store, 'start');
       final h = await TextHarness.pump(
@@ -796,24 +795,24 @@ void main() {
         store: store,
         data: base.copyWith(draft: '\uFEFF\uFEFFx', draftBy: TextHarness.device),
       );
-      expect(h.saved.draft, isNull);
-      expect(find.text(_readBackNotice), findsNothing);
-      expect(store.puts, 2, reason: 'the first file and one save');
-      expect(utf8.decode(store.folder[h.saved.file.file!]!), 'x');
+      expect(h.saved.draft, '\uFEFF\uFEFFx');
+      expect(store.puts, 1);
+      expect(find.text(_bomNotice), findsOneWidget);
     });
 
-    codeTest('a leading U+FEFF with a missing final break saves without a notice', (t) async {
+    codeTest('a forced Save of a leading U+FEFF with a missing final break keeps the draft and shows the notice', (t) async {
       final store = FakeStore();
       final base = await textData(store, 'start');
       final h = await TextHarness.pump(
         t,
         store: store,
-        data: base.copyWith(draft: '\uFEFFstart\n', draftBy: TextHarness.device),
+        data: base.copyWith(draft: '\uFEFFstart\n', draftBy: 'device-b'),
       );
-      expect(h.saved.draft, isNull);
-      expect(find.text(_readBackNotice), findsNothing);
-      expect(find.text('Unsaved'), findsNothing);
-      expect(utf8.decode(store.folder[h.saved.file.file!]!), 'start\n');
+      await t.tap(find.widgetWithText(TextButton, 'Save'));
+      await h.settle(t);
+      expect(h.saved.draft, '\uFEFFstart\n');
+      expect(store.puts, 1);
+      expect(find.text(_bomNotice), findsOneWidget);
     });
 
     codeTest('a leading U+FEFF in a file with a BOM is kept and reads back equal', (t) async {
