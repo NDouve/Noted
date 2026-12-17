@@ -7,6 +7,7 @@ import 'dart:io';
 
 import '../ai/ai_access.dart';
 import '../format/flow/flow_proposals.dart';
+import '../format/inbox_file.dart';
 import '../format/inbox_state.dart';
 import '../model/box_types.dart';
 import '../storage/coordination.dart';
@@ -617,6 +618,37 @@ class BinderStore {
     }
   }
 
+  // [state] less its `pending` records that are complete: the union of the
+  // folder's `Inbox.md` and its copies holds the entry at a count of at least
+  // the record's `n` (revision 10, R-5). Read synchronously; any doubt (a file
+  // that can't be read or parsed) leaves the record in.
+  InboxState _withoutCompletePending(InboxState state) {
+    if (state.pending.isEmpty) return state;
+    final counts = <String, int>{};
+    try {
+      for (final e in directory.listSync(followLinks: false)) {
+        if (e is! File) continue;
+        final name = _name(e.path);
+        if (inboxNameKind(name) == InboxNameKind.other || isDataless(e.path)) continue;
+        final r = readStoredSync(e.path);
+        if (r is! StoredBytes) continue;
+        final f = InboxFile.parse(r.bytes, adopted: state.adopted || (name != inboxFileName && isNotedInboxCopyName(name)));
+        if (f.problem != null) continue;
+        for (final c in f.counts.entries) {
+          if ((counts[c.key] ?? 0) < c.value) counts[c.key] = c.value;
+        }
+      }
+    } on Object {
+      return state;
+    }
+    return state.copyWith(
+      pending: {
+        for (final p in state.pending.entries)
+          if ((counts[p.key.split(':').first] ?? 0) < p.value.n) p.key: p.value,
+      },
+    );
+  }
+
   /// [fileHoldsTrackerRecordsSync] for a copy given as its [copyBytes]: the
   /// records of its `trackerProposals`, less those with an id in [except]. A
   /// copy with none to hold needs nothing of the file (so the only readable
@@ -649,7 +681,7 @@ class BinderStore {
       } on FormatException {
         return false;
       }
-      if (!fileHoldsInboxStateSync(binderId, mine)) return false;
+      if (!fileHoldsInboxStateSync(binderId, _withoutCompletePending(mine))) return false;
     }
     final owed = [
       for (final e in entries)

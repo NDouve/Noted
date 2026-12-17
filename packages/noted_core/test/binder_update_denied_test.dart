@@ -128,6 +128,23 @@ void main() {
         expect(names().where((n) => n.endsWith('.tmp')), isEmpty);
       });
 
+      test('a binder copy whose only extra content is a complete pending record is redundant (revision 10, R-5)', () {
+        const text = '## 2026-12-15T09:00:00Z · X\n\nhello\n';
+        final h = parseInboxEntries(utf8.encode(text))!.single.hash;
+        List<int> copyWith(int n) => utf8.encode(
+          original.withInboxState(InboxState.read({'pending': {'$h:dev': {'text': text, 'n': n, 'at': 't'}}})).write(),
+        );
+        final inbox = File('${dir.path}/Inbox.md');
+        expect(store.fileHoldsCopyRecordsSync(original.id, copyWith(1), now: 1), isFalse, reason: 'no Inbox.md yet: the record may still be owed');
+        inbox.writeAsStringSync('$inboxHeaderLine\n\n$text');
+        expect(store.fileHoldsCopyRecordsSync(original.id, copyWith(1), now: 1), isTrue, reason: 'the entry is present at the record\'s count');
+        expect(store.fileHoldsCopyRecordsSync(original.id, copyWith(2), now: 1), isFalse, reason: 'two occurrences are owed, one is present');
+        // Present only in a copy of Inbox.md counts too.
+        inbox.deleteSync();
+        File('${dir.path}/Inbox-conflict-0a1b2c3d.md').writeAsStringSync('$inboxHeaderLine\n\n$text');
+        expect(store.fileHoldsCopyRecordsSync(original.id, copyWith(1), now: 1), isTrue);
+      });
+
       test('a binder copy carrying inbox state is redundant only once the binder file holds it', () {
         final copy = utf8.encode(original.withInboxState(held).write());
         bool redundant() => store.fileHoldsCopyRecordsSync(original.id, copy, now: 1);
