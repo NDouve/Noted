@@ -3757,9 +3757,12 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - A save is read back before the draft is cleared; if the new file doesn't read back as written, the draft stays, with a notice.
   - Line breaks: each line keeps its own break (LF, CRLF or CR). A changed line takes the break of the line it replaces, and new lines take the file's first break (LF for a file with none). The final break and the BOM are kept. This replaces 0282's "BOM, line endings and the final line break are kept", which held only for files with one kind of break.
   - Unknown keys inside `file` are kept until a save of different text points the box at a new file.
-  - Undo: a session open when the page turns read-only is one undo step; the toolbar's Undo first ends open editing sessions and undoes them; Redo is unavailable while an editor holds a session.
+  - Undo, on the whole canvas (Ctrl+Z and the toolbar) and for every editor that registers an editor commit (the code block, the text file and the flow box's drafts): a session open when the page turns read-only is one undo step; Undo first ends open editing sessions and undoes them; Redo is unavailable while an editor holds a session.
   - `draftBy` holds a random per-install id kept in the app's cache folder: never in a binder, not roaming on Windows, not in Android or iOS backups. A draft from another install, an earlier build or no owner waits for Save. This replaces 0282's device name and its limit "a draft is tied to a device name, which isn't unique on every platform".
-- **Limits:** a copied home folder on macOS or Linux shares the install id until one cache is cleared.
+- **Limits:**
+  - A copied home folder on macOS or Linux shares the install id until one cache is cleared.
+  - If the cache folder can't be written (or `LOCALAPPDATA` is unset on Windows), the id lasts one run, and that run's drafts wait for Save afterwards.
+  - Past the line diff's limit (about 2,000 changed lines), the changed region pairs lines by position, so an untouched line inside it can take its neighbour's break.
 - **Rationale:** findings R-1 to R-6 and R-8 of the 2026-12-16 reviews: an editor could write over a newer or sealed record, a save could clear its draft before the file read back, mixed line breaks were rewritten, and two devices with the same name could save each other's drafts. Keeping host names out of page data also keeps personal information out of shared binders.
 - **Alternatives considered:** a canvas-wide stale-write check in `commit` (changes every module); normalising line breaks (rewrites lines the user didn't touch); a device-local list of the drafts this install wrote, leaving `draftBy` as the device name; keeping the device name and accepting R-8.
 
