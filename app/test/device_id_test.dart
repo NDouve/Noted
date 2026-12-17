@@ -4,7 +4,9 @@
 
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/device_storage.dart';
 import 'package:noted/src/device_id.dart';
 
 import 'support/notebook_folder.dart';
@@ -72,5 +74,26 @@ void main() {
     }
     final rules = File('android/app/src/main/res/xml/data_extraction_rules.xml').readAsStringSync();
     expect(RegExp('device-id').allMatches(rules).length, greaterThanOrEqualTo(2), reason: 'cloud-backup and device-transfer both');
+  });
+
+  test('the web check is the first line of the default file lookup (Platform.pathSeparator throws on web)', () {
+    final text = File('lib/src/device_id.dart').readAsStringSync().replaceAll('\r\n', '\n');
+    final body = text.substring(text.indexOf('File? defaultDeviceIdFile('));
+    final first = body.substring(body.indexOf('}) {') + 4).trimLeft().split('\n').first.trim();
+    expect(first, 'if (kIsWeb) return null;');
+  });
+
+  test('on Android the id file is in the no_backup folder beside cache; a cache folder of another shape gives no file (an in-memory id)', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      resetDeviceStorage();
+    });
+    final sep = Platform.pathSeparator;
+    await initDeviceStorage(cache: () async => Directory('${root.path}${sep}pkg${sep}cache'), documents: () async => root, support: () async => root);
+    final f = defaultDeviceIdFile(dataFolder: root)!;
+    expect(f.path, '${root.path}${sep}pkg${sep}no_backup$sep$deviceIdFileName');
+    await initDeviceStorage(cache: () async => Directory('${root.path}${sep}pkg${sep}elsewhere'), documents: () async => root, support: () async => root);
+    expect(defaultDeviceIdFile(dataFolder: root), isNull);
   });
 }

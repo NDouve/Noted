@@ -70,13 +70,16 @@ String deviceFingerprint(String? hostName, String dataFolder) => contentHash(utf
 /// Null where there is no such folder (the web build): the session id is then
 /// in memory.
 File? defaultDeviceIdFile({required Directory dataFolder}) {
-  final sep = Platform.pathSeparator;
   if (kIsWeb) return null;
+  final sep = Platform.pathSeparator;
   if (isMobilePlatform) {
     final cache = deviceCacheDirectory();
     if (cache == null) return null;
     if (defaultTargetPlatform == TargetPlatform.android) {
-      // `<data>/cache/Noted` → `<data>/no_backup`.
+      // `<data>/cache/Noted` → `<data>/no_backup`. A cache folder of another
+      // shape gives no file: the id is then in memory, never in a folder that
+      // may be backed up.
+      if (cache.parent.uri.pathSegments.where((s) => s.isNotEmpty).lastOrNull != 'cache') return null;
       return File('${cache.parent.parent.path}${sep}no_backup$sep$deviceIdFileName');
     }
     return File('${cache.path}$sep$deviceIdFileName');
