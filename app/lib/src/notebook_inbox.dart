@@ -773,9 +773,15 @@ extension NotebookInbox on Notebook {
     final counts = await _inboxUnionCounts(binderPath, bs.state);
     final mine = ':$_inboxDevice';
     final done = <String>[];
-    final again = <String, InboxPending>{};
+    // Grouped by hash: the text, and the most any incomplete record wants.
+    final wantText = <String, String>{};
+    final want = <String, int>{};
     for (final e in bs.state.pending.entries) {
       final h = e.key.split(':').first;
+      // A record whose text isn't exactly its entry is never appended (it would
+      // append again on every pass); it stays until the user clears the state.
+      final parsed = parseInboxEntries(utf8.encode(e.value.text));
+      if (parsed == null || parsed.length != 1 || parsed.single.hash != h) continue;
       final own = e.key.endsWith(mine);
       final at = e.value.at == null ? null : DateTime.tryParse(e.value.at!);
       final fresh = own && _inboxLaunchChecked.contains(binderPath) && at != null && nowAt.difference(at) < inboxPendingCheckAfter;
@@ -783,15 +789,23 @@ extension NotebookInbox on Notebook {
       if ((counts[h] ?? 0) >= e.value.n) {
         done.add(e.key);
       } else if (own || (at != null && nowAt.difference(at) >= inboxPendingTakeoverAfter)) {
-        again[e.key] = e.value;
+        wantText.putIfAbsent(h, () => e.value.text);
+        if ((want[h] ?? 0) < e.value.n) want[h] = e.value.n;
       }
     }
     _inboxLaunchChecked.add(binderPath);
-    for (final e in again.entries) {
-      try {
-        await _inboxAppendText(binderPath, e.value.text);
-      } on NotebookException {
-        // Waits for the next pass.
+    for (final h in want.keys) {
+      // The outstanding count is read again before each append: two records
+      // for one entry never append twice.
+      var have = counts[h] ?? 0;
+      var tries = 0;
+      while (have < want[h]! && tries++ < want[h]!) {
+        try {
+          await _inboxAppendText(binderPath, wantText[h]!);
+        } on NotebookException {
+          break; // Waits for the next pass.
+        }
+        have = (await _inboxUnionCounts(binderPath, bs.state))[h] ?? 0;
       }
     }
     if (done.isNotEmpty) {

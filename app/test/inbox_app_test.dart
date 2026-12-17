@@ -539,6 +539,38 @@ void main() {
       expect(state().pending.keys.where((k) => k.startsWith('$h:')), isEmpty);
     });
 
+    test('codex R-5: two old pending records for one entry, each wanting one occurrence, give one occurrence', () async {
+      await start();
+      final text = entry('2026-12-15T09:00:00Z', 'Phone', 'offline twice');
+      final h = hashOf(text);
+      put({
+        'pending': {
+          '$h:dev-one': {'text': text, 'n': 1, 'at': '2026-01-01T00:00:00Z'},
+          '$h:dev-two': {'text': text, 'n': 1, 'at': '2026-01-01T00:00:00Z'},
+        },
+      });
+      await start();
+      expect(parsed().counts[h], 1, reason: 'the outstanding count is rechecked before each append');
+      await start();
+      expect(parsed().counts[h], 1);
+      expect(state().pending.keys.where((k) => k.contains(':dev-')), isEmpty, reason: 'complete: the old records are removed');
+    });
+
+    test('codex R-5: a pending record whose text does not hash to its key is never appended, on any pass', () async {
+      await start();
+      final text = entry('2026-12-15T09:00:00Z', 'Phone', 'wrong key');
+      final other = entry('2026-12-15T09:00:00Z', 'Phone', 'another entry');
+      final wrongKey = hashOf(other);
+      put({
+        'pending': {'$wrongKey:dev-one': {'text': text, 'n': 1, 'at': '2026-01-01T00:00:00Z'}},
+      });
+      final before = inboxFile().readAsBytesSync();
+      for (var i = 0; i < 3; i++) {
+        await start();
+      }
+      expect(inboxFile().readAsBytesSync(), before);
+    });
+
     test('a pending record whose entry is present is complete: any install removes it at once and it blocks nothing', () async {
       await start();
       final text = entry('2026-12-15T09:00:00Z', 'Phone', 'already there');
