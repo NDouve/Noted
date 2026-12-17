@@ -236,6 +236,12 @@ void _cases(RemoteKind kind) {
       final landed = h.tree().where((p) => RegExp(r'^B1/Inbox-remote-[0-9a-f]{8}\.md$').hasMatch(p)).toList();
       expect(landed, hasLength(1));
       expect(h.read(landed.single), 'inbox 2, a remote append');
+      // The retained original keeps its ownership record (codex round 1): the app must go on
+      // treating it as left by the sync, and the landed copy is an ordinary file beside it.
+      final owner = h.engine.inboxOwner(h.file('B1/Inbox.md').path);
+      expect(owner, isNotNull, reason: 'the original still has its record');
+      expect(owner!.retained, isTrue);
+      expect(h.engine.inboxOwner(h.file(landed.single).path), isNull, reason: 'the landed copy has no record of its own');
       expect(h.has('B1/c1.canvas'), isTrue);
     });
 

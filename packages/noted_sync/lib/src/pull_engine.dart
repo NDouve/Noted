@@ -1304,7 +1304,7 @@ class PullEngine {
       } else if (isInboxPath(d.key)) {
         // An inbox file is never replaced; the remote version lands beside it
         // (design R-1, R-2).
-        await _landInboxRemote(d, rel);
+        await _landInboxRemote(d, rel, retained);
         j.mismatches.remove(d.key);
       } else {
         _issue(rel, 'A different file is already here; left alone');
@@ -1316,8 +1316,9 @@ class PullEngine {
   }
 
   /// Downloads the inbox item [d] as `Inbox-remote-<8 hex>.md` beside the
-  /// different local file at [rel], with the item's own record.
-  Future<void> _landInboxRemote(DesiredFile d, String rel) async {
+  /// different local file at [rel], with the item's own record unless the file
+  /// at [rel] is the [retained] original (it keeps the record).
+  Future<void> _landInboxRemote(DesiredFile d, String rel, FileRecord? retained) async {
     final dir = rel.contains(_sep) ? rel.substring(0, rel.lastIndexOf(_sep) + 1) : '';
     final name = 'Inbox-remote-${_shortHash('${d.key}\u0000${d.item.id}')}.md';
     final alt = '$dir$name';
@@ -1327,7 +1328,9 @@ class PullEngine {
       return;
     }
     _issue(rel, 'A different file is already here; $_name\'s version is kept as $name');
-    await _publishNew(d, alt, null);
+    // A retained original keeps its own record (the app counts it as left by
+    // the sync); the landed copy is then an ordinary file beside it.
+    await _publishNew(d, alt, null, record: retained == null);
   }
 
   String _shortHash(String s) {
@@ -1467,8 +1470,9 @@ class PullEngine {
   Future<void> _publishNew(
     DesiredFile d,
     String rel,
-    FileRecord? retained,
-  ) async {
+    FileRecord? retained, {
+    bool record = true,
+  }) async {
     // The folder first: nothing is fetched for a folder that was removed.
     if (!await _ensureFolders(d.segs, rel)) return;
     final dl = await _download(d, rel);
@@ -1489,7 +1493,7 @@ class PullEngine {
       _step('published');
       if (published) {
         _changed(abs);
-        await _adopt(d, rel, dl.identity, existing: retained);
+        if (record) await _adopt(d, rel, dl.identity, existing: retained);
         _step('journalSaved');
         return;
       }
@@ -1497,7 +1501,7 @@ class PullEngine {
       try {
         final now = await ContentIdentity.ofFile(abs);
         if (now == dl.identity) {
-          await _adopt(d, rel, now, existing: retained);
+          if (record) await _adopt(d, rel, now, existing: retained);
         } else {
           _issue(rel, 'A different file is already here; left alone');
         }
