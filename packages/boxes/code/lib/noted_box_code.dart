@@ -10,6 +10,6 @@ export 'src/code_codec.dart';
 export 'src/code_editor_box.dart' hide buildCodeSurface;
 export 'src/code_module.dart';
 export 'src/json_equal.dart';
-export 'src/text_encoding.dart';
+export 'src/text_encoding.dart' hide debugDiffWorkCap;
 export 'src/text_file_codec.dart' hide debugBase64Encodes;
 export 'src/text_file_module.dart';

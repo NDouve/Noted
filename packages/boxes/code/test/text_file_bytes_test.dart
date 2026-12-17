@@ -150,6 +150,45 @@ void main() {
       expect(savedText(h, store), 'a\r\nb\nX\rd');
     });
 
+    codeTest('emptying a line after a CR break keeps the blank line (R-3)', (t) async {
+      final (h, store) = await open(t, utf8.encode('a\rb\nc'));
+      select(h, t, 1, 0, 1);
+      await h.type(t, '');
+      await h.blur(t);
+      expect(h.saved.draft, isNull);
+      expect(savedText(h, store), 'a\r\r\nc');
+      final read = await t.runAsync(() => readAttachment(h.saved.file, store));
+      expect(decodeTextFile(read!.bytes!)!.text, 'a\n\nc');
+    });
+
+    // A guard, not a regression test: it passed before R-3. A file without a
+    // final break, saved with a new empty last line, reads back with that
+    // line's break as the final one, so the read-back check must accept it.
+    codeTest('guard: a new empty last line in a file without a final break still saves', (t) async {
+      final (h, store) = await open(t, utf8.encode('a\nb'));
+      select(h, t, 1, 1, 1);
+      await h.type(t, '\n');
+      await h.blur(t);
+      expect(h.saved.draft, isNull);
+      expect(savedText(h, store), 'a\nb\n');
+    });
+
+    codeTest('a draft with CRLF or CR breaks saves once, as LF text', (t) async {
+      const drafts = {'a\r\nb!': 'a\nb!', 'a\rb!': 'a\nb!', 'a\r\nb\r!': 'a\nb\n!'};
+      for (final MapEntry(key: draft, value: text) in drafts.entries) {
+        final store = FakeStore();
+        final ref = await storeIncoming(IncomingFile('f.txt', Uint8List.fromList(utf8.encode('a\nb'))), store);
+        final h = await TextHarness.pump(
+          t,
+          store: store,
+          data: TextFileData(file: ref, preview: 'p', draft: draft, draftBy: TextHarness.device),
+        );
+        expect(h.saved.draft, isNull, reason: draft);
+        expect(find.text('Unsaved'), findsNothing, reason: draft);
+        expect(savedText(h, store), text, reason: draft);
+      }
+    });
+
     codeTest('a line added at the end of a file without a final break', (t) async {
       final (h, store) = await open(t, utf8.encode('a\nb'));
       select(h, t, 1, 1, 1);
@@ -208,6 +247,17 @@ void main() {
         ExportContext(attachments: store, size: const Size(520, 320)),
       );
       expect(f!.bytes, bytesOf(raw));
+    });
+
+    test('the export of a draft of a file that is not text drops its leading U+FEFF', () async {
+      final store = FakeStore();
+      final ref = await storeIncoming(IncomingFile('f.txt', Uint8List.fromList([0xFF, 0xFE, 0x41])), store);
+      final f = await TextFileModule().export(
+        TextFileData(file: ref, draft: '\uFEFF\uFEFFa\r\nb'),
+        ExportFormat.original,
+        ExportContext(attachments: store, size: const Size(520, 320)),
+      );
+      expect(f!.bytes, bytesOf('a\nb'));
     });
 
     codeTest('reload equivalence: the page and the file are the same after a save and a reload', (t) async {
