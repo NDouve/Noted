@@ -24217,14 +24217,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // step, before the caller's first await: an editor that ends its session on
   // the switch (a text file's save runs in a microtask) must find the canvas
   // read-only, not writable, while the place is being lost. [_syncReadOnly]
-  // confirms it later with its reason. Nothing happens for a controller that
-  // is already read-only.
-  // Returns whether it froze [c]: then [_freezing] is raised, and the caller
-  // lowers it in a `finally`, just before its final [_syncReadOnly].
+  // confirms it later with its reason. A controller that is already read-only
+  // (another path froze it) commits nothing, but its freeze is counted too, so
+  // the first path ending doesn't make the page writable while this one waits.
+  // Returns whether [_freezing] was raised: the caller then lowers it in a
+  // `finally`, just before its final [_syncReadOnly].
   bool _commitAndFreeze(CanvasController? c) {
-    if (c == null || c.readOnly) return false;
-    c.commitOpenEditors();
-    c.readOnly = true;
+    if (c == null) return false;
+    if (!c.readOnly) {
+      c.commitOpenEditors();
+      c.readOnly = true;
+    }
     _freezing++;
     return true;
   }
