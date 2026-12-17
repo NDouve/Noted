@@ -2648,6 +2648,26 @@ extension NotebookSteward on Notebook {
     return null;
   }
 
+  // The binder file as it is on disk now (the inbox ops write between a synced
+  // revocation and the notebook noticing it): the same binder, the same
+  // steward, the code still there and not revoked. Not asked while the binder
+  // store's own publish has the file aside (that is this write's own).
+  AiLinkCode? _stewardFileStillHolds(StewardHit hit, String binderFile) {
+    if (_stewardBinderPublishing == binderFile) return null;
+    try {
+      final r = readStoredSync(binderFile);
+      if (r is! StoredBytes) return AiLinkCode.busy;
+      final b = Binder.parse(r.text);
+      final st = b.steward;
+      if (b.id != hit.binderId) return AiLinkCode.busy;
+      if (st == null || st.id != hit.stewardId) return AiLinkCode.badCode;
+      if (st.data.code(hit.code.id) == null || st.data.revoked.contains(hit.code.id)) return AiLinkCode.badCode;
+      return null;
+    } on Object {
+      return AiLinkCode.busy;
+    }
+  }
+
   // Validity of a steward in the binder file: the binder not locked, the types
   // allowed at the binder, no two boxes bound to its id, no two inboxes.
   Future<AiLinkCode?> _stewardInFileValidity(StewardHit hit) async {

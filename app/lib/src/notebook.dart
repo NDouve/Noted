@@ -12843,6 +12843,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (hit.inFile) {
           final held = _stewardStillHolds(hit);
           if (held != null) return held;
+          // And the file itself, as the jobs do (a synced revocation not yet absorbed).
+          if (binderFilePath != null) {
+            final fresh = _stewardFileStillHolds(hit, binderFilePath);
+            if (fresh != null) return fresh;
+          }
         }
         // The steward box as it is now (the open page's, or the saved page's):
         // a revocation that landed since the job began refuses the next write.

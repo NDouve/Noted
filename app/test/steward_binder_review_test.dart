@@ -258,6 +258,24 @@ void main() {
         expect(pageFile(target).readAsStringSync(), before);
       });
     }
+
+    test('codex round 1: a revocation synced into the binder file while an Inbox.md append waits for the lock refuses it', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.inboxPass(binderPath);
+      final inbox = File('$binderPath/Inbox.md');
+      final before = inbox.readAsBytesSync();
+      final id = parseAiToken(code)!.id;
+      nb.inboxSeamForTest = (s) {
+        if (s != 'publish-locked') return;
+        final b = savedBinder();
+        binderFile().writeAsStringSync(b.withSteward(b.steward!.withRevoked([id]).json).write());
+      };
+      final r = await tool(code, 'add_inbox_entry', {'text': 'Too late', 'type': 'finding'});
+      nb.inboxSeamForTest = null;
+      expect(r.ok, isFalse, reason: '$r');
+      expect(inbox.readAsBytesSync(), before);
+    });
   });
 
   group('reviewer', () {
