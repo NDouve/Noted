@@ -18114,8 +18114,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // a landed marker base's box has and mine's doesn't. Back in mine: no
     // longer settled.
     final baseBoxes = {for (final n in base.nodes) if (n is BoxRecord) n.id: n};
-    // The boxes the file held when last read: a box of mine outside them was added since.
-    final fileIds = {for (final n in (fileBase ?? base).nodes) n.id};
+    // The boxes the file held: a box of mine outside them was added since.
+    final fileIds = {for (final n in base.nodes) n.id, if (fileBase != null) for (final n in fileBase.nodes) n.id};
     final settled = <String, List<BoxConflict>>{};
     final cleared = <String>{};
     final mineBoxes = [for (final n in mine.nodes) if (n is BoxRecord) n];
@@ -18173,8 +18173,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // before: a box with the content and no revision counts too), when [carriedBy]
   // says so (a Place-both copy: exact, or with its settings rewritten, a new
   // revision made from the recorded one), or when it is a box of the record's type
-  // whose id is not in [fileIds], the boxes the file held when last read (after a
-  // merge: the page just published): a placed copy, however often it was edited
+  // whose id is not in [fileIds], the boxes the file held (the base and, after a
+  // merge, the original; never the merged page, which holds the screen's unsaved
+  // boxes): a placed copy, however often it was edited
   // before the save lands (this runs against that on every change).
   static bool _recordHeldBy(
     BoxConflict k,
@@ -22609,7 +22610,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           copy,
           copyTime,
           copyText,
-          fileBase: merged, // the file as just published: boxes the merge brought are not the user's additions
+          fileBase: original, // with the copy: the boxes the file held. Not the merged page, which holds the screen's unsaved boxes
           screen: () {
             final now = identical(_current, c) ? c.page : snapshot;
             return NotedPage.fromParts(now.top, snapshot.meta, now.nodes);

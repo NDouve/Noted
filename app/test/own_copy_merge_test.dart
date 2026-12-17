@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/save_trouble.dart';
+import 'package:noted_box_ai/noted_box_ai.dart' show AiBoxData;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart'
@@ -114,6 +115,7 @@ void main() {
 
   // The page exists only as its copy-named file, and is open from it.
   Future<void> start({
+    BoxRecord Function()? makeBase,
     bool armed = false,
     PageStore Function(Directory)? store,
     Duration leaveSaveLimit = const Duration(seconds: 5),
@@ -122,7 +124,7 @@ void main() {
     recDir = Directory('${dir.path}-rec');
     modules = buildModules();
     if (armed) modules.register(ArmedModule(modules.moduleFor('noted.note')!));
-    baseBox = noteBox('base');
+    baseBox = makeBase?.call() ?? noteBox('base');
     final page = NotedPage.create(
       PageMeta.create(id: id, title: 'Page', order: 0),
     ).insertNode(baseBox);
@@ -446,6 +448,64 @@ void main() {
         contains(baseBox.id),
         reason: 'the user\'s deletion is in the mark\'s first write',
       );
+    });
+
+    // Codex review of ada3e5a5: Place both of an AI box with a code, the copy edited
+    // once, and the original merged before the copy's save lands. The placed box is
+    // on screen, so it is in the merged page, but it is not in the file: it still
+    // carries the record, and after a revert the placed text survives.
+    test('Place both of an AI box with a code, edited once, merged before the save, then a revert: the record stays required', () async {
+      late AiBoxData Function(BoxRecord) dataOf;
+      AiBoxData withText(AiBoxData d, String text) => AiBoxData({...d.json, 'document': doc(text)['document']});
+      await start(
+        makeBase: () {
+          final codec = modules.codecs.codecFor(aiBoxTypeId)!;
+          dataOf = (b) => codec.decode(b.data!.decode(), 1) as AiBoxData;
+          final settings = {
+            'v': 1,
+            'access': {
+              'codes': [
+                BoxSettingsCode.entry(
+                  id: 'code1',
+                  role: AiCodeRole.writer,
+                  label: 'L',
+                  hash: aiKeyHash('key-1'),
+                  created: DateTime.utc(2026, 12, 1),
+                  box: 'placeholder',
+                  page: 'p',
+                ),
+              ],
+            },
+          };
+          final empty = createBox(codec, const Bounds(10, 10, 200, 40));
+          return commitBox(empty, codec, withText(AiBoxData(dataWithSettings(dataOf(empty).json, settings)), 'base'));
+        },
+      );
+      final codec = modules.codecs.codecFor(aiBoxTypeId)!;
+      final theirs = commitBox(baseBox, codec, withText(dataOf(baseBox), 'theirs'));
+      final conflicted = baseBox.withConflicts([BoxConflict.other(node: theirs.toRaw(), at: 1)]);
+      File(copyPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(conflicted)));
+      await nb.checkFile(copyPath()).timeout(within); // the page takes the record in
+      final c = nb.current!;
+      expect((c.page.node(baseBox.id)! as BoxRecord).isConflicted, isTrue);
+      c.resolveKeepBoth(baseBox.id);
+      final placed = c.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != baseBox.id);
+      expect(c.editBox(placed.id, withText(dataOf(placed), 'placed, edited once')), isNotNull);
+      // The original comes back without the record, and the merge runs before any save.
+      final a = noteBox('only in the original', at: const Bounds(400, 10, 200, 40));
+      final preMerge = writePage(read(copyPath()).replaceNode(baseBox).insertNode(a));
+      File(originalPath()).writeAsStringSync(preMerge);
+      await nb.checkFile(copyPath()).timeout(within);
+      expect(nb.pageFileForTest(id), originalPath());
+      await nb.createPage(); // the page is left
+      File(originalPath()).writeAsStringSync(preMerge); // sync puts back the pre-merge original
+      bool recorded() => read(originalPath()).nodes.whereType<BoxRecord>().any(
+        (b) => b.conflicts.any((k) => k.node == theirs.toRaw()) || b.snapshotText == theirs.snapshotText,
+      );
+      await nb.recheckConsumedCopiesForTest();
+      if ((await entries()).isEmpty) expect(recorded(), isTrue, reason: 'the entry is gone, so the copy\'s version is on the page or recorded');
+      await nb.recheckConsumedCopiesForTest();
+      expect(recorded(), isTrue, reason: 'the copy\'s version is on the page or recorded');
     });
 
     // The box the original brings (`a`, of the same type) is absent from the copy but
