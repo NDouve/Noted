@@ -306,6 +306,28 @@ void main() {
       expect(again.binders.map((b) => b.path), contains('${parent.path}${sep}Shared (2)'));
     });
 
+    test('R-11: a name reserved inside the native move (after the first check) is skipped: the open lands in " (2)"', () async {
+      final nb = await started();
+      final first = '${parent.path}${sep}Shared';
+      var done = false;
+      final r = await opener(
+        nb,
+        standardZip(),
+        mover: (from, to, {beforeOsCall}) async {
+          if (!done) {
+            done = true;
+            // Reserved after the opener's own check: an entry kept under the absent folder.
+            final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Waits', order: 0));
+            await nb.recoveryStoreForTest!.write(folder: first, page: stray, baseText: null, time: DateTime.now());
+            await nb.recoverNowForTest();
+          }
+          return moveExclusive(from, to, beforeOsCall: beforeOsCall);
+        },
+      ).run();
+      expect(r.path, '$first (2)');
+      expect(Directory(first).existsSync(), isFalse);
+    });
+
     test('taken names give " (2)", then " (3)"', () async {
       final nb = await started();
       Directory('${parent.path}${sep}Shared').createSync();

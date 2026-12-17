@@ -246,9 +246,19 @@ class BinderZipOpen {
       // S8: a name another folder is named for, or an entry is kept under, is
       // skipped; the same test runs again beside the read-back.
       if (await notebook.folderNameReserved(to)) continue;
+      // The move may wrap what the check throws (a native move turns it into a
+      // FileSystemException): the flags say which refusal it was (R-11).
+      var readBackFailed = false;
+      var nameReserved = false;
       void check() {
-        if (!_readBackSync(staging, written, id)) throw const _ReadBackFailed();
-        if (notebook.folderNameReservedNow(to)) throw const _NameReserved();
+        if (!_readBackSync(staging, written, id)) {
+          readBackFailed = true;
+          throw const _ReadBackFailed();
+        }
+        if (notebook.folderNameReservedNow(to)) {
+          nameReserved = true;
+          throw const _NameReserved();
+        }
       }
 
       final clock = Stopwatch()..start();
@@ -261,8 +271,13 @@ class BinderZipOpen {
         } on _ReadBackFailed {
           throw zipRefused('its binder file changed while it was opened');
         } on FileSystemException catch (e) {
-          debugPrint('Renaming the staging folder failed: $e');
-          throw folderNotMade("it couldn't be renamed");
+          if (readBackFailed) throw zipRefused('its binder file changed while it was opened');
+          if (nameReserved) {
+            r = MoveOutcome.targetExists;
+          } else {
+            debugPrint('Renaming the staging folder failed: $e');
+            throw folderNotMade("it couldn't be renamed");
+          }
         }
         switch (r) {
           case MoveOutcome.moved:
