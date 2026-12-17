@@ -216,8 +216,8 @@ const Map<String, (int, String)> _callers = {
     'orphan reassign skips a sealed box (_stewardOrphanSkip, sealedBoxText) and _stewardPublishBox returns null for one',
   ),
   'app/lib/src/notebook.dart|commitBox': (
-    7,
-    'closed steward writes, the revoke of an issued code whose alias could not be saved (_stewardLive) and the AI writes (the closed page\'s, and the open page\'s replace with expect_revision, made from the file\'s box): _stewardLive is null for a sealed box, written() answers sealRefusal, _aiTargetRefusal refuses it',
+    8,
+    'closed steward writes, the revoke of an issued code whose alias could not be saved (_stewardLive) and the AI writes (the closed page\'s, its conditional build on the round\'s snapshot, and the open page\'s replace with expect_revision, made from the file\'s box): _stewardLive is null for a sealed box, written() answers sealRefusal, _aiTargetRefusal refuses it (the conditional build judges the snapshot first)',
   ),
   'app/lib/src/notebook.dart|putBoxRecord': (
     1,
