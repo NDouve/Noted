@@ -1035,6 +1035,19 @@ void main() {
       expect(inboxState().record(idOf(text2).substring(3))?.status, isNull);
     });
 
+    test('codex R-4: a steward dismiss of a reopened entry (its filed box gone) takes effect', () async {
+      final (code, text) = await withEntry('Filed, box deleted, dismissed');
+      final id = idOf(text);
+      final h = id.substring(3);
+      expect((await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'filed', 'page_id': nb.currentId})).ok, isTrue);
+      await nb.flush();
+      final f = File('$binderPath/${nb.currentId}.canvas');
+      f.writeAsStringSync(writePage(readPage(f.readAsStringSync()).removeNode(inboxFileBoxId(h, nb.currentId!))));
+      expect((await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'dismissed'})).ok, isTrue);
+      expect(inboxState().record(h)!.status, 'dismissed');
+      expect((await nb.refreshInbox(binderPath, pass: false)).items.firstWhere((i) => i.hash == h).unfiled, 0);
+    });
+
     test('codex R-1: an append lost after the publish, with no pending record, is answered busy, never done', () async {
       final code = await connected();
       expect((await tool(code, 'steward_info')).ok, isTrue);

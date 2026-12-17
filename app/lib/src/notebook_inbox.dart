@@ -1164,7 +1164,8 @@ extension NotebookInbox on Notebook {
         entries: {
           ...st.entries,
           hash: rec.copyWith(
-            status: filed != null || rec.status == 'filed' ? 'filed' : 'dismissed',
+            // A reopened entry (its filed box is gone) is dismissed by an explicit Dismiss.
+            status: filed != null || (rec.status == 'filed' && !item.boxGone) ? 'filed' : 'dismissed',
             at: _inboxNowIso(),
             n: _max(rec.n, r + c),
             filed: filed == null ? rec.filed : InboxTarget.mergeLists(rec.filed, [filed], firstWins: true),
@@ -1351,7 +1352,7 @@ extension NotebookInbox on Notebook {
       return st.copyWith(
         entries: {
           ...st.entries,
-          hash: rec.copyWith(status: rec.status == 'filed' ? 'filed' : 'dismissed', at: _inboxNowIso(), n: _max(rec.n, r + c)),
+          hash: rec.copyWith(status: rec.status == 'filed' && !item.boxGone ? 'filed' : 'dismissed', at: _inboxNowIso(), n: _max(rec.n, r + c)),
         },
       );
     });

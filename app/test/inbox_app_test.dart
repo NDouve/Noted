@@ -303,6 +303,24 @@ void main() {
   });
 
   group('codex round 1', () {
+    test('R-4: Dismiss of an entry whose filed box is gone takes effect, and it stays dismissed', () async {
+      await start();
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'filed then its box deleted');
+      outsideAppend(text);
+      final h = hashOf(text);
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      final f = File('$binderPath$sep$pageId.canvas');
+      f.writeAsStringSync(writePage(readPage(f.readAsStringSync()).removeNode(inboxFileBoxId(h, pageId))));
+      final reopened = await item(h);
+      expect(reopened.boxGone, isTrue);
+      expect(reopened.unfiled, 1);
+      await nb.inboxDismiss(binderPath, h);
+      final after = await item(h);
+      expect(after.unfiled, 0, reason: 'the explicit dismissal clears the reopened entry');
+      expect(after.status, 'dismissed');
+      expect((await item(h)).status, 'dismissed', reason: 'and again on the next read');
+    });
+
     // A header-only inbox whose one entry makes the file [total] bytes.
     String bigInbox(int total, {String who = 'Big'}) {
       const head = '## 2026-12-15T08:00:00Z · ';
