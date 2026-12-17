@@ -2,21 +2,27 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-// Judges one package's test run against the quarantine list
-// (.github/quarantine.json, see .github/quarantine.md).
+// Judges test runs against the quarantine list (.github/quarantine.json, see
+// .github/quarantine.md).
 //
-// Usage: dart .github/scripts/quarantine.dart <json file> <package dir>
-//        <quarantine.json> <flutter test exit code> [--today YYYY-MM-DD]
+// Usage:
+//   dart quarantine.dart --check <quarantine.json> [--today YYYY-MM-DD]
+//     checks the list itself: once, before the package loop.
+//   dart quarantine.dart <json file> <package dir> <quarantine.json>
+//       <flutter test exit code> [--today YYYY-MM-DD]
+//     judges one package's run.
 //
-// Prints workflow commands and exits 0 (the package passes) or 1 (it fails).
-// - exit code 0 and a valid list: passes;
-// - a failed test that a valid, unexpired entry names: `::warning`, no failure;
-// - any other failed test, a run that failed with no failed test in the
-//   stream (a timeout, a crash), or an invalid, expired or forbidden entry:
-//   fails (`::error` for the entries; the failed tests are annotated by
-//   test_annotations.dart as before);
-// - a quarantined test that passed: `::notice`, so the entry can be removed.
-// Nothing here skips or loosens a test: the test still runs in full.
+// Prints workflow commands and exits 0 (passes), 1 (fails) or 2 (usage).
+//
+// A run is excused only if its exit code is 1, its stream ends with a `done`
+// event, and every failed test is a known test that a valid, unexpired entry
+// names (same package, same file, the whole name). Then each failure is a
+// `::warning` and the package passes. Anything else fails: another failed
+// test, a crash or timeout (any other exit code), a stream that was cut, an
+// `error` for a test the stream never started, or a line that can't be read.
+// A quarantined test that passed is a `::notice`, so the entry can be
+// removed. A skipped test is neither. Nothing here skips or loosens a test:
+// the test still runs in full.
 
 import 'dart:convert';
 import 'dart:io';
@@ -24,10 +30,11 @@ import 'dart:io';
 /// The build roles an entry's owner may be. Never a person.
 const Set<String> owners = {'pm', 'builder', 'reviewer', 'reviewer-ui'};
 
-/// An entry lasts at most this many days from the day it was added.
-const int maxDays = 7;
+/// An entry lasts at most this many days from the day it was added (runs come
+/// about daily and CI can't count runs).
+const int maxDays = 3;
 
-/// Test files (by path pattern) no entry may name: audit and source checks.
+/// Test files (by path) no entry may name: audit and source checks.
 final List<RegExp> forbidden = [
   RegExp(r'(^|/)delete_sites_test\.dart$'),
   RegExp(r'(^|/)stored_reads_test\.dart$'),
@@ -35,8 +42,13 @@ final List<RegExp> forbidden = [
   RegExp(r'version_gate\w*_test\.dart$'),
   RegExp(r'recovery_store\w*_test\.dart$'),
   RegExp(r'codec\w*_test\.dart$'),
+  // The codec guard tests for invariant 2.
+  RegExp(r'disallowed\w*_test\.dart$'),
+  RegExp(r'page_merge\w*_test\.dart$'),
   RegExp(r'_source_test\.dart$'),
 ];
+
+final RegExp _runId = RegExp(r'^\d{4}-\d{2}-\d{2}-\d{2}$');
 
 class Entry {
   Entry(
@@ -58,8 +70,9 @@ class Entry {
 
   String get label => '$package:$file "$test"';
 
+  /// The whole test name, not a prefix.
   bool matches(String name, String? testFile, String dir) =>
-      dir == package && testFile == file && name.startsWith(test);
+      dir == package && testFile == file && name == test;
 }
 
 class Verdict {
@@ -88,8 +101,9 @@ DateTime? _date(Object? s) {
   return d != null && d.toIso8601String().startsWith(s) ? d : null;
 }
 
-/// Parses [text] into entries. Problems (malformed, forbidden, expired) are
-/// reported as errors on [v]; only entries that are valid are returned.
+/// Parses [text]. Entries that are valid are returned; every problem
+/// (malformed, forbidden, too long, in the future, expired) is an error on
+/// [v].
 List<Entry> parseList(String text, DateTime today, Verdict v) {
   final Object? data;
   try {
@@ -115,7 +129,7 @@ List<Entry> parseList(String text, DateTime today, Verdict v) {
       return x is String && x.trim().isNotEmpty ? x : null;
     }
 
-    final names = [
+    const names = [
       'file',
       'test',
       'package',
@@ -142,6 +156,7 @@ List<Entry> parseList(String text, DateTime today, Verdict v) {
       field('expires')!,
     );
     final label = entry.label;
+    void bad(String why) => v.error(title, '$label: $why');
     if (forbidden.any((r) => r.hasMatch(entry.file))) {
       v.error(
         'Quarantine entry forbidden',
@@ -149,30 +164,46 @@ List<Entry> parseList(String text, DateTime today, Verdict v) {
       );
       continue;
     }
-    if (!owners.contains(entry.owner)) {
-      v.error(
-        title,
-        '$label: owner "${entry.owner}" is not a build role (${owners.join(', ')}).',
+    if (RegExp(r'\((setUpAll|tearDownAll)\)').hasMatch(entry.test) ||
+        entry.test.startsWith('loading ')) {
+      bad(
+        'a set-up, tear-down or load failure can not be quarantined; name a test.',
       );
       continue;
     }
-    final expires = _date(entry.expires);
-    final added = _date(
-      entry.addedRun.length >= 10
-          ? entry.addedRun.substring(0, 10)
-          : entry.addedRun,
-    );
-    if (expires == null || added == null) {
-      v.error(
-        title,
-        '$label: expires must be an ISO date and addedRun a run id starting with one.',
+    if (!owners.contains(entry.owner)) {
+      bad('owner "${entry.owner}" is not a build role (${owners.join(', ')}).');
+      continue;
+    }
+    if (!_runId.hasMatch(entry.addedRun) || !_runId.hasMatch(entry.fixByRun)) {
+      bad('addedRun and fixByRun must look like YYYY-MM-DD-NN.');
+      continue;
+    }
+    if (entry.fixByRun.compareTo(entry.addedRun) <= 0) {
+      bad(
+        'fixByRun ${entry.fixByRun} must be later than addedRun ${entry.addedRun}.',
       );
+      continue;
+    }
+    final added = _date(entry.addedRun.substring(0, 10));
+    final expires = _date(entry.expires);
+    if (added == null || expires == null) {
+      bad(
+        'addedRun must start with a real date and expires must be an ISO date.',
+      );
+      continue;
+    }
+    if (added.isAfter(today)) {
+      bad('addedRun ${entry.addedRun} is in the future.');
+      continue;
+    }
+    if (expires.isBefore(added)) {
+      bad('expires ${entry.expires} is before addedRun ${entry.addedRun}.');
       continue;
     }
     if (expires.isAfter(added.add(const Duration(days: maxDays)))) {
-      v.error(
-        title,
-        '$label: expires ${entry.expires} is more than $maxDays days after addedRun ${entry.addedRun}.',
+      bad(
+        'expires ${entry.expires} is more than $maxDays days after addedRun ${entry.addedRun}.',
       );
       continue;
     }
@@ -186,6 +217,13 @@ List<Entry> parseList(String text, DateTime today, Verdict v) {
     out.add(entry);
   }
   return out;
+}
+
+/// Checks the list itself. Run once, before the packages.
+Verdict checkList(String listText, DateTime today) {
+  final v = Verdict();
+  parseList(listText, today, v);
+  return v;
 }
 
 class _T {
@@ -203,7 +241,8 @@ String? _repoFile(String? url, String dir) {
   return i < 0 ? null : path.substring(i + 1);
 }
 
-/// Judges one package's run. [exitCode] is `flutter test`'s.
+/// Judges one package's run. [exitCode] is `flutter test`'s. Problems in the
+/// list are [checkList]'s to report; an invalid entry here excuses nothing.
 Verdict judge({
   required Iterable<String> jsonLines,
   required String dir,
@@ -212,12 +251,19 @@ Verdict judge({
   required DateTime today,
 }) {
   final v = Verdict();
-  final entries = parseList(listText, today, v);
+  final entries = parseList(listText, today, Verdict());
   final tests = <int, _T>{};
+  var done = false;
+  // Anything in the stream that can't be read or tied to a started test.
+  var unreadable = false;
+  final failedIds = <int>{};
   for (final raw in jsonLines) {
     try {
       final ev = jsonDecode(raw);
-      if (ev is! Map<String, dynamic>) continue;
+      if (ev is! Map<String, dynamic>) {
+        unreadable = true;
+        continue;
+      }
       switch (ev['type']) {
         case 'testStart':
           final t = ev['test'] as Map<String, dynamic>;
@@ -227,17 +273,27 @@ Verdict judge({
           );
         case 'error':
           final t = tests[ev['testID']];
-          if (t != null) t.failed = true;
+          if (t == null) {
+            unreadable = true;
+          } else {
+            t.failed = true;
+            failedIds.add(ev['testID'] as int);
+          }
         case 'testDone':
           final t = tests[ev['testID']];
-          if (t != null && ev['result'] == 'success' && ev['hidden'] != true) {
+          if (t != null &&
+              ev['result'] == 'success' &&
+              ev['hidden'] != true &&
+              ev['skipped'] != true) {
             t.passed = true;
           }
+        case 'done':
+          done = true;
       }
     } on FormatException {
-      continue;
+      unreadable = true;
     } on TypeError {
-      continue;
+      unreadable = true;
     }
   }
   final failedTests = [
@@ -271,32 +327,53 @@ Verdict judge({
     }
   }
   if (unquarantined > 0) v.fail = true;
-  if (exitCode != 0 && failedTests.isEmpty) {
-    // A timeout or crash: nothing in the stream to excuse.
-    v.error(
-      'Tests failed in $dir',
-      'flutter test exited with $exitCode and no failed test was reported.',
-    );
+  if (exitCode != 0 || failedTests.isNotEmpty) {
+    // Only an ordinary test failure, wholly accounted for, is excused.
+    final excused =
+        exitCode == 1 &&
+        failedTests.isNotEmpty &&
+        done &&
+        !unreadable &&
+        unquarantined == 0;
+    if (!excused && !v.fail) {
+      v.error(
+        'Tests failed in $dir',
+        'flutter test exited with $exitCode; the run is not wholly explained by the quarantine list'
+            '${done ? '' : ' (the stream has no done event)'}'
+            '${unreadable ? ' (the stream has an unreadable line or an error for no known test)' : ''}.',
+      );
+    }
+    v.fail = v.fail || !excused;
   }
   return v;
 }
 
-void main(List<String> args) {
+/// Runs the command line; returns the exit code and the lines to print.
+(int, List<String>) cli(List<String> args) {
+  const usage =
+      'usage: quarantine.dart --check <list> [--today D] | '
+      '<json file> <package dir> <list> <exit code> [--today D]';
   final rest = [...args];
   var today = DateTime.now().toUtc();
   final t = rest.indexOf('--today');
-  if (t >= 0 && t + 1 < rest.length) {
-    today = _date(rest[t + 1]) ?? today;
+  if (t >= 0) {
+    final d = t + 1 < rest.length ? _date(rest[t + 1]) : null;
+    if (d == null) return (2, [usage]);
+    today = d;
     rest.removeRange(t, t + 2);
   }
   today = DateTime.utc(today.year, today.month, today.day);
-  final code = rest.length == 4 ? int.tryParse(rest[3]) : null;
-  if (code == null) {
-    stderr.writeln(
-      'usage: quarantine.dart <json file> <package dir> <list> <exit code> [--today YYYY-MM-DD]',
-    );
-    exit(2);
+  if (rest.isNotEmpty && rest.first == '--check') {
+    if (rest.length != 2) return (2, [usage]);
+    final list = File(rest[1]);
+    final v = list.existsSync()
+        ? checkList(list.readAsStringSync(), today)
+        : (Verdict()
+            ..error('Quarantine list missing', '${rest[1]} not found.'));
+    return (v.fail ? 1 : 0, v.lines);
   }
+  final code = rest.length == 4 ? int.tryParse(rest[3]) : null;
+  if (code == null) return (2, [usage]);
   final json = File(rest[0]);
   final list = File(rest[2]);
   final v = list.existsSync()
@@ -308,6 +385,15 @@ void main(List<String> args) {
           today: today,
         )
       : (Verdict()..error('Quarantine list missing', '${rest[2]} not found.'));
-  v.lines.forEach(stdout.writeln);
-  exit(v.fail ? 1 : 0);
+  return (v.fail ? 1 : 0, v.lines);
+}
+
+void main(List<String> args) {
+  final (code, lines) = cli(args);
+  if (code == 2) {
+    lines.forEach(stderr.writeln);
+  } else {
+    lines.forEach(stdout.writeln);
+  }
+  exit(code);
 }

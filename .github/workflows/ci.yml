@@ -128,6 +128,10 @@ jobs:
           NOTED_IO_TRACE: ${{ runner.os == 'Windows' && '1' || '' }}
         run: |
           failed=""
+          # The quarantine list is checked once here, so its errors are not
+          # repeated per package. The packages still run: a bad entry excuses
+          # nothing, and the job fails at the end.
+          dart "$GITHUB_WORKSPACE/.github/scripts/quarantine.dart" --check "$GITHUB_WORKSPACE/.github/quarantine.json" || failed="$failed .github/quarantine.json"
           # GitHub shows only 10 error annotations per step. So the summary and
           # the timeouts are printed first, then the failed tests (4 in all).
           first="$RUNNER_TEMP/annotations-first.txt"
@@ -150,9 +154,9 @@ jobs:
               (cd "$dir" && timeout "$budget" flutter test --reporter expanded --file-reporter "json:$jsonarg" > "$log" 2>&1) || code=$?
               cat "$log"
               # The quarantine list (.github/quarantine.md) decides whether this
-              # exit code fails the package: a failed test it names only warns;
-              # any other failure, and a bad, expired or forbidden entry, fails.
-              # A timeout always fails.
+              # exit code fails the package: only exit code 1 with every failed
+              # test named by an entry is excused (a warning); any other
+              # failure, crash or timeout fails.
               verdict=0
               dart "$GITHUB_WORKSPACE/.github/scripts/quarantine.dart" "$json" "$dir" "$GITHUB_WORKSPACE/.github/quarantine.json" "$code" || verdict=$?
               [ "$code" -eq 124 ] && verdict=1

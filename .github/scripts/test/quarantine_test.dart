@@ -23,11 +23,15 @@ void check(bool ok, String what) {
 final today = DateTime.utc(2026, 12, 18);
 
 /// The JSON stream of one test file's tests: each [results] entry is a test
-/// name and whether it fails.
+/// name and whether it fails. [done] adds the closing `done` event.
 List<String> stream(
   String file,
   Map<String, bool> results, {
   String pkg = 'app',
+  bool done = true,
+  bool skipped = false,
+  String urlKey = 'url',
+  String root = 'file:///work/noted',
 }) {
   final out = <String>[];
   var id = 1;
@@ -39,7 +43,7 @@ List<String> stream(
           'id': id,
           'name': name,
           'line': 3,
-          'url': 'file:///work/noted/$pkg/test/$file',
+          urlKey: '$root/$pkg/test/$file',
         },
       }),
     );
@@ -58,11 +62,13 @@ List<String> stream(
         'type': 'testDone',
         'testID': id,
         'result': fails ? 'failure' : 'success',
+        'skipped': skipped,
         'hidden': false,
       }),
     );
     id++;
   });
+  if (done) out.add(jsonEncode({'type': 'done', 'success': false}));
   return out;
 }
 
@@ -73,7 +79,7 @@ Map<String, Object?> entry({
   String owner = 'pm',
   String addedRun = '2026-12-16-01',
   String fixByRun = '2026-12-17-01',
-  String expires = '2026-12-20',
+  String expires = '2026-12-19',
 }) => {
   'file': file,
   'test': test,
@@ -97,6 +103,8 @@ Verdict run(
   today: today,
 );
 
+Verdict list(List<Object?> l) => checkList(jsonEncode(l), today);
+
 bool has(Verdict v, String s) => v.lines.any((l) => l.contains(s));
 
 void main() {
@@ -107,7 +115,7 @@ void main() {
 
   // quarantined failure: a warning naming entry, owner, fixByRun; the job passes
   var v = run([entry()], flaky);
-  check(!v.fail, 'a quarantined failure does not fail');
+  check(!v.fail, 'a quarantined failure does not fail: ${v.lines}');
   check(
     v.lines.any((l) => l.startsWith('::warning')),
     'a quarantined failure is a warning',
@@ -119,9 +127,31 @@ void main() {
     'the warning names entry, owner and fixByRun: ${v.lines}',
   );
 
-  // a unique prefix of the name covers the test
+  // the whole name is matched, not a prefix
   v = run([entry(test: 'group flaky')], flaky);
-  check(!v.fail && has(v, '::warning'), 'a name prefix quarantines');
+  check(v.fail, 'a name prefix does not quarantine');
+  v = run([
+    entry(test: 'group flaky one'),
+  ], stream('flaky_test.dart', {'group flaky one two': true}));
+  check(v.fail, 'a longer test name is not excused by a shorter entry');
+  v = run([
+    entry(test: 'group'),
+  ], stream('flaky_test.dart', {'group (setUpAll)': true}));
+  check(v.fail, 'a (setUpAll) failure is not excused by a prefix');
+  v = run([
+    entry(test: 'group (tearDownAll)'),
+  ], stream('flaky_test.dart', {'group (tearDownAll)': true}));
+  check(v.fail, 'a (tearDownAll) failure is never excused');
+  v = run([
+    entry(test: 'loading test/flaky_test.dart'),
+  ], stream('flaky_test.dart', {'loading test/flaky_test.dart': true}));
+  check(v.fail, 'a load failure is never excused');
+  check(
+    list([entry(test: 'g (setUpAll)')]).fail &&
+        list([entry(test: 'g (tearDownAll)')]).fail &&
+        list([entry(test: 'loading test/a_test.dart')]).fail,
+    'an entry naming a set-up, tear-down or load is rejected',
+  );
 
   // other failure: fails
   v = run([
@@ -134,15 +164,71 @@ void main() {
   check(v.fail, 'same file in another package is not quarantined');
   v = run([], flaky);
   check(v.fail, 'an empty list excuses nothing');
-  v = run([entry()], flaky.take(0).toList());
-  check(
-    v.fail && has(v, '::error'),
-    'a failed run with no failed test (timeout) fails',
+  v = run([entry()], <String>[]);
+  check(v.fail && has(v, '::error'), 'a failed run with no stream fails');
+
+  // a quarantined failure excuses nothing else about the run
+  v = run([entry()], flaky, code: 255);
+  check(v.fail, 'exit code 255 with a quarantined failure fails');
+  v = run([entry()], flaky, code: 124);
+  check(v.fail, 'exit code 124 with a quarantined failure fails');
+  v = run([
+    entry(),
+  ], stream('flaky_test.dart', {'group flaky one': true}, done: false));
+  check(v.fail, 'a stream with no done event fails');
+  v = run(
+    [entry()],
+    [
+      ...flaky.take(flaky.length - 1),
+      jsonEncode({
+        'type': 'error',
+        'testID': 99,
+        'error': 'x',
+        'stackTrace': '',
+      }),
+      flaky.last,
+    ],
   );
+  check(v.fail, 'an error for an unknown test fails');
+  v = run([entry()], ['{"type":"testStart","test":{"id":"x"}}', ...flaky]);
+  check(v.fail, 'an unparseable testStart fails');
+  v = run([entry()], ['not json', ...flaky]);
+  check(v.fail, 'a line that is not JSON fails');
 
   // a clean run with an empty list passes quietly
   v = run([], stream('flaky_test.dart', {'a': false}), code: 0);
   check(!v.fail && v.lines.isEmpty, 'a clean run with no entries is quiet');
+
+  // test urls: root_url wins; a Windows file URL
+  v = run([
+    entry(),
+  ], stream('flaky_test.dart', {'group flaky one': true}, urlKey: 'root_url'));
+  check(!v.fail, 'root_url is used to find the file: ${v.lines}');
+  v = run(
+    [entry()],
+    stream('flaky_test.dart', {
+      'group flaky one': true,
+    }, root: 'file:///D:/a/noted/noted'),
+  );
+  check(!v.fail, 'a Windows file URL finds the file: ${v.lines}');
+  final both = stream('flaky_test.dart', {'group flaky one': true})
+      .map(
+        (l) => l.replaceFirst(
+          '"url":',
+          '"url":"file:///x/other/test/z.dart","root_url":',
+        ),
+      )
+      .toList();
+  v = run([entry()], both);
+  check(!v.fail, 'root_url beats url: ${v.lines}');
+
+  // skipped tests are neither a pass nor a fail
+  v = run(
+    [entry()],
+    stream('flaky_test.dart', {'group flaky one': false}, skipped: true),
+    code: 0,
+  );
+  check(v.lines.isEmpty, 'a skipped quarantined test says nothing: ${v.lines}');
 
   // forbidden entries
   for (final f in [
@@ -154,39 +240,50 @@ void main() {
     'packages/boxes/note/test/note_codec_test.dart',
     'app/test/sealed_writers_source_test.dart',
     'packages/boxes/note/test/paste_wait_source_test.dart',
+    'app/test/disallowed_merge_test.dart',
+    'app/test/disallowed_focus_test.dart',
+    'packages/boxes/note/test/disallowed_type_test.dart',
+    'app/test/page_merge_test.dart',
   ]) {
-    v = run([entry(file: f)], stream('x_test.dart', {'a': false}), code: 0);
+    v = list([entry(file: f)]);
     check(v.fail && has(v, '::error') && has(v, 'forbidden'), 'forbidden: $f');
-    // even when the test fails, the entry excuses nothing
     final name = f.split('/').last;
     v = run([entry(file: f)], stream(name, {'group flaky one': true}));
     check(v.fail, 'forbidden entry does not excuse a failure: $f');
   }
 
   // expired
-  v = run(
-    [entry(expires: '2026-12-17')],
-    stream('x_test.dart', {'a': false}),
-    code: 0,
-  );
+  v = list([entry(expires: '2026-12-17')]);
   check(v.fail && has(v, 'expired'), 'an expired entry fails');
-  v = run(
-    [entry(expires: '2026-12-18')],
-    stream('x_test.dart', {'a': false}),
-    code: 0,
-  );
-  check(!v.fail, 'an entry expiring today still holds');
+  check(!list([entry(expires: '2026-12-18')]).fail, 'expiring today holds');
   v = run([entry(expires: '2026-12-17')], flaky);
   check(v.fail, 'an expired entry excuses nothing');
 
-  // more than 7 days
-  v = run([entry(expires: '2026-12-24')], flaky, code: 0);
+  // lifetime: at most 3 days after addedRun
+  v = list([entry(expires: '2026-12-20')]);
+  check(v.fail && has(v, '3 days'), 'more than 3 days after addedRun fails');
   check(
-    v.fail && has(v, '7 days'),
-    'expires more than 7 days after addedRun fails',
+    !list([entry(expires: '2026-12-19')]).fail,
+    'exactly 3 days is allowed',
   );
-  v = run([entry(expires: '2026-12-23')], flaky);
-  check(!v.fail, 'exactly 7 days is allowed');
+  v = list([entry(expires: '2026-12-15')]);
+  check(v.fail, 'expires before addedRun fails');
+  v = list([
+    entry(
+      addedRun: '2026-12-19-01',
+      fixByRun: '2026-12-20-01',
+      expires: '2026-12-20',
+    ),
+  ]);
+  check(v.fail && has(v, 'future'), 'addedRun later than today fails');
+  v = list([entry(fixByRun: '2026-12-16-01')]);
+  check(v.fail, 'fixByRun equal to addedRun fails');
+  v = list([entry(fixByRun: '2026-12-15-09')]);
+  check(v.fail, 'fixByRun before addedRun fails');
+  v = list([entry(fixByRun: 'next run')]);
+  check(v.fail && has(v, 'fixByRun'), 'fixByRun must look like a run id');
+  v = list([entry(addedRun: 'yesterday')]);
+  check(v.fail, 'addedRun must look like a run id');
 
   // malformed
   final bad = <String, String>{
@@ -195,30 +292,25 @@ void main() {
     'entry not an object': '[1]',
   };
   bad.forEach((what, text) {
-    final r = judge(
-      jsonLines: flaky,
-      dir: 'app',
-      listText: text,
-      exitCode: 0,
-      today: today,
-    );
+    final r = checkList(text, today);
     check(r.fail && has(r, '::error'), 'malformed ($what) fails');
   });
   for (final k in entry().keys) {
     final e = entry()..remove(k);
-    v = run([e], flaky, code: 0);
+    v = list([e]);
     check(v.fail && has(v, k), 'missing $k fails');
   }
-  v = run([entry(owner: 'Jane Doe')], flaky, code: 0);
-  check(v.fail, 'an owner that is not a build role fails');
-  v = run([entry(expires: 'soon')], flaky, code: 0);
-  check(v.fail, 'a non-ISO expires fails');
-  v = run([entry(expires: '2026-02-31')], flaky, code: 0);
-  check(v.fail, 'an impossible date fails');
-  v = run([entry(test: '')], flaky, code: 0);
-  check(v.fail, 'an empty test name fails');
-  v = run([entry(), entry(file: 'app/test/delete_sites_test.dart')], flaky);
-  check(v.fail, 'one bad entry fails the job even when the valid one matches');
+  check(list([entry(owner: 'Jane Doe')]).fail, 'a person is not an owner');
+  check(list([entry(expires: 'soon')]).fail, 'a non-ISO expires fails');
+  check(list([entry(expires: '2026-02-31')]).fail, 'an impossible date fails');
+  check(list([entry(test: '')]).fail, 'an empty test name fails');
+  check(!list([]).fail && list([]).lines.isEmpty, 'the empty list is valid');
+  check(!list([entry()]).fail, 'a valid entry passes the check');
+  // judging does not repeat the list's errors, but an invalid entry excuses nothing
+  v = run([entry(owner: 'x')], stream('x_test.dart', {'a': false}), code: 0);
+  check(!v.fail && v.lines.isEmpty, 'judge leaves list errors to checkList');
+  v = run([entry(owner: 'x')], flaky);
+  check(v.fail, 'an invalid entry excuses nothing');
 
   // a quarantined test that passes: a notice, the job passes
   v = run(
@@ -234,6 +326,65 @@ void main() {
   v = run([entry()], stream('flaky_test.dart', {'a': false}), code: 0);
   check(v.lines.isEmpty, 'an entry whose test did not run says nothing');
 
+  checkMain();
+
   if (failures > 0) exit(1);
   stdout.writeln('ok');
+}
+
+/// The command line: argument count, files, `--today`.
+void checkMain() {
+  final dir = Directory.systemTemp.createTempSync('quarantine_test');
+  try {
+    final json = File('${dir.path}/t.json')
+      ..writeAsStringSync(
+        stream('flaky_test.dart', {'group flaky one': true}).join('\n'),
+      );
+    final good = File('${dir.path}/q.json')
+      ..writeAsStringSync(jsonEncode([entry()]));
+    final broken = File('${dir.path}/b.json')..writeAsStringSync('{');
+    final j = json.path, g = good.path, b = broken.path;
+    const t = ['--today', '2026-12-18'];
+    final missingList = '${dir.path}/none.json';
+    final missingJson = '${dir.path}/none-t.json';
+
+    var r = cli([j, 'app', g, '1', ...t]);
+    check(
+      r.$1 == 0 && r.$2.any((l) => l.startsWith('::warning')),
+      'cli: a quarantined failure passes with a warning: $r',
+    );
+    r = cli([j, 'app', g, '255', ...t]);
+    check(r.$1 == 1, 'cli: exit code 255 fails: $r');
+    r = cli([j, 'app', missingList, '1', ...t]);
+    check(
+      r.$1 == 1 && r.$2.any((l) => l.contains('::error')),
+      'cli: a missing list fails: $r',
+    );
+    r = cli(['--check', missingList, ...t]);
+    check(r.$1 == 1, 'cli: --check of a missing list fails: $r');
+    r = cli(['--check', b, ...t]);
+    check(r.$1 == 1, 'cli: --check of a broken list fails: $r');
+    r = cli(['--check', g, ...t]);
+    check(r.$1 == 0, 'cli: --check of a good list passes: $r');
+    r = cli(['--check', g, '--today', '2027-01-01']);
+    check(r.$1 == 1, 'cli: --check of an expired list fails: $r');
+    r = cli([missingJson, 'app', g, '1', ...t]);
+    check(r.$1 == 1, 'cli: a missing json file with a failed run fails: $r');
+    r = cli([missingJson, 'app', g, '0', ...t]);
+    check(r.$1 == 0, 'cli: a missing json file with a clean run passes: $r');
+    r = cli([j, 'app', g, '1', '--today', 'tomorrow']);
+    check(r.$1 == 2, 'cli: a bad --today is a usage error: $r');
+    r = cli([j, 'app', g, '1', '--today']);
+    check(r.$1 == 2, 'cli: --today without a date is a usage error: $r');
+    r = cli([j, 'app', g]);
+    check(r.$1 == 2, 'cli: too few arguments is a usage error: $r');
+    r = cli([j, 'app', g, 'x', ...t]);
+    check(r.$1 == 2, 'cli: an exit code that is not a number: $r');
+    r = cli([j, 'app', g, '1', 'extra', ...t]);
+    check(r.$1 == 2, 'cli: too many arguments is a usage error: $r');
+    r = cli(['--check', ...t]);
+    check(r.$1 == 2, 'cli: --check with no list is a usage error: $r');
+  } finally {
+    dir.deleteSync(recursive: true);
+  }
 }
