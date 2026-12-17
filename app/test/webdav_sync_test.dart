@@ -728,7 +728,7 @@ void main() {
           w.runner.next = () => RoundResult()..changedPaths.add(path);
           await w.sync.checkNow();
           expect(w.nb.changedPaths.last, [path]);
-          expect(w.nb.log, ['filesChanged', 'checkFolders', 'discoverBinders']);
+          expect(w.nb.log, ['filesChanged', 'checkFolders', 'discoverBinders', 'refreshInboxes']);
         },
       );
 

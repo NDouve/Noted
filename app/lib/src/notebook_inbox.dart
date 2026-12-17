@@ -544,7 +544,20 @@ extension NotebookInbox on Notebook {
 
   Future<void> _inboxPassNow(String binderPath) async {
     final s = _binders[binderPath];
-    if (s == null || !s.available || _isLocked(binderPath)) return;
+    if (s == null || !s.available) return;
+    // The write steps only where Noted may write; the read-again below always
+    // (a pull-only binder shows what was pulled).
+    if (!_isLocked(binderPath)) await _inboxPassWrites(binderPath);
+    // An outside append, a synced copy or another device's state: the count the
+    // sidebar shows follows the files when they moved on since the last read.
+    try {
+      if (await _inboxSignature(binderPath) != _inboxSeen[binderPath]) await _inboxRefreshQuiet(binderPath);
+    } on FileSystemException {
+      // The folder vanished: the next pass reads again.
+    }
+  }
+
+  Future<void> _inboxPassWrites(String binderPath) async {
     try {
       // S. Aside files: put back, or kept as -recovered- copies.
       await _lockRun(Directory(binderPath), () async {
@@ -558,13 +571,6 @@ extension NotebookInbox on Notebook {
       // A binder that can't be written now: the next pass tries again.
     } on FileSystemException {
       // A folder that vanished between two steps: nothing changed.
-    }
-    // An outside append, a synced copy or another device's state: the count the
-    // sidebar shows follows the files when they moved on since the last read.
-    try {
-      if (await _inboxSignature(binderPath) != _inboxSeen[binderPath]) await _inboxRefreshQuiet(binderPath);
-    } on FileSystemException {
-      // The folder vanished: the next pass reads again.
     }
   }
 

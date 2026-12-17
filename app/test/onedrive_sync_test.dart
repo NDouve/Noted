@@ -242,7 +242,7 @@ void main() {
       await w.sync.checkNow();
       expect(w.nb.changedPaths.last, ['/x/a.canvas', '/x/b.canvas']);
       // It applied something, so the folders are checked and binders discovered, in that order.
-      expect(w.nb.log, ['filesChanged', 'checkFolders', 'discoverBinders']);
+      expect(w.nb.log, ['filesChanged', 'checkFolders', 'discoverBinders', 'refreshInboxes']);
     });
 
     sTest('a round that applied nothing only reports its (empty) files', (t) async {
@@ -262,7 +262,7 @@ void main() {
       w.runner.next = RoundResult.new;
       w.nb.log.clear();
       await t.pump(const Duration(minutes: 5));
-      expect(w.nb.log, ['filesChanged', 'checkFolders', 'discoverBinders']);
+      expect(w.nb.log, ['filesChanged', 'checkFolders', 'discoverBinders', 'refreshInboxes']);
       w.nb.log.clear();
       await t.pump(const Duration(minutes: 5));
       expect(w.nb.log, ['filesChanged'], reason: 'the last round worked');
@@ -300,7 +300,7 @@ void main() {
       await w.sync.answerGuard(q, remove: true);
       expect(w.runner.answers, [(q, true)]);
       expect(w.nb.changedPaths.last, ['/x/a.canvas']);
-      expect(w.nb.log, ['filesChanged', 'checkFolders', 'discoverBinders']);
+      expect(w.nb.log, ['filesChanged', 'checkFolders', 'discoverBinders', 'refreshInboxes']);
       // A round that applied nothing only reports its (empty) files; no round at all, nothing.
       w.nb.log.clear();
       w.runner.answerResult = _round();
@@ -544,7 +544,7 @@ void main() {
       w.nb.log.clear();
       w.runner.next = () => _round(paths: ['/x/a.canvas']);
       await w.sync.checkNow();
-      expect(w.nb.log, ['filesChanged', 'checkFolders', 'discoverBinders']);
+      expect(w.nb.log, ['filesChanged', 'checkFolders', 'discoverBinders', 'refreshInboxes']);
     });
 
     testWidgets('only a lost sign-in reads as signed out; an unreachable endpoint pauses the round', (t) async {

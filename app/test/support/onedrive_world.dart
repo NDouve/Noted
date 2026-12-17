@@ -207,6 +207,11 @@ class SpyNotebook extends Notebook {
   Future<void> discoverBinders() async {
     log.add('discoverBinders');
   }
+
+  @override
+  Future<void> refreshInboxes() async {
+    log.add('refreshInboxes');
+  }
 }
 
 /// A page id used for the page that sits in the OneDrive folder.

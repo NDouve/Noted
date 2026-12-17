@@ -5,6 +5,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
@@ -305,6 +306,45 @@ void main() {
   });
 
   group('codex round 1', () {
+    test('R-9: a pull-only binder\'s count and open view follow the pulls without opening the inbox by hand', () async {
+      await start();
+      outsideAppend(entry('2026-12-15T09:00:00Z', 'A', 'pulled in'));
+      await nb.flush();
+      nb.dispose();
+      nb = Notebook(
+        PageStore(Directory('${data.path}/pages')),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: File('${data.path}/binders.json'),
+        aiAccess: service,
+        readOnlyRoots: [binderPath],
+      );
+      await nb.load();
+      await nb.folderTickForTest();
+      await nb.inboxPass(binderPath);
+      expect(nb.inboxCount(binderPath), 1, reason: 'the sidebar count shows the unfiled entry after the tick');
+      outsideAppend(entry('2026-12-15T10:00:00Z', 'B', 'pulled later'));
+      await nb.folderTickForTest();
+      await nb.inboxPass(binderPath);
+      expect(nb.inboxCount(binderPath), 2, reason: 'and follows the next pull');
+      expect(inboxFile().readAsStringSync(), isNot(contains('pending')));
+    });
+
+    test('R-9: on a phone with no folder watching the inbox still has its timer', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final other = Notebook(
+        PageStore(await Directory('${root.path}/pages2').create()),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: File('${root.path}/binders2.json'),
+        folderCheckInterval: const Duration(seconds: 3),
+      );
+      addTearDown(other.dispose);
+      await other.load();
+      expect(other.inboxTimerRunningForTest, isTrue);
+    });
+
     test('R-10: the filed-box check reads the target through the steward read gate', () async {
       await start();
       final text = entry('2026-12-15T09:00:00Z', 'A', 'filed');

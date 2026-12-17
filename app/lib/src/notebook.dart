@@ -24087,6 +24087,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         .catchError((Object e) => debugPrint('Releasing folder access failed: $e'));
   }
 
+  @visibleForTesting
+  bool get inboxTimerRunningForTest => _folderTimer != null;
+
   // Folders that come and go -------------------------------------------------
 
   void _startFolderTimer() {
@@ -24095,7 +24098,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // On a device with no folder watching (iOS), the 0064 check still runs for
     // the chosen folders when iCloud folder access is on (M8).
     final cloudChecks = icloud?.active ?? false;
-    if (!(watchFiles || cloudChecks) || _disposed || folderCheckInterval <= Duration.zero) return;
+    if (_disposed || folderCheckInterval <= Duration.zero) return;
+    if (!(watchFiles || cloudChecks)) {
+      // No folder watching (a phone with no iCloud access): the inbox is still read
+      // again on the tick, so pulled entries show without opening it by hand.
+      if (isMobilePlatform) _folderTimer = Timer.periodic(folderCheckInterval, (_) => _spawnOutside(() async => _inboxTick()));
+      return;
+    }
     _folderTimer = Timer.periodic(folderCheckInterval, (_) => _spawnOutside(_folderTick));
   }
 
@@ -24110,14 +24119,34 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       unawaited(cloud.scanForVersions());
     }
     await checkFolders();
-    // The binder inbox pass (settle, create, merge copies, daily cleanup).
+    _inboxTick();
+  }
+
+  // The binder inbox pass (settle, create, merge copies; the page's data is read
+  // again whether or not Noted may write the binder, so a pull-only binder's
+  // count and open page follow the pulls).
+  void _inboxTick() {
     for (final b in binders) {
       // None while one is queued or running: a slow folder can't pile them up.
-      if (b.available && !b.missing && !b.readOnly && b.other == null && (_inboxPassing[b.path] ?? 0) == 0) {
+      if (b.available && !b.missing && b.other == null && (_inboxPassing[b.path] ?? 0) == 0) {
         unawaited(inboxPass(b.path).then<void>((_) {}, onError: (Object e) => debugPrint('The inbox pass failed: $e')));
       }
     }
   }
+
+  /// After a sync round that applied something: every readable binder's inbox is
+  /// read again (a pull-only binder's too), awaited.
+  Future<void> refreshInboxes() async {
+    for (final b in binders.toList()) {
+      if (!b.available || b.missing || b.other != null || _disposed) continue;
+      try {
+        await inboxPass(b.path);
+      } on Object catch (e) {
+        debugPrint('The inbox refresh failed: $e');
+      }
+    }
+  }
+
 
   /// One tick of the folder timer, as a test runs it: the scan for iCloud
   /// versions and the folder check, awaited.
