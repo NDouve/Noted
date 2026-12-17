@@ -630,6 +630,8 @@ class BinderStore {
         if (e is! File) continue;
         final name = _name(e.path);
         if (inboxNameKind(name) == InboxNameKind.other || isDataless(e.path)) continue;
+        // A file over the limit is never opened (it reads as nothing).
+        if (e.lengthSync() > inboxFileMaxBytes) continue;
         final r = readStoredSync(e.path);
         if (r is! StoredBytes) continue;
         final f = InboxFile.parse(r.bytes, adopted: state.adopted || (name != inboxFileName && isNotedInboxCopyName(name)));

@@ -145,6 +145,21 @@ void main() {
         expect(store.fileHoldsCopyRecordsSync(original.id, copyWith(1), now: 1), isTrue);
       });
 
+      test('codex R-7: the preservation check never opens an Inbox.md over the size limit', () {
+        const text = '## 2026-12-15T09:00:00Z · X\n\nhello\n';
+        final h = parseInboxEntries(utf8.encode(text))!.single.hash;
+        final copy = utf8.encode(
+          original.withInboxState(InboxState.read({'pending': {'$h:dev': {'text': text, 'n': 1, 'at': 't'}}})).write(),
+        );
+        final big = File('${dir.path}/Inbox.md')..writeAsBytesSync(List.filled(inboxFileMaxBytes + 5, 0x61));
+        final opened = <String>[];
+        storedReadObserver = (p) => opened.add(p);
+        addTearDown(() => storedReadObserver = null);
+        expect(store.fileHoldsCopyRecordsSync(original.id, copy, now: 1), isFalse);
+        storedReadObserver = null;
+        expect(opened.where((p) => p.endsWith('Inbox.md')), isEmpty, reason: big.path);
+      });
+
       test('a binder copy carrying inbox state is redundant only once the binder file holds it', () {
         final copy = utf8.encode(original.withInboxState(held).write());
         bool redundant() => store.fileHoldsCopyRecordsSync(original.id, copy, now: 1);

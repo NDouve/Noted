@@ -310,6 +310,25 @@ void main() {
       return '$inboxHeaderLine\n\n$head$who\n\n${'x' * (total - fixed)}\n';
     }
 
+    test('R-7: a pass never opens an oversized Inbox.md or copy (every path reads through the bounded reader)', () async {
+      await start();
+      final big = utf8.encode(bigInbox(inboxFileMaxBytes + 10));
+      inboxFile().writeAsBytesSync(big);
+      final copy = File('$binderPath${sep}Inbox-conflict-0123abcd.md')..writeAsBytesSync(big);
+      // A pending record makes the recovery path look at the files too.
+      final bin = Binder.parse(binderFile().readAsStringSync());
+      binderFile().writeAsStringSync(
+        bin.withInboxState(bin.inboxState.copyWith(pending: {'${'a' * 32}:other': InboxPending(text: entry('2026-12-15T09:00:00Z', 'x', 'y'), n: 1, at: '2026-01-01T00:00:00Z')})).write(),
+      );
+      final opened = <String>[];
+      storedReadObserver = (p) => opened.add(p);
+      addTearDown(() => storedReadObserver = null);
+      await nb.inboxPass(binderPath);
+      await nb.inboxWorkOwed(binderPath);
+      storedReadObserver = null;
+      expect(opened.where((p) => p.endsWith('Inbox.md') || p.endsWith(copy.uri.pathSegments.last)), isEmpty);
+    });
+
     test('R-6: an append that would take the file over 16 MB is refused before pending or publish', () async {
       await start();
       inboxFile().writeAsStringSync(bigInbox(inboxFileMaxBytes - 40));
