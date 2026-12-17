@@ -35,25 +35,28 @@ final RegExp _nameMarkdown = RegExp(r'[\\`\[\]()<>*&]');
 
 int _utf8Length(String s) => utf8.encode(s).length;
 
-// Whether a file of [size] bytes holds text its [preview] leaves out. The
-// preview is the text with line breaks normalised to LF and no BOM, so a
-// complete file can be a few bytes larger: a BOM (3), one more byte for each
-// CRLF, and a final break (up to 2). Only a larger gap, or a preview that
-// reached the codec's 16 KiB cut, means text was left out.
-bool _previewOmits(int size, String preview) {
+// What a file of [size] bytes holds beyond its [preview]: nothing known, an
+// unknown amount, or proven text. The preview is the text with line breaks
+// normalised to LF and no BOM, so a complete file can be a few bytes larger: a
+// BOM (3), one more byte for each CRLF, and a final break (up to 2). Only a
+// larger gap proves text was left out. A preview of 16381 to 16384 bytes may
+// be the codec's 16 KiB cut or a file that ends there, so it proves nothing.
+enum _Omission { none, unknown, proven }
+
+_Omission _previewOmission(int size, String preview) {
   final bytes = _utf8Length(preview);
-  if (size <= bytes) return false;
-  if (bytes > textFileReadMaxBytes - 4) return true;
+  if (bytes > textFileReadMaxBytes - 4) return size >= bytes ? _Omission.unknown : _Omission.none;
+  if (size <= bytes) return _Omission.none;
   var breaks = 0;
   for (final u in preview.codeUnits) {
     if (u == 0x0a) breaks++;
   }
-  return size > bytes + 3 + breaks + 2;
+  return size > bytes + 3 + breaks + 2 ? _Omission.proven : _Omission.none;
 }
 
 /// A fence of backticks that [text] can't close: one longer than its longest
 /// run of backticks, at least three.
-String _fenceFor(String text) {
+String codeFenceFor(String text) {
   var longest = 0, run = 0;
   for (final u in text.codeUnits) {
     run = u == 0x60 ? run + 1 : 0;
@@ -89,7 +92,7 @@ String? codeBlockAiText(Object? json) {
   final language = m['language'], text = m['text'];
   if (language is! String || text is! String) return null;
   final shown = cutUtf8(text, codeBlockReadMaxBytes);
-  final fence = _fenceFor(shown);
+  final fence = codeFenceFor(shown);
   final tag = language == 'plain' || !_languagePattern.hasMatch(language) ? '' : language;
   final body = '$fence$tag\n$shown\n$fence';
   if (shown.length == text.length) return body;
@@ -100,7 +103,7 @@ String? codeBlockAiText(Object? json) {
 /// isn't exactly the v1 layout (see 0098 for the file reference). Never holds
 /// the file's hash, its folder file name, its embedded data or the draft's
 /// owner.
-String? textFileAiText(Object? json) {
+String? textFileAiText(Object? json, {bool escapeName = true}) {
   final m = _exactKeys(json, const {'file', 'preview', 'draft', 'draftBy'}, const {'file', 'preview'});
   if (m == null) return null;
   final preview = m['preview'], draft = m['draft'], draftBy = m['draftBy'];
@@ -117,27 +120,32 @@ String? textFileAiText(Object? json) {
 
   final String body = draft is String ? draft : preview;
   final shown = cutUtf8(body, textFileReadMaxBytes);
-  final cut = shown.length < body.length || (draft is! String && _previewOmits(size, shown));
+  final readerCut = shown.length < body.length;
+  final omission = draft is String ? _Omission.none : _previewOmission(size, shown);
   final total = draft is String ? _utf8Length(draft) : size;
-  final fence = _fenceFor(shown);
+  final fence = codeFenceFor(shown);
   return [
-    '[text file: ${_displayName(name)}]',
+    '[text file: ${_displayName(name, escape: escapeName)}]',
     if (draft is String) 'Unsaved changes, not yet saved to the file:',
     fence,
     shown,
     fence,
-    if (cut) '… (${formatByteSize(total)} in all)',
+    if (readerCut || omission == _Omission.proven)
+      '… (${formatByteSize(total)} in all)'
+    else if (omission == _Omission.unknown)
+      '(${formatByteSize(total)})',
   ].join('\n');
 }
 
 // A file name as plain text inside markdown, on one line: control and
 // bidirectional characters replaced, cut to 255 characters, and only the
 // characters that could open a link, tag or code span escaped.
-String _displayName(String name) {
+// With [escape] false (for search) the characters are left as they are.
+String _displayName(String name, {bool escape = true}) {
   var s = name.replaceAll(_nameControls, '\u00b7');
   final runes = s.runes.toList();
   if (runes.length > _nameMaxRunes) {
     s = '${String.fromCharCodes(runes.take(_nameMaxRunes - 1))}…';
   }
-  return s.replaceAllMapped(_nameMarkdown, (m) => '\\${m[0]}');
+  return escape ? s.replaceAllMapped(_nameMarkdown, (m) => '\\${m[0]}') : s;
 }

@@ -4,7 +4,6 @@
 
 // Pure Dart: no Flutter imports (0034).
 
-import 'dart:math' as math;
 
 import 'package:noted_core/noted_core.dart';
 
@@ -126,12 +125,7 @@ final class CodeCodec extends BoxCodec<CodeData> {
   /// fence unless it is plain.
   @override
   String snapshotText(CodeData data) {
-    var longest = 0, run = 0;
-    for (final u in data.text.codeUnits) {
-      run = u == 0x60 ? run + 1 : 0;
-      longest = math.max(longest, run);
-    }
-    final fence = '`' * math.max(3, longest + 1);
+    final fence = codeFenceFor(data.text);
     final language = data.language == 'plain' || data.language.contains(RegExp(r'[\s`]')) ? '' : data.language;
     return '$fence$language\n${data.text}\n$fence';
   }

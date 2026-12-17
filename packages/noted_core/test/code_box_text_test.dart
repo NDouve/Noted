@@ -224,15 +224,35 @@ void main() {
     });
   });
 
-  group('regression pin: a preview at the 16 KiB cut is marked cut', () {
-    test('one byte more than the preview, inside the normalisation slack', () {
-      final out = textFileAiText(tf(file: ref(size: 16385), preview: 'a' * 16384))!;
-      expect(out.endsWith('\n… (16 KB in all)'), isTrue);
+  group('regression pin: a preview in the 16 KiB window (16381 to 16384 bytes) claims no cut', () {
+    // Whether the codec cut such a preview or the file just ends there can't be
+    // known: a neutral size note, no marker.
+    String fileLast(String preview, int size) => textFileAiText(tf(file: ref(size: size), preview: preview))!.split('\n').last;
+
+    test('a complete file of 16382 bytes', () {
+      expect(fileLast('${'a' * 16381}\n', 16382), '(16 KB)');
+    });
+
+    test('one byte more than a full preview', () {
+      expect(fileLast('a' * 16384, 16385), '(16 KB)');
     });
 
     test('a CRLF file whose preview reached the cut', () {
-      final out = textFileAiText(tf(file: ref(size: 16384 + 40), preview: '${'a' * 16383}\n'))!;
-      expect(out.endsWith('\n… (16 KB in all)'), isTrue);
+      expect(fileLast('${'a' * 16383}\n', 16384 + 40), '(16 KB)');
+    });
+
+    test('the lower edge: 16381 bytes is in the window, 16380 is not', () {
+      expect(fileLast('a' * 16381, 16382), '(16 KB)');
+      expect(fileLast('a' * 16380, 16381), '```', reason: 'inside the slack: nothing');
+      expect(fileLast('a' * 16380, 16390), '… (16 KB in all)', reason: 'past the slack: a proven omission');
+    });
+  });
+
+  group('regression pin: a text file name is escaped for reads and plain for search', () {
+    test('the escaped name by default, the cleaned name for search', () {
+      final data = tf(file: ref(name: r'R&D (1).txt'), preview: 'abc');
+      expect(textFileAiText(data)!.split('\n').first, r'[text file: R\&D \(1\).txt]');
+      expect(textFileAiText(data, escapeName: false)!.split('\n').first, '[text file: R&D (1).txt]');
     });
   });
 

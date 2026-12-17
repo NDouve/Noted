@@ -31,8 +31,8 @@ const _at = Bounds(0, 0, 100, 40);
 
 Map<String, Object?> codeData([String text = 'print($_codeMark);']) => {'language': 'dart', 'text': text};
 
-Map<String, Object?> tfData({String preview = _tfMark, String? draft, String? draftBy, int size = 12}) => {
-  'file': {'name': 'notes.txt', 'size': size, 'hash': 'LEAK-HASH', 'file': 'LEAK-FILE.txt', 'data': 'TEVBSy1EQVRB'},
+Map<String, Object?> tfData({String preview = _tfMark, String? draft, String? draftBy, int size = 12, String name = 'notes.txt'}) => {
+  'file': {'name': name, 'size': size, 'hash': 'LEAK-HASH', 'file': 'LEAK-FILE.txt', 'data': 'TEVBSy1EQVRB'},
   'preview': preview,
   'draft': ?draft,
   'draftBy': ?draftBy,
@@ -108,6 +108,14 @@ void main() {
       expect(t.search(_codeMark).text, contains('box code1'));
       expect(t.search(_draftMark).text, contains('box tf1'));
       expect(t.search('plain preview').text, contains('box tf2'));
+    });
+
+    test('search finds a text file by its name with Markdown punctuation; reads keep the escaping', () async {
+      put(_open, [boxV('tfn', 'noted.textfile', tfData(name: 'R&D (1).txt', preview: 'zzz'))]);
+      final t = await tools();
+      expect(t.search('R&D').text, contains('box tfn'));
+      expect(t.search('"(1).txt"').text, contains('box tfn'));
+      expect(t.readBox('tfn').text, contains(r'[text file: R\&D \(1\).txt]'));
     });
 
     test('a curator seal reads as sealed: true, text shown', () async {

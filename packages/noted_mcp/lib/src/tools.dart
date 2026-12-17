@@ -414,8 +414,15 @@ final class NotedTools {
   }
 
   // What search matches in box [n]: a flow's snapshot, any other box's text.
-  String _searchText(CanvasNode n) =>
-      boxType(n) == 'flow' ? _flowText(_decodeSafe(n as BoxRecord), ai: false) : boxText(n);
+  // A text file's name is searched as it is, not as escaped for Markdown.
+  String _searchText(CanvasNode n) {
+    final type = boxType(n);
+    if (type == 'flow') return _flowText(_decodeSafe(n as BoxRecord), ai: false);
+    if (n is BoxRecord && n.typeId == 'noted.textfile' && type == boxReadOnlyNames[n.typeId]) {
+      return textFileAiText(_decodeSafe(n), escapeName: false) ?? '[unsupported box]';
+    }
+    return boxText(n);
+  }
 
   // Only reached for a box [boxType] named (supported or read-only).
   Object? _decodeSafe(BoxRecord box) {
