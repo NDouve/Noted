@@ -18165,11 +18165,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Whether [b] holds the version recorded in [k]: the user kept it, in that box.
   // [own]: [b] is the user's own box, which must hold exactly that version
   // (heldVersion); any other box needs only the loose test (mayHold), so a
-  // Place-both copy, which has no seal, keeps the record required.
+  // Place-both copy, which has no seal, keeps the record required. A copy whose
+  // settings were rewritten (its codes dropped, a new revision made from the
+  // recorded one) is a successor of the record, and keeps it required too.
   static bool _recordHeldBy(BoxConflict k, BoxRecord b, {required bool own}) {
     final x = readRecorded(k);
     if (x == null) return false;
-    return own ? heldVersion(b, x) == Held.same : mayHold(b, x);
+    return own ? heldVersion(b, x) == Held.same : mayHold(b, x) || heldVersion(b, x) == Held.successor;
   }
 
   // The copy's node [n] as a consumed copy's re-check requires it, without

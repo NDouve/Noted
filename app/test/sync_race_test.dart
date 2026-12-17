@@ -17,6 +17,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_lock.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted/src/save_trouble.dart';
+import 'package:noted_box_ai/noted_box_ai.dart' show AiBoxData;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
@@ -1780,9 +1781,9 @@ void main() {
     // The closed page [id] holds [box]; the copy beside it adds [extra]
     // ([shape] changes the copy further). [originalAi]: the original's own AI
     // access.
-    Future<void> withCopy({NotedPage Function(NotedPage copy)? shape, AiAccess? originalAi}) async {
+    Future<void> withCopy({NotedPage Function(NotedPage copy)? shape, AiAccess? originalAi, BoxRecord Function()? make}) async {
       id = nb.currentId!;
-      box = noteBox('base');
+      box = make?.call() ?? noteBox('base');
       var page = (await other.load(id)).insertNode(box);
       if (originalAi != null) page = page.withMeta(page.meta.withAiAccess(originalAi));
       await other.save(page);
@@ -2668,6 +2669,70 @@ void main() {
         expect(held, isTrue, reason: 'the copy\'s version is in the file');
         await recheck();
         expect(await entries(), isEmpty);
+      });
+    }
+
+    // Codex R-2 (run 2026-12-17-01): Place both of an AI box whose versions carry
+    // a code. The placed copy's settings are rewritten (no codes, a new revision),
+    // so it no longer looks like the recorded version; a revert must still find
+    // the copied text on the page or recorded, and the entry is retired only then.
+    for (final restarted in [false, true]) {
+      test('(R-2) Place both of an AI box with a code, then a revert${restarted ? ' and a restart' : ''}: the copied text survives', () async {
+        await start();
+        final codec = modules.codecs.codecFor(aiBoxTypeId)!;
+        final settings = {
+          'v': 1,
+          'access': {
+            'codes': [
+              BoxSettingsCode.entry(
+                id: 'code1',
+                role: AiCodeRole.writer,
+                label: 'L',
+                hash: aiKeyHash('key-1'),
+                created: DateTime.utc(2026, 12, 1),
+                box: 'placeholder',
+                page: 'p',
+              ),
+            ],
+          },
+        };
+        AiBoxData withText(AiBoxData d, String text) => AiBoxData({...d.json, 'document': doc(text)['document']});
+        late BoxRecord theirs;
+        await withCopy(
+          make: () {
+            final empty = createBox(codec, const Bounds(10, 10, 200, 40));
+            final data = AiBoxData(dataWithSettings((codec.decode(empty.data!.decode(), 1) as AiBoxData).json, settings));
+            return commitBox(empty, codec, withText(data, 'base'));
+          },
+          shape: (c) {
+            final b = c.node(box.id)! as BoxRecord;
+            theirs = commitBox(b, codec, withText(codec.decode(b.data!.decode(), 1) as AiBoxData, 'edited in the copy'));
+            return c.replaceNode(theirs);
+          },
+        );
+        final mineEdit = commitBox(box, codec, withText(codec.decode(box.data!.decode(), 1) as AiBoxData, 'edited here'));
+        final preMerge = writePage(readPage(before).replaceNode(mineEdit));
+        File(pathOf(id)).writeAsStringSync(preMerge);
+        await nb.checkFile(pathOf(id));
+        await nb.checkFile(copy);
+        expect(diskBox(box.id).conflicts.single.node, theirs.toRaw());
+        final away = nb.currentId!;
+        await nb.open(id);
+        nb.current!.resolveKeepBoth(box.id);
+        expect((nb.current!.page.node(box.id)! as BoxRecord).conflicts, isEmpty);
+        await nb.flush();
+        await nb.open(away);
+        File(pathOf(id)).writeAsStringSync(preMerge); // sync puts back the pre-merge original
+        bool holdsText() => onDisk(id).nodes.whereType<BoxRecord>().any(
+          (b) => b.snapshotText == theirs.snapshotText || b.conflicts.any((k) => k.node == theirs.toRaw()),
+        );
+        await recheck();
+        if (restarted) await restart();
+        await recheck();
+        await recheck();
+        expect(holdsText(), isTrue, reason: 'the copied text is on the page or recorded');
+        expect(await entries(), isEmpty);
+        expect(holdsText(), isTrue);
       });
     }
 
