@@ -45,13 +45,13 @@ enum _Omission { none, unknown, proven }
 
 _Omission _previewOmission(int size, String preview) {
   final bytes = _utf8Length(preview);
-  if (bytes > textFileReadMaxBytes - 4) return size >= bytes ? _Omission.unknown : _Omission.none;
-  if (size <= bytes) return _Omission.none;
+  if (size < bytes) return _Omission.none;
   var breaks = 0;
   for (final u in preview.codeUnits) {
     if (u == 0x0a) breaks++;
   }
-  return size > bytes + 3 + breaks + 2 ? _Omission.proven : _Omission.none;
+  if (size > bytes + 3 + breaks + 2) return _Omission.proven;
+  return bytes > textFileReadMaxBytes - 4 ? _Omission.unknown : _Omission.none;
 }
 
 /// A fence of backticks that [text] can't close: one longer than its longest

@@ -71,6 +71,10 @@ void main() {
     test('a cut preview', () => check(TextFileData(file: ref('a.txt', 40000), preview: 'a' * 20000)));
     test('size over the preview', () => check(TextFileData(file: ref('a.txt', 6000), preview: 'abc')));
     test('a long draft', () => check(TextFileData(file: ref('a.txt', 0), preview: '', draft: 'é' * 9000)));
+    test('a file the codec cut: a full 16 KiB preview of a larger file', () {
+      check(TextFileData(file: ref('a.txt', 40000), preview: 'a' * 16384));
+      check(TextFileData(file: ref('a.txt', 5 * 1024 * 1024), preview: 'a' * 16381));
+    });
     test('an embedded empty file', () => check(codec.create()));
     test('backticks in the text', () => check(TextFileData(file: ref('a.txt', 7), preview: 'a ``` b')));
 

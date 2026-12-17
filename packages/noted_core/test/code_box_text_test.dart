@@ -237,8 +237,13 @@ void main() {
       expect(fileLast('a' * 16384, 16385), '(16 KB)');
     });
 
-    test('a CRLF file whose preview reached the cut', () {
-      expect(fileLast('${'a' * 16383}\n', 16384 + 40), '(16 KB)');
+    test('a CRLF file whose preview reached the cut, with a gap past the slack', () {
+      expect(fileLast('${'a' * 16383}\n', 16384 + 40), '… (16 KB in all)');
+    });
+
+    test('a file the codec cut: a full preview and a much larger file', () {
+      expect(fileLast('a' * 16384, 40000), '… (39 KB in all)');
+      expect(fileLast('a' * 16381, 5 * 1024 * 1024), '… (5.0 MB in all)');
     });
 
     test('the lower edge: 16381 bytes is in the window, 16380 is not', () {
