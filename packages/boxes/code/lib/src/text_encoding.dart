@@ -2,13 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Pure Dart: no Flutter imports (0034), except the `visibleForTesting`
-// annotation.
+// Pure Dart: no Flutter imports (0034).
 
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:noted_core/noted_core.dart' show normalizedExtension;
 
 /// The most a text file holds and still opens for editing: 1 MiB.
@@ -224,8 +222,7 @@ Uint8List _withBom(List<int> body, bool bom) => bom
 
 /// The work a diff may do: diagonals visited plus lines compared along them. A
 /// time bound; no input found reaches it before the distance cap. Only a test
-/// lowers it.
-@visibleForTesting
+/// lowers it (a test hook: the package's barrel hides it).
 int debugDiffWorkCap = 20000000;
 
 /// The edit distance past which the diff gives up (its trace is about half
