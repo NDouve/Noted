@@ -370,6 +370,10 @@ class _TextFileBoxState extends State<_TextFileBox> {
   bool _isMine(TextFileData d) => d.draftBy != null && d.draftBy == _owner;
   bool get _holdsMyDraft => _data.draft != null && _mine;
 
+  /// A forced save (the Save button) of a draft that is still the box's.
+  bool _holdsForced(TextFileData d, bool force) =>
+      force && _data.draft != null && _data.draft == d.draft;
+
   @override
   void initState() {
     super.initState();
@@ -631,8 +635,10 @@ class _TextFileBoxState extends State<_TextFileBox> {
       ref = await storeIncoming(IncomingFile(d.file.name, written), store);
     } on Object catch (e) {
       // A failure is dropped once the box holds no draft of this install's
-      // (the save was abandoned); a newer draft of its own still warns.
-      if (mounted && _holdsMyDraft) {
+      // (the save was abandoned); a newer draft of its own still warns. A
+      // forced Save of another install's draft warns while the box still
+      // holds that draft.
+      if (mounted && (_holdsMyDraft || _holdsForced(d, force))) {
         setState(() => _failure = _failureNotice(e));
       }
       return;
@@ -663,7 +669,9 @@ class _TextFileBoxState extends State<_TextFileBox> {
             !(readBack.format.finalBreak &&
                 !loaded.format.finalBreak &&
                 '${readBack.text}\n' == draft))) {
-      if (_holdsMyDraft) setState(() => _failure = textFileReadBackNotice);
+      if (_holdsMyDraft || _holdsForced(d, force)) {
+        setState(() => _failure = textFileReadBackNotice);
+      }
       return;
     }
     // More typing, or an outside change, since the save began: the file is a

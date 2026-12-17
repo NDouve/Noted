@@ -748,6 +748,23 @@ void main() {
       expect(find.textContaining('went away'), findsNothing);
     });
 
+    codeTest('R-7: a forced Save of another install\'s draft that fails still shows the notice', (t) async {
+      final store = _LateStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(
+        t,
+        store: store,
+        data: base.copyWith(draft: 'start from elsewhere', draftBy: 'device-b'),
+      );
+      expect(h.saved.draft, 'start from elsewhere', reason: 'another install\'s draft waits for Save');
+      store.failPutAfterGate = true;
+      await t.tap(find.widgetWithText(TextButton, 'Save'));
+      await h.settle(t);
+      expect(h.saved.draft, 'start from elsewhere');
+      expect(find.text('Unsaved'), findsOneWidget);
+      expect(find.textContaining('went away'), findsOneWidget);
+    });
+
     codeTest('a draft starting with U+FEFF in a file without a BOM drops it: no BOM, no notice, and the next edit saves too', (t) async {
       final store = FakeStore();
       final base = await textData(store, 'start');
