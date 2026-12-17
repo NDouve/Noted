@@ -157,6 +157,9 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   final Set<String> _selected = {};
   FlowCell? _focusCell;
   FlowCell? _editing;
+  // The editor's text when editing began: a commit of that same text records
+  // nothing, so an untouched editor never writes back a value a sync replaced.
+  String? _editStart;
   final TextEditingController _editor = TextEditingController();
   // The focus of the open cell editor or flowchart title editor (one at a time).
   final FocusNode _editorFocus = FocusNode(debugLabel: 'flow editor');
@@ -962,6 +965,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       _focusCell = cell;
       _editing = cell;
       _editor.text = flowCellEditText(item, cell.column);
+      _editStart = _editor.text;
       _editor.selection = TextSelection(baseOffset: 0, extentOffset: _editor.text.length);
     });
     _focusEditor();
@@ -1052,11 +1056,12 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     final cell = _editing;
     if (cell != null) {
       final text = _editor.text;
+      final untouched = text == _editStart;
       final data = _data;
       final box = widget.box;
       final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) return; // reactivated
+        if (mounted || untouched) return; // reactivated, or never edited
         try {
           final op = cellEditOp(data, cell, text);
           if (op == null) return;
@@ -1072,7 +1077,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   void _editDone({required bool commit, required int move, bool refocus = true}) {
     final cell = _editing;
     if (cell == null) return;
-    if (commit) {
+    if (commit && _editor.text != _editStart) {
       try {
         final op = cellEditOp(_data, cell, _editor.text);
         if (op != null) apply([op]);

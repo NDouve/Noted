@@ -323,6 +323,25 @@ void main() {
     expect(saved(c, id).itemsById['a']!.title, 'Same');
   });
 
+  // Reproduction (fails without the fix): an untouched editor held the old
+  // value and committed it over the synced one.
+  testWidgets('an untouched cell editor keeps a same-field synced edit', (t) async {
+    final (c, id) = await pump(t, sampleFlow());
+    await doubleTap(t, t.getCenter(find.byKey(const ValueKey('flow-cell-a-title'))));
+    expect(find.byKey(const ValueKey('flow-cell-editor')), findsOneWidget);
+    syncChange(c, id, [FlowWireOp.updateItem('a', {'title': 'Review'})]);
+    await t.pump();
+    expect(saved(c, id).itemsById['a']!.title, 'Review');
+    final rev = (c.page.node(id)! as BoxRecord).rev;
+    c.commitOpenEditors();
+    await t.pump();
+    expect(saved(c, id).itemsById['a']!.title, 'Review');
+    expect((c.page.node(id)! as BoxRecord).rev, rev);
+    await t.pumpWidget(const MaterialApp(home: SizedBox()));
+    await t.pump();
+    expect(saved(c, id).itemsById['a']!.title, 'Review');
+  });
+
   // Guard: the item is gone from the live record.
   testWidgets('a draft on an item a sync deleted is refused and commits nothing', (t) async {
     final (c, id) = await pump(t, sampleFlow());
