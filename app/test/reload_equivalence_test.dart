@@ -393,6 +393,12 @@
 // 55. The other-box clause of `_recordHeldBy` strict (`heldVersion`, as revision 4 of the
 //     design had it): the same 25 seeds fail, at "the other seal is on the page again".
 //
+// In `sealNoRev` and `placeBothSealedRevert` the sealed box and its recorded alternative
+// stay on the page while `verify(fresh: true)` runs (the raw seal and the records are
+// compared before and after it), and are dropped after; `placeBothSealedRevert` restarts
+// once before its first re-check (design revision 7). Rows 52 to 55 were measured again
+// with that: the failing seeds are the drawing seeds, 18, 17, 25 and 25 of the 48.
+//
 // Wait for watchers: none is used. The notebook runs with `watchFiles` off,
 // and the steps call `checkFile` and `checkFolders` themselves, the way the
 // watcher would, so a step is over when its calls return. Folder renames and
