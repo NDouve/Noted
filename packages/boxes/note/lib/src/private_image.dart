@@ -58,18 +58,36 @@ class _PrivateImageState extends State<PrivateImage> {
   ui.Image? _image;
   bool _failed = false;
 
+  // Counts the sources shown: a decode that finishes for an older one is dropped.
+  int _generation = 0;
+
   @override
   void initState() {
     super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(PrivateImage old) {
+    super.didUpdateWidget(old);
+    if (old.src == widget.src) return;
+    _image?.dispose();
+    _image = null;
+    _load();
+  }
+
+  void _load() {
+    _failed = false;
     final bytes = privateImageBytes(widget.src);
     if (bytes == null) {
+      _generation++;
       _failed = true;
     } else {
-      _decode(bytes);
+      _decode(bytes, ++_generation);
     }
   }
 
-  Future<void> _decode(Uint8List bytes) async {
+  Future<void> _decode(Uint8List bytes, int generation) async {
     ui.Image? image;
     try {
       final codec = await ui.instantiateImageCodec(bytes);
@@ -81,7 +99,7 @@ class _PrivateImageState extends State<PrivateImage> {
     } on Object {
       image = null;
     }
-    if (!mounted) {
+    if (!mounted || generation != _generation) {
       image?.dispose();
       return;
     }
