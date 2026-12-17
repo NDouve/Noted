@@ -1089,11 +1089,25 @@ void main() {
       // its seal since the proposal was made is not the box it was made from.
       BoxRecord sealedOf(BoxRecord b) => b.withSeal(BoxSeal(rev: b.rev, at: 1, by: 'steward'));
 
+      // A seal that names another box: the record is not sealed (a writer isn't
+      // refused for it), but the seal is part of its version all the same, so
+      // only the version comparison can tell the box changed.
+      BoxRecord foreignSealed(BoxRecord b) {
+        final text = b.toRaw().text;
+        final end = text.lastIndexOf('}}');
+        return readNode(
+              RawJson.trusted('${text.substring(0, end)},"seal":{"box":"zzz","rev":"${b.rev}","at":1,"by":"steward"}}}'),
+              fallbackId: b.id,
+            )
+            as BoxRecord;
+      }
+
       test('the box gained a seal before acceptance: refused', () {
         final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
         final source = MergeSource.ofConflicted(c.page.node('a')! as BoxRecord);
         final box = c.page.node('a')! as BoxRecord;
-        final sealed = sealedOf(_box('a', 'mine')).withConflicts(box.conflicts);
+        final sealed = foreignSealed(_box('a', 'mine')).withConflicts(box.conflicts);
+        expect(sealed.isSealed, isFalse);
         c.applyExternal(c.page.replaceNode(sealed));
         final before = c.page.node('a')!.toRaw();
         expect(c.sourceUnchanged('a', source: source), isFalse);
@@ -1103,9 +1117,10 @@ void main() {
       });
 
       test('the box lost its seal before acceptance: refused', () {
-        final sealed = sealedOf(_box('a', 'mine')).withConflict(
+        final sealed = foreignSealed(_box('a', 'mine')).withConflict(
           BoxConflict.other(node: _box('a', 'theirs').toRaw(), at: 5, device: 'Laptop'),
         );
+        expect(sealed.isSealed, isFalse);
         final c = controllerOf([sealed]);
         final source = MergeSource.ofConflicted(c.page.node('a')! as BoxRecord);
         final plain = _box('a', 'mine').withConflicts(sealed.conflicts);
@@ -1130,13 +1145,14 @@ void main() {
         expect(c.canUndo, isFalse);
       });
 
-      test('the same seal: still accepted', () {
-        final sealed = sealedOf(_box('a', 'mine')).withConflict(
-          BoxConflict.other(node: _box('a', 'theirs').toRaw(), at: 5, device: 'Laptop'),
-        );
-        final c = controllerOf([sealed]);
+      test('an unchanged box after a save and reload: the proposal is still accepted', () {
+        final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
         final source = MergeSource.ofConflicted(c.page.node('a')! as BoxRecord);
-        expect(c.sourceUnchanged('a', source: source), isTrue);
+        final reloaded = readPage(writePage(c.page));
+        final again = controllerOf([for (final n in reloaded.nodes) n as BoxRecord]);
+        expect(again.sourceUnchanged('a', source: source), isTrue);
+        expect(again.resolveWithData('a', 'merged', source: source), isTrue);
+        expect(again.hasConflicts, isFalse);
       });
 
       testWidgets('the module was switched off: refused with the generic message, not the changed one', (t) async {
