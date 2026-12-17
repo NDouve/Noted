@@ -338,6 +338,37 @@ void main() {
       expect(nb.current!.readOnly, isFalse);
     });
 
+    // Fails without d60ededb's counting: a page already read-only for the
+    // iCloud root does not count the folder loss's freeze, so the root's return
+    // makes it writable while the recovery write is held.
+    test('a folder loss on a page the iCloud root froze: the root returning during the held recovery write leaves it read-only', () async {
+      final f = await w.picked();
+      final home = await Directory(w.path('home')).create();
+      final nb = w.notebook(f, pages: home);
+      await nb.load();
+      final extra = await Directory(w.path('extra')).create();
+      final store = PageStore(extra);
+      await store.saveNew(NotedPage.create(PageMeta.create(id: 'q1', title: 'Q', order: 5)));
+      await nb.addStandaloneFolder(extra.path);
+      await nb.open('q1');
+      await _Draft.open(nb);
+      f.onRootWritable!(w.drive.path, false); // the root freezes the page
+      expect(nb.current!.readOnly, isTrue);
+      final seen = <bool>[];
+      nb.recoveryStoreForTest!.hook = (point) async {
+        if (point != 'write') return;
+        seen.add(nb.current!.readOnly); // the folder loss's freeze, before the root returns
+        f.onRootWritable!(w.drive.path, true); // runs _syncReadOnly
+        seen.add(nb.current!.readOnly);
+      };
+      final away = Directory(w.path('extra-away'));
+      extra.renameSync(away.path);
+      await nb.checkFolders();
+      expect(seen, isNotEmpty, reason: 'the recovery write ran');
+      expect(seen, everyElement(isTrue), reason: 'read-only before and after the root returned');
+      away.renameSync(extra.path);
+    });
+
     test('another root event during the first await of a folder loss leaves the page read-only', () async {
       final f = await w.picked();
       final home = await Directory(w.path('home')).create();
