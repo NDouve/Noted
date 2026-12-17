@@ -1231,7 +1231,7 @@ extension NotebookInbox on Notebook {
         refused = true;
         return null;
       }
-      var blocks = markdownToNoteBlocks(entry.body);
+      var blocks = markdownToNoteBlocks(inboxBodyWithoutImages(entry.body));
       if (blocks.isEmpty) {
         blocks = [
           {'type': 'paragraph', 'data': {'delta': <Object?>[]}},

@@ -109,6 +109,8 @@ void main() {
     inboxMd().writeAsStringSync('${inboxMd().readAsStringSync()}\n$text');
     await show(tester);
     expect(find.byType(Image), findsNothing);
+    // The image is its alt text and its address as text, with a link.
+    expect(find.textContaining('x (http://example.invalid/p.png)', findRichText: true), findsWidgets);
     expect(find.textContaining('delete_page', findRichText: true), findsWidgets);
     expect(nb.binders.single.tree.roots, hasLength(1), reason: 'nothing was run: the binder still has its one page');
     await finish(tester);

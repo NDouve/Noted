@@ -471,6 +471,32 @@ String escapeInboxBody(String body) {
   return [for (final l in lines) isInboxHeading(l) ? '\\$l' : l].join('\n');
 }
 
+/// [body] with each Markdown image made its alt text, its address and a link:
+/// `![alt](url)` becomes `[alt (url)](url)` (0134, 0135: the address is shown,
+/// never fetched, and the link is kept only for the schemes links keep). Fenced
+/// code is left as written.
+String inboxBodyWithoutImages(String body) {
+  final image = RegExp(r'!\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"\n]*")?\s*\)');
+  var fenced = false;
+  final out = <String>[];
+  for (final line in body.split('\n')) {
+    if (RegExp(r'^(```|~~~)').hasMatch(line)) {
+      fenced = !fenced;
+      out.add(line);
+      continue;
+    }
+    out.add(
+      fenced
+          ? line
+          : line.replaceAllMapped(image, (m) {
+              final alt = m[1]!.trim(), url = m[2]!;
+              return '[${alt.isEmpty ? url : '$alt ($url)'}]($url)';
+            }),
+    );
+  }
+  return out.join('\n');
+}
+
 /// The text of a new entry: `## <UTC, seconds, Z> · <label>`, a blank line,
 /// the escaped body, then [tags] as the last line, ending in a newline.
 String inboxEntryText({required DateTime time, required String label, required String body, String tags = ''}) {

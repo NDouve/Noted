@@ -165,6 +165,13 @@ void main() {
       expect(text.trimRight().split('\n').last, tags);
     });
 
+    test('an image becomes its alt text, its address and a link; fenced code is left as written', () {
+      expect(inboxBodyWithoutImages('a ![cat](http://x/c.png) b'), 'a [cat (http://x/c.png)](http://x/c.png) b');
+      expect(inboxBodyWithoutImages('![](http://x/c.png "t")'), '[http://x/c.png](http://x/c.png)');
+      expect(inboxBodyWithoutImages('```\n![a](b)\n```\n![a](b)'), '```\n![a](b)\n```\n[a (b)](b)');
+      expect(inboxBodyWithoutImages('no image [link](u)'), 'no image [link](u)');
+    });
+
     test('an append adds a newline when the file lacks one, then a blank line; H is of the appended bytes', () {
       final entry = inboxEntryText(time: t, label: 'a', body: 'hi');
       final withNl = inboxAppend(b('$inboxHeaderLine\n'), entry)!;

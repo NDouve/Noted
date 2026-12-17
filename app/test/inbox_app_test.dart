@@ -172,7 +172,9 @@ void main() {
       // HTML is only text in a paragraph; no image or other box content comes of it.
       expect(raw, contains('{"insert":"<script>1</script>"}'));
       expect(raw, isNot(contains('"type":"image"')));
-      expect(raw, isNot(contains('y.png')));
+      // An image is its alt text, its address and a link (0134, 0135), never an image.
+      expect(raw, contains('i (http://x/y.png)'));
+      expect(raw, contains('"href":"http://x/y.png"'));
     });
 
     test('a box with the derived id that is not a marked note box refuses, and nothing is written', () async {

@@ -233,7 +233,7 @@ class _InboxPageState extends State<InboxPage> {
               style: text.labelMedium,
             ),
             const SizedBox(height: 4),
-            StewardEntryBody(key: ValueKey('inbox-entry-${i.id}-body'), text: i.entry.body, bodyId: i.id),
+            StewardEntryBody(key: ValueKey('inbox-entry-${i.id}-body'), text: inboxBodyWithoutImages(i.entry.body), bodyId: i.id),
             const SizedBox(height: 4),
             if (handled) Text(i.status == 'filed' ? 'Filed' : 'Dismissed', key: ValueKey('inbox-entry-${i.id}-status'), style: muted),
             if (i.boxGone) Text('Its filed box is gone', key: ValueKey('inbox-entry-${i.id}-gone'), style: warn),
