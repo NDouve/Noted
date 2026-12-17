@@ -2676,7 +2676,11 @@ void main() {
     // record whose placed copy is rewritten (a box with settings, sealed or not;
     // a type no codec decodes) or edited again before its save lands. Sync then
     // puts back the pre-merge page: a re-check, a restart, a re-check. Whenever the
-    // entry is gone, the placed text is on the page or recorded.
+    // entry is gone, the placed text is on the page or recorded. The sealed and the
+    // edited-copy cases are red under "other box: mayHold || successor" and "no
+    // added-since-base clause"; the code and disallowed-type cases are guards (the copy
+    // is a successor of the record, so carriedBy and the base clause each hold them),
+    // red under "other box: mayHold only".
     for (final how in ['an AI box with a code', 'a sealed record on a box with settings', 'a disallowed type', 'an AI box with a code, the copy edited before the save']) {
       test('(R-2) Place both of $how, a revert, a re-check, a restart: the placed text survives', () async {
         await start();
