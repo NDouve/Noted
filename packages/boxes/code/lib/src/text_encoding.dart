@@ -234,8 +234,13 @@ const int _diffDistanceCap = 2000;
 /// if the diff is too large). Within a changed hunk, deleted and inserted lines
 /// pair by position; a new line takes the format's default break where there
 /// is no break to take. The last line ends with a break only if the original
-/// did.
-Uint8List encodeEditedTextFile(DecodedTextFile original, String text) {
+/// did. [workCap] is the diff's work limit; only a test lowers it (no real
+/// input counts 20 million of work before the distance cap).
+Uint8List encodeEditedTextFile(
+  DecodedTextFile original,
+  String text, {
+  int workCap = _diffWorkCap,
+}) {
   final oldLines = original.text.split('\n');
   final oldBreaks = original.lineBreaks;
   final format = original.format;
@@ -285,6 +290,7 @@ Uint8List encodeEditedTextFile(DecodedTextFile original, String text) {
   final (:oldAt, :newAt) = _myersMatches(
     Int32List.sublistView(a, prefix, n - suffix),
     Int32List.sublistView(b, prefix, m - suffix),
+    workCap,
   );
   for (var k = 0; k < oldAt.length; k++) {
     matched(prefix + oldAt[k], prefix + newAt[k]);
@@ -335,7 +341,11 @@ Uint8List encodeEditedTextFile(DecodedTextFile original, String text) {
 /// its work or distance cap. The work is counted as it is done, so a sparse
 /// edit of a long file matches even where the distance times the length is
 /// large.
-({List<int> oldAt, List<int> newAt}) _myersMatches(Int32List a, Int32List b) {
+({List<int> oldAt, List<int> newAt}) _myersMatches(
+  Int32List a,
+  Int32List b,
+  int workCap,
+) {
   const none = (oldAt: <int>[], newAt: <int>[]);
   final n = a.length, m = b.length;
   if (n == 0 || m == 0) return none;
@@ -348,7 +358,7 @@ Uint8List encodeEditedTextFile(DecodedTextFile original, String text) {
   var work = 0;
   for (var d = 0; d <= maxD && found < 0; d++) {
     for (var k = -d; k <= d; k += 2) {
-      if (++work > _diffWorkCap) return none;
+      if (++work > workCap) return none;
       var x = k == -d || (k != d && v[off + k - 1] < v[off + k + 1])
           ? v[off + k + 1]
           : v[off + k - 1] + 1;

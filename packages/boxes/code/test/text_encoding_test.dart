@@ -129,16 +129,16 @@ void main() {
     test('a sparse edit of a huge file still matches its untouched lines (R-11)', () {
       const count = 100000;
       String brk(int i) => i.isEven ? '\r\n' : '\n';
-      final raw = [for (var i = 0; i < count; i++) 'line $i${brk(i)}'].join();
+      final raw = [for (var i = 0; i < count; i++) 'l$i${brk(i)}'].join();
       final next = [
-        'inserted',
-        for (var i = 0; i < count; i++) i >= count - 51 ? 'changed $i' : 'line $i',
+        'ins',
+        for (var i = 0; i < count; i++) i >= count - 51 ? 'c$i' : 'l$i',
       ];
       final sw = Stopwatch()..start();
       final out = utf8.decode(encodeEditedTextFile(decodeTextFile(b(raw))!, next.join('\n')));
       sw.stop();
       // ignore: avoid_print
-      print('100000 lines, 52 changed: ${sw.elapsedMilliseconds} ms');
+      print('100000 lines (under the 1 MiB edit limit), 52 changed: ${sw.elapsedMilliseconds} ms');
       final back = decodeTextFile(b(out))!;
       expect(back.text, next.join('\n'));
       final got = back.lineBreaks;
@@ -147,16 +147,33 @@ void main() {
       }
     });
 
-    test('a diff of two files with no line in common ends at the cap and falls back to one hunk', () {
+    test('a diff of two files with no line in common ends at the distance cap and falls back to one hunk', () {
       const count = 5000;
       final raw = [for (var i = 0; i < count; i++) 'o$i${i.isEven ? '\r\n' : '\n'}'].join();
       final text = [for (var i = 0; i < count; i++) 'n$i'].join('\n');
-      final sw = Stopwatch()..start();
       final out = utf8.decode(encodeEditedTextFile(decodeTextFile(b(raw))!, text));
-      sw.stop();
-      // ignore: avoid_print
-      print('5000 vs 5000 distinct lines: ${sw.elapsedMilliseconds} ms');
       expect(out, [for (var i = 0; i < count; i++) 'n$i${i.isEven ? '\r\n' : '\n'}'].join());
+    });
+
+    test('a diff whose counted work passes the work cap before the distance cap falls back to one hunk (R-11)', () {
+      // The edit distance (about 200) is far under the distance cap; the
+      // diagonals each walk the same 2,000 equal lines, so the work counted
+      // passes the lowered cap of 20,000 at once.
+      const run = 2000, tail = 100;
+      final old = ['p', for (var i = 0; i < run; i++) 'x', for (var i = 0; i < tail; i++) 'a$i'];
+      final neu = ['y', 'y2', for (var i = 0; i < run; i++) 'x', for (var i = 0; i < tail; i++) 'b$i'];
+      String brk(int i) => i.isEven ? '\r\n' : '\n';
+      final orig = decodeTextFile(b([for (var i = 0; i < old.length; i++) '${old[i]}${brk(i)}'].join()))!;
+      final text = neu.join('\n');
+      // One changed hunk, paired by position: line j takes old line j's break.
+      // (A diff that ran would match the x lines, one place apart, and keep
+      // their own breaks, which alternate the other way.)
+      final positional = [for (var j = 0; j < neu.length; j++) '${neu[j]}${j < old.length ? brk(j) : '\r\n'}'].join();
+      expect(utf8.decode(encodeEditedTextFile(orig, text, workCap: 20000)), positional);
+      // With the real cap the same edit is diffed, and the x lines keep their breaks.
+      final matched = utf8.decode(encodeEditedTextFile(orig, text));
+      expect(matched, isNot(positional));
+      expect(decodeTextFile(b(matched))!.text, text);
     });
 
     test('random edits: the text is the new text and untouched lines keep their breaks', () {
