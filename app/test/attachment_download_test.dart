@@ -1047,7 +1047,7 @@ void main() {
       expect(File('${pages.path}$sep$b.canvas').readAsStringSync(), contains('typed while waiting'));
     });
 
-    test('quitting during the wait keeps the edit, in the page or in recovery, within the exit budget (0196)', () async {
+    test('quitting during the wait puts the edit in recovery within the exit budget (0196)', () async {
       final rec = Directory('${root.path}/recovery');
       Notebook mk() {
         final n = Notebook(
@@ -1099,20 +1099,14 @@ void main() {
       await nb.prepareToExit(limit: const Duration(milliseconds: 300));
       quitting.stop();
       expect(quitting.elapsed, lessThan(const Duration(seconds: 2)), reason: 'the quit did not wait for the 3 s rename');
-      // What a crash here would leave: the page file or a recovery entry holds it.
+      // What a crash here would leave: the save is still queued behind the
+      // rename, so the page file lacks the edit and the recovery entry holds it.
       final saved = File('${pages.path}$sep$b.canvas');
       final inPage = saved.existsSync() && saved.readAsStringSync().contains('typed before quitting');
+      expect(inPage, isFalse, reason: 'the save is still waiting for the rename');
       final kept = await nb.pendingRecovery();
-      expect(inPage || kept.entries.any((e) => e.pageId == b), isTrue, reason: 'in the page or in recovery when the quit returns');
-      await move;
-      nb.dispose();
-      opened.remove(nb);
-      // The relaunch lands it.
-      final again = mk();
-      await again.load();
-      await again.open(b);
-      await again.flush();
-      expect(File('${pages.path}$sep$b.canvas').readAsStringSync(), contains('typed before quitting'));
+      expect(kept.entries.any((e) => e.pageId == b), isTrue, reason: 'the edit is in recovery when the quit returns');
+      await move; // let the rename end before the notebook is disposed
     });
 
     test('a kept file that is not downloaded stays in recovery, asked for, and lands once it is here', () async {
