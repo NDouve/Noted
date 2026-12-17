@@ -15427,7 +15427,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return !await _pageFileGone(e, pageId);
       }
     }
-    return _legacyHit(page, code)?.access.askBeforeWrite ?? false;
+    _AiSnap? snap;
+    if (persisted) {
+      final loc = _loc[pageId];
+      if (loc != null) {
+        try {
+          snap = await _aiSavedGate(loc, page);
+        } on AiLookupBusy {
+          return true; // unreadable ancestry: it may ask, so the question is asked
+        }
+      }
+    }
+    return _legacyHit(page, code, snap: snap)?.access.askBeforeWrite ?? false;
   }
 
   /// A page or binder file changed from outside (a sync, a watcher event, a
@@ -15478,8 +15489,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [persisted]: the saved pages only, the open one read from its file, never the
   // screen, which may hold a change not saved (yet, or at all).
   Future<DocCodeHit?> _aiFindCodeInner(String codeId, {bool persisted = false}) async {
-    DocCodeHit? bound(NotedPage page) {
-      for (final h in findDocCode(page, codeId, (b) => _aiSettingsOn(page, b))) {
+    DocCodeHit? bound(NotedPage page, [_AiSnap? snap]) {
+      for (final h in findDocCode(page, codeId, (b) => _aiSettingsOn(page, b, snap: snap))) {
         if (h.bound) return h;
       }
       return null;
@@ -15520,7 +15531,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (h != null) return h;
         continue;
       }
-      final h = bound(page);
+      // A saved page's AI boxes are decoded under the saved ancestry and binder
+      // too (0166): the page tree may not have heard of a synced move.
+      final snap = persisted ? await _aiSavedGate(loc, page) : null;
+      final h = bound(page, snap);
       if (h != null) {
         _aiCodePages[codeId] = id;
         return h;
@@ -15528,6 +15542,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     _aiCodePages.remove(codeId);
     return null;
+  }
+
+  // The saved ancestry and binder of [page] (a snapshot without a box), for the
+  // lookups of a persisted page that decode AI boxes' settings: null when the page
+  // has no AI box. Throws [AiLookupBusy] when a parent or the binder file exists
+  // but can't be read.
+  Future<_AiSnap?> _aiSavedGate(String loc, NotedPage page) async {
+    if (!page.nodes.any((n) => n is BoxRecord && n.typeId == aiBoxTypeId)) return null;
+    final taken = await _takeSnap(loc, page, '', '');
+    if (taken.snap == null) throw const AiLookupBusy();
+    return taken.snap;
   }
 
   @override

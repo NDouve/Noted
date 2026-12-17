@@ -711,7 +711,10 @@ class AiLinkAuthority {
     final deadline = DateTime.now().add(timings.deadline);
     final open = clientOpen ?? () => true;
     if (request is AiLinkSteward) return _steward(request, deadline, open);
-    final first = await _verify(request.code);
+    // A write that names `expect_revision` is judged on the saved pages (0264):
+    // its code is looked up there, under their saved ancestry.
+    final persisted = request is AiLinkWriteBox && request.expectRevision != null;
+    final first = await _verify(request.code, persisted: persisted);
     // An Organize code reads as a binder Reader (0239): the pages its steward
     // reaches.
     if (first.error == AiLinkCode.badCode && request is AiLinkAccess) {
@@ -750,7 +753,7 @@ class AiLinkAuthority {
       if (!code.isApproved) {
         final refusal = await _approveCode(_appName(request), code, deadline, waiting: waiting);
         // Revoked or expired while the question was open: refuse.
-        final again = await _verify(request.code);
+        final again = await _verify(request.code, persisted: persisted);
         if (again.error != null) {
           final known = again.known ?? code;
           _log(request, known, again.error!.wire);
@@ -776,7 +779,7 @@ class AiLinkAuthority {
         // Approved here, but the box's settings were loosened on another
         // computer since: asked again before anything is done (B8).
         final refusal = await _approveCode(_appName(request), code, deadline, waiting: waiting, settingsChanged: true);
-        final again = await _verify(request.code);
+        final again = await _verify(request.code, persisted: persisted);
         if (again.error != null) {
           final known = again.known ?? code;
           _log(request, known, again.error!.wire);
@@ -836,7 +839,7 @@ class AiLinkAuthority {
   // Checks the code as it is now: an older build's code against the store,
   // else a code that lives in an AI box's settings (0239), found by the host
   // and composed with this machine's local row. [hit] is set for the latter.
-  Future<({AiCode? code, AiCode? known, AiLinkCode? error, DocCodeHit? hit})> _verify(String text) async {
+  Future<({AiCode? code, AiCode? known, AiLinkCode? error, DocCodeHit? hit})> _verify(String text, {bool persisted = false}) async {
     final legacy = _verifyLegacy(text);
     final moved = legacy.code != null && isMovedToDocument(legacy.code!);
     // An older build's code, unless its box has moved it into its settings. One
@@ -849,7 +852,7 @@ class AiLinkAuthority {
     final id = parseAiToken(text)?.id;
     final DocCodeHit? hit;
     try {
-      hit = id == null ? null : await host.aiFindCode(id);
+      hit = id == null ? null : await host.aiFindCode(id, persisted: persisted);
     } on AiLookupBusy {
       // The box is being issued a Writer code: nothing is accepted until the app has taken it in.
       return (code: null, known: null, error: AiLinkCode.busy, hit: null);

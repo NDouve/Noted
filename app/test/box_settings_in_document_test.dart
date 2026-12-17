@@ -5,12 +5,15 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart' show BuildContext, SizedBox, Widget;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
+import 'package:noted_box_note/noted_box_note.dart' show NoteModule;
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
@@ -22,15 +25,75 @@ import 'support/notebook_folder.dart';
 
 const _codec = AiCodec();
 
+// The AI box's codec, counting its decodes (AiCodec is final).
+class _CountingAiCodec extends BoxCodec<AiBoxData> {
+  _CountingAiCodec(this.onDecode);
+
+  static const AiCodec _inner = AiCodec();
+  final void Function() onDecode;
+
+  @override
+  String get typeId => _inner.typeId;
+  @override
+  int get dataVersion => _inner.dataVersion;
+  @override
+  BoxApiVersion get apiVersion => _inner.apiVersion;
+  @override
+  BoxSizing get sizing => _inner.sizing;
+  @override
+  AiBoxData create() => _inner.create();
+  @override
+  AiBoxData decode(Object? json, int storedVersion) {
+    onDecode();
+    return _inner.decode(json, storedVersion);
+  }
+
+  @override
+  Object? encode(AiBoxData data) => _inner.encode(data);
+  @override
+  String snapshotText(AiBoxData data) => _inner.snapshotText(data);
+  @override
+  AiExposure aiExposure(AiBoxData data) => _inner.aiExposure(data);
+  @override
+  bool get hasBoxSettings => true;
+  @override
+  Object? boxSettings(AiBoxData data) => _inner.boxSettings(data);
+  @override
+  AiBoxData? withBoxSettings(AiBoxData data, Object? settings) => _inner.withBoxSettings(data, settings);
+  @override
+  AiBoxData? aiWrite(AiBoxData data, AiWrite write) => _inner.aiWrite(data, write);
+  @override
+  MergeResult<AiBoxData> merge(AiBoxData base, AiBoxData mine, AiBoxData theirs) => _inner.merge(base, mine, theirs);
+}
+
+class _CountingAiModule extends BoxModule<AiBoxData> {
+  _CountingAiModule(this.codec);
+
+  @override
+  final BoxCodec<AiBoxData> codec;
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<AiBoxData> box) => const SizedBox();
+  @override
+  Widget buildView(BuildContext context, BoxContext<AiBoxData> box) => const SizedBox();
+}
+
 class _Machine {
-  _Machine(this.data, this.pages);
+  _Machine(this.data, this.pages, {this.countDecodes = false});
 
   final Directory data;
   final Directory pages;
+
+  /// With [countDecodes], the AI box's codec counts its decodes in [decodes].
+  final bool countDecodes;
+  int decodes = 0;
   late final AiAccessService service = AiAccessService(dataFolder: data);
   late final Notebook nb = Notebook(
     PageStore(pages),
-    buildModules(aiAccess: service),
+    countDecodes
+        ? (ModuleRegistry()
+            ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+            ..register(_CountingAiModule(_CountingAiCodec(() => decodes++))))
+        : buildModules(aiAccess: service),
     saveDelay: Duration.zero,
     bindersFile: File('${data.path}/binders.json'),
     aiAccess: service,
@@ -92,8 +155,8 @@ void main() {
     await deleteTestFolder(root);
   });
 
-  Future<_Machine> machine(String name, {bool allow = true}) async {
-    final m = _Machine(await Directory('${root.path}/$name').create(), pages);
+  Future<_Machine> machine(String name, {bool allow = true, bool count = false}) async {
+    final m = _Machine(await Directory('${root.path}/$name').create(), pages, countDecodes: count);
     machines.add(m);
     await m.start(allow: allow);
     return m;
@@ -671,6 +734,34 @@ void main() {
     expect(r.message, aiAskChangedText);
     expect(a.asked.where((m) => !m.contains('Allow?') || m.contains('before')), isEmpty);
     expect(file.readAsStringSync(), isNot(contains('hello')));
+  });
+
+  // Codex 2026-12-17 R-3: the page's saved parentId puts it under a parent that
+  // disallows AI boxes, the page tree has not heard of it: the persisted Ask
+  // lookup applies the saved ancestry before it decodes the box's settings, so a
+  // disallowed AI box is never decoded.
+  test('a document code on a page the saved parent disallows AI boxes under: refused as a code that is not valid, and the box is never decoded', () async {
+    final a = await machine('a', count: true);
+    final id = await withBox(a);
+    final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+    expect((await a.write(code, content: 'warm up')).ok, isTrue);
+    await a.nb.flush();
+    final parent = await a.nb.createPage(); // the page `id` is closed now
+    await a.nb.setBoxType(parent, aiBoxTypeId, false);
+    await a.nb.flush();
+    final file = File('${pages.path}/$id.canvas');
+    final disk = readPage(file.readAsStringSync());
+    final read = boxContentRevision((disk.node('aibox')! as BoxRecord).data!.decode());
+    file.writeAsStringSync(writePage(disk.withMeta(disk.meta.withParent(parent))));
+    final bytes = file.readAsBytesSync();
+    a.decodes = 0;
+    final r = await a.nb.handleAiLink(
+      AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: ' more', expectRevision: read),
+    );
+    expect(r, isA<AiLinkError>());
+    expect((r as AiLinkError).code, AiLinkCode.badCode, reason: r.message);
+    expect(a.decodes, 0, reason: 'the disallowed AI box was decoded');
+    expect(file.readAsBytesSync(), bytes);
   });
 
   // Test 1a: the saved file says Ask and the screen does not (another computer
