@@ -604,10 +604,8 @@ enum _Inner {
   /// A note this build can edit.
   note,
 
-  /// A note saved by a newer build: shown, never edited.
-  newerNote,
-
-  /// Another inner type: "Editable on other devices".
+  /// Another inner type, or a note saved by a newer build (its data never goes
+  /// to the codec): "Editable on other devices".
   unknown,
 }
 
@@ -768,12 +766,15 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final type = inner['type']! as String;
     final version = inner['dataVersion']! as int;
     const codec = NoteCodec();
-    if (type == NoteCodec.id) {
+    // A note newer than this build's codec never reaches decode (the Box API's
+    // guarantee, decision 0035): it shows as "Editable on other devices", the
+    // same as another type, and its body is not touched.
+    if (type == NoteCodec.id && version <= codec.dataVersion) {
       try {
         final note = codec.decode(inner['data'], version);
         _plain = note;
         _lastJson = jsonEncode(codec.encode(note));
-        _inner = version > codec.dataVersion ? _Inner.newerNote : _Inner.note;
+        _inner = _Inner.note;
         return;
       } on FormatException {
         // Shown as another type.
@@ -1006,13 +1007,25 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
 
   /// Whether the text went to the secure copy; Cut deletes only when it did.
-  Future<bool> _copy(String text) async {
+  // Not async, and the wait is static: a wait that holds this state keeps it
+  // (and what it reaches) through a lock or removal (invariant 3).
+  Future<bool> _copy(String text) {
     if (!_access.canCopy) {
       _say('Copying from an encrypted box isn’t available on this device');
-      return false;
+      return Future.value(false);
     }
+    Future<bool> copying;
     try {
-      return await _access.secureCopy(text);
+      copying = _access.secureCopy(text);
+    } on Object {
+      return Future.value(false);
+    }
+    return _copied(copying);
+  }
+
+  static Future<bool> _copied(Future<bool> copying) async {
+    try {
+      return await copying;
     } on Object {
       return false;
     }

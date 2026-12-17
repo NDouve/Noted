@@ -232,7 +232,7 @@ const List<Site> writeSites = [
   ),
   (
     'app/lib/src/encrypted_access_service.dart',
-    'final copied = await clipboard.copy(text);',
+    'return _copied(clipboard.copy(text));',
     1,
     _notFile,
   ),
