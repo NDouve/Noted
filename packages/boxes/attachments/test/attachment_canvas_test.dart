@@ -28,9 +28,11 @@ BoxRecord _box(BoxCodec<Object?> codec, String id, Object? data, Bounds at) =>
 /// conversion is waiting on a file).
 class _HookStore extends FakeStore {
   void Function()? onRead;
+  int reads = 0;
 
   @override
   Future<Uint8List?> read(String fileName) async {
+    reads++;
     await Future<void>.value();
     onRead?.call();
     return super.read(fileName);
@@ -537,6 +539,42 @@ void main() {
     expect(back.ref.isEmbedded, isFalse, reason: 'one undo reverts the conversion');
   });
 
+  // The box as a newer Noted would have saved it: same id, revision and raw
+  // data, but a data version this build's codec doesn't read.
+  BoxRecord newerVersion(BoxRecord b) => b.withContent(
+    data: b.data!,
+    dataVersion: b.dataVersion + 1,
+    snapshotText: b.snapshotText,
+    newRev: b.rev ?? 'r',
+  );
+
+  testWidgets('a box replaced by a newer data version during conversion is '
+      'left byte for byte', (t) async {
+    final gated = _HookStore();
+    store = gated;
+    await pump(t);
+    await t.runAsync(() async {
+      await canvas(t).insertFiles([IncomingFile('red.png', redPng)], at: Offset.zero);
+    });
+    await t.pump();
+    final id = boxes().single.id;
+    late BoxRecord newer;
+    var reads = 0;
+    gated.onRead = () {
+      if (reads++ != 0) return;
+      newer = newerVersion(boxes().single);
+      c.applyExternal(c.page.replaceNode(newer));
+    };
+    final r = await t.runAsync(
+      () => convertPageAttachments(c, store, AttachmentStorage.embedded),
+    );
+    await t.pump();
+    expect(r!.changed, 0);
+    final now = c.page.node(id) as BoxRecord;
+    expect(now.dataVersion, newer.dataVersion);
+    expect(now.toRaw().text, newer.toRaw().text);
+  });
+
   // A box with no revision, as a hand-edited page can have.
   BoxRecord noRev(BoxRecord b) {
     final p = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0));
@@ -562,6 +600,90 @@ void main() {
       ),
     );
   }
+
+  testWidgets('a box replaced by another type with the same revision and raw '
+      'data during conversion is left byte for byte', (t) async {
+    final gated = _HookStore();
+    store = gated;
+    await pump(t);
+    await t.runAsync(() async {
+      await canvas(t).insertFiles([IncomingFile('red.png', redPng)], at: Offset.zero);
+    });
+    await t.pump();
+    final id = boxes().single.id;
+    late BoxRecord other;
+    var reads = 0;
+    gated.onRead = () {
+      if (reads++ != 0) return;
+      final b = boxes().single;
+      final p = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0));
+      final text = writePage(p.insertNode(b)).replaceAll(
+        '"${const ImageCodec().typeId}"',
+        '"${const FileCodec().typeId}"',
+      );
+      other = readPage(text).nodes.whereType<BoxRecord>().single;
+      expect(other.typeId, isNot(b.typeId));
+      c.applyExternal(c.page.replaceNode(other));
+    };
+    final r = await t.runAsync(
+      () => convertPageAttachments(c, store, AttachmentStorage.embedded),
+    );
+    await t.pump();
+    expect(r!.changed, 0);
+    expect((c.page.node(id) as BoxRecord).toRaw().text, other.toRaw().text);
+  });
+
+  testWidgets('a box whose snapshot alone changed during conversion is '
+      'converted again', (t) async {
+    final gated = _HookStore();
+    store = gated;
+    await pump(t);
+    await t.runAsync(() async {
+      await canvas(t).insertFiles([IncomingFile('red.png', redPng)], at: Offset.zero);
+    });
+    await t.pump();
+    var first = true;
+    gated.onRead = () {
+      if (!first) return;
+      first = false;
+      final b = boxes().single;
+      c.applyExternal(
+        c.page.replaceNode(
+          b.withContent(
+            data: b.data!,
+            dataVersion: b.dataVersion,
+            snapshotText: 'other snapshot',
+            newRev: b.rev ?? 'r',
+          ),
+        ),
+      );
+    };
+    gated.reads = 0;
+    final r = await t.runAsync(
+      () => convertPageAttachments(c, store, AttachmentStorage.embedded),
+    );
+    await t.pump();
+    expect(r!.skipped, isEmpty);
+    expect(r.changed, 1);
+    expect((data(boxes().single) as ImageData).ref.isEmbedded, isTrue);
+    expect(gated.reads, 2, reason: 'the changed snapshot made the box convert again');
+  });
+
+  testWidgets('replaceBoxData refuses a record whose data version is newer '
+      'than its codec\'s', (t) async {
+    await pump(t, nodes: [folderImage('img')]);
+    final newer = newerVersion(boxes().single);
+    c.applyExternal(c.page.replaceNode(newer));
+    final n = c.replaceBoxData({
+      'img': ImageData(
+        ref: AttachmentRef(name: 'x.png', size: 1, hash: 'h', file: 'x'),
+        width: 1,
+        height: 1,
+      ),
+    });
+    expect(n, 0);
+    expect((c.page.node('img') as BoxRecord).toRaw().text, newer.toRaw().text);
+  });
 
   testWidgets('a box without a revision converts', (t) async {
     await pump(t, nodes: [folderImage('img')]);

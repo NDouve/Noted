@@ -151,7 +151,8 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
       alternateShortcuts: [
         if (_isMacOS) const SingleActivator(LogicalKeyboardKey.keyZ, meta: true),
       ],
-      enabled: () => !t.isReadOnly && c.canUndo,
+      // An open editing session or draft is committed by undo(), so it counts.
+      enabled: () => !t.isReadOnly && (c.canUndo || c.hasOpenEditorCommits),
       listenable: c,
       invoke: c.undo,
     ),
@@ -169,7 +170,9 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
           SingleActivator(LogicalKeyboardKey.keyY, meta: true),
         ],
       ],
-      enabled: () => !t.isReadOnly && c.canRedo,
+      // Off while an editor holds a session: its step would clear the redo
+      // history. Undo (or leaving the editor) ends it.
+      enabled: () => !t.isReadOnly && c.canRedo && !c.hasOpenEditorCommits,
       listenable: c,
       invoke: c.redo,
     ),

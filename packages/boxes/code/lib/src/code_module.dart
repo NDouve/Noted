@@ -63,7 +63,7 @@ final class CodeModule extends BoxModule<CodeData> {
     highlighting: _highlighting,
     headerBuilder: (context, editor) => _CodeHeader(
       language: editor.data.language,
-      onLanguage: (id) => editor.editData(editor.data.copyWith(language: id)),
+      onLanguage: (id) => editor.editData((d) => d.copyWith(language: id)),
       onCopy: editor.copyText,
     ),
   );

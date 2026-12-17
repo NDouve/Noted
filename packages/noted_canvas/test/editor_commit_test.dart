@@ -9,6 +9,9 @@ import 'package:noted_core/noted_core.dart';
 // The canvas-level "commit open editors" hook: a module registers a commit
 // while it holds a draft; the host calls it before it saves and closes a page.
 void main() {
+  // removeEditorCommit schedules a post-frame notification.
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   CanvasController make({bool readOnly = false}) => CanvasController(
     NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)),
     ModuleRegistry(),
@@ -79,4 +82,88 @@ void main() {
     gone.commitOpenEditors();
     expect(n, 0);
   });
+
+  group('hasOpenEditorCommits (Box API 0.24)', () {
+    test('add notifies only from none to one', () {
+      final c = make();
+      addTearDown(c.dispose);
+      var told = 0;
+      c.addListener(() => told++);
+      expect(c.hasOpenEditorCommits, isFalse);
+      void a() {}
+      void b() {}
+      c.addEditorCommit(a);
+      expect((c.hasOpenEditorCommits, told), (true, 1));
+      c.addEditorCommit(b);
+      c.addEditorCommit(a);
+      expect(told, 1);
+    });
+
+    testWidgets('remove never notifies at once; emptying schedules one notify after the frame', (t) async {
+      final c = make();
+      addTearDown(c.dispose);
+      void a() {}
+      void b() {}
+      c.addEditorCommit(a);
+      c.addEditorCommit(b);
+      var told = 0;
+      c.addListener(() => told++);
+      c.removeEditorCommit(a);
+      expect(told, 0, reason: 'one commit is still registered');
+      c.removeEditorCommit(b);
+      expect((c.hasOpenEditorCommits, told), (false, 0), reason: 'never synchronously');
+      await t.pump();
+      expect(told, 1);
+      c.removeEditorCommit(b); // not registered: nothing scheduled
+      await t.pump();
+      expect(told, 1);
+    });
+
+    testWidgets('a controller disposed before the frame is not notified', (t) async {
+      final c = make();
+      void a() {}
+      c.addEditorCommit(a);
+      c.removeEditorCommit(a);
+      c.dispose();
+      await t.pump();
+      expect(t.takeException(), isNull);
+    });
+  });
+
+  group('recordContentStep (Box API 0.24)', () {
+    testWidgets('records a step with no page change and no onChanged, also read-only', (t) async {
+      final box = BoxRecord.create(
+        id: 'b',
+        typeId: 'test.text',
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 100, 40),
+        data: RawJson.encode('x'),
+        snapshotText: 'x',
+        rev: 'r',
+      );
+      var saved = 0;
+      final c = CanvasController(
+        NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(box),
+        ModuleRegistry(),
+        readOnly: true,
+        onChanged: (_) => saved++,
+      );
+      addTearDown(c.dispose);
+      final before = c.page;
+      var told = 0;
+      c.addListener(() => told++);
+      expect(c.recordContentStep('b', const _Noop()), isTrue);
+      expect(identical(c.page, before), isTrue);
+      expect(saved, 0);
+      expect(told, 1);
+      expect(c.canUndo, isTrue);
+      expect(c.recordContentStep('gone', const _Noop()), isFalse);
+    });
+  });
+}
+
+class _Noop implements BoxEdit {
+  const _Noop();
+  @override
+  (Object?, BoxEdit) apply(Object? data) => (data, this);
 }

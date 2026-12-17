@@ -78,20 +78,23 @@ TextFileBand textFileBand(int size) => size <= textFileEditMaxBytes
     ? TextFileBand.readOnly
     : TextFileBand.refused;
 
-/// What a save must write back around the text: the byte order mark, the line
-/// break style and the final line break, as the file had them when it was
-/// read.
+/// What a save must write around the text: the byte order mark, the break for
+/// a new line and the final line break, as the file had them when it was read.
 final class TextFileFormat {
   const TextFileFormat({
     this.bom = false,
-    this.crlf = false,
+    this.defaultBreak = '\n',
     this.finalBreak = false,
   });
 
   final bool bom;
 
-  /// CRLF if the first line break of the file was CRLF, else LF.
-  final bool crlf;
+  /// The break a new line gets: the sequence of the file's first line break
+  /// (`\n`, `\r\n` or `\r`), LF for a file with none.
+  final String defaultBreak;
+
+  /// CRLF if the default break is CRLF.
+  bool get crlf => defaultBreak == '\r\n';
 
   /// The file ended with a line break (which the editor's text leaves out).
   final bool finalBreak;
@@ -100,25 +103,56 @@ final class TextFileFormat {
   bool operator ==(Object other) =>
       other is TextFileFormat &&
       other.bom == bom &&
-      other.crlf == crlf &&
+      other.defaultBreak == defaultBreak &&
       other.finalBreak == finalBreak;
 
   @override
-  int get hashCode => Object.hash(bom, crlf, finalBreak);
+  int get hashCode => Object.hash(bom, defaultBreak, finalBreak);
 }
 
 /// A file read as text: the [text] the editor holds (LF line breaks, no final
-/// line break) and the [format] to write it back in.
+/// line break), the [format] to write new lines in, and each line's own break.
 final class DecodedTextFile {
-  const DecodedTextFile(this.text, this.format);
+  /// Without [breaks], every line has the default break (the last one only if
+  /// the format has a final break).
+  const DecodedTextFile(
+    this.text,
+    this.format, {
+    this.breaks,
+    this.anyCrlf,
+  });
 
   final String text;
   final TextFileFormat format;
+
+  /// The break after each line, or null for the default after each.
+  final List<String>? breaks;
+
+  /// Whether any break is CRLF, or null to go by the default break.
+  final bool? anyCrlf;
+
+  /// Whether any line break of the file is CRLF (the edit cap then counts two
+  /// bytes for every break).
+  bool get hasCrlf => anyCrlf ?? format.crlf;
+
+  /// The break after each line of [text] (`''` after a last line that has
+  /// none), as many as the text has lines.
+  List<String> get lineBreaks {
+    final b = breaks;
+    if (b != null) return b;
+    var n = 1;
+    for (var i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) {
+      n++;
+    }
+    return List<String>.generate(
+      n,
+      (i) => i < n - 1 || format.finalBreak ? format.defaultBreak : '',
+    );
+  }
 }
 
 /// Reads [bytes] as UTF-8 text, or returns null if they aren't valid UTF-8.
-/// Mixed or lone-CR line breaks are normalised to LF, and come out in the
-/// first break's style when written back.
+/// The text has LF breaks; each line's own break is kept beside it.
 DecodedTextFile? decodeTextFile(Uint8List bytes) {
   final bom =
       bytes.length >= 3 &&
@@ -131,29 +165,221 @@ DecodedTextFile? decodeTextFile(Uint8List bytes) {
   } on FormatException {
     return null;
   }
-  final first = raw.indexOf(RegExp(r'[\r\n]'));
-  final crlf =
-      first >= 0 &&
-      raw[first] == '\r' &&
-      first + 1 < raw.length &&
-      raw[first + 1] == '\n';
-  var text = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-  final finalBreak = text.endsWith('\n');
-  if (finalBreak) text = text.substring(0, text.length - 1);
+  final lines = <String>[];
+  final breaks = <String>[];
+  var hasCrlf = false;
+  var start = 0;
+  for (var i = 0; i < raw.length; i++) {
+    final c = raw.codeUnitAt(i);
+    if (c != 0x0A && c != 0x0D) continue;
+    lines.add(raw.substring(start, i));
+    if (c == 0x0A) {
+      breaks.add('\n');
+    } else if (i + 1 < raw.length && raw.codeUnitAt(i + 1) == 0x0A) {
+      breaks.add('\r\n');
+      hasCrlf = true;
+      i++;
+    } else {
+      breaks.add('\r');
+    }
+    start = i + 1;
+  }
+  final finalBreak = breaks.isNotEmpty && start == raw.length;
+  if (!finalBreak) {
+    lines.add(raw.substring(start));
+    breaks.add('');
+  }
   return DecodedTextFile(
-    text,
-    TextFileFormat(bom: bom, crlf: crlf, finalBreak: finalBreak),
+    lines.join('\n'),
+    TextFileFormat(
+      bom: bom,
+      defaultBreak: breaks.first.isEmpty ? '\n' : breaks.first,
+      finalBreak: finalBreak,
+    ),
+    breaks: breaks,
+    anyCrlf: hasCrlf,
   );
 }
 
-/// The bytes of [text] (LF line breaks) in [format].
+/// The bytes of [text] (LF line breaks) in [format]: every line has the
+/// default break. A file that is being edited uses [encodeEditedTextFile].
 Uint8List encodeTextFile(String text, TextFileFormat format) {
   var s = text;
-  if (format.crlf) s = s.replaceAll('\n', '\r\n');
-  if (format.finalBreak) s += format.crlf ? '\r\n' : '\n';
-  final body = utf8.encode(s);
-  if (!format.bom) return Uint8List.fromList(body);
-  return Uint8List.fromList([0xEF, 0xBB, 0xBF, ...body]);
+  if (format.defaultBreak != '\n') {
+    s = s.replaceAll('\n', format.defaultBreak);
+  }
+  if (format.finalBreak) s += format.defaultBreak;
+  return _withBom(utf8.encode(s), format.bom);
+}
+
+Uint8List _withBom(List<int> body, bool bom) => bom
+    ? (Uint8List(body.length + 3)
+        ..[0] = 0xEF
+        ..[1] = 0xBB
+        ..[2] = 0xBF
+        ..setRange(3, body.length + 3, body))
+    : Uint8List.fromList(body);
+
+/// The work a diff may do, as (lines in both) x (edit distance reached).
+const int _diffWorkCap = 20000000;
+
+/// The edit distance past which the diff gives up (its trace is about half
+/// this squared, in ints, so about 8 MB).
+const int _diffDistanceCap = 2000;
+
+/// The bytes of [text] (LF line breaks) as an edit of [original]: lines the
+/// edit didn't touch keep their own break, and so do a changed line's
+/// replacement and the lines of an unchanged text. Lines are matched by a
+/// common prefix and suffix, then a Myers diff of the middle (one changed hunk
+/// if the diff is too large). Within a changed hunk, deleted and inserted lines
+/// pair by position; a new line takes the format's default break where there
+/// is no break to take. The last line ends with a break only if the original
+/// did.
+Uint8List encodeEditedTextFile(DecodedTextFile original, String text) {
+  final oldLines = original.text.split('\n');
+  final oldBreaks = original.lineBreaks;
+  final format = original.format;
+  final dflt = format.defaultBreak;
+  if (oldBreaks.length != oldLines.length) {
+    return encodeTextFile(text, format);
+  }
+  final newLines = text.split('\n');
+  final n = oldLines.length, m = newLines.length;
+
+  // Intern the lines, so the diff compares ints.
+  final ids = <String, int>{};
+  final a = Int32List(n), b = Int32List(m);
+  for (var i = 0; i < n; i++) {
+    a[i] = ids.putIfAbsent(oldLines[i], () => ids.length);
+  }
+  for (var j = 0; j < m; j++) {
+    b[j] = ids.putIfAbsent(newLines[j], () => ids.length);
+  }
+
+  var prefix = 0;
+  while (prefix < n && prefix < m && a[prefix] == b[prefix]) {
+    prefix++;
+  }
+  var suffix = 0;
+  while (suffix < n - prefix &&
+      suffix < m - prefix &&
+      a[n - 1 - suffix] == b[m - 1 - suffix]) {
+    suffix++;
+  }
+
+  // The break after each new line; null: not decided yet.
+  final out = List<String?>.filled(m, null);
+  void matched(int i, int j) {
+    final br = oldBreaks[i];
+    // A line that had no break (the last) and now isn't last takes the default.
+    out[j] = br.isEmpty && j < m - 1 ? dflt : br;
+  }
+
+  for (var k = 0; k < prefix; k++) {
+    matched(k, k);
+  }
+  for (var k = 0; k < suffix; k++) {
+    matched(n - 1 - k, m - 1 - k);
+  }
+
+  final (:oldAt, :newAt) = _myersMatches(
+    Int32List.sublistView(a, prefix, n - suffix),
+    Int32List.sublistView(b, prefix, m - suffix),
+  );
+  for (var k = 0; k < oldAt.length; k++) {
+    matched(prefix + oldAt[k], prefix + newAt[k]);
+  }
+
+  // Changed hunks: the lines between matches, paired by position.
+  var oi = prefix, nj = prefix;
+  void hunk(int oEnd, int nEnd) {
+    for (var k = 0; nj + k < nEnd; k++) {
+      final br = oi + k < oEnd ? oldBreaks[oi + k] : '';
+      out[nj + k] = br.isEmpty ? dflt : br;
+    }
+  }
+
+  for (var k = 0; k < oldAt.length; k++) {
+    hunk(prefix + oldAt[k], prefix + newAt[k]);
+    oi = prefix + oldAt[k] + 1;
+    nj = prefix + newAt[k] + 1;
+  }
+  hunk(n - suffix, m - suffix);
+
+  final buf = StringBuffer();
+  for (var j = 0; j < m; j++) {
+    buf.write(newLines[j]);
+    if (j < m - 1) {
+      buf.write(out[j] ?? dflt);
+    } else if (format.finalBreak) {
+      final br = out[j];
+      buf.write(br == null || br.isEmpty ? dflt : br);
+    }
+  }
+  return _withBom(utf8.encode(buf.toString()), format.bom);
+}
+
+/// The lines [a] and [b] have in common as a longest common subsequence
+/// (indices into each, ascending), by Myers' diff; none when the diff passes
+/// its work or distance cap.
+({List<int> oldAt, List<int> newAt}) _myersMatches(Int32List a, Int32List b) {
+  const none = (oldAt: <int>[], newAt: <int>[]);
+  final n = a.length, m = b.length;
+  if (n == 0 || m == 0) return none;
+  final maxD = n + m < _diffDistanceCap ? n + m : _diffDistanceCap;
+  final off = maxD + 1;
+  final v = Int32List(2 * maxD + 3);
+  // trace[d]: v after round d, for k = -d, -d + 2 .. d.
+  final trace = <Int32List>[];
+  var found = -1;
+  for (var d = 0; d <= maxD && found < 0; d++) {
+    if ((n + m) * d > _diffWorkCap) return none;
+    for (var k = -d; k <= d; k += 2) {
+      var x = k == -d || (k != d && v[off + k - 1] < v[off + k + 1])
+          ? v[off + k + 1]
+          : v[off + k - 1] + 1;
+      var y = x - k;
+      while (x < n && y < m && a[x] == b[y]) {
+        x++;
+        y++;
+      }
+      v[off + k] = x;
+      if (x >= n && y >= m) found = d;
+    }
+    final row = Int32List(d + 1);
+    for (var k = -d; k <= d; k += 2) {
+      row[(k + d) >> 1] = v[off + k];
+    }
+    trace.add(row);
+  }
+  if (found < 0) return none;
+  final oldRev = <int>[], newRev = <int>[];
+  var x = n, y = m;
+  for (var d = found; d >= 0; d--) {
+    // The round began at (prevX, prevY), took one insertion or deletion to
+    // (midX, midY), then followed the diagonal to (x, y).
+    var prevX = 0, prevY = 0, midX = 0, midY = 0;
+    if (d > 0) {
+      final k = x - y;
+      final prev = trace[d - 1];
+      int at(int kk) => prev[(kk + d - 1) >> 1];
+      final down = k == -d || (k != d && at(k - 1) < at(k + 1));
+      final prevK = down ? k + 1 : k - 1;
+      prevX = at(prevK);
+      prevY = prevX - prevK;
+      midX = down ? prevX : prevX + 1;
+      midY = down ? prevY + 1 : prevY;
+    }
+    while (x > midX && y > midY) {
+      x--;
+      y--;
+      oldRev.add(x);
+      newRev.add(y);
+    }
+    x = prevX;
+    y = prevY;
+  }
+  return (oldAt: oldRev.reversed.toList(), newAt: newRev.reversed.toList());
 }
 
 /// The UTF-8 length of [s], without building a string of bytes for a short one.
