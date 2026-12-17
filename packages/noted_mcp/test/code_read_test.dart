@@ -120,7 +120,7 @@ void main() {
   });
 
   group('new behaviour: placeholders', () {
-    test('version 2 is unsupported and never decoded', () async {
+    test('regression pin: version 2 is unsupported and never decoded', () async {
       put(_open, [
         boxV('c2', 'noted.code', codeData(), v: 2),
         boxV('t2', 'noted.textfile', tfData(), v: 2),
@@ -149,7 +149,7 @@ void main() {
       expect(t.readPage(_open).text, isNot(contains(_codeMark)));
     });
 
-    test('an encrypted header is [encrypted box] and never decoded', () async {
+    test('regression pin: an encrypted header is [encrypted box] and never decoded', () async {
       CanvasNode enc(String id, String type, Object? d) {
         final raw = boxV(id, type, d).toRaw().text.replaceFirst('"noted":{', '"noted":{"encrypted":true,');
         return readNode(RawJson.trusted(raw), fallbackId: id);
