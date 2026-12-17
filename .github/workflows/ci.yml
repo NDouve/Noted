@@ -82,7 +82,9 @@ jobs:
 
       - name: Test the annotation script
         shell: bash
-        run: dart .github/scripts/test/test_annotations_test.dart
+        run: |
+          dart .github/scripts/test/test_annotations_test.dart
+          dart .github/scripts/test/quarantine_test.dart
 
       # The PowerShell scripts that package the app and register the MCP
       # server. Windows PowerShell 5.1 with the Pester 3 it ships.
@@ -126,6 +128,13 @@ jobs:
           NOTED_IO_TRACE: ${{ runner.os == 'Windows' && '1' || '' }}
         run: |
           failed=""
+          # The quarantine list is checked once here, so its errors are not
+          # repeated per package. The packages still run: a bad entry excuses
+          # nothing, and the job fails at the end.
+          # One date (UTC) for the list check and every package, so a run that
+          # crosses midnight judges every entry the same way.
+          today=$(date -u +%F)
+          dart "$GITHUB_WORKSPACE/.github/scripts/quarantine.dart" --check "$GITHUB_WORKSPACE/.github/quarantine.json" --today "$today" || failed="$failed .github/quarantine.json"
           # GitHub shows only 10 error annotations per step. So the summary and
           # the timeouts are printed first, then the failed tests (4 in all).
           first="$RUNNER_TEMP/annotations-first.txt"
@@ -147,7 +156,14 @@ jobs:
               budget=900; [ "$dir" = app ] && budget=3000
               (cd "$dir" && timeout "$budget" flutter test --reporter expanded --file-reporter "json:$jsonarg" > "$log" 2>&1) || code=$?
               cat "$log"
-              if [ "$code" -ne 0 ]; then
+              # The quarantine list (.github/quarantine.md) decides whether this
+              # exit code fails the package: only exit code 1 with every failed
+              # test named by an entry is excused (a warning); any other
+              # failure, crash or timeout fails.
+              verdict=0
+              dart "$GITHUB_WORKSPACE/.github/scripts/quarantine.dart" "$json" "$dir" "$GITHUB_WORKSPACE/.github/quarantine.json" "$code" --today "$today" || verdict=$?
+              [ "$code" -eq 124 ] && verdict=1
+              if [ "$verdict" -ne 0 ]; then
                 failed="$failed $dir"
                 if [ "$code" -eq 124 ]; then
                   taskkill //F //IM flutter_tester.exe > /dev/null 2>&1 || pkill -f flutter_tester > /dev/null 2>&1 || true
