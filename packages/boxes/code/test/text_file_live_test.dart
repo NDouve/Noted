@@ -829,6 +829,25 @@ void main() {
       expect(find.text(_bomNotice), findsOneWidget);
     });
 
+    // Reproduction (fails without the fix): the notice outlived its draft.
+    codeTest('a displayed failure notice goes when another install\'s ordinary draft replaces the record', (t) async {
+      final store = FakeStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(
+        t,
+        store: store,
+        data: base.copyWith(draft: '\uFEFFstart', draftBy: 'device-b'),
+      );
+      await t.tap(find.widgetWithText(TextButton, 'Save'));
+      await h.settle(t);
+      expect(find.text(_bomNotice), findsOneWidget);
+      h.c.editBox(h.id, base.copyWith(draft: 'plain text', draftBy: 'device-c'));
+      await h.settle(t);
+      expect(h.saved.draft, 'plain text');
+      expect(find.text(_bomNotice), findsNothing);
+      expect(find.text('Unsaved'), findsNothing);
+    });
+
     codeTest('a forced Save of a leading U+FEFF with a missing final break keeps the draft and shows the notice', (t) async {
       final store = FakeStore();
       final base = await textData(store, 'start');

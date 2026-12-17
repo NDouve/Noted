@@ -422,6 +422,7 @@ class _TextFileBoxState extends State<_TextFileBox> {
         jsonDeepEquals(_codec.encode(fresh), _codec.encode(_data))) {
       return;
     }
+    final old = _data;
     _data = fresh;
     // A forced Save waiting on the file was for the text it was asked on.
     _waitForce = false;
@@ -430,8 +431,13 @@ class _TextFileBoxState extends State<_TextFileBox> {
       _againForce = false;
     }
     if (widget.editable && fresh.draft != null) _wantLoadSave = true;
-    if (fresh.draft == null && _failure != null) {
-      // A failed save's notice is for a draft this box no longer holds.
+    if (_failure != null &&
+        (fresh.draft == null ||
+            fresh.draft != old.draft ||
+            fresh.draftBy != old.draftBy ||
+            fresh.file != old.file)) {
+      // A failed save's notice is for the file, owner and draft it was about,
+      // which this box no longer holds.
       if (mounted) {
         setState(() => _failure = null);
       } else {
