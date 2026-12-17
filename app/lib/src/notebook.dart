@@ -12812,12 +12812,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               // Unreadable: busy below.
             }
           }
-          if (page == null) return AiLinkCode.busy;
-          final d = _stewardLive(page, watchBox!, stewardBoxTypeId)?.data;
-          if (hit.inFile) {
-            if (d is StewardBoxData && d.revoked.contains(hit.code.id)) return AiLinkCode.badCode;
-          } else if (d is! StewardBoxData || d.code(hit.code.id) == null || d.revoked.contains(hit.code.id)) {
-            return AiLinkCode.badCode;
+          // The file of a page being published over is set aside: that is this
+          // write's own, and the bytes being replaced were checked when they
+          // were read (the change callback asks first).
+          if (page == null && _stewardPublishing == watchPage) {
+            // Own publish.
+          } else if (page == null) {
+            return AiLinkCode.busy;
+          } else {
+            final d = _stewardLive(page, watchBox!, stewardBoxTypeId)?.data;
+            if (hit.inFile) {
+              if (d is StewardBoxData && d.revoked.contains(hit.code.id)) return AiLinkCode.badCode;
+            } else if (d is! StewardBoxData || d.code(hit.code.id) == null || d.revoked.contains(hit.code.id)) {
+              return AiLinkCode.badCode;
+            }
           }
         }
         for (final id in writes) {

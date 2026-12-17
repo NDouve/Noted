@@ -1493,13 +1493,21 @@ extension NotebookSteward on Notebook {
     AiLinkCode? Function()? authorize,
   }) async {
     if (_current?.page.id == pageId) await flush();
-    final published = await _updateClosedPage(
-      loc,
-      pageId,
-      change,
-      authorize: authorize,
-      adoptMeta: false,
-    );
+    // While an authorized publish runs, a missing steward page file is this
+    // write's own (the replace has moved it aside).
+    if (authorize != null) _stewardPublishing = pageId;
+    final NotedPage? published;
+    try {
+      published = await _updateClosedPage(
+        loc,
+        pageId,
+        change,
+        authorize: authorize,
+        adoptMeta: false,
+      );
+    } finally {
+      if (authorize != null) _stewardPublishing = null;
+    }
     if (published == null) return null;
     final c = _current;
     if (c != null && c.page.id == pageId) {

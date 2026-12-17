@@ -1215,6 +1215,9 @@ extension NotebookInbox on Notebook {
   }) async {
     var refused = false;
     final published = await _stewardPublishPage(binderPath, pageId, authorize: check, (p) {
+      // The bytes being replaced are read: the authority is asked on them now
+      // (the saved steward page can't be read once the replace set it aside).
+      if (steward) _inboxCheck(check);
       final existing = p.node(box);
       if (existing != null) {
         // Accepted only as a note box carrying the marker; any other box
@@ -1263,7 +1266,7 @@ extension NotebookInbox on Notebook {
     });
     if (refused) {
       if (!steward) await _inboxStateWriteOrThrow(binderPath, (st) => _withoutFiling(st, hash));
-      throw const NotebookException('A box with this id already exists on this page.');
+      throw const InboxRefused('A box with this id already exists on this page.');
     }
     _inboxSeam('box-written');
     // Re-read the saved page: the box is there, or it was deleted meanwhile.

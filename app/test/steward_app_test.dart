@@ -910,6 +910,54 @@ void main() {
       expect(inboxState().record(h)?.filing, isNull);
     });
 
+    test('a foreign box at the derived id answers notWritable with the text, not busy (E, steward)', () async {
+      final (code, text) = await withEntry('Foreign box');
+      final id = idOf(text);
+      final h = id.substring(3);
+      final codec = nb.modules.codecs.codecFor('noted.note')!;
+      final foreign = BoxRecord.create(
+        id: inboxFileBoxId(h, nb.currentId!),
+        typeId: 'noted.note',
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 100, 100),
+        data: RawJson.encode(codec.encode(codec.create())),
+        snapshotText: '',
+        rev: 'r',
+      );
+      await nb.flush();
+      final f = File('$binderPath/${nb.currentId}.canvas');
+      f.writeAsStringSync(writePage(readPage(f.readAsStringSync()).insertNode(foreign)));
+      final r = await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'filed', 'page_id': nb.currentId});
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, AiLinkCode.notWritable);
+      expect(r.message, contains('A box with this id already exists on this page'));
+      expect(inboxState().record(h)?.status, isNull);
+    });
+
+    test('a steward filing onto the closed page that holds the steward box succeeds, and a revocation there still stops it (E)', () async {
+      final (code, text) = await withEntry('Onto the steward page');
+      final id = idOf(text);
+      final stewardPage = nb.currentId!;
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+      expect(nb.currentId, isNot(stewardPage));
+      final r = await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'filed', 'page_id': stewardPage});
+      expect(r.ok, isTrue, reason: '$r');
+      expect(inboxState().record(id.substring(3))!.status, 'filed');
+      // The revocation written to the saved page before the publish refuses it.
+      final text2 = entryOf('2026-12-15T10:00:00Z', 'Second');
+      inboxMd().writeAsStringSync('${inboxMd().readAsStringSync()}\n$text2');
+      final f = File('$binderPath/$stewardPage.canvas');
+      var page = readPage(f.readAsStringSync());
+      final box = page.nodes.whereType<BoxRecord>().firstWhere((b) => b.typeId == stewardBoxTypeId);
+      final revoked = StewardBoxData.decode(box.data!.decode()).withRevoked([parseAiToken(code)!.id]);
+      page = page.replaceNode(box.withContent(data: RawJson.encode(revoked.json), dataVersion: stewardBoxVersion, snapshotText: '', newRev: 'rv'));
+      f.writeAsStringSync(writePage(page));
+      final denied = await tool(code, 'update_inbox_entry', {'entry_id': idOf(text2), 'status': 'filed', 'page_id': stewardPage});
+      expect(denied.ok, isFalse);
+      expect(inboxState().record(idOf(text2).substring(3))?.status, isNull);
+    });
+
     test('a code revoked between the append and its pending record: no pending is written (B, steward)', () async {
       final code = await connected();
       expect((await tool(code, 'steward_info')).ok, isTrue);
