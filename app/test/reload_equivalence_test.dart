@@ -3534,6 +3534,7 @@ class _Run {
       m.conflicts.remove(boxId);
     }
 
+    String? keep; // the sealed box that stays for the fresh comparison
     final path = '${dirs[m.loc]!.path}$sep$id-DESKTOP-${++_copyCounter}.canvas';
     switch (variant) {
       case 0:
@@ -3553,7 +3554,11 @@ class _Run {
           expect(now.noted['seal']?.text, z.noted['seal']?.text, reason: 'seed $seed: the seal');
           expect(now.isConflicted, isTrue, reason: 'seed $seed: the re-check recorded the copy\'s version, which the box without a rev does not hold');
           await _recheckConsumed();
-          await dropBox(z.id);
+          // The box stays for the fresh comparison below: the displayed box and
+          // the version recorded in it.
+          m.boxes[z.id] = _val(back);
+          m.conflicts[z.id] = _textOf(z);
+          keep = z.id;
         }
       case 1:
         {
@@ -3592,16 +3597,25 @@ class _Run {
           await nb.flush();
           await nb.open(away);
           _externalWriteSync(id, before);
-          await _recheckConsumed();
-          expect(
-            (_disk(id).node(s.id)! as BoxRecord).isConflicted,
-            isTrue,
-            reason: 'seed $seed: the other seal is on the page again (it stayed required)',
-          );
+          // One restart before the first re-check: the stored mark decides (0277).
           final kindNow = _kind;
           await _opRestart();
           _kind = kindNow;
+          if (nb.currentId == id) await nb.open(ids.firstWhere((i) => i != id)); // the page is closed again
           await _recheckConsumed();
+          // The first re-check after the restart may still wait; once the entry is
+          // gone, the other seal is on the page again (it stayed required).
+          final waiting = [
+            for (final e in nb.recoveryStoreForTest?.indexEntries ?? const <RecoveryEntry>[])
+              if (e.pageId == id && e.consumed != null) e,
+          ];
+          if (waiting.isEmpty) {
+            expect(
+              (_disk(id).node(s.id)! as BoxRecord).isConflicted,
+              isTrue,
+              reason: 'seed $seed: the other seal is on the page again (it stayed required)',
+            );
+          }
           await _recheckConsumed();
           // The entry waits for its due re-check or is gone; if it is still there,
           // the page holds it.
@@ -3610,12 +3624,27 @@ class _Run {
             expect(consumedCopyHeld(_disk(id), e.page, topOfChain: false), isNull, reason: 'seed $seed: the entry waits and the page holds it');
           }
           expect((_disk(id).node(s.id)! as BoxRecord).isConflicted, isTrue, reason: 'seed $seed: and the other seal is held');
-          await dropBox(s.id);
+          m.conflicts[s.id] = _textOf(sealB);
+          keep = s.id;
         }
     }
     trace.add('  ($kind done)');
+    // The sealed box and its recorded alternative are still on the page: a fresh
+    // notebook must show the same raw seals and records (design revision 7).
+    List<String?> rawOf(String boxId) {
+      final b = _disk(id).node(boxId)! as BoxRecord;
+      return [b.noted['seal']?.text, b.toRaw().text, for (final k in b.conflicts) k.node?.text];
+    }
+
+    final rawBefore = keep == null ? null : rawOf(keep);
     await _settle();
     await verify('step $n ($kind)', fresh: true);
+    if (keep != null) {
+      expect(rawOf(keep), rawBefore, reason: 'seed $seed: the raw seal and the recorded alternative are as before a fresh read');
+      await dropBox(keep);
+      await _settle();
+      await verify('step $n ($kind), the sealed box dropped', fresh: true);
+    }
     kinds.add(kind);
     _kind = null;
   }
