@@ -472,7 +472,7 @@ String escapeInboxBody(String body) {
 }
 
 /// [body] with each Markdown image made its alt text, its address and a link:
-/// `![alt](url)` becomes `[alt (url)](url)` (0134, 0135: the address is shown,
+/// `![alt](url)` becomes `alt ([url](url))` (0134, 0135: the address is shown,
 /// never fetched, and the link is kept only for the schemes links keep). Fenced
 /// code is left as written.
 String inboxBodyWithoutImages(String body) {
@@ -490,7 +490,7 @@ String inboxBodyWithoutImages(String body) {
           ? line
           : line.replaceAllMapped(image, (m) {
               final alt = m[1]!.trim(), url = m[2]!;
-              return '[${alt.isEmpty ? url : '$alt ($url)'}]($url)';
+              return alt.isEmpty ? '[$url]($url)' : '$alt ([$url]($url))';
             }),
     );
   }

@@ -173,8 +173,10 @@ void main() {
       expect(raw, contains('{"insert":"<script>1</script>"}'));
       expect(raw, isNot(contains('"type":"image"')));
       // An image is its alt text, its address and a link (0134, 0135), never an image.
-      expect(raw, contains('i (http://x/y.png)'));
-      expect(raw, contains('"href":"http://x/y.png"'));
+      // The alt text, then the address as a link of its own range, in brackets nowhere.
+      expect(raw, contains('{"insert":"i ("}'));
+      expect(raw, contains('{"insert":"http://x/y.png","attributes":{"href":"http://x/y.png"}}'));
+      expect(raw, isNot(contains('[i (')));
     });
 
     test('a box with the derived id that is not a marked note box refuses, and nothing is written', () async {

@@ -165,10 +165,10 @@ void main() {
       expect(text.trimRight().split('\n').last, tags);
     });
 
-    test('an image becomes its alt text, its address and a link; fenced code is left as written', () {
-      expect(inboxBodyWithoutImages('a ![cat](http://x/c.png) b'), 'a [cat (http://x/c.png)](http://x/c.png) b');
+    test('an image becomes its alt text and its address, with only the address linked; fenced code is left as written', () {
+      expect(inboxBodyWithoutImages('a ![cat](http://x/c.png) b'), 'a cat ([http://x/c.png](http://x/c.png)) b');
       expect(inboxBodyWithoutImages('![](http://x/c.png "t")'), '[http://x/c.png](http://x/c.png)');
-      expect(inboxBodyWithoutImages('```\n![a](b)\n```\n![a](b)'), '```\n![a](b)\n```\n[a (b)](b)');
+      expect(inboxBodyWithoutImages('```\n![a](b)\n```\n![a](b)'), '```\n![a](b)\n```\na ([b](b))');
       expect(inboxBodyWithoutImages('no image [link](u)'), 'no image [link](u)');
     });
 

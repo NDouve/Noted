@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/inbox_view.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/steward_settings_section.dart' show StewardEntryBody;
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
@@ -124,6 +125,18 @@ void main() {
     expect(find.text('File to page…'), findsOneWidget);
     expect(find.text('Dismiss'), findsOneWidget);
     expect(find.textContaining('Delete'), findsNothing);
+    await finish(tester);
+  });
+
+  testWidgets('codex R-8: an oversized or malformed entry is plain text: its Markdown and images are not rendered', (tester) async {
+    await start(tester);
+    final big = entry('2026-12-15T09:00:00Z', 'Big', '**bold** ![x](http://example.invalid/p.png) ${'z' * 40000}');
+    final nul = '## 2026-12-15T10:00:00Z · Nul\n\n**loud** and ![y](http://example.invalid/q.png)\u0000 text\n';
+    inboxMd().writeAsStringSync('${inboxMd().readAsStringSync()}\n$big\n$nul');
+    await show(tester);
+    expect(find.byType(StewardEntryBody), findsNothing, reason: 'neither entry goes through the Markdown renderer');
+    expect(find.textContaining('**bold** ![x](http://example.invalid/p.png)'), findsOneWidget);
+    expect(find.textContaining('**loud** and ![y](http://example.invalid/q.png)'), findsOneWidget);
     await finish(tester);
   });
 }
