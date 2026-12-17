@@ -173,6 +173,24 @@ void main() {
       expect(savedText(h, store), 'a\nb\n');
     });
 
+    // Reproduction (fails without the fix): the read-back accepted the file as
+    // `a` with a final break while the editor kept `a\n`, so the next save
+    // wrote the editor's empty last line and the stored final break.
+    codeTest('R-3: a second save after a first that added the final break writes one break', (t) async {
+      final (h, store) = await open(t, utf8.encode('a'));
+      select(h, t, 0, 1, 1);
+      await h.type(t, '\n');
+      await h.blur(t);
+      expect(h.saved.draft, isNull);
+      expect(savedText(h, store), 'a\n');
+      await h.focusEditor(t);
+      select(h, t, 0, 1, 1);
+      await h.type(t, '!');
+      await h.blur(t);
+      expect(h.saved.draft, isNull);
+      expect(savedText(h, store), 'a!\n');
+    });
+
     codeTest('a draft with CRLF or CR breaks saves once, as LF text', (t) async {
       const drafts = {'a\r\nb!': 'a\nb!', 'a\rb!': 'a\nb!', 'a\r\nb\r!': 'a\nb\n!'};
       for (final MapEntry(key: draft, value: text) in drafts.entries) {
