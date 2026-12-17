@@ -1250,6 +1250,9 @@ class _Run {
     // A merged copy's page is deleted inside the window and the app ends (own
     // generator, after the others).
     if (_mrng.nextInt(100) < 20) await _deletedCopyStep(n);
+    // A merged copy's page gets back a version the held rule must tell from the
+    // copy's (own generator, after the others).
+    if (_jrng.nextInt(100) < 15) await _heldVersionStep(n);
   }
 
   /// The step `merge:originalHoldsOtherPage` after step [n] (run 2026-12-04-01,
@@ -3468,6 +3471,154 @@ class _Run {
     _kind = null;
   }
 
+  /// The steps `conflict:sealNoRev`, `conflict:revlessSuccessor` and
+  /// `conflict:placeBothSealedRevert` after step [n] (run 2026-12-17-01, Part A
+  /// of the held-version design): a conflict copy of a closed page is merged and
+  /// the old file put back with a version the held rule must tell from the
+  /// copy's; the re-check merges the copy again, and the state after
+  /// `_verifyFresh` is the state before.
+  ///  - `sealNoRev`: the copy's sealed box is put back with the same content and
+  ///    seal but no `rev`. It doesn't hold the copy's version, so the re-check
+  ///    takes the copy's box (the same content, a `rev`), recording nothing;
+  ///  - `revlessSuccessor`: the box is put back without a `rev` of its own and
+  ///    with `baseRev` the copy's `rev` and other content. It is no successor, so
+  ///    the copy's version is recorded in it;
+  ///  - `placeBothSealedRevert`: the original has a sealed box, the copy the same
+  ///    version under another seal (recorded by the merge). Place both carries
+  ///    the record forward; sync puts back the page from before the merge. The
+  ///    other seal stays required: the re-check records it again, also after a
+  ///    restart.
+  /// The sealed boxes are deleted at the end (a later step may not edit them).
+  /// Drawn by `_jrng`, after the other steps.
+  Future<void> _heldVersionStep(int n) async {
+    if (model.length < 2) return;
+    final ids = model.keys.toList();
+    final id = ids[_jrng.nextInt(ids.length)];
+    final variant = _jrng.nextInt(3);
+    final kind = const ['conflict:sealNoRev', 'conflict:revlessSuccessor', 'conflict:placeBothSealedRevert'][variant];
+    final m = model[id]!;
+    trace.add('$kind on ${_short(id)} in ${m.loc}');
+    _kind = kind;
+    await nb.open(ids.firstWhere((i) => i != id));
+    await nb.flush();
+    final codec = modules.codecs.codecFor('noted.note')!;
+    BoxRecord withoutRev(BoxRecord b) {
+      final x = readNode(RawJson.trusted(b.toRaw().text.replaceFirst(RegExp(r'"rev":"[^"]*",?'), '')), fallbackId: b.id) as BoxRecord;
+      expect(x.rev, isNull, reason: 'seed $seed: the rev is taken out');
+      return x;
+    }
+
+    BoxRecord sealed(BoxRecord b, int at) => b.withSeal(BoxSeal(rev: b.rev, at: at, by: 'steward'));
+    Future<void> dropBox(String boxId) async {
+      final away = nb.currentId!;
+      await nb.open(id);
+      nb.current!.delete(boxId);
+      await nb.flush();
+      await nb.open(away);
+      m.boxes.remove(boxId);
+      m.conflicts.remove(boxId);
+    }
+
+    final path = '${dirs[m.loc]!.path}$sep$id-DESKTOP-${++_copyCounter}.canvas';
+    switch (variant) {
+      case 0:
+        {
+          final disk = _disk(id);
+          final z = sealed(_newBox(_text('copy')), 5);
+          File(path).writeAsStringSync(writePage(disk.insertNode(z)));
+          m.boxes[z.id] = _val(z);
+          final back = withoutRev(z);
+          await _copyMergedThenPutBack(id, path, disk.insertNode(back));
+          expect((_disk(id).node(z.id)! as BoxRecord).rev, isNull, reason: 'seed $seed: the old file is back');
+          await _recheckConsumed();
+          final now = _disk(id).node(z.id)! as BoxRecord;
+          expect(now.rev, z.rev, reason: 'seed $seed: the re-check took the copy\'s version of the box');
+          expect(now.noted['seal']?.text, z.noted['seal']?.text, reason: 'seed $seed: and its seal');
+          expect(now.conflicts, isEmpty, reason: 'seed $seed: nothing recorded');
+          await _recheckConsumed();
+          await dropBox(z.id);
+        }
+      case 1:
+        {
+          final disk = _disk(id);
+          final z = _newBox(_text('copy'));
+          File(path).writeAsStringSync(writePage(disk.insertNode(z)));
+          final later = commitBox(z, codec, codec.decode(_doc(_text('later')), 1));
+          final back = withoutRev(later);
+          expect(back.baseRev, z.rev, reason: 'seed $seed: edited from the copy\'s version');
+          await _copyMergedThenPutBack(id, path, disk.insertNode(back));
+          await _recheckConsumed();
+          final now = _disk(id).node(z.id)! as BoxRecord;
+          expect(now.isConflicted, isTrue, reason: 'seed $seed: the copy\'s version of ${z.id} is recorded, not taken as older');
+          m.boxes[z.id] = _val(back);
+          m.conflicts[z.id] = _textOf(z);
+        }
+      case 2:
+        {
+          final s = _newBox(_text('sealed'));
+          final sealA = sealed(s, 5);
+          final sealB = s.withSeal(BoxSeal(rev: s.rev, at: 6, by: 'user'));
+          await _externalWrite(id, _disk(id).insertNode(sealA));
+          await nb.checkFile(_pathOf(id));
+          m.boxes[s.id] = _val(sealA);
+          final before = _disk(id);
+          File(path).writeAsStringSync(writePage(before.replaceNode(sealB)));
+          await nb.checkFile(path);
+          expect(File(path).existsSync(), isFalse, reason: 'seed $seed: the copy is merged and deleted');
+          expect((_disk(id).node(s.id)! as BoxRecord).isConflicted, isTrue, reason: 'seed $seed: the other seal is recorded');
+          // Place both (the user's own box keeps its seal; the record becomes a box),
+          // then sync puts back the page from before the merge.
+          final away = nb.currentId!;
+          await nb.open(id);
+          nb.current!.resolveKeepBoth(s.id);
+          expect((nb.current!.page.node(s.id)! as BoxRecord).isConflicted, isFalse, reason: 'seed $seed: Place both');
+          await nb.flush();
+          await nb.open(away);
+          _externalWriteSync(id, before);
+          await _recheckConsumed();
+          expect(
+            (_disk(id).node(s.id)! as BoxRecord).isConflicted,
+            isTrue,
+            reason: 'seed $seed: the other seal is on the page again (it stayed required)',
+          );
+          final kindNow = _kind;
+          await _opRestart();
+          _kind = kindNow;
+          await _recheckConsumed();
+          await _recheckConsumed();
+          // The entry waits for its due re-check or is gone; if it is still there,
+          // the page holds it.
+          for (final e in nb.recoveryStoreForTest?.indexEntries ?? const <RecoveryEntry>[]) {
+            if (e.pageId != id || e.consumed == null) continue;
+            expect(consumedCopyHeld(_disk(id), e.page, topOfChain: false), isNull, reason: 'seed $seed: the entry waits and the page holds it');
+          }
+          expect((_disk(id).node(s.id)! as BoxRecord).isConflicted, isTrue, reason: 'seed $seed: and the other seal is held');
+          await dropBox(s.id);
+        }
+    }
+    trace.add('  ($kind done)');
+    await _settle();
+    await verify('step $n ($kind)', fresh: true);
+    kinds.add(kind);
+    _kind = null;
+  }
+
+  /// The copy at [path] is merged, and once the merge is verified a sync client
+  /// puts [back] over the original: the copy is deleted all the same, recovery
+  /// keeps it (see [_copyReverted]).
+  Future<void> _copyMergedThenPutBack(String id, String path, NotedPage back) async {
+    var fired = false;
+    nb.syncHook = (point, p) async {
+      if (point != 'copy-merged' || fired) return;
+      fired = true;
+      _externalWriteSync(id, back);
+    };
+    await nb.checkFile(path);
+    nb.syncHook = null;
+    expect(fired, isTrue);
+    expect(File(path).existsSync(), isFalse, reason: 'the copy is deleted');
+  }
+
   /// The steps `conflict:deletedHeldQuit` and `conflict:deletedCrash` after step
   /// [n] (run 2026-12-14-02, task 6): a conflict copy of a closed page of binder A
   /// is merged, and the page is deleted inside the re-check's window. Then the
@@ -4564,6 +4715,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
   late final Random _xrng = Random(seed * 53 + 29); // the scripted move and delete kinds (_xStep)
   late final Random _wrng = Random(seed * 79 + 31); // which copies meet an original that holds another page (_swappedOriginalStep)
   late final Random _mrng = Random(seed * 67 + 43); // which merged copies are followed by a delete and the end of the app (_deletedCopyStep)
+  late final Random _jrng = Random(seed * 83 + 47); // which merged copies get a version back that the held rule must tell apart (_heldVersionStep)
   final Set<(String, String)> _extra = {}; // other names the scripted kinds leave in a place (place, name)
   int _xCounter = 0;
   int _binderStepCount = 0;
@@ -7443,6 +7595,7 @@ const _expectedKinds = {
   'conflict:stealPublish', 'conflict:scan', 'conflict:revertedAfterVerify', 'conflict:revertedRestart',
   'conflict:revertedSameRev', 'conflict:revertedSameRevRestart', //
   'conflict:deletedHeldQuit', 'conflict:deletedCrash', //
+  'conflict:sealNoRev', 'conflict:revlessSuccessor', 'conflict:placeBothSealedRevert', //
   'merge:foreignSameRev', //
   'move:plain', 'move:pendingEdit', 'move:failDestination',
   'move:syncAtSource', //

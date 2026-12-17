@@ -2671,6 +2671,64 @@ void main() {
       });
     }
 
+    // Run 2026-12-17-01 (design t2b-held-version): two seals of one version. The
+    // original holds the certified box sealed at [at: 5]; the copy holds the
+    // same version sealed at [at: 6]. The merge records the other seal.
+    Future<BoxRecord> twoSeals() async {
+      late BoxRecord sealB;
+      await withCopy(
+        shape: (c) {
+          sealB = box.withSeal(BoxSeal(rev: box.rev, at: 6, by: 'user'));
+          return c.replaceNode(sealB);
+        },
+      );
+      final sealA = box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward'));
+      before = writePage(readPage(before).replaceNode(sealA));
+      File(pathOf(id)).writeAsStringSync(before);
+      await nb.checkFile(pathOf(id));
+      await nb.checkFile(copy);
+      expect(diskBox(box.id).conflicts, hasLength(1), reason: 'the other seal is recorded');
+      expect(diskBox(box.id).noted['seal']!.text, sealA.noted['seal']!.text);
+      return sealB;
+    }
+
+    test('(R-3) Keep this version between two seals of one version settles the record; the entry retires', () async {
+      await start();
+      await twoSeals();
+      final away = nb.currentId!;
+      await nb.open(id);
+      nb.current!.resolveKeepMine(box.id);
+      expect((nb.current!.page.node(box.id)! as BoxRecord).conflicts, isEmpty);
+      await nb.flush();
+      await nb.open(away);
+      await recheck();
+      expect(await entries(), isEmpty, reason: 'the user chose; the other seal is not required');
+      expect(diskBox(box.id).conflicts, isEmpty, reason: 'and not recorded again');
+    });
+
+    test('(R-1) Place both of a sealed record keeps it required until the re-check, across a restart', () async {
+      await start();
+      final sealB = await twoSeals();
+      final away = nb.currentId!;
+      await nb.open(id);
+      nb.current!.resolveKeepBoth(box.id);
+      expect((nb.current!.page.node(box.id)! as BoxRecord).conflicts, isEmpty);
+      await nb.flush();
+      await nb.open(away);
+      File(pathOf(id)).writeAsStringSync(before); // sync restores the pre-merge page: A only
+      bool holdsB() => onDisk(id).nodes.whereType<BoxRecord>().any(
+        (b) => b.conflicts.any((k) => k.node == sealB.toRaw()) || (b.id != box.id && b.rev == sealB.rev),
+      );
+      await recheck();
+      expect(await entries(), hasLength(1), reason: 'B is not on the page yet, or the entry is kept');
+      await restart();
+      await recheck();
+      expect(holdsB(), isTrue, reason: 'B is on the page or recorded');
+      await recheck();
+      expect(await entries(), isEmpty);
+      expect(holdsB(), isTrue);
+    });
+
     test('(f) opened inside the window: editable; a box deleted there stays deleted after a revert', () async {
       await start();
       final more = noteBox('also from the copy', at: const Bounds(400, 100, 200, 40));

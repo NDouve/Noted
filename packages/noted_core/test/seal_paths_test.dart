@@ -348,6 +348,52 @@ void main() {
     });
   });
 
+  // Held versions (run 2026-12-17-01, design t2b-held-version): a seal is part
+  // of a version, and the holder needs the source's rev.
+  group('held version', () {
+    // The certified record without its rev key.
+    BoxRecord noRev(BoxRecord b) =>
+        readNode(RawJson.trusted(b.toRaw().text.replaceFirst(RegExp(r'"rev":"[^"]*",'), '')), fallbackId: b.id) as BoxRecord;
+
+    test('area R-2: a changed-after-sealing record does not hold the certified one it was edited from', () {
+      final copy = _page([_sealed()]);
+      expect(consumedCopyHeld(_page([_edited()]), copy, topOfChain: true), isNotNull);
+    });
+
+    test('run-diff-7 R-2: the same id, content and seal without a rev is not held', () {
+      final stripped = noRev(_sealed());
+      expect(stripped.rev, isNull);
+      expect(stripped.data!.text, _sealed().data!.text);
+      expect(_seal(stripped), _sealS1);
+      expect(consumedCopyHeld(_page([stripped]), _page([_sealed()]), topOfChain: true), isNotNull);
+    });
+
+    test('Codex R-2: a foreign seal is never replaced; the changed-after-sealing copy is recorded', () {
+      const foreign = '{"box":"zzz","rev":"s1","at":1000}';
+      final original = _page([_node('s', rev: 'r1', seal: foreign)]);
+      final copy = _page([_edited()]);
+      expect(_box(original, 's').isSealed, isFalse);
+      final m = mergeConflictCopy(original, copy, _codecs(), copyTime: 5, topOfChain: true);
+      final s = _box(m.page, 's');
+      expect(_seal(s), foreign);
+      expect(s.data!.text, '"one"');
+      expect(_recordedRevs(s), ['s2']);
+      expect(m.conflictedIds, contains('s'));
+      expect(verifyConflictCopyMerge(readPage(writePage(m.page)), original, copy, topOfChain: true), isNull);
+    });
+
+    test('recordLostEdits: a seal-stripped version of the certified record is recorded, the record kept', () {
+      final base = _page([_sealed()]);
+      final mine = _page([_sealed(x: 40)]);
+      final stripped = _node('s', rev: 's1', label: '"snapshot"');
+      final r = recordLostEdits(base, mine, mine, _page([stripped]), at: 7).page;
+      final s = _box(r, 's');
+      expect(_seal(s), _sealS1);
+      expect(s.rev, 's1');
+      expect(_recordedRevs(s), ['s1']);
+    });
+  });
+
   group('undo', () {
     test('a content step whose box is now sealed is dropped, the box left as it is', () {
       final h = PageHistory();

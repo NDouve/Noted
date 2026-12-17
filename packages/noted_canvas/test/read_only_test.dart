@@ -97,7 +97,7 @@ void main() {
       c.resolveKeepTheirs(id);
       c.resolveKeepBoth(id);
       c.resolveDelete(id);
-      expect(c.resolveWithData(id, 'x', source: const MergeSource(mine: BoxIdentity(type: 't', dataVersion: 1, rev: null, data: null, snapshot: ''), theirs: BoxIdentity(type: 't', dataVersion: 1, rev: null, data: null, snapshot: ''))), isFalse);
+      expect(c.resolveWithData(id, 'x', source: MergeSource.of(c.page.node(id)! as BoxRecord, c.page.node(id)! as BoxRecord)), isFalse);
       c.beginToolSession();
       expect(c.isInteracting, isFalse);
       // An empty box losing focus is not discarded either.

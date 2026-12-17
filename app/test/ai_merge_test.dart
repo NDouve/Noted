@@ -293,12 +293,12 @@ void main() {
       expect(p.by, 'Review chat');
       expect(p.dataVersion, 1);
       // The versions it was made from, for the check at acceptance.
-      expect(p.source.mine.dataVersion, 1);
-      expect(p.source.theirs.dataVersion, 1);
-      expect(p.source.mine.rev, 'r-n1-1000');
-      expect(p.source.theirs.rev, 'r-n1-2000');
-      expect(p.source.mine.data, RawJson.encode(_doc([_para('Shared line'), _para('Mine only')])).text);
-      expect(p.source.theirs.data, RawJson.encode(_doc([_para('Shared line'), _para('Theirs only')])).text);
+      expect(p.source.mine.record.dataVersion, 1);
+      expect(p.source.theirs.record.dataVersion, 1);
+      expect(p.source.mine.record.rev, 'r-n1-1000');
+      expect(p.source.theirs.record.rev, 'r-n1-2000');
+      expect(p.source.mine.record.data?.text, RawJson.encode(_doc([_para('Shared line'), _para('Mine only')])).text);
+      expect(p.source.theirs.record.data?.text, RawJson.encode(_doc([_para('Shared line'), _para('Theirs only')])).text);
       expect(p.data, isA<NoteData>());
       final doc = (p.data! as NoteData).document['document']! as Map;
       expect(doc['type'], 'page');

@@ -427,7 +427,9 @@ void main() {
       final copy = file(text('same', rev: 'r9'));
       final m = readPage(writePage(merge(original, copy).page));
       expect(verifyMerge(m, original, copy), isNull);
-      expect(verifyMerge(original, original, copy), isNull);
+      // The original put back has no rev, so it doesn't hold the copy's version
+      // (run-diff-7 R-2; the merge keeps the copy's box).
+      expect(verifyMerge(original, original, copy), isNotNull);
     });
 
     test('a foreign node recorded on a box is recorded once over repeats', () {
@@ -557,6 +559,59 @@ void main() {
       // At the top, absent is Guarded: a disk without the field is strict enough.
       expect(verifyConflictCopyMerge(withAi([a], null), original, copy, topOfChain: true), isNull);
       expect(verifyConflictCopyMerge(withAi([a], null), original, copy, topOfChain: false), isNotNull);
+    });
+  });
+
+  // Held versions (run 2026-12-17-01, design t2b-held-version).
+  group('held version', () {
+    BoxRecord withoutRev(BoxRecord x) =>
+        readNode(RawJson.trusted(x.toRaw().text.replaceFirst(RegExp(r'"rev":"[^"]*",?'), '')), fallbackId: x.id) as BoxRecord;
+    List<String> recordedData(BoxRecord x) => [
+      for (final k in x.conflicts)
+        if (readRecorded(k) != null) dataOf(readRecorded(k)),
+    ];
+
+    test('run-diff-7 R-4: a copy with baseRev == the original\'s rev and no rev of its own is not newer; both are recorded', () {
+      final revless = withoutRev(edit(a, 'later'));
+      expect(revless.rev, isNull);
+      expect(revless.baseRev, a.rev);
+      final original = pageOf([a]);
+      final copy = pageOf([revless]);
+      final m = merge(original, copy);
+      expect(m.conflictedIds, contains('a'));
+      final kept = m.page.node('a')! as BoxRecord;
+      expect(dataOf(kept), 'one');
+      expect(recordedData(kept), ['later']);
+      final disk = readPage(writePage(m.page));
+      expect(verifyMerge(disk, original, copy), isNull);
+      expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
+    });
+
+    test('a baseRev cycle is no ancestry: both versions are recorded', () {
+      final x = edit(a, 'x'); // rev r?, baseRev r-a
+      final o = a.withLayoutRestored(a.rawLayout, rev: 'r-a', baseRev: x.rev);
+      final original = pageOf([o]);
+      final copy = pageOf([x]);
+      final m = merge(original, copy);
+      expect(m.conflictedIds, contains('a'));
+      expect(verifyMerge(readPage(writePage(m.page)), original, copy), isNull);
+    });
+
+    test('an original without a rev and a copy with the same content and a rev: the copy is kept, nothing recorded', () {
+      final original = pageOf([withoutRev(a)]);
+      final copy = pageOf([a]);
+      final m = merge(original, copy);
+      expect(m.conflictedIds, isEmpty);
+      expect((m.page.node('a')! as BoxRecord).rev, a.rev);
+      expect(verifyMerge(readPage(writePage(m.page)), original, copy), isNull);
+    });
+
+    test('a copy without a rev is not held by the original with the same content and a rev', () {
+      final copy = pageOf([withoutRev(a)]);
+      // The merged file's box has a rev the copy's box lacks, so it holds it (any rev
+      // of the holder is accepted), but not the other way round.
+      expect(consumedCopyHeld(pageOf([a]), copy, topOfChain: false), isNull);
+      expect(consumedCopyHeld(copy, pageOf([a]), topOfChain: false), isNotNull);
     });
   });
 
@@ -730,9 +785,11 @@ void main() {
         snapshotText: 's',
         rev: 'r-u',
       );
-      expect(sameBoxVersion(u('{"k":1}'), u('{"k":2}')), isFalse);
-      expect(sameBoxVersion(u('{"k":1}'), u('{"k": 1}')), isFalse);
-      expect(sameBoxVersion(u('{"k":1}'), u('{"k":1}')), isTrue);
+      expect(mayHold(u('{"k":1}'), u('{"k":2}')), isFalse);
+      expect(mayHold(u('{"k":1}'), u('{"k": 1}')), isFalse);
+      expect(mayHold(u('{"k":1}'), u('{"k":1}')), isTrue);
+      expect(sameVersion(u('{"k":1}'), u('{"k": 1}')), isFalse);
+      expect(sameVersion(u('{"k":1}'), u('{"k":1}')), isTrue);
     });
   });
 }

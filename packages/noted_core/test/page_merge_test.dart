@@ -639,4 +639,33 @@ void _sameRevTests() {
       expect(r.conflictedIds, isEmpty);
     });
   });
+
+  // Run 2026-12-17-01 (design t2b-held-version, reviewer 7): the seal is part of
+  // a version, so two records that differ only in their seal are recorded, once.
+  group('seal noise with no base', () {
+    BoxRecord sealedWith(String seal) {
+      final raw = RawJson.trusted(
+        '{"id":"s","type":"text","x":0,"y":0,"width":100,"height":50,"text":"snap:one",'
+        '"noted":{"type":"test.plain","v":1,"rev":"s1","data":"one","seal":$seal}}',
+      );
+      return readNode(raw, fallbackId: 's') as BoxRecord;
+    }
+
+    test('the same version with two seals is recorded once, and again over a reload', () {
+      final mine = sealedWith('{"box":"s","rev":"s1","at":1000,"by":"steward"}');
+      final theirs = sealedWith('{"box":"s","rev":"s1","at":2000,"by":"user"}');
+      final empty = pageOf([]);
+      final first = merge(empty, pageOf([mine]), pageOf([theirs]));
+      expect(first.conflictedIds, {'s'});
+      final kept = first.page.node('s')! as BoxRecord;
+      expect(kept.conflicts, hasLength(1));
+      expect(kept.noted['seal']!.text, mine.noted['seal']!.text);
+      // Merged again, and after a reload: still one record.
+      final second = merge(empty, first.page, pageOf([theirs]));
+      expect((second.page.node('s')! as BoxRecord).conflicts, hasLength(1));
+      final reloaded = readPage(writePage(second.page));
+      final third = merge(empty, reloaded, pageOf([theirs]));
+      expect((third.page.node('s')! as BoxRecord).conflicts, hasLength(1));
+    });
+  });
 }
