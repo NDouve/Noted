@@ -23,7 +23,7 @@ final RegExp _pattern = RegExp(
   r'\b(sameBoxVersion|sameBoxContent|_sealKept|_sameHeldVersion|_derivedFrom|_nodeIsVersion|_recordIsVersion|isCertifiedSeal|withStickySeal)\b'
   r'|\b(rev|baseRev)\s*[!=]=(?!\s*null\b)'
   r'|[!=]=\s*[\w.!?]*\b(rev|baseRev)\b(?!\s*\()'
-  r"|\[.seal.\]\??\.text\s*[!=]="
+  r'|\[.seal.\]\??\.text\s*[!=]='
   r'|\$\{\w+\.(rev|baseRev)\}'
   r'|[(,]\s*\w+\.(rev|baseRev)\s*[,)]',
 );
