@@ -263,13 +263,22 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   // Copy -------------------------------------------------------------------
 
   @override
-  Future<bool> secureCopy(String text) async {
-    if (!canCopy) return false;
+  // Not async, and the wait is static: a frame that waits holding [text] keeps
+  // it reachable after a lock (invariant 3), whatever the clipboard queue does.
+  Future<bool> secureCopy(String text) {
+    if (!canCopy) return Future.value(false);
     try {
-      // False for a copy that wasn't made (no runner side), even while an
-      // older copy is still live.
-      final copied = await clipboard.copy(text);
-      return copied;
+      return _copied(clipboard.copy(text));
+    } on Object {
+      return Future.value(false);
+    }
+  }
+
+  // False for a copy that wasn't made (no runner side), even while an older
+  // copy is still live.
+  static Future<bool> _copied(Future<bool> copying) async {
+    try {
+      return await copying;
     } on Object {
       return false;
     }
