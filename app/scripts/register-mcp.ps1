@@ -333,89 +333,140 @@ function Test-McpEntry([string]$Path, [string]$Name) {
   } catch { return $false }
 }
 
-# Reads the file ($null when missing), without sharing problems with a
-# running app that has it open.
+# Reads the file ($null when missing), sharing everything with a running app
+# that has it open (a read only, through the held-file type).
 function Read-ConfigBytes([string]$Path) {
-  if (-not (Test-Path -LiteralPath $Path)) { return $null }
-  $fs = New-Object IO.FileStream($Path, 'Open', 'Read', ([IO.FileShare]'ReadWrite, Delete'))
-  try {
-    $ms = New-Object IO.MemoryStream
-    $fs.CopyTo($ms)
-    , $ms.ToArray()
-  } finally { $fs.Dispose() }
+  Initialize-NotedHeldFile
+  $r = [NotedHeldFile]::ReadShared($Path)
+  if ($null -eq $r) { return $null }
+  , $r.Bytes
 }
 
 # Puts the temp file $Tmp in place of the config at $Path. With $Displaced
 # (when the config exists), the bytes it replaces are renamed to that name
-# and kept; without, $Tmp is moved to the new $Path. A function of its own so
-# a test can fail it at any point.
+# and kept; without, $Tmp is renamed to $Path through its own hold, which
+# never replaces a file another program created meanwhile. A function of its
+# own so a test can fail it at any point.
 function Publish-ConfigBytes([string]$Tmp, [string]$Path, [string]$Displaced) {
-  if ($Displaced) { [IO.File]::Replace($Tmp, $Path, $Displaced) }
-  else { [IO.File]::Move($Tmp, $Path) }
+  if ($Displaced) { [IO.File]::Replace($Tmp, $Path, $Displaced); return }
+  Initialize-NotedHeldFile
+  $leaf = Split-Path -Leaf $Path
+  $f = [NotedHeldFile]::HoldFolder((Split-Path -Parent $Path))
+  try {
+    $r = Request-McpHold $f (Split-Path -Leaf $Tmp) $false
+    if (-not $r.Hold) { throw "the temporary file could not be held to publish it ($($r.Message))" }
+    try {
+      $c = Rename-McpHold $r.Hold $leaf ('^' + [regex]::Escape($leaf) + '$')
+      if ($c -eq 183) { throw 'another program created the file meanwhile' }
+      if ($c -ne 0) { throw "the temporary file could not be renamed (error $c)" }
+    } finally { $r.Hold.Dispose() }
+  } finally { $f.Dispose() }
 }
 
 # Sets mcpServers.<Name> in the desktop config at $Path (created if missing).
-# The new text goes to a temp file beside it, which replaces the config in one
-# step, after checking the config has not changed since it was read. The bytes
-# it replaces are renamed to <config>.noted-<guid>.displaced and deleted only
-# once they are seen to be the bytes that were read. A program that saved in
-# the window between the check and the replace is therefore never lost: its
-# save is kept in the .displaced file and merged (parsed and given the same
-# entry) in a second round. A failed replace puts the old name back. Throws,
-# naming every .displaced file left, when it cannot finish; says "was not
-# changed" only when the config holds the bytes that were read and nothing is
-# left beside it.
+# The new text goes to a temp file beside it, written through its own handle,
+# which replaces the config in one step, after checking the config has not
+# changed since it was read. The file at $Path is then read again and must be
+# that temp file (its identity) with exactly the new bytes. The bytes the
+# replace displaced are renamed to <config>.noted-<guid>.displaced and deleted
+# only once they are read through a hold and found equal to what the check
+# read. A program that saved in the window between the check and the replace is
+# therefore never lost: its save is kept in the .displaced file and merged
+# (parsed and given the same entry) in a second round. A failed replace puts
+# the old name back, through a hold. Throws, naming every file left beside the
+# config, when it cannot finish; says "was not changed" only when the config
+# holds the bytes that were read and nothing is left beside it. A config that
+# is a link is not replaced. $script:InstallHook, when set (tests only), is
+# called with the name of a step ('D5-held' and the displaced file's path).
 function Write-DesktopConfig([string]$Path, [string]$Name, [string]$Exe) {
+  Initialize-NotedHeldFile
+  $hook = $script:InstallHook
+  function Step([string]$S, $Arg) { if ($hook) { & $hook $S $Arg | Out-Null } }
   function Test-SameBytes($A, $B) {
     ($null -eq $A -and $null -eq $B) -or ($null -ne $A -and $null -ne $B -and [Linq.Enumerable]::SequenceEqual([byte[]]$A, [byte[]]$B))
   }
+  $leaf = Split-Path -Leaf $Path
+  $dir = Split-Path -Parent $Path
+  $reLeaf = '^' + [regex]::Escape($leaf) + '$'
+  $holds = New-Object Collections.ArrayList
+  $fold = $null
+
+  # Removes the temp file by its hold, only if it still is the file this script
+  # created (identity) with the bytes it wrote (H3). Returns $true when it is
+  # still there (kept: named by the caller).
+  function Remove-ConfigTmp([string]$TmpName, [byte[]]$NewBytes, $Ident) {
+    $r = Request-McpHold $fold $TmpName $false 3
+    if (-not $r.Hold) { return ($r.Code -ne 2) }
+    $h = $r.Hold
+    $ok = $false
+    try { $ok = ((-not $Ident) -or $h.Identity -ceq $Ident) -and (Test-SameBytes $h.ReadAll() $NewBytes) } catch { }
+    if ($ok -and (Remove-McpHold $h) -eq 0) { return $false }
+    $h.Dispose()
+    $true
+  }
   # Publishes $NewBytes over the config, which must hold $Expect ($null: no
-  # file). Returns @{ Displaced; Now }: the displaced file ('' if none) and the
-  # config as the check read it. Throws with the config put back if it can.
+  # file). Returns @{ Displaced; DisplacedName; Now }: the displaced file ('' if
+  # none) and the config as the check read it. Throws with the config put back
+  # if it can.
   function Publish-Bytes([byte[]]$NewBytes, $Expect) {
     $g = [guid]::NewGuid().ToString('N')
-    $tmp = "$Path.noted-$g.tmp"
-    $disp = if ($null -ne $Expect) { "$Path.noted-$g.displaced" } else { '' }
+    $tmpName = "$leaf.noted-$g.tmp"
+    $tmp = Join-Path $dir $tmpName
+    $dispName = if ($null -ne $Expect) { "$leaf.noted-$g.displaced" } else { '' }
+    $disp = if ($dispName) { Join-Path $dir $dispName } else { '' }
+    $ident = $null
+    $unresolved = $false
     try {
-      [IO.File]::WriteAllBytes($tmp, $NewBytes)
+      $ident = [NotedHeldFile]::CreateBytes($fold, $tmpName, $NewBytes)
       $now = Read-ConfigBytes $Path
       if (-not (Test-SameBytes $Expect $now)) { throw 'it was changed by another program while this script ran; run the script again' }
+      Step 'D4' $tmp
       Publish-ConfigBytes $tmp $Path $disp
+      # D4v: what is at the config's name must be the file this script wrote.
+      $chk = $null
+      try { $chk = [NotedHeldFile]::ReadShared($Path) } catch { }
+      if (-not $chk -or $chk.Identity -cne $ident -or -not (Test-SameBytes $chk.Bytes $NewBytes)) {
+        $unresolved = $true
+        throw 'the file at the config is not the one this script wrote'
+      }
     } catch {
       $why = $_.Exception.Message
-      if ($disp -and -not (Test-Path -LiteralPath $Path) -and (Test-Path -LiteralPath $disp)) {
-        try { [IO.File]::Move($disp, $Path) } catch { }
+      if ($unresolved) {
+        $kept = if ($disp) { " The config as it was before is kept as $disp." } else { '' }
+        throw "UNRESOLVED CONFLICT: $Path was replaced by another program between this script's write and its check, so nothing was deleted.$kept Compare the kept file with $Path and merge by hand; run this script again after quitting Claude desktop."
       }
-      Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-      if ($disp -and (Test-Path -LiteralPath $disp)) {
+      if ($disp -and -not [IO.File]::Exists($Path) -and [IO.File]::Exists($disp)) {
+        # The config is gone: its old bytes go back through their hold, which
+        # never replaces a file another program created.
+        $r = Request-McpHold $fold $dispName $false
+        if ($r.Hold) { [void](Rename-McpHold $r.Hold $leaf $reLeaf); $r.Hold.Dispose() }
+      }
+      $tmpLeft = Remove-ConfigTmp $tmpName $NewBytes $ident
+      if ($disp -and [IO.File]::Exists($disp)) {
         throw "$Path was not written: $why. Another program's version of it is kept as $disp; the file may hold only its content."
       }
+      if ($tmpLeft) { throw "$Path was not written: $why. A temporary file is kept beside it: $tmp" }
       if (Test-SameBytes $Expect (Read-ConfigBytes $Path)) { throw "$Path was not changed: $why" }
       throw "$Path was not written: $why"
     }
-    @{ Displaced = $disp; Now = $now }
+    @{ Displaced = $disp; DisplacedName = $dispName; Now = $now }
   }
-  # Reads the displaced file while holding it, and deletes it if it equals
-  # $Seen. Returns 'gone'; 'differs' (kept: a save landed in the window);
-  # 'unread' (kept: it could not be read, so nothing is known about its
+  # Holds the displaced file (share none) and reads it through the hold; deletes
+  # it through the hold if it equals $Seen. Returns @{ State; Hold; Bytes }:
+  # 'gone'; 'differs' (kept, and held: a save landed in the window); 'unread'
+  # (kept: it could not be held or read, so nothing is known about its
   # content); or 'undeleted' (it equals $Seen, a duplicate, but could not be
   # deleted).
-  function Remove-DisplacedIfSame([string]$Displaced, $Seen) {
-    $fs = $null
-    try {
-      try {
-        for ($i = 1; $i -le 5 -and -not $fs; $i++) {
-          try { $fs = New-Object IO.FileStream($Displaced, 'Open', 'Read', 'None') } catch { if ($i -ge 5) { throw }; Start-Sleep -Milliseconds 200 }
-        }
-        $ms = New-Object IO.MemoryStream
-        $fs.CopyTo($ms)
-        $got = $ms.ToArray()
-      } catch { return 'unread' }
-      if (-not (Test-SameBytes $got $Seen)) { return 'differs' }
-      $fs.Dispose(); $fs = $null
-      try { Remove-Item -LiteralPath $Displaced -Force } catch { return 'undeleted' }
-      return 'gone'
-    } finally { if ($fs) { $fs.Dispose() } }
+  function Test-Displaced([string]$DispName, $Seen) {
+    $r = Request-McpHold $fold $DispName $false 5
+    if (-not $r.Hold) { return @{ State = 'unread' } }
+    $h = $r.Hold
+    $got = $null
+    try { $got = $h.ReadAll() } catch { $h.Dispose(); return @{ State = 'unread' } }
+    Step 'D5-held' $h.Path
+    if (-not (Test-SameBytes $got $Seen)) { [void]$holds.Add($h); return @{ State = 'differs'; Hold = $h; Bytes = $got } }
+    if ((Remove-McpHold $h) -ne 0) { $h.Dispose(); return @{ State = 'undeleted' } }
+    @{ State = 'gone' }
   }
   function ConvertFrom-ConfigBytes([byte[]]$Bytes) {
     $start = if ($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) { 3 } else { 0 }
@@ -433,72 +484,84 @@ function Write-DesktopConfig([string]$Path, [string]$Name, [string]$Exe) {
   }
   $utf8 = New-Object Text.UTF8Encoding($false)
 
-  $bytes = Read-ConfigBytes $Path
-  $text = ''
-  if ($bytes) {
-    $start = if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { 3 } else { 0 }
-    try {
-      $text = (New-Object Text.UTF8Encoding($false, $true)).GetString($bytes, $start, $bytes.Length - $start)
-    } catch { throw "$Path is not UTF-8 text; it was not changed." }
-  }
-  try { $new = Set-McpServerEntry $text $Name $Exe } catch { throw "$Path was not changed: $($_.Exception.Message)" }
-  $dir = Split-Path -Parent $Path
-  if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
-  $newBytes = $utf8.GetBytes($new)
-  $r1 = Publish-Bytes $newBytes $bytes
-  if (-not $r1.Displaced) { return }
-  # A program that saved between the check and the replace has its bytes in
-  # the displaced file, not in the second read: then merge it in.
-  $left = Remove-DisplacedIfSame $r1.Displaced $r1.Now
-  if ($left -eq 'gone') { return }
-  if ($left -eq 'undeleted') {
-    Write-Host "Kept $($r1.Displaced): it is the config as it was before this script (checked), but it could not be deleted; delete it yourself."
-    return
-  }
-  if ($left -eq 'unread') {
-    # Not read, so not known to be a duplicate: it may hold the only copy of a
-    # save another program made.
-    Write-Warning "UNRESOLVED CONFLICT: $($r1.Displaced) could not be read to compare it with the config, and may hold a save another program made while this script wrote $Path. Compare the two files and merge by hand; do not delete it before."
-    return
-  }
-  # Round 2: our entry on the text the other program saved.
-  $kept = $r1.Displaced
-  $stop = "Another program saved $Path while this script wrote it; its version is kept as $kept."
-  try { $cur = Read-ConfigBytes $Path } catch { throw "$stop The file could not be read again ($($_.Exception.Message)), so this script stopped; $Path holds the entry on the text this script read." }
-  if (-not (Test-SameBytes $cur $newBytes)) { throw "$stop The file changed again, so this script stopped." }
   try {
-    $other = [IO.File]::ReadAllBytes($kept)
-    $otherText = ConvertFrom-ConfigBytes $other
-    # A blank file is not a config to add an entry to: it is a save to resolve.
-    if ([string]::IsNullOrWhiteSpace($otherText)) { throw 'the saved text is empty' }
-    $merged = Set-McpServerEntry $otherText $Name $Exe
-  } catch { throw "$stop It could not be merged ($($_.Exception.Message)); $Path holds the entry on the text this script read. Add the entry to the kept file's content by hand, or run the script again." }
-  # The other program's change to this very entry is not ours to replace: its
-  # arguments or environment would survive only in the kept file.
-  if ((Get-EntryText $text) -cne (Get-EntryText $otherText)) {
-    throw "$stop UNRESOLVED CONFLICT: another program changed mcpServers.$Name itself; compare $kept with $Path and merge by hand. $Path holds this script's entry on the text this script read."
+    # D0: the config's folder is held (created if missing); a config that is a
+    # link is not replaced.
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
+    try { $fold = [NotedHeldFile]::HoldFolder($dir) } catch { throw "$Path was not changed: its folder could not be held ($(Get-HoldErrorText $_.Exception))." }
+    $attr = [NotedHeldFile]::Inspect($Path)
+    if ($attr -ge 0 -and ($attr -band 0x400) -ne 0) { throw "$Path is a link (a reparse point), so it was not changed: a linked config is not replaced. Add the entry to the file it points to by hand." }
+
+    $bytes = Read-ConfigBytes $Path
+    $text = ''
+    if ($bytes) {
+      $start = if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { 3 } else { 0 }
+      try {
+        $text = (New-Object Text.UTF8Encoding($false, $true)).GetString($bytes, $start, $bytes.Length - $start)
+      } catch { throw "$Path is not UTF-8 text; it was not changed." }
+    }
+    try { $new = Set-McpServerEntry $text $Name $Exe } catch { throw "$Path was not changed: $($_.Exception.Message)" }
+    $newBytes = $utf8.GetBytes($new)
+    $r1 = Publish-Bytes $newBytes $bytes
+    if (-not $r1.Displaced) { return }
+    # A program that saved between the check and the replace has its bytes in
+    # the displaced file, not in the second read: then merge it in.
+    $d1 = Test-Displaced $r1.DisplacedName $r1.Now
+    $left = $d1.State
+    if ($left -eq 'gone') { return }
+    if ($left -eq 'undeleted') {
+      Write-Host "Kept $($r1.Displaced): it is the config as it was before this script (checked), but it could not be deleted; delete it yourself."
+      return
+    }
+    if ($left -eq 'unread') {
+      # Not read, so not known to be a duplicate: it may hold the only copy of a
+      # save another program made.
+      Write-Warning "UNRESOLVED CONFLICT: $($r1.Displaced) could not be read to compare it with the config, and may hold a save another program made while this script wrote $Path. Compare the two files and merge by hand; do not delete it before."
+      return
+    }
+    # Round 2: our entry on the text the other program saved, read through the
+    # displaced file's hold.
+    $kept = $r1.Displaced
+    $stop = "Another program saved $Path while this script wrote it; its version is kept as $kept."
+    try { $cur = Read-ConfigBytes $Path } catch { throw "$stop The file could not be read again ($($_.Exception.Message)), so this script stopped; $Path holds the entry on the text this script read." }
+    if (-not (Test-SameBytes $cur $newBytes)) { throw "$stop The file changed again, so this script stopped." }
+    try {
+      $otherText = ConvertFrom-ConfigBytes $d1.Bytes
+      # A blank file is not a config to add an entry to: it is a save to resolve.
+      if ([string]::IsNullOrWhiteSpace($otherText)) { throw 'the saved text is empty' }
+      $merged = Set-McpServerEntry $otherText $Name $Exe
+    } catch { throw "$stop It could not be merged ($($_.Exception.Message)); $Path holds the entry on the text this script read. Add the entry to the kept file's content by hand, or run the script again." }
+    # The other program's change to this very entry is not ours to replace: its
+    # arguments or environment would survive only in the kept file.
+    if ((Get-EntryText $text) -cne (Get-EntryText $otherText)) {
+      throw "$stop UNRESOLVED CONFLICT: another program changed mcpServers.$Name itself; compare $kept with $Path and merge by hand. $Path holds this script's entry on the text this script read."
+    }
+    try { $r2 = Publish-Bytes ($utf8.GetBytes($merged)) $newBytes } catch { throw "$stop $($_.Exception.Message)" }
+    $d2 = Test-Displaced $r2.DisplacedName $r2.Now
+    $left2 = $d2.State
+    if ($left2 -eq 'differs' -or $left2 -eq 'unread') { throw "$stop The file changed once more while the merged entry was written, or could not be read to check; that version is kept as $($r2.Displaced). Compare both kept files with $Path and merge by hand." }
+    if ($left2 -eq 'undeleted') { Write-Host "Kept $($r2.Displaced): a copy of the config before the merge, could not be deleted; delete it yourself." }
+    Write-Host "Another program saved $Path while this script wrote it; its version was merged. Its previous version is kept as $kept; delete it when you have looked."
+  } finally {
+    foreach ($h in $holds) { $h.Dispose() }
+    if ($fold) { $fold.Dispose() }
   }
-  try { $r2 = Publish-Bytes ($utf8.GetBytes($merged)) $newBytes } catch { throw "$stop $($_.Exception.Message)" }
-  $left2 = Remove-DisplacedIfSame $r2.Displaced $r2.Now
-  if ($left2 -eq 'differs' -or $left2 -eq 'unread') { throw "$stop The file changed once more while the merged entry was written, or could not be read to check; that version is kept as $($r2.Displaced). Compare both kept files with $Path and merge by hand." }
-  if ($left2 -eq 'undeleted') { Write-Host "Kept $($r2.Displaced): a copy of the config before the merge, could not be deleted; delete it yourself." }
-  Write-Host "Another program saved $Path while this script wrote it; its version was merged. Its previous version is kept as $kept; delete it when you have looked."
 }
 
 # The exe to install or register: $Given, or the one beside this script, or
 # the repository's release build. Returns its full path; throws when there is
-# none.
-function Find-McpExe([string]$Given) {
+# none. $Root is the folder the candidates are relative to (this script's).
+function Find-McpExe([string]$Given, [string]$Root = $PSScriptRoot) {
   $found = $Given
   if (-not $found) {
     $candidates = @(
-      (Join-Path $PSScriptRoot 'noted_mcp.exe'),
-      (Join-Path $PSScriptRoot '..\build\windows\x64\runner\Release\noted_mcp.exe')
+      (Join-Path $Root 'noted_mcp.exe'),
+      (Join-Path $Root '..\build\windows\x64\runner\Release\noted_mcp.exe')
     )
     $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
     # package-windows.ps1 compiles to build\noted_mcp.new.exe when a process
     # holds the Release exe; take the newer of the two, never a stale one.
-    $held = Join-Path $PSScriptRoot '..\build\noted_mcp.new.exe'
+    $held = Join-Path $Root '..\build\noted_mcp.new.exe'
     if ($found -and (Test-Path $held) -and $found -ne $candidates[0]) {
       if ((Get-Item $held).LastWriteTime -gt (Get-Item $found).LastWriteTime) { $found = $held }
     } elseif (-not $found -and (Test-Path $held)) {
@@ -509,32 +572,115 @@ function Find-McpExe([string]$Given) {
   (Resolve-Path $found).Path
 }
 
+# The candidates' existence and times, as one text: a choice is still the same
+# choice when this text is.
+function Get-McpExeSignature([string]$Root = $PSScriptRoot) {
+  $c = @((Join-Path $Root 'noted_mcp.exe'), (Join-Path $Root '..\build\windows\x64\runner\Release\noted_mcp.exe'), (Join-Path $Root '..\build\noted_mcp.new.exe'))
+  ($c | ForEach-Object { if ([IO.File]::Exists($_)) { "$_|$([IO.File]::GetLastWriteTimeUtc($_).Ticks)" } else { "$_|-" } }) -join ';'
+}
+
+# C1: chooses the exe (Find-McpExe), holds it to read, then chooses again: the
+# same candidates and times must still give the same choice, else it lets go
+# and chooses again (three tries). Once held, the chosen file cannot change; a
+# candidate that was not chosen can, but is never used. Returns @{ Path; Hold };
+# the caller releases the hold after it registered. $script:InstallHook, when
+# set (tests only), is called with 'C1-chosen' after each choice.
+function Get-McpExeHold([string]$Given, [string]$Root = $PSScriptRoot) {
+  Initialize-NotedHeldFile
+  $hook = $script:InstallHook
+  for ($try = 1; $try -le 3; $try++) {
+    $path = Find-McpExe $Given $Root
+    $sig = Get-McpExeSignature $Root
+    if ($hook) { & $hook 'C1-chosen' $try | Out-Null }
+    $h = $null
+    try { $h = [NotedHeldFile]::HoldToRead($path) } catch { throw "$path could not be held to read ($(Get-HoldErrorText $_.Exception)); nothing was installed or registered." }
+    if ($Given) { return @{ Path = $path; Hold = $h } }
+    if ((Find-McpExe '' $Root) -ceq $path -and (Get-McpExeSignature $Root) -ceq $sig) { return @{ Path = $path; Hold = $h } }
+    $h.Dispose()
+  }
+  throw 'noted_mcp.exe kept changing while it was chosen (three tries); nothing was installed. Run this again.'
+}
+
+# The version the exe at $Path must report (V): the noted_mcp.version beside it
+# (a package carries one), else -Expect, else, for an exe this script found in
+# this repository's build output (not named with -Exe), the version in the
+# server's pubspec.yaml; a throw when there is none. A hold on the version file
+# is added to $Holds.
+function Get-McpExeVersion([string]$Path, [bool]$Found, [string]$Expect, $Holds, [string]$Root = $PSScriptRoot) {
+  $pub = ''
+  if ($Found) {
+    $build = [IO.Path]::GetFullPath((Join-Path $Root '..\build')).TrimEnd('\') + '\'
+    if ([IO.Path]::GetFullPath($Path).StartsWith($build, [StringComparison]::OrdinalIgnoreCase)) { $pub = Join-Path $Root '..\..\packages\noted_mcp\pubspec.yaml' }
+  }
+  Get-McpExpectedVersion -Exe $Path -Expect $Expect -Pubspec $pub -Holds $Holds
+}
+
+# -NoCopy (0133) registers the exe in place, but only after it is checked: it
+# must answer as the Noted server, with the expected version (0285), and the
+# check runs while the caller holds it ($Hold), so it cannot change between the
+# check and the registration.
+function Assert-InPlaceServer([string]$Path, $Hold, [string]$Expect) {
+  if (-not $Hold) { throw "$Path could not be held to check it; nothing was registered with Claude." }
+  if (-not $Expect) { throw "No expected version is known for $Path; nothing was registered with Claude." }
+  $r = Get-McpServerVersion $Path (Join-Path ([IO.Path]::GetTempPath()) "noted-mcp-probe-$([guid]::NewGuid().ToString('N'))")
+  if (-not $r.Ok) { throw "$Path did not answer as the Noted server ($($r.Error)); nothing was registered with Claude." }
+  if ($r.Name -cne 'noted') { throw "$Path answers as '$($r.Name)', not as the Noted server; nothing was registered with Claude." }
+  if ($r.Version -cne $Expect) { throw "$Path is server version $($r.Version), but $Expect is expected (noted_mcp.version beside it, or the server pubspec.yaml); nothing was registered with Claude." }
+}
+
 if ($CheckInstalled) {
   # The finish check: nothing is changed, and the server is started with an
-  # empty folder as every folder it reads.
+  # empty folder as every folder it reads. Every file it decides about is held
+  # to read first (it needs no delete right, so it works in a read-only
+  # package), and hashed and probed through that hold.
+  Initialize-NotedHeldFile
   if (-not $LocalAppData) { throw 'LOCALAPPDATA is not set; pass -LocalAppData.' }
   $stable = Join-Path $LocalAppData 'Noted\mcp\noted_mcp.exe'
-  $pkg = if ($Package) { $Package } else { Join-Path $PSScriptRoot '..\build\package\Noted\noted_mcp.exe' }
+  $beside = Join-Path $PSScriptRoot 'noted_mcp.exe'
+  $buildPkg = Join-Path $PSScriptRoot '..\build\package\Noted\noted_mcp.exe'
+  $pkg = if ($Package) { $Package } elseif (Test-Path -LiteralPath $beside) { $beside } else { $buildPkg }
   $bad = @()
-  if (-not (Test-Path -LiteralPath $stable)) {
-    $bad += "there is no installed server at $stable"
-  } else {
-    $r = Get-McpServerVersion $stable (Join-Path ([IO.Path]::GetTempPath()) "noted-mcp-probe-$([guid]::NewGuid().ToString('N'))")
-    if (-not $r.Ok) { $bad += "the installed server did not answer: $($r.Error)" }
-    elseif ($r.Name -cne 'noted') { $bad += "the installed program answers as '$($r.Name)', not as the Noted server" }
-    else {
-      Write-Host "Installed MCP server: version $($r.Version) at $stable"
-      if ($Expect -and $r.Version -cne $Expect) { $bad += "the installed server is version $($r.Version), expected $Expect" }
+  $checkHolds = New-Object Collections.ArrayList
+  try {
+    $pkgHold = $null
+    try { $pkgHold = [NotedHeldFile]::HoldToRead($pkg); [void]$checkHolds.Add($pkgHold) } catch {
+      $c = Get-HoldErrorCode $_.Exception
+      if ($c -eq 2 -or $c -eq 3) {
+        # A package that was named must be there to compare with.
+        if ($Package) { $bad += "the package copy named with -Package does not exist: $pkg" }
+      } else { $bad += "the package copy $pkg could not be held to read ($(Get-HoldErrorText $_.Exception))" }
     }
-    if ($Package -and -not (Test-Path -LiteralPath $pkg)) {
-      # A package that was named must be there to compare with.
-      $bad += "the package copy named with -Package does not exist: $pkg"
-    } elseif (Test-Path -LiteralPath $pkg) {
-      $a = (Get-FileHash -LiteralPath $stable -Algorithm SHA256).Hash
-      $b = (Get-FileHash -LiteralPath $pkg -Algorithm SHA256).Hash
-      if ($a -ne $b) { $bad += "the installed server is not the package's ($pkg): different SHA-256" }
-      else { Write-Host "Matches the package copy: $pkg" }
+    # The expected version: from the package's version file, else -Expect, else
+    # the pubspec (for the repository's own build only).
+    $E = $null
+    try {
+      $pub = ''
+      if (-not $pkgHold -or $pkg -eq $buildPkg) { $pub = Join-Path $PSScriptRoot '..\..\packages\noted_mcp\pubspec.yaml' }
+      $E = Get-McpExpectedVersion -Exe $(if ($pkgHold) { $pkg } else { '' }) -Expect $Expect -Pubspec $pub -Holds $checkHolds
+    } catch { $bad += "no expected version: $($_.Exception.Message)" }
+    $inst = $null
+    try { $inst = [NotedHeldFile]::HoldToRead($stable); [void]$checkHolds.Add($inst) } catch {
+      $c = Get-HoldErrorCode $_.Exception
+      if ($c -eq 2 -or $c -eq 3) { $bad += "there is no installed server at $stable" }
+      else { $bad += "the installed server at $stable could not be held to read ($(Get-HoldErrorText $_.Exception))" }
     }
+    if ($inst) {
+      $r = Get-McpServerVersion $stable (Join-Path ([IO.Path]::GetTempPath()) "noted-mcp-probe-$([guid]::NewGuid().ToString('N'))")
+      if (-not $r.Ok) { $bad += "the installed server did not answer: $($r.Error)" }
+      elseif ($r.Name -cne 'noted') { $bad += "the installed program answers as '$($r.Name)', not as the Noted server" }
+      else {
+        Write-Host "Installed MCP server: version $($r.Version) at $stable"
+        if ($E -and $r.Version -cne $E) { $bad += "the installed server is version $($r.Version), expected $E" }
+      }
+      if ($pkgHold) {
+        if ($inst.Hash() -cne $pkgHold.Hash()) { $bad += "the installed server is not the package's ($pkg): different SHA-256" }
+        else { Write-Host "Matches the package copy: $pkg" }
+      } elseif (-not $Package) {
+        Write-Host "No package copy was found to compare with ($pkg): not compared."
+      }
+    }
+  } finally {
+    foreach ($h in $checkHolds) { $h.Dispose() }
   }
   foreach ($b in $bad) { Write-Host "CHECK FAILED: $b" }
   if ($bad.Count -gt 0) { exit 1 }
@@ -542,96 +688,60 @@ if ($CheckInstalled) {
   exit 0
 }
 
-# The version the exe at $Path must report: the noted_mcp.version beside it (a
-# package carries one); else, for an exe found by this script (not named with
-# -Exe: $Given), the version in the server's pubspec.yaml, and a throw when
-# there is none to check against. $null for an exe the caller named.
-function Get-ExpectedServerVersion([string]$Path) {
-  $vf = Join-Path (Split-Path -Parent $Path) 'noted_mcp.version'
-  if (Test-Path -LiteralPath $vf) {
-    $v = ([IO.File]::ReadAllText($vf)).Trim()
-    if (-not $v) { throw "$vf is empty, so there is no version to check $Path against; build the package again." }
-    if ($Expect -and $Expect -cne $v) { throw "-Expect $Expect differs from $vf ($v); nothing is registered." }
-    return $v
-  }
-  if ($Expect) { return $Expect }
-  $pub = Join-Path $PSScriptRoot '..\..\packages\noted_mcp\pubspec.yaml'
-  $m = $null
-  if (Test-Path -LiteralPath $pub) { $m = Select-String -LiteralPath $pub -Pattern '^version:\s*(\S+)' | Select-Object -First 1 }
-  if (-not $m) { throw "$Path has no noted_mcp.version beside it and no packages\noted_mcp\pubspec.yaml was found to take the version from, so there is nothing to check it against and it is not used. Pass -Expect <version> (the version the server reports) or build the package (app\scripts\package-windows.ps1)." }
-  $m.Matches[0].Groups[1].Value
-}
-
-# -NoCopy (0133) registers the exe in place, but only after it is checked: it
-# must answer as the Noted server, with the expected version (0285).
-# Returns the handle that holds the exe (readable, not replaceable) from before
-# its probe; the caller keeps it until both clients are registered.
-function Assert-InPlaceServer([string]$Path) {
-  $expect = Get-ExpectedServerVersion $Path
-  $held = $null
-  for ($i = 1; $i -le 5 -and -not $held; $i++) {
-    try { $held = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read) } catch { if ($i -lt 5) { Start-Sleep -Milliseconds 200 } }
-  }
-  if (-not $held) { throw "$Path could not be held to check it; nothing was registered with Claude." }
-  try {
-    $r = Get-McpServerVersion $Path (Join-Path ([IO.Path]::GetTempPath()) "noted-mcp-probe-$([guid]::NewGuid().ToString('N'))")
-    if (-not $r.Ok) { throw "$Path did not answer as the Noted server ($($r.Error)); nothing was registered with Claude." }
-    if ($r.Name -cne 'noted') { throw "$Path answers as '$($r.Name)', not as the Noted server; nothing was registered with Claude." }
-    if ($expect -and $r.Version -cne $expect) { throw "$Path is server version $($r.Version), but $expect is expected (noted_mcp.version beside it, or the server pubspec.yaml); nothing was registered with Claude." }
-  } catch { $held.Dispose(); throw }
-  $held
-}
-
 $sourceError = $null
 $foundExe = $null
-$hold = $null
-if ($PrintOnly -or $NoCopy) {
-  $Exe = Find-McpExe $Exe
-}
-if ($PrintOnly) {
-  # Prints only: nothing is copied, so the entry shows the exe where it is.
-} elseif (-not $NoCopy) {
-  # The exe is found under the install lock, so a missing one still lets the
-  # install put back a copy a killed install left aside.
-  # RequireVersion: a kept copy is used only with a known expected version.
-  # Hold: the verified copy stays held open until it is registered.
-  $installStatus = @{ RequireVersion = $true; Hold = $true }
-  # The version is read before the lock too, so a kept copy is checked against
-  # it when another install holds the lock (a failure to find it is reported
-  # by the finder below).
-  $preVersion = $null
-  try { $preVersion = Get-ExpectedServerVersion (Find-McpExe $Exe) } catch { }
-  $copy = Install-McpServer $null $LocalAppData -ExpectVersion $preVersion -LockWait $InstallLockWait -Status $installStatus -FindSource {
-    try {
-      $script:foundExe = Find-McpExe $Exe
-      # A release folder carries the version its server must report; an exe
-      # found in the repository's build output must report the pubspec's.
-      $installStatus.ExpectVersion = Get-ExpectedServerVersion $script:foundExe
-      $script:foundExe
-    } catch { $script:sourceError = $_.Exception.Message; $null }
-  }
-  if ($sourceError) { if ($installStatus.Guard) { $installStatus.Guard.Dispose() }; throw $sourceError }
-  if ($copy) { $Exe = $copy; $hold = $installStatus.Guard }
-  elseif ($installStatus.Ran) {
-    # There is a LOCALAPPDATA, and the install left no copy that was checked as
-    # the server (the exe failed its check, a competing file is at the path,
-    # another install held the lock, or the copy could not be made). Nothing is
-    # registered, in place or otherwise; it has said what to do.
-    if ($installStatus.Guard) { $installStatus.Guard.Dispose() }
-    throw "The MCP server was not installed, so nothing was registered with Claude. See the messages above; fix the cause (or put back the previous copy as printed) and run this script again."
+$expectVersion = $null
+$srcHold = $null
+# Every hold the run keeps, released after both clients are registered: the
+# source, the version file and the installed copy.
+$holds = New-Object Collections.ArrayList
+try {
+  if ($PrintOnly) {
+    # Prints only: nothing is copied, so the entry shows the exe where it is.
+    $Exe = Find-McpExe $Exe
   } else {
-    # There is no LOCALAPPDATA: the exe is registered where it is.
-    $Exe = if ($foundExe) { $foundExe } else { Find-McpExe $Exe }
-    $hold = Assert-InPlaceServer $Exe
-    Write-Warning "Could not make the copy in %LOCALAPPDATA%\Noted\mcp, so '$Exe' is registered in place. A Claude session running it will block rebuilding the release zip. Run this script again when the copy can be made."
+    # C1 and V: the exe is chosen and held, and its version is read through
+    # the version file's hold, before the lock. A failure is carried, not
+    # thrown, so the install can still put back a copy a killed install left
+    # aside.
+    try {
+      $given = [bool]$Exe
+      $sel = Get-McpExeHold $Exe
+      $srcHold = $sel.Hold
+      [void]$holds.Add($srcHold)
+      $foundExe = $sel.Path
+      $expectVersion = Get-McpExeVersion $foundExe (-not $given) $Expect $holds
+    } catch { $sourceError = $_.Exception.Message }
+    if ($sourceError -and $NoCopy) { throw $sourceError }
   }
-} else {
-  $hold = Assert-InPlaceServer $Exe
-  Write-Warning "-NoCopy: '$Exe' is registered in place. A Claude session running it holds that file, which blocks rebuilding the release zip, and a rebuild can replace it under the session. Run this script without -NoCopy to register a copy in %LOCALAPPDATA%\Noted\mcp."
-}
+
+  if ($PrintOnly) {
+  } elseif (-not $NoCopy) {
+    # Hold: the verified copy stays held open until it is registered.
+    $installStatus = @{ Hold = $true }
+    $copy = Install-McpServer $foundExe $LocalAppData $expectVersion -LockWait $InstallLockWait -Status $installStatus -SourceHold $srcHold -SourceError $sourceError
+    if ($installStatus.Guard) { [void]$holds.Add($installStatus.Guard) }
+    if ($sourceError) { throw $sourceError }
+    if ($copy) { $Exe = $copy }
+    elseif ($installStatus.Ran) {
+      # There is a LOCALAPPDATA, and the install left no copy that was checked as
+      # the server (the exe failed its check, a competing file is at the path,
+      # another install held the lock, or the copy could not be made). Nothing is
+      # registered, in place or otherwise; it has said what to do.
+      throw "The MCP server was not installed, so nothing was registered with Claude. See the messages above; fix the cause (or put back the previous copy as printed) and run this script again."
+    } else {
+      # There is no LOCALAPPDATA: the exe is registered where it is.
+      Assert-InPlaceServer $foundExe $srcHold $expectVersion
+      $Exe = $foundExe
+      Write-Warning "Could not make the copy in %LOCALAPPDATA%\Noted\mcp, so '$Exe' is registered in place. A Claude session running it will block rebuilding the release zip. Run this script again when the copy can be made."
+    }
+  } else {
+    Assert-InPlaceServer $foundExe $srcHold $expectVersion
+    $Exe = $foundExe
+    Write-Warning "-NoCopy: '$Exe' is registered in place. A Claude session running it holds that file, which blocks rebuilding the release zip, and a rebuild can replace it under the session. Run this script without -NoCopy to register a copy in %LOCALAPPDATA%\Noted\mcp."
+  }
 
 # The verified copy stays held open until both clients are registered.
-try {
 if (-not $PrintOnly -and -not $SkipCode) {
   $claude = Get-Command $ClaudeCommand -ErrorAction SilentlyContinue
   if ($claude) {
@@ -701,5 +811,5 @@ if (-not $written) {
 }
 if ($desktopError) { throw "Claude desktop's configuration was not written: $desktopError" }
 } finally {
-  if ($hold) { $hold.Dispose() }
+  foreach ($h in $holds) { try { $h.Dispose() } catch { } }
 }

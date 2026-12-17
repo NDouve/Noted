@@ -26,14 +26,15 @@ $allowed = @{
   # Scriptblocks the installer calls (a test hook, a retry body, the source finder).
   'mcp-install.ps1'           = @('$hook', '$Do', '$FindSource')
   # The user's own `claude` command (a fake .cmd in every test).
-  'register-mcp.ps1'          = @('$ClaudeCommand')
+  # (and a test hook).
+  'register-mcp.ps1'          = @('$ClaudeCommand', '$hook')
   # Scriptblocks that answer about a parameter.
   'run-integration-tests.ps1' = @('$isAndroid', '$refuseAndroid')
   # Windows' own tools, never a Noted or test file.
   'install-shortcuts.ps1'     = @('"$env:SystemRoot\System32\ie4uinit.exe"', 'Start-Process explorer.exe')
   # The scripts under test (in process), powershell.exe, the .NET compiler,
   # and a scriptblock.
-  'ScratchGuard.ps1'          = @('$Script', '$ps', '$csc', '$safe', '([scriptblock]::Create($text))')
+  'ScratchGuard.ps1'          = @('$Script', '$ps', '$csc', '$safe', '$Query', '([scriptblock]::Create($text))')
 }
 # The one place the .NET process start may be.
 $launcher = @{ File = 'mcp-install.ps1'; Function = 'Start-CheckedProcess' }
