@@ -12,6 +12,11 @@
 // purpose. A reason starting `followUp:` is a write on binder storage that
 // bypasses publish-if-unchanged; it is a known gap, not an approval.
 //
+// The guard is per line text and count in a file, not per call site: a second
+// identical line in a file that already lists that line (with a higher count) is
+// caught only by the count, and a listed line moved to another function is not
+// caught at all.
+//
 // The second group checks that each checked primitive runs its file-system
 // calls inside `coordinated(`, and lists the callers of the uncoordinated forms.
 import 'dart:io';
@@ -691,16 +696,82 @@ const List<Primitive> primitives = [
 
 final RegExp _coordinatedUse = RegExp(r'\bcoordinated\s*(<[^>]*>)?\(');
 
-/// The source of the top-level function [name] in [source]: from its first
-/// line to the next top-level declaration, doc comment or annotation.
+/// A file-system call or an `*Uncoordinated(` call: what has to sit inside the
+/// argument span of `coordinated(`.
+final RegExp _fsCall = RegExp(
+  r'\b(\w+Uncoordinated|dropVerified)\(|\.(rename|renameSync|delete|deleteSync|create|createSync|copy|copySync|writeAs\w+|open|openSync|openWrite)\(',
+);
+
+/// [source] with the comments removed and the contents of the string literals
+/// blanked (their quotes stay), so a word in a comment or a string is not
+/// taken for code. Line breaks are kept.
+String stripCommentsAndStrings(String source) {
+  final s = source.replaceAll('\r\n', '\n');
+  final out = StringBuffer();
+  var i = 0;
+  while (i < s.length) {
+    final c = s[i];
+    if (s.startsWith('//', i)) {
+      while (i < s.length && s[i] != '\n') {
+        i++;
+      }
+    } else if (s.startsWith('/*', i)) {
+      final end = s.indexOf('*/', i + 2);
+      final stop = end < 0 ? s.length : end + 2;
+      for (; i < stop; i++) {
+        if (s[i] == '\n') out.write('\n');
+      }
+    } else if (c == "'" || c == '"') {
+      final triple = s.startsWith(c * 3, i);
+      final raw = i > 0 && s[i - 1] == 'r';
+      final quote = triple ? c * 3 : c;
+      out.write(quote);
+      i += quote.length;
+      while (i < s.length && !s.startsWith(quote, i)) {
+        if (s[i] == '\\' && !raw) i++;
+        if (i < s.length && s[i] == '\n') out.write('\n');
+        i++;
+      }
+      out.write(quote);
+      i += quote.length;
+    } else {
+      out.write(c);
+      i++;
+    }
+  }
+  return out.toString();
+}
+
+/// The text of the argument list of the first `coordinated(` call in [body]
+/// (the code with comments and strings stripped), and the rest of [body]
+/// outside it; null when there is no such call.
+(String span, String outside)? coordinatedSpan(String body) {
+  final m = _coordinatedUse.firstMatch(body);
+  if (m == null) return null;
+  var depth = 0;
+  for (var i = m.end - 1; i < body.length; i++) {
+    if (body[i] == '(') depth++;
+    if (body[i] == ')' && --depth == 0) {
+      return (
+        body.substring(m.end, i),
+        body.substring(0, m.start) + body.substring(i + 1),
+      );
+    }
+  }
+  return null;
+}
+
+/// The code (comments and strings stripped) of the top-level function [name]
+/// in [source]: from its declaration line, which names a return type before
+/// [name] and does not start with `await` or `return`, to the next top-level
+/// declaration or annotation.
 String? functionSource(String source, String name) {
-  final lines = source.replaceAll('\r\n', '\n').split('\n');
-  final start = RegExp('^[A-Za-z_][^=;]*\\b$name\\(');
+  final lines = stripCommentsAndStrings(source).split('\n');
+  final start = RegExp('^(?!await\\b|return\\b)[A-Za-z_][^=;(]*\\b$name\\(');
   final from = lines.indexWhere(start.hasMatch);
   if (from < 0) return null;
   var to = from + 1;
-  while (to < lines.length &&
-      !RegExp(r'^(///|//|@|[A-Za-z_])').hasMatch(lines[to])) {
+  while (to < lines.length && !RegExp(r'^(@|[A-Za-z_])').hasMatch(lines[to])) {
     to++;
   }
   return lines.sublist(from, to).join('\n');
@@ -723,6 +794,7 @@ void main() {
         '${root.path}/packages',
       ).listSync().whereType<Directory>()) ...[
         Directory('${p.path}/lib'),
+        Directory('${p.path}/bin'),
         if (p.path.replaceAll(r'\', '/').endsWith('/boxes'))
           for (final b in p.listSync().whereType<Directory>())
             Directory('${b.path}/lib'),
@@ -739,8 +811,16 @@ void main() {
             .substring(root.path.length + 1)
             .replaceAll(r'\', '/');
         if (rel.contains('third_party')) continue;
-        for (final line in f.readAsLinesSync()) {
-          final text = line.trim();
+        final lines = f.readAsLinesSync();
+        for (var i = 0; i < lines.length; i++) {
+          var text = lines[i].trim();
+          // A native symbol is often named on the next line.
+          if (RegExp(r'lookupFunction<|@Native<').hasMatch(text)) {
+            for (var j = i + 1; j < lines.length && j <= i + 3; j++) {
+              if (RegExp(r'''['"]\w+['"]''').hasMatch(text)) break;
+              text = '$text ${lines[j].trim()}';
+            }
+          }
           if (text.startsWith('//') || !pattern.hasMatch(text)) continue;
           if (skip != null && skip(text)) continue;
           out.update((rel, text), (n) => n + 1, ifAbsent: () => 1);
@@ -802,7 +882,7 @@ void main() {
     expectOnly(
       found(
         RegExp(
-          r'\bwriteAs(Bytes|String)(Sync)?\(|openWrite\(|FileMode\.(write|append|writeOnly|writeOnlyAppend)\b|\b(create|createSync)\(exclusive: true\)|\.copy(Sync)?\([^)]|\.(writeFrom|writeString|writeByte)(Sync)?\(|lookupFunction<[^>]*>\(\s*.(write|open|link|unlink|MoveFileExW|renamex_np|renameat2|syscall).[,)]',
+          r'\bwriteAs(Bytes|String)(Sync)?\(|openWrite\(|FileMode\.(write|append|writeOnly|writeOnlyAppend)\b|\b(create|createSync)\(exclusive: true\)|\.copy(Sync)?\((?!\))|\.(writeFrom|writeString|writeByte)(Sync)?\(|\.open(Sync)?\(mode: (?!FileMode\.read\b)|(lookupFunction<[^(]*>\(\s*|\bsymbol:\s*)r?[\x27"](write|pwrite|open|openat|creat|link|linkat|unlink|unlinkat|rename|renameat|renameat2|renamex_np|truncate|ftruncate|MoveFileExW|MoveFileW|CopyFileW|DeleteFileW|WriteFile|syscall)[\x27"]',
         ),
       ),
       writeSites,
@@ -841,11 +921,26 @@ void main() {
           reason: '${p.$2} is not in ${p.$1}: update the list',
         );
         if (p.$3 == 'coordinated') {
+          final parts = coordinatedSpan(body!);
           expect(
-            _coordinatedUse.hasMatch(body!),
-            isTrue,
+            parts,
+            isNotNull,
             reason:
                 '${p.$2} must run inside coordinated( (coordination.dart), or be listed as calling a primitive that does',
+          );
+          expect(
+            _fsCall
+                .allMatches(parts!.$1)
+                .followedBy(RegExp(r'\b_\w+\(').allMatches(parts.$1)),
+            isNotEmpty,
+            reason:
+                '${p.$2}: no file-system call (or private helper) inside its coordinated( span',
+          );
+          expect(
+            _fsCall.allMatches(parts.$2).map((m) => m.group(0)),
+            isEmpty,
+            reason:
+                '${p.$2} calls the file system outside its coordinated( span',
           );
         } else {
           expect(
@@ -867,15 +962,30 @@ void main() {
       const bad =
           'Future<bool> publishX(File a) async {\n  return a.exists();\n}\n';
       const good =
-          'Future<bool> publishX(File a) => coordinated(w, () => f());\n';
-      expect(
-        _coordinatedUse.hasMatch(functionSource(bad, 'publishX')!),
-        isFalse,
-      );
-      expect(
-        _coordinatedUse.hasMatch(functionSource(good, 'publishX')!),
-        isTrue,
-      );
+          'Future<bool> publishX(File a) => coordinated(w, () => a.rename(b));\n';
+      expect(coordinatedSpan(functionSource(bad, 'publishX')!), isNull);
+      expect(coordinatedSpan(functionSource(good, 'publishX')!), isNotNull);
+    });
+
+    test('a coordinated( in a comment or a string, or a call outside it, is not accepted', () {
+      const inComment =
+          'Future<bool> publishX(File a) async {\n  // coordinated(w, () => a.rename(b))\n  /* coordinated(w, f) */\n  return a.rename(b);\n}\n';
+      const inString =
+          "Future<bool> publishX(File a) async {\n  final s = 'coordinated(w, f)';\n  return a.rename(b);\n}\n";
+      const outside =
+          'Future<bool> publishX(File a) async {\n  await a.rename(b);\n  return coordinated(w, () => a.exists());\n}\n';
+      expect(coordinatedSpan(functionSource(inComment, 'publishX')!), isNull);
+      expect(coordinatedSpan(functionSource(inString, 'publishX')!), isNull);
+      final o = coordinatedSpan(functionSource(outside, 'publishX')!)!;
+      expect(_fsCall.hasMatch(o.$1), isFalse);
+      expect(_fsCall.hasMatch(o.$2), isTrue);
+    });
+
+    test('a call line at column 0 is not taken for the declaration', () {
+      const src =
+          'void f() {\n}\npublishX(a);\nawait publishX(a);\nFuture<bool> publishX(File a) => coordinated(w, () => a.rename(b));\n';
+      final body = functionSource(src, 'publishX')!;
+      expect(body.startsWith('Future<bool> publishX('), isTrue);
     });
   });
 }
