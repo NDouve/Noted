@@ -88,8 +88,9 @@ bool isReadableBox(BoxRecord b, [Set<String> off = const {}]) =>
 
 /// Decodes a box's data. The one place the server parses box data, so only
 /// after [isSupportedBox] (the write, revision and merge gate) or
-/// [isReadableBox] (rendering); a source scan in `version_gate_test.dart`
-/// keeps it so.
+/// [isReadableBox] (rendering). The counting-decode tests in
+/// `version_gate_test.dart` and `code_read_test.dart` keep it so, and a
+/// source scan there checks which gate each call site uses.
 Object? decodeBoxData(RawJson data) => data.decode();
 
 /// How box data is decoded: [decodeBoxData], or a counting stand-in in tests.
