@@ -1598,6 +1598,18 @@ void main() {
       expect(folders().toSet(), {'work', 'Work 2'});
     });
 
+    test('R-9: the folder chosen as the default binder folder is not renamed; the setting is not left pointing nowhere', () async {
+      final t = await started();
+      final p = t.a.path;
+      t.nb.settings!.defaultBinderFolder = p;
+      expect(await t.nb.updateBinder(p, title: 'Work'), isTrue);
+      await t.nb.settleRenamesForTest();
+      expect(folders(), ['New binder'], reason: 'it stays');
+      expect(t.nb.settings!.defaultBinderFolder, p);
+      expect(t.nb.folderRenameState(p).dueWhy, contains('default folder'));
+      expect(t.nb.folderRenamesForTest[t.id]?.to, 'Work', reason: 'due, not lost');
+    });
+
     test('R-10: the disk check compares sibling names ignoring case, as the reservations do', () async {
       final nb = make();
       await nb.load();

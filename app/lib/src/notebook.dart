@@ -9740,6 +9740,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ?settings?.defaultPageFolder,
     ];
     if (recorded.any((p) => _key(p).startsWith(inner))) return 'Another folder Noted uses is inside this binder.';
+    // The folder itself chosen as a default folder: its setting would point nowhere (R-9).
+    final defaults = [defaultFolderPath, defaultBinderFolderPath, ?settings?.defaultPageFolder];
+    if (defaults.any((p) => _key(p) == key)) return 'This folder is chosen in Settings as a default folder.';
     // Attachments of deleted pages that an Undo or a rollback still owes (reviewer 5).
     for (final d in _assetsOwed) {
       for (final pid in d._assetsLeft) {
