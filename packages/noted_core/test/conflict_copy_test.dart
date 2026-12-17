@@ -795,6 +795,19 @@ void main() {
       expect(verifyMerge(original, original, copy, forRecovery: true), isNotNull);
     });
 
+    test('a foreign-id collision where the copy box has a landed marker the matching box lacks: the first result passes the check', () {
+      const f = '{"id":"x","type":"text","x":0,"y":0,"width":5,"height":5,"text":"A"}';
+      final x = box('x', 'v').withLanded(BoxLanded(at: 5));
+      final y = box('x', 'v').withId('y'); // x's version, without the marker
+      final original = pageOf([raw(f, 'x'), y]);
+      final copy = pageOf([x]);
+      final m = merge(original, copy);
+      final disk = readPage(writePage(m.page));
+      expect(disk.nodes.whereType<BoxRecord>().where((b) => b.landed != null), isNotEmpty, reason: 'the marker is in the file');
+      expect(verifyMerge(disk, original, copy), isNull);
+      expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
+    });
+
     test('an unsealed copy box does not take the sealed box it was copied from: the merge verifies', () {
       const f = '{"id":"x","type":"text","x":0,"y":0,"width":5,"height":5,"text":"A"}';
       final sealedX = box('x', 'v').withSeal(BoxSeal(rev: 'r-x', at: 1, by: 'steward'));
