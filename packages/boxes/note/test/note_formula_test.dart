@@ -1133,6 +1133,66 @@ void main() {
       expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
     });
 
+    testWidgets('deleting the table while a paste waits pastes nowhere', (t) async {
+      final c = await pump(
+        t,
+        doc([
+          table([
+            ['1', '=A1*2'],
+            ['2', ''],
+          ]),
+          para('first'),
+          para('second'),
+          para('third'),
+          // The detached cell's path ([3, 0]) is a live block's child once the
+          // table is gone.
+          {
+            ...para('fourth'),
+            'children': [para('child')],
+          },
+        ]),
+      );
+      final editor = await edit(t, c);
+      final gate = Completer<void>();
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') {
+          await gate.future;
+          return {'text': '=A1*2'};
+        }
+        return null;
+      });
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      Node cellPara(int r, int col) => cellAt(editor, r, col).children.first;
+      List<String> texts() {
+        final out = <String>[];
+        void walk(Node n) {
+          out.add(n.delta?.toPlainText() ?? '');
+          n.children.forEach(walk);
+        }
+
+        editor.document.root.children.forEach(walk);
+        return out;
+      }
+
+      editor.selection = Selection(
+        start: Position(path: cellPara(0, 1).path),
+        end: Position(path: cellPara(0, 1).path, offset: 5),
+      );
+      await frames(t);
+      await chord(t, LogicalKeyboardKey.keyC);
+      editor.selection = Selection.collapsed(Position(path: cellPara(1, 1).path));
+      await frames(t);
+      await chord(t, LogicalKeyboardKey.keyV); // waits for the clipboard
+      await editor.apply(editor.transaction..deleteNode(editor.document.root.children.first));
+      await frames(t);
+      final before = texts();
+      expect(before, ['first', 'second', 'third', 'fourth', 'child']);
+      gate.complete();
+      await frames(t, 10);
+      expect(texts(), before, reason: 'no other block changed');
+      expect(t.takeException(), isNull);
+    });
+
     testWidgets('a clipboard that no longer holds the copied formula still pastes as usual', (t) async {
       final r = await delayedPaste(t, during: (editor, select) async {}, answer: '=Z9');
       expect(r.reads, 2, reason: 'the ordinary paste reads the clipboard itself');

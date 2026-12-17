@@ -97,6 +97,13 @@ final class TableFormulas {
     final tables = <Node>[];
     _findTables(editor.document.root, tables);
     _layouts.removeWhere((t, _) => !tables.contains(t));
+    // The copied cell's table is gone (deleted, or its insertion undone): the
+    // copy is dropped and a paste still waiting for the clipboard is cancelled.
+    final gone = _copied;
+    if (gone != null && !tables.contains(gone.table)) {
+      _copied = null;
+      _copySeq++;
+    }
     final layouts = <Node, _Layout>{};
     final pending = <_Pending>[];
     final rewriting =
@@ -278,7 +285,8 @@ final class TableFormulas {
   ({Node table, int row, int col, String text, int seq})? _copied;
 
   /// Numbers each copy, so a paste that waited for the clipboard can tell
-  /// that another copy was made (or this one dropped) meanwhile.
+  /// that another copy was made (or this one dropped: a cut, rows or columns
+  /// moved, or the table gone) meanwhile.
   int _copySeq = 0;
 
   List<CommandShortcutEvent>? _commands;
@@ -664,6 +672,9 @@ Future<void> _pasteShifted({
     original(at);
     return;
   }
+  // The destination must still be in the document: a detached cell's path
+  // points at whatever live block sits there.
+  if (!identical(live.getNodeAtPath(cell.path), cell)) return;
   final tx = live.transaction;
   if (length > 0) tx.deleteText(cell, start, length);
   tx.insertText(cell, start, shifted);
