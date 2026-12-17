@@ -299,7 +299,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     // Only the revision that was checked is settled (a move or resize of the
     // box doesn't change it).
     final now = _c.page.node(box.id);
-    if (now is! BoxRecord || now.rev != box.rev || now.conflicts.isEmpty) {
+    if (now is! BoxRecord || !sameVersion(now, box) || now.conflicts.isEmpty) {
       if (mounted) setState(() => _note = 'The box changed. Choose again.');
       return;
     }

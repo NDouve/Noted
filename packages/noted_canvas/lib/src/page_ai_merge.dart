@@ -72,35 +72,15 @@ final class MergeSource {
   bool matches(BoxRecord mine, BoxRecord theirs) => this.mine.matches(mine) && this.theirs.matches(theirs);
 }
 
-/// What makes one saved version of a box that version (0199, 0203): its type,
-/// data version, revision, raw data and snapshot text.
+/// One saved version of a box (0199, 0203): the record as it was, matched by
+/// [sameVersion] (type, data version, revision, raw data, snapshot text and
+/// seal).
 final class BoxIdentity {
-  const BoxIdentity({
-    required this.type,
-    required this.dataVersion,
-    required this.rev,
-    required this.data,
-    required this.snapshot,
-  });
+  const BoxIdentity(this.record);
 
-  factory BoxIdentity.of(BoxRecord box) => BoxIdentity(
-    type: box.typeId,
-    dataVersion: box.dataVersion,
-    rev: box.rev,
-    data: box.data?.text,
-    snapshot: box.snapshotText,
-  );
+  factory BoxIdentity.of(BoxRecord box) => BoxIdentity(box);
 
-  final String type;
-  final int dataVersion;
-  final String? rev;
-  final String? data;
-  final String snapshot;
+  final BoxRecord record;
 
-  bool matches(BoxRecord box) =>
-      box.typeId == type &&
-      box.dataVersion == dataVersion &&
-      box.rev == rev &&
-      box.data?.text == data &&
-      box.snapshotText == snapshot;
+  bool matches(BoxRecord box) => sameVersion(record, box);
 }

@@ -7,7 +7,7 @@ import '../box_api/codec_registry.dart';
 import '../model/ids.dart';
 import '../model/managed_layout.dart';
 import '../model/page.dart';
-import 'conflict_copy.dart' show sameBoxContent;
+import 'held_version.dart';
 import 'merge_rules.dart';
 import 'page_issues.dart';
 
@@ -195,8 +195,8 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   if (m.toRaw() == t.toRaw()) return (m, false);
 
   // A rev is only a field in the file: equal revs with other content come
-  // from another editor, so the content is compared too (0199).
-  bool contentDiffers(BoxRecord x, BoxRecord y) => x.rev != y.rev || !sameBoxContent(x, y);
+  // from another editor, so the content is compared too (0199), and the seal.
+  bool contentDiffers(BoxRecord x, BoxRecord y) => !sameVersion(x, y);
 
   // Against the base, a side whose content is the base's is unchanged whatever
   // its rev: a layout change mints a rev and nothing else, so it must not look

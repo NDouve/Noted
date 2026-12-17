@@ -52,10 +52,13 @@ RawObject mergeTop(RawObject base, RawObject mine, RawObject theirs) =>
 BoxRecord sealedKeep(BoxRecord mine, BoxRecord other) =>
     mine.isCertifiedSeal || !other.isCertifiedSeal ? mine : other;
 
-/// [kept] sealed when either it or [other] is (the seal is sticky): its own
-/// seal, else [other]'s, byte for byte.
+/// [kept] sealed when either it or [other] is (the seal is sticky): a record
+/// that has any `seal` keeps it, even one naming another id (it isn't sealed,
+/// but replacing it would make a record that is neither input); one with none
+/// takes [other]'s, byte for byte. [other], whose seal then differs, is recorded
+/// by the caller ([heldVersion]).
 BoxRecord withStickySeal(BoxRecord kept, BoxRecord other) =>
-    kept.isSealed || !other.isSealed ? kept : kept.withSealOf(other);
+    kept.noted.containsKey('seal') || !other.isSealed ? kept : kept.withSealOf(other);
 
 /// The stored label a three-way merge keeps, like `fixedHeight`: theirs if
 /// mine is unchanged from [base] (null: no base), else mine.

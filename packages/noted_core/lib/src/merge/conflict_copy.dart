@@ -12,6 +12,7 @@ import '../model/bounds.dart';
 import '../model/ids.dart';
 import '../model/managed_layout.dart';
 import '../model/page.dart';
+import 'held_version.dart';
 import 'merge_rules.dart';
 import 'page_issues.dart';
 import 'page_merge.dart';
@@ -171,30 +172,26 @@ RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
     forRecovery && c is BoxRecord && c.conflicts.isNotEmpty ? c.withConflicts(const []).toRaw() : c.toRaw();
 
 (BoxRecord, bool) _mergeBox(BoxRecord o, BoxRecord c, int copyTime, bool forRecovery) {
-  var r = o;
-  var isConflict = false;
-  final bothRev = o.rev != null && c.rev != null;
-  if (o.isSealed || c.isSealed) {
+  final sealed = o.isSealed || c.isSealed;
+  BoxRecord r;
+  if (sealed) {
     // Sealed on either side: the certified version is kept whole and sealed,
     // the other recorded when it differs; never taken as newer by revision.
     r = sealedKeep(o, c);
-    isConflict = !(bothRev ? sameBoxVersion(o, c) : sameBoxContent(o, c));
-  } else if (bothRev && sameBoxVersion(o, c)) {
-    // The same version: the same revision and the same content.
-  } else if (c.baseRev != null && c.baseRev == o.rev) {
-    r = c; // the copy is newer
-  } else if (o.baseRev != null && o.baseRev == c.rev) {
-    // the original is newer
-  } else if (!bothRev && sameBoxContent(o, c)) {
-    // No revisions to go by, but the content is the same.
   } else {
-    isConflict = true;
+    // The copy when it holds the original's version (or was edited from it) and
+    // the original doesn't hold the copy's; else the original.
+    r = heldVersion(c, o) != Held.none && heldVersion(o, c) == Held.none ? c : o;
   }
 
   // The side that did not win, taken before r is rebuilt below (a rebuilt r is
   // a new object, so identity can't be asked later).
   final loser = identical(r, o) ? c : o;
   r = withStickySeal(r, loser);
+  // A version the kept record doesn't hold is recorded; in a sealed merge
+  // anything but the same version is.
+  final held = heldVersion(r, loser);
+  final isConflict = sealed ? held != Held.same : held == Held.none;
 
   // Conflicts already recorded on either side are all kept.
   final want = <BoxConflict>[...r.conflicts];
@@ -274,7 +271,7 @@ Set<CanvasNode> _heldCopyNodes(NotedPage original, NotedPage copy) {
       if (claimed.contains(i)) continue;
       final n = nodes[i];
       final same = switch (c) {
-        BoxRecord() => n is BoxRecord && sameBoxVersion(n, c),
+        BoxRecord() => n is BoxRecord && heldVersion(n, c, collided: original.node(c.id) is ForeignNode) == Held.same,
         ForeignNode() => _sameModuloId(n, c),
       };
       if (!same) continue;
@@ -299,15 +296,6 @@ Set<CanvasNode> _heldCopyNodes(NotedPage original, NotedPage copy) {
 bool _sameModuloId(CanvasNode n, ForeignNode c) =>
     n.toRaw() == c.toRaw() ||
     (c.raw.isObject && n.toRaw().isObject && c.copyWithId(n.id)?.toRaw() == n.toRaw());
-
-/// Whether [x] and [y] hold the same content: type, data version, the raw text
-/// of `data` and the snapshot text. A merge helper shared with [mergePage], not
-/// part of the Box API.
-bool sameBoxContent(BoxRecord x, BoxRecord y) =>
-    x.typeId == y.typeId &&
-    x.dataVersion == y.dataVersion &&
-    x.data == y.data &&
-    x.snapshotText == y.snapshotText;
 
 /// Checks, on the page read back from disk, that the merge of [copy] into
 /// [original] lost nothing: every node of both sides is there, each matched to
@@ -387,15 +375,16 @@ String? verifyConflictCopyMerge(
       boxes.add(c);
     }
   }
-  // A copy-only box is claimed by the same version (revision and content;
-  // content alone without a revision), or by a disk box that records it. Boxes
-  // with a revision go first, so a content match can't take a node a later
+  // A copy-only box is claimed by the same version (revision, content and
+  // seal; no revision asked without one), or by a disk box that records it.
+  // Boxes with a revision go first, so a content match can't take a node a later
   // revision match needs, and the records last.
   final lacking = <BoxRecord>[];
   for (final byRev in [true, false]) {
     for (final c in boxes) {
       if ((c.rev != null) != byRev) continue;
-      if (!take((d) => d is BoxRecord && sameBoxVersion(d, c))) lacking.add(c);
+      final collided = originalById[c.id] is ForeignNode;
+      if (!take((d) => d is BoxRecord && heldVersion(d, c, collided: collided) == Held.same)) lacking.add(c);
     }
   }
   for (final c in lacking) {
@@ -410,12 +399,9 @@ String? verifyConflictCopyMerge(
     if (o is! BoxRecord || c is! BoxRecord) continue; // checked by id only
     final d = onDisk.node(o.id);
     if (d is! BoxRecord) return 'box ${o.id} is no longer a box';
-    // A box on disk without a rev can only be matched by its content.
-    bool isVersion(BoxRecord x) => sameBoxVersion(d, x);
+    bool isVersion(BoxRecord x) => heldVersion(d, x) == Held.same;
     bool covered(BoxRecord x) =>
-        isVersion(x) ||
-        d.conflicts.any((k) => k.node == _recordedForm(x, forRecovery)) ||
-        (x.rev != null && d.baseRev == x.rev);
+        heldVersion(d, x) != Held.none || d.conflicts.any((k) => k.node == _recordedForm(x, forRecovery));
     // A hold the copy has (held or pinned) must still be a hold in the result
     // (N5): otherwise the copy is kept.
     if ((c.layout == null || c.layout!.pinned) && d.layout != null && !d.layout!.pinned) {
@@ -468,10 +454,9 @@ String? consumedCopyHeld(
   }
 
   String? holds(BoxRecord c, BoxRecord d) {
-    final same = sameBoxVersion(d, c);
-    final derived = c.rev != null && d.baseRev == c.rev;
+    final held = heldVersion(d, c, collided: onDisk.node(c.id) is ForeignNode) != Held.none;
     final recorded = d.conflicts.any((k) => k.node == _recordedForm(c, false) || k.node == _recordedForm(c, true));
-    if (!same && !derived && !recorded) return 'box ${c.id} holds an older version';
+    if (!held && !recorded) return 'box ${c.id} holds an older version';
     for (final x in c.conflicts) {
       if (!d.conflicts.contains(x)) return 'a recorded version of box ${c.id} is missing';
     }
@@ -501,13 +486,13 @@ String? consumedCopyHeld(
   for (final pass in [0, 1, 2]) {
     for (final c in unmatched) {
       if (claimedAt.containsKey(c) || (pass == 2) != (c.rev == null)) continue;
+      final collided = onDisk.node(c.id) is ForeignNode;
       final i = claim(
         (d) =>
             d is BoxRecord &&
             switch (pass) {
-              0 => sameBoxVersion(d, c),
-              1 => d.rev == c.rev,
-              _ => sameBoxContent(d, c),
+              1 => claimByRev(d, c),
+              _ => heldVersion(d, c, collided: collided) == Held.same,
             },
       );
       if (i != null) claimedAt[c] = i;
@@ -540,29 +525,11 @@ bool _pairedAt(CanvasNode o, Map<String, CanvasNode> copyById) {
 // ---------------------------------------------------------------------------
 // A landed page that was overwritten right after landing (0130, 0124).
 
-/// Whether [a] and [b] are the same version of a box: both revs present and
-/// equal and the content equal too (another editor may change a box and keep
-/// its `rev`), or a rev missing on either side and the same content. A merge
-/// helper, not part of the Box API.
-bool sameBoxVersion(BoxRecord a, BoxRecord b) =>
-    a.rev != null && b.rev != null ? a.rev == b.rev && sameBoxContent(a, b) : sameBoxContent(a, b);
-
-/// Whether [x] was edited from [m]'s version. Never for a sealed [m]: a later
-/// rev on a sealed box is "changed after sealing", not a newer version that
-/// replaces it.
-bool _derivedFrom(BoxRecord x, BoxRecord m) =>
-    x.rev != null && m.rev != null && x.baseRev == m.rev && !m.isSealed;
-
-/// Whether the recorded [node] is [m]'s version (by the revision guards, not
-/// by raw text).
-bool _nodeIsVersion(RawJson node, BoxRecord m) {
-  if (!node.isObject) return false;
-  try {
-    final b = BoxRecord.tryRead(RawObject.parse(node.text), node);
-    return b != null && sameBoxVersion(b, m);
-  } on FormatException {
-    return false;
-  }
+/// Whether the version recorded in [k] is [x]'s own version (the same one, by
+/// [heldVersion]): then it is not carried into [x] as a record.
+bool _recordIsVersionOf(BoxConflict k, BoxRecord x) {
+  final rec = readRecorded(k);
+  return rec != null && heldVersion(rec, x) == Held.same;
 }
 
 /// [m]'s own recorded `conflicts` that [x] lacks, to be combined into [x]
@@ -574,9 +541,7 @@ List<BoxConflict> _missingRecords(BoxRecord x, BoxRecord m) {
   for (final c in m.conflicts) {
     if (c.deleted) {
       if (!have.any((k) => k.deleted) && !out.any((k) => k.deleted)) out.add(c);
-    } else if (!have.any((k) => k.node == c.node) &&
-        !_nodeIsVersion(c.node!, x) &&
-        !out.any((k) => k.node == c.node)) {
+    } else if (!have.any((k) => k.node == c.node) && !_recordIsVersionOf(c, x) && !out.any((k) => k.node == c.node)) {
       out.add(c);
     }
   }
@@ -604,7 +569,7 @@ Map<String, CanvasNode> _reidentified(NotedPage mine, NotedPage landed) {
       if (claimed.contains(k.id)) continue;
       final at = landed.node(k.id);
       final same = switch (m) {
-        BoxRecord() => k is BoxRecord && sameBoxVersion(k, m) && !(at is BoxRecord && sameBoxVersion(at, k)),
+        BoxRecord() => k is BoxRecord && mayHold(k, m) && !(at is BoxRecord && mayHold(at, k)),
         ForeignNode() => k is ForeignNode && _sameModuloId(k, m) && at?.toRaw() != k.toRaw(),
       };
       if (!same) continue;
@@ -698,7 +663,7 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
           }
           // The sealed keep rule: [mine]'s certified sealed record stays, and
           // the other writer's content is recorded, never written onto it.
-          if (m.isCertifiedSeal && !xx.isCertifiedSeal && !sameBoxVersion(xx, m)) {
+          if (m.isCertifiedSeal && !xx.isCertifiedSeal && heldVersion(xx, m) != Held.same) {
             final node = xx.withoutConflicts().toRaw();
             var r = withStickySeal(m, xx);
             r = _withRecords(r, [
@@ -709,8 +674,8 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
             continue;
           }
           final add = <BoxConflict>[];
-          final contentChanged = b is! BoxRecord || mn is! BoxRecord || !sameBoxVersion(b, mn);
-          if (contentChanged && !sameBoxVersion(xx, m) && !_derivedFrom(xx, m)) {
+          final contentChanged = b is! BoxRecord || mn is! BoxRecord || !sameVersion(b, mn);
+          if (contentChanged && heldVersion(xx, m) == Held.none) {
             final node = m.withoutConflicts().toRaw();
             if (!xx.conflicts.any((c) => c.node == node)) {
               add.add(BoxConflict.other(node: node, at: at, device: m.device));
@@ -875,11 +840,11 @@ NotedPage settledInFile(NotedPage base, NotedPage mine, NotedPage theirs) {
         if (!had.any((k) => c.deleted ? k.deleted : k.node == c.node)) c,
     ];
     if (learned.isEmpty) continue;
-    final match = sameBoxVersion(t, m) || learned.any((c) => !c.deleted && _nodeIsVersion(c.node!, m));
+    final match = heldVersion(t, m) == Held.same || learned.any((c) => !c.deleted && _recordIsVersionOf(c, m));
     if (!match) continue;
     // The sealed keep rule: [mine]'s certified sealed record stays; the file's
     // other content is merged as a conflict by the replay, never written here.
-    if (m.isCertifiedSeal && !t.isCertifiedSeal && !sameBoxVersion(t, m)) continue;
+    if (m.isCertifiedSeal && !t.isCertifiedSeal && heldVersion(t, m) != Held.same) continue;
     var r = _withRecords(t, _missingRecords(t, m));
     final bb = b is BoxRecord ? b : null;
     if (bb == null || m.bounds != bb.bounds || m.rawLayout != bb.rawLayout) {

@@ -18125,11 +18125,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // version, and no box of mine holds the recorded one (Place both, a
       // merged result or Keep theirs carry it forward, so it stays required:
       // after a revert it may be recorded again, but it is never lost).
-      final kept = sameBoxVersion(n, b);
+      final kept = heldVersion(n, b) == Held.same;
       if (!kept) continue;
+      // The user's own box counts only as the exact version (Keep this version
+      // between two seals of one version is their choice, 0120); another box
+      // carrying the record, such as a Place-both copy, counts as before.
       settled[n.id] = [
         for (final k in b.conflicts)
-          if (!n.conflicts.contains(k) && !mineBoxes.any((x) => _recordIsVersion(k, x))) k,
+          if (!n.conflicts.contains(k) && !mineBoxes.any((x) => _recordHeldBy(k, x, own: x.id == n.id))) k,
       ];
     }
     final ai = mine.meta.rawAiAccess;
@@ -18159,17 +18162,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // Whether [b] holds the version recorded in [k] (sameBoxVersion): the user kept it, in that box.
-  static bool _recordIsVersion(BoxConflict k, BoxRecord b) {
-    final node = k.node;
-    if (node == null || !node.isObject) return false;
-    try {
-      final x = BoxRecord.tryRead(RawObject.parse(node.text), node);
-      if (x == null) return false;
-      return sameBoxVersion(x, b);
-    } on FormatException {
-      return false;
-    }
+  // Whether [b] holds the version recorded in [k]: the user kept it, in that box.
+  // [own]: [b] is the user's own box, which must hold exactly that version
+  // (heldVersion); any other box needs only the loose test (mayHold), so a
+  // Place-both copy, which has no seal, keeps the record required.
+  static bool _recordHeldBy(BoxConflict k, BoxRecord b, {required bool own}) {
+    final x = readRecorded(k);
+    if (x == null) return false;
+    return own ? heldVersion(b, x) == Held.same : mayHold(b, x);
   }
 
   // The copy's node [n] as a consumed copy's re-check requires it, without
