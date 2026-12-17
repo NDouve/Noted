@@ -56,12 +56,20 @@ Future<String?> saveBinderZip(
   // A save that failed leaves its edits in the editor or recovery: refused.
   if (nb.binderHasUnsavedEdits(b.path)) return binderZipUnsavedMessage;
   final title = b.title;
+  // The binder, not its folder, is what the user chose: a rename may finish while the picker is open (R-8).
+  final binderId = b.binder?.id ?? nb.binderIdForPath(b.path);
   final path = await binderZipSavePicker('${binderFolderName(title)}.zip');
   if (path == null) return null;
   if (ExportTargetCheck(roots: roots, sandboxed: Platform.isMacOS).refuses(path)) return exportTargetRefusedMessage;
   final name = _baseName(path);
   final stem = name.toLowerCase().endsWith('.zip') ? name.substring(0, name.length - 4) : name;
-  final share = BinderZipShare(nb, b.path, topName: binderZipFolderName([stem, binderFolderName(title)]), zipName: name);
+  final share = BinderZipShare(
+    nb,
+    b.path,
+    binderId: binderId,
+    topName: binderZipFolderName([stem, binderFolderName(title)]),
+    zipName: name,
+  );
   final BinderZipMade made;
   try {
     made = await share.run();

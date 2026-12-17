@@ -10561,8 +10561,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   /// Holds binder [path] for a .zip export: the folder isn't renamed meanwhile.
-  Future<T> holdBinderForZip<T>(String path, Future<T> Function() job) =>
-      _holdLocs(() => [_binders.keys.where((b) => _key(b) == _key(path)).firstOrNull ?? path], 'a .zip export', job);
+  ///
+  /// With [binderId] (captured before a picker), the folder is the one that
+  /// binder is listed at when the hold is taken, after any rename it waited for;
+  /// the id there is verified, and [onResolved] gets the folder (R-8).
+  Future<T> holdBinderForZip<T>(String path, Future<T> Function() job, {String? binderId, void Function(String path)? onResolved}) {
+    String? resolve() => binderId != null
+        ? _pathOfId(binderId)
+        : _binders.keys.where((b) => _key(b) == _key(path)).firstOrNull ?? path;
+    return _holdLocs(() => [resolve()], 'a .zip export', () {
+      // Synchronous with the hold: no rename starts between the check and the job.
+      final now = resolve();
+      if (now == null || (binderId != null && _binderIds[_key(now)] != binderId)) {
+        throw const NotebookException('That binder is not listed any more.');
+      }
+      onResolved?.call(now);
+      return job();
+    });
+  }
 
   // Whether a folder key is held by work, and the work's name.
   String? _holdName(String key) => _holds[key]?.keys.firstOrNull ?? _holds['*']?.keys.firstOrNull;

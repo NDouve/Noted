@@ -165,6 +165,7 @@ class BinderZipShare {
     this.binderPath, {
     required this.topName,
     String? zipName,
+    this.binderId,
     this.rounds = 3,
     this.workDir,
     this.beforeOwnRead,
@@ -174,7 +175,12 @@ class BinderZipShare {
   }) : zipName = zipName ?? '$topName.zip';
 
   final Notebook notebook;
-  final String binderPath;
+  /// The binder's folder; with [binderId] it is resolved again, and checked,
+  /// when the export hold is taken (the folder may have been renamed since).
+  String binderPath;
+
+  /// The id of the binder the caller chose, captured before any picker (R-8).
+  final String? binderId;
   final String topName;
 
   /// The name the notice of a failed share gives (the target's name).
@@ -221,9 +227,11 @@ class BinderZipShare {
     assert(Notebook.binderZipJobKind == null, 'a share started inside a binder .zip job');
     try {
       // The binder's folder isn't renamed while the zip is built.
-      return await notebook.holdBinderForZip(binderPath, _run);
+      return await notebook.holdBinderForZip(binderPath, _run, binderId: binderId, onResolved: (p) => binderPath = p);
     } on BinderZipException {
       rethrow;
+    } on NotebookException catch (e) {
+      throw BinderZipException(e.message);
     } on FileSystemException catch (e) {
       // StorageBusy too: a failed share always says so.
       debugPrint('Saving $zipName failed: $e');

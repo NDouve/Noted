@@ -10,6 +10,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/binder_zip/binder_zip_flow.dart';
+import 'package:noted/src/export/export_write.dart';
 import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
@@ -1847,6 +1849,28 @@ void main() {
       await t.nb.settleRenamesForTest();
       expect(folders(), ['New binder']);
       expect(t.nb.folderRenamesForTest[t.id]?.moving, isNull);
+    });
+
+    test('R-8: Save as .zip follows the binder it was started for when the folder is renamed while the picker is open', () async {
+      final t = await started();
+      final p = t.a.path;
+      final out = Directory('${root.path}/out')..createSync();
+      final target = '${out.path}/Work.zip';
+      final old = binderZipSavePicker;
+      addTearDown(() => binderZipSavePicker = old);
+      binderZipSavePicker = (_) async {
+        await retitle(t.nb, p, 'Work'); // the rename finishes while the picker is open
+        return target;
+      };
+      final notice = await saveBinderZip(
+        t.nb,
+        t.a,
+        roots: () => t.nb.exportRefusedFolders,
+        writer: ExportWriter(askReplace: (_) async => true, askPutBack: (_, _) async => false),
+      );
+      expect(folders(), ['Work']);
+      expect(notice, 'Saved Work.zip.');
+      expect(File(target).existsSync(), isTrue);
     });
 
     test('R-6: a destination reserved before an attempt is not moved to: the next numbered name is', () async {
