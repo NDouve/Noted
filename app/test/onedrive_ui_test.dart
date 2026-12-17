@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The OneDrive screens (sync stage 3): the folder browser, the section of the
-// hidden Microsoft entry in About, and the guard's question.
+// Microsoft entry in Accounts, and the guard's question.
 
 import 'dart:async';
 
@@ -158,7 +158,7 @@ void main() {
     });
   });
 
-  group('the section in About', () {
+  group('the section in Accounts', () {
     late OneDriveWorld w;
 
     Future<void> build(WidgetTester t, {bool chosen = true, bool withSync = true}) async {
@@ -170,12 +170,8 @@ void main() {
         await w.sync.start();
       });
       await t.pumpWidget(
-        oneDriveApp(withSync ? w.sync : null, Scaffold(body: AboutNotedDialog(microsoft: w.account))),
+        oneDriveApp(withSync ? w.sync : null, Scaffold(body: AccountsDialog(microsoft: w.account))),
       );
-      for (var i = 0; i < 5; i++) {
-        await t.tap(find.byKey(const ValueKey('about-line')));
-        await t.pump();
-      }
     }
 
     Future<void> finish(WidgetTester t) async {
@@ -263,11 +259,7 @@ void main() {
         w = await OneDriveWorld.create(chosen: false, chosenText: 'x');
         await w.sync.start();
       });
-      await t.pumpWidget(oneDriveApp(w.sync, Scaffold(body: AboutNotedDialog(microsoft: w.account))));
-      for (var i = 0; i < 5; i++) {
-        await t.tap(find.byKey(const ValueKey('about-line')));
-        await t.pump();
-      }
+      await t.pumpWidget(oneDriveApp(w.sync, Scaffold(body: AccountsDialog(microsoft: w.account))));
       expect(find.byKey(const ValueKey('od-choose')), findsNothing);
       expect(t.widget<Text>(find.byKey(const ValueKey('od-status'))).data, contains("can't be read"));
       await finish(t);

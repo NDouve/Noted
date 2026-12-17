@@ -1293,6 +1293,35 @@ void main() {
       expect(said, contains('not copied'));
     });
 
+    test('a file only a recorded other version refers to, and that is missing, is named', () async {
+      final nb = make(pick: () async => dest.path);
+      await nb.load();
+      final a = nb.currentId!;
+      await attach(nb);
+      // The other version's file never arrived: made through the store, then gone.
+      final otherBytes = Uint8List.fromList(utf8.encode('the other device\'s file'));
+      final otherHash = contentHash(otherBytes);
+      final (data, size) = (await const FileModule().createFromFile(
+        IncomingFile('b.txt', otherBytes),
+        nb.attachments!,
+      ))!;
+      const codec = FileCodec();
+      final theirs = commitBox(createBox(codec, Bounds(10, 10, size.width, size.height)), codec, data);
+      File('${assets(pages, a).path}/$otherHash.txt').deleteSync();
+      final c = nb.current!;
+      final mine = c.page.nodes.whereType<BoxRecord>().single;
+      c.applyExternal(
+        c.page.replaceNode(
+          mine.withConflict(BoxConflict.other(node: theirs.withId(mine.id).toRaw(), at: 5)),
+        ),
+      );
+      await nb.flush();
+      final said = await nb.saveCopyElsewhere();
+      expect(said, startsWith('Saved a copy to ${dest.path}, but '));
+      expect(said, contains('$otherHash.txt'));
+      expect(said, contains('not copied'));
+    });
+
     test('a different file already under the name is reported, and left as it is', () async {
       final nb = make(pick: () async => dest.path);
       await nb.load();
@@ -1411,6 +1440,79 @@ void main() {
       await nb.checkFolders();
       final said = await nb.saveCopyElsewhere();
       expect(said, startsWith('Saved a copy to ${dest.path}, but '));
+      expect(said, contains("attachments folder wasn't available"));
+      expect(said, contains('1 box is'));
+    });
+
+    // Records [other] as the other version of the open page's only box.
+    void recordVersion(Notebook nb, RawJson other) {
+      final c = nb.current!;
+      final mine = c.page.nodes.whereType<BoxRecord>().single;
+      c.applyExternal(c.page.replaceNode(mine.withConflict(BoxConflict.other(node: other, at: 5))));
+    }
+
+    // A file box's record, as another device's version of box [id].
+    Future<RawJson> otherFileVersion(Notebook nb, String id) async {
+      final (data, size) = (await const FileModule().createFromFile(
+        IncomingFile('b.txt', Uint8List.fromList(utf8.encode('other'))),
+        nb.attachments!,
+      ))!;
+      const codec = FileCodec();
+      return commitBox(createBox(codec, Bounds(10, 10, size.width, size.height)), codec, data).withId(id).toRaw();
+    }
+
+    test('a switched-off type in the live box and in its other version counts the box once', () async {
+      final nb = make(pick: () async => dest.path);
+      await nb.load();
+      await nb.addStandaloneFolder(extra.path);
+      final a = await nb.createPage(folderPath: extra.path);
+      await nb.open(a);
+      await attach(nb);
+      final id = nb.current!.page.nodes.whereType<BoxRecord>().single.id;
+      recordVersion(nb, await otherFileVersion(nb, id));
+      await nb.setBoxType(a, FileCodec.id, false);
+      extra.deleteSync(recursive: true);
+      await nb.checkFolders();
+      final said = await nb.saveCopyElsewhere();
+      expect(said, contains("attachments folder wasn't available"));
+      expect(said, contains('1 box is'));
+    });
+
+    // A drawing box (which can be asked) whose other version can't be: the
+    // folder is gone, so only the wording can say it wasn't checked.
+    Future<String> savedWithUnaskableVersion({required bool malformed}) async {
+      final nb = make(pick: () async => dest.path);
+      await nb.load();
+      await nb.addStandaloneFolder(extra.path);
+      final a = await nb.createPage(folderPath: extra.path);
+      await nb.open(a);
+      nb.current!.insertBox(
+        BoxRecord.create(
+          id: 'draw1',
+          typeId: 'noted.drawing',
+          dataVersion: 1,
+          bounds: const Bounds(10, 10, 100, 100),
+          data: RawJson.encode(const <String, Object?>{}),
+          snapshotText: '',
+          rev: 'r',
+        ),
+      );
+      recordVersion(nb, malformed ? RawJson.trusted('{"x":1}') : await otherFileVersion(nb, 'draw1'));
+      if (!malformed) await nb.setBoxType(a, FileCodec.id, false);
+      await nb.flush();
+      extra.deleteSync(recursive: true);
+      await nb.checkFolders();
+      return nb.saveCopyElsewhere();
+    }
+
+    test('an other version of a switched-off type is counted as not checked', () async {
+      final said = await savedWithUnaskableVersion(malformed: false);
+      expect(said, contains("attachments folder wasn't available"));
+      expect(said, contains('1 box is'));
+    });
+
+    test('a malformed other version is counted as not checked', () async {
+      final said = await savedWithUnaskableVersion(malformed: true);
       expect(said, contains("attachments folder wasn't available"));
       expect(said, contains('1 box is'));
     });

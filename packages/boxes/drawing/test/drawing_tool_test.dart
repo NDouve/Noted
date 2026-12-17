@@ -261,6 +261,25 @@ void main() {
     expect(dataOf(boxes().single).strokes, hasLength(3));
   });
 
+  testWidgets('erasing every stroke keeps a box with a recorded other version', (
+    t,
+  ) async {
+    await pump(t);
+    await draw(t, [const Offset(100, 200), const Offset(400, 200)]);
+    final mine = boxes().single;
+    c.applyExternal(
+      c.page.replaceNode(
+        mine.withConflict(BoxConflict.other(node: mine.toRaw(), at: 5)),
+      ),
+    );
+    tools.select(module.eraser);
+    await t.pump();
+    await draw(t, [const Offset(250, 180), const Offset(250, 260)]);
+    final kept = boxes().single;
+    expect(kept.isConflicted, isTrue);
+    expect(dataOf(kept).strokes, isEmpty);
+  });
+
   for (final zoom in [0.3, 3.0]) {
     testWidgets('drawing at ${zoom}x stores the right page positions', (
       t,

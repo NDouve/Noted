@@ -993,6 +993,276 @@ void main() {
       expect(textAt(editor, 1, 1), '=A1*2', reason: 'the first copy no longer applies: no shifted paste into the cell');
       expect(t.takeException(), isNull);
     });
+
+    testWidgets('a superseded paste does not start another clipboard read or paste elsewhere', (t) async {
+      final c = await pump(
+        t,
+        doc([
+          table([
+            ['1', '=A1*2'],
+            ['2', '=A1*2'],
+            ['3', '=A1*2'],
+            ['4', 'plain'],
+          ]),
+        ]),
+      );
+      final editor = await edit(t, c);
+      final gate = Completer<void>();
+      var reads = 0;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') {
+          reads++;
+          await gate.future;
+          return {'text': '=A1*2'};
+        }
+        return null;
+      });
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      Node para(int r, int col) => cellAt(editor, r, col).children.first;
+      Future<void> select(int r) async {
+        editor.selection = Selection(
+          start: Position(path: para(r, 1).path),
+          end: Position(path: para(r, 1).path, offset: 5),
+        );
+        await frames(t);
+      }
+
+      await select(0);
+      await chord(t, LogicalKeyboardKey.keyC);
+      await select(1);
+      await chord(t, LogicalKeyboardKey.keyV); // waits for the clipboard
+      await select(2);
+      await chord(t, LogicalKeyboardKey.keyC); // supersedes the first copy
+      await select(3); // a different destination
+      gate.complete();
+      await frames(t);
+      expect(reads, 1, reason: 'the cancelled paste must not read the clipboard again');
+      expect(textAt(editor, 3, 1), 'plain', reason: 'the cancelled paste must not land in the newly selected cell');
+      expect(textAt(editor, 1, 1), '=A1*2');
+      expect(t.takeException(), isNull);
+    });
+
+    // A formula (row 0) is copied and pasted into row 1 with the clipboard
+    // delayed; [during] happens while the paste waits; then the clipboard
+    // answers [answer].
+    Future<({int reads, Node table, dynamic editor})> delayedPaste(
+      WidgetTester t, {
+      required Future<void> Function(EditorState editor, Future<void> Function(int row) select) during,
+      String answer = '=A1*2',
+    }) async {
+      final c = await pump(
+        t,
+        doc([
+          table([
+            ['1', '=A1*2'],
+            ['2', '=A1*2'],
+            ['3', '=A1*2'],
+            ['4', 'plain'],
+          ]),
+        ]),
+      );
+      final editor = await edit(t, c);
+      final gate = Completer<void>();
+      var reads = 0;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') {
+          reads++;
+          await gate.future;
+          return {'text': answer};
+        }
+        return null;
+      });
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      Node para(int r, int col) => cellAt(editor, r, col).children.first;
+      Future<void> select(int r) async {
+        editor.selection = Selection(
+          start: Position(path: para(r, 1).path),
+          end: Position(path: para(r, 1).path, offset: 5),
+        );
+        await frames(t);
+      }
+
+      await select(0);
+      await chord(t, LogicalKeyboardKey.keyC);
+      await select(1);
+      await chord(t, LogicalKeyboardKey.keyV); // waits for the clipboard
+      await during(editor, select);
+      gate.complete();
+      await frames(t);
+      return (reads: reads, table: editor.document.root.children.first, editor: editor);
+    }
+
+    testWidgets('a cut while a paste waits cancels the paste', (t) async {
+      final r = await delayedPaste(
+        t,
+        during: (editor, select) async {
+          await select(2);
+          await chord(t, LogicalKeyboardKey.keyX);
+          await select(3);
+        },
+      );
+      expect(r.reads, 1);
+      expect(textAt(r.editor as EditorState, 3, 1), 'plain');
+      expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
+    });
+
+    testWidgets('a row inserted while a paste waits cancels the paste', (t) async {
+      final r = await delayedPaste(
+        t,
+        during: (editor, select) async {
+          TableActions.add(editor.document.root.children.first, 4, editor, TableDirection.row);
+          await frames(t, 10);
+          await select(3);
+        },
+      );
+      expect(r.reads, 1);
+      expect(textAt(r.editor as EditorState, 3, 1), 'plain');
+      expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
+    });
+
+    testWidgets('a copy of a plain cell while a paste waits cancels the paste', (t) async {
+      final r = await delayedPaste(
+        t,
+        during: (editor, select) async {
+          await select(3);
+          await chord(t, LogicalKeyboardKey.keyC);
+        },
+      );
+      expect(r.reads, 1);
+      expect(textAt(r.editor as EditorState, 3, 1), 'plain');
+      expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
+    });
+
+    testWidgets('deleting the table while a paste waits pastes nowhere', (t) async {
+      final c = await pump(
+        t,
+        doc([
+          table([
+            ['1', '=A1*2'],
+            ['2', ''],
+          ]),
+          para('first'),
+          para('second'),
+          para('third'),
+          // The detached cell's path ([3, 0]) is a live block's child once the
+          // table is gone.
+          {
+            ...para('fourth'),
+            'children': [para('child')],
+          },
+        ]),
+      );
+      final editor = await edit(t, c);
+      final gate = Completer<void>();
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') {
+          await gate.future;
+          return {'text': '=A1*2'};
+        }
+        return null;
+      });
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      Node cellPara(int r, int col) => cellAt(editor, r, col).children.first;
+      List<String> texts() {
+        final out = <String>[];
+        void walk(Node n) {
+          out.add(n.delta?.toPlainText() ?? '');
+          n.children.forEach(walk);
+        }
+
+        editor.document.root.children.forEach(walk);
+        return out;
+      }
+
+      editor.selection = Selection(
+        start: Position(path: cellPara(0, 1).path),
+        end: Position(path: cellPara(0, 1).path, offset: 5),
+      );
+      await frames(t);
+      await chord(t, LogicalKeyboardKey.keyC);
+      editor.selection = Selection.collapsed(Position(path: cellPara(1, 1).path));
+      await frames(t);
+      await chord(t, LogicalKeyboardKey.keyV); // waits for the clipboard
+      await editor.apply(editor.transaction..deleteNode(editor.document.root.children.first));
+      await frames(t);
+      final before = texts();
+      expect(before, ['first', 'second', 'third', 'fourth', 'child']);
+      gate.complete();
+      await frames(t, 10);
+      expect(texts(), before, reason: 'no other block changed');
+      expect(t.takeException(), isNull);
+    });
+
+    // The second case is the control: with the table kept, the row delete
+    // must rewrite the formula, which shows the first case queues a rewrite.
+    for (final deleteTable in [true, false]) {
+    testWidgets(
+      deleteTable
+          ? 'deleting the table before its queued formula rewrites run changes no other block'
+          : 'control: the hand-made row delete queues the formula rewrite',
+      (t) async {
+      final c = await pump(
+        t,
+        doc([
+          table([
+            ['1', '=A1*2'],
+            ['2', '=A2*2'],
+          ]),
+          para('first'),
+          {
+            ...para('second'),
+            'children': [para('child')], // at [1, 0]: where the detached formula cell's paragraph points
+          },
+          para('third'),
+        ]),
+      );
+      final editor = await edit(t, c);
+      List<String> texts() {
+        final out = <String>[];
+        void walk(Node n) {
+          out.add(n.delta?.toPlainText() ?? '');
+          n.children.forEach(walk);
+        }
+
+        editor.document.root.children.forEach(walk);
+        return out;
+      }
+
+      final table0 = editor.document.root.children.first;
+      // Two transactions in one event: the row delete queues the rewrite of
+      // the formulas, the table delete comes before the microtask that runs it.
+      // (appflowy's own row actions apply several transactions in turn, so the
+      // row is deleted in one transaction here.)
+      final cells = [...table0.children];
+      final deleteRow = editor.transaction
+        // The cells are in column order: row 0 is cells 0 and 2.
+        ..updateNode(cells[1], {'rowPosition': 0})
+        ..updateNode(cells[3], {'rowPosition': 0})
+        ..updateNode(table0, {'rowsLen': 1})
+        // Operations apply in order and paths are taken now: last cell first.
+        ..deleteNode(cells[2])
+        ..deleteNode(cells[0]);
+      unawaited(editor.apply(deleteRow));
+      if (deleteTable) {
+        unawaited(editor.apply(editor.transaction..deleteNode(table0)));
+        expect(table0.parent, isNull);
+      }
+      await frames(t, 10);
+      if (deleteTable) {
+        expect(texts(), ['first', 'second', 'child', 'third']);
+      } else {
+        expect(textAt(editor, 0, 1), '=A1*2', reason: 'the rewrite was queued and ran');
+      }
+      expect(t.takeException(), isNull);
+    },
+    );
+    }
+
+    testWidgets('a clipboard that no longer holds the copied formula still pastes as usual', (t) async {
+      final r = await delayedPaste(t, during: (editor, select) async {}, answer: '=Z9');
+      expect(r.reads, 2, reason: 'the ordinary paste reads the clipboard itself');
+      expect(textAt(r.editor as EditorState, 1, 1), '=Z9');
+    });
   });
 }
 

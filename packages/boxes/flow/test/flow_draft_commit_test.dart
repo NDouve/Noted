@@ -129,6 +129,90 @@ void main() {
     expect(find.byKey(const ValueKey('flow-roadmap-editor')), findsNothing);
   });
 
+  // A widget outside the canvas that rebuilds on every notification, as the
+  // toolbar does: a notification while the tree unmounts asserts.
+  Widget withListener(CanvasController c, {required bool canvas}) => MaterialApp(
+    home: Scaffold(
+      body: Column(
+        children: [
+          ListenableBuilder(listenable: c, builder: (_, _) => const SizedBox.shrink()),
+          if (canvas) Expanded(child: PageCanvas(controller: c)),
+        ],
+      ),
+    ),
+  );
+
+  testWidgets('closing the page with a draft open notifies nobody while the tree unmounts (Box API 0.24)', (
+    t,
+  ) async {
+    final (c, _) = await pump(t, sampleFlow());
+    await t.pumpWidget(withListener(c, canvas: true));
+    await t.pump();
+    await doubleTap(
+      t,
+      t.getCenter(find.byKey(const ValueKey('flow-cell-a-title'))),
+    );
+    await t.enterText(
+      find.byKey(const ValueKey('flow-cell-editor')),
+      'Typed draft',
+    );
+    expect(c.hasOpenEditorCommits, isTrue);
+    // The view's dispose unregisters its commit while the tree unmounts.
+    await t.pumpWidget(withListener(c, canvas: false));
+    await t.pump();
+    expect(t.takeException(), isNull);
+    expect(c.hasOpenEditorCommits, isFalse);
+  });
+
+  Command cmd(WidgetTester t, String id) =>
+      t.state<PageCanvasState>(find.byType(PageCanvas)).commands[id]!;
+
+  testWidgets('Undo with a cell draft open undoes the draft; Redo brings it back', (t) async {
+    final (c, id) = await pump(t, sampleFlow());
+    await doubleTap(
+      t,
+      t.getCenter(find.byKey(const ValueKey('flow-cell-a-title'))),
+    );
+    await t.enterText(
+      find.byKey(const ValueKey('flow-cell-editor')),
+      'Typed draft',
+    );
+    expect(c.canUndo, isFalse);
+    expect(cmd(t, CanvasCommands.undo).enabled, isTrue);
+    expect(cmd(t, CanvasCommands.redo).enabled, isFalse);
+    await cmd(t, CanvasCommands.undo).run();
+    await t.pump();
+    expect(saved(c, id).itemsById['a']!.title, 'Design');
+    expect(cmd(t, CanvasCommands.redo).enabled, isTrue);
+    await cmd(t, CanvasCommands.redo).run();
+    await t.pump();
+    expect(saved(c, id).itemsById['a']!.title, 'Typed draft');
+  });
+
+  testWidgets('Redo is disabled while a flow editor is open and the redo history survives', (t) async {
+    final (c, id) = await pump(t, sampleFlow());
+    await doubleTap(
+      t,
+      t.getCenter(find.byKey(const ValueKey('flow-cell-a-title'))),
+    );
+    await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'First');
+    c.commitOpenEditors();
+    await t.pump();
+    await cmd(t, CanvasCommands.undo).run();
+    await t.pump();
+    expect(cmd(t, CanvasCommands.redo).enabled, isTrue);
+    await doubleTap(
+      t,
+      t.getCenter(find.byKey(const ValueKey('flow-cell-b-title'))),
+    );
+    await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'Second');
+    expect(c.hasOpenEditorCommits, isTrue);
+    expect(cmd(t, CanvasCommands.redo).enabled, isFalse);
+    expect(await cmd(t, CanvasCommands.redo).run(), isFalse);
+    expect(c.canRedo, isTrue);
+    expect(saved(c, id).itemsById['a']!.title, 'Design');
+  });
+
   testWidgets('a read-only canvas commits nothing', (t) async {
     final (c, id) = await pump(t, sampleFlow());
     await doubleTap(

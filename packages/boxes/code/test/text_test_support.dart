@@ -32,6 +32,7 @@ final class TextHarness {
   final FakeStore store;
   final TextFileModule module;
 
+  /// The canvas's device name, and (by default) this install's id.
   static const device = 'device-a';
 
   static Future<TextHarness> pump(
@@ -39,6 +40,7 @@ final class TextHarness {
     required FakeStore store,
     required TextFileData data,
     String? deviceName = device,
+    String? owner = device,
     bool settle = true,
     Set<String> disallowed = const {},
     Map<String, Object?>? raw,
@@ -46,7 +48,7 @@ final class TextHarness {
     t.view.physicalSize = const Size(1000, 700);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    final module = TextFileModule();
+    final module = TextFileModule(draftOwner: () => owner);
     // [raw]: the box's data JSON as another writer may have left it.
     final box = raw == null
         ? commitBox(createBox(textCodec, const Bounds(40, 40, 520, 320)), textCodec, data)

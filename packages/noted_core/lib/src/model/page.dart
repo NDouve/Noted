@@ -202,6 +202,10 @@ final class BoxRecord extends CanvasNode {
     }
   }
 
+  /// Whether the box carries any recorded `conflicts` field, readable or not
+  /// (a newer format's entry too). Such a box is never removed automatically.
+  bool get hasRecordedConflicts => noted.containsKey('conflicts');
+
   /// Whether a merge left another version of this box unresolved.
   bool get isConflicted => noted.containsKey('conflicts') && conflicts.isNotEmpty;
 

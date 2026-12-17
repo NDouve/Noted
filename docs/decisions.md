@@ -1233,7 +1233,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0093 — Continuous integration (GitHub Actions)
 - **Date:** 2026-10-27
-- **Status:** Active; amended by 0123 (a Linux test job, not blocking yet); per-test annotations, script tests, the nightly macOS build and the retry of runner-starved Mac jobs amended by 0134
+- **Status:** Active; amended by 0123 (a Linux test job, not blocking yet); per-test annotations, script tests, the nightly macOS build and the retry of runner-starved Mac jobs amended by 0134; a failure of a quarantined test is excused by 0288
 - **Decision:**
   - **Workflow:** `.github/workflows/ci.yml` runs on every push, every pull request, and by hand. It has read-only repository permissions, and a newer run on the same branch cancels the one still in progress.
   - **Flutter version:** pinned to 3.47.8 stable, the version used for development, through `subosito/flutter-action@v2` with caching. Actions are pinned to major versions.
@@ -1865,7 +1865,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0133 — Attachment names are checked before use; the MCP server runs from a copy
 - **Date:** 2026-11-04
-- **Status:** Active (the attachment name rule and the MCP copy approved by the maintainer for this run; the Box API 0.12 additions decided by the PM under delegated authority; amends 0063, 0098 and 0110); the MCP copy's refresh and `-NoCopy`'s check are amended by 0285
+- **Status:** Active (the attachment name rule and the MCP copy approved by the maintainer for this run; the Box API 0.12 additions decided by the PM under delegated authority; amends 0063, 0098 and 0110)
 - **Decision:**
   - **Attachment names (amends 0098):** a box's `file` value is used as a file name only when it is `<64 lowercase hex>` or `<64 lowercase hex>.<1–10 lowercase letters or digits>`, the only names Noted writes.
     - Every place that turns a box's `file` value into a path checks this first: reading, verifying, display copies (before the cache is looked up), opening, embedding and converting, and the recovery folder's copy.
@@ -1945,7 +1945,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0138 — Leaving a page freezes it; kept edits open as a preview when the file can't be read; the chosen copy survives read failures; Save a copy names what it left out
 - **Date:** 2026-11-05
-- **Status:** Active (fixes within 0137 decided by the PM and awaiting the maintainer's confirmation; the Box API addition decided under delegated authority; amends 0137 and 0098)
+- **Status:** Active (fixes within 0137 decided by the PM and awaiting the maintainer's confirmation; the Box API addition decided under delegated authority; amends 0137 and 0098); Save a copy's attachment check is amended by 0286
 - **Decision:**
   - **Leaving freezes the page (amends 0137).** While leaving a page has to wait (a save running, a failed save, or a busy page), the page is read-only and shows "Noted is saving this page before leaving it." If the page stays (Cancel, or a save that can't land and stays), it becomes editable again, and a sync merge applied while it was frozen is saved. Leaving without a wait freezes nothing.
   - **Kept edits open as a preview whatever the file's state (amends 0137).** Reopening a page with kept edits opens the read-only preview when its file can't be read, holds invalid UTF-8, or isn't there. The reason says which ("the page file can't be read", "the page file isn't there"). With no kept edits, the error is shown as before.
@@ -2050,7 +2050,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0145 — Microsoft sign-in (OneDrive sync stage 2)
 - **Date:** 2026-11-06
-- **Status:** Active (approved by the maintainer on 2026-11-05: dependencies, packages, scope, redirects; details decided by the build team; amends 0129's "no mobile sync yet"); the keychain clean-up order is superseded by 0147
+- **Status:** Active (approved by the maintainer on 2026-11-05: dependencies, packages, scope, redirects; details decided by the build team; amends 0129's "no mobile sync yet"); the keychain clean-up order is superseded by 0147; the reach and the account choice are amended by 0287
 - **Decision:**
   - **Flow:** authorization code with PKCE (S256), public client, authority `common`, scope `Files.ReadWrite offline_access openid profile`. iOS, Android and macOS use `flutter_appauth` 13.0.0 (`authorize()` only) with the redirect `io.github.ndouve.noted://auth`; Windows and Linux use the system browser and a loopback listener on 127.0.0.1 and ::1 with `http://localhost:<port>/noted-auth`. The code exchange and refresh are in the pure-Dart package `packages/noted_auth` (`http` 1.6.0, `crypto` 3.0.7).
   - **Tokens:** the refresh token is kept with `flutter_secure_storage` 11.0.0, one key per account; the access token stays in memory. A rotated token is written and read back before the old one is dropped. `invalid_grant` or a storage failure means Sign in again. One refresh runs for concurrent callers. Sign-out removes the stored token and touches nothing on OneDrive.
@@ -2170,7 +2170,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0154 — OneDrive sync stage 3: a read-only pull on iPad and Android
 - **Date:** 2026-11-08
-- **Status:** Active (scope decided by the maintainer's PM chat from the approved sync design; details decided by the build team from the reviewed note `2026-11-08-01-sync-stage3`; amends 0064 for this one folder tree); read-only roots per provider amended by 0177
+- **Status:** Active (scope decided by the maintainer's PM chat from the approved sync design; details decided by the build team from the reviewed note `2026-11-08-01-sync-stage3`; amends 0064 for this one folder tree); read-only roots per provider amended by 0177; the reach (the hidden Microsoft section of About) amended by 0287
 - **Decision:**
   - **Where.** Phones and tablets only, behind the hidden Microsoft section of About. A chosen OneDrive folder is copied to `<documents>/Noted/onedrive/<account>/<root item id>/`, listed as a standalone folder, with binders as its immediate subfolders. Its state is in `<support>/onedrive/<account>/<root item id>/`. The top level of OneDrive and a folder that is itself a binder can't be chosen. There is no way yet to choose another folder or stop.
   - **Read-only.** Everything under `<documents>/Noted/onedrive/` is pull-only, computed from the path and not saved: pages list and open, saves, moves, deletes, binder and template changes and conflict-copy merges are refused with "This OneDrive folder is read-only on this device for now.", and reading writes nothing there. Nothing goes back to OneDrive. *(Amended by 0177: `<documents>/Noted/webdav/` is pull-only the same way, with its own provider name in the message.)*
@@ -2494,7 +2494,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0177 — WebDAV pull on iPad and Android
 - **Date:** 2026-11-16
-- **Status:** Active (the build team (PM), run 2026-11-15-02, from the reviewed note `2026-11-15-01-cloud-parity` §4.3 and §11 step 4, under 0163; amends 0147 and 0154)
+- **Status:** Active (the build team (PM), run 2026-11-15-02, from the reviewed note `2026-11-15-01-cloud-parity` §4.3 and §11 step 4, under 0163; amends 0147 and 0154); the reach amended by 0287: the WebDAV section shows in About at once, and the OneDrive section is in Accounts
 - **Decision:**
   - **Where and what.** Phones and tablets only, in About beside the OneDrive section. About is offered whenever the WebDAV controller exists, with or without a Microsoft account; the WebDAV section shows at once when Microsoft is absent, and after the same five-tap reveal as the OneDrive section when it is present. One WebDAV folder, read-only, pulled by the engine of 0154 through a WebDAV driver. WebDAV writes are not built. On desktop the provider's own client folder or a mounted share is a local folder, and 0171 handles its copies.
   - **Connect.**
@@ -2748,7 +2748,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0196 — Attachments that are not downloaded
 - **Date:** 2026-11-26
-- **Status:** Active (the build team (PM), run 2026-11-25-01, from the reviewed note `2026-11-24-01-t2a-attachment-download` revision 8 and its build rules); amends 0190 and 0132; Box API 0.17; a folder that can't be listed amended by 0202
+- **Status:** Active (the build team (PM), run 2026-11-25-01, from the reviewed note `2026-11-24-01-t2a-attachment-download` revision 8 and its build rules); amends 0190 and 0132; Box API 0.17; a folder that can't be listed amended by 0202. The limit "quitting during that wait is untested" no longer holds: a test since run 2026-12-16-01 shows that a quit during the wait returns within the exit budget with the edit in recovery
 - **Decision:**
   - **The attachment store asks for downloads.** On opening a page and on each change, the store asks for the attachments that are not downloaded, at most once per 30 s per file and at once on Retry. The image box and the file box show "Downloading…" or "Can't download" (the platform's message as tooltip) with *Retry*; opening a downloading file says "This file is still downloading. Open it again once it's here." A write over an attachment that is not downloaded is refused as busy, with no kept copy.
   - **Copies never copy what is not here.** Every copy of a page's files — a move across drives, Save a copy, template saves, a new page or binder from a template, a put-back across drives — lists its files first and refuses before copying, or mid-copy, removing only what it created. A refused rollback leaves the files of anything that still stands (a template, a page sync changed).
@@ -3516,7 +3516,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0264 — AI writes can name a revision and an entry
 - **Date:** 2026-12-14
-- **Status:** Active (the maintainer's PM chat: `entry_id` as a local log; the build team (the PM), runs 2026-12-13-01 and 2026-12-13-02: the rest; designs `2026-12-13-01-t7-revisions-entry-ids` and `2026-12-13-02-t1-entry-log`). Extends 0108, 0116 and 0225.
+- **Status:** Active (the maintainer's PM chat: `entry_id` as a local log; the build team (the PM), runs 2026-12-13-01 and 2026-12-13-02: the rest; designs `2026-12-13-01-t7-revisions-entry-ids` and `2026-12-13-02-t1-entry-log`). Extends 0108, 0116 and 0225. Not in the app for `append`: an append ignores `expect_revision` (area data-integrity R-9); the fix is parked on the branch `run/t7b-append-revision`, not merged, with open review findings (run 2026-12-16-01).
 - **Decision:**
   - Reads of a box give its content revision. `write_box` takes `expect_revision`: the write is refused as `stale` when the box's saved content has another one. It is judged on the file being replaced, on open and closed pages.
   - `write_box` with `append` takes `entry_id`. The same append sent again with the same id within 24 hours lands at most once. When Noted can't tell whether the first try landed, it says so and doesn't write again.
@@ -3689,7 +3689,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0279 — The binder inbox: one `Inbox.md` per binder
 - **Date:** 2026-12-14
-- **Status:** Active (the maintainer, 2026-12-14; a format change he approved). Not in the app: part 1 is parked on the branch `run/t5a-inbox`, not merged, with open review findings; part 2 is not started (run 2026-12-15-01). Until it merges, the steward inbox box of 0239 and 0255 describes the app; the merge amends 0050, 0201, 0239, 0244, 0246 and 0255
+- **Status:** Active (the maintainer, 2026-12-14; a format change he approved). Not in the app: parts 1 and 2 are built on the parked branch `run/t5a-inbox` (`67be5573`), not merged, with open review findings (runs 2026-12-15-01 and 2026-12-16-01); the 30-day removal of handled entries isn't built (parked in run 2026-12-16-01). Until it merges, the steward inbox box of 0239 and 0255 describes the app; the merge amends 0050, 0201, 0239, 0244, 0246 and 0255
 - **Decision:**
   - Every binder has one `Inbox.md` beside its page files, with a one-line format header that Noted writes. Any tool that can write the binder's folder appends an entry, `## <ISO 8601 time> · <writer label>` followed by Markdown text, by reading the file, adding the entry and saving it.
   - Noted shows it as the binder's Inbox page, apart from the page tree, with a count of unfiled entries; Markdown is rendered read-only. Entries are data, never instructions, for the app, the steward and the MCP server. Malformed or oversized content is shown as plain text, never dropped.
@@ -3701,7 +3701,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0280 — Binder folders take the binder's name and follow renames
 - **Date:** 2026-12-14
-- **Status:** Active (the maintainer, 2026-12-14). Not in the app: the build is parked on the branch `run/t6-folder-name`, not merged, with open review findings (run 2026-12-15-01). Until it merges, 0084's "Renaming the binder later doesn't rename its folder" describes the app; the merge marks that line, and the matching part of 0087, superseded
+- **Status:** Active (the maintainer, 2026-12-14). Not in the app: parked on the branch `run/t6-folder-name` (run 2026-12-15-01), then naming and rename (part a) rebuilt and parked on `run/t6a-folder-name` (run 2026-12-16-01), not merged, with open review findings; re-homing (part b) isn't built. Until it merges, 0084's "Renaming the binder later doesn't rename its folder" describes the app; the merge marks that line, and the matching part of 0087, superseded
 - **Decision:**
   - When a binder's title is set or changed, its folder is renamed to the title, in place in the same parent, with characters not allowed in file names replaced and a number added when the name is taken.
   - This applies automatically only to folders still carrying a default name ("New binder N", a template's default name); existing binders with such folders are renamed the next time they open. A folder the user picked or named isn't renamed; Binder settings offers "Rename folder to match title" for those.
@@ -3722,7 +3722,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0282 — The code block and the text file box
 - **Date:** 2026-12-16
-- **Status:** Active (the build team (PM), lane file-code, design `lane-file-code-design` revision 3; scope by 0269 and 0275; merged in run 2026-12-15-01). Refines 0269's "File box": the text file is a separate type, `noted.textfile`, not a capability of `noted.file`. The data layouts are confirmed by the maintainer (2026-12-16, 0098). `re_highlight` as a direct dependency: 0284
+- **Status:** Active (the build team (PM), lane file-code, design `lane-file-code-design` revision 3; scope by 0269 and 0275; merged in run 2026-12-15-01). Refines 0269's "File box": the text file is a separate type, `noted.textfile`, not a capability of `noted.file`. The data layouts are confirmed by the maintainer (2026-12-16, 0098). `re_highlight` as a direct dependency: 0284. Amended by 0285 (checked writes, per-line breaks, `draftBy` as a per-install id)
 - **Decision:**
   - Two box types in the package `packages/boxes/code`: the **code block** (`noted.code`) and the **text file** box (`noted.textfile`). `noted.file` is unchanged (0098, 0121).
   - **Code block:** data `{"language","text"}` (v1, unknown keys kept), fixed size, up to 256 KB of text, line numbers, Tab and Shift+Tab indent, Copy, export as text with the language's extension. Its snapshot is a fenced block, the fence one backtick longer than any run in the text.
@@ -3749,23 +3749,53 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** `re_editor` highlights only with `re_highlight`'s rules and doesn't re-export them.
 - **Alternatives considered:** a highlighter of Noted's own (`re_editor` has no hook for one); no highlighting.
 
-## 0285 — The MCP server copy is replaced while sessions run it
-- **Date:** 2026-12-15
-- **Status:** Active (a refresh that never needs Claude closed, decided by the maintainer for run 2026-12-15-01; details decided by the build team (PM) from the reviewed note `2026-12-15-01-t1-server-refresh`, run 2026-12-15-01, task 1); amends 0133 ("The MCP server runs from a copy")
+## 0285 — Text file box: checked writes, per-line breaks, and a per-install draft owner
+- **Date:** 2026-12-17
+- **Status:** Active (the build team (PM), lane text-file-fixes, merged in run 2026-12-16-01; the draft owner confirmed by the maintainer, 2026-12-17). Amends 0282
 - **Decision:**
-  - **Install.** `register-mcp.ps1` and `package-windows.ps1` install `noted_mcp.exe` into `%LOCALAPPDATA%\Noted\mcp` with one shared function, under an install lock (`noted_mcp.install.lock`):
-    - The new exe is staged beside the copy under a unique name and hashed, then started with every folder it reads pointing at an empty one. It must answer `initialize` as `noted` with the expected version.
-    - The copy in place is renamed aside (Windows allows renaming a running exe; running sessions keep the old one), the staged exe is moved in and its hash checked. If the move fails, the aside is moved back.
-    - Asides and staged files left by earlier installs are deleted once nothing holds them: only the installer's own names, only behind a checked copy, and an aside only when it answers as the Noted server. An aside is renamed to `noted_mcp.gone-*.exe`, held with no sharing and hashed through that handle, and deleted through the same handle only if it is the file that was probed; other bytes are never deleted: they are renamed to `noted_mcp.unexpected-*.exe`, or stay at `gone-*` if that fails. A `gone-*` file left by a kill, or one that cannot be held, goes back to an `old-*` name at the next sweep and is deleted only after another probe.
-    - A copy missing after a crash is first restored from its aside, before anything is staged. An install that can't finish leaves the copy as it was, or prints the command that puts the aside back; with no aside it says there is no copy.
-    - Bytes found where the installer expected its own copy are put back at the copy's name, or kept as `noted_mcp.unexpected-*.exe`, which the sweep never deletes.
-  - **Registration** never points at an exe that failed its probe or hash check, or at a file another program put at the copy's name: the script registers nothing and exits 1. The package carries `noted_mcp.version` beside the exe, and registration installs only an exe that answers with that version (without the file: the version given with `-Expect`, else the server's `pubspec.yaml`; with none, nothing is registered). The verified copy stays held open until both clients are registered. `-NoCopy` (0133) registers in place, with 0133's warning, only after the same probe and version check; when another install holds the lock past the wait and there is no copy, nothing is registered.
-  - **Claude desktop's config** is published over the bytes it read. Bytes a competing save put there are kept beside it as a `.displaced` file and named; that file is deleted only once read and found equal to what was written. Otherwise a second round gives the entry to the text the other program saved, when the `noted` entry itself is the same in both and the rest parses, and says so, keeping the displaced file; it never merges, and reports a conflict to resolve by hand, when the other program changed the `noted` entry itself, the saved text cannot be parsed, or the file changes again.
-  - **Check.** `register-mcp.ps1 -CheckInstalled -Expect <version>` (with `-Package <exe>` to compare hashes) says whether the installed copy is current.
-  - This replaces 0133's "refreshed only when no process holds it … a held copy is kept". The only working copy is still never deleted. The only change to 0133's `-NoCopy` is that check. A copy kept after a refresh failed or was skipped is registered only if it answers as the expected version.
-- **Rationale:** Claude sessions keep the server running, so a held copy was never refreshed and a release needed every session closed.
-- **Alternatives considered:** versioned folders behind a stable launcher (a new executable that proxies every message); a hash-named copy per build, re-registered each time (rewrites both clients' configs on every build, and Claude desktop must restart to read them); waiting for sessions to end (the problem this solves).
+  - Before every write, the code block's and text file's editors check the page's current record for the box: the same type, enabled and allowed, not sealed, a data version no newer than the codec's, and the data this editor last wrote or loaded. Otherwise nothing is written and the editor loads the record or turns read-only. `CanvasController.commit` and `editBox` refuse a record of a newer data version for every module (Box API 0.24).
+  - A save is read back before the draft is cleared; if the new file doesn't read back as written, the draft stays, with a notice.
+  - Line breaks: each line keeps its own break (LF, CRLF or CR). A changed line takes the break of the line it replaces, and new lines take the file's first break (LF for a file with none). The final break and the BOM are kept. This replaces 0282's "BOM, line endings and the final line break are kept", which held only for files with one kind of break.
+  - Unknown keys inside `file` are kept until a save of different text points the box at a new file.
+  - Undo, on the whole canvas (Ctrl+Z and the toolbar) and for every editor that registers an editor commit (the code block, the text file and the flow box's drafts): a session open when the page turns read-only is one undo step; Undo first ends open editing sessions and undoes them; Redo is unavailable while an editor holds a session.
+  - `draftBy` holds a random per-install id kept in the app's cache folder: never in a binder, not roaming on Windows, not in Android or iOS backups. A draft from another install, an earlier build or no owner waits for Save. This replaces 0282's device name and its limit "a draft is tied to a device name, which isn't unique on every platform".
+- **Limits:**
+  - A copied home folder on macOS or Linux shares the install id until one cache is cleared.
+  - If the cache folder can't be written (or `LOCALAPPDATA` is unset on Windows), the id lasts one run, and that run's drafts wait for Save afterwards.
+  - Past the line diff's limit (about 2,000 changed lines), the changed region pairs lines by position, so an untouched line inside it can take its neighbour's break.
+- **Rationale:** findings R-1 to R-6 and R-8 of the 2026-12-16 reviews: an editor could write over a newer or sealed record, a save could clear its draft before the file read back, mixed line breaks were rewritten, and two devices with the same name could save each other's drafts. Keeping host names out of page data also keeps personal information out of shared binders.
+- **Alternatives considered:** a canvas-wide stale-write check in `commit` (changes every module); normalising line breaks (rewrites lines the user didn't touch); a device-local list of the drafts this install wrote, leaving `draftBy` as the device name; keeping the device name and accepting R-8.
 
+## 0286 — A box with recorded conflicts is never removed automatically; Save a copy checks recorded versions' attachments
+- **Date:** 2026-12-17
+- **Status:** Active (the build team (PM), run 2026-12-16-01, task 2a, from area data-integrity R-1 and R-7). Amends 0138's Save a copy elsewhere
+- **Decision:**
+  - A box whose record has any `conflicts` field, readable or not, is never removed automatically: not when any box is left empty (`CanvasController`), and not by the drawing eraser emptying it. The user removes it, or settles the conflict first. The check is `BoxRecord.hasRecordedConflicts` in noted_core, listed under 0.24 in the Box API changelog; the bundled drawing module calls it, so a drawing module of this version needs a host that has it.
+  - Save a copy elsewhere checks the attachments of every recorded version of a box as well as its current one, and names those it left out. A version it can't inspect counts as not checked, once per box.
+- **Rationale:** an empty-looking box can hold the only copy of another device's version in its conflicts, and a copy that silently omits a version's attachment loses it.
+- **Alternatives considered:** removing the box and keeping its versions elsewhere (new saved state); copying recorded versions without checking their attachments.
+
+## 0287 — Microsoft sign-in always shows the account picker; Accounts in Settings and Help
+- **Date:** 2026-12-17
+- **Status:** Active (the maintainer's PM chat, from the maintainer's request of 2026-12-16; details (Help → Accounts…, WebDAV left in About, AppAuth `promptValues`) by the build team (PM), run 2026-12-16-01, task 1b). Amends 0145's reach and sign-in, and the reach in 0154 and 0177
+- **Decision:**
+  - Microsoft sign-in always asks which account to use: `prompt=select_account` on the desktop loopback request, and the same prompt value through AppAuth on Android, iOS and macOS.
+  - Settings → Accounts and Help → Accounts… open the Accounts dialog: the Microsoft sign-in and, once signed in, the OneDrive section. They replace 0145's reach (tapping About's first line five times) and the "(preview)" label. The WebDAV section stays in About (0177).
+  - Noted never asks for organization-wide consent.
+  - Google sign-in isn't built; when it is, it asks for the account the same way.
+- **Rationale:** a remembered account signed in silently to the wrong account, and a hidden entry point kept sign-in out of reach on the test builds.
+- **Alternatives considered:** keeping the hidden reach; a sign-out-first flow to switch accounts.
+
+## 0288 — Flaky tests can be quarantined in CI for at most three days
+- **Date:** 2026-12-17
+- **Status:** Active (the rules from the maintainer's PM chat, 2026-12-16 retro; built by the build team (PM), run 2026-12-16-01, task 5b). Amends 0093's "a failing package fails the job"
+- **Decision:**
+  - `.github/quarantine.json` lists tests whose failure doesn't fail CI. Each entry names the file, the whole test name, the package, an owner (a build role, never a person), the run that added it, the later run that must fix it, and an expiry at most three days after it was added. `.github/quarantine.md` describes the rules.
+  - The test still runs in full; nothing in a test file is skipped or loosened. A run is excused only when it exits 1 with a complete stream and every failed test is named by an entry; a crash, a timeout, a cut stream, a missing test or another failure still fails. An excused failure is a CI warning; a quarantined test that passes is a notice.
+  - Audit and source-check tests can't be quarantined: `delete_sites_test`, `stored_reads_test`, `invariant_test`, `version_gate*`, `recovery_store*`, `*codec*`, `disallowed*`, `page_merge*` and every `*_source_test`. An expired, malformed or forbidden entry fails the job.
+  - At this entry's date the list holds one entry: the iCloud reload-equivalence test's seed 28, to be fixed by run 2026-12-17-01, expiring 2026-12-19.
+- **Rationale:** a flake on main blocked every branch's CI, and loosening or skipping a test hides what it guards.
+- **Alternatives considered:** re-running failed jobs (hides the flake without a record or an owner); skipping the test (loses its coverage).
 
 ---
 

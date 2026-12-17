@@ -297,6 +297,7 @@ final List<Site> renameSites = [
     _ownTemp,
   ),
   ('app/lib/src/app_commands.dart', 'invoke: () => a.rename(p),', 1, _rename),
+  ('app/lib/src/install_id.dart', 'tmp.renameSync(file.path);', 1, _ownTemp),
   ('app/lib/src/app_settings.dart', 'tmp.renameSync(f.path);', 1, _ownTemp),
   (
     'app/lib/src/menu_bar.dart',
@@ -535,6 +536,8 @@ const List<Site> writeSites = [
   ('app/lib/src/onedrive_sync.dart', 'await tmp.writeAsString(jsonEncode(root.toJson()), flush: true);', 1, _appTemp),
   ('app/lib/src/page_attachments.dart', 'await dir.create(recursive: true);', 1, '$_outsideMark: a folder in the system temp, for opening an embedded file'),
   ('app/lib/src/page_attachments.dart', 'await file.writeAsBytes(bytes, flush: true);', 1, '$_outsideMark: a copy in the system temp, for opening an embedded file'),
+  ('app/lib/src/install_id.dart', 'dir.createSync(recursive: true);', 1, _appState),
+  ('app/lib/src/install_id.dart', 'final out = tmp.openSync(mode: FileMode.write);', 1, _appState),
   ('app/lib/src/recovery_lock.dart', 'file.parent.createSync(recursive: true);', 1, _appState),
   ('app/lib/src/recovery_lock.dart', 'raf = file.openSync(mode: FileMode.append);', 1, _appState),
   ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(text, flush: true);', 2, _appState),

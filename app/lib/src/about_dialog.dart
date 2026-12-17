@@ -14,35 +14,18 @@ import 'onedrive_sync.dart' show OneDriveScope;
 import 'webdav_section.dart';
 import 'webdav_sync.dart' show WebDavScope;
 
-/// Taps on the about line that uncover the Microsoft account entry.
-const int aboutTapsToReveal = 5;
+/// "About Noted". Offered in a build that has a client id or a WebDAV
+/// controller (the WebDAV section lives here).
+Future<void> showAboutNoted(BuildContext context) =>
+    showDialog<void>(context: context, builder: (context) => const AboutNotedDialog());
 
-/// "About Noted", with the preview Microsoft sign-in hidden behind five taps
-/// on the first line. Offered in a build that has a client id, or a WebDAV
-/// controller (the WebDAV section then shows without the reveal if Microsoft
-/// is absent).
-Future<void> showAboutNoted(BuildContext context, MicrosoftAccount? microsoft) =>
-    showDialog<void>(
-      context: context,
-      builder: (context) => AboutNotedDialog(microsoft: microsoft),
-    );
+/// Settings, Accounts: the Microsoft sign-in and, once signed in, the OneDrive
+/// section. Google sign-in has no UI in this build.
+Future<void> showAccounts(BuildContext context, MicrosoftAccount microsoft) =>
+    showDialog<void>(context: context, builder: (context) => AccountsDialog(microsoft: microsoft));
 
-class AboutNotedDialog extends StatefulWidget {
-  const AboutNotedDialog({super.key, required this.microsoft});
-
-  /// Null in a build without a client id: only the WebDAV section can show.
-  final MicrosoftAccount? microsoft;
-
-  @override
-  State<AboutNotedDialog> createState() => _AboutNotedDialogState();
-}
-
-class _AboutNotedDialogState extends State<AboutNotedDialog> {
-  int _taps = 0;
-
-  void _tap() {
-    if (++_taps >= aboutTapsToReveal) widget.microsoft?.reveal();
-  }
+class AboutNotedDialog extends StatelessWidget {
+  const AboutNotedDialog({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -51,32 +34,19 @@ class _AboutNotedDialogState extends State<AboutNotedDialog> {
       title: const Text('About Noted'),
       content: SizedBox(
         width: 380,
-        child: ListenableBuilder(
-          listenable: Listenable.merge([?widget.microsoft]),
-          builder: (context, _) => SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                GestureDetector(
-                  key: const ValueKey('about-line'),
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _tap,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Text(
-                      'Noted, an open-source notebook',
-                      style: text.bodyMedium,
-                    ),
-                  ),
-                ),
-                if (widget.microsoft?.revealed ?? false)
-                  _MicrosoftSection(microsoft: widget.microsoft!),
-                // Mobile builds only: the controller is null elsewhere.
-                if (WebDavScope.maybeOf(context) != null && (widget.microsoft?.revealed ?? true))
-                  WebDavSection(sync: WebDavScope.maybeOf(context)!),
-              ],
-            ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                key: const ValueKey('about-line'),
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text('Noted, an open-source notebook', style: text.bodyMedium),
+              ),
+              // Mobile builds only: the controller is null elsewhere.
+              if (WebDavScope.maybeOf(context) != null) WebDavSection(sync: WebDavScope.maybeOf(context)!),
+            ],
           ),
         ),
       ),
@@ -91,8 +61,36 @@ class _AboutNotedDialogState extends State<AboutNotedDialog> {
   }
 }
 
-class _MicrosoftSection extends StatelessWidget {
-  const _MicrosoftSection({required this.microsoft});
+class AccountsDialog extends StatelessWidget {
+  const AccountsDialog({super.key, required this.microsoft});
+
+  final MicrosoftAccount microsoft;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      key: const ValueKey('accounts-dialog'),
+      title: const Text('Accounts'),
+      content: SizedBox(
+        width: 380,
+        child: ListenableBuilder(
+          listenable: microsoft,
+          builder: (context, _) => SingleChildScrollView(child: MicrosoftSection(microsoft: microsoft)),
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey('accounts-close'),
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Close'),
+        ),
+      ],
+    );
+  }
+}
+
+class MicrosoftSection extends StatelessWidget {
+  const MicrosoftSection({super.key, required this.microsoft});
   final MicrosoftAccount microsoft;
 
   @override
@@ -102,8 +100,7 @@ class _MicrosoftSection extends StatelessWidget {
     final state = microsoft.state;
     final status = switch (state) {
       AuthState.signedOut => 'Signed out',
-      AuthState.signedIn =>
-        'Signed in as ${microsoft.displayName ?? 'your Microsoft account'}',
+      AuthState.signedIn => 'Signed in as ${microsoft.displayName ?? 'your Microsoft account'}',
       AuthState.signInAgain => 'Session expired',
     };
     final busy = microsoft.busy;
@@ -111,15 +108,12 @@ class _MicrosoftSection extends StatelessWidget {
       key: const ValueKey('ms-section'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Divider(),
-        Text('Microsoft account (preview)', style: theme.textTheme.titleSmall),
+        Text('Microsoft account', style: theme.textTheme.titleSmall),
         SizedBox(height: m.space1),
         Text(
           busy ? 'Waiting for the browser…' : status,
           key: const ValueKey('ms-status'),
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
+          style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
         ),
         if (state == AuthState.signInAgain && !busy)
           Padding(
@@ -127,9 +121,7 @@ class _MicrosoftSection extends StatelessWidget {
             child: Text(
               'Microsoft needs you to sign in again.',
               key: const ValueKey('ms-sign-in-again-note'),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
             ),
           ),
         if (microsoft.error != null)
@@ -138,9 +130,7 @@ class _MicrosoftSection extends StatelessWidget {
             child: Text(
               microsoft.error!,
               key: const ValueKey('ms-error'),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.error,
-              ),
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
             ),
           ),
         SizedBox(height: m.space3),
@@ -150,9 +140,7 @@ class _MicrosoftSection extends StatelessWidget {
               FilledButton(
                 key: const ValueKey('ms-sign-in'),
                 onPressed: busy ? null : () => unawaited(microsoft.signIn()),
-                child: Text(
-                  state == AuthState.signInAgain ? 'Sign in again' : 'Sign in',
-                ),
+                child: Text(state == AuthState.signInAgain ? 'Sign in again' : 'Sign in'),
               ),
             if (state != AuthState.signedOut) ...[
               if (state != AuthState.signedIn) SizedBox(width: m.space2),

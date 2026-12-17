@@ -6,7 +6,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 
-import 'package:flutter/material.dart' show Color, Icons, StatefulElement, Text, TextButton, Theme, ValueKey;
+import 'package:flutter/material.dart' show Color, Icons, SizedBox, StatefulElement, Text, TextButton, Theme, ValueKey;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
@@ -161,7 +161,7 @@ void main() {
       final h = await TextHarness.pump(t, store: store, data: data);
       expect(store.puts, 1);
       expect(h.saved.draft, 'theirs');
-      expect(find.text('Unsaved text from another device'), findsOneWidget);
+      expect(find.text('Unsaved text from another device or an earlier version'), findsOneWidget);
       await t.tap(find.widgetWithText(TextButton, 'Save'));
       await h.settle(t);
       expect(store.puts, 2);
@@ -180,7 +180,7 @@ void main() {
       await h.focusEditor(t);
       await h.type(t, 'x');
       expect(h.saved.draftBy, TextHarness.device);
-      expect(find.text('Unsaved text from another device'), findsNothing);
+      expect(find.text('Unsaved text from another device or an earlier version'), findsNothing);
     });
 
     codeTest('a draft whose file is still syncing waits, and saves when the file arrives', (t) async {
@@ -224,29 +224,93 @@ void main() {
       expect(h.saved.draftBy, 'device-b');
     });
 
-    codeTest('a controller with no device name: a draft with no owner is its own, saved on load', (t) async {
+    codeTest('no owner known: a draft with no owner waits for Save, with the neutral notice', (t) async {
+      final store = FakeStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(t, store: store, data: base.copyWith(draft: 'start edited'), owner: null);
+      expect(store.puts, 1, reason: 'two nulls are not a match');
+      expect(h.saved.draft, 'start edited');
+      expect(find.text('Unsaved text from another device or an earlier version'), findsOneWidget);
+    });
+
+    codeTest('no owner known: typing writes no draftBy and never saves by itself', (t) async {
+      final store = FakeStore();
+      final h = await TextHarness.pump(t, store: store, data: await textData(store, 'start'), owner: null);
+      await h.focusEditor(t);
+      await h.type(t, 'x');
+      await h.blur(t);
+      expect(h.saved.draft, contains('x'));
+      expect(h.saved.draftBy, isNull);
+      expect(store.puts, 1);
+    });
+
+    codeTest('typing over a draft another writer left replaces draftBy; with no owner it is dropped', (t) async {
       final store = FakeStore();
       final base = await textData(store, 'start');
       final h = await TextHarness.pump(
         t,
         store: store,
-        data: base.copyWith(draft: 'start edited'),
-        deviceName: null,
+        data: base.copyWith(draft: 'theirs', draftBy: 'device-b'),
+        owner: null,
       );
-      expect(store.puts, 2, reason: 'no owner equals no device name: mine');
-      expect(h.saved.draft, isNull);
-    });
-
-    codeTest('a controller with no device name: typing writes no owner', (t) async {
-      final store = FakeStore();
-      final h = await TextHarness.pump(t, store: store, data: await textData(store, 'start'), deviceName: null);
       await h.focusEditor(t);
       await h.type(t, 'x');
-      expect(h.saved.draft, contains('x'));
-      expect(h.saved.draftBy, isNull);
+      expect(h.saved.draftBy, isNull, reason: 'never kept from another writer');
     });
 
-    codeTest('a draft whose file is damaged waits and says why', (t) async {
+    codeTest('two installs with the same device name: one\'s draft waits for Save on the other', (t) async {
+      final store = FakeStore();
+      final base = await textData(store, 'start');
+      final a = 'a' * 32;
+      final b = 'b' * 32;
+      final h = await TextHarness.pump(t, store: store, data: base, owner: a, deviceName: 'same-name');
+      await h.focusEditor(t);
+      await h.type(t, 'x');
+      final left = h.saved;
+      expect(left.draftBy, a);
+      await t.pumpWidget(const SizedBox());
+      final other = await TextHarness.pump(t, store: store, data: left, owner: b, deviceName: 'same-name');
+      expect(store.puts, 1, reason: 'the other install does not save it');
+      expect(other.saved.draft, left.draft);
+      expect(find.text('Unsaved text from another device or an earlier version'), findsOneWidget);
+      await t.tap(find.widgetWithText(TextButton, 'Save'));
+      await other.settle(t);
+      expect(other.saved.draft, isNull);
+      expect(store.puts, 2);
+    });
+
+    codeTest('an old draft whose draftBy is this computer\'s device name waits, with the neutral notice', (t) async {
+      final store = FakeStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(
+        t,
+        store: store,
+        data: base.copyWith(draft: 'old', draftBy: TextHarness.device),
+        owner: 'c' * 32,
+      );
+      expect(store.puts, 1);
+      expect(h.saved.draft, 'old');
+      expect(find.text('Unsaved text from another device or an earlier version'), findsOneWidget);
+    });
+
+    codeTest('R-8 reload equivalence: type with an owner, save the page, reload: same draftBy, and it saves', (t) async {
+      final store = FakeStore();
+      final owner = 'd' * 32;
+      final h = await TextHarness.pump(t, store: store, data: await textData(store, 'start'), owner: owner);
+      await h.focusEditor(t);
+      await h.type(t, 'x');
+      expect(h.saved.draftBy, owner);
+      final reloaded = readPage(writePage(h.c.page));
+      final rec = reloaded.node(h.id)! as BoxRecord;
+      final data = textCodec.decode(rec.data!.decode(), 1);
+      expect(data.draftBy, owner);
+      await t.pumpWidget(const SizedBox());
+      final again = await TextHarness.pump(t, store: store, data: data, owner: owner);
+      expect(again.saved.draft, isNull, reason: 'the draft saved on load');
+      expect(store.puts, 2);
+    });
+
+codeTest('a draft whose file is damaged waits and says why', (t) async {
       final store = FakeStore();
       final base = await textData(store, 'start');
       store.folder[base.file.file!] = bytesOf('stort');
@@ -293,7 +357,7 @@ void main() {
     await h.settle(t);
     expect((editing.debugData as TextFileData).draft, 'theirs', reason: 'the widget still holds the draft');
     expect(h.saved.draft, 'theirs');
-    expect(find.text('Unsaved text from another device'), findsOneWidget);
+    expect(find.text('Unsaved text from another device or an earlier version'), findsOneWidget);
   });
 
   codeTest('a Save queued during a save is forgotten when another device\'s draft arrives', (t) async {
