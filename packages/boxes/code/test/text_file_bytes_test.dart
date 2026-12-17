@@ -173,6 +173,26 @@ void main() {
       expect(savedText(h, store), 'a\nb\n');
     });
 
+    // Reproduction (fails without the fix): the repair of the emptied line's
+    // break added a byte the edit cap did not count; the save went over 1 MiB
+    // and the box turned read-only.
+    codeTest('R-4: a save that would pass 1 MiB once a CRLF repair is added keeps the draft and warns', (t) async {
+      final raw = 'a\rb\nc${'x' * (textFileEditMaxBytes - 5)}';
+      final (h, store) = await open(t, utf8.encode(raw));
+      final first = h.saved.file.file;
+      select(h, t, 1, 0, 1);
+      await h.type(t, '');
+      select(h, t, 2, 1, 1);
+      await h.type(t, 'y');
+      expect(find.text(textFileCapNotice), findsNothing, reason: 'the draft itself fits');
+      await h.blur(t);
+      expect(h.saved.draft, isNotNull, reason: 'the draft is kept');
+      expect(h.saved.file.file, first);
+      expect(store.folder.length, 1, reason: 'no file over the limit is written');
+      expect(find.text(textFileCapNotice), findsOneWidget);
+      expect(find.text('Unsaved'), findsOneWidget);
+    });
+
     // Reproduction (fails without the fix): the read-back accepted the file as
     // `a` with a final break while the editor kept `a\n`, so the next save
     // wrote the editor's empty last line and the stored final break.

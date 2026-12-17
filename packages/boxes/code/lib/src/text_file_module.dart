@@ -647,6 +647,14 @@ class _TextFileBoxState extends State<_TextFileBox> {
     // Each line keeps its own break; the next save diffs against the bytes
     // read back.
     final written = encodeEditedTextFile(loaded, draft);
+    if (written.length > textFileEditMaxBytes) {
+      // A break the encoder had to repair, or one the cap did not count: the
+      // file would pass the limit and open read-only. The draft stays.
+      if (mounted && (_holdsMyDraft || _holdsForced(d, force))) {
+        setState(() => _failure = textFileCapNotice);
+      }
+      return;
+    }
     try {
       if (store == null) {
         throw StateError('This page has no place to keep files');
