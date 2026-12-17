@@ -559,4 +559,19 @@ void main() {
     expect(File('$trips/Inbox.md').readAsBytesSync(), inboxBytes);
     expect(File('$trips/$binderFileName').readAsBytesSync(), binderBytes);
   });
+
+  test('closed request_delete with no steward inbox box answers noBox and writes nothing: Inbox.md and the binder file stay byte for byte', () async {
+    writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'A', 'x'));
+    setState({'identified': {'at': 't', 'by': 'header'}});
+    final pageFile = File('$trips/${Ids.binderPage}.canvas');
+    final p = readPage(pageFile.readAsStringSync());
+    pageFile.writeAsStringSync(writePage(p.removeNode('inb')));
+    final inboxBytes = File('$trips/Inbox.md').readAsBytesSync();
+    final binderBytes = File('$trips/$binderFileName').readAsBytesSync();
+    final r = await call('request_delete', {'page_id': Ids.binderPage, 'reason': 'obsolete'});
+    expect(r.isError, isTrue, reason: r.text);
+    expect(r.text, contains('This binder has no steward inbox'));
+    expect(File('$trips/Inbox.md').readAsBytesSync(), inboxBytes);
+    expect(File('$trips/$binderFileName').readAsBytesSync(), binderBytes);
+  });
 }
