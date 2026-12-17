@@ -3722,7 +3722,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0282 — The code block and the text file box
 - **Date:** 2026-12-16
-- **Status:** Active (the build team (PM), lane file-code, design `lane-file-code-design` revision 3; scope by 0269 and 0275; merged in run 2026-12-15-01). Refines 0269's "File box": the text file is a separate type, `noted.textfile`, not a capability of `noted.file`. The data layouts are confirmed by the maintainer (2026-12-16, 0098). `re_highlight` as a direct dependency: 0284
+- **Status:** Active (the build team (PM), lane file-code, design `lane-file-code-design` revision 3; scope by 0269 and 0275; merged in run 2026-12-15-01). Refines 0269's "File box": the text file is a separate type, `noted.textfile`, not a capability of `noted.file`. The data layouts are confirmed by the maintainer (2026-12-16, 0098). `re_highlight` as a direct dependency: 0284. Amended by 0285 (checked writes, per-line breaks, `draftBy` as a per-install id)
 - **Decision:**
   - Two box types in the package `packages/boxes/code`: the **code block** (`noted.code`) and the **text file** box (`noted.textfile`). `noted.file` is unchanged (0098, 0121).
   - **Code block:** data `{"language","text"}` (v1, unknown keys kept), fixed size, up to 256 KB of text, line numbers, Tab and Shift+Tab indent, Copy, export as text with the language's extension. Its snapshot is a fenced block, the fence one backtick longer than any run in the text.
@@ -3748,6 +3748,20 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Decision:** `re_highlight` 0.0.3 may be a direct dependency of `packages/boxes/code`, pinned exactly, for the code block's syntax highlighting. Licence check (run 2026-12-15-01): MIT, copyright Reqable (as `re_editor`); its language grammars come from highlight.js (BSD-3-Clause), highlightjs-GN (MIT) and highlightjs-vue (BSD-3-Clause); its own dependencies are `path` and `collection` (Dart team, BSD). It is already in the lockfile as a dependency of `re_editor` 0.10.0 (0282).
 - **Rationale:** `re_editor` highlights only with `re_highlight`'s rules and doesn't re-export them.
 - **Alternatives considered:** a highlighter of Noted's own (`re_editor` has no hook for one); no highlighting.
+
+## 0285 — Text file box: checked writes, per-line breaks, and a per-install draft owner
+- **Date:** 2026-12-17
+- **Status:** Active (the build team (PM), lane text-file-fixes, merged in run 2026-12-16-01; the draft owner confirmed by the maintainer, 2026-12-17). Amends 0282
+- **Decision:**
+  - Before every write, the code block's and text file's editors check the page's current record for the box: the same type, enabled and allowed, not sealed, a data version no newer than the codec's, and the data this editor last wrote or loaded. Otherwise nothing is written and the editor loads the record or turns read-only. `CanvasController.commit` and `editBox` refuse a record of a newer data version for every module (Box API 0.24).
+  - A save is read back before the draft is cleared; if the new file doesn't read back as written, the draft stays, with a notice.
+  - Line breaks: each line keeps its own break (LF, CRLF or CR). A changed line takes the break of the line it replaces, and new lines take the file's first break (LF for a file with none). The final break and the BOM are kept. This replaces 0282's "BOM, line endings and the final line break are kept", which held only for files with one kind of break.
+  - Unknown keys inside `file` are kept until a save of different text points the box at a new file.
+  - Undo: a session open when the page turns read-only is one undo step; the toolbar's Undo first ends open editing sessions and undoes them; Redo is unavailable while an editor holds a session.
+  - `draftBy` holds a random per-install id kept in the app's cache folder: never in a binder, not roaming on Windows, not in Android or iOS backups. A draft from another install, an earlier build or no owner waits for Save. This replaces 0282's device name and its limit "a draft is tied to a device name, which isn't unique on every platform".
+- **Limits:** a copied home folder on macOS or Linux shares the install id until one cache is cleared.
+- **Rationale:** findings R-1 to R-6 and R-8 of the 2026-12-16 reviews: an editor could write over a newer or sealed record, a save could clear its draft before the file read back, mixed line breaks were rewritten, and two devices with the same name could save each other's drafts. Keeping host names out of page data also keeps personal information out of shared binders.
+- **Alternatives considered:** a canvas-wide stale-write check in `commit` (changes every module); normalising line breaks (rewrites lines the user didn't touch); a device-local list of the drafts this install wrote, leaving `draftBy` as the device name; keeping the device name and accepting R-8.
 
 ---
 
