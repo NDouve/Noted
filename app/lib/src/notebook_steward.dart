@@ -1646,7 +1646,7 @@ extension NotebookSteward on Notebook {
     }
   }
 
-  /// "Create the inbox": an inbox box on the open page when it is in the
+  /// "Create the steward inbox": an inbox box on the open page when it is in the
   /// binder and allows the type, else on the first top-level page that does.
   Future<void> createStewardInbox(String binderPath) async {
     final s = _stewardWritable(binderPath);

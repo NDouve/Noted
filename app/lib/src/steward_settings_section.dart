@@ -702,7 +702,7 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
     } else if (view.inboxes.isEmpty) {
       children.add(
         Text(
-          'No inbox.',
+          'No steward inbox.',
           key: const ValueKey('steward-no-inbox'),
           style: muted,
         ),
@@ -715,7 +715,7 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
             onPressed: ro
                 ? null
                 : () => widget.run(() => nb.createStewardInbox(path)),
-            child: const Text('Create the inbox'),
+            child: const Text('Create the steward inbox'),
           ),
         ),
       );

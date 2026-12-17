@@ -996,6 +996,24 @@ void main() {
       },
     );
 
+    testWidgets('with no steward inbox box the panel says "No steward inbox." and offers "Create the steward inbox" (reviewer-ui)', (t) async {
+      await io(t, () => nb.connectBinderSteward(binderPath, 'Mine'));
+      await io(t, () async {
+        nb.current!.delete(boxOf(stewardInboxTypeId)!);
+        await nb.flush();
+      });
+      await io(t, () => nb.prepareStewardSettings(binderPath));
+      await pump(t, SettingsPanel.binder(notebook: nb, binderPath: binderPath));
+      await t.pump(const Duration(milliseconds: 100));
+      expect(find.text('No steward inbox.'), findsOneWidget);
+      expect(find.text('Create the steward inbox'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+      for (var i = 0; i < 8; i++) {
+        await t.runAsync(() => realIoPause(50));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+    });
+
     testWidgets(
       'the curation settings have no Layout choice: steward pages are always managed (run 2026-12-14-02)',
       (t) async {
