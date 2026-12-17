@@ -432,12 +432,6 @@ const String _zipStaging =
     "$_tempMark: an open's private staging folder (.NAME.noted-open-RANDOM from createTemp), created exclusively, renamed by moveExclusive or emptied by deleteFileIfMatches";
 
 const List<Site> writeSites = [
-  (
-    'app/lib/src/encrypted_access_service.dart',
-    'final copied = await clipboard.copy(text);',
-    1,
-    '$_outsideMark: not a file, the system clipboard (a secure copy from an encrypted box)',
-  ),
   ('app/lib/src/binder_zip/binder_share.dart', 'File(dst).createSync(exclusive: true);', 1, _zipLocal),
   ('app/lib/src/binder_zip/binder_share.dart', 'final raf = File(dst).openSync(mode: FileMode.append);', 1, _zipLocal),
   ('app/lib/src/binder_zip/binder_share.dart', 'File(_zip).createSync(exclusive: true);', 1, _zipLocal),
