@@ -1531,6 +1531,9 @@ class RecoveryStore {
     final damaged = <UnreadablePage>[];
     if (!await directory.exists()) {
       _setIndex(const []);
+      // An established empty store holds no old-form file: the re-key pass is done.
+      _unreadStems = {};
+      _rekeyComplete = true;
       return const RecoveryListing([], []);
     }
 

@@ -217,6 +217,15 @@ void _guardTests() {
     expect(tmps.single.readAsStringSync(), expected);
   });
 
+  test('R-3: a recovery directory that does not exist is an established empty store: the re-key pass counts as complete', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final s = RecoveryStore(Directory('${root.path}/no-such-recovery'));
+    expect(s.rekeyComplete, isFalse, reason: 'before any listing');
+    await s.list();
+    expect(s.indexed, isTrue);
+    expect(s.rekeyComplete, isTrue);
+  });
+
   // The name main gives the entry of page p1 in [folder] (desktop).
   String entryName(String folder) {
     var h = 0xcbf29ce484222325;
