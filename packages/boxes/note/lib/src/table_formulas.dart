@@ -426,6 +426,9 @@ final class TableFormulas {
     for (final (para, edits) in pending) {
       final delta = para.delta;
       if (para.parent == null || delta == null) continue;
+      // Its table may have been deleted since the rewrite was queued: a
+      // detached paragraph's path points at whatever live block sits there.
+      if (!identical(editor.getNodeAtPath(para.path), para)) continue;
       final old = delta.toPlainText();
       var text = old;
       for (final e in edits) {

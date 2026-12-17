@@ -1193,6 +1193,46 @@ void main() {
       expect(t.takeException(), isNull);
     });
 
+    testWidgets('deleting the table before its queued formula rewrites run changes no other block', (t) async {
+      final c = await pump(
+        t,
+        doc([
+          table([
+            ['1', '=A1*2'],
+            ['2', '=A2*2'],
+          ]),
+          para('first'),
+          para('second'),
+          para('third'),
+          {
+            ...para('fourth'),
+            'children': [para('child')],
+          },
+        ]),
+      );
+      final editor = await edit(t, c);
+      List<String> texts() {
+        final out = <String>[];
+        void walk(Node n) {
+          out.add(n.delta?.toPlainText() ?? '');
+          n.children.forEach(walk);
+        }
+
+        editor.document.root.children.forEach(walk);
+        return out;
+      }
+
+      final table0 = editor.document.root.children.first;
+      // Two transactions in one event: the row insert queues the rewrite of
+      // the formulas, the delete comes before the microtask that runs it.
+      TableActions.add(table0, 0, editor, TableDirection.row);
+      unawaited(editor.apply(editor.transaction..deleteNode(table0)));
+      expect(table0.parent, isNull);
+      await frames(t, 10);
+      expect(texts(), ['first', 'second', 'third', 'fourth', 'child']);
+      expect(t.takeException(), isNull);
+    });
+
     testWidgets('a clipboard that no longer holds the copied formula still pastes as usual', (t) async {
       final r = await delayedPaste(t, during: (editor, select) async {}, answer: '=Z9');
       expect(r.reads, 2, reason: 'the ordinary paste reads the clipboard itself');
