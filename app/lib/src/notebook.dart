@@ -5040,6 +5040,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           RetainReason.targetChanged => 'The copy of "$name" in ${k.folder} changed; it is kept.',
           RetainReason.uncertain => 'The copy of "$name" in ${k.folder} could not be checked; it is kept.',
           RetainReason.blocked => 'The copy of "$name" in ${k.folder} is kept, because another copy of the template or the binder changed.',
+          RetainReason.coordination => 'The copy of "$name" in ${k.folder} is kept, because access to the folder was released or changed while it was being copied.',
         });
       }
       for (final s in c.sourceChanged) {
@@ -5873,7 +5874,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         for (final i in deletedNow) {
           try {
-            if (await _restoreText(locs[i], pages[i], texts[i], at: rOf(i))) {
+            if (await _restoreText(locs[i], pages[i], texts[i], at: rOf(i), expect: check)) {
               _metas[ids[i]] = pages[i].meta;
               _loc[ids[i]] = locs[i];
               safe.add(i);
@@ -5891,7 +5892,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               }
               if (there != texts[i]) {
                 inFile.add(i);
-                final copy = await _publishConflictCopy(stores[i], pages[i], basePath: rOf(i), named: (c) => _deleting[ids[i]]?.published.add(c));
+                final copy = await _publishConflictCopy(stores[i], pages[i], basePath: rOf(i), named: (c) => _deleting[ids[i]]?.published.add(c), expect: check);
                 if (copy != null) {
                   copied[i] = _baseName(copy);
                   safe.add(i);
@@ -6695,7 +6696,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Publishes [page] beside its file as a conflict copy (never over anything)
   // and returns its path, or null if that failed.
-  Future<String?> _publishConflictCopy(PageStore st, NotedPage page, {String? basePath, void Function(String path)? named}) async {
+  Future<String?> _publishConflictCopy(
+    PageStore st,
+    NotedPage page, {
+    String? basePath,
+    void Function(String path)? named,
+    CoordinationCheck? expect,
+  }) async {
     final sep = Platform.pathSeparator;
     final name = basePath == null ? '${page.id}${PageStore.extension}' : _baseName(basePath);
     final text = writePage(page);
@@ -6707,7 +6714,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         await tmp.writeAsString(text, flush: true);
         await syncHook?.call('undo-copy-before-publish', st.directory.path);
         final published = await _underFolderLock(st, () async {
-          if (!await publishExclusive(tmp, path)) return false;
+          if (!await publishExclusive(tmp, path, expect: expect)) return false;
           _emitPublished(path, _identityOf(() => text), () => text);
           return true;
         });
@@ -8704,7 +8711,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           debugPrint('Removing copy of page $w failed: $e');
           keptCopies.add('page file of $w');
         }
-        if (!await _mayRemoveIn(toLoc) || !await removeCreated(copies[w], allow: copyCheck.holds, expect: copyCheck)) {
+        if (!await _mayRemoveIn(toLoc) || !await removeCreated(copies[w], expect: copyCheck)) {
           keptCopies.add('attachments of $w');
         }
       }
@@ -10787,7 +10794,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             leftFiles = true;
             debugPrint('Keeping page ${p.id}: it changed');
           } else {
-            await removeCreated(copies[p.id], allow: folderCheck.holds, expect: folderCheck);
+            await removeCreated(copies[p.id], expect: folderCheck);
           }
         } on Object catch (e2) {
           leftFiles = true;
@@ -19338,6 +19345,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String text, {
     Future<void> Function()? beforePublish,
     String? at,
+    CoordinationCheck? expect,
   }) async {
     await _assertCanWrite(loc);
     final st = _storeOf(loc);
@@ -19350,7 +19358,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     FileStamp? pubStamp;
     final published = await _underFolderLock(st, () async {
       // Checked again inside the lock: the location may have gone while this waited.
-      final check = captureCoordinationCheck([st.directory.path]);
+      final check = expect ?? captureCoordinationCheck([st.directory.path]);
       await _assertCanWrite(loc);
       if (!await st.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, expect: check)) return false;
       _emitPublished(path, identity, () => text);
@@ -25748,7 +25756,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on StorageBusy {
       // What this copy made goes again, under the check it ran under (kept if that is gone).
       await removeCreated(result);
-      throw const NotebookException("Couldn't save the copy: the folder is busy. Try again.", needsAction: true);
+      final keptNote = _retainedNote([result]);
+      throw NotebookException(
+        "Couldn't save the copy: the folder is busy. Try again.${keptNote.isEmpty ? '' : ' $keptNote'}",
+        needsAction: true,
+      );
     } on FileSystemException catch (e) {
       throw NotebookException("Couldn't save the copy: ${describeError(e)}", needsAction: true);
     }

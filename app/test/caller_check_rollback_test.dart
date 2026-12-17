@@ -233,6 +233,69 @@ void main() {
     expect(binFiles(target), hasLength(1), reason: 'the second attachment was copied with no coordination');
   });
 
+  test('review 1: a failed delete with the root released after page 1 was deleted: page 1 is not republished, recovery holds it', () async {
+    final nb = await make();
+    final a = nb.currentId!;
+    await nb.createPage(parentId: a);
+    final other = await nb.createPage();
+    await nb.open(other);
+    await nb.flush();
+    var unlinks = 0;
+    nb.syncHook = (point, path) async {
+      if (point == 'delete-before-unlink' && ++unlinks == 2) unregisterCoordinator(real);
+    };
+    try {
+      await nb.delete(a);
+    } on Object {
+      // Refused: what matters is what is on disk.
+    }
+    nb.syncHook = null;
+    expect(unlinks, 2, reason: 'the second page was reached');
+    expect(File('${pages.path}/$a.canvas').existsSync(), isFalse, reason: 'page 1 was republished with no coordination');
+    final held = [for (final e in Directory('$real/app/recovery').listSync(recursive: true)) if (e is File) e.path];
+    expect(held, isNotEmpty, reason: 'recovery holds the deleted page');
+  });
+
+  test('review 2 and 4: Save a copy refused after a first attachment copy says the copy is kept, and why', () async {
+    final dest = await Directory('$real/dest').create();
+    final nb = await make(pick: () async => dest.path);
+    final a = nb.currentId!;
+    await nb.flush();
+    Directory('${pages.path}/$a.assets').createSync();
+    for (var n = 1; n <= 2; n++) {
+      File('${pages.path}/$a.assets/f$n.bin').writeAsBytesSync([n, n, n]);
+    }
+    var publishes = 0;
+    attachmentBeforePublishHook = (target) async {
+      if (++publishes == 2) unregisterCoordinator(real);
+    };
+    Object? error;
+    try {
+      await nb.saveCopyElsewhere();
+    } on NotebookException catch (e) {
+      error = e;
+    }
+    expect(binFiles(dest), hasLength(1), reason: 'the first copy is kept');
+    expect(error, isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('is kept'), contains('was released or changed'), isNot(contains('another copy of the template')))));
+  });
+
+  test('review 3: a copy into a folder of its own is rolled back after the source folder was released', () async {
+    unregisterCoordinator(real);
+    final pt = _PassThrough();
+    final from = await Directory('$real/from').create();
+    final to = '$real/to';
+    registerCoordinator(from.path, pt);
+    registerCoordinator(to.startsWith(real) ? (await Directory(to).create()).resolveSymbolicLinksSync() : to, pt);
+    File('${from.path}/f.bin').writeAsBytesSync([1, 2, 3]);
+    final r = AttachmentCopy();
+    await copyAttachmentTree(from, Directory('$to/assets'), r);
+    expect(File('$to/assets/f.bin').existsSync(), isTrue);
+    unregisterCoordinator(from.path); // the source folder is released; the destination is not
+    final complete = await removeCreated(r);
+    expect(complete, isTrue, reason: 'a rollback in an unaffected destination was refused: ${r.retained}');
+    expect(File('$to/assets/f.bin').existsSync(), isFalse);
+  });
+
   test('R-6: restoring a replaced file after a set-aside with the root released: it is not moved back', () async {
     final dir = await Directory('$real/att').create();
     final file = File('${dir.path}/x.bin')..writeAsBytesSync([9, 9, 9]); // sync replaced it since the check

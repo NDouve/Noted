@@ -752,8 +752,10 @@ Future<PutBackEnd> putBackEnd(Directory from, Directory to, {bool Function(Strin
 Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, {bool sweepSource = true, CoordinationCheck? expect}) async {
   // The sweep's decision, taken before the source's existence is awaited (t2c).
   // It covers the destination too, and rides every destination write below (t2c, round 2).
-  final check = expect ?? r.check ?? captureCoordinationCheck([from.path, to.path]);
-  r.check ??= check;
+  final check = expect ?? captureCoordinationCheck([from.path, to.path]);
+  // What a rollback of this copy rests on: the caller's decision, or the destination's alone (a
+  // source released later does not stop removing what was made in an unaffected destination).
+  r.check ??= expect ?? captureCoordinationCheck([to.path]);
   if (!await from.exists()) return;
   r.sourceExisted = true;
   if (sweepSource) await sweepAttachmentLeftovers(from, r, expect: check);
@@ -1144,6 +1146,10 @@ enum RetainReason {
   /// The caller's own check refused (for instance another template copy or a
   /// binder that changed): kept, not looked at further.
   blocked,
+
+  /// The coordination the copy ran under is gone (its folder was released, or
+  /// registered again): nothing is removed.
+  coordination,
 }
 
 /// A copy a rollback kept (see [removeCreated]).
@@ -1238,7 +1244,8 @@ Future<RemoveResult> removeCreatedDetailed(
         } on Object catch (e) {
           // Nothing is known about it now: kept, and reported.
           all = false;
-          copy.retained.add(RetainedCopy(p, src, RetainReason.uncertain));
+          final refused = e is StorageBusy && e.reason == StorageBusyReason.coordination;
+          copy.retained.add(RetainedCopy(p, src, refused ? RetainReason.coordination : RetainReason.uncertain));
           debugPrint('Removing $p failed: $e');
           continue;
         }
