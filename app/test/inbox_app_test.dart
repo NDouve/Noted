@@ -412,6 +412,23 @@ void main() {
     });
   });
 
+  group('Remove binder: only this device\'s own work is owed', () {
+    test('another device\'s pending and a filing that is not the user\'s are not owed here; a user filing is', () async {
+      await start();
+      final base = Binder.parse(binderFile().readAsStringSync());
+      void put(Map<String, Object?> json) => binderFile().writeAsStringSync(base.withInboxState(base.inboxState.merge(InboxState.read(json))).write());
+      put({
+        'pending': {'aa:another device': {'text': '## 2026-12-15T09:00:00Z · X\n\nx\n', 'n': 1}},
+        'entries': {'bb': {'status': 'filed', 'n': 1, 'filing': {'page': pageId, 'box': 'b1', 'by': 'steward'}}},
+      });
+      expect(await nb.inboxWorkOwed(binderPath), isFalse);
+      put({
+        'entries': {'cc': {'n': 0, 'filing': {'page': pageId, 'box': 'b2', 'by': 'user'}}},
+      });
+      expect(await nb.inboxWorkOwed(binderPath), isTrue);
+    });
+  });
+
   group('iCloud inbox kind: decided from the binder model', () {
     test('a binder folder is the inbox kind once its inbox is identified, never before, and no other folder is', () async {
       expect(nb.isIdentifiedInboxFolderForTest(binderPath), isFalse, reason: 'no inbox identified yet');

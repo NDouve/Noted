@@ -12791,6 +12791,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           final held = _stewardStillHolds(hit);
           if (held != null) return held;
         }
+        // The steward box as it is now (the open page's, or the saved page's):
+        // a revocation that landed since the job began refuses the next write.
+        if (!(hit.inFile && watchPage == null) && watchPage != null) {
+          NotedPage? page = _current?.page.id == watchPage ? _current!.page : null;
+          if (page == null) {
+            try {
+              final saved = stewardPath == null ? null : readStoredSync(stewardPath);
+              if (saved is StoredBytes) page = readPage(saved.text);
+            } on Object {
+              // Unreadable: busy below.
+            }
+          }
+          if (page == null) return AiLinkCode.busy;
+          final d = _stewardLive(page, watchBox!, stewardBoxTypeId)?.data;
+          if (hit.inFile) {
+            if (d is StewardBoxData && d.revoked.contains(hit.code.id)) return AiLinkCode.badCode;
+          } else if (d is! StewardBoxData || d.code(hit.code.id) == null || d.revoked.contains(hit.code.id)) {
+            return AiLinkCode.badCode;
+          }
+        }
         for (final id in writes) {
           if (_deleteHolds(id)) return AiLinkCode.noBox;
         }

@@ -854,6 +854,74 @@ void main() {
       expect(rec.filed.single.box, inboxFileBoxId(id.substring(3), nb.currentId!));
     });
 
+    // Revokes [code] on the open page's steward box (a synced revocation).
+    void revoke(String code) {
+      final box = nb.current!.page.node(boxOf(stewardBoxTypeId)!)! as BoxRecord;
+      final revoked = StewardBoxData.decode(box.data!.decode()).withRevoked([parseAiToken(code)!.id]);
+      nb.current!.applyExternal(
+        nb.current!.page.replaceNode(box.withContent(data: RawJson.encode(revoked.json), dataVersion: stewardBoxVersion, snapshotText: '', newRev: 'rv')),
+      );
+    }
+
+    test('a steward filing writes no filing record: none at the page write, none after a busy publish, nothing owed, cleanup not blocked (E)', () async {
+      final (code, text) = await withEntry('No record');
+      final id = idOf(text);
+      final h = id.substring(3);
+      final during = <bool>[];
+      nb.inboxSeamForTest = (s) {
+        if (s == 'box-written') during.add(inboxState().record(h)?.filing == null);
+      };
+      // A page publish that fails (busy): nothing was written, so nothing is left.
+      nb.syncHook = (p, _) async {
+        if (p == 'closed-update-read') throw const NotebookException('busy');
+      };
+      final busy = await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'filed', 'page_id': nb.currentId});
+      nb.syncHook = null;
+      expect(busy.ok, isFalse);
+      expect(inboxState().record(h)?.filing, isNull);
+      expect(await nb.inboxWorkOwed(binderPath), isFalse);
+      // The same entry, dismissed and 31 days on, is cleaned up.
+      expect((await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'dismissed'})).ok, isTrue);
+      nb.now = () => DateTime.now().add(const Duration(days: 31));
+      expect(await nb.inboxCleanup(binderPath), 1);
+      // A filing that succeeds never has a record either.
+      final text2 = entryOf('2026-12-15T10:00:00Z', 'Second');
+      inboxMd().writeAsStringSync('${inboxMd().readAsStringSync()}\n$text2');
+      final h2 = idOf(text2).substring(3);
+      final ok = await tool(code,'update_inbox_entry', {'entry_id': idOf(text2), 'status': 'filed', 'page_id': nb.currentId});
+      nb.inboxSeamForTest = null;
+      expect(ok.ok, isTrue, reason: '$ok');
+      expect(during, [true]);
+      expect(inboxState().record(h2)!.status, 'filed');
+      expect(inboxState().record(h2)!.filing, isNull);
+    });
+
+    test('a code revoked between the page publish and the filed write: filed is not written (E, steward)', () async {
+      final (code, text) = await withEntry('Revoke mid-way');
+      final id = idOf(text);
+      final h = id.substring(3);
+      nb.inboxSeamForTest = (s) {
+        if (s == 'box-written') revoke(code);
+      };
+      final r = await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'filed', 'page_id': nb.currentId});
+      nb.inboxSeamForTest = null;
+      expect(r.ok, isFalse);
+      expect(inboxState().record(h)?.status, isNull, reason: 'no filed record after the revocation');
+      expect(inboxState().record(h)?.filing, isNull);
+    });
+
+    test('a code revoked between the append and its pending record: no pending is written (B, steward)', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.inboxPass(binderPath);
+      nb.inboxSeamForTest = (s) {
+        if (s == 'published') revoke(code);
+      };
+      await tool(code, 'add_inbox_entry', {'text': 'Revoked after', 'type': 'finding'});
+      nb.inboxSeamForTest = null;
+      expect(inboxState().pending, isEmpty);
+    });
+
     test('a box_id is recorded only once that box is found on that page with the marker', () async {
       final (code, text) = await withEntry('Needs a box');
       final id = idOf(text);
