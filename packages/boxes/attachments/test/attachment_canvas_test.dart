@@ -537,6 +537,42 @@ void main() {
     expect(back.ref.isEmbedded, isFalse, reason: 'one undo reverts the conversion');
   });
 
+  // The box as a newer Noted would have saved it: same id, revision and raw
+  // data, but a data version this build's codec doesn't read.
+  BoxRecord newerVersion(BoxRecord b) => b.withContent(
+    data: b.data!,
+    dataVersion: b.dataVersion + 1,
+    snapshotText: b.snapshotText,
+    newRev: b.rev ?? 'r',
+  );
+
+  testWidgets('a box replaced by a newer data version during conversion is '
+      'left byte for byte', (t) async {
+    final gated = _HookStore();
+    store = gated;
+    await pump(t);
+    await t.runAsync(() async {
+      await canvas(t).insertFiles([IncomingFile('red.png', redPng)], at: Offset.zero);
+    });
+    await t.pump();
+    final id = boxes().single.id;
+    late BoxRecord newer;
+    var reads = 0;
+    gated.onRead = () {
+      if (reads++ != 0) return;
+      newer = newerVersion(boxes().single);
+      c.applyExternal(c.page.replaceNode(newer));
+    };
+    final r = await t.runAsync(
+      () => convertPageAttachments(c, store, AttachmentStorage.embedded),
+    );
+    await t.pump();
+    expect(r!.changed, 0);
+    final now = c.page.node(id) as BoxRecord;
+    expect(now.dataVersion, newer.dataVersion);
+    expect(now.toRaw().text, newer.toRaw().text);
+  });
+
   // A box with no revision, as a hand-edited page can have.
   BoxRecord noRev(BoxRecord b) {
     final p = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0));
@@ -562,6 +598,22 @@ void main() {
       ),
     );
   }
+
+  testWidgets('replaceBoxData refuses a record whose data version is newer '
+      'than its codec\'s', (t) async {
+    await pump(t, nodes: [folderImage('img')]);
+    final newer = newerVersion(boxes().single);
+    c.applyExternal(c.page.replaceNode(newer));
+    final n = c.replaceBoxData({
+      'img': ImageData(
+        ref: AttachmentRef(name: 'x.png', size: 1, hash: 'h', file: 'x'),
+        width: 1,
+        height: 1,
+      ),
+    });
+    expect(n, 0);
+    expect((c.page.node('img') as BoxRecord).toRaw().text, newer.toRaw().text);
+  });
 
   testWidgets('a box without a revision converts', (t) async {
     await pump(t, nodes: [folderImage('img')]);
