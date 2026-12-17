@@ -568,7 +568,10 @@ class _TextFileBoxState extends State<_TextFileBox> {
       }
       ref = await storeIncoming(IncomingFile(d.file.name, written), store);
     } on Object catch (e) {
-      if (mounted) setState(() => _failure = _failureNotice(e));
+      // A failure of a save that is no longer current is dropped.
+      if (mounted && _isCurrent(d)) {
+        setState(() => _failure = _failureNotice(e));
+      }
       return;
     }
     // The writer's answer is not trusted: the new ref is read back, and only
@@ -597,7 +600,7 @@ class _TextFileBoxState extends State<_TextFileBox> {
             !(readBack.format.finalBreak &&
                 !loaded.format.finalBreak &&
                 '${readBack.text}\n' == draft))) {
-      setState(() => _failure = textFileReadBackNotice);
+      if (_isCurrent(d)) setState(() => _failure = textFileReadBackNotice);
       return;
     }
     // More typing, or an outside change, since the save began: the file is a

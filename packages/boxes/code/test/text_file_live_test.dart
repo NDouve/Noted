@@ -48,6 +48,34 @@ class _LyingStore extends FakeStore {
   }
 }
 
+/// A store whose reads of every file but [keep] wait for [gate] and then
+/// answer [answer] (null: a missing file), and whose `put` can fail after the
+/// gate.
+class _LateStore extends FakeStore {
+  String? keep;
+  Completer<void>? gate;
+  Uint8List? answer;
+  bool failPutAfterGate = false;
+
+  @override
+  Future<StoredAttachment> put(Uint8List bytes, {required String extension, AttachmentStorage? storage}) async {
+    if (failPutAfterGate) {
+      await gate?.future;
+      throw StateError('the folder went away');
+    }
+    return super.put(bytes, extension: extension, storage: storage);
+  }
+
+  @override
+  Future<Uint8List?> read(String fileName) async {
+    if (fileName != keep && gate != null) {
+      await gate!.future;
+      return answer;
+    }
+    return super.read(fileName);
+  }
+}
+
 const _readBackNotice = 'Not saved to the file yet: the saved file can\'t be read back. Your text is kept in the page.';
 
 /// The box's record with [data], as another device's version of it.
@@ -380,6 +408,58 @@ void main() {
       await h.settle(t);
       expect(find.text(_readBackNotice), findsNothing);
       expect(find.text('Unsaved'), findsNothing);
+    });
+
+    codeTest('R-7: an abandoned save whose read-back fails late leaves the restored file without a notice', (t) async {
+      final store = _LateStore();
+      final base = await textData(store, 'start');
+      store.keep = base.file.file;
+      final h = await TextHarness.pump(t, store: store, data: base);
+      await h.focusEditor(t);
+      await h.type(t, 'A');
+      store.gate = Completer<void>();
+      await h.blur(t); // the save is written; its read-back waits
+      h.c.editBox(h.id, base); // an undo to the saved file, no draft
+      await h.settle(t);
+      store.gate!.complete(); // the abandoned save's file reads as missing
+      await h.settle(t);
+      expect(find.text(_readBackNotice), findsNothing);
+      expect(find.text('Unsaved'), findsNothing);
+    });
+
+    codeTest('R-7: an abandoned save whose read-back differs late leaves the restored file without a notice', (t) async {
+      final store = _LateStore();
+      final base = await textData(store, 'start');
+      store.keep = base.file.file;
+      store.answer = Uint8List.fromList(utf8.encode('damaged'));
+      final h = await TextHarness.pump(t, store: store, data: base);
+      await h.focusEditor(t);
+      await h.type(t, 'A');
+      store.gate = Completer<void>();
+      await h.blur(t);
+      h.c.editBox(h.id, base);
+      await h.settle(t);
+      store.gate!.complete();
+      await h.settle(t);
+      expect(find.text(_readBackNotice), findsNothing);
+      expect(find.text('Unsaved'), findsNothing);
+    });
+
+    codeTest('R-7: an abandoned save whose put fails late leaves the restored file without a notice', (t) async {
+      final store = _LateStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(t, store: store, data: base);
+      await h.focusEditor(t);
+      await h.type(t, 'A');
+      store.failPutAfterGate = true;
+      store.gate = Completer<void>();
+      await h.blur(t); // the put waits
+      h.c.editBox(h.id, base);
+      await h.settle(t);
+      store.gate!.complete();
+      await h.settle(t);
+      expect(find.text('Unsaved'), findsNothing);
+      expect(find.textContaining('went away'), findsNothing);
     });
 
     codeTest('reload equivalence: the page saved and read again holds the same box, whose draft saves on load', (t) async {
