@@ -31,8 +31,10 @@ void main() {
     final start = service.indexOf(signature);
     expect(start, isNonNegative);
     final body = service.substring(start + signature.length, service.indexOf('\n  }', start));
-    final calls = {for (final m in RegExp(r'([\w.]+)\(').allMatches(body)) m.group(1)};
-    expect(calls, {'_copied', 'clipboard.copy', 'Future.value'});
+    expect(body, isNot(contains('async')), reason: 'no async frame (or closure) holds the text');
+    expect(body, isNot(contains('=>')), reason: 'no closure holds the text');
+    final calls = {for (final m in RegExp(r'([\w.]+)\s*\(').allMatches(body)) m.group(1)};
+    expect(calls, {'if', '_copied', 'clipboard.copy', 'Future.value'});
   });
 
   test('the service\'s waiting function is static and takes no String', () {
