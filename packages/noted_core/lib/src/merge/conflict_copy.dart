@@ -550,10 +550,12 @@ bool _recordIsVersionOf(BoxConflict k, BoxRecord x) {
 
 /// Whether [x] (the displayed box) holds the version recorded in [k]: the
 /// direction that decides whether a record can be left out. A recorded
-/// certified version isn't held by an unsealed box of its content.
+/// certified version isn't held by an unsealed box of its content, and a
+/// record is never omitted while it records alternatives [x] doesn't (raw
+/// equality), or they would be lost with it.
 bool _holdsRecorded(BoxRecord x, BoxConflict k) {
   final rec = readRecorded(k);
-  return rec != null && heldVersion(x, rec) == Held.same;
+  return rec != null && heldVersion(x, rec) == Held.same && rec.conflicts.every(x.conflicts.contains);
 }
 
 /// [m]'s own recorded `conflicts` that [x] lacks, to be combined into [x]

@@ -429,6 +429,19 @@ void main() {
       expect(x.conflicts.map((k) => k.node), contains(certified.toRaw()));
     });
 
+    test('a recorded version that records another: shown bare in the file, the nested record survives', () {
+      // A records B, and B records C; the file shows B without its conflicts.
+      final c = rec('C', rev: 'rC');
+      final b = rec('B', rev: 'rB');
+      final nested = b.withConflict(BoxConflict.other(node: c.toRaw(), at: 2));
+      final mine = pageOf([a1.withConflict(BoxConflict.other(node: nested.toRaw(), at: 3))]);
+      final first = readPage(writePage(fix(base, mine, mine, pageOf([b]))));
+      expect(boxOf(first, 'a').conflicts.map((k) => k.node), contains(nested.toRaw()), reason: 'B keeps its record of C');
+      // A second pass over the saved page, as the next re-check, loses nothing.
+      final second = readPage(writePage(fix(base, mine, mine, first)));
+      expect(boxOf(second, 'a').conflicts.map((k) => k.node), contains(nested.toRaw()));
+    });
+
     test('the file shows that content without its revision: the recorded one stays recorded', () {
       final recorded = rec('B', rev: 'rB');
       final x = after(recorded, rec('B'));
