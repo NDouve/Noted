@@ -1193,7 +1193,14 @@ void main() {
       expect(t.takeException(), isNull);
     });
 
-    testWidgets('deleting the table before its queued formula rewrites run changes no other block', (t) async {
+    // The second case is the control: with the table kept, the row delete
+    // must rewrite the formula, which shows the first case queues a rewrite.
+    for (final deleteTable in [true, false]) {
+    testWidgets(
+      deleteTable
+          ? 'deleting the table before its queued formula rewrites run changes no other block'
+          : 'control: the hand-made row delete queues the formula rewrite',
+      (t) async {
       final c = await pump(
         t,
         doc([
@@ -1236,12 +1243,20 @@ void main() {
         ..deleteNode(cells[2])
         ..deleteNode(cells[0]);
       unawaited(editor.apply(deleteRow));
-      unawaited(editor.apply(editor.transaction..deleteNode(table0)));
-      expect(table0.parent, isNull);
+      if (deleteTable) {
+        unawaited(editor.apply(editor.transaction..deleteNode(table0)));
+        expect(table0.parent, isNull);
+      }
       await frames(t, 10);
-      expect(texts(), ['first', 'second', 'child', 'third']);
+      if (deleteTable) {
+        expect(texts(), ['first', 'second', 'child', 'third']);
+      } else {
+        expect(textAt(editor, 0, 1), '=A1*2', reason: 'the rewrite was queued and ran');
+      }
       expect(t.takeException(), isNull);
-    });
+    },
+    );
+    }
 
     testWidgets('a clipboard that no longer holds the copied formula still pastes as usual', (t) async {
       final r = await delayedPaste(t, during: (editor, select) async {}, answer: '=Z9');
