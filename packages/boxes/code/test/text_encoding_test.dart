@@ -170,7 +170,7 @@ void main() {
       // The edit distance (about 200) is far under the distance cap (2,000).
       // The diff visits about D^2/2 diagonals (about 20,000 by distance 200),
       // and each walks the same 2,000 equal lines, so the work counted passes
-      // the lowered cap of 20,000 at about distance 200.
+      // the lowered cap of 22,000 only with the 2,000 matched lines counted (20,910 diagonals alone stay under it).
       const run = 2000, tail = 100;
       final old = ['p', for (var i = 0; i < run; i++) 'x', for (var i = 0; i < tail; i++) 'a$i'];
       final neu = ['y', 'y2', for (var i = 0; i < run; i++) 'x', for (var i = 0; i < tail; i++) 'b$i'];
@@ -184,7 +184,7 @@ void main() {
       final real = debugDiffWorkCap;
       late final String capped, matched;
       try {
-        debugDiffWorkCap = 20000;
+        debugDiffWorkCap = 22000;
         capped = utf8.decode(encodeEditedTextFile(orig, text));
         // The same input with a huge cap is diffed, and the x lines keep
         // their breaks: the lowered cap is what made the difference.
