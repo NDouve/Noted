@@ -795,6 +795,19 @@ void main() {
       expect(verifyMerge(original, original, copy, forRecovery: true), isNotNull);
     });
 
+    test('an unsealed copy box does not take the sealed box it was copied from: the merge verifies', () {
+      const f = '{"id":"x","type":"text","x":0,"y":0,"width":5,"height":5,"text":"A"}';
+      final sealedX = box('x', 'v').withSeal(BoxSeal(rev: 'r-x', at: 1, by: 'steward'));
+      final p = box('x', 'v').withId('p'); // an unsealed copy of x: same rev and content
+      final original = pageOf([raw(f, 'x'), a]);
+      final copy = pageOf([a, p, sealedX]);
+      final m = merge(original, copy);
+      final disk = readPage(writePage(m.page));
+      expect(disk.nodes, hasLength(4), reason: 'foreign x, x under a new id, a and p');
+      expect(verifyMerge(disk, original, copy), isNull);
+      expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
+    });
+
     test('an unsupported type is compared byte for byte', () {
       BoxRecord u(String data) => BoxRecord.create(
         id: 'u',

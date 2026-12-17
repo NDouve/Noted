@@ -385,9 +385,19 @@ String? verifyConflictCopyMerge(
   // seal; no revision asked without one), or by a disk box that records it.
   // Boxes with a revision go first, so a content match can't take a node a later
   // revision match needs, and the records last.
+  // A box on disk under its own id goes first: another copy box's looser match
+  // (an unsealed one accepts a sealed holder) can't take the node a box that
+  // needs it by seal can only have.
+  final pending = <BoxRecord>[];
+  for (final c in boxes) {
+    final collided = originalById[c.id] is ForeignNode;
+    if (!take((d) => d is BoxRecord && d.id == c.id && heldVersion(d, c, collided: collided) == Held.same)) {
+      pending.add(c);
+    }
+  }
   final lacking = <BoxRecord>[];
   for (final byRev in [true, false]) {
-    for (final c in boxes) {
+    for (final c in pending) {
       if ((c.rev != null) != byRev) continue;
       final collided = originalById[c.id] is ForeignNode;
       if (!take((d) => d is BoxRecord && heldVersion(d, c, collided: collided) == Held.same)) lacking.add(c);
