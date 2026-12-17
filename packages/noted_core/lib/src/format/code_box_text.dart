@@ -12,6 +12,7 @@
 import 'dart:convert';
 
 import 'byte_size.dart';
+import 'note_blocks_build.dart' show cutUtf8;
 
 /// The most of a code block's text shown: 256 KiB of UTF-8 (0282).
 const int codeBlockReadMaxBytes = 256 * 1024;
@@ -31,26 +32,6 @@ final RegExp _nameControls = RegExp(
 );
 
 final RegExp _nameMarkdown = RegExp(r'[\\`\[\]()<>*&]');
-
-/// The first [maxBytes] bytes of UTF-8 of [s] as text, cut at a character
-/// boundary.
-String _cut(String s, int maxBytes) {
-  var n = 0;
-  var end = 0;
-  for (final r in s.runes) {
-    final len = r < 0x80
-        ? 1
-        : r < 0x800
-        ? 2
-        : r < 0x10000
-        ? 3
-        : 4;
-    if (n + len > maxBytes) return s.substring(0, end);
-    n += len;
-    end += r >= 0x10000 ? 2 : 1;
-  }
-  return s;
-}
 
 int _utf8Length(String s) => utf8.encode(s).length;
 
@@ -107,7 +88,7 @@ String? codeBlockAiText(Object? json) {
   if (m == null) return null;
   final language = m['language'], text = m['text'];
   if (language is! String || text is! String) return null;
-  final shown = _cut(text, codeBlockReadMaxBytes);
+  final shown = cutUtf8(text, codeBlockReadMaxBytes);
   final fence = _fenceFor(shown);
   final tag = language == 'plain' || !_languagePattern.hasMatch(language) ? '' : language;
   final body = '$fence$tag\n$shown\n$fence';
@@ -135,7 +116,7 @@ String? textFileAiText(Object? json) {
   if (!ref.containsKey('file') && !ref.containsKey('data')) return null;
 
   final String body = draft is String ? draft : preview;
-  final shown = _cut(body, textFileReadMaxBytes);
+  final shown = cutUtf8(body, textFileReadMaxBytes);
   final cut = shown.length < body.length || (draft is! String && _previewOmits(size, shown));
   final total = draft is String ? _utf8Length(draft) : size;
   final fence = _fenceFor(shown);
