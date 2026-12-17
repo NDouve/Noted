@@ -9614,7 +9614,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<bool> _folderNameReserved(String path, {bool ignoreClaim = false}) async {
     if (folderNameReservedNow(path, ignoreClaim: ignoreClaim)) return true;
     try {
-      return await FileSystemEntity.type(path, followLinks: false) != FileSystemEntityType.notFound;
+      if (await FileSystemEntity.type(path, followLinks: false) != FileSystemEntityType.notFound) return true;
+      // The same comparison as the reservations (ignoring case), also on a
+      // case-sensitive file system: a sibling that differs only in case is taken (R-10).
+      final dir = File(path).parent;
+      if (await FileSystemEntity.type(dir.path, followLinks: false) == FileSystemEntityType.notFound) return false;
+      final want = _folderName(path).toLowerCase();
+      await for (final e in dir.list(followLinks: false)) {
+        if (_folderName(e.path).toLowerCase() == want) return true;
+      }
+      return false;
     } on FileSystemException {
       return true; // can't tell: not free
     }

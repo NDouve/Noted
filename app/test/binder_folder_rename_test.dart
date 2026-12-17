@@ -1598,6 +1598,15 @@ void main() {
       expect(folders().toSet(), {'work', 'Work 2'});
     });
 
+    test('R-10: the disk check compares sibling names ignoring case, as the reservations do', () async {
+      final nb = make();
+      await nb.load();
+      Directory('${binderRoot().path}/work').createSync(recursive: true);
+      expect(await nb.folderNameReserved('${binderRoot().path}/Work'), isTrue);
+      expect(await nb.folderNameReserved('${binderRoot().path}/Other'), isFalse);
+      expect(await nb.folderNameReserved('${root.path}/no-such-parent/Work'), isFalse);
+    });
+
     test('S8: the .zip open asks the same reservation test, in memory and with the disk', () async {
       final nb = make();
       await nb.load();
