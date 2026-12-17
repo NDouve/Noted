@@ -642,7 +642,6 @@ void main() {
       await canvas(t).insertFiles([IncomingFile('red.png', redPng)], at: Offset.zero);
     });
     await t.pump();
-    var reads = 0;
     var first = true;
     gated.onRead = () {
       if (!first) return;
@@ -659,15 +658,15 @@ void main() {
         ),
       );
     };
-    final countingRead = gated;
-    final r = await t.runAsync(() async {
-      final out = await convertPageAttachments(c, countingRead, AttachmentStorage.embedded);
-      reads = countingRead.reads;
-      return out;
-    });
+    gated.reads = 0;
+    final r = await t.runAsync(
+      () => convertPageAttachments(c, store, AttachmentStorage.embedded),
+    );
     await t.pump();
     expect(r!.skipped, isEmpty);
-    expect(reads, 2, reason: 'the changed snapshot made the box convert again');
+    expect(r.changed, 1);
+    expect((data(boxes().single) as ImageData).ref.isEmbedded, isTrue);
+    expect(gated.reads, 2, reason: 'the changed snapshot made the box convert again');
   });
 
   testWidgets('replaceBoxData refuses a record whose data version is newer '
