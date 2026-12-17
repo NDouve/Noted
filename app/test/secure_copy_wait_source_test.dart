@@ -26,6 +26,15 @@ void main() {
     expect(_after(service, 'Future<bool> secureCopy(String text)').trimLeft(), startsWith('{'));
   });
 
+  test('the service\'s secureCopy calls nothing but _copied and clipboard.copy', () {
+    const signature = 'Future<bool> secureCopy(String text) {';
+    final start = service.indexOf(signature);
+    expect(start, isNonNegative);
+    final body = service.substring(start + signature.length, service.indexOf('\n  }', start));
+    final calls = {for (final m in RegExp(r'([\w.]+)\(').allMatches(body)) m.group(1)};
+    expect(calls, {'_copied', 'clipboard.copy', 'Future.value'});
+  });
+
   test('the service\'s waiting function is static and takes no String', () {
     const signature = 'static Future<bool> _copied(';
     final start = service.indexOf(signature);
