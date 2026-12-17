@@ -5,9 +5,13 @@
 // The private image renderer of an encrypted box (invariant 3): it owns the
 // decoded image, follows a changed source, and lets the image go with the block.
 
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_note/src/private_image.dart';
+
+// (`debugDecoded` is the renderer's test hook.)
 
 // A 1 x 1 PNG.
 const _png =
@@ -53,6 +57,19 @@ void main() {
     final image = t.widget<RawImage>(find.byType(RawImage)).image!;
     await t.pumpWidget(const SizedBox());
     expect(image.debugDisposed, isTrue);
+  });
+
+  testWidgets('the image of a stale decode is disposed', (t) async {
+    final decoded = <ui.Image>[];
+    debugDecoded = decoded.add;
+    addTearDown(() => debugDecoded = null);
+    await show(t, _png);
+    await show(t, '$_png\n'); // before the first decode ends
+    await settle(t);
+    expect(decoded, hasLength(2), reason: 'both sources were decoded');
+    expect(decoded.first.debugDisposed, isTrue, reason: 'the stale decode\'s image was disposed');
+    expect(decoded.last.debugDisposed, isFalse, reason: 'the current one is shown');
+    expect(find.byType(RawImage), findsOneWidget);
   });
 
   testWidgets('a decode that finishes after the source changed is dropped', (t) async {

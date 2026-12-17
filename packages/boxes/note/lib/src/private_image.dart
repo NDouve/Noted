@@ -36,6 +36,10 @@ Uint8List? privateImageBytes(String src) {
   }
 }
 
+/// Called with every image a decode produced, before it is shown or dropped.
+@visibleForTesting
+void Function(ui.Image image)? debugDecoded;
+
 class PrivateImage extends StatefulWidget {
   const PrivateImage({
     super.key,
@@ -99,6 +103,7 @@ class _PrivateImageState extends State<PrivateImage> {
     } on Object {
       image = null;
     }
+    if (image != null) debugDecoded?.call(image);
     if (!mounted || generation != _generation) {
       image?.dispose();
       return;
