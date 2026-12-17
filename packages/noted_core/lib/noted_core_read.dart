@@ -35,6 +35,7 @@ export 'src/ai/box_revision.dart';
 export 'src/ai/ai_mcp_log.dart';
 export 'src/ai/box_settings.dart';
 export 'src/binder/binder.dart';
+export 'src/format/code_box_text.dart';
 export 'src/format/flow/flow_data.dart';
 export 'src/format/flow/flow_dates.dart';
 export 'src/format/flow/flow_ops.dart';

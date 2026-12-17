@@ -1,0 +1,146 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Pure Dart: the text the MCP server shows for a code block (`noted.code`) and
+// a text file box (`noted.textfile`), version 1 (0282, 0098). Each reader
+// accepts exactly the v1 layout and returns null for anything else, so the
+// caller shows a placeholder instead of guessing at data (invariant 2). The
+// box modules can't be imported where this runs; `packages/boxes/code` has
+// drift guards against their codecs' snapshots.
+
+import 'dart:convert';
+
+import 'byte_size.dart';
+
+/// The most of a code block's text shown: 256 KiB of UTF-8 (0282).
+const int codeBlockReadMaxBytes = 256 * 1024;
+
+/// The most of a text file's text shown: 16 KiB of UTF-8 (the codec's preview).
+const int textFileReadMaxBytes = 16 * 1024;
+
+/// The longest name shown, in characters (code points).
+const int _nameMaxRunes = 255;
+
+final RegExp _languagePattern = RegExp(r'^[A-Za-z0-9_+#.-]{1,32}$');
+
+// The class `cleanNameForDisplay` replaces (a drift guard in boxes/code checks
+// the two stay equal).
+final RegExp _nameControls = RegExp(
+  r'[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\ufeff]',
+);
+
+final RegExp _nameMarkdown = RegExp(r'[\\`\[\]()<>*&]');
+
+/// The first [maxBytes] bytes of UTF-8 of [s] as text, cut at a character
+/// boundary.
+String _cut(String s, int maxBytes) {
+  var n = 0;
+  var end = 0;
+  for (final r in s.runes) {
+    final len = r < 0x80
+        ? 1
+        : r < 0x800
+        ? 2
+        : r < 0x10000
+        ? 3
+        : 4;
+    if (n + len > maxBytes) return s.substring(0, end);
+    n += len;
+    end += r >= 0x10000 ? 2 : 1;
+  }
+  return s;
+}
+
+int _utf8Length(String s) => utf8.encode(s).length;
+
+/// A fence of backticks that [text] can't close: one longer than its longest
+/// run of backticks, at least three.
+String _fenceFor(String text) {
+  var longest = 0, run = 0;
+  for (final u in text.codeUnits) {
+    run = u == 0x60 ? run + 1 : 0;
+    if (run > longest) longest = run;
+  }
+  return '`' * (longest + 1 < 3 ? 3 : longest + 1);
+}
+
+// The map [json] is, with every key a string and no key outside [allowed];
+// null otherwise (or when a key of [required] is missing).
+Map<String, Object?>? _exactKeys(Object? json, Set<String> allowed, Set<String> required) {
+  if (json is! Map) return null;
+  final out = <String, Object?>{};
+  for (final e in json.entries) {
+    final k = e.key;
+    if (k is! String || !allowed.contains(k)) return null;
+    out[k] = e.value;
+  }
+  if (!out.keys.toSet().containsAll(required)) return null;
+  return out;
+}
+
+/// The text for AI of a code block's saved data [json] (a fenced block), or
+/// null when it isn't exactly the v1 layout: a map with the keys `language`
+/// and `text`, both strings.
+///
+/// The text is cut at [codeBlockReadMaxBytes]; a cut adds a line with the size
+/// of the whole. For text within the limit and a language the pattern accepts,
+/// the output is the code module's snapshot.
+String? codeBlockAiText(Object? json) {
+  final m = _exactKeys(json, const {'language', 'text'}, const {'language', 'text'});
+  if (m == null) return null;
+  final language = m['language'], text = m['text'];
+  if (language is! String || text is! String) return null;
+  final shown = _cut(text, codeBlockReadMaxBytes);
+  final fence = _fenceFor(shown);
+  final tag = language == 'plain' || !_languagePattern.hasMatch(language) ? '' : language;
+  final body = '$fence$tag\n$shown\n$fence';
+  if (shown.length == text.length) return body;
+  return '$body\n… (${formatByteSize(_utf8Length(text))} in all)';
+}
+
+/// The text for AI of a text file box's saved data [json], or null when it
+/// isn't exactly the v1 layout (see 0098 for the file reference). Never holds
+/// the file's hash, its folder file name, its embedded data or the draft's
+/// owner.
+String? textFileAiText(Object? json) {
+  final m = _exactKeys(json, const {'file', 'preview', 'draft', 'draftBy'}, const {'file', 'preview'});
+  if (m == null) return null;
+  final preview = m['preview'], draft = m['draft'], draftBy = m['draftBy'];
+  if (preview is! String) return null;
+  if (m.containsKey('draft') && draft is! String) return null;
+  if (m.containsKey('draftBy') && (!m.containsKey('draft') || draftBy is! String)) return null;
+  final ref = _exactKeys(m['file'], const {'name', 'size', 'hash', 'file', 'data'}, const {'name', 'size', 'hash'});
+  if (ref == null) return null;
+  final name = ref['name'], size = ref['size'], hash = ref['hash'];
+  if (name is! String || hash is! String || size is! int || size < 0) return null;
+  if (ref.containsKey('file') && ref['file'] is! String) return null;
+  if (ref.containsKey('data') && ref['data'] is! String) return null;
+  if (!ref.containsKey('file') && !ref.containsKey('data')) return null;
+
+  final String body = draft is String ? draft : preview;
+  final shown = _cut(body, textFileReadMaxBytes);
+  final cut = shown.length < body.length || (draft is! String && size > _utf8Length(shown));
+  final total = draft is String ? _utf8Length(draft) : size;
+  final fence = _fenceFor(shown);
+  return [
+    '[text file: ${_displayName(name)}]',
+    if (draft is String) 'Unsaved changes, not yet saved to the file:',
+    fence,
+    shown,
+    fence,
+    if (cut) '… (${formatByteSize(total)} in all)',
+  ].join('\n');
+}
+
+// A file name as plain text inside markdown, on one line: control and
+// bidirectional characters replaced, cut to 255 characters, and only the
+// characters that could open a link, tag or code span escaped.
+String _displayName(String name) {
+  var s = name.replaceAll(_nameControls, '\u00b7');
+  final runes = s.runes.toList();
+  if (runes.length > _nameMaxRunes) {
+    s = '${String.fromCharCodes(runes.take(_nameMaxRunes - 1))}…';
+  }
+  return s.replaceAllMapped(_nameMarkdown, (m) => '\\${m[0]}');
+}
