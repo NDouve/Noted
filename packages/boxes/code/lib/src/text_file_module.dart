@@ -630,12 +630,17 @@ class _TextFileBoxState extends State<_TextFileBox> {
     // The bytes must also read as the text being saved: no break sequence of
     // the file may have merged lines. (A file without a final break, saved
     // with an empty last line, reads back with that line's break as the final
-    // one.)
+    // one. A draft that starts with U+FEFF, in a file without a byte order
+    // mark, is saved as the file gaining one: it reads back with the mark and
+    // without the character.)
     if (readBack == null ||
         (readBack.text != draft &&
             !(readBack.format.finalBreak &&
                 !loaded.format.finalBreak &&
-                '${readBack.text}\n' == draft))) {
+                '${readBack.text}\n' == draft) &&
+            !(readBack.format.bom &&
+                !loaded.format.bom &&
+                '\uFEFF${readBack.text}' == draft))) {
       if (_holdsMyDraft) setState(() => _failure = textFileReadBackNotice);
       return;
     }

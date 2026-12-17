@@ -695,21 +695,25 @@ void main() {
       expect(find.textContaining('went away'), findsNothing);
     });
 
-    codeTest('a draft that reads back as other text is kept with the notice (R-6)', (t) async {
-      // A byte order mark at the start of a file that has none: written as
-      // the bytes of a BOM, it reads back as a BOM, not as text.
+    codeTest('a draft starting with U+FEFF in a file without a BOM saves as the file gaining a BOM', (t) async {
       final store = FakeStore();
       final base = await textData(store, 'start');
-      const bad = '\uFEFFstart';
       final h = await TextHarness.pump(
         t,
         store: store,
-        data: base.copyWith(draft: bad, draftBy: TextHarness.device),
+        data: base.copyWith(draft: '\uFEFFstart', draftBy: TextHarness.device),
       );
-      expect(h.saved.draft, bad);
-      expect(h.saved.file, base.file);
-      expect(find.text(_readBackNotice), findsOneWidget);
-      expect(find.text('Unsaved'), findsOneWidget);
+      expect(h.saved.draft, isNull, reason: 'the draft was saved on load');
+      expect(h.saved.file, isNot(base.file));
+      expect(find.text(_readBackNotice), findsNothing);
+      expect(find.text('Unsaved'), findsNothing);
+      expect(store.puts, 2, reason: 'one save: the first file and the new one');
+      final bytes = store.folder[h.saved.file.file!]!;
+      expect(bytes.sublist(0, 3), [0xEF, 0xBB, 0xBF]);
+      expect(utf8.decode(bytes.sublist(3)), 'start');
+      final reopened = decodeTextFile(bytes)!;
+      expect(reopened.format.bom, isTrue);
+      expect(reopened.text, 'start');
     });
 
     codeTest('reload equivalence: the page saved and read again holds the same box, whose draft saves on load', (t) async {
