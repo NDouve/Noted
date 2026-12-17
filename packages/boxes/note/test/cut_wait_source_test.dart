@@ -40,6 +40,11 @@ void main() {
         final p = source.substring(start, source.indexOf(') async {', start));
         expect(p, isNot(contains('String')));
         expect(p, isNot(contains('TextEditingValue')));
+        // Before the wait nothing of the field is read into the frame.
+        final body = source.substring(start + p.length, source.indexOf('await', start));
+        expect(body, isNot(contains('ontroller')), reason: 'the field is read after the wait, not before');
+        expect(body, isNot(contains('.value')));
+        expect(body, isNot(contains('.text')));
         from = start + 1;
       }
       expect(seen, 2, reason: 'the link dialog and the field scope each have one');
