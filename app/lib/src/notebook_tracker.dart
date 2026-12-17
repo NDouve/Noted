@@ -727,6 +727,19 @@ extension NotebookTracker on Notebook {
   // A binder's folder was renamed (task 6a, step 6): what is kept for it by
   // path follows it to [to]; a reading waiting for it is armed again there. The
   // numbers move too, so a reading still running for the old path stays older.
+  /// Test seam: records a tracker state with [pending] proposals for [path].
+  @visibleForTesting
+  void seedTrackerStateForTest(String path, int pending) {
+    _trackerBinders[path] = TrackerBinderState(
+      signature: 1,
+      entries: const [],
+      views: const {},
+      appliedAt: const {},
+      pending: pending,
+      member: null,
+    );
+  }
+
   void _trackerMoved(String from, String to) {
     final state = _trackerBinders.remove(from);
     if (state != null) _trackerBinders[to] = state;

@@ -8917,7 +8917,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } finally {
       move._running = false;
       // A folder rename that waited for the originals is tried again.
-      if (!_disposed && _folderRenames.isNotEmpty) scheduleMicrotask(_scheduleOpenRenames);
+      if (!_disposed && _folderRenames.isNotEmpty) _spawnOutside(() => scheduleMicrotask(_scheduleOpenRenames));
     }
   }
 
@@ -10391,13 +10391,31 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // nothing in it is moved or deleted.
   void _reportLeftBehind(String from) {
     if (_disposed || _notices.isClosed) return;
+    final key = _key(from);
+    _sessionFromPaths[key] = from;
     try {
       final dir = Directory(from);
-      if (dir.existsSync() && dir.listSync(followLinks: false).isNotEmpty) {
+      if (dir.existsSync() && dir.listSync(followLinks: false).isNotEmpty && _leftReported.add(key)) {
         _notices.add('Some files stayed in the old folder $from');
       }
     } on FileSystemException {
       // Not looked at: nothing to report.
+    }
+  }
+
+  // The old folders of this session's renames, and the ones already reported.
+  final Map<String, String> _sessionFromPaths = {};
+  final Set<String> _leftReported = {};
+
+  // An old folder that a sync client or an appender re-created after the swap is
+  // reported once, when the folders are looked at, and left alone (step 8).
+  void _reportReappeared() {
+    for (final e in _sessionFromPaths.entries.toList()) {
+      if (!Directory(e.value).existsSync()) {
+        _leftReported.remove(e.key);
+      } else if (!_binders.keys.any((b) => _key(b) == e.key)) {
+        _reportLeftBehind(e.value);
+      }
     }
   }
 
@@ -10448,7 +10466,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (m.isEmpty) _holds.remove(k);
       }
       // A rename that was refused for it is tried again.
-      if (!_disposed && _folderRenames.isNotEmpty) scheduleMicrotask(_scheduleOpenRenames);
+      if (!_disposed && _folderRenames.isNotEmpty) _spawnOutside(() => scheduleMicrotask(_scheduleOpenRenames));
     }
   }
 
@@ -11084,7 +11102,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         h['a template operation'] = n;
       }
       if (h.isEmpty) _holds.remove('*');
-      if (!_disposed && _folderRenames.isNotEmpty) scheduleMicrotask(_scheduleOpenRenames);
+      if (!_disposed && _folderRenames.isNotEmpty) _spawnOutside(() => scheduleMicrotask(_scheduleOpenRenames));
     });
     _templateChain = run.then<void>((_) {}, onError: (Object _) {});
     return run;
@@ -18607,7 +18625,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     // S1: a rename that waited for kept edits under its folder is tried again.
-    if (_folderRenames.isNotEmpty && !_disposed) scheduleMicrotask(_scheduleOpenRenames);
+    if (_folderRenames.isNotEmpty && !_disposed) _spawnOutside(() => scheduleMicrotask(_scheduleOpenRenames));
     // The kept files go on their own: an entry is retired as soon as its page
     // has landed, so they must not wait for it (or for an entry at all).
     await _landKeptAssets(rec, onlyLoc: onlyLoc);
@@ -25352,6 +25370,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final job = _checking.then((_) => _asCheckJob(() async {
       await _chain.idle;
       if (!_disposed) await _checkFolders();
+      if (!_disposed && _sessionFromPaths.isNotEmpty) _reportReappeared();
       // S5: a rename this device began is finished after the folders are looked at.
       if (!_disposed && _folderRenames.isNotEmpty) _spawnOutside(() => unawaited(_finishInterruptedRenames()));
     })).catchError((Object e) {
@@ -27136,6 +27155,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _queueCoverTries(force: true);
     // Other queued writes get the same time; what hangs is left behind.
     var stuck = false;
+    // A folder rename that is queued or running is waited for (the record is
+    // kept when it stays due, and a kill is covered by the crash table).
+    if (_renaming.isNotEmpty) await _renameIdle.future.timeout(bound, onTimeout: () {});
     await _chain.idle.timeout(bound, onTimeout: () => stuck = true);
     if (stuck) _chain.detach();
     // The merged-copy marks being written are waited for too (0183): a quit

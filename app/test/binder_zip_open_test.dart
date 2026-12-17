@@ -288,6 +288,24 @@ void main() {
   });
 
   group('the rename', () {
+    test('DR R-3: an entry kept under an absent folder reserves its name: the open lands in " (2)", and a restart replays nothing into it', () async {
+      final nb = await started();
+      final absent = '${parent.path}${sep}Shared';
+      final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Waits', order: 0));
+      await nb.recoveryStoreForTest!.write(folder: absent, page: stray, baseText: null, time: DateTime.now());
+      await nb.recoverNowForTest();
+      final r = await opener(nb, standardZip()).run();
+      expect(r.path, '${parent.path}${sep}Shared (2)');
+      expect(Directory(absent).existsSync(), isFalse, reason: 'the reserved name is not made');
+      await nb.flush();
+      nb.dispose();
+      opened.remove(nb);
+      final again = await started();
+      await again.recoverNowForTest();
+      expect(Directory(absent).existsSync(), isFalse, reason: 'nothing replays into the absent folder');
+      expect(again.binders.map((b) => b.path), contains('${parent.path}${sep}Shared (2)'));
+    });
+
     test('taken names give " (2)", then " (3)"', () async {
       final nb = await started();
       Directory('${parent.path}${sep}Shared').createSync();

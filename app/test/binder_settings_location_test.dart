@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -102,6 +103,38 @@ void main() {
       },
     );
   }
+
+  testWidgets('a due rename shows its reason and the target; the panel follows the binder by id when it runs', (t) async {
+    final dir = await io(t, () => Directory('${root.path}/Elsewhere').create());
+    final s = await io(t, () => nb.addBinder(dir.path));
+    await io(t, () => nb.updateBinder(s.path, title: 'Plans'));
+    await pump(t, s.path);
+    final gate = Completer<void>();
+    late Future<void> held;
+    late String p;
+    await io(t, () async {
+      await nb.renameFolderToMatchTitle(s.path); // the command: the folder follows from now on
+      await nb.settleRenamesForTest();
+      p = nb.binders.single.path;
+      held = nb.holdBinderForZip(p, () => gate.future);
+      await nb.updateBinder(p, title: 'Notes');
+    });
+    await t.pump();
+    final due = find.byKey(const ValueKey('settings-binder-rename-due'));
+    expect(due, findsOneWidget);
+    final text = t.widget<Text>(due).data ?? '';
+    expect(text, contains('"Notes"'));
+    expect(text.length, greaterThan('The folder will be renamed to "Notes" once it can be. '.length), reason: 'the reason follows');
+    await io(t, () async {
+      gate.complete();
+      await held;
+      await nb.settleRenamesForTest();
+    });
+    await t.pump();
+    final shown = t.widget<SelectableText>(find.byKey(const ValueKey('settings-binder-location-path'))).data ?? '';
+    expect(shown.replaceAll(r'\', '/'), endsWith('/Notes'), reason: 'the panel resolved the new path by id');
+    expect(find.byKey(const ValueKey('settings-binder-rename-due')), findsNothing);
+  });
 
   testWidgets('a folder that already fits shows the command disabled', (
     t,
