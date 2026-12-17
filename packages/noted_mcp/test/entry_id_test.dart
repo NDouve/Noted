@@ -353,6 +353,9 @@ void main() {
       // The app's ask-before-each-write check answers an undecided retry `busy`.
       f.answer = (r) => AiLinkResponse.error(AiLinkCode.busy, aiEntryUnsureText).encode();
       expect((await append()).text, aiEntryUnsureText);
+      // A box that began to ask before each write after the app decided not to.
+      f.answer = (r) => AiLinkResponse.error(AiLinkCode.busy, aiAskChangedText).encode();
+      expect((await append()).text, aiAskChangedText);
       f.answer = (r) => AiLinkResponse.error(AiLinkCode.saveFailed, 'made up').encode();
       expect((await append()).text, contains('Nothing was changed'));
     });
