@@ -1920,8 +1920,10 @@ void main() {
       await again.settleRenamesForTest();
       expect(again.binders.single.hold, isNotNull, reason: 'held: another binder is in the folder');
       Directory(k.p).deleteSync(recursive: true);
-      await again.finishInterruptedForTest(); // the folder is gone, the listing has not looked again
+      await again.checkFolders(); // the folder is gone; the listing is missing and keeps its hold
       await again.settleRenamesForTest();
+      expect(again.binders.single.missing, isTrue);
+      expect(again.binders.single.hold, isNotNull, reason: 'the hold outlives the folder until the listing is read again');
       expect(Directory(k.q).existsSync(), isTrue);
       expect(again.binders.where((b) => name(b.path) == 'Work'), isEmpty, reason: 'nothing was re-pointed');
     });
@@ -2077,7 +2079,7 @@ void main() {
       gate.complete();
       await held;
       expect(await second, isTrue);
-      await until(nb, () => folders().contains('Other'));
+      await nb.settleRenamesForTest(); // only the rename queue: nothing else asks for a look
       expect(folders(), ['Other']);
       expect(nb.folderRenamesForTest, isEmpty);
     });
