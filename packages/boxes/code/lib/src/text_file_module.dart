@@ -557,6 +557,14 @@ class _TextFileBoxState extends State<_TextFileBox> {
       if (mounted) setState(() {});
       return;
     }
+    // A save that is stale or can't commit writes no file: the record was
+    // replaced, sealed or taken over since, or the page is read-only. The draft
+    // stays and is saved on the next writable load.
+    if (!widget.editable || _canvas?.readOnly == true) return;
+    // The first check can be the one that makes the editor load what the page
+    // holds now (the host's rebuild reaches this widget before its editor): a
+    // save asked for by that very change then passes the second.
+    if (!_isCurrent(d) && !_isCurrent(d)) return;
     final store = _store;
     final AttachmentRef ref;
     // Each line keeps its own break; the next save diffs against the bytes

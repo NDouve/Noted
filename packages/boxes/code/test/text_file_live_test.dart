@@ -10,7 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart' show MaterialApp, Scaffold, SizedBox, TextButton, ValueKey;
+import 'package:flutter/material.dart' show MaterialApp, Scaffold, SizedBox, StatefulElement, TextButton, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_code/noted_box_code.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -99,6 +99,14 @@ Future<(TextHarness, FakeStore)> _typedIn(WidgetTester t, {FakeStore? store}) as
   await h.type(t, 'B');
   expect(h.saved.draft, contains('B'));
   return (h, s);
+}
+
+/// The Save command's call on the open text file widget, before it rebuilt for
+/// what changed under it.
+void _saveBeforeRebuild() {
+  final f = find.byWidgetPredicate((w) => w.runtimeType.toString() == '_TextFileBox');
+  final state = (f.evaluate().single as StatefulElement).state as dynamic;
+  unawaited(state.save(force: true) as Future<void>);
 }
 
 void main() {
@@ -229,6 +237,39 @@ void main() {
       expect(again.saved.draft, isNull);
       expect(store.folder.length, files, reason: 'the leftover file of the first save is the one saved to');
       expect(utf8.decode(store.folder[again.saved.file.file!]!), contains('A'));
+    });
+  });
+
+  group('run-diff R-6: a stale Save writes nothing', () {
+    codeTest('the record was replaced before Save: put is never called', (t) async {
+      final (h, store) = await _typedIn(t);
+      final other = await textData(store, 'other', name: 'b.txt');
+      final puts = store.puts;
+      h.c.applyExternal(_withData(h, other)); // the widget has not rebuilt yet
+      _saveBeforeRebuild();
+      await h.settle(t);
+      expect(store.puts, puts);
+      expect(h.saved.file, other.file);
+    });
+
+    codeTest('the record was sealed before Save: put is never called', (t) async {
+      final (h, store) = await _typedIn(t);
+      final puts = store.puts;
+      final old = h.c.page.node(h.id)! as BoxRecord;
+      h.c.applyExternal(h.c.page.replaceNode(old.withSeal(BoxSeal(rev: old.rev, at: 1, by: 'steward'))));
+      _saveBeforeRebuild();
+      await h.settle(t);
+      expect(store.puts, puts);
+    });
+
+    codeTest('the canvas turned read-only before Save: put is never called', (t) async {
+      final (h, store) = await _typedIn(t);
+      final puts = store.puts;
+      h.c.readOnly = true;
+      _saveBeforeRebuild();
+      await h.settle(t);
+      expect(store.puts, puts);
+      expect(h.saved.draft, contains('B'));
     });
   });
 
