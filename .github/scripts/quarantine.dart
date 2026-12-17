@@ -232,6 +232,8 @@ class _T {
   final String? file;
   bool failed = false;
   bool passed = false;
+  bool finished = false;
+  bool visible = false;
 }
 
 String? _repoFile(String? url, String dir) {
@@ -254,6 +256,7 @@ Verdict judge({
   final entries = parseList(listText, today, Verdict());
   final tests = <int, _T>{};
   var done = false;
+  var expectedTests = 0;
   // Anything in the stream that can't be read or tied to a started test.
   var unreadable = false;
   final failedIds = <int>{};
@@ -281,12 +284,21 @@ Verdict judge({
           }
         case 'testDone':
           final t = tests[ev['testID']];
+          if (t != null) {
+            t.finished = true;
+            t.visible = ev['hidden'] != true;
+          }
           if (t != null &&
               ev['result'] == 'success' &&
               ev['hidden'] != true &&
               ev['skipped'] != true) {
             t.passed = true;
           }
+        case 'group':
+          // A suite's top group says how many tests it holds.
+          final g = ev['group'] as Map<String, dynamic>;
+          final n = g['testCount'];
+          if (g['parentID'] == null && n is int) expectedTests += n;
         case 'done':
           done = true;
       }
@@ -326,7 +338,23 @@ Verdict judge({
       );
     }
   }
+  // An entry must name one test: a duplicated full name would excuse both.
+  for (final e in entries.where((e) => e.package == dir)) {
+    final n = tests.values.where((t) => e.matches(t.name, t.file, dir)).length;
+    if (n > 1) {
+      v.error(
+        'Quarantine entry ambiguous',
+        '${e.label} matches more than one started test ($n); a duplicated name can not be quarantined.',
+      );
+    }
+  }
   if (unquarantined > 0) v.fail = true;
+  // A test that started and never finished (the tester died), or fewer tests
+  // than the suites announced: the run is not wholly known.
+  final incomplete =
+      tests.values.any((t) => !t.finished) ||
+      (expectedTests > 0 &&
+          tests.values.where((t) => t.visible).length < expectedTests);
   if (exitCode != 0 || failedTests.isNotEmpty) {
     // Only an ordinary test failure, wholly accounted for, is excused.
     final excused =
@@ -334,13 +362,16 @@ Verdict judge({
         failedTests.isNotEmpty &&
         done &&
         !unreadable &&
+        !incomplete &&
+        !v.fail &&
         unquarantined == 0;
     if (!excused && !v.fail) {
       v.error(
         'Tests failed in $dir',
         'flutter test exited with $exitCode; the run is not wholly explained by the quarantine list'
             '${done ? '' : ' (the stream has no done event)'}'
-            '${unreadable ? ' (the stream has an unreadable line or an error for no known test)' : ''}.',
+            '${unreadable ? ' (the stream has an unreadable line or an error for no known test)' : ''}'
+            '${incomplete ? ' (a test never finished, or fewer tests ran than announced)' : ''}.',
       );
     }
     v.fail = v.fail || !excused;

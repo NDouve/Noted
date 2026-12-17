@@ -32,6 +32,8 @@ List<String> stream(
   bool skipped = false,
   String urlKey = 'url',
   String root = 'file:///work/noted',
+  int? testCount,
+  Set<String> unfinished = const {},
 }) {
   final out = <String>[];
   var id = 1;
@@ -57,17 +59,34 @@ List<String> stream(
         }),
       );
     }
-    out.add(
-      jsonEncode({
-        'type': 'testDone',
-        'testID': id,
-        'result': fails ? 'failure' : 'success',
-        'skipped': skipped,
-        'hidden': false,
-      }),
-    );
+    if (!unfinished.contains(name)) {
+      out.add(
+        jsonEncode({
+          'type': 'testDone',
+          'testID': id,
+          'result': fails ? 'failure' : 'success',
+          'skipped': skipped,
+          'hidden': false,
+        }),
+      );
+    }
     id++;
   });
+  if (testCount != null) {
+    out.insert(
+      0,
+      jsonEncode({
+        'type': 'group',
+        'group': {
+          'id': 0,
+          'suiteID': 0,
+          'parentID': null,
+          'name': null,
+          'testCount': testCount,
+        },
+      }),
+    );
+  }
   if (done) out.add(jsonEncode({'type': 'done', 'success': false}));
   return out;
 }
@@ -325,6 +344,68 @@ void main() {
   );
   v = run([entry()], stream('flaky_test.dart', {'a': false}), code: 0);
   check(v.lines.isEmpty, 'an entry whose test did not run says nothing');
+
+  // a started test that never finished: the tester died in the middle of it
+  v = run(
+    [entry()],
+    stream(
+      'flaky_test.dart',
+      {'group flaky one': true, 'other': false},
+      unfinished: {'other'},
+    ),
+  );
+  check(v.fail, 'a started test with no testDone fails: ${v.lines}');
+  v = run(
+    [entry()],
+    stream(
+      'flaky_test.dart',
+      {'group flaky one': true},
+      unfinished: {'group flaky one'},
+    ),
+  );
+  check(v.fail, 'a quarantined test with no testDone fails');
+
+  // the suite announced more tests than the stream started
+  final counted = {'group flaky one': true, 'other': false};
+  v = run([entry()], stream('flaky_test.dart', counted, testCount: 2));
+  check(!v.fail, 'a complete count passes: ${v.lines}');
+  v = run([entry()], stream('flaky_test.dart', counted, testCount: 3));
+  check(v.fail, 'a shortfall against testCount fails');
+
+  // an entry that matches more than one started test (duplicate names)
+  v = run(
+    [entry()],
+    stream('flaky_test.dart', {'group flaky one': true}) +
+        stream('flaky_test.dart', {'group flaky one': false})
+            .map((l) {
+              // the second suite's test gets another id
+              return l
+                  .replaceAll('"id":1', '"id":2')
+                  .replaceAll('"testID":1', '"testID":2');
+            })
+            .where((l) => !l.contains('"type":"done"'))
+            .toList(),
+  );
+  check(
+    v.fail && has(v, 'more than one'),
+    'a duplicated name fails: ${v.lines}',
+  );
+  v = run(
+    [entry()],
+    stream('flaky_test.dart', {'group flaky one': false}) +
+        stream('flaky_test.dart', {'group flaky one': false})
+            .map(
+              (l) => l
+                  .replaceAll('"id":1', '"id":2')
+                  .replaceAll('"testID":1', '"testID":2'),
+            )
+            .toList(),
+    code: 0,
+  );
+  check(
+    v.fail && has(v, 'more than one'),
+    'a duplicated name fails on a clean run',
+  );
 
   checkMain();
 

@@ -131,7 +131,10 @@ jobs:
           # The quarantine list is checked once here, so its errors are not
           # repeated per package. The packages still run: a bad entry excuses
           # nothing, and the job fails at the end.
-          dart "$GITHUB_WORKSPACE/.github/scripts/quarantine.dart" --check "$GITHUB_WORKSPACE/.github/quarantine.json" || failed="$failed .github/quarantine.json"
+          # One date (UTC) for the list check and every package, so a run that
+          # crosses midnight judges every entry the same way.
+          today=$(date -u +%F)
+          dart "$GITHUB_WORKSPACE/.github/scripts/quarantine.dart" --check "$GITHUB_WORKSPACE/.github/quarantine.json" --today "$today" || failed="$failed .github/quarantine.json"
           # GitHub shows only 10 error annotations per step. So the summary and
           # the timeouts are printed first, then the failed tests (4 in all).
           first="$RUNNER_TEMP/annotations-first.txt"
@@ -158,7 +161,7 @@ jobs:
               # test named by an entry is excused (a warning); any other
               # failure, crash or timeout fails.
               verdict=0
-              dart "$GITHUB_WORKSPACE/.github/scripts/quarantine.dart" "$json" "$dir" "$GITHUB_WORKSPACE/.github/quarantine.json" "$code" || verdict=$?
+              dart "$GITHUB_WORKSPACE/.github/scripts/quarantine.dart" "$json" "$dir" "$GITHUB_WORKSPACE/.github/quarantine.json" "$code" --today "$today" || verdict=$?
               [ "$code" -eq 124 ] && verdict=1
               if [ "$verdict" -ne 0 ]; then
                 failed="$failed $dir"

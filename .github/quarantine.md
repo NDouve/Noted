@@ -10,7 +10,9 @@ skipped or loosened.
 - A run is excused only if its exit code is 1, its stream has a `done` event,
   and every failed test is named by an entry. Each is a `::warning` (entry,
   owner, `fixByRun`) and the package passes.
-- Anything else fails as before: another failed test, a crash or timeout (any
+- Anything else fails as before: another failed test, a test that started and
+  never finished, fewer tests than the suites announced, an entry whose name
+  matches more than one started test, a crash or timeout (any
   other exit code), a cut stream, an error for an unknown test.
 - A quarantined test that passes: `::notice`, so the entry can be removed. A
   skipped test is neither.
