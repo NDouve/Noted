@@ -146,11 +146,15 @@ class _SyncingStore extends PageStore {
   /// While set, every save fails with it.
   Object? failWrites;
 
+  /// The page ids asked of [readText], in order.
+  final List<String> readIds = [];
+
   /// Told of every page text read, once it is done.
   void Function()? onRead;
 
   @override
   Future<String> readText(String pageId) async {
+    readIds.add(pageId);
     final text = await super.readText(pageId);
     onRead?.call();
     return text;
@@ -5705,6 +5709,26 @@ void main() {
         final r = await append(t.nb, t.code, expect: savedRevision(t.a));
         expectWritten(r);
         expect(fileOf(t.a).readAsBytesSync(), isNot(bytes));
+        expect(copies(savedText(t.a)), 1);
+        expect(read, isNotEmpty);
+      });
+    }
+
+    // Codex 2026-12-17 R-4: a saved parentId that is not a page id ends the chain
+    // before any path is built from it: nothing outside the folder is read.
+    for (final bad in ['../outside', '/outside', 'C:/outside', 'a/b', '..']) {
+      test('closed page whose saved parentId is "$bad": the chain ends there, nothing outside the folder is read, the append lands', () async {
+        final store = _SyncingStore(pages);
+        final t = await page(true, store: store);
+        final read = savedRevision(t.a);
+        // A page file outside the folder that would restrict AI boxes.
+        final outside = File('${root.path}/outside.canvas');
+        final disk = readPage(fileOf(t.a).readAsStringSync());
+        outside.writeAsStringSync(writePage(disk.withMeta(disk.meta.withBoxType('test.ai', false))));
+        syncMeta(t.a, (m) => m.withParent(bad));
+        store.readIds.clear();
+        expectWritten(await append(t.nb, t.code, expect: savedRevision(t.a)));
+        expect(store.readIds, isNot(contains(bad)), reason: 'the parentId was never given to the store');
         expect(copies(savedText(t.a)), 1);
         expect(read, isNotEmpty);
       });

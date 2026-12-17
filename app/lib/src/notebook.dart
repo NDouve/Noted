@@ -418,6 +418,10 @@ class _SaveRefused implements Exception {
   final AiEntryState? entry;
 }
 
+// The shape of a page id (as the ids the app and the server make): a saved
+// parentId of another shape is no page, and never a path.
+final RegExp _pageIdShape = RegExp(r'^[0-9a-f]{16}$');
+
 // One saved snapshot of a page that a conditional AI write is judged on
 // (0264, design 2026-12-17-01, rule 1): the page file read once, the saved
 // headers of its parents, the binder file read in the same step, and the
@@ -12354,6 +12358,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       while (parent != null) {
         // A loop ends at the first repeat, as the page tree and the server end it.
         if (!seen.add(parent)) break;
+        // Not a page id: no such page, and no path is built from it.
+        if (!_pageIdShape.hasMatch(parent)) break;
         final at = parent;
         final String parentText;
         try {
