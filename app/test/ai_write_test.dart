@@ -5599,6 +5599,37 @@ void main() {
       expect(file.readAsBytesSync(), bytes);
     });
 
+    // Codex 2026-12-17 R-2: the binder file, same id, is replaced by one that
+    // disallows the box type while the write waits for the folder lock: the check
+    // under the lock reads it, and the write is busy and its try void.
+    test('closed page in a binder: the binder file disallows the box type after the snapshot, before the last check: busy, the try is void, nothing written', () async {
+      final nb = make(recovery: Directory('${root.path}/rec'));
+      await nb.load();
+      final s = await nb.addBinder(folder.path);
+      final p = await nb.createPage(binderPath: s.path);
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      await nb.createPage(binderPath: s.path); // p is closed now
+      final file = File('${folder.path}/$p.canvas');
+      final read = boxContentRevision((readPage(file.readAsStringSync()).node('ba')! as BoxRecord).data!.decode());
+      final binderFile = File('${folder.path}/$binderFileName');
+      final bytes = file.readAsBytesSync();
+      var fired = false;
+      nb.syncHook = (point, _) async {
+        if (point != 'binder-gate' || fired) return;
+        fired = true;
+        binderFile.writeAsStringSync(Binder.parse(binderFile.readAsStringSync()).withBoxType('test.ai', false).write());
+      };
+      final r = await append(nb, code, id: 'e1', expect: read);
+      nb.syncHook = null;
+      expect(fired, isTrue);
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).wireCode, 'busy', reason: r.message);
+      expect(states(), ['started', 'void']);
+      expect(file.readAsBytesSync(), bytes);
+    });
+
     // Test 6: the index changes between the snapshot and the last check: the
     // write is busy and its try is void.
     test('closed page: a parent restricted in the index between the snapshot and the last check: busy, the try is void, nothing written', () async {

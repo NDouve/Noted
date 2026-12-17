@@ -1446,6 +1446,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // to check (no recorded id, a pull-only or away folder).
   Future<BinderVerdict> _classifyLocked(BinderSection s) async {
     final want = _binderIds[_key(s.path)];
+    _gateBinderSigs.remove(_key(s.path));
     if (want == null || s.missing || _pullOnly(s.path)) return BinderVerdict.none;
     final file = _binderStore(Directory(s.path)).file;
     await syncHook?.call('binder-gate', file.path);
@@ -1469,7 +1470,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return BinderVerdict.other;
     }
     if (s._hold != null) _clearHold(s);
+    _gateBinderSigs[_key(s.path)] = _gateSig(const [], b);
     return BinderVerdict.own;
+  }
+
+  // Whether the binder file the turn under the lock read has other gating
+  // settings (box types, AI access) than [s]'s snapshot took: the write is
+  // judged again on a new snapshot.
+  bool _binderChangedUnderLock(String loc, _AiSnap s) {
+    final section = _binders[loc];
+    final got = section == null ? null : _gateBinderSigs[_key(section.path)];
+    return got != null && got != _gateSig(const [], s.binder);
   }
 
   // An empty gated turn at binder folder [loc], for work that writes outside
@@ -2812,6 +2823,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The binder id of each listed binder, by the key of its folder.
   final Map<String, String> _binderIds = {};
+  // The gating settings ([_gateSig]) of each binder's file as the last turn at
+  // its folder read it (own id), by the key of its folder; absent when that turn
+  // had no binder file to check. A conditional write compares it with its
+  // snapshot's binder right before it publishes (0264).
+  final Map<String, String> _gateBinderSigs = {};
   // Ids of binders this device took out of its list (oldest first): discovery
   // never adds them again.
   final List<String> _removedBinders = [];
@@ -16200,7 +16216,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           text,
           onlyAtPath: path,
           holdFor: pageId,
-          authorize: () => (no = decide(snap))?.code,
+          authorize: () {
+            if (_binderChangedUnderLock(loc, snap)) {
+              no = (code: AiLinkCode.busy, answer: AiLinkResponse.error(AiLinkCode.busy));
+              return AiLinkCode.busy;
+            }
+            return (no = decide(snap))?.code;
+          },
           onLastCheck: (ok) => mayHavePublished = ok,
         );
         if (w.denied != null) return await end(no?.answer ?? AiLinkResponse.error(w.denied!));
@@ -16709,7 +16731,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           loc,
           toSave,
           again.text,
-          authorize: () => snap == null ? check(toSave, onFile) : conditional!.judge(snap),
+          authorize: () {
+            if (snap == null) return check(toSave, onFile);
+            if (_binderChangedUnderLock(loc, snap)) return AiLinkCode.busy;
+            return conditional!.judge(snap);
+          },
           onLastCheck: (ok) => mayHavePublished = ok,
         );
         if (w.denied != null) throw _SaveRefused(refusal(w.denied!));
