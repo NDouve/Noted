@@ -211,6 +211,34 @@ void main() {
       expect(savedText(h, store), 'a!\n');
     });
 
+    // Reproduction (fails without the fix): the pending draft kept the editor's
+    // empty last line, which a reload or an export wrote with the stored final
+    // break as well (`a!\n\n`).
+    codeTest('R-3: a pending draft after a save that added the final break reloads and exports as one break', (t) async {
+      final (h, store) = await open(t, utf8.encode('a'));
+      select(h, t, 0, 1, 1);
+      await h.type(t, '\n');
+      await h.blur(t);
+      expect(savedText(h, store), 'a\n');
+      await h.focusEditor(t);
+      select(h, t, 0, 1, 1);
+      await h.type(t, '!');
+      final pending = h.saved;
+      expect(pending.draft, isNotNull);
+      final f = await t.runAsync(
+        () => TextFileModule().export(
+          pending,
+          ExportFormat.original,
+          ExportContext(attachments: store, size: const Size(520, 320)),
+        ),
+      );
+      expect(utf8.decode(f!.bytes), 'a!\n', reason: 'export');
+      // A reload (a page switch): a new widget saves the draft it finds.
+      final again = await TextHarness.pump(t, store: store, data: pending);
+      expect(again.saved.draft, isNull);
+      expect(savedText(again, store), 'a!\n', reason: 'reload');
+    });
+
     codeTest('a draft with CRLF or CR breaks saves once, as LF text', (t) async {
       const drafts = {'a\r\nb!': 'a\nb!', 'a\rb!': 'a\nb!', 'a\r\nb\r!': 'a\nb\n!'};
       for (final MapEntry(key: draft, value: text) in drafts.entries) {

@@ -76,24 +76,6 @@ const String textFileBomExportNotice =
 bool _cantKeepLeadingFeff(String lf, bool fileHasBom) =>
     !fileHasBom && lf.isNotEmpty && lf.codeUnitAt(0) == 0xFEFF;
 
-/// [read] (a saved file read back) as the format the editor's [text] is in. A
-/// file without a final break saved with a new empty last line reads back with
-/// that line's break as the final one, while the editor still holds the empty
-/// line: the editor's text, with no final break, is what the next save diffs
-/// against, so that line is not written twice.
-DecodedTextFile _holdingText(DecodedTextFile read, String text) {
-  if (read.text == text) return read;
-  return DecodedTextFile(
-    text,
-    TextFileFormat(
-      bom: read.format.bom,
-      defaultBreak: read.format.defaultBreak,
-    ),
-    breaks: [...read.lineBreaks, ''],
-    anyCrlf: read.hasCrlf,
-  );
-}
-
 String _failureNotice(Object e) {
   final reason = e.toString().replaceFirst(
     RegExp(r'^\w*(Exception|Error): '),
@@ -731,8 +713,12 @@ class _TextFileBoxState extends State<_TextFileBox> {
       }
       return;
     }
+    // The editor shows the file as it reads: a text that differs only by the
+    // last empty line (the file gained a final break) is shown without it, so
+    // the editor, a pending draft, a reload and an export all agree.
+    _editorKey.currentState?.replaceTextQuietly(readBack.text);
     setState(() {
-      _setLoaded(ref, _holdingText(readBack, draft), _Status.ok);
+      _setLoaded(ref, readBack, _Status.ok);
       _failure = null;
     });
   }

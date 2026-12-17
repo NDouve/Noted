@@ -462,6 +462,23 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   /// editor keeps its text and history. False: the page refused it.
   bool commitOwn(D next) => _write(next);
 
+  /// Replaces the editor's text with [text] without a write to the page (the
+  /// text file's save, after the file read back in a form that differs from the
+  /// editor's text only by its last empty line). The caret goes to the end; the
+  /// editor's own history is dropped.
+  void replaceTextQuietly(String text) {
+    if (_ctl.text == text) return;
+    _applying = true;
+    _ctl.text = text;
+    _ctl.clearHistory();
+    final last = _ctl.lineCount - 1;
+    _ctl.selection = CodeLineSelection.collapsed(index: last, offset: _ctl.codeLines[last].length);
+    _applying = false;
+    _lastText = _ctl.text;
+    _lastLines = _ctl.lineCount;
+    _lastValue = _ctl.value;
+  }
+
   /// Changes the data other than by typing (the code block's language) as its
   /// own undo step, after ending the open session: [change] is applied to the
   /// data the editor holds then, text included. Nothing happens when the
