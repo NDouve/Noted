@@ -12411,7 +12411,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // AI access and parent, as raw text.
   static String _gateSig(Iterable<PageMeta> chain, Binder? binder) =>
       '${[for (final m in chain) '${m.id}|${m.parentId}|${m.rawBoxTypes?.text}|${m.rawAiAccess?.text}'].join(';')}#'
-      '${binder == null ? '' : '${jsonEncode(binder.boxTypeChoices)}|${binder.aiAccess}'}';
+      '${binder == null ? '' : '${jsonEncode(Map.fromEntries(binder.boxTypeChoices.entries.toList()..sort((a, b) => a.key.compareTo(b.key))))}|${binder.aiAccess}'}';
 
   // What the page tree and the in-memory binder hold of [page]'s gating fields.
   String _indexSigOf(NotedPage page) => _gateSig([page.meta, ..._metaChain(page.id).skip(1)], _aiBinderOf(page.id));
