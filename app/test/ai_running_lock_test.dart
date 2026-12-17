@@ -215,6 +215,7 @@ void main() {
       expect(find.byType(Home), findsNothing);
       expect(accessFile.readAsBytesSync(), accessBefore);
       expect(logFile.readAsBytesSync(), logBefore);
+      expect(File('${dir.path}/device-id').existsSync(), isFalse, reason: 'the per-install id is not made before the lock either');
       expect(File('${dir.path}/binders.json').existsSync(), isFalse);
       expect(File('${dir.path}/settings.json').existsSync(), isFalse);
       expect(loadedDone, isFalse, reason: 'load has not been called');
@@ -275,6 +276,9 @@ void main() {
         r.lock?.dispose();
       });
       expect(nb.aiAccess!.store.codes(), isEmpty, reason: 'pruned only after the lock');
+      // The id is made at first use, in the profile the factory was given (not the installed app's).
+      expect(nb.inboxDevice, matches(RegExp(r'^[0-9a-f]{16}$')));
+      expect(File('${dir.path}/device-id').existsSync(), isTrue);
     });
 
     test('a lock disposed while waiting ends the start: no polling, no link, no load', () async {

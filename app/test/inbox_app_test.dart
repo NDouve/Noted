@@ -306,6 +306,26 @@ void main() {
   });
 
   group('codex round 1', () {
+    test('R-12: the install id is loaded at first use, once, never at construction or load', () async {
+      var loads = 0;
+      final other = Notebook(
+        PageStore(await Directory('${root.path}/pages3').create()),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: File('${root.path}/binders3.json'),
+        inboxDeviceLoader: () {
+          loads++;
+          return '0123456789abcdef';
+        },
+      );
+      addTearDown(other.dispose);
+      await other.load();
+      expect(loads, 0);
+      expect(other.inboxDevice, '0123456789abcdef');
+      expect(other.inboxDevice, '0123456789abcdef');
+      expect(loads, 1);
+    });
+
     test('R-9: a pull-only binder\'s count and open view follow the pulls without opening the inbox by hand', () async {
       await start();
       outsideAppend(entry('2026-12-15T09:00:00Z', 'A', 'pulled in'));

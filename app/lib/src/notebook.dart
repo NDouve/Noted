@@ -1095,6 +1095,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     this.watchDebounce = const Duration(milliseconds: 300),
     this.deviceName,
     String? inboxDeviceId,
+    this.inboxDeviceLoader,
     this.templatesDirectory,
     this.folderCheckInterval = const Duration(seconds: 3),
     this.recoveryDirectory,
@@ -1118,7 +1119,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Map<String, String> readOnlyRootNames = const {},
     this.icloud,
   }) : folderLocks = folderLocks ?? FolderLocks(),
-       inboxDevice = inboxDeviceId ?? newDeviceId(),
+       _inboxDeviceFixed = inboxDeviceId,
        _readOnlyRoots = [for (final r in readOnlyRoots) _normalizePath(r)],
        _readOnlyRootNamesIn = readOnlyRootNames {
     assert(liveForTest.add(this)); // debug and test builds only
@@ -2603,8 +2604,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Directory? templatesDirectory;
 
   /// This install's id, the key of its `pending` inbox records (never the host
-  /// name; made at startup, or in memory when there is no id file).
-  final String inboxDevice;
+  /// name). Made at first use (never at construction, so nothing is written
+  /// before the running lock is held): the id given, else the loader's, else a
+  /// session id in memory.
+  late final String inboxDevice = _inboxDeviceFixed ?? inboxDeviceLoader?.call() ?? newDeviceId();
+  final String? _inboxDeviceFixed;
+  final String Function()? inboxDeviceLoader;
 
   /// This computer's name, stamped on box content written here (0020).
   final String? deviceName;

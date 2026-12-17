@@ -26,7 +26,7 @@ import 'package:noted_core/noted_core.dart';
 import 'src/ai/ai_access_service.dart';
 import 'src/ai/ai_approval_dialog.dart';
 import 'src/ai/ai_link_authority.dart' show AiLookupBusy;
-import 'src/device_id.dart' show startupDeviceId;
+import 'src/device_id.dart' show deviceIdFileName, startupDeviceId;
 import 'src/known_folders.dart';
 import 'src/ai/ai_link_server.dart';
 import 'src/ai/ai_running_lock.dart';
@@ -441,7 +441,13 @@ Notebook buildAppNotebook({
     pickFolder: pickFolderFor(icloud),
     watchFiles: !isMobilePlatform,
     deviceName: computerName(),
-    inboxDeviceId: startupDeviceId(dataFolder: binders.absolute.parent, hostName: computerName()),
+    // Read (and made) at first use, after the running lock; a test factory's id
+    // file is in its own folder, never the installed app's.
+    inboxDeviceLoader: () => startupDeviceId(
+      dataFolder: binders.absolute.parent,
+      hostName: computerName(),
+      file: bindersFile == null ? null : File('${binders.absolute.parent.path}${Platform.pathSeparator}$deviceIdFileName'),
+    ),
     settings: settings,
     aiAccess: aiAccess,
     cacheDirectory: defaultCacheDirectory(),
