@@ -425,6 +425,12 @@ void main() {
         final after = load(live);
         expect(after.node(id)!.toRaw().text, before.node(id)!.toRaw().text);
       }
+      // The filed entries: one per box, each a delete request naming its own box.
+      final inbox = StewardInboxData.decode((load(live).node('inb')! as BoxRecord).data!.decode());
+      expect(inbox.entries.map((e) => (e.type, e.json['source'], e.json['reason'])).toList(), [
+        ('delete_request', 'page:$live box:code1', 'tidy'),
+        ('delete_request', 'page:$live box:tf1', 'tidy'),
+      ]);
       expect(decodedAny(_codeMark), isFalse);
     });
 
@@ -475,6 +481,7 @@ void main() {
         final before = File(tripsPath(live)).readAsBytesSync();
         final out = await toolbox().writeBox(boxId: id, code: token(idWriter), mode: 'append', content: 'more');
         expect(out.isError, isTrue, reason: id);
+        expect(out.text, 'This box does not take writes from an AI right now. Nothing was changed.', reason: id);
         expect(File(tripsPath(live)).readAsBytesSync(), before, reason: id);
       }
       expect(decodedAny(_codeMark), isFalse);
