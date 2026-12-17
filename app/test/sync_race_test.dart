@@ -2672,12 +2672,13 @@ void main() {
       });
     }
 
-    // Codex R-2 (run 2026-12-17-01): Place both of an AI box whose versions carry
-    // a code. The placed copy's settings are rewritten (no codes, a new revision),
-    // so it no longer looks like the recorded version; a revert must still find
-    // the copied text on the page or recorded, and the entry is retired only then.
-    for (final restarted in [false, true]) {
-      test('(R-2) Place both of an AI box with a code, then a revert${restarted ? ' and a restart' : ''}: the copied text survives', () async {
+    // Run 2026-12-17-01 (design t2b-held-version, revision 7): Place both of a
+    // record whose placed copy is rewritten (a box with settings, sealed or not;
+    // a type no codec decodes) or edited again before its save lands. Sync then
+    // puts back the pre-merge page: a re-check, a restart, a re-check. Whenever the
+    // entry is gone, the placed text is on the page or recorded.
+    for (final how in ['an AI box with a code', 'a sealed record on a box with settings', 'a disallowed type', 'an AI box with a code, the copy edited before the save']) {
+      test('(R-2) Place both of $how, a revert, a re-check, a restart: the placed text survives', () async {
         await start();
         final codec = modules.codecs.codecFor(aiBoxTypeId)!;
         final settings = {
@@ -2696,43 +2697,59 @@ void main() {
             ],
           },
         };
+        final sealed = how.startsWith('a sealed');
+        AiBoxData dataOf(BoxRecord b) => codec.decode(b.data!.decode(), 1) as AiBoxData;
         AiBoxData withText(AiBoxData d, String text) => AiBoxData({...d.json, 'document': doc(text)['document']});
-        late BoxRecord theirs;
+        late BoxRecord recorded;
         await withCopy(
           make: () {
             final empty = createBox(codec, const Bounds(10, 10, 200, 40));
-            final data = AiBoxData(dataWithSettings((codec.decode(empty.data!.decode(), 1) as AiBoxData).json, settings));
-            return commitBox(empty, codec, withText(data, 'base'));
+            return commitBox(empty, codec, withText(AiBoxData(dataWithSettings(dataOf(empty).json, settings)), 'base'));
           },
           shape: (c) {
             final b = c.node(box.id)! as BoxRecord;
-            theirs = commitBox(b, codec, withText(codec.decode(b.data!.decode(), 1) as AiBoxData, 'edited in the copy'));
-            return c.replaceNode(theirs);
+            recorded = sealed
+                ? b.withSeal(BoxSeal(rev: b.rev, at: 6, by: 'user'))
+                : commitBox(b, codec, withText(dataOf(b), 'edited in the copy'));
+            return c.replaceNode(recorded);
           },
         );
-        final mineEdit = commitBox(box, codec, withText(codec.decode(box.data!.decode(), 1) as AiBoxData, 'edited here'));
-        final preMerge = writePage(readPage(before).replaceNode(mineEdit));
+        final mine = sealed
+            ? box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward'))
+            : commitBox(box, codec, withText(dataOf(box), 'edited here'));
+        final preMerge = writePage(readPage(before).replaceNode(mine));
         File(pathOf(id)).writeAsStringSync(preMerge);
         await nb.checkFile(pathOf(id));
         await nb.checkFile(copy);
-        expect(diskBox(box.id).conflicts.single.node, theirs.toRaw());
+        expect(diskBox(box.id).conflicts.single.node, recorded.toRaw());
         final away = nb.currentId!;
         await nb.open(id);
-        nb.current!.resolveKeepBoth(box.id);
-        expect((nb.current!.page.node(box.id)! as BoxRecord).conflicts, isEmpty);
+        final c = nb.current!;
+        if (how == 'a disallowed type') c.disallowedTypes = {aiBoxTypeId};
+        c.resolveKeepBoth(box.id);
+        expect((c.page.node(box.id)! as BoxRecord).conflicts, isEmpty);
+        if (how.endsWith('before the save')) {
+          final placed = c.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != box.id && b.id != extra.id);
+          expect(c.editBox(placed.id, withText(dataOf(placed), 'the copy, edited again')), isNotNull);
+        }
         await nb.flush();
         await nb.open(away);
-        File(pathOf(id)).writeAsStringSync(preMerge); // sync puts back the pre-merge original
-        bool holdsText() => onDisk(id).nodes.whereType<BoxRecord>().any(
-          (b) => b.snapshotText == theirs.snapshotText || b.conflicts.any((k) => k.node == theirs.toRaw()),
+        File(pathOf(id)).writeAsStringSync(preMerge); // sync puts back the pre-merge page
+        bool placedOrRecorded() => onDisk(id).nodes.whereType<BoxRecord>().any(
+          (b) => (b.id != box.id && b.id != extra.id) || b.conflicts.any((k) => k.node == recorded.toRaw()),
         );
+        Future<void> step(String when) async {
+          if ((await entries()).isEmpty) expect(placedOrRecorded(), isTrue, reason: 'the entry is gone $when, so the text is on the page or recorded');
+        }
+
         await recheck();
-        if (restarted) await restart();
+        await step('after the first re-check');
+        await restart();
         await recheck();
+        await step('after the restart and a re-check');
         await recheck();
-        expect(holdsText(), isTrue, reason: 'the copied text is on the page or recorded');
         expect(await entries(), isEmpty);
-        expect(holdsText(), isTrue);
+        expect(placedOrRecorded(), isTrue);
       });
     }
 

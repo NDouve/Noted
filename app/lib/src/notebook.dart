@@ -18132,7 +18132,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // carrying the record, such as a Place-both copy, counts as before.
       settled[n.id] = [
         for (final k in b.conflicts)
-          if (!n.conflicts.contains(k) && !mineBoxes.any((x) => _recordHeldBy(k, x, own: x.id == n.id))) k,
+          if (!n.conflicts.contains(k) &&
+              !mineBoxes.any((x) => _recordHeldBy(k, x, own: x.id == n.id, baseBoxes: baseBoxes)))
+            k,
       ];
     }
     final ai = mine.meta.rawAiAccess;
@@ -18162,16 +18164,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // Whether [b] holds the version recorded in [k]: the user kept it, in that box.
+  // Whether [b] holds the version recorded in [k]: the user kept it, in that box
+  // (a true answer settles nothing, so the record stays required).
   // [own]: [b] is the user's own box, which must hold exactly that version
-  // (heldVersion); any other box needs only the loose test (mayHold), so a
-  // Place-both copy, which has no seal, keeps the record required. A copy whose
-  // settings were rewritten (its codes dropped, a new revision made from the
-  // recorded one) is a successor of the record, and keeps it required too.
-  static bool _recordHeldBy(BoxConflict k, BoxRecord b, {required bool own}) {
+  // (heldVersion). Any other box carries it when [carriedBy] says so (a Place-both
+  // copy: exact, or with its settings rewritten, a new revision made from the
+  // recorded one), or when it is a box of the record's type that is not in
+  // [baseBoxes], the page as last seen in the file: a placed copy, however often it
+  // was edited before the save lands (this runs against that base on every change).
+  static bool _recordHeldBy(
+    BoxConflict k,
+    BoxRecord b, {
+    required bool own,
+    required Map<String, BoxRecord> baseBoxes,
+  }) {
     final x = readRecorded(k);
     if (x == null) return false;
-    return own ? heldVersion(b, x) == Held.same : mayHold(b, x) || heldVersion(b, x) == Held.successor;
+    if (own) return heldVersion(b, x) == Held.same;
+    return carriedBy(b, x) || (!baseBoxes.containsKey(b.id) && b.typeId == x.typeId);
   }
 
   // The copy's node [n] as a consumed copy's re-check requires it, without
