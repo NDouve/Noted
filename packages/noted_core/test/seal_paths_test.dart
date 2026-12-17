@@ -368,17 +368,37 @@ void main() {
       expect(consumedCopyHeld(_page([stripped]), _page([_sealed()]), topOfChain: true), isNotNull);
     });
 
-    test('Codex R-2: a foreign seal is never replaced; the changed-after-sealing copy is recorded', () {
+    test('Codex R-2 / design-review-3 R-4: a foreign seal is never replaced; the own-id (changed-after-sealing) side is kept, sealed, and the foreign one recorded', () {
       const foreign = '{"box":"zzz","rev":"s1","at":1000}';
       final original = _page([_node('s', rev: 'r1', seal: foreign)]);
       final copy = _page([_edited()]);
       expect(_box(original, 's').isSealed, isFalse);
       final m = mergeConflictCopy(original, copy, _codecs(), copyTime: 5, topOfChain: true);
       final s = _box(m.page, 's');
-      expect(_seal(s), foreign);
-      expect(s.data!.text, '"one"');
-      expect(_recordedRevs(s), ['s2']);
+      expect(s.isSealed, isTrue, reason: 'the merged box stays read-only');
+      expect(_seal(s), _sealS1);
+      expect(s.data!.text, '"two"');
+      expect(_recordedRevs(s), ['r1']);
       expect(m.conflictedIds, contains('s'));
+      // A content write on the merged box is refused.
+      final saved = _box(readPage(writePage(m.page)), 's');
+      expect(
+        () => saved.withContent(data: RawJson.encode('x'), dataVersion: 1, snapshotText: 'x', newRev: 'n1'),
+        throwsA(isA<SealedBoxError>()),
+      );
+      expect(verifyConflictCopyMerge(readPage(writePage(m.page)), original, copy, topOfChain: true), isNull);
+      expect(consumedCopyHeld(readPage(writePage(m.page)), copy, topOfChain: true), isNull);
+    });
+
+    test('a foreign seal on the copy, an own-id seal on the original: the original is kept', () {
+      const foreign = '{"box":"zzz","rev":"s1","at":1000}';
+      final original = _page([_edited()]);
+      final copy = _page([_node('s', rev: 'r1', seal: foreign)]);
+      final m = mergeConflictCopy(original, copy, _codecs(), copyTime: 5, topOfChain: true);
+      final s = _box(m.page, 's');
+      expect(s.isSealed, isTrue);
+      expect(s.data!.text, '"two"');
+      expect(_recordedRevs(s), ['r1']);
       expect(verifyConflictCopyMerge(readPage(writePage(m.page)), original, copy, topOfChain: true), isNull);
     });
 

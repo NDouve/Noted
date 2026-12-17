@@ -179,6 +179,10 @@ RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
     // Sealed on either side: the certified version is kept whole and sealed,
     // the other recorded when it differs; never taken as newer by revision.
     r = sealedKeep(o, c);
+    // Neither certified, and the original's seal is foreign (names another id,
+    // so it isn't sealed) while the copy's names its own: the copy's side is
+    // kept, so the merged box stays sealed and read-only (design-review-3 R-4).
+    if (!o.isCertifiedSeal && !c.isCertifiedSeal && !o.isSealed && o.noted.containsKey('seal') && c.isSealed) r = c;
   } else {
     // The copy when it holds the original's version (or was edited from it) and
     // the original doesn't hold the copy's; else the original.
