@@ -15570,11 +15570,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   bool _boxUnsaved(CanvasController c, String boxId) {
     final base = _base;
     if (base == null || base.id != c.page.id) return true;
-    // A box that is not writable (a type the page disallows, a conflict, a
-    // sealed box) is refused by the screen's rules: it is not decoded here,
-    // nothing of it is read (invariant 2).
-    final loc = _loc[c.page.id];
-    if (loc == null || _aiTargetRefusal(c.page, loc, boxId) != null) return true;
+    // A box of a type the page disallows is refused by the screen's rules: it
+    // is not decoded here, nothing of it is read (invariant 2). Any other
+    // refusal the screen may show (a conflict the file has resolved since, say)
+    // is the job's to judge on the file.
+    final shown = c.page.node(boxId);
+    if (shown is! BoxRecord) return true;
+    final chain = [c.page.meta, ..._metaChain(c.page.id).skip(1)];
+    if (!effectiveBoxTypeAllowed(shown.typeId, chain, binder: _aiBinderOf(c.page.id)).allowed) return true;
     return _contentRevision(c.page, boxId) != _contentRevision(base, boxId);
   }
 
@@ -16263,13 +16266,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       } on NotebookException {
         throw _SaveRefused(AiLinkResponse.error(AiLinkCode.locked), entry: null);
       } on FileSystemException {
+        if (conditional && mayHavePublished) {
+          // The replace may have happened before the error, whether or not the
+          // folder is still there: nothing is known, so the try is not voided
+          // (a retry settles against the file).
+          throw _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed, unsureText), entry: null);
+        }
         if (await st.directory.exists()) {
           throw _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed), entry: null);
-        }
-        if (conditional && mayHavePublished) {
-          // The replace may have happened before the error: nothing is known,
-          // so the try is not voided (a retry settles against the file).
-          throw _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed, unsureText), entry: null);
         }
         throw conditional ? _notKept() : await _keptAnswer(loc, st, toSave, recoveryBase, origin);
       }

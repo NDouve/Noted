@@ -5307,28 +5307,62 @@ void main() {
 
     // R-1 (round 2): the replace may have happened before the error, and the
     // folder is gone when the app looks: the try is not voided.
-    test('closed page: a conditional append whose publish fails after the replace, with the folder gone: unsure, the try stays unfinished, and the retry with the same entry_id writes nothing twice', () async {
-      final store = _SyncingStore(pages);
-      final t = await page(true, store: store);
-      final read = savedRevision(t.a);
-      final away = Directory('${pages.path}-away-late');
-      store.afterWrite = () async {
-        pages.renameSync(away.path);
-        throw const FileSystemException('the coordinator failed after the replace');
-      };
+    // With the folder still there it is the same: the replace landed, and the
+    // answer must not say that nothing was changed.
+    for (final gone in [true, false]) {
+      for (final id in ['e1', null]) {
+        test('closed page: a conditional append whose publish fails after the replace, with the folder ${gone ? 'gone' : 'still there'}${id == null ? ' (no entry_id)' : ''}: unsure, ${id == null ? '' : 'the try stays unfinished, and the retry with the same entry_id writes nothing twice'}', () async {
+          final store = _SyncingStore(pages);
+          final t = await page(true, store: store);
+          final read = savedRevision(t.a);
+          final dir = pages;
+          final away = Directory('${dir.path}-away-late');
+          store.afterWrite = () async {
+            if (gone) dir.renameSync(away.path);
+            throw const FileSystemException('the coordinator failed after the replace');
+          };
 
-      final r = await append(t.nb, t.code, id: 'e1', expect: read);
+          final r = await append(t.nb, t.code, id: id, expect: read);
 
-      expect(r, isA<AiLinkError>());
-      expect((r as AiLinkError).code, AiLinkCode.saveFailed);
-      expect(r.message, aiEntryUnsureText);
-      expect(states(), ['started'], reason: 'the try was not voided');
+          expect(r, isA<AiLinkError>());
+          expect((r as AiLinkError).code, AiLinkCode.saveFailed);
+          expect(r.message, id == null ? aiReplaceUnsureText : aiEntryUnsureText);
+          if (id == null) return;
+          expect(states(), ['started'], reason: 'the try was not voided');
 
-      // The folder is back, holding the published append.
-      away.renameSync(pages.path);
-      final now = savedRevision(t.a);
-      expectWritten(await append(t.nb, t.code, id: 'e1', expect: now), duplicate: true);
-      expect(copies(savedText(t.a)), 1);
+          // The folder is back, holding the published append.
+          if (gone) away.renameSync(dir.path);
+          final now = savedRevision(t.a);
+          expectWritten(await append(t.nb, t.code, id: 'e1', expect: now), duplicate: true);
+          expect(copies(savedText(t.a)), 1);
+        });
+      }
+    }
+
+    // The screen shows a conflict that sync has already resolved in the file:
+    // the file decides, so the append that names the file's revision lands.
+    test('open page: the screen shows a conflict the file has resolved since: an append naming the file\'s revision lands', () async {
+      final t = await page(false);
+      final disk = readPage(fileOf(t.a).readAsStringSync());
+      final ba = disk.node('ba')! as BoxRecord;
+      final other = box('bx', text: 'theirs');
+      fileOf(t.a).writeAsStringSync(writePage(disk.replaceNode(ba.withConflict(BoxConflict.other(node: other.toRaw(), at: 5)))));
+      t.nb.dispose();
+      opened.remove(t.nb);
+      final nb = make(saveDelay: const Duration(hours: 1));
+      await nb.load();
+      await nb.open(t.a);
+      expect((nb.current!.page.node('ba')! as BoxRecord).isConflicted, isTrue, reason: 'the screen shows the conflict');
+      // Sync resolves it in the file; the app is not told.
+      final now = readPage(fileOf(t.a).readAsStringSync());
+      final resolved = (now.node('ba')! as BoxRecord).withoutConflicts();
+      fileOf(t.a).writeAsStringSync(
+        writePage(now.replaceNode(resolved.withContent(data: RawJson.encode({'by': 'sync', 'text': 'resolved'}), dataVersion: 1, snapshotText: 'resolved', newRev: 'sync-rev'))),
+      );
+      final onFile = savedRevision(t.a);
+
+      expectWritten(await append(nb, t.code, expect: onFile));
+      expect(savedText(t.a), 'resolved wombat');
     });
 
     // The box's type is disallowed on the page: its box is never decoded, not
