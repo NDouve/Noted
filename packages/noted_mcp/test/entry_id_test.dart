@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'ai_test.dart' show FakeNoted;
@@ -73,19 +74,20 @@ void main() {
     '${jsonEncode(AiEntryRow(time: DateTime.now(), code: idWriter, box: 'aiA', entry: 'e1', content: aiEntryContentHash(content), attempt: 'app1', state: state, before: before, after: after).toJson())}\n',
   );
 
-  void userEdits() {
+  // The page file's text with the user's line added to the box.
+  String editedText() {
     final p = readPage(page().readAsStringSync());
     final b = p.node('aiA')! as BoxRecord;
     final d = (b.data!.decode()! as Map).cast<String, Object?>();
     final next = applyAiWrite(d, const AiWrite(connectionId: 'x', content: 'a user line', mode: AiWriteMode.append));
-    page().writeAsStringSync(
-      writePage(
-        p.replaceNode(
-          b.withContent(data: RawJson.encode(next), dataVersion: 1, snapshotText: '${b.snapshotText}\na user line', newRev: 'user'),
-        ),
+    return writePage(
+      p.replaceNode(
+        b.withContent(data: RawJson.encode(next), dataVersion: 1, snapshotText: '${b.snapshotText}\na user line', newRev: 'user'),
       ),
     );
   }
+
+  void userEdits() => page().writeAsStringSync(editedText());
 
   test('a retried append lands once and answers with the revision it landed at, not the box\'s current one', () async {
     final first = await append();
@@ -203,6 +205,121 @@ void main() {
     expect(text, isNot(contains('wombat')));
     expect(rows().first.toJson().keys, {'t', 'code', 'box', 'entry', 'content', 'attempt', 'state', 'before', 'after'});
     expect([for (final e in readLog(data)) e.op], ['write_entry', 'write_entry', 'write_box']);
+  });
+
+  // 0264, run 2026-12-17-01, task 7b (B2, design-2 R-12): a try that failed
+  // before the commit (the page was not touched) is voided, so a retry of the
+  // same entry after an independent edit writes; one that failed after it stays
+  // `started`, and the retry is unsure.
+  group('the try of an entry that fails before or after the commit (rule 7)', () {
+    Future<ToolOutput> appendWith({
+      Future<void> Function(ClosedWriter w)? onWriter,
+      Future<void> Function(int attempt)? beforeReplace,
+      Duration? limit,
+      DateTime Function()? clock,
+    }) => NotedToolbox(
+      data,
+      session: 's',
+      app: 'Test App',
+      greetingTimeout: const Duration(milliseconds: 500),
+      responseTimeout: const Duration(seconds: 5),
+      beforeClosedReplace: beforeReplace,
+      closedClock: clock,
+      closedHoldLimit: limit,
+      closedRolloverSeam: onWriter == null ? null : (step, w) async => step == 'write-writer' ? await onWriter(w) : null,
+    ).writeBox(boxId: 'aiA', code: token(idWriter), mode: 'append', content: content, entryId: 'e1');
+
+    List<AiEntryState> states() => [for (final r in rows()) r.state];
+
+    // The first try fails with [fault]; the box is then edited independently
+    // and the same entry sent again: it lands.
+    Future<void> failsThenLands(
+      Future<ToolOutput> Function() first, {
+      Future<void> Function()? repair,
+    }) async {
+      final out = await first();
+      expect(out.isError, isTrue, reason: out.text);
+      expect(states(), [AiEntryState.started, AiEntryState.voided], reason: 'the page was never touched: the try is void');
+      await repair?.call();
+      expect(copies(), 0);
+      userEdits();
+      final retry = await append();
+      expect(retry.isError, isFalse, reason: retry.text);
+      expect(retry.text, startsWith('Written to box aiA.'));
+      expect(copies(), 1);
+    }
+
+    test('busy before the commit: the hold expires while the temporary file is written', () async {
+      await failsThenLands(
+        () => appendWith(
+          limit: const Duration(milliseconds: 600),
+          onWriter: (w) async => w.beforeAside = () => Future<void>.delayed(const Duration(milliseconds: 1000)),
+        ),
+      );
+    });
+
+    test('busy before the commit: a page that is not downloaded', () async {
+      final path = page().path;
+      await failsThenLands(
+        () => appendWith(beforeReplace: (_) async => debugMarkDataless(path)),
+        repair: () async => debugUnmarkDataless(path),
+      );
+    });
+
+    test('refused before the commit: the page file is not a plain file', () async {
+      final away = File('${page().path}.away');
+      await failsThenLands(
+        () => appendWith(
+          beforeReplace: (_) async {
+            page().renameSync(away.path);
+            Directory(page().path).createSync();
+          },
+        ),
+        repair: () async {
+          Directory(page().path).deleteSync();
+          away.renameSync(page().path);
+        },
+      );
+    });
+
+    test('a sharing violation, the commit taken back, then busy: the try is void', () async {
+      final holder = <RandomAccessFile>[];
+      addTearDown(() {
+        for (final h in holder) {
+          h.closeSync();
+        }
+      });
+      await failsThenLands(
+        () => appendWith(
+          limit: const Duration(milliseconds: 250),
+          // The page is held open: the move aside fails with a sharing
+          // violation until the limit has passed.
+          beforeReplace: (_) async => holder.add(page().openSync()),
+        ),
+        repair: () async => holder.removeLast().closeSync(),
+      );
+    }, skip: !Platform.isWindows ? 'a held file blocks a rename only on Windows' : false);
+
+    // The control: after the page was moved aside the try stays `started`.
+    test('a failure after the aside moved leaves the try started, and the retry cannot tell (guard)', () async {
+      final synced = editedText();
+      final out = await appendWith(
+        onWriter: (w) async => w.beforePublish = () async {
+          // A sync client's file is at the page's path: the publish is refused.
+          page().writeAsStringSync(synced);
+        },
+      );
+      expect(out.isError, isTrue, reason: out.text);
+      expect(states(), [AiEntryState.started]);
+      // Noted's sweep takes the kept aside (a conflict copy) away.
+      for (final f in page().parent.listSync()) {
+        if (f is File && f.path.contains('-NOTED-MCP-')) f.deleteSync();
+      }
+      final retry = await append();
+      expect(retry.isError, isTrue);
+      expect(retry.text, aiEntryUnsureText);
+      expect(copies(), 0);
+    });
   });
 
   group('over the link', () {

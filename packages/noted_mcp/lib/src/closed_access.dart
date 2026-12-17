@@ -711,6 +711,12 @@ final class ClosedAccess {
     // been changed (committed).
     var expired = false;
     var committed = false;
+    // Whether the commit was given and not taken back: the page may have been
+    // replaced, so a try of an entry that fails now stays `started` (0264). Set
+    // when [mayCommit] says yes; cleared only by [uncommit], which the writer
+    // calls only when the move aside failed and the page did not move. Not the
+    // timer's [committed].
+    var pastCommit = false;
     var timerDue = false; // the limit passed while committed
     final timer = Timer(holdLimit, () {
       if (committed) {
@@ -729,6 +735,7 @@ final class ClosedAccess {
     // out meanwhile (0144).
     void uncommit() {
       committed = false;
+      pastCommit = false;
       if (timerDue && !expired) {
         expired = true;
         unawaited(hold.release());
@@ -743,6 +750,7 @@ final class ClosedAccess {
         return false;
       }
       committed = true;
+      pastCommit = true;
       return true;
     }
 
@@ -897,14 +905,18 @@ final class ClosedAccess {
           final revision = _revisionIn(next, boxId);
           if (row case final r?) await logEntry(r.to(AiEntryState.landed, _clock().toUtc(), after: revision));
           return _Written(wrote is BoxRecord && rolloverDue(wrote), revision);
+        // Before the commit (or after it was taken back) the page was not
+        // touched: the try is void. Past it the page may or may not hold the
+        // write: a try of an entry stays `started`, and the box settles it later.
         case PageReplace.changed:
-          return stop(attempt == 0 ? null : _Refusal(AiLinkCode.busy, page));
-        // After either of these the page may or may not hold the write: a try
-        // of an entry stays `started`, and the box settles it later.
+          final retry = attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
+          return pastCommit ? retry : stop(retry);
         case PageReplace.busy:
-          return _Refusal(passedExpiry ? AiLinkCode.expired : AiLinkCode.busy, page);
+          final refusal = _Refusal(passedExpiry ? AiLinkCode.expired : AiLinkCode.busy, page);
+          return pastCommit ? refusal : stop(refusal);
         case PageReplace.refused:
-          return _Refusal(AiLinkCode.saveFailed, page);
+          final refusal = _Refusal(AiLinkCode.saveFailed, page);
+          return pastCommit ? refusal : stop(refusal);
       }
     }
 
