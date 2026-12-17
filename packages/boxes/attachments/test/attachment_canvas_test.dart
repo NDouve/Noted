@@ -28,9 +28,11 @@ BoxRecord _box(BoxCodec<Object?> codec, String id, Object? data, Bounds at) =>
 /// conversion is waiting on a file).
 class _HookStore extends FakeStore {
   void Function()? onRead;
+  int reads = 0;
 
   @override
   Future<Uint8List?> read(String fileName) async {
+    reads++;
     await Future<void>.value();
     onRead?.call();
     return super.read(fileName);
@@ -598,6 +600,75 @@ void main() {
       ),
     );
   }
+
+  testWidgets('a box replaced by another type with the same revision and raw '
+      'data during conversion is left byte for byte', (t) async {
+    final gated = _HookStore();
+    store = gated;
+    await pump(t);
+    await t.runAsync(() async {
+      await canvas(t).insertFiles([IncomingFile('red.png', redPng)], at: Offset.zero);
+    });
+    await t.pump();
+    final id = boxes().single.id;
+    late BoxRecord other;
+    var reads = 0;
+    gated.onRead = () {
+      if (reads++ != 0) return;
+      final b = boxes().single;
+      final p = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0));
+      final text = writePage(p.insertNode(b)).replaceAll(
+        '"${const ImageCodec().typeId}"',
+        '"${const FileCodec().typeId}"',
+      );
+      other = readPage(text).nodes.whereType<BoxRecord>().single;
+      expect(other.typeId, isNot(b.typeId));
+      c.applyExternal(c.page.replaceNode(other));
+    };
+    final r = await t.runAsync(
+      () => convertPageAttachments(c, store, AttachmentStorage.embedded),
+    );
+    await t.pump();
+    expect(r!.changed, 0);
+    expect((c.page.node(id) as BoxRecord).toRaw().text, other.toRaw().text);
+  });
+
+  testWidgets('a box whose snapshot alone changed during conversion is '
+      'converted again', (t) async {
+    final gated = _HookStore();
+    store = gated;
+    await pump(t);
+    await t.runAsync(() async {
+      await canvas(t).insertFiles([IncomingFile('red.png', redPng)], at: Offset.zero);
+    });
+    await t.pump();
+    var reads = 0;
+    var first = true;
+    gated.onRead = () {
+      if (!first) return;
+      first = false;
+      final b = boxes().single;
+      c.applyExternal(
+        c.page.replaceNode(
+          b.withContent(
+            data: b.data!,
+            dataVersion: b.dataVersion,
+            snapshotText: 'other snapshot',
+            newRev: b.rev ?? 'r',
+          ),
+        ),
+      );
+    };
+    final countingRead = gated;
+    final r = await t.runAsync(() async {
+      final out = await convertPageAttachments(c, countingRead, AttachmentStorage.embedded);
+      reads = countingRead.reads;
+      return out;
+    });
+    await t.pump();
+    expect(r!.skipped, isEmpty);
+    expect(reads, 2, reason: 'the changed snapshot made the box convert again');
+  });
 
   testWidgets('replaceBoxData refuses a record whose data version is newer '
       'than its codec\'s', (t) async {
