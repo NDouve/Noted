@@ -19,7 +19,7 @@
 // terminal result other than success) is a known test that a valid, unexpired
 // entry names (same package, same file, the whole name). Then each failure is
 // a `::warning` and the package passes. Anything else fails: another failed
-// test, a test's own timeout, a crash or timeout (any other exit code), a
+// test, a test the runner timed out, a crash or timeout (any other exit code), a
 // stream that was cut (including `success: null`), an
 // `error` for a test the stream never started, or a line that can't be read.
 // A quarantined test that passed is a `::notice`, so the entry can be
@@ -235,7 +235,9 @@ class _T {
   final String? file;
   // Failed: an `error` event, or a terminal result other than `success`.
   bool failed = false;
-  // The test runner's own timeout, not an ordinary failure.
+  // The test runner's own timeout ("TimeoutException after ..." or "Test timed
+  // out after ..."), not a test's own wait that fails: that is an ordinary
+  // failure.
   bool timedOut = false;
   bool passed = false;
   bool finished = false;
@@ -289,7 +291,7 @@ Verdict judge({
             t.failed = true;
             final text = '${ev['error']}';
             if (text.contains('TimeoutException after') ||
-                text.contains('timed out after')) {
+                text.contains('Test timed out after')) {
               t.timedOut = true;
             }
           }
@@ -332,10 +334,17 @@ Verdict judge({
     if (t.timedOut) {
       // Decision 0288: a timeout fails, quarantined or not.
       unquarantined++;
-      v.error(
-        'Quarantined test timed out in $dir',
-        '${t.name} timed out (the test runner\'s timeout); a timeout is never excused.',
-      );
+      if (entries.any((e) => e.matches(t.name, t.file, dir))) {
+        v.error(
+          'Quarantined test timed out in $dir',
+          '${t.name} timed out (the test runner\'s timeout); a timeout is never excused.',
+        );
+      } else {
+        v.error(
+          'Test timed out in $dir',
+          '${t.name} timed out (the test runner\'s timeout).',
+        );
+      }
       continue;
     }
     final hit = entries.where((e) => e.matches(t.name, t.file, dir));

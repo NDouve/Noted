@@ -372,6 +372,68 @@ void main() {
     !v.lines.any((l) => l.startsWith('::warning')),
     'a timeout is not a warning: ${v.lines}',
   );
+  v = run([], stream('flaky_test.dart', one, timeouts: {'group flaky one'}));
+  check(
+    v.fail && has(v, 'Test timed out in') && !has(v, 'Quarantined test'),
+    'an unquarantined timeout fails without naming the quarantine: ${v.lines}',
+  );
+  // a test's own wait that fails is an ordinary failure, so it is excused
+  v = run(
+    [entry()],
+    stream(
+      'flaky_test.dart',
+      one,
+    ).map((l) => l.replaceAll('boom', 'pumpAndSettle timed out')).toList(),
+  );
+  check(!v.fail, 'pumpAndSettle timed out is an ordinary failure: ${v.lines}');
+
+  // a stream that contradicts itself fails (these passed before the change)
+  final okTest = stream('flaky_test.dart', {'other': false});
+  v = run(
+    [entry()],
+    [
+      ...okTest.take(okTest.length - 1),
+      jsonEncode({
+        'type': 'error',
+        'testID': 1,
+        'error': 'late',
+        'stackTrace': '',
+      }),
+      okTest.last,
+    ],
+  );
+  check(v.fail, 'an error after a successful testDone fails: ${v.lines}');
+  final twice = stream('flaky_test.dart', {'other': true});
+  v = run(
+    [entry()],
+    [
+      ...twice.take(twice.length - 1),
+      jsonEncode({
+        'type': 'testDone',
+        'testID': 1,
+        'result': 'success',
+        'skipped': false,
+        'hidden': false,
+      }),
+      twice.last,
+    ],
+  );
+  check(v.fail, 'a test done twice (failure, then success) fails: ${v.lines}');
+  final hidden =
+      stream(
+            'flaky_test.dart',
+            {'group flaky one': true, 'x (setUpAll)': true},
+            failResult: 'error',
+            noError: {'x (setUpAll)'},
+          )
+          .map(
+            (l) => l.contains('"testID":2')
+                ? l.replaceAll('"hidden":false', '"hidden":true')
+                : l,
+          )
+          .toList();
+  v = run([entry()], hidden);
+  check(v.fail, 'a hidden testDone with result error fails: ${v.lines}');
 
   // malformed
   final bad = <String, String>{
