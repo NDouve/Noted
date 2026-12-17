@@ -1113,6 +1113,8 @@ void main() {
       expect(mine, hasLength(1), reason: 'the edit is in recovery when the quit returns');
       expect(mine.single.file.existsSync(), isTrue, reason: 'the entry is persisted');
       expect(mine.single.pageText, contains('typed before quitting'), reason: 'the entry holds the edit');
+      expect(mine.single.file.readAsStringSync(), contains('typed before quitting'),
+          reason: 'the entry file on disk holds the edit');
       await move; // let the rename end before the notebook is disposed
     });
 
