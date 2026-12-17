@@ -138,6 +138,10 @@ class InboxRefused extends NotebookException {
 /// What a steward is told when the inbox can't be written now.
 const String inboxBusyText = "The inbox can't be written now. Try again later.";
 
+/// What a steward is told when its delete request, with no steward inbox box,
+/// was written to `Inbox.md`.
+const String inboxDeleteRequestWrittenText = 'Written to Inbox.md; there is no steward inbox, so the user deletes by hand.';
+
 /// A sync's answer for an inbox file at [file] in the binder folder [dir]: the
 /// remote binder folder the record belongs to, whether it is retained, and the
 /// remote folder [dir] mirrors ([here]). Null: the sync holds no record of it.
@@ -959,11 +963,13 @@ extension NotebookInbox on Notebook {
   // Run outside the steward job queue: the inbox jobs are serialized per binder
   // and write the binder file and a page through their own paths.
 
-  /// Whether [op] with [args] is an inbox op for `Inbox.md` (an add, a delete
-  /// request, or an update naming an `md-<H>` entry).
-  bool inboxMdOp(String op, Map<String, Object?> args) =>
+  /// Whether [op] with [args] is an inbox op for `Inbox.md` (an add, an update
+  /// naming an `md-<H>` entry, or a delete request when the binder has no
+  /// steward inbox box: [hasInboxBox] false; with one it is a box entry with
+  /// Delete…).
+  bool inboxMdOp(String op, Map<String, Object?> args, {required bool hasInboxBox}) =>
       op == 'add_inbox_entry' ||
-      op == 'request_delete' ||
+      (op == 'request_delete' && !hasInboxBox) ||
       (op == 'update_inbox_entry' && args['entry_id'] is String && _inboxHashOfId(args['entry_id']! as String) != null);
 
   String? _inboxHashOfId(String id) {
@@ -994,13 +1000,17 @@ extension NotebookInbox on Notebook {
         return AiLinkResponse.error(AiLinkCode.badRequest, 'The entry needs text of at most 20,000 characters.');
       }
       final boxArg = str('box_id');
+      final pageArg = str('page_id');
+      // A delete request with no steward inbox box is a plain entry naming the
+      // page (by title and id) and the box; the user deletes by hand.
+      final pageTitle = pageArg == null ? null : pageTitleOf(pageArg);
       final body = op == 'request_delete'
-          ? 'Delete request: page ${str('page_id')}${boxArg == null ? '' : ' box $boxArg'}\n\n$text'
+          ? 'Delete request: page ${pageTitle == null || pageTitle.trim().isEmpty ? '' : '"${pageTitle.trim()}" '}($pageArg)${boxArg == null ? '' : ', box $boxArg'}\n\n$text'
           : text;
       // The same fields the steward inbox box keeps (0239): the type, the
       // commitment, the reason and the source, as the entry's last line.
       final tags = op == 'request_delete'
-          ? inboxTagsLine(type: 'delete_request', commitment: 'none', source: 'page:${str('page_id')}${boxArg == null ? '' : ' box:$boxArg'}')
+          ? inboxTagsLine(type: 'delete_request', commitment: 'none', reason: str('reason') ?? '', source: 'page:$pageArg${boxArg == null ? '' : ' box:$boxArg'}')
           : inboxTagsLine(type: str('type') ?? 'finding', commitment: str('commitment') ?? 'none', reason: str('reason') ?? '', source: str('source') ?? '');
       final label = inboxStewardLabel(hit.code.label);
       return await _inboxSerial(binderPath, () async {
@@ -1011,7 +1021,10 @@ extension NotebookInbox on Notebook {
         final entryText = inboxEntryText(time: now(), label: label, body: body, tags: tags);
         await _inboxAppendText(binderPath, entryText, steward: true, check: check);
         final h = parseInboxEntries(utf8.encode(entryText))!.single.hash;
-        return AiLinkStewardDone({'entry': inboxEntryId(h)});
+        return AiLinkStewardDone({
+          'entry': inboxEntryId(h),
+          if (op == 'request_delete') 'message': inboxDeleteRequestWrittenText,
+        });
       });
     } on _StewardDenied catch (e) {
       return AiLinkResponse.error(e.code);

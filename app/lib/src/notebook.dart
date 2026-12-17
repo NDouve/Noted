@@ -12560,11 +12560,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The boxes of [typeId] in binder [binderId], across every listed folder
   // with that id (B5, N9, N12): each folder's own tree and store, so a copied
   // folder with the same page ids counts too. As (page, box id).
-  Future<List<(String, String)>> _binderBoxesOf(String binderId, String typeId) async {
+  Future<List<(String, String)>> _binderBoxesOf(String binderId, String typeId, {void Function()? onUnreadable}) async {
     final out = <(String, String)>[];
     for (final section in _binders.values.toList()) {
       final st = section.store;
       if (section.binder?.id != binderId || st == null) continue;
+      if (_isLocked(section.path)) {
+        onUnreadable?.call();
+        continue;
+      }
       final ids = <String>[];
       void walk(PageMeta m) {
         ids.add(m.id);
@@ -12581,6 +12585,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           try {
             page = await _stewardPageRead(() => _loadPage(st, id));
           } on Object {
+            // A page that can't be read now might hold the box: "no box" is
+            // only said when every page was read.
+            onUnreadable?.call();
             continue;
           }
         }
@@ -12665,11 +12672,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     final hitSection = hit.binderPath == null ? null : _binders[hit.binderPath];
     Binder? topBinder() => hitPage != null ? _aiBinderOf(hitPage) : (hitSection == null ? null : _aiBinderFor(hitSection));
-    final inboxes = await _binderBoxesOf(binder, stewardInboxTypeId);
+    var inboxUnreadable = false;
+    final inboxes = await _binderBoxesOf(binder, stewardInboxTypeId, onUnreadable: () => inboxUnreadable = true);
     final inbox = inboxes.isEmpty ? null : inboxes.single;
-    // While running, the inbox is Inbox.md (design R-4): an add, a delete request
-    // and an update of an md-<H> entry never need a steward inbox box.
-    final inboxMd = hit.binderPath != null && inboxMdOp(op, args);
+    // "No steward inbox" is said only when every page that could hold it was
+    // read; a page that can't be read now answers busy and never falls back to
+    // Inbox.md (revision 10, R-6).
+    if (op == 'request_delete' && inbox == null && inboxUnreadable) {
+      return AiLinkResponse.error(AiLinkCode.busy, 'The steward inbox can\'t be read now. Try again later.');
+    }
+    // While running, an add and an update of an md-<H> entry act on Inbox.md
+    // (design R-4); a delete request does only when the binder has no steward
+    // inbox box (revision 8: with one it is a box entry with Delete…). Decided
+    // once, here; the job's assert uses the same answer.
+    final inboxMd = hit.binderPath != null && inboxMdOp(op, args, hasInboxBox: inbox != null);
     final pageArg = str('page_id');
     final parentArg = str('parent_id');
     // The pages the job touches, and those that must stay reachable.
@@ -13961,8 +13977,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       case 'request_delete':
       case 'update_inbox_entry':
         // An Inbox.md op is routed before the job: nothing here publishes after a binder-file write.
-        assert(hit.binderPath == null || !inboxMdOp(op, args), 'an Inbox.md op never runs in the steward job');
-        final (inboxPage, inboxBox) = inbox!;
+        assert(hit.binderPath == null || !inboxMdOp(op, args, hasInboxBox: inbox != null), 'an Inbox.md op never runs in the steward job');
+        // A box removed between routing and here answers noBox.
+        if (inbox == null) return AiLinkResponse.error(AiLinkCode.noBox, 'This binder has no steward inbox.');
+        final (inboxPage, inboxBox) = inbox;
         final String id;
         StewardInboxData? Function(StewardInboxData d) change;
         if (op == 'update_inbox_entry') {
@@ -14006,6 +14024,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           authorize,
           checkReach: false,
           open: (c) {
+            if (c.page.node(inboxBox) == null) return AiLinkCode.noBox;
             final live = _stewardLive(c.page, inboxBox, stewardInboxTypeId);
             if (live == null || live.data is! StewardInboxData) return AiLinkCode.notWritable;
             final next = change(live.data! as StewardInboxData);
@@ -14015,6 +14034,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             return c.replaceBoxData({inboxBox: next}) == 0 ? AiLinkCode.notWritable : null;
           },
           closed: (p) {
+            if (p.node(inboxBox) == null) return refused = AiLinkCode.noBox;
             final live = _stewardLive(p, inboxBox, stewardInboxTypeId);
             if (live == null || live.data is! StewardInboxData) return refused = AiLinkCode.notWritable;
             final next = change(live.data! as StewardInboxData);

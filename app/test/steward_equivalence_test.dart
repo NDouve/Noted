@@ -98,7 +98,8 @@ void main() {
     made['b2'] = b2;
     await call('set_page_layout', {'page_id': pageB, 'layout': 'managed'});
     await call('move_box', {'page_id': pageB, 'box_id': b2, 'area': 'side', 'y': 0.0});
-    if (inbox) made['delete'] = (await call('request_delete', {'page_id': pageB, 'reason': 'obsolete'}))['entry']! as String;
+    // With the steward inbox box present, a delete request is a box entry (revision 8), running and closed alike.
+    made['delete'] = (await call('request_delete', {'page_id': pageB, 'reason': 'obsolete'}))['entry']! as String;
     return made;
   }
 
@@ -176,6 +177,7 @@ void main() {
     expect(text, contains('B renamed'));
     expect(text, contains('three'));
     expect(text, contains('noted.ai'), reason: 'the steward-made AI box is in every world');
+    expect(text, contains('delete_request'), reason: 'the delete request is a box entry in every world');
   }, timeout: const Timeout(Duration(minutes: 5)));
 
   // The closed writer is unchanged (binder inbox design, "Kept"): an add, a

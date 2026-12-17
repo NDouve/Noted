@@ -743,12 +743,17 @@ void main() {
       await expectLater(nb.deleteRequestedBySteward(inbox, 'forged', ''), throwsA(isA<NotebookException>()));
       expect(asked, isEmpty);
       expect(nb.pageTitleOf(guarded), isNotNull);
-      // While Noted runs a real request is an Inbox.md entry (no Delete action there); the box has only the forged one.
+      // A real request for a reachable page, with the steward inbox box present: a
+      // box entry with Delete… (revision 8), and the page list's flow is asked.
+      final inboxMdBefore = File('$binderPath/Inbox.md').existsSync() ? File('$binderPath/Inbox.md').readAsBytesSync() : null;
       expect((await tool(code, 'request_delete', {'page_id': open, 'reason': 'empty'})).ok, isTrue);
-      expect(File('$binderPath/Inbox.md').readAsStringSync(), contains('Delete request: page $open'));
       final entry = (nb.modules.codecs.resolve(nb.current!.page.node(inbox)! as BoxRecord) as LiveBox).data! as StewardInboxData;
-      expect(entry.entries.where((e) => e.type == 'delete_request'), hasLength(1));
-      expect(asked, isEmpty);
+      final request = entry.entries.firstWhere((e) => e.type == 'delete_request' && e.id != 'forged');
+      expect(nb.stewardDeleteTarget(inbox, request.id).box, isNull);
+      await nb.deleteRequestedBySteward(inbox, request.id, '');
+      expect(asked, [open]);
+      final after = File('$binderPath/Inbox.md').existsSync() ? File('$binderPath/Inbox.md').readAsBytesSync() : null;
+      expect(after, inboxMdBefore, reason: 'with a steward inbox box, Inbox.md is not written');
     });
   });
 
@@ -830,15 +835,89 @@ void main() {
       expect(text, contains('\n*type: decision · commitment: decided · reason: it matters · source: page:p1*\n'));
     });
 
-    test('a running request_delete is a delete_request entry with its page as the source tag (0239)', () async {
+    // The steward with no steward inbox box on the binder (the box deleted).
+    Future<String> connectedWithoutInboxBox() async {
       final code = await connected();
       expect((await tool(code, 'steward_info')).ok, isTrue);
+      nb.current!.delete(boxOf(stewardInboxTypeId)!);
+      await nb.flush();
+      return code;
+    }
+
+    test('with no steward inbox box a running request_delete is a plain Inbox.md entry naming the page by title and id, with the reason and source tags and the answer text (0239)', () async {
+      final code = await connectedWithoutInboxBox();
       final r = await tool(code, 'request_delete', {'page_id': nb.currentId, 'reason': 'empty'});
       expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+      expect((r as AiLinkStewardDone).result['message'], 'Written to Inbox.md; there is no steward inbox, so the user deletes by hand.');
       final text = inboxMd().readAsStringSync().replaceAll('\r\n', '\n');
       expect(text, contains(' · Mine (steward)\n'));
+      expect(text, contains('Delete request: page '));
+      expect(text, contains('(${nb.currentId})'));
       expect(text, contains('type: delete_request'));
+      expect(text, contains('reason: empty'));
       expect(text, contains('source: page:${nb.currentId}'));
+    });
+
+    test('a steward inbox box that is conflicted or switched off gives today\'s error and never falls back to Inbox.md', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.inboxPass(binderPath);
+      await nb.flush();
+      final before = inboxMd().readAsBytesSync();
+      final inbox = nb.current!.page.node(boxOf(stewardInboxTypeId)!)! as BoxRecord;
+      nb.current!.applyExternal(nb.current!.page.replaceNode(inbox.withConflicts([BoxConflict.other(node: inbox.toRaw(), at: 1)])));
+      await nb.flush();
+      var r = await tool(code, 'request_delete', {'page_id': nb.currentId, 'reason': 'empty'});
+      expect(r.ok, isFalse, reason: '$r');
+      expect(inboxMd().readAsBytesSync(), before);
+      // Switched off on the page: the steward itself is refused.
+      nb.current!.applyExternal(nb.current!.page.replaceNode(inbox));
+      nb.current!.updateMeta(nb.current!.page.meta.withBoxType(stewardInboxTypeId, false));
+      await nb.flush();
+      r = await tool(code, 'request_delete', {'page_id': nb.currentId, 'reason': 'empty'});
+      expect(r.ok, isFalse, reason: '$r');
+      expect(inboxMd().readAsBytesSync(), before);
+    });
+
+    test('a steward inbox box removed between routing and the job answers noBox', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final id = boxOf(stewardInboxTypeId)!;
+      // Routing found the box; it is gone by the time the job runs.
+      nb.stewardJobQueuedHook = (_) async {
+        nb.stewardJobQueuedHook = null;
+        nb.current!.delete(id);
+      };
+      final r = await tool(code, 'request_delete', {'page_id': nb.currentId, 'reason': 'empty'});
+      nb.stewardJobQueuedHook = null;
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, AiLinkCode.noBox);
+    });
+
+    test('a page that can\'t be read now might hold the steward inbox box: request_delete answers busy and never falls back to Inbox.md (R-6)', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.inboxPass(binderPath);
+      // Move the inbox box to a second page, close it, and damage its file.
+      final inboxId = boxOf(stewardInboxTypeId)!;
+      final inboxNode = nb.current!.page.node(inboxId)! as BoxRecord;
+      final first = nb.currentId!;
+      nb.current!.delete(inboxId);
+      await nb.flush();
+      final second = await nb.createPage(binderPath: binderPath);
+      await nb.open(second);
+      nb.current!.insertBox(inboxNode);
+      await nb.flush();
+      await nb.open(first);
+      await nb.flush();
+      final f = File('$binderPath/$second.canvas');
+      final before = inboxMd().readAsBytesSync();
+      f.writeAsStringSync('{ not a page');
+      final r = await tool(code, 'request_delete', {'page_id': first, 'reason': 'empty'});
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+      expect(r.message, "The steward inbox can't be read now. Try again later.");
+      expect(inboxMd().readAsBytesSync(), before);
     });
 
     test('R-4: a running dismiss and filing of md-<H> succeed, filing makes the marked box with the derived id', () async {

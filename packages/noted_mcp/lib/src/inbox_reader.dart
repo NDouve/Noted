@@ -140,7 +140,9 @@ Future<InboxRead> readBinderInbox(
     for (final e in Directory(folder).listSync(followLinks: false)) {
       if (e is! File) continue;
       final name = e.path.split(RegExp(r'[\\/]')).last;
-      if (inboxNameKind(name) != InboxNameKind.other) names.add(name);
+      // Only Inbox.md by that exact name: a copy reaches the steward through the union a
+      // running Noted makes into Inbox.md (revision 10).
+      if (inboxNameKind(name) == InboxNameKind.inbox) names.add(name);
       if (isStewardCopyName(name)) stateCopies.add(name);
     }
   } on FileSystemException {

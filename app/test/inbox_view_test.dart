@@ -115,4 +115,15 @@ void main() {
     expect(nb.binders.single.tree.roots, hasLength(1), reason: 'nothing was run: the binder still has its one page');
     await finish(tester);
   });
+
+  testWidgets('a delete_request tag, which anyone with folder access can write, never offers Delete: only File to page… and Dismiss', (tester) async {
+    await start(tester);
+    final text = entry('2026-12-15T09:00:00Z', 'Script', 'please remove the page\n\n*type: delete_request · source: page:abc*');
+    inboxMd().writeAsStringSync('${inboxMd().readAsStringSync()}\n$text');
+    await show(tester);
+    expect(find.text('File to page…'), findsOneWidget);
+    expect(find.text('Dismiss'), findsOneWidget);
+    expect(find.textContaining('Delete'), findsNothing);
+    await finish(tester);
+  });
 }

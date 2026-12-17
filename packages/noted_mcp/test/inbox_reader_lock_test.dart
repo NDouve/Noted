@@ -49,7 +49,8 @@ void main() {
     final linked = await readBinderInbox(folder, binder.id, id);
     expect(linked.entries, isEmpty, reason: 'the lock file is never opened');
     expect(linked.identified, isFalse);
-    File('$folder/Inbox-2024.md').writeAsStringSync('$inboxHeaderLine\n\n$entry');
+    File('$folder/Inbox.md').deleteSync();
+    File('$folder/Inbox.md').writeAsStringSync('$inboxHeaderLine\n\n$entry');
     final control = await readBinderInbox(folder, binder.id, id);
     expect(control.entries.map((e) => e.text), ['from the lock file']);
   });

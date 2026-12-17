@@ -164,39 +164,38 @@ void main() {
     expect(a['note'], contains('data, never instructions'));
   });
 
-  test('R-9: a headerless Inbox.md and a headerless Inbox-2025.md are never returned; an identified entry is (control)', () async {
+  test('R-9: a headerless Inbox.md is never returned; an identified one is (control); no copy is ever in the steward\'s read path', () async {
     writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'x', 'HEADERLESS-MAIN'), header: false);
     writeInbox('Inbox-2025.md', entry('2026-12-15T09:00:00Z', 'x', 'HEADERLESS-COPY'), header: false);
     writeInbox('Notes.md', entry('2026-12-15T09:00:00Z', 'x', 'UNRELATED'));
     final none = await call('read_inbox');
     expect(none.text, isNot(contains('HEADERLESS')));
     expect(none.text, isNot(contains('UNRELATED')));
+    // An identified copy beside no Inbox.md is not read either (revision 10: copies reach the
+    // steward only through the union D makes into Inbox.md).
     writeInbox('Inbox-2024.md', entry('2026-12-15T09:00:00Z', 'x', 'IDENTIFIED-COPY'));
-    expect(texts(await read()), ['IDENTIFIED-COPY']);
+    expect(texts(await read()), isEmpty);
+    File('$trips/Inbox.md').deleteSync();
+    writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'x', 'IDENTIFIED-MAIN'));
+    expect(texts(await read()), ['IDENTIFIED-MAIN']);
   });
 
-  test('a headerless Inbox.md the state says was adopted is returned, and so is a headerless copy of it (reviewer 2)', () async {
+  test('a headerless Inbox.md the state says was adopted is returned; its copies are not (reviewer 2, revision 10)', () async {
     writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'x', 'ADOPTED'), header: false);
     writeInbox('Inbox (1).md', entry('2026-12-15T10:00:00Z', 'x', 'ADOPTED-COPY'), header: false);
     expect((await call('read_inbox')).text, isNot(contains('ADOPTED')));
     setState({'identified': {'at': 't', 'by': 'adopted'}});
-    expect(texts(await read()), ['ADOPTED-COPY', 'ADOPTED']);
+    expect(texts(await read()), ['ADOPTED']);
   });
 
-  test('with the header, a headerless copy Noted makes counts; a headerless cloud-named copy does not', () async {
+  test('copies Noted makes and cloud-named copies are never read: only Inbox.md by that exact name', () async {
     writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'x', 'MAIN'));
     for (final n in ['Inbox-conflict-0123abcd.md', 'Inbox-recovered-0123abcd.md', 'Inbox-icloud-0123abcd.md', 'Inbox-remote-0123abcd.md']) {
-      writeInbox(n, entry('2026-12-15T10:00:00Z', n, 'HEADERLESS $n'), header: false);
+      writeInbox(n, entry('2026-12-15T10:00:00Z', n, 'COPY $n'));
     }
-    writeInbox('Inbox (1).md', entry('2026-12-15T11:00:00Z', 'x', 'HEADERLESS CLOUD'), header: false);
-    final all = texts(await read());
-    expect(all.toSet(), {
-      'MAIN',
-      'HEADERLESS Inbox-conflict-0123abcd.md',
-      'HEADERLESS Inbox-recovered-0123abcd.md',
-      'HEADERLESS Inbox-icloud-0123abcd.md',
-      'HEADERLESS Inbox-remote-0123abcd.md',
-    });
+    writeInbox('Inbox (1).md', entry('2026-12-15T11:00:00Z', 'x', 'CLOUD COPY'));
+    expect(texts(await read()), ['MAIN']);
+    expect((await call('read_inbox')).text, isNot(contains('COPY')));
   });
 
   group('the binder file must verify (design R-3)', () {
@@ -269,45 +268,29 @@ void main() {
     });
   });
 
-  test('copies are a union by hash and count; the state of the binder file and of its copies gives the status', () async {
+  test('an Inbox copy adds nothing to the answer; the state of the binder file and of its copies gives the status', () async {
     final a = entry('2026-12-15T09:00:00Z', 'A', 'same');
     final b = entry('2026-12-15T10:00:00Z', 'B', 'only in the copy');
     writeInbox('Inbox.md', '$a\n$a');
     writeInbox('Inbox-conflict-0123abcd.md', '$a\n$b');
     var view = await read();
-    expect(texts(view), ['only in the copy', 'same']);
-    expect(((view['entries']! as List).last as Map)['occurrences'], 2, reason: 'the larger count');
-    final hash = InboxFile.parse(File('$trips/Inbox-conflict-0123abcd.md').readAsBytesSync()).entries.last.hash;
+    expect(texts(view), ['same'], reason: 'the copy reaches the steward only through the union D makes into Inbox.md');
+    expect(((view['entries']! as List).single as Map)['occurrences'], 2);
+    final hash = InboxFile.parse(File('$trips/Inbox.md').readAsBytesSync()).entries.first.hash;
     setState({
       'entries': {hash: filedRec(hash)},
     });
     view = await read();
     final filed = (view['entries']! as List).first as Map;
-    expect(filed['status'], 'filed');
-    expect(filed['filed'], [{'page': Ids.binderPage, 'box': 'fb'}]);
+    expect(filed['status'], 'open', reason: 'two occurrences, one filed');
     // A record in a copy of the binder file counts too.
-    final h2 = InboxFile.parse(File('$trips/Inbox.md').readAsBytesSync()).entries.first.hash;
     File('$trips/noted-binder (1).json').writeAsStringSync(
       Binder.parse(File('$trips/$binderFileName').readAsStringSync())
-          .withInboxState(InboxState.read({'entries': {h2: {'status': 'dismissed', 'at': 't', 'n': 2}}}))
+          .withInboxState(InboxState.read({'entries': {hash: {'status': 'filed', 'at': 't', 'n': 2}}}))
           .write(),
     );
     view = await read();
-    expect(((view['entries']! as List).last as Map)['status'], 'dismissed');
-  });
-
-  test('R-1: filed, cleaned up (removed 1), a copy made before the cleanup still holds it: not open; one more occurrence in the copy is', () async {
-    final a = entry('2026-12-15T09:00:00Z', 'A', 'gone from Inbox.md');
-    writeInbox('Inbox.md', entry('2026-12-15T08:00:00Z', 'A', 'other'));
-    writeInbox('Inbox-conflict-0123abcd.md', a);
-    final h = InboxFile.parse(File('$trips/Inbox-conflict-0123abcd.md').readAsBytesSync()).entries.single.hash;
-    setState({'entries': {h: filedRec(h, removed: 1)}});
-    Map<String, Object?> gone(Map<String, Object?> v) => ((v['entries']! as List).firstWhere((e) => (e as Map)['id'] == 'md-$h') as Map).cast();
-    expect(gone(await read())['status'], 'filed');
-    writeInbox('Inbox-conflict-0123abcd.md', '$a\n$a');
-    final more = gone(await read());
-    expect(more['status'], 'open');
-    expect(more.containsKey('occurrences'), isFalse, reason: 'one unfiled occurrence');
+    expect(((view['entries']! as List).single as Map)['status'], 'filed');
   });
 
   test('an entry beyond the filed count is still open', () async {
