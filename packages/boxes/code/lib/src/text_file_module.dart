@@ -65,7 +65,11 @@ String _asLf(String s) => s.contains('\r')
 /// Shown when Save keeps a draft that starts with U+FEFF in a file with no byte
 /// order mark: those bytes would read back as a mark, not as text.
 const String textFileBomNotice =
-    'Can\'t save: the text starts with a byte-order mark this file doesn\'t use.';
+    'Can\'t save: remove the invisible character (U+FEFF) at the start of the text.';
+
+/// The reason Export refuses the same draft.
+const String textFileBomExportNotice =
+    'Can\'t export: remove the invisible character (U+FEFF) at the start of the text.';
 
 /// Whether [lf] starts with U+FEFF in a file with no byte order mark: it can't
 /// be saved or exported as it is, and no text is dropped to make it fit (0285).
@@ -270,7 +274,9 @@ final class TextFileModule extends BoxModule<TextFileData> {
     final decoded = fileBytes == null ? null : decodeTextFile(fileBytes);
     final lf = _asLf(draft);
     // Refused, never exported with text dropped.
-    if (_cantKeepLeadingFeff(lf, decoded?.format.bom ?? false)) return null;
+    if (_cantKeepLeadingFeff(lf, decoded?.format.bom ?? false)) {
+      throw const ExportRefused(textFileBomExportNotice);
+    }
     return ExportedFile(
       data.file.name,
       decoded == null

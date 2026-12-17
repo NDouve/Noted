@@ -291,12 +291,21 @@ void main() {
       final store = FakeStore();
       for (final raw in [<int>[], [0xFF, 0xFE, 0x41], utf8.encode('a')]) {
         final ref = await storeIncoming(IncomingFile('f.txt', Uint8List.fromList(raw)), store);
-        final f = await TextFileModule().export(
-          TextFileData(file: ref, draft: '\uFEFF\uFEFFa\r\nb'),
-          ExportFormat.original,
-          ExportContext(attachments: store, size: const Size(520, 320)),
+        await expectLater(
+          TextFileModule().export(
+            TextFileData(file: ref, draft: '\uFEFF\uFEFFa\r\nb'),
+            ExportFormat.original,
+            ExportContext(attachments: store, size: const Size(520, 320)),
+          ),
+          throwsA(
+            isA<ExportRefused>().having(
+              (e) => e.message,
+              'message',
+              'Can\'t export: remove the invisible character (U+FEFF) at the start of the text.',
+            ),
+          ),
+          reason: '$raw',
         );
-        expect(f, isNull, reason: '$raw');
       }
     });
 

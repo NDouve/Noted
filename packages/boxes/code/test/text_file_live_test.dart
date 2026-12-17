@@ -91,7 +91,7 @@ class _LateStore extends FakeStore {
   }
 }
 
-const _bomNotice = 'Can\'t save: the text starts with a byte-order mark this file doesn\'t use.';
+const _bomNotice = 'Can\'t save: remove the invisible character (U+FEFF) at the start of the text.';
 const _readBackNotice = 'Not saved to the file yet: the saved file can\'t be read back. Your text is kept in the page.';
 
 /// The box's record with [data], as another device's version of it.
