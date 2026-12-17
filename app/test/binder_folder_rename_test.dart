@@ -16,6 +16,7 @@ import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_mcp/noted_mcp.dart' show NotedLibrary;
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode;
+import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 import 'support/binder_seams.dart';
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/notebook_folder.dart';
@@ -1894,7 +1895,22 @@ void main() {
       await expectS6(again, k.id, k.p);
     });
 
-    test('S5: another binder holding the old folder (an otherBinder hold) is not touched, and nothing is re-pointed', () async {
+    // Each condition of S5 about the old folder has a test of its own: the
+    // listing state (`missing`, `_hold`) and the disk (a binder file, a page file,
+    // their asides, which a section that has not looked again does not know).
+    test('S5: an old folder that exists again, empty, is not re-pointed away from (the listing is not missing)', () async {
+      final k = await killedAfterMove();
+      Directory(k.p).createSync();
+      final again = make();
+      await again.load();
+      await again.settleRenamesForTest();
+      await again.checkFolders();
+      await again.settleRenamesForTest();
+      expect(again.binders.where((b) => name(b.path) == 'Work'), isEmpty, reason: 'nothing was re-pointed');
+      expect(Directory(k.q).existsSync(), isTrue);
+    });
+
+    test('S5: a listing held for another binder is never re-pointed, also after the folder is gone again', () async {
       final k = await killedAfterMove();
       Directory(k.p).createSync();
       final text = File('${k.q}/$binderFileName').readAsStringSync();
@@ -1902,30 +1918,101 @@ void main() {
       final again = make();
       await again.load();
       await again.settleRenamesForTest();
-      await again.checkFolders();
+      expect(again.binders.single.hold, isNotNull, reason: 'held: another binder is in the folder');
+      Directory(k.p).deleteSync(recursive: true);
+      await again.finishInterruptedForTest(); // the folder is gone, the listing has not looked again
       await again.settleRenamesForTest();
-      expect(File('${k.p}/$binderFileName').readAsStringSync(), contains('abcdefabcdefabcd'), reason: 'the other binder is untouched');
       expect(Directory(k.q).existsSync(), isTrue);
       expect(again.binders.where((b) => name(b.path) == 'Work'), isEmpty, reason: 'nothing was re-pointed');
     });
 
-    test('S5: the old folder holding a page file, or this binder\'s own file, is not re-pointed away from', () async {
+    // The listing says "missing" (it has not looked again); the disk has changed.
+    Future<({Notebook again, ({String id, String p, String q}) k})> staleListing() async {
       final k = await killedAfterMove();
-      Directory(k.p).createSync();
-      File('${k.p}/left.canvas').writeAsStringSync('x');
+      Directory(k.q).renameSync('${binderRoot().path}/Work.tmp');
       final again = make();
       await again.load();
+      await expectS6(again, k.id, k.p);
+      return (again: again, k: k);
+    }
+
+    Future<void> staysS6(Notebook again, ({String id, String p, String q}) k) async {
+      Directory('${binderRoot().path}/Work.tmp').renameSync(k.q); // the folder to re-point to is now named right
+      await again.finishInterruptedForTest();
       await again.settleRenamesForTest();
-      await again.checkFolders();
-      await again.settleRenamesForTest();
-      expect(again.binders.where((b) => name(b.path) == 'Work'), isEmpty);
-      expect(File('${k.p}/left.canvas').existsSync(), isTrue);
-      File('${k.q}/$binderFileName').copySync('${k.p}/$binderFileName');
-      File('${k.p}/left.canvas').deleteSync();
-      await again.checkFolders();
-      await again.settleRenamesForTest();
-      expect(again.binders.where((b) => name(b.path) == 'Work'), isEmpty, reason: 'P holds the binder file again');
+      expect(Directory(k.q).existsSync(), isTrue);
+      expect(again.binders.where((b) => name(b.path) == 'Work'), isEmpty, reason: 'nothing was re-pointed');
+    }
+
+    test('S5: a binder file that came back in the old folder is not re-pointed away from', () async {
+      final s = await staleListing();
+      Directory(s.k.p).createSync();
+      File('${binderRoot().path}/Work.tmp/$binderFileName').copySync('${s.k.p}/$binderFileName');
+      await staysS6(s.again, s.k);
     });
+
+    test('S5: a page file that is left in the old folder is not re-pointed away from', () async {
+      final s = await staleListing();
+      Directory(s.k.p).createSync();
+      File('${s.k.p}/left.canvas').writeAsStringSync('x');
+      await staysS6(s.again, s.k);
+      expect(File('${s.k.p}/left.canvas').existsSync(), isTrue);
+    });
+
+    for (final suffix in ['.1234-abcd1234-abcd1234.cas-old', '.1234-abcd1234-abcd1234.cas-verified']) {
+      test('S5: the aside of a page file ($suffix) left in the old folder counts as a page file', () async {
+        final s = await staleListing();
+        Directory(s.k.p).createSync();
+        File('${s.k.p}/page.canvas$suffix').writeAsStringSync('x');
+        await staysS6(s.again, s.k);
+      });
+    }
+
+    test('S5: the aside of the binder file left in the old folder counts as the binder file', () async {
+      final s = await staleListing();
+      Directory(s.k.p).createSync();
+      File('${s.k.p}/$binderFileName.1234-abcd1234-abcd1234.cas-old').writeAsStringSync('x');
+      await staysS6(s.again, s.k);
+    });
+
+    test('0190: a dataless binder file at the folder is never read by the rename: nothing moves', () async {
+      final t = await started();
+      final file = '${t.a.path}/$binderFileName';
+      addTearDown(() => debugDatalessPaths = null);
+      t.nb.binderHook = (point, path) async {
+        if (point == 'rename-attempt') debugMarkDataless(file); // the binder file is not downloaded now
+      };
+      expect(await t.nb.updateBinder(t.a.path, title: 'Work'), isTrue);
+      await t.nb.settleRenamesForTest();
+      t.nb.binderHook = null;
+      expect(folders(), ['New binder'], reason: 'a file that is not downloaded is not read, so the source is not known to be the binder');
+      expect(t.nb.folderRenamesForTest[t.id]?.moving, isNull);
+    });
+
+    test('S5: Remove binder and quit during an S5 finish complete', () async {
+      final k = await killedAfterMove();
+      final parked = Completer<void>();
+      final release = Completer<void>();
+      final again = make();
+      again.binderHook = (point, path) async {
+        if (point == 'parsed' && name(path) == 'Work') {
+          if (!parked.isCompleted) parked.complete();
+          await release.future;
+        }
+      };
+      await again.load();
+      await parked.future; // the finish is in its swap
+      expect(again.renameIdleForTest, isFalse, reason: 'a rename (the finish) is running');
+      final removal = again.removeBinder(k.p);
+      final exit = again.prepareToExit();
+      release.complete();
+      await removal.timeout(const Duration(seconds: 20));
+      expect(await exit.timeout(const Duration(seconds: 20)), isTrue);
+      again.binderHook = null;
+      expect(again.binders, isEmpty);
+      expect(again.renameIdleForTest, isTrue);
+    });
+
 
     test('crash row: P vanishes before the lock turn: the gate fails, the rename stays due with no moving, S6 follows', () async {
       final t = await started();

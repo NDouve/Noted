@@ -559,9 +559,16 @@ extension NotebookSteward on Notebook {
     final view = _stewardViews.remove(from);
     if (view != null) _stewardViews[to] = view;
     if (_stewardSettling.remove(from)) _stewardSettling.add(to);
+    final badge = _stewardBadges.remove(from);
+    if (badge != null) _stewardBadges[to] = badge;
+    final skipped = _stewardSkipped.remove(from);
+    if (skipped != null) _stewardSkipped[to] = skipped;
     final timer = _stewardRefreshTimers.remove(from);
-    if (timer != null) {
-      timer.cancel();
+    final defer = _stewardRefreshTimers.remove('defer:$from');
+    defer?.cancel();
+    if (timer != null || defer != null) {
+      timer?.cancel();
+      // The read at the new folder arms the deferral timer again.
       _stewardRefreshSoon(to);
     }
   }

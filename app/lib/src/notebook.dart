@@ -9564,6 +9564,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  /// Test seams: whether no rename (S5's finish included) is running, and S5's
+  /// look at the interrupted renames, as a folder check makes it.
+  @visibleForTesting
+  bool get renameIdleForTest => _renameIdle.isCompleted;
+
+  @visibleForTesting
+  Future<void> finishInterruptedForTest() => _finishInterruptedRenames();
+
   /// The in-memory part of S8's test, with no file system call: used by the
   /// `.zip` open in `beforeOsCall`, where nothing can be awaited.
   bool folderNameReservedNow(String path, {bool ignoreClaim = false}) {
@@ -9990,8 +9998,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The room left for the folder name where long paths count (Windows): the
   // longest path inside the folder, with the name, stays under 260 characters.
-  int? _renameBudget(String from, String parent) {
+  //
+  // The folder is listed in full, so the answer is kept per folder for a short
+  // time: Binder settings asks while it builds (never a listing there). A rename
+  // job measures afresh ([fresh]) in its lock turn.
+  int? _renameBudget(String from, String parent, {bool fresh = false}) {
     if (!(Platform.isWindows || budgetOnAnyPlatformForTest)) return null;
+    final k = _key(from);
+    final kept = _budgetCache[k];
+    if (!fresh && kept != null && DateTime.now().difference(kept.at) < const Duration(seconds: 30)) return kept.value;
     var longest = 0;
     try {
       for (final e in Directory(from).listSync(recursive: true, followLinks: false)) {
@@ -10001,8 +10016,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on FileSystemException {
       // What can't be listed can't be measured: the name keeps its 80 units.
     }
-    return _pathBudget(parent, longest);
+    final value = _pathBudget(parent, longest);
+    _budgetCache[k] = (value: value, at: DateTime.now());
+    return value;
   }
+
+  final Map<String, ({int? value, DateTime at})> _budgetCache = {};
 
   // The room for a folder name in [parent] that keeps [inside] (the longest
   // relative path in it) under 260 characters (R2-R-10).
@@ -10055,7 +10074,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The id the binder file in [dir] holds now, read synchronously, or null.
   String? _binderIdSync(String dir) {
     try {
-      return Binder.parse(File('$dir${Platform.pathSeparator}$binderFileName').readAsStringSync()).id;
+      // The routed read (0190): a file that is not downloaded is never read, and
+      // never asked for here (this runs inside the OS-call check).
+      final r = readStoredSync('$dir${Platform.pathSeparator}$binderFileName');
+      return r is StoredBytes ? Binder.parse(r.text).id : null;
     } on Object {
       return null;
     }
@@ -10106,6 +10128,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await _binderSeam('renamed-moved', to);
       // Steps 6 and 7: the swap, and `binders.json` written once.
       await _rehome(id, from, to, writable: true, renamed: true);
+      // The swap did not happen: P is still the listed folder, not an old one.
+      if (_binders.keys.any((b) => _key(b) == fromKey)) _sessionMoves.remove(fromKey);
       _reportLeftBehind(from);
     } finally {
       _renaming.remove(fromKey);
@@ -10163,6 +10187,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       final title = s.saved?.title.trim() ?? '';
       if (title.isEmpty) return null;
+      if (n == 1) _renameBudget(from, parentPath, fresh: true); // measured once in this turn
       if (_folderFits(from, title)) {
         if (_folderRenames.remove(id) != null) {
           _remoteDue.remove(id);
@@ -10252,7 +10277,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           );
         } on Object {
           // The mover may wrap what the check threw: the flag says it was the check.
-          if (!tripped) rethrow;
+          if (!tripped) {
+            _clearMoving(id); // nothing moved
+            rethrow;
+          }
           replaced = true;
           break;
         }
@@ -10280,6 +10308,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _sessionMoves[_key(from)] = target;
       return target;
     }
+    _clearMoving(id); // every candidate name was taken: nothing moved
     return null;
   }
 
@@ -10317,11 +10346,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // The map and the lock mean no keep goes under P from here to the list write.
     final fromKey = _key(from);
     _renaming.add(fromKey);
+    if (_renameIdle.isCompleted) _renameIdle = Completer<void>();
     _sessionMoves[fromKey] = to;
     try {
       await _rehome(id, from, to, writable: true, renamed: true);
+      // The swap happened: what stayed in the old folder is reported (step 8).
+      if (!_binders.keys.any((b) => _key(b) == fromKey)) _reportLeftBehind(from);
     } finally {
       _renaming.remove(fromKey);
+      if (_renaming.isEmpty && !_renameIdle.isCompleted) _renameIdle.complete();
       // The swap did not happen: P is still the listed folder.
       if (_binders.keys.any((b) => _key(b) == fromKey)) _sessionMoves.remove(fromKey);
     }
@@ -10501,12 +10534,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return parentOk ? null : "Noted doesn't have access to the folder that holds this binder.";
   }
 
-  // Whether [dir] still holds a page file.
+  // Whether [dir] still holds a page file, or the set-aside copy of one (a
+  // replace that is under way or was killed: `x.canvas.PID-RANDOM.cas-old` or
+  // `.cas-verified`).
   Future<bool> _holdsCanvas(String dir) async {
     try {
       if (!await Directory(dir).exists()) return false;
       await for (final f in Directory(dir).list(followLinks: false)) {
-        if (f is File && f.path.toLowerCase().endsWith('.canvas')) return true;
+        if (f is! File) continue;
+        final n = f.path.split(RegExp(r'[\\/]')).last.toLowerCase();
+        if (n.endsWith('.canvas')) return true;
+        if (n.contains('.canvas.') && (n.endsWith(asideSuffix) || n.endsWith(verifiedSuffix))) return true;
       }
     } on FileSystemException {
       return true; // can't tell: not gone

@@ -48,7 +48,6 @@ const Map<String, (int, String)> _userPaths = {
   '_savePageAsTemplateNow|_loadPage': (1, 'user saves a template'),
   '_saveBinderAsTemplateHeld|_loadPage': (1, 'user saves a template'),
   '_writeListChecked|readAsString': (1, 'binders.json read back after a rename write'),
-  '_binderIdSync|readAsStringSync': (1, 'binder file id read in a rename'),
   '_finishInTurn|_binderStore.read': (1, 'binder file read finishing an interrupted rename'),
   '_instantiateBinder|sweepLeftovers': (1, 'user creates a binder'),
   '_openBinder|sweepLeftovers': (2, 'user opens a binder'),
