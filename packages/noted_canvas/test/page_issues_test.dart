@@ -531,6 +531,31 @@ void main() {
         expect(t.widget<ButtonStyleButton>(key('conflict-keep-mine')).onPressed, isNotNull);
       });
 
+      testWidgets('the data replaced under the same revision during the question settles nothing and says so', (t) async {
+        final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+        final pending = Completer<bool>();
+        await pump(t, c, unlock: gate((mine, theirs, {required keepTheirs}) => pending.future));
+        await t.tap(key('conflict-keep-mine'));
+        await t.pump();
+        final box = c.page.node('a')! as BoxRecord;
+        // Another writer's data, with the revision and the conflict record kept.
+        final replaced = BoxRecord.create(
+          id: 'a',
+          typeId: 'test.encrypted',
+          dataVersion: 1,
+          bounds: box.bounds,
+          data: RawJson.encode('another ciphertext'),
+          snapshotText: 'Encrypted box',
+          rev: box.rev!,
+        ).withConflicts(box.conflicts);
+        c.applyExternal(c.page.replaceNode(replaced));
+        pending.complete(true);
+        await t.pumpAndSettle();
+        expect(c.hasConflicts, isTrue);
+        expect(c.page.node('a')!.toRaw(), replaced.toRaw());
+        expect(t.widget<Text>(key('conflict-keep-note')).data, 'The box changed. Choose again.');
+      });
+
       testWidgets('a move during the question doesn\'t stop it settling', (t) async {
         final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
         final pending = Completer<bool>();
