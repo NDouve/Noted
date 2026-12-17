@@ -297,6 +297,10 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'the answer is lost, times out or fails, send the same append again '
         'with the same entry_id: it lands at most once, and one that had '
         'landed answers "Already written." with the revision it landed at. '
+        'A write that names expect_revision and cannot be saved is never kept '
+        'for later. busy, and save_failed that says nothing was changed, mean '
+        'nothing was written; an answer that says Noted can\'t tell whether '
+        'it was written means read the box before another try. '
         'Noted remembers an entry_id for 24 hours on this computer. It is not '
         'the id of an inbox entry.',
     inputSchema: Schema.object(

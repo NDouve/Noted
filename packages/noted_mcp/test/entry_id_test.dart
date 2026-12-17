@@ -249,6 +249,13 @@ void main() {
     expect(jsonEncode(NotedMcpServer.writeBoxTool.inputSchema.properties!['expect_revision']), contains(aiLinkFeatureRevisionAppend));
   });
 
+  test('the write_box text separates the failures of a conditional write (R-3)', () {
+    final tool = NotedMcpServer.writeBoxTool.description!;
+    expect(tool, contains('never kept'));
+    expect(tool, contains('busy'));
+    expect(tool, contains("can't tell whether it was written"));
+  });
+
   test('the write_box tool lists entry_id', () {
     expect(jsonEncode(NotedMcpServer.writeBoxTool.inputSchema.properties), contains('entry_id'));
     expect(NotedMcpServer.writeBoxTool.inputSchema.required, isNot(contains('entry_id')));

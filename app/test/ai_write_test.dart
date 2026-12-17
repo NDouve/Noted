@@ -5305,22 +5305,72 @@ void main() {
       });
     }
 
+    // R-1 (round 2): the replace may have happened before the error, and the
+    // folder is gone when the app looks: the try is not voided.
+    test('closed page: a conditional append whose publish fails after the replace, with the folder gone: unsure, the try stays unfinished, and the retry with the same entry_id writes nothing twice', () async {
+      final store = _SyncingStore(pages);
+      final t = await page(true, store: store);
+      final read = savedRevision(t.a);
+      final away = Directory('${pages.path}-away-late');
+      store.afterWrite = () async {
+        pages.renameSync(away.path);
+        throw const FileSystemException('the coordinator failed after the replace');
+      };
+
+      final r = await append(t.nb, t.code, id: 'e1', expect: read);
+
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, AiLinkCode.saveFailed);
+      expect(r.message, aiEntryUnsureText);
+      expect(states(), ['started'], reason: 'the try was not voided');
+
+      // The folder is back, holding the published append.
+      away.renameSync(pages.path);
+      final now = savedRevision(t.a);
+      expectWritten(await append(t.nb, t.code, id: 'e1', expect: now), duplicate: true);
+      expect(copies(savedText(t.a)), 1);
+    });
+
+    // The box's type is disallowed on the page: its box is never decoded, not
+    // even to see whether the user has typing in it.
+    for (final ask in [false, true]) {
+      for (final id in [null, 'e1']) {
+        if (!ask && id != null) continue;
+        test('open page, the box type disallowed on the page${ask ? ', ask before each write' : ''}${id == null ? '' : ', with an entry_id'}: a conditional append is refused as not writable, and nothing is decoded', () async {
+          final t = await page(false);
+          final read = savedRevision(t.a);
+          if (ask) await service.setAskBeforeWrite('ba', true);
+          await t.nb.setBoxType(t.a, 'test.ai', false);
+          _Codec.decodes = 0;
+          final r = await append(t.nb, t.code, id: id, expect: read);
+          expect(r, isA<AiLinkError>());
+          expect((r as AiLinkError).code, AiLinkCode.notWritable);
+          expect(_Codec.decodes, 0);
+          expect(asked.where((a) => a.perWrite), isEmpty);
+        });
+      }
+    }
+
     // R-3: the saved input is absent at the re-reads (the folder was removed),
     // and an empty folder is back by the time the replace gets its lock.
     test('closed page: a conditional append whose folder is gone at both re-reads and comes back without the page: nothing is created', () async {
       final t = await page(true);
       final read = savedRevision(t.a);
-      final away = Directory('${pages.path}-away');
+      // [pages] is reassigned by the setup of every test: this one's is kept.
+      final dir = pages;
+      final away = Directory('${dir.path}-away');
       final lock = Completer<void>();
+      final background = <Future<void>>[];
+      addTearDown(() => Future.wait(background));
       t.nb.syncHook = (p, _) async {
-        if (p != 'closed-reread' || !pages.existsSync()) return;
-        pages.renameSync(away.path);
-        // Another job holds the folder; the write waits for it, and an empty
-        // folder is back by the time it is let go.
-        unawaited(t.nb.folderLocks.run(pages, () => lock.future));
-        unawaited(
+        if (p != 'closed-reread' || !dir.existsSync()) return;
+        dir.renameSync(away.path);
+        // Another job holds the folder, and an empty folder is back by the time
+        // it is let go.
+        background.add(t.nb.folderLocks.run(dir, () => lock.future));
+        background.add(
           Future<void>.delayed(const Duration(milliseconds: 1200), () {
-            pages.createSync(recursive: true);
+            dir.createSync(recursive: true);
             lock.complete();
           }),
         );
@@ -5328,7 +5378,9 @@ void main() {
       final r = await append(t.nb, t.code, expect: read);
       expect(r, isA<AiLinkError>(), reason: 'refused');
       expect((r as AiLinkError).code, AiLinkCode.saveFailed);
-      expect(fileOf(t.a).existsSync(), isFalse, reason: 'the page was not created again');
+      await Future.wait(background);
+      expect(dir.existsSync(), isTrue, reason: 'the folder came back');
+      expect(File('${dir.path}/${t.a}.canvas').existsSync(), isFalse, reason: 'the page was not created again');
       expect(File('${away.path}/${t.a}.canvas').existsSync(), isTrue);
     });
   });

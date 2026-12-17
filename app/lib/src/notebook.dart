@@ -15570,6 +15570,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   bool _boxUnsaved(CanvasController c, String boxId) {
     final base = _base;
     if (base == null || base.id != c.page.id) return true;
+    // A box that is not writable (a type the page disallows, a conflict, a
+    // sealed box) is refused by the screen's rules: it is not decoded here,
+    // nothing of it is read (invariant 2).
+    final loc = _loc[c.page.id];
+    if (loc == null || _aiTargetRefusal(c.page, loc, boxId) != null) return true;
     return _contentRevision(c.page, boxId) != _contentRevision(base, boxId);
   }
 
@@ -16075,6 +16080,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // What a kept answer records: the authority the write was made under.
         RecoveryAiOrigin(code: code.id, hash: code.hash, box: req.box, mode: req.mode.name),
         conditional: req.expectRevision != null,
+        unsureText: row != null ? aiEntryUnsureText : aiReplaceUnsureText,
       );
     } on _SaveRefused catch (e) {
       if (row != null) {
@@ -16173,7 +16179,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // done again; after a few rounds the save is refused. A file this app can't
   // read is refused and left as it is. Returns the page written. A
   // [conditional] write (one that names `expect_revision`) is never kept in
-  // recovery: a replay would drop its condition (0264).
+  // recovery: a replay would drop its condition (0264). When its publish may
+  // have happened before the error (the last check before the replace was
+  // passed) and the folder is gone, nothing is known: the answer is
+  // [unsureText] and the try is left unfinished, never voided.
   Future<NotedPage> _saveClosedPage(
     String loc,
     PageStore st,
@@ -16182,10 +16191,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     AiLinkCode? Function(NotedPage merged, NotedPage onFile) check,
     RecoveryAiOrigin origin, {
     bool conditional = false,
+    String unsureText = aiReplaceUnsureText,
   }) async {
     final id = base.id;
     final path = st.pathFor(id);
     final baseText = writePage(base);
+    // Whether the last check before the replace was passed in this round: the
+    // replace may have happened.
+    var mayHavePublished = false;
     // The file is gone but its folder is there, or the page isn't in this
     // place any more: it was deleted or moved meanwhile, and is not recreated.
     // (A vanished folder is different: the save goes to recovery.)
@@ -16229,13 +16242,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final refused = check(toSave, onFile);
       if (refused != null) throw _SaveRefused(_aiRefusal(toSave, origin.box, refused, staleOn: onFile));
       if (_loc[id] != loc && !folderGone) throw _SaveRefused(AiLinkResponse.error(AiLinkCode.noBox));
+      mayHavePublished = false;
       try {
         // Over exactly the file that was read and merged, checked at the
         // moment of replacing (0128); a file that changed since is merged again.
         // The rules are asked again right before the replace, after the folder
         // lock and the temporary file were awaited: the code or the Writer
         // permission may have been withdrawn while this waited.
-        final w = await _writeIfUnchangedFull(loc, toSave, again.text, authorize: () => check(toSave, onFile));
+        final w = await _writeIfUnchangedFull(
+          loc,
+          toSave,
+          again.text,
+          authorize: () => check(toSave, onFile),
+          onLastCheck: (ok) => mayHavePublished = ok,
+        );
         if (w.denied != null) throw _SaveRefused(_aiRefusal(toSave, origin.box, w.denied!, staleOn: onFile));
         if (!w.landed) continue;
       } on FolderUnavailableException {
@@ -16245,6 +16265,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       } on FileSystemException {
         if (await st.directory.exists()) {
           throw _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed), entry: null);
+        }
+        if (conditional && mayHavePublished) {
+          // The replace may have happened before the error: nothing is known,
+          // so the try is not voided (a retry settles against the file).
+          throw _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed, unsureText), entry: null);
         }
         throw conditional ? _notKept() : await _keptAnswer(loc, st, toSave, recoveryBase, origin);
       }
