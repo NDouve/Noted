@@ -5446,6 +5446,145 @@ void main() {
       expect(copies(savedText(t.a)), 0);
     });
 
+    // Writes the file of page [id] with its meta changed by [change], as a sync
+    // client would: the app is not told.
+    void syncMeta(String id, PageMeta Function(PageMeta) change) {
+      final disk = readPage(fileOf(id).readAsStringSync());
+      fileOf(id).writeAsStringSync(writePage(disk.withMeta(change(disk.meta))));
+    }
+
+    // Test 4 (R-3): under Ask with an unfinished entry, the file says the box
+    // type is not allowed and the screen does not: one read of the page, refused,
+    // and the box is never decoded.
+    test('open page, ask before each write, an unfinished entry: a type restriction in the file: one read, not writable, nothing decoded', () async {
+      final store = _SyncingStore(pages);
+      final t = await page(false, store: store);
+      final read = savedRevision(t.a);
+      await service.setAskBeforeWrite('ba', true);
+      earlier(t.code, 'started', before: read, after: 'aaaaaaaaaaaaaaaa');
+      syncMeta(t.a, (m) => m.withBoxType('test.ai', false));
+      final bytes = fileOf(t.a).readAsBytesSync();
+      var reads = 0;
+      store.onRead = () => reads++;
+      _Codec.decodes = 0;
+      final r = await append(t.nb, t.code, id: 'e1', expect: read);
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, AiLinkCode.notWritable);
+      expect(_Codec.decodes, 0);
+      expect(reads, 1, reason: 'the precheck is one read of the saved page');
+      expect(asked.where((a) => a.perWrite), isEmpty);
+      expect(fileOf(t.a).readAsBytesSync(), bytes);
+    });
+
+    // Test 5a/5c: the saved parentId puts the page under a parent that
+    // disallows the box type; the index still has it at the top.
+    for (final closed in [true, false]) {
+      test('${closed ? 'closed' : 'open'} page: the saved parentId moves the page under a restricting parent: not writable, nothing decoded, file untouched', () async {
+        final t = await page(closed);
+        final parent = closed ? t.nb.currentId! : await t.nb.createPage();
+        await t.nb.setBoxType(parent, 'test.ai', false);
+        await t.nb.flush();
+        if (!closed) await t.nb.open(t.a);
+        final read = savedRevision(t.a);
+        syncMeta(t.a, (m) => m.withParent(parent));
+        final bytes = fileOf(t.a).readAsBytesSync();
+        _Codec.decodes = 0;
+        final r = await append(t.nb, t.code, expect: read);
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).code, AiLinkCode.notWritable, reason: r.message);
+        expect(_Codec.decodes, 0);
+        expect(fileOf(t.a).readAsBytesSync(), bytes);
+      });
+    }
+
+    // Test 5b: the binder's file disallows the box type; the in-memory binder
+    // does not know yet.
+    test('closed page in a binder: the binder file disallows the box type: not writable, nothing decoded, file untouched', () async {
+      final nb = make(recovery: Directory('${root.path}/rec'));
+      await nb.load();
+      final s = await nb.addBinder(folder.path);
+      final p = await nb.createPage(binderPath: s.path);
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      await nb.createPage(binderPath: s.path); // p is closed now
+      final file = File('${folder.path}/$p.canvas');
+      final read = boxContentRevision((readPage(file.readAsStringSync()).node('ba')! as BoxRecord).data!.decode());
+      final binderFile = File('${folder.path}/$binderFileName');
+      binderFile.writeAsStringSync(Binder.parse(binderFile.readAsStringSync()).withBoxType('test.ai', false).write());
+      final bytes = file.readAsBytesSync();
+      _Codec.decodes = 0;
+      final r = await append(nb, code, expect: read);
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, AiLinkCode.notWritable, reason: r.message);
+      expect(_Codec.decodes, 0);
+      expect(file.readAsBytesSync(), bytes);
+    });
+
+    // Test 6: the index changes between the snapshot and the last check: the
+    // write is busy and its try is void.
+    test('closed page: a parent restricted in the index between the snapshot and the last check: busy, the try is void, nothing written', () async {
+      final store = _SyncingStore(pages);
+      final nb = make(store: store, recovery: Directory('${root.path}/rec'));
+      await nb.load();
+      final parent = nb.currentId!;
+      final child = await nb.createPage(parentId: parent);
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      await nb.open(parent);
+      final file = File('${pages.path}/$child.canvas');
+      final read = boxContentRevision((readPage(file.readAsStringSync()).node('ba')! as BoxRecord).data!.decode());
+      final bytes = file.readAsBytesSync();
+      store.pauseBeforeWrite = () async => nb.setBoxType(parent, 'test.ai', false);
+      final r = await append(nb, code, id: 'e1', expect: read);
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).wireCode, 'busy');
+      expect(states(), ['started', 'void']);
+      expect(file.readAsBytesSync(), bytes);
+    });
+
+    // Test 9: sealed in the file, not on the screen: refused with the seal text.
+    for (final closed in [true, false]) {
+      test('${closed ? 'closed' : 'open'} page: the box is sealed in the file and not on the screen: not writable with the seal text', () async {
+        final t = await page(closed);
+        final read = savedRevision(t.a);
+        final disk = readPage(fileOf(t.a).readAsStringSync());
+        final b = disk.node('ba')! as BoxRecord;
+        fileOf(t.a).writeAsStringSync(writePage(disk.replaceNode(b.withSeal(BoxSeal(rev: b.rev, at: 1, by: 'steward')))));
+        final bytes = fileOf(t.a).readAsBytesSync();
+        final r = await append(t.nb, t.code, expect: read);
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).code, AiLinkCode.notWritable);
+        expect(r.message, sealedBoxText);
+        expect(fileOf(t.a).readAsBytesSync(), bytes);
+      });
+    }
+
+    // Test 11: the page is opened between the first read of the closed path and
+    // its re-read: the write is made once, and the open page shows it.
+    test('closed page opened between the first read and the re-read: written once, and the open page shows it', () async {
+      final t = await page(true);
+      final read = savedRevision(t.a);
+      var opened = false;
+      Future<void>? opening;
+      // The open is queued behind the write's job (a job never queues another).
+      t.nb.syncHook = (point, _) async {
+        if (point != 'closed-before-write' || opened) return;
+        opened = true;
+        opening = Zone.root.run(() => t.nb.open(t.a));
+      };
+      final r = await append(t.nb, t.code, id: 'e1', expect: read);
+      t.nb.syncHook = null;
+      expect(opened, isTrue);
+      expectWritten(r);
+      await opening;
+      await t.nb.flush();
+      expect(t.nb.currentId, t.a);
+      expect(copies(savedText(t.a)), 1);
+      expect(copies(dataOf(t.nb, 'ba')['text']! as String), 1);
+    });
+
     // The screen shows a conflict that sync has already resolved in the file:
     // the file decides, so the append that names the file's revision lands.
     test('open page: the screen shows a conflict the file has resolved since: an append naming the file\'s revision lands', () async {

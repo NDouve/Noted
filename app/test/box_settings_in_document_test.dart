@@ -650,6 +650,72 @@ void main() {
     });
   }
 
+  // Test 1d: the same with an older build's code, listed in the box's settings
+  // and not yet marked moved: the box's Ask is read on the judged record.
+  test('an older build\'s code: Ask turned on in the box after the authority decided: busy, nothing written, the retry is asked', () async {
+    final (a, id, code, _) = await crashedAt('afterCommit');
+    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+    final file = File('${pages.path}/$id.canvas');
+    final read = boxContentRevision((readPage(file.readAsStringSync()).node('aibox')! as BoxRecord).data!.decode());
+    a.asked.clear();
+    a.nb.aiLookupHook = (_) async {
+      a.nb.aiLookupHook = null;
+      await syncedIn(a, (access) => access['askBeforeWrite'] = true);
+    };
+    Future<AiLinkResponse> send() => a.nb.handleAiLink(
+      AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: 'hello', expectRevision: read),
+    );
+    final r = await send();
+    expect(r, isA<AiLinkError>());
+    expect((r as AiLinkError).code, AiLinkCode.busy);
+    expect(r.message, aiAskChangedText);
+    expect(a.asked.where((m) => !m.contains('Allow?') || m.contains('before')), isEmpty);
+    expect(file.readAsStringSync(), isNot(contains('hello')));
+  });
+
+  // Test 1a: the saved file says Ask and the screen does not (another computer
+  // set it; the app has not taken it in): the first conditional request is asked.
+  for (final allow in [true, false]) {
+    test('Ask in the saved file, not on the screen: the conditional write is asked first (${allow ? 'yes: lands once' : 'no: refused, nothing written'})', () async {
+      final a = await machine('a');
+      final id = await withBox(a);
+      final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+      expect((await a.write(code, content: 'warm up')).ok, isTrue, reason: 'the connection is approved once');
+      await a.nb.flush();
+      final file = File('${pages.path}/$id.canvas');
+      // The file as another computer saved it: Ask on in the box's settings.
+      final disk = readPage(file.readAsStringSync());
+      final box = disk.node('aibox')! as BoxRecord;
+      final data = _codec.decode(box.data!.decode(), 1);
+      final next = _codec.withBoxSettings(
+        data,
+        boxSettingsWith(_codec.boxSettings(data), (s) => (s['access']! as Map)['askBeforeWrite'] = true),
+      )!;
+      file.writeAsStringSync(
+        writePage(disk.replaceNode(box.withContent(data: RawJson.encode(_codec.encode(next)), dataVersion: _codec.dataVersion, snapshotText: box.snapshotText, newRev: 'sync-ask'))),
+      );
+      final read = boxContentRevision((readPage(file.readAsStringSync()).node('aibox')! as BoxRecord).data!.decode());
+      a.asked.clear();
+      a.nb.aiApprover = (r) async {
+        a.asked.add(r.message);
+        return allow;
+      };
+      final r = await a.nb.handleAiLink(
+        AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: ' once', expectRevision: read),
+      );
+      expect(a.asked, hasLength(1), reason: 'the saved record asks, so the write was put to the user: $r');
+      await a.nb.flush();
+      final text = file.readAsStringSync();
+      if (allow) {
+        expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+        expect(' once'.allMatches((readPage(text).node('aibox')! as BoxRecord).snapshotText), hasLength(1));
+      } else {
+        expect(r.ok, isFalse);
+        expect(text, isNot(contains(' once')));
+      }
+    });
+  }
+
   test('a page that fails to load is not a "no objection" for an unmarked entry (3j)', () async {
     final (a, id, _, _) = await crashedAt('afterCommit', role: AiCodeRole.reader);
     final entry = a.service.store.codes().single;

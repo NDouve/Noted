@@ -5620,6 +5620,9 @@ const _aiRetryKind = 'ai:appendRetriedAfterSaveFail';
 // The kind of the AI sequences with a conditional append whose folder goes (0264).
 const _aiGoneKind = 'ai:conditionalAppendFolderGone';
 
+// The kind of the AI sequences with the one-snapshot conditional append (0264, rev 5).
+const _aiSnapKind = 'ai:conditionalOneSnapshot';
+
 String _xName(String path) => path.split(RegExp(r'[\\/]')).last;
 
 /// The folder at [path] holds exactly [files] (name to bytes).
@@ -5733,6 +5736,8 @@ extension _XSteps on _Run {
         return _xAiReplaceWithEdits(kind);
       case _aiGoneKind:
         return _xAiConditionalGone(kind);
+      case _aiSnapKind:
+        return _xAiOneSnapshot(kind);
       case _aiRetryKind:
         return _xAiAppendRetried(kind);
       case 'delete:inPlaceRenamed':
@@ -7394,6 +7399,88 @@ extension _XSteps on _Run {
     return kind;
   }
 
+  // `ai:conditionalOneSnapshot` (0264, design 2026-12-17-01, test 12): a
+  // conditional append on a closed page (1) whose box began to ask before each
+  // write after the authority decided, and (2) whose save fails before the last
+  // check. Neither writes anything and neither leaves an unfinished try; the
+  // retry with the same `entry_id` lands once. The files and a fresh notebook
+  // hold the same box bytes and revision as the model every time.
+  Future<String?> _xAiOneSnapshot(String kind) async {
+    await _removeDups();
+    final id = model.keys.elementAt(rng.nextInt(model.length));
+    final m = model[id]!;
+    final others = [for (final e in model.entries) if (e.key != id) e.key];
+    if (others.isEmpty) return null;
+    final (:boxId, :code) = await _xAiBox(id);
+    BoxRecord aiOnDisk() => _disk(id).node(boxId)! as BoxRecord;
+    String revision() => boxContentRevision(aiOnDisk().data!.decode());
+    final away = others[rng.nextInt(others.length)];
+    await nb.open(away); // `id` is closed now
+    var read = revision();
+    var bytes = File(_pathOf(id)).readAsBytesSync();
+    // The code is a document code: Ask is in the box's own settings.
+    Future<void> setAsk(bool on) async {
+      await nb.open(id); // the box's settings are committed on the open page
+      expect(
+        await nb.aiCommitBoxSettings(boxId, (cur) => boxSettingsWith(cur, (s) => (s['access']! as Map)['askBeforeWrite'] = on)),
+        isTrue,
+        reason: 'seed $seed: $kind: Ask is set in the box',
+      );
+      await nb.flush();
+      await nb.open(away); // closed again
+      read = revision();
+      bytes = File(_pathOf(id)).readAsBytesSync();
+    }
+
+    AiLinkWriteBox append() => AiLinkWriteBox(
+      code: code,
+      session: 'reload',
+      box: boxId,
+      mode: AiLinkMode.append,
+      content: ' one snapshot $seed',
+      entryId: 'o-$seed',
+      expectRevision: read,
+    );
+
+    // 1b: Ask turned on after the authority decided.
+    nb.aiLookupHook = (_) async {
+      nb.aiLookupHook = null;
+      await setAsk(true);
+    };
+    final asked = await nb.handleAiLink(append());
+    nb.aiLookupHook = null;
+    expect(File(_pathOf(id)).readAsBytesSync(), bytes, reason: 'seed $seed: $kind: nothing written');
+    expect(asked, isA<AiLinkError>(), reason: 'seed $seed: $kind: asks now');
+    expect((asked as AiLinkError).wireCode, 'busy', reason: 'seed $seed: $kind');
+    expect(asked.message, aiAskChangedText, reason: 'seed $seed: $kind');
+    expect(File(_pathOf(id)).readAsBytesSync(), bytes, reason: 'seed $seed: $kind: nothing written');
+    await setAsk(false);
+    m.boxes[boxId] = _val(aiOnDisk());
+    await verify('$kind (ask changed)', fresh: true);
+
+    // 2: the save fails before the last check.
+    storeOf(m.loc).beforeWrite = () => throw const FileSystemException('disk error before the replace');
+    final failed = await nb.handleAiLink(append());
+    storeOf(m.loc).beforeWrite = null;
+    expect(failed, isA<AiLinkError>(), reason: 'seed $seed: $kind: the save failed');
+    expect(File(_pathOf(id)).readAsBytesSync(), bytes, reason: 'seed $seed: $kind: nothing written');
+    await verify('$kind (save failed)', fresh: true);
+
+    // The retry with the same entry lands once, with the revision it answers.
+    final landed = await nb.handleAiLink(append());
+    expect(landed, isA<AiLinkWritten>(), reason: 'seed $seed: $kind: ${landed is AiLinkError ? landed.message : ''}');
+    expect((landed as AiLinkWritten).revision, revision(), reason: 'seed $seed: $kind: the answer names the saved revision');
+    expect(' one snapshot $seed'.allMatches(aiOnDisk().snapshotText), hasLength(1), reason: 'seed $seed: $kind: one copy');
+    m.boxes[boxId] = _val(aiOnDisk());
+    await _settle();
+    await verify(kind, fresh: true);
+    await nb.open(id);
+    nb.current!.delete(boxId);
+    m.boxes.remove(boxId);
+    await nb.flush();
+    return kind;
+  }
+
   // A listing of the page's folder that fails counts as the page: kept.
   Future<String?> _xListingFails(String kind) async {
     final d = await _xDeleted(1, inPlace: false, locs: {'pages'});
@@ -7554,7 +7641,7 @@ const _expectedKinds = {
   'delete:restoredBeforeWatcherQuit', 'delete:trashRestoredBeforeWatcherExpiry', //
   'delete:trashRestoredBeforeWatcherQuit', 'delete:restoredMidExpiry', 'delete:expiryKeptThenRestored', //
   'delete:expiryHeld', 'delete:expiryListingFails', 'delete:subpageOtherFolder', 'kept:replaceTarget', //
-  'ai:replaceExpectRevisionDuringPublish', 'ai:replaceExpectRevisionWithEdits', 'ai:appendRetriedAfterSaveFail', 'ai:conditionalAppendFolderGone', //
+  'ai:replaceExpectRevisionDuringPublish', 'ai:replaceExpectRevisionWithEdits', 'ai:appendRetriedAfterSaveFail', 'ai:conditionalAppendFolderGone', 'ai:conditionalOneSnapshot', //
   'drop:sameLengthRewrite', //
   'merge:originalHoldsOtherPage', //
 };
@@ -8034,6 +8121,15 @@ void main() {
     test(
       'AI sequence with a conditional append and a vanishing folder, seed $seed: the files and a fresh notebook equal the model',
       () => sequence(seed, ai: true, aiKind: _aiGoneKind),
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
+
+  // The one-snapshot conditional append (0264, design 2026-12-17-01, test 12).
+  for (final seed in [7401, 7402]) {
+    test(
+      'AI sequence with a one-snapshot conditional append, seed $seed: the files and a fresh notebook equal the model',
+      () => sequence(seed, ai: true, aiKind: _aiSnapKind),
       timeout: const Timeout(Duration(minutes: 3)),
     );
   }
