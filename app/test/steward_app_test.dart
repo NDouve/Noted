@@ -814,6 +814,33 @@ void main() {
       expect((await tool(code, 'add_inbox_entry', {'text': 'Second', 'type': 'finding'})).ok, isTrue);
     });
 
+    test('a running add keeps the steward label and the tags line (type, commitment, reason, source) (0239)', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final r = await tool(code, 'add_inbox_entry', {
+        'text': 'Found a thing',
+        'type': 'decision',
+        'commitment': 'decided',
+        'reason': 'it matters',
+        'source': 'page:p1',
+      });
+      expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+      final text = inboxMd().readAsStringSync().replaceAll('\r\n', '\n');
+      expect(text, contains(' · Mine (steward)\n'));
+      expect(text, contains('\n*type: decision · commitment: decided · reason: it matters · source: page:p1*\n'));
+    });
+
+    test('a running request_delete is a delete_request entry with its page as the source tag (0239)', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final r = await tool(code, 'request_delete', {'page_id': nb.currentId, 'reason': 'empty'});
+      expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+      final text = inboxMd().readAsStringSync().replaceAll('\r\n', '\n');
+      expect(text, contains(' · Mine (steward)\n'));
+      expect(text, contains('type: delete_request'));
+      expect(text, contains('source: page:${nb.currentId}'));
+    });
+
     test('R-4: a running dismiss and filing of md-<H> succeed, filing makes the marked box with the derived id', () async {
       final (code, text) = await withEntry('Sort me out');
       final id = idOf(text);

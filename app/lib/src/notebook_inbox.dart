@@ -1053,8 +1053,12 @@ extension NotebookInbox on Notebook {
       final body = op == 'request_delete'
           ? 'Delete request: page ${str('page_id')}${boxArg == null ? '' : ' box $boxArg'}\n\n$text'
           : text;
-      final tags = op == 'request_delete' ? 'delete_request' : (str('type') ?? 'finding');
-      final label = hit.code.label;
+      // The same fields the steward inbox box keeps (0239): the type, the
+      // commitment, the reason and the source, as the entry's last line.
+      final tags = op == 'request_delete'
+          ? inboxTagsLine(type: 'delete_request', commitment: 'none', source: 'page:${str('page_id')}${boxArg == null ? '' : ' box:$boxArg'}')
+          : inboxTagsLine(type: str('type') ?? 'finding', commitment: str('commitment') ?? 'none', reason: str('reason') ?? '', source: str('source') ?? '');
+      final label = inboxStewardLabel(hit.code.label);
       return await _inboxSerial(binderPath, () async {
         _stewardWritable(binderPath);
         await _inboxCreateIfDue(binderPath);
