@@ -128,11 +128,6 @@ void main() {
       expect(textFileAiText(tf(file: ref(size: 7), preview: '\n')), isNot(contains('in all')), reason: 'BOM and CRLF');
     });
 
-    test('a CRLF file whose preview reached the 16 KiB cut is marked cut', () {
-      final preview = '${'a' * 16383}\n'; // 16 KiB; the file goes on
-      final out = textFileAiText(tf(file: ref(size: 16384 + 40), preview: preview))!;
-      expect(out.endsWith('\n… (16 KB in all)'), isTrue);
-    });
 
     test('the fence is computed over the shown text', () {
       final out = textFileAiText(tf(preview: 'a ````` b'))!;
@@ -226,6 +221,18 @@ void main() {
         }
         expect(out, contains(more.containsKey('draft') ? 'draft body' : 'preview body'));
       }
+    });
+  });
+
+  group('regression pin: a preview at the 16 KiB cut is marked cut', () {
+    test('one byte more than the preview, inside the normalisation slack', () {
+      final out = textFileAiText(tf(file: ref(size: 16385), preview: 'a' * 16384))!;
+      expect(out.endsWith('\n… (16 KB in all)'), isTrue);
+    });
+
+    test('a CRLF file whose preview reached the cut', () {
+      final out = textFileAiText(tf(file: ref(size: 16384 + 40), preview: '${'a' * 16383}\n'))!;
+      expect(out.endsWith('\n… (16 KB in all)'), isTrue);
     });
   });
 

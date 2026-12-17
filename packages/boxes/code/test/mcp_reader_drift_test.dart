@@ -73,6 +73,19 @@ void main() {
     test('a long draft', () => check(TextFileData(file: ref('a.txt', 0), preview: '', draft: 'é' * 9000)));
     test('an embedded empty file', () => check(codec.create()));
     test('backticks in the text', () => check(TextFileData(file: ref('a.txt', 7), preview: 'a ``` b')));
+
+    test('the reader and the codec cut at the same size', () {
+      expect(textFileReadMaxBytes, textFilePreviewBytes);
+    });
+
+    // Known difference (follow-up: the module adopts the reader's rule): a
+    // complete CRLF or BOM file is larger than its LF preview, so the module's
+    // snapshot marks it cut and the reader does not.
+    test('a complete CRLF or BOM file: the module still shows the marker, the reader does not', () {
+      final d = TextFileData(file: ref('a.txt', 10), preview: 'ab\nab\nab');
+      expect(codec.snapshotText(d), endsWith('\n… (10 B in all)'));
+      expect(textFileAiText(roundTrip(codec.encode(d)))!, isNot(contains('in all')));
+    });
   });
 
   test('new behaviour: the reader\'s name class equals cleanNameForDisplay\'s', () {
