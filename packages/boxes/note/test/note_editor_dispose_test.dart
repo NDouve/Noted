@@ -6,6 +6,8 @@
 // neither its undo and redo history nor its document's content, whatever still
 // points to it by mistake.
 
+import 'dart:io';
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_note/src/note_editor_state.dart';
@@ -46,6 +48,15 @@ void main() {
     expect(node.delta, isNull);
     expect(node.attributes, isEmpty);
     expect(node.parent, isNull);
+  });
+
+  // The history is emptied once, by the base class's dispose (the vendored
+  // appflowy_editor patch). The state's stacks cannot be swapped for counting
+  // ones (`undoManager` is late final), so the override is checked by source.
+  test('the note editor state leaves the history to the base class dispose', () {
+    final source = File('lib/src/note_editor_state.dart').readAsStringSync();
+    expect(source, isNot(contains('undoStack.clear')));
+    expect(source, isNot(contains('redoStack.clear')));
   });
 
   test('before dispose the document and its history are whole', () async {
