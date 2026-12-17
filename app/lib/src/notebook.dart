@@ -1085,6 +1085,9 @@ String _normalizePath(String path) {
 /// The location of standalone pages; binder pages use the binder's path.
 const String _standalone = '';
 
+/// The note shown when a folder rename waits for the binder's open pages to close.
+const notebookLeavePagesNote = "The folder is renamed when you leave this binder's pages.";
+
 /// The open notebook: standalone pages and binders (0026), the page on
 /// screen, and autosave.
 class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxSettingsHost {
@@ -9992,7 +9995,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final due = _folderRenames[id];
     if (due == null) return null;
     why ??= _dueWhy[id];
-    if (why == 'Close the pages of this binder first.') return "The folder is renamed when you leave this binder's pages.";
+    if (why == 'Close the pages of this binder first.') return notebookLeavePagesNote;
     return why ?? 'The folder will be renamed when it can be.';
   }
 

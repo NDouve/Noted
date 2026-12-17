@@ -136,6 +136,33 @@ void main() {
     expect(find.byKey(const ValueKey('settings-binder-rename-due')), findsNothing);
   });
 
+  testWidgets('with a page of the binder open, a due rename and its note show as one line', (t) async {
+    final dir = await io(t, () => Directory('${root.path}/Elsewhere').create());
+    final s = await io(t, () => nb.addBinder(dir.path));
+    await io(t, () async {
+      final x = await nb.createPage(binderPath: s.path);
+      await nb.updateBinder(s.path, title: 'Plans');
+      await nb.open(x);
+    });
+    await pump(t, s.path);
+    await t.runAsync(() async {
+      await t.tap(find.byKey(const ValueKey('settings-binder-rename-folder')));
+      await realIoPause(200);
+    });
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
+    final due = find.byKey(const ValueKey('settings-binder-rename-due'));
+    expect(due, findsOneWidget);
+    expect(t.widget<Text>(due).data, 'The folder will be renamed to "Plans" when you leave this binder\'s pages.');
+    expect(find.byKey(const ValueKey('settings-binder-rename-note')), findsNothing);
+    expect(find.textContaining('once it can be'), findsNothing);
+    expect(
+      t.widget<ButtonStyleButton>(find.byKey(const ValueKey('settings-binder-rename-folder'))).onPressed,
+      isNotNull,
+      reason: 'the command stays enabled while a rename is due',
+    );
+  });
+
   testWidgets('a folder that already fits shows the command disabled', (
     t,
   ) async {

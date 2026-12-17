@@ -479,11 +479,14 @@ class _SettingsPanelState extends State<SettingsPanel> {
           SizedBox(height: m.space1),
           _muted(
             context,
-            'The folder will be renamed to "$dueTo" once it can be.${st.dueWhy == null ? '' : ' ${st.dueWhy}'}',
+            // The note and the due line say the same: one line.
+            _renameNote == notebookLeavePagesNote
+                ? 'The folder will be renamed to "$dueTo" when you leave this binder\'s pages.'
+                : 'The folder will be renamed to "$dueTo" once it can be.${st.dueWhy == null ? '' : ' ${st.dueWhy}'}',
             key: const ValueKey('settings-binder-rename-due'),
           ),
         ],
-        if (_renameNote != null) ...[
+        if (_renameNote != null && !(dueTo != null && _renameNote == notebookLeavePagesNote)) ...[
           SizedBox(height: m.space1),
           _muted(context, _renameNote!, key: const ValueKey('settings-binder-rename-note')),
         ],
