@@ -82,7 +82,9 @@ jobs:
 
       - name: Test the annotation script
         shell: bash
-        run: dart .github/scripts/test/test_annotations_test.dart
+        run: |
+          dart .github/scripts/test/test_annotations_test.dart
+          dart .github/scripts/test/quarantine_test.dart
 
       # The PowerShell scripts that package the app and register the MCP
       # server. Windows PowerShell 5.1 with the Pester 3 it ships.
@@ -147,7 +149,14 @@ jobs:
               budget=900; [ "$dir" = app ] && budget=3000
               (cd "$dir" && timeout "$budget" flutter test --reporter expanded --file-reporter "json:$jsonarg" > "$log" 2>&1) || code=$?
               cat "$log"
-              if [ "$code" -ne 0 ]; then
+              # The quarantine list (.github/quarantine.md) decides whether this
+              # exit code fails the package: a failed test it names only warns;
+              # any other failure, and a bad, expired or forbidden entry, fails.
+              # A timeout always fails.
+              verdict=0
+              dart "$GITHUB_WORKSPACE/.github/scripts/quarantine.dart" "$json" "$dir" "$GITHUB_WORKSPACE/.github/quarantine.json" "$code" || verdict=$?
+              [ "$code" -eq 124 ] && verdict=1
+              if [ "$verdict" -ne 0 ]; then
                 failed="$failed $dir"
                 if [ "$code" -eq 124 ]; then
                   taskkill //F //IM flutter_tester.exe > /dev/null 2>&1 || pkill -f flutter_tester > /dev/null 2>&1 || true
