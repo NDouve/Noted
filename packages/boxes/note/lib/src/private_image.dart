@@ -103,16 +103,20 @@ class _PrivateImageState extends State<PrivateImage> {
     } on Object {
       image = null;
     }
-    // A throwing test hook must not skip the disposal below.
+    // A throwing test hook must not leave the image undisposed: nothing shows it.
     try {
       assert(() {
         if (image != null) debugDecoded?.call(image);
         return true;
       }());
-    } finally {
-      if (!mounted || generation != _generation) image?.dispose();
+    } on Object {
+      image?.dispose();
+      rethrow;
     }
-    if (!mounted || generation != _generation) return;
+    if (!mounted || generation != _generation) {
+      image?.dispose();
+      return;
+    }
     setState(() {
       _image = image;
       _failed = image == null;

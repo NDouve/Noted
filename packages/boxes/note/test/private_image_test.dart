@@ -5,6 +5,7 @@
 // The private image renderer of an encrypted box (invariant 3): it owns the
 // decoded image, follows a changed source, and lets the image go with the block.
 
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -70,6 +71,24 @@ void main() {
     expect(decoded.first.debugDisposed, isTrue, reason: 'the stale decode\'s image was disposed');
     expect(decoded.last.debugDisposed, isFalse, reason: 'the current one is shown');
     expect(find.byType(RawImage), findsOneWidget);
+  });
+
+  testWidgets('an image whose debug hook throws is still disposed', (t) async {
+    final decoded = <ui.Image>[];
+    debugDecoded = (image) {
+      decoded.add(image);
+      throw StateError('hook');
+    };
+    addTearDown(() => debugDecoded = null);
+    // The decode runs unawaited, so its error ends in the zone that started it.
+    final errors = <Object>[];
+    await runZonedGuarded(() => show(t, _png), (error, _) => errors.add(error));
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await t.pump();
+    expect(decoded, hasLength(1));
+    expect(decoded.single.debugDisposed, isTrue);
+    expect(errors, hasLength(1), reason: 'the hook\'s error is not swallowed');
+    expect(errors.single, isA<StateError>());
   });
 
   testWidgets('a decode that finishes after the source changed is dropped', (t) async {
