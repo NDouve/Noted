@@ -12436,6 +12436,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // otherwise. While it is set, a missing binder file at the publish step is
   // the job's own replace, not another writer's.
   String? _stewardBinderPublishing;
+  @visibleForTesting
+  set stewardBinderPublishingForTest(String? v) => _stewardBinderPublishing = v;
+  // The binder file whose own `stillAllowed` check is running right now (set around
+  // the synchronous call, so it is exactly this write's own publish).
+  String? _inboxOwnBinderCheck;
   final Map<String, ({int count, bool warn})> _stewardBadges = {};
   // Pending re-readings of a binder's steward (a saved inbox change, a
   // deferral running out), by binder path or `defer:` and the path.

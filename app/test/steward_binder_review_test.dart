@@ -276,6 +276,27 @@ void main() {
       expect(r.ok, isFalse, reason: '$r');
       expect(inbox.readAsBytesSync(), before);
     });
+
+    test('codex round 2: another binder write in flight does not skip the on-disk revocation check of an Inbox.md append', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.inboxPass(binderPath);
+      final inbox = File('$binderPath/Inbox.md');
+      final before = inbox.readAsBytesSync();
+      final id = parseAiToken(code)!.id;
+      nb.inboxSeamForTest = (s) {
+        if (s != 'publish-locked') return;
+        final b = savedBinder();
+        binderFile().writeAsStringSync(b.withSteward(b.steward!.withRevoked([id]).json).write());
+        // Another steward job is publishing the binder file just now.
+        nb.stewardBinderPublishingForTest = binderFile().path;
+      };
+      final r = await tool(code, 'add_inbox_entry', {'text': 'Too late', 'type': 'finding'});
+      nb.inboxSeamForTest = null;
+      nb.stewardBinderPublishingForTest = null;
+      expect(r.ok, isFalse, reason: '$r');
+      expect(inbox.readAsBytesSync(), before);
+    });
   });
 
   group('reviewer', () {

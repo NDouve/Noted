@@ -505,7 +505,13 @@ extension NotebookInbox on Notebook {
       stillAllowed: check == null
           ? null
           : () {
-              denied = check();
+              // Synchronous: the flag marks exactly this write's own publish.
+              _inboxOwnBinderCheck = '$binderPath${Platform.pathSeparator}$binderFileName';
+              try {
+                denied = check();
+              } finally {
+                _inboxOwnBinderCheck = null;
+              }
               return denied == null;
             },
     );

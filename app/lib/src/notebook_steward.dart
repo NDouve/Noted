@@ -2651,9 +2651,10 @@ extension NotebookSteward on Notebook {
   // The binder file as it is on disk now (the inbox ops write between a synced
   // revocation and the notebook noticing it): the same binder, the same
   // steward, the code still there and not revoked. Not asked while the binder
-  // store's own publish has the file aside (that is this write's own).
+  // store's own publish for this very write has the file aside (a publish by
+  // another job does not excuse it).
   AiLinkCode? _stewardFileStillHolds(StewardHit hit, String binderFile) {
-    if (_stewardBinderPublishing == binderFile) return null;
+    if (_stewardBinderPublishing == binderFile && _inboxOwnBinderCheck == binderFile) return null;
     try {
       final r = readStoredSync(binderFile);
       if (r is! StoredBytes) return AiLinkCode.busy;
