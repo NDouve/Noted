@@ -464,18 +464,34 @@ extension NotebookInbox on Notebook {
 
   // Writing the state ----------------------------------------------------------
 
-  Future<BinderUpdate> _inboxStateWrite(String binderPath, InboxState Function(InboxState onDisk) change) {
+  Future<BinderUpdate> _inboxStateWrite(String binderPath, InboxState Function(InboxState onDisk) change, {AiLinkCode? Function()? check}) async {
     final s = _binders[binderPath];
-    if (s == null) return Future.value(const BinderRefused(BinderRefusal.inUse, "The binder file can't be written now."));
-    return _binderMemberUpdate(s, (onDisk) {
-      final st = onDisk.inboxState;
-      if (st.newerFormat) return onDisk;
-      return onDisk.withInboxState(change(st));
-    });
+    if (s == null) return const BinderRefused(BinderRefusal.inUse, "The binder file can't be written now.");
+    AiLinkCode? denied;
+    final r = await _binderMemberUpdate(
+      s,
+      (onDisk) {
+        final st = onDisk.inboxState;
+        _inboxSeam('state-locked');
+        if (st.newerFormat) return onDisk;
+        return onDisk.withInboxState(change(st));
+      },
+      // The steward's check, asked right before the publish (revision 10, R-7);
+      // a denial is never retried as a content collision.
+      stillAllowed: check == null
+          ? null
+          : () {
+              denied = check();
+              return denied == null;
+            },
+    );
+    if (denied != null) throw _StewardDenied(denied!);
+    return r;
   }
 
-  Future<void> _inboxStateWriteOrThrow(String binderPath, InboxState Function(InboxState onDisk) change) async {
-    final r = await _inboxStateWrite(binderPath, change);
+  Future<void> _inboxStateWriteOrThrow(String binderPath, InboxState Function(InboxState onDisk) change, {AiLinkCode? Function()? check}) async {
+    _inboxCheck(check);
+    final r = await _inboxStateWrite(binderPath, change, check: check);
     if (r is BinderRefused) throw NotebookException(r.reason);
   }
 
@@ -634,7 +650,7 @@ extension NotebookInbox on Notebook {
       final want = have + 1;
       final ap = inboxAppend(r.bytes, entryText);
       if (ap == null) throw const NotebookException("That isn't an inbox entry.");
-      Future<void> writePending() => _inboxStateWriteOrThrow(binderPath, (st) {
+      Future<void> writePending() => _inboxStateWriteOrThrow(binderPath, check: steward ? check : null, (st) {
         final key = '$h:$_inboxDevice';
         final old = st.pending[key];
         return st.copyWith(
@@ -650,7 +666,7 @@ extension NotebookInbox on Notebook {
         _inboxSeam('pending-written');
       }
       _inboxCheck(check);
-      final published = await _inboxPublishBytes(binderPath, r.bytes, [...r.bytes, ...ap.appended]);
+      final published = await _inboxPublishBytes(binderPath, r.bytes, [...r.bytes, ...ap.appended], check: check);
       if (published) {
         if (steward) {
           // The steward's order: publish, read back, `pending` last (the
@@ -675,14 +691,27 @@ extension NotebookInbox on Notebook {
 
   // Publishes [next] over `Inbox.md` if it still holds [expected]: false when
   // it changed (the target is as it was).
-  Future<bool> _inboxPublishBytes(String binderPath, List<int> expected, List<int> next) async {
+  Future<bool> _inboxPublishBytes(String binderPath, List<int> expected, List<int> next, {AiLinkCode? Function()? check}) async {
+    AiLinkCode? denied;
     final path = _inboxPath(binderPath);
     final tmp = File('$path.${DateTime.now().microsecondsSinceEpoch}.tmp');
     late ReplaceResult res;
     await _lockRun(Directory(binderPath), () async {
       await tmp.writeAsBytes(next, flush: true);
+      _inboxSeam('publish-locked');
       try {
-        res = await replaceIfUnchanged(tmp, path, expected);
+        res = await replaceIfUnchanged(
+          tmp,
+          path,
+          expected,
+          // The steward's check, right before the publish (revision 10, R-7).
+          stillAllowed: check == null
+              ? null
+              : () {
+                  denied = check();
+                  return denied == null;
+                },
+        );
       } finally {
         try {
           await deleteFileIfMatches(tmp.path, bytes: next);
@@ -691,6 +720,7 @@ extension NotebookInbox on Notebook {
         }
       }
     });
+    if (res.refused && denied != null) throw _StewardDenied(denied!);
     return res.outcome == ReplaceOutcome.replaced;
   }
 
@@ -1059,7 +1089,7 @@ extension NotebookInbox on Notebook {
     if (denied != null) return AiLinkResponse.error(denied);
     final id = inboxEntryId(hash);
     if (status == 'dismissed') {
-      await _inboxMarkHandled(binderPath, hash, item, filed: null);
+      await _inboxMarkHandled(binderPath, hash, item, filed: null, check: check);
       return AiLinkStewardDone({'entry': id});
     }
     final page = str('page_id');
@@ -1072,16 +1102,16 @@ extension NotebookInbox on Notebook {
         return AiLinkResponse.error(AiLinkCode.noBox, 'That box is not on the page, or does not hold the entry.');
       }
       _inboxCheck(check);
-      await _inboxMarkHandled(binderPath, hash, item, filed: InboxTarget(page, box));
+      await _inboxMarkHandled(binderPath, hash, item, filed: InboxTarget(page, box), check: check);
       return AiLinkStewardDone({'entry': id, 'box': box});
     }
     await _inboxFileLocked(binderPath, hash, page, by: 'steward', check: check);
     return AiLinkStewardDone({'entry': id, 'box': inboxFileBoxId(hash, page)});
   }
 
-  Future<void> _inboxMarkHandled(String binderPath, String hash, InboxItem item, {required InboxTarget? filed}) async {
+  Future<void> _inboxMarkHandled(String binderPath, String hash, InboxItem item, {required InboxTarget? filed, AiLinkCode? Function()? check}) async {
     final c = item.count, r = item.removed;
-    await _inboxStateWriteOrThrow(binderPath, (st) {
+    await _inboxStateWriteOrThrow(binderPath, check: check, (st) {
       final rec = st.entries[hash] ?? const InboxRecord(n: 0);
       return st.copyWith(
         entries: {
@@ -1176,7 +1206,7 @@ extension NotebookInbox on Notebook {
     } else if (!there && published == null && !await _inboxPageReadable(binderPath, pageId)) {
       return; // keeps `filing`
     }
-    await _inboxStateWriteOrThrow(binderPath, (st) {
+    await _inboxStateWriteOrThrow(binderPath, check: steward ? check : null, (st) {
       if (!there) return _withoutFiling(st, hash);
       final rec = st.entries[hash] ?? const InboxRecord(n: 0);
       final targets = InboxTarget.mergeLists(rec.filed, [InboxTarget(pageId, box)], firstWins: true);

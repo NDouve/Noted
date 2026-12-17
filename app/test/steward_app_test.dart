@@ -1047,6 +1047,46 @@ void main() {
       expect(inboxState().pending, isEmpty);
     });
 
+    test('R-7: a code revoked while the append waits for the folder lock: nothing lands in Inbox.md, and the denial is not retried', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.inboxPass(binderPath);
+      final before = inboxMd().readAsBytesSync();
+      var locked = 0;
+      nb.inboxSeamForTest = (s) {
+        if (s == 'publish-locked') {
+          locked++;
+          revoke(code);
+        }
+      };
+      final r = await tool(code, 'add_inbox_entry', {'text': 'Too late', 'type': 'finding'});
+      nb.inboxSeamForTest = null;
+      expect(r.ok, isFalse, reason: '$r');
+      expect(locked, 1, reason: 'a denial is not retried as a content collision');
+      expect(inboxMd().readAsBytesSync(), before);
+      expect(inboxState().pending, isEmpty);
+    });
+
+    test('R-7: a code revoked while the dismiss waits for the folder lock: the binder file is not written', () async {
+      final (code, text) = await withEntry('Dismiss too late');
+      final id = idOf(text);
+      final binderFile = File('$binderPath/$binderFileName');
+      final before = binderFile.readAsBytesSync();
+      var locked = 0;
+      nb.inboxSeamForTest = (s) {
+        if (s == 'state-locked') {
+          locked++;
+          revoke(code);
+        }
+      };
+      final r = await tool(code, 'update_inbox_entry', {'entry_id': id, 'status': 'dismissed'});
+      nb.inboxSeamForTest = null;
+      expect(r.ok, isFalse, reason: '$r');
+      expect(locked, 1);
+      expect(binderFile.readAsBytesSync(), before);
+      expect(inboxState().record(id.substring(3))?.status, isNull);
+    });
+
     test('a box_id is recorded only once that box is found on that page with the marker', () async {
       final (code, text) = await withEntry('Needs a box');
       final id = idOf(text);
