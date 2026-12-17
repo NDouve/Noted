@@ -62,12 +62,18 @@ String _asLf(String s) => s.contains('\r')
     ? s.replaceAll('\r\n', '\n').replaceAll('\r', '\n')
     : s;
 
-/// [lf] without ONE leading U+FEFF when the file has no byte order mark: the
+/// [lf] without every leading U+FEFF when the file has no byte order mark: the
 /// saved bytes would start with that character's bytes, which read as a mark
 /// and not as text. The file keeps having none, and the text saved is what a
 /// reload shows (0285).
-String _withoutLeadingFeff(String lf, bool fileHasBom) =>
-    !fileHasBom && lf.startsWith('\uFEFF') ? lf.substring(1) : lf;
+String _withoutLeadingFeff(String lf, bool fileHasBom) {
+  if (fileHasBom) return lf;
+  var i = 0;
+  while (i < lf.length && lf.codeUnitAt(i) == 0xFEFF) {
+    i++;
+  }
+  return i == 0 ? lf : lf.substring(i);
+}
 
 String _failureNotice(Object e) {
   final reason = e.toString().replaceFirst(
@@ -250,7 +256,10 @@ final class TextFileModule extends BoxModule<TextFileData> {
     return ExportedFile(
       data.file.name,
       decoded == null
-          ? encodeTextFile(draft, const TextFileFormat())
+          ? encodeTextFile(
+              _withoutLeadingFeff(_asLf(draft), false),
+              const TextFileFormat(),
+            )
           : encodeEditedTextFile(
               decoded,
               _withoutLeadingFeff(_asLf(draft), decoded.format.bom),
@@ -380,13 +389,18 @@ class _TextFileBoxState extends State<_TextFileBox> {
   @override
   void didUpdateWidget(_TextFileBox oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final wasSaving = _saving;
     _outsideChange(widget.box.data);
     if (widget.editable && !oldWidget.editable) {
       // Writable again (the State survived a read-only spell): a draft of this
       // install's left meanwhile is saved, as on a first load. A save the
-      // outside change above already started is not asked for twice.
+      // outside change above already started is not asked for twice; one that
+      // was running before it ends on the older text, so it runs once more.
       widget.module._live[widget.box.boxId] = this;
-      if (_saving) return;
+      if (_saving) {
+        if (wasSaving && _holdsMyDraft) _again = true;
+        return;
+      }
       if (_holdsMyDraft) _wantLoadSave = true;
       _afterLoad();
     }

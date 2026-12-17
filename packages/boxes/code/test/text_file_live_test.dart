@@ -20,6 +20,21 @@ import 'code_test_support.dart';
 import 'fake_store.dart';
 import 'text_test_support.dart';
 
+/// A store whose `put` throws once [failing], counting those calls.
+class _CountingFailStore extends FakeStore {
+  bool failing = false;
+  int failedPuts = 0;
+
+  @override
+  Future<StoredAttachment> put(Uint8List bytes, {required String extension, AttachmentStorage? storage}) async {
+    if (failing) {
+      failedPuts++;
+      throw StateError('the folder went away');
+    }
+    return super.put(bytes, extension: extension, storage: storage);
+  }
+}
+
 /// A store whose reads of chosen files wait.
 class _SlowReadStore extends FakeStore {
   final Map<String, Completer<void>> readGates = {};
@@ -359,6 +374,42 @@ void main() {
       expect(store.puts, puts + 1);
       expect(h.saved.draft, isNull);
       expect(utf8.decode(store.folder[h.saved.file.file!]!), 'start edited');
+    });
+
+    codeTest('unsealed with newer data of this install while a save runs: that data is saved too', (t) async {
+      final store = FakeStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(t, store: store, data: base);
+      final plain = h.c.page.node(h.id)! as BoxRecord;
+      store.putGate = Completer<void>();
+      final r1 = commitBox(plain, textCodec, base.copyWith(draft: 'start one', draftBy: TextHarness.device));
+      h.c.applyExternal(h.c.page.replaceNode(r1)); // the save of the first draft waits on its put
+      await h.settle(t);
+      expect(store.running, 1);
+      final r2 = commitBox(r1, textCodec, base.copyWith(draft: 'start two', draftBy: TextHarness.device));
+      h.c.applyExternal(h.c.page.replaceNode(r2.withSeal(BoxSeal(rev: r2.rev, at: 1, by: 'steward'))));
+      await h.settle(t);
+      h.c.applyExternal(h.c.page.replaceNode(r2)); // unsealed while the put runs
+      await h.settle(t);
+      store.putGate!.complete();
+      await h.settle(t);
+      expect(h.saved.draft, isNull);
+      expect(utf8.decode(store.folder[h.saved.file.file!]!), 'start two');
+    });
+
+    codeTest('sealed with a draft, unsealed with changed data, and a put that fails: one put', (t) async {
+      final store = _CountingFailStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(t, store: store, data: base);
+      final plain = h.c.page.node(h.id)! as BoxRecord;
+      final r1 = commitBox(plain, textCodec, base.copyWith(draft: 'start one', draftBy: TextHarness.device));
+      h.c.applyExternal(h.c.page.replaceNode(r1.withSeal(BoxSeal(rev: r1.rev, at: 1, by: 'steward'))));
+      await h.settle(t);
+      store.failing = true;
+      final r2 = commitBox(r1, textCodec, base.copyWith(draft: 'start two', draftBy: TextHarness.device));
+      h.c.applyExternal(h.c.page.replaceNode(r2)); // unsealed with other data
+      await h.settle(t);
+      expect(store.failedPuts, 1);
     });
   });
 
@@ -718,6 +769,20 @@ void main() {
       expect(find.text(_readBackNotice), findsNothing);
       expect(store.puts, 3);
       expect(utf8.decode(store.folder[h.saved.file.file!]!), 'startX');
+    });
+
+    codeTest('two leading U+FEFF in a file without a BOM both go: one save, no notice', (t) async {
+      final store = FakeStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(
+        t,
+        store: store,
+        data: base.copyWith(draft: '\uFEFF\uFEFFx', draftBy: TextHarness.device),
+      );
+      expect(h.saved.draft, isNull);
+      expect(find.text(_readBackNotice), findsNothing);
+      expect(store.puts, 2, reason: 'the first file and one save');
+      expect(utf8.decode(store.folder[h.saved.file.file!]!), 'x');
     });
 
     codeTest('a leading U+FEFF with a missing final break saves without a notice', (t) async {

@@ -249,6 +249,17 @@ void main() {
       expect(f!.bytes, bytesOf(raw));
     });
 
+    test('the export of a draft of a file that is not text drops its leading U+FEFF', () async {
+      final store = FakeStore();
+      final ref = await storeIncoming(IncomingFile('f.txt', Uint8List.fromList([0xFF, 0xFE, 0x41])), store);
+      final f = await TextFileModule().export(
+        TextFileData(file: ref, draft: '\uFEFF\uFEFFa\r\nb'),
+        ExportFormat.original,
+        ExportContext(attachments: store, size: const Size(520, 320)),
+      );
+      expect(f!.bytes, bytesOf('a\nb'));
+    });
+
     codeTest('reload equivalence: the page and the file are the same after a save and a reload', (t) async {
       final (h, store) = await open(t, utf8.encode('a\r\nb\nc\rd'));
       select(h, t, 2, 0, 1);
