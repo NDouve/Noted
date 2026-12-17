@@ -2,11 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Pure Dart: no Flutter imports (0034).
+// Pure Dart: no Flutter imports (0034), except the `visibleForTesting`
+// annotation.
 
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:noted_core/noted_core.dart' show normalizedExtension;
 
 /// The most a text file holds and still opens for editing: 1 MiB.
@@ -220,8 +222,11 @@ Uint8List _withBom(List<int> body, bool bom) => bom
         ..setRange(3, body.length + 3, body))
     : Uint8List.fromList(body);
 
-/// The work a diff may do: diagonals visited plus lines compared along them.
-const int _diffWorkCap = 20000000;
+/// The work a diff may do: diagonals visited plus lines compared along them. A
+/// time bound; no input found reaches it before the distance cap. Only a test
+/// lowers it.
+@visibleForTesting
+int debugDiffWorkCap = 20000000;
 
 /// The edit distance past which the diff gives up (its trace is about half
 /// this squared, in ints, so about 8 MB).
@@ -234,13 +239,8 @@ const int _diffDistanceCap = 2000;
 /// if the diff is too large). Within a changed hunk, deleted and inserted lines
 /// pair by position; a new line takes the format's default break where there
 /// is no break to take. The last line ends with a break only if the original
-/// did. [workCap] is the diff's work limit; only a test lowers it (no real
-/// input counts 20 million of work before the distance cap).
-Uint8List encodeEditedTextFile(
-  DecodedTextFile original,
-  String text, {
-  int workCap = _diffWorkCap,
-}) {
+/// did.
+Uint8List encodeEditedTextFile(DecodedTextFile original, String text) {
   final oldLines = original.text.split('\n');
   final oldBreaks = original.lineBreaks;
   final format = original.format;
@@ -290,7 +290,7 @@ Uint8List encodeEditedTextFile(
   final (:oldAt, :newAt) = _myersMatches(
     Int32List.sublistView(a, prefix, n - suffix),
     Int32List.sublistView(b, prefix, m - suffix),
-    workCap,
+    debugDiffWorkCap,
   );
   for (var k = 0; k < oldAt.length; k++) {
     matched(prefix + oldAt[k], prefix + newAt[k]);

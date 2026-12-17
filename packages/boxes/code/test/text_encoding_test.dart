@@ -8,6 +8,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_code/noted_box_code.dart';
+import 'package:noted_box_code/src/text_encoding.dart' show debugDiffWorkCap;
 
 Uint8List b(String s) => Uint8List.fromList(utf8.encode(s));
 
@@ -156,9 +157,10 @@ void main() {
     });
 
     test('a diff whose counted work passes the work cap before the distance cap falls back to one hunk (R-11)', () {
-      // The edit distance (about 200) is far under the distance cap; the
-      // diagonals each walk the same 2,000 equal lines, so the work counted
-      // passes the lowered cap of 20,000 at once.
+      // The edit distance (about 200) is far under the distance cap (2,000).
+      // The diff visits about D^2/2 diagonals (about 20,000 by distance 200),
+      // and each walks the same 2,000 equal lines, so the work counted passes
+      // the lowered cap of 20,000 at about distance 200.
       const run = 2000, tail = 100;
       final old = ['p', for (var i = 0; i < run; i++) 'x', for (var i = 0; i < tail; i++) 'a$i'];
       final neu = ['y', 'y2', for (var i = 0; i < run; i++) 'x', for (var i = 0; i < tail; i++) 'b$i'];
@@ -169,9 +171,19 @@ void main() {
       // (A diff that ran would match the x lines, one place apart, and keep
       // their own breaks, which alternate the other way.)
       final positional = [for (var j = 0; j < neu.length; j++) '${neu[j]}${j < old.length ? brk(j) : '\r\n'}'].join();
-      expect(utf8.decode(encodeEditedTextFile(orig, text, workCap: 20000)), positional);
-      // With the real cap the same edit is diffed, and the x lines keep their breaks.
-      final matched = utf8.decode(encodeEditedTextFile(orig, text));
+      final real = debugDiffWorkCap;
+      late final String capped, matched;
+      try {
+        debugDiffWorkCap = 20000;
+        capped = utf8.decode(encodeEditedTextFile(orig, text));
+        // The same input with a huge cap is diffed, and the x lines keep
+        // their breaks: the lowered cap is what made the difference.
+        debugDiffWorkCap = 1 << 40;
+        matched = utf8.decode(encodeEditedTextFile(orig, text));
+      } finally {
+        debugDiffWorkCap = real;
+      }
+      expect(capped, positional);
       expect(matched, isNot(positional));
       expect(decodeTextFile(b(matched))!.text, text);
     });
