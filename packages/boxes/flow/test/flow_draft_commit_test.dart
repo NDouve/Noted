@@ -310,13 +310,44 @@ void main() {
     expect(saved(c, id).itemsById['a']!.title, 'Design');
   });
 
-  // Guard.
-  testWidgets('a draft equal to the live record records no undo step', (t) async {
+  // Guard (reaches step 4): the sync set the same value the draft types.
+  testWidgets('a draft equal to a synced value changes nothing and records no undo step', (t) async {
     final (c, id) = await pump(t, sampleFlow());
-    await openCellDraft(t, 'flow-cell-a-title', 'Design');
+    await openCellDraft(t, 'flow-cell-a-title', 'Same');
+    syncChange(c, id, [FlowWireOp.updateItem('a', {'title': 'Same'})]);
+    final rev = (c.page.node(id)! as BoxRecord).rev;
     c.commitOpenEditors();
     await t.pump();
+    expect((c.page.node(id)! as BoxRecord).rev, rev);
+    expect(c.canUndo, isFalse);
+    expect(saved(c, id).itemsById['a']!.title, 'Same');
+  });
+
+  // Guard: the item is gone from the live record.
+  testWidgets('a draft on an item a sync deleted is refused and commits nothing', (t) async {
+    final (c, id) = await pump(t, sampleFlow());
+    await openCellDraft(t, 'flow-cell-b-title', 'Typed draft');
+    syncChange(c, id, [FlowWireOp.removeItem('b')]);
+    final rev = (c.page.node(id)! as BoxRecord).rev;
+    c.commitOpenEditors();
+    await t.pump();
+    expect((c.page.node(id)! as BoxRecord).rev, rev);
+    expect(c.canUndo, isFalse);
+    expect(saved(c, id).itemsById.containsKey('b'), isFalse);
+  });
+
+  // Guard: a sealed record is refused with the box's notice.
+  testWidgets('a draft on a record sealed meanwhile is refused and commits nothing', (t) async {
+    final (c, id) = await pump(t, sampleFlow());
+    await openCellDraft(t, 'flow-cell-a-title', 'Typed draft');
+    final node = c.page.node(id)! as BoxRecord;
+    c.applyExternal(c.page.replaceNode(node.withSeal(BoxSeal(rev: node.rev, at: 1, by: 'test'))));
+    final rev = (c.page.node(id)! as BoxRecord).rev;
+    c.commitOpenEditors();
+    await t.pump();
+    expect((c.page.node(id)! as BoxRecord).rev, rev);
     expect(c.canUndo, isFalse);
     expect(saved(c, id).itemsById['a']!.title, 'Design');
+    expect(find.text('This box can\'t be changed now.'), findsOneWidget);
   });
 }

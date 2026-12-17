@@ -83,7 +83,7 @@ const String flowArrangeFlowchartOnly = 'Open the Flowchart to arrange it';
 /// with a [FlowEdit] when the box is on a page canvas, else through
 /// [BoxContext.commit]. Returns the new data, or the refusal.
 FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) =>
-    commitFlowOpsOn(context.findAncestorStateOfType<PageCanvasState>()?.controller, box, data, ops);
+    _commitFlowOpsOn(context.findAncestorStateOfType<PageCanvasState>()?.controller, box, data, ops);
 
 /// [commitFlowOps] on [c] (null: a box hosted alone). On a page the ops are
 /// built from, and checked against, the page's live record, not the view's
@@ -91,8 +91,7 @@ FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, Flow
 /// the view learns of it only at its next build, and an undo step built on the
 /// stale copy would revert the merged change (0204). A change that leaves the
 /// live data as it is records nothing.
-@visibleForTesting
-FlowOpsResult commitFlowOpsOn(CanvasController? c, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) {
+FlowOpsResult _commitFlowOpsOn(CanvasController? c, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) {
   const blocked = FlowOpError('This box can\'t be changed now.');
   var base = data;
   if (c != null) {
@@ -1061,7 +1060,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
         try {
           final op = cellEditOp(data, cell, text);
           if (op == null) return;
-          commitFlowOpsOn(canvas, box, data, [op]);
+          _commitFlowOpsOn(canvas, box, data, [op]);
         } on FlowOpError {
           // A value the column can't take is dropped with the view.
         }
