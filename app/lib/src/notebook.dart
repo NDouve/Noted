@@ -1150,11 +1150,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final k = _key(_normalizePath(root));
     if (writable) {
       // A copy listed while the root was locked is retried now (not before the load).
-      if (_untestedRoots.remove(k) && _loaded.isCompleted && !_disposed) _spawnOutside(() => unawaited(checkFolders()));
+      if (_untestedRoots.remove(k)) {
+        // A page the root held read-only is writable again.
+        if (!_disposed) _syncReadOnly();
+        if (_loaded.isCompleted && !_disposed) _spawnOutside(() => unawaited(checkFolders()));
+      }
     } else {
-      // A draft an editor holds is committed before the root is marked (R-2).
-      if (!_untestedRoots.contains(k)) _commitAndFreeze(_current);
+      // A draft an editor holds is committed before the root is marked, when
+      // the open page is in it (R-2).
+      var frozen = false;
+      if (!_untestedRoots.contains(k)) {
+        final c = _current;
+        final loc = c == null ? null : _loc[c.page.id];
+        _untestedRoots.add(k);
+        final hits = loc != null && _untested(loc);
+        _untestedRoots.remove(k);
+        frozen = hits && _commitAndFreeze(c);
+      }
       _untestedRoots.add(k);
+      if (frozen) _freezing--;
       _syncReadOnly();
     }
     _notifyLoad();
@@ -1438,17 +1452,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // open page turns read-only. Steps 3 and 4 run in [_afterHold].
   void _setHold(BinderSection s, BinderHold h, {Binder? other, String? reason}) {
     // A draft an editor holds is committed while the page is still writable (R-2).
-    _commitOpenDrafts(s.path);
-    s
-      .._hold = h
-      .._heldOther = h == BinderHold.otherBinder ? other : null
-      .._holdReason = reason
-      .._landDue = false;
-    if (_coverTypingPath == s.path) _takeCoverTyping();
-    final c = _current;
-    if (c != null && (_loc[c.page.id] ?? _orphanLoc) == s.path) {
-      final editing = c.editingId;
-      if (editing != null) c.setEditing(editing, false);
+    final frozen = _commitOpenDrafts(s.path);
+    try {
+      s
+        .._hold = h
+        .._heldOther = h == BinderHold.otherBinder ? other : null
+        .._holdReason = reason
+        .._landDue = false;
+      if (_coverTypingPath == s.path) _takeCoverTyping();
+      final c = _current;
+      if (c != null && (_loc[c.page.id] ?? _orphanLoc) == s.path) {
+        final editing = c.editingId;
+        if (editing != null) c.setEditing(editing, false);
+      }
+    } finally {
+      if (frozen) _freezing--;
     }
     _syncReadOnly();
     if (!_disposed) notifyListeners();
@@ -5372,7 +5390,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (why == null && _preview != null) why = 'These are changes kept in recovery that are not saved to this page yet.';
       if (why == null && _busy[c.page.id] == _busyDiscarding) why = 'Noted is discarding the unsaved changes of this page.';
       if (why == null && _leaving > 0) why = 'Noted is saving this page before leaving it.';
-      c.readOnly = why != null || _leaving > 0;
+      c.readOnly = why != null || _leaving > 0 || _freezing > 0;
     }
     // After the read-only state, so the set's reflow never runs on a page that
     // is about to be read-only.
@@ -21558,7 +21576,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final c = _current;
     if (c == null || c.page.id != openId) return true;
     // A draft an editor holds joins the page before it is kept (R-2).
-    if (_diskBlockId != openId) _commitAndFreeze(c);
+    final frozen = _diskBlockId != openId && _commitAndFreeze(c);
+    try {
+      return await _blockOpenKeep(loc, key, why, openId, c);
+    } finally {
+      if (frozen) _freezing--;
+      if (frozen && !_disposed) _syncReadOnly();
+    }
+  }
+
+  Future<bool> _blockOpenKeep(String loc, String key, String why, String openId, CanvasController c) async {
     final text = writePage(c.page);
     // Already blocked: the page is read-only, so its entry is still current.
     // (A pull-only page has no edits to keep.)
@@ -24179,11 +24206,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Commits the drafts of the open page's editors if the page is at [loc] and
   // still writable (R-2). Called before a path that ends write access saves or
   // keeps the page.
-  void _commitOpenDrafts(String loc) {
+  bool _commitOpenDrafts(String loc) {
     final c = _current;
-    if (c == null) return;
-    if ((_loc[c.page.id] ?? _orphanLoc) != loc) return;
-    _commitAndFreeze(c);
+    if (c == null) return false;
+    if ((_loc[c.page.id] ?? _orphanLoc) != loc) return false;
+    return _commitAndFreeze(c);
   }
 
   // Commits [c]'s open drafts, then makes it read-only in the same synchronous
@@ -24192,16 +24219,35 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // read-only, not writable, while the place is being lost. [_syncReadOnly]
   // confirms it later with its reason. Nothing happens for a controller that
   // is already read-only.
-  void _commitAndFreeze(CanvasController? c) {
-    if (c == null || c.readOnly) return;
+  // Returns whether it froze [c]: then [_freezing] is raised, and the caller
+  // lowers it in a `finally`, just before its final [_syncReadOnly].
+  bool _commitAndFreeze(CanvasController? c) {
+    if (c == null || c.readOnly) return false;
     c.commitOpenEditors();
     c.readOnly = true;
+    _freezing++;
+    return true;
   }
+
+  // Freezes in progress ([_commitAndFreeze]): [_syncReadOnly] keeps the open
+  // page read-only meanwhile, so another event can't make it writable before
+  // the loss is recorded.
+  int _freezing = 0;
 
   Future<void> _folderGone(String loc) async {
     // A draft an editor holds is committed while the page is writable, so the
-    // flush below writes or keeps it (R-2).
-    _commitOpenDrafts(loc);
+    // flush below writes or keeps it (R-2). The page stays read-only from the
+    // commit on, whatever else calls [_syncReadOnly] meanwhile.
+    final frozen = _commitOpenDrafts(loc);
+    try {
+      await _folderGoneRecord(loc);
+    } finally {
+      if (frozen) _freezing--;
+      if (frozen && !_disposed) _syncReadOnly();
+    }
+  }
+
+  Future<void> _folderGoneRecord(String loc) async {
     // Pending edits of the open page are written first if that is still
     // possible; if not, they stay in the page on screen.
     await flush();
@@ -24239,7 +24285,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// device" with its pages listed, read-only; an open page stays open. Its
   /// watcher stops and nothing is written until the folder is back.
   Future<void> _binderGone(BinderSection section) async {
-    _commitOpenDrafts(section.path); // R-2, as in [_folderGone]
+    // R-2, as in [_folderGone]: a return that records no loss ends the freeze.
+    final frozen = _commitOpenDrafts(section.path);
+    try {
+      await _binderGoneRecord(section);
+    } finally {
+      if (frozen) _freezing--;
+      if (frozen && !_disposed) _syncReadOnly();
+    }
+  }
+
+  Future<void> _binderGoneRecord(BinderSection section) async {
     await flush();
     final path = section.path;
     if (_disposed || _binders[path] != section || section.missing) return;
