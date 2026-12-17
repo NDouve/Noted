@@ -2233,8 +2233,8 @@ Describe 'a file that is not a program image is never started' {
   # kept as images with one header field wrong, or as text, and are only read.
   BeforeEach {
     $ErrorActionPreference = 'Stop'
-    Initialize-Launcher
-    $script:dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess'
+    $script:dir =Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $script:good = Join-Path $script:dir 'good\noted_mcp.exe'
     New-FakeMcpServer $script:good '0.1' 'guard'
   }
