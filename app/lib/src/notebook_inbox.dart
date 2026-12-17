@@ -96,6 +96,7 @@ final class InboxPageData {
     this.newerFormat = false,
     this.busy,
     this.full = false,
+    this.unfiledBytes = 0,
     this.writable = false,
   });
 
@@ -115,6 +116,10 @@ final class InboxPageData {
   /// Why nothing can be shown or written now ("The binder file can't be read
   /// now"), or null.
   final String? busy;
+
+  /// The bytes of the unfiled occurrences (an append that would take this over
+  /// 1 MB is refused).
+  final int unfiledBytes;
 
   /// The unfiled entries total over 1 MB: Noted refuses its own appends.
   final bool full;
@@ -214,6 +219,20 @@ extension NotebookInbox on Notebook {
     final run = prev.then((_) => job());
     _inboxQueue[binderPath] = run.then<void>((_) {}, onError: (Object _) {});
     return run;
+  }
+
+  // The one reader of an inbox file (`Inbox.md` or a copy): the length is
+  // checked before anything is read, so a file over [inboxFileMaxBytes] or one
+  // not downloaded is never opened (every path: creation, pending recovery, copy
+  // merge, Delete's check). Null: no bytes to use now.
+  Future<StoredBytes?> _inboxReadBounded(String path) async {
+    try {
+      if (isDataless(path) || File(path).lengthSync() > inboxFileMaxBytes) return null;
+    } on FileSystemException {
+      return null;
+    }
+    final r = await _read(path);
+    return r is StoredBytes ? r : null;
   }
 
   String _inboxPath(String binderPath, [String name = inboxFileName]) => '$binderPath${Platform.pathSeparator}$name';
@@ -351,7 +370,7 @@ extension NotebookInbox on Notebook {
       } on FileSystemException {
         continue;
       }
-      final r = await _read(path);
+      final r = await _inboxReadBounded(path);
       if (r is! StoredBytes) continue;
       final file = InboxFile.parse(r.bytes, adopted: state.adopted || (!isMain && isNotedInboxCopyName(name)));
       if (isMain) {
@@ -458,6 +477,7 @@ extension NotebookInbox on Notebook {
       headerless: headerless,
       newerFormat: newer || state.newerFormat,
       full: unfiledBytes > inboxUnfiledMaxBytes,
+      unfiledBytes: unfiledBytes,
       writable: writable && identified && mainBytes != null && !newer && !state.newerFormat,
     );
   }
@@ -558,7 +578,7 @@ extension NotebookInbox on Notebook {
       return;
     }
     if (st.identifiedAt != null || st.newerFormat) return;
-    final r = await _read(path);
+    final r = await _inboxReadBounded(path);
     if (r is! StoredBytes) return;
     final f = InboxFile.parse(r.bytes);
     if (f.hasHeader && f.problem == null) {
@@ -642,7 +662,7 @@ extension NotebookInbox on Notebook {
     final h = parsed.single.hash;
     final path = _inboxPath(binderPath);
     for (var attempt = 0; attempt < 5; attempt++) {
-      final r = await _read(path);
+      final r = await _inboxReadBounded(path);
       if (r is! StoredBytes) throw const InboxRefused.busy();
       final before = InboxFile.parse(r.bytes, adopted: bs.state.adopted);
       if (before.problem != null) throw const InboxRefused.busy();
@@ -650,6 +670,11 @@ extension NotebookInbox on Notebook {
       final want = have + 1;
       final ap = inboxAppend(r.bytes, entryText);
       if (ap == null) throw const NotebookException("That isn't an inbox entry.");
+      // The write boundary: what is refused here never reaches `pending` or the
+      // file (a file over 16 MB or an entry over 32 KB is read as nothing).
+      if (utf8.encode(entryText).length > inboxEntryMaxBytes) throw const InboxRefused('That entry is too long for the inbox (32 KB).');
+      if (r.bytes.length + ap.appended.length > inboxFileMaxBytes) throw const InboxRefused(inboxFullText);
+      if (data.unfiledBytes + parsed.single.length > inboxUnfiledMaxBytes) throw const InboxRefused(inboxFullText);
       Future<void> writePending() => _inboxStateWriteOrThrow(binderPath, check: steward ? check : null, (st) {
         final key = '$h:$_inboxDevice';
         final old = st.pending[key];
@@ -674,13 +699,21 @@ extension NotebookInbox on Notebook {
           // revocation here leaves the entry in the file and no `pending`.
           _inboxSeam('published');
           _inboxSeam('read-back');
+          // A real read-back: the file read again holds the occurrence.
+          final back = await _inboxReadBounded(path);
+          final inFile = back != null && (InboxFile.parse(back.bytes, adopted: bs.state.adopted).counts[h] ?? 0) >= want;
+          var durable = inFile;
           if (check?.call() == null) {
             try {
               await writePending();
+              durable = true;
             } on Object {
-              // The entry is in the file or the next pass sees it missing.
+              // The entry is in the file, or the next pass sees it missing.
             }
           }
+          // Success is told only with the occurrence in a file or a `pending`
+          // record to re-append it; otherwise it is not done.
+          if (!durable) throw const InboxRefused.busy();
         }
         await _inboxRefreshQuiet(binderPath);
         return InboxAppendResult.appended;
@@ -776,7 +809,7 @@ extension NotebookInbox on Notebook {
         final name = e.path.split(RegExp(r'[\\/]')).last;
         final kind = inboxNameKind(name);
         if (kind == InboxNameKind.other || _inboxLeftBySync(binderPath, e.path) || isDataless(e.path)) continue;
-        final r = await _read(e.path);
+        final r = await _inboxReadBounded(e.path);
         if (r is! StoredBytes) continue;
         final f = InboxFile.parse(r.bytes, adopted: state.adopted || (name != inboxFileName && isNotedInboxCopyName(name)));
         if (f.problem != null) continue;
@@ -834,7 +867,7 @@ extension NotebookInbox on Notebook {
       final bs = await _inboxBinderStates(binderPath);
       if (!bs.ok || bs.state.newerFormat) return;
       final st = bs.state;
-      final r = await _read(path);
+      final r = await _inboxReadBounded(path);
       if (r is! StoredBytes) return;
       final main = InboxFile.parse(r.bytes, adopted: st.adopted);
       if (main.problem != null || main.newerVersion) return;
@@ -851,7 +884,7 @@ extension NotebookInbox on Notebook {
       // Merge: the larger of what two copies need, not their sum.
       final bytes = BytesBuilder();
       for (final name in names) {
-        final cr = await _read(_inboxPath(binderPath, name));
+        final cr = await _inboxReadBounded(_inboxPath(binderPath, name));
         if (cr is! StoredBytes) continue;
         final c = InboxFile.parse(cr.bytes, adopted: st.adopted || isNotedInboxCopyName(name));
         if (c.problem != null) continue;
@@ -889,7 +922,7 @@ extension NotebookInbox on Notebook {
     _stewardWritable(binderPath);
     await _inboxMergeCopies(binderPath);
     final path = _inboxPath(binderPath, name);
-    final r = await _read(path);
+    final r = await _inboxReadBounded(path);
     if (r is! StoredBytes) throw const NotebookException("That copy can't be read now.");
     final probe = InboxFile.parse(r.bytes, adopted: true);
     if (probe.problem != null) throw const NotebookException("That copy can't be read, so it is kept.");

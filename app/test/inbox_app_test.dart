@@ -302,6 +302,47 @@ void main() {
     });
   });
 
+  group('codex round 1', () {
+    // A header-only inbox whose one entry makes the file [total] bytes.
+    String bigInbox(int total, {String who = 'Big'}) {
+      const head = '## 2026-12-15T08:00:00Z · ';
+      final fixed = utf8.encode('$inboxHeaderLine\n\n$head$who\n\n').length + 1;
+      return '$inboxHeaderLine\n\n$head$who\n\n${'x' * (total - fixed)}\n';
+    }
+
+    test('R-6: an append that would take the file over 16 MB is refused before pending or publish', () async {
+      await start();
+      inboxFile().writeAsStringSync(bigInbox(inboxFileMaxBytes - 40));
+      final h = InboxFile.parse(inboxFile().readAsBytesSync()).entries.single.hash;
+      await nb.inboxDismiss(binderPath, h);
+      final before = inboxFile().readAsBytesSync();
+      await expectLater(nb.inboxAppendEntry(binderPath, label: 'Me', body: 'a short entry that does not fit'), throwsA(isA<NotebookException>()));
+      expect(inboxFile().readAsBytesSync(), before);
+      expect(state().pending, isEmpty);
+      expect(parsed().problem, isNull, reason: 'the file is still readable');
+    });
+
+    test('R-6: an entry over 32 KB encoded is refused, even when it is few characters', () async {
+      await start();
+      final before = inboxFile().readAsBytesSync();
+      await expectLater(nb.inboxAppendEntry(binderPath, label: 'Me', body: 'é' * 20000), throwsA(isA<NotebookException>()));
+      expect(inboxFile().readAsBytesSync(), before);
+      expect(state().pending, isEmpty);
+    });
+
+    test('R-6: unfiled content that is not over 1 MB yet refuses an append that would take it over', () async {
+      await start();
+      inboxFile().writeAsStringSync(bigInbox(inboxUnfiledMaxBytes - 200));
+      final before = inboxFile().readAsBytesSync();
+      await expectLater(
+        nb.inboxAppendEntry(binderPath, label: 'Me', body: 'y' * 400),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', inboxFullText)),
+      );
+      expect(inboxFile().readAsBytesSync(), before);
+      expect(state().pending, isEmpty);
+    });
+  });
+
   group('R-5: filing again after an identical append clears the entry', () {
     test('file, append the identical entry, file again: it clears; the same with Dismiss', () async {
       await start();

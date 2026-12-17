@@ -1035,6 +1035,24 @@ void main() {
       expect(inboxState().record(idOf(text2).substring(3))?.status, isNull);
     });
 
+    test('codex R-1: an append lost after the publish, with no pending record, is answered busy, never done', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.inboxPass(binderPath);
+      nb.inboxSeamForTest = (s) {
+        if (s == 'published') {
+          // The code is withdrawn (so no pending is written) and a stale outside save puts the old file back.
+          revoke(code);
+          inboxMd().writeAsStringSync('$inboxHeaderLine\n');
+        }
+      };
+      final r = await tool(code, 'add_inbox_entry', {'text': 'Lost for good', 'type': 'finding'});
+      nb.inboxSeamForTest = null;
+      expect(r, isA<AiLinkError>(), reason: 'neither the file nor a pending record holds it: $r');
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+      expect(inboxState().pending, isEmpty);
+    });
+
     test('a code revoked between the append and its pending record: no pending is written (B, steward)', () async {
       final code = await connected();
       expect((await tool(code, 'steward_info')).ok, isTrue);
