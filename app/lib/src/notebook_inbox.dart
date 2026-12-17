@@ -143,6 +143,10 @@ class InboxRefused extends NotebookException {
 /// What a steward is told when the inbox can't be written now.
 const String inboxBusyText = "The inbox can't be written now. Try again later.";
 
+/// What a steward is told when its append was published but the file could not be
+/// read back and no `pending` record holds it: a retry could add it twice.
+const String inboxUncertainText = "The entry may have been added to Inbox.md but couldn't be checked. Read the inbox before trying again.";
+
 /// What a steward is told when its delete request, with no steward inbox box,
 /// was written to `Inbox.md`.
 const String inboxDeleteRequestWrittenText = 'Written to Inbox.md; there is no steward inbox, so the user deletes by hand.';
@@ -729,7 +733,8 @@ extension NotebookInbox on Notebook {
           }
           // Success is told only with the occurrence in a file or a `pending`
           // record to re-append it; otherwise it is not done.
-          if (!durable) throw const InboxRefused.busy();
+          // An unreadable read-back is not "not landed": the entry may be there.
+          if (!durable) throw back == null ? const InboxRefused(inboxUncertainText) : const InboxRefused.busy();
         }
         await _inboxRefreshQuiet(binderPath);
         return InboxAppendResult.appended;

@@ -297,6 +297,28 @@ void main() {
       expect(r.ok, isFalse, reason: '$r');
       expect(inbox.readAsBytesSync(), before);
     });
+
+    test('codex round 2: a read-back that cannot read the file, with no durable pending, answers that the entry may have been added', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.inboxPass(binderPath);
+      final inbox = File('$binderPath/Inbox.md');
+      final aside = File('$binderPath/Inbox-aside.tmpx');
+      final id = parseAiToken(code)!.id;
+      nb.inboxSeamForTest = (s) {
+        if (s != 'read-back') return;
+        // The file can't be read now, and the steward's code is revoked, so no pending is written.
+        final b = savedBinder();
+        binderFile().writeAsStringSync(b.withSteward(b.steward!.withRevoked([id]).json).write());
+        inbox.renameSync(aside.path);
+      };
+      final r = await tool(code, 'add_inbox_entry', {'text': 'Maybe landed', 'type': 'finding'});
+      nb.inboxSeamForTest = null;
+      aside.renameSync(inbox.path);
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).message, contains('may have been added'));
+      expect(inbox.readAsStringSync(), contains('Maybe landed'));
+    });
   });
 
   group('reviewer', () {
