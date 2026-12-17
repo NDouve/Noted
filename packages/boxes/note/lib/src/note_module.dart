@@ -165,16 +165,22 @@ bool noteLightViewEnabled = true;
 /// blocks are built from.
 ColorScheme? _lightScheme;
 Map<String, BlockComponentBuilder>? _lightBuilders;
+Map<String, BlockComponentBuilder>? _privateLightBuilders;
 
-Map<String, BlockComponentBuilder> _lightBuildersFor(ColorScheme scheme) {
+Map<String, BlockComponentBuilder> _lightBuildersFor(ColorScheme scheme, {required bool privateImages}) {
   if (_lightBuilders == null || _lightScheme != scheme) {
     _lightScheme = scheme;
     _lightBuilders = themedStandardBlocks(
       scheme,
       paragraphPlaceholder: 'Type here',
     );
+    _privateLightBuilders = themedStandardBlocks(
+      scheme,
+      paragraphPlaceholder: 'Type here',
+      privateImages: true,
+    );
   }
-  return _lightBuilders!;
+  return privateImages ? _privateLightBuilders! : _lightBuilders!;
 }
 
 class _NoteEditorState extends State<_NoteEditor>
@@ -531,7 +537,7 @@ class _NoteEditorState extends State<_NoteEditor>
   void _applyTheme(ColorScheme scheme, {required bool renderer}) {
     final editor = _editor!;
     _scheme = scheme;
-    _builders = _blockBuilders(editor, scheme, _formulas);
+    _builders = _blockBuilders(editor, scheme, _formulas, privateImages: widget.options.privateInput);
     _shortcuts = _characterShortcuts(scheme, widget.options.privateInput);
     if (renderer) {
       editor.renderer = BlockComponentRenderer(builders: {..._builders});
@@ -1002,7 +1008,7 @@ class _NoteEditorState extends State<_NoteEditor>
   Widget _lightView(ColorScheme scheme) => NoteLightView(
     key: _lightKey,
     document: _document,
-    builders: _lightBuildersFor(scheme),
+    builders: _lightBuildersFor(scheme, privateImages: widget.options.privateInput),
     scheme: scheme,
     headerKey: _lightHeaderKey,
     footerKey: _lightFooterKey,
@@ -1126,12 +1132,14 @@ const List<LocalizationsDelegate<Object>> noteLocalizationsDelegates = [
 Map<String, BlockComponentBuilder> _blockBuilders(
   EditorState editor,
   ColorScheme scheme,
-  TableFormulas formulas,
-) => {
+  TableFormulas formulas, {
+  required bool privateImages,
+}) => {
   ...themedStandardBlocks(
     scheme,
     paragraphPlaceholder: 'Type here',
     tableMenuBuilder: tableMenuBuilder(formulas, scheme),
+    privateImages: privateImages,
   ),
   ...mathBlockBuilders(editor),
 };
