@@ -155,7 +155,8 @@ final class ClosedAccess {
 
   /// A test seam, null in production: called at each step of a closed
   /// `rollover_box` (`copied`, `verified`, `beforeClear`, `live-writer` with the
-  /// writer of a try of the live publish, so a test can set its seams).
+  /// writer of a try of the live publish, so a test can set its seams). A write
+  /// to a box calls it once with step `write-writer` and the writer it will use.
   Future<void> Function(String step, ClosedWriter writer)? rolloverSeam;
 
   static AiLinkError _error(AiLinkCode c) => AiLinkError(c);
@@ -671,6 +672,7 @@ final class ClosedAccess {
     _pruneSources(library, page, chain);
 
     final writer = ClosedWriter(dataDir: dataDir, folders: library.folders);
+    await rolloverSeam?.call('write-writer', writer);
     // A row about this entry, as extra keys on a line of the access log.
     Future<bool> logEntry(AiEntryRow row) => writer.appendLog(
       jsonEncode({
