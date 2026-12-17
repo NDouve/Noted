@@ -501,8 +501,8 @@ void main() {
   // One machine with an approved older entry, the Full permission, and a
   // migration cut at [step] by a thrown error.
   late String lastPageBefore;
-  Future<(_Machine, String, String, String)> crashedAt(String step, {AiCodeRole role = AiCodeRole.writer}) async {
-    final a = await machine('crash_$step');
+  Future<(_Machine, String, String, String)> crashedAt(String step, {AiCodeRole role = AiCodeRole.writer, bool count = false}) async {
+    final a = await machine('crash_$step', count: count);
     final id = await withBox(a);
     await a.nb.flush();
     final issued = a.service.store.issue(target: AiCodeTarget.box('aibox', page: id), role: role, label: 'Old');
@@ -760,6 +760,29 @@ void main() {
     );
     expect(r, isA<AiLinkError>());
     expect((r as AiLinkError).code, AiLinkCode.badCode, reason: r.message);
+    expect(a.decodes, 0, reason: 'the disallowed AI box was decoded');
+    expect(file.readAsBytesSync(), bytes);
+  });
+
+  // The same for an older build's code listed in the box's settings and not yet
+  // marked moved: the persisted older-build Ask lookup applies the saved ancestry
+  // before it decodes the box's settings.
+  test('an older build\'s code on a page the saved parent disallows AI boxes under: refused, and the box is never decoded', () async {
+    final (a, id, code, _) = await crashedAt('afterCommit', count: true);
+    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+    final parent = await a.nb.createPage(); // the page `id` is closed now
+    await a.nb.setBoxType(parent, aiBoxTypeId, false);
+    await a.nb.flush();
+    final file = File('${pages.path}/$id.canvas');
+    final disk = readPage(file.readAsStringSync());
+    final read = boxContentRevision((disk.node('aibox')! as BoxRecord).data!.decode());
+    file.writeAsStringSync(writePage(disk.withMeta(disk.meta.withParent(parent))));
+    final bytes = file.readAsBytesSync();
+    a.decodes = 0;
+    final r = await a.nb.handleAiLink(
+      AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: ' more', expectRevision: read),
+    );
+    expect(r, isA<AiLinkError>());
     expect(a.decodes, 0, reason: 'the disallowed AI box was decoded');
     expect(file.readAsBytesSync(), bytes);
   });
