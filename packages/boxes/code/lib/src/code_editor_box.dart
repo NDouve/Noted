@@ -214,6 +214,9 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   /// The editor's text.
   String get text => _ctl.text;
 
+  /// Whether the editor has the keyboard focus.
+  bool get hasFocus => _focus.hasFocus;
+
   @override
   void initState() {
     super.initState();
@@ -464,15 +467,22 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
 
   /// Replaces the editor's text with [text] without a write to the page (the
   /// text file's save, after the file read back in a form that differs from the
-  /// editor's text only by its last empty line). The caret goes to the end; the
-  /// editor's own history is dropped.
+  /// editor's text only by its last empty line). The selection stays where it
+  /// was, clamped into the new text; the editor's own history is dropped.
   void replaceTextQuietly(String text) {
     if (_ctl.text == text) return;
+    final old = _ctl.selection;
     _applying = true;
     _ctl.text = text;
     _ctl.clearHistory();
-    final last = _ctl.lineCount - 1;
-    _ctl.selection = CodeLineSelection.collapsed(index: last, offset: _ctl.codeLines[last].length);
+    int line(int i) => i.clamp(0, _ctl.lineCount - 1);
+    int offset(int i, int o) => o.clamp(0, _ctl.codeLines[line(i)].length);
+    _ctl.selection = CodeLineSelection(
+      baseIndex: line(old.baseIndex),
+      baseOffset: offset(old.baseIndex, old.baseOffset),
+      extentIndex: line(old.extentIndex),
+      extentOffset: offset(old.extentIndex, old.extentOffset),
+    );
     _applying = false;
     _lastText = _ctl.text;
     _lastLines = _ctl.lineCount;

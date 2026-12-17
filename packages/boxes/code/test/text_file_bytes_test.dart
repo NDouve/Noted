@@ -9,6 +9,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart' show Size;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_box_code/noted_box_code.dart';
@@ -237,6 +238,46 @@ void main() {
       final again = await TextHarness.pump(t, store: store, data: pending);
       expect(again.saved.draft, isNull);
       expect(savedText(again, store), 'a!\n', reason: 'reload');
+    });
+
+    // Reproduction (fails without the fix): Ctrl+S took the new empty last line
+    // and the caret away at once, so the next typing joined the lines.
+    codeTest('a Ctrl+S while focused keeps the new empty last line and the caret; typing goes on a new line', (t) async {
+      final (h, store) = await open(t, utf8.encode('a'));
+      select(h, t, 0, 1, 1);
+      await h.type(t, '\n');
+      await sendCtrl(t, LogicalKeyboardKey.keyS);
+      await h.settle(t);
+      expect(savedText(h, store), 'a\n');
+      expect(h.controllerIn(t).text, 'a\n', reason: 'the focused editor is left as typed');
+      await h.type(t, 'b');
+      await h.blur(t);
+      expect(h.saved.draft, isNull);
+      expect(savedText(h, store), 'a\nb');
+    });
+
+    codeTest('a Ctrl+S then a blur with no more typing: the editor shows the file as it reads', (t) async {
+      final (h, store) = await open(t, utf8.encode('a'));
+      select(h, t, 0, 1, 1);
+      await h.type(t, '\n');
+      await sendCtrl(t, LogicalKeyboardKey.keyS);
+      await h.settle(t);
+      await h.blur(t);
+      expect(savedText(h, store), 'a\n');
+      expect(h.controllerIn(t).text, 'a');
+    });
+
+    codeTest('a blur save shows the file as it reads (one line); Undo brings back `a` without a final break', (t) async {
+      final (h, store) = await open(t, utf8.encode('a'));
+      select(h, t, 0, 1, 1);
+      await h.type(t, '\n');
+      await h.blur(t);
+      expect(savedText(h, store), 'a\n');
+      expect(h.controllerIn(t).text, 'a');
+      h.c.undo();
+      await h.settle(t);
+      expect(h.controllerIn(t).text, 'a');
+      expect(savedText(h, store), 'a', reason: 'the file the box points at again');
     });
 
     codeTest('a draft with CRLF or CR breaks saves once, as LF text', (t) async {

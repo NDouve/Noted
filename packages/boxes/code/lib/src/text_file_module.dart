@@ -76,6 +76,15 @@ const String textFileBomExportNotice =
 bool _cantKeepLeadingFeff(String lf, bool fileHasBom) =>
     !fileHasBom && lf.isNotEmpty && lf.codeUnitAt(0) == 0xFEFF;
 
+/// [read], a file with a final break, as an editor that still holds its empty
+/// last line has it: that line's break is the final one and there is no other.
+DecodedTextFile _asTyped(DecodedTextFile read) => DecodedTextFile(
+  '${read.text}\n',
+  TextFileFormat(bom: read.format.bom, defaultBreak: read.format.defaultBreak),
+  breaks: [...read.lineBreaks, ''],
+  anyCrlf: read.hasCrlf,
+);
+
 String _failureNotice(Object e) {
   final reason = e.toString().replaceFirst(
     RegExp(r'^\w*(Exception|Error): '),
@@ -359,6 +368,10 @@ class _TextFileBoxState extends State<_TextFileBox> {
   bool _wantLoadSave = false;
   String? _failure;
 
+  // A save left the focused editor with a last empty line the file reads
+  // without: shown as read when its session ends.
+  bool _normalise = false;
+
   /// The data as this widget keeps it (a test reads it after the host has
   /// replaced the widget).
   @visibleForTesting
@@ -605,7 +618,11 @@ class _TextFileBoxState extends State<_TextFileBox> {
     // build's, or an edited page file) saves as the LF text it reads as.
     final lfDraft = _asLf(raw);
     if (!force && !_mine) return;
-    final loaded = _loaded;
+    // A focused editor left with the empty last line a save added holds the
+    // file as it was typed: its next save diffs against that, not against the
+    // file's final break, so the line is not written twice.
+    final read = _loaded;
+    final loaded = read != null && _normalise ? _asTyped(read) : read;
     if (_status != _Status.ok || _loadedRef != d.file || loaded == null) {
       // Wait until the current file reads fine: its BOM and line breaks are
       // written back.
@@ -722,7 +739,17 @@ class _TextFileBoxState extends State<_TextFileBox> {
     // The editor shows the file as it reads: a text that differs only by the
     // last empty line (the file gained a final break) is shown without it, so
     // the editor, a pending draft, a reload and an export all agree.
-    _editorKey.currentState?.replaceTextQuietly(readBack.text);
+    // A focused editor (Ctrl+S) is left as typed, so the caret and the new
+    // line stay; it is shown as read when the session ends.
+    _normalise = false;
+    if (readBack.text != draft) {
+      final editor = _editorKey.currentState;
+      if (editor != null && editor.hasFocus) {
+        _normalise = true;
+      } else {
+        editor?.replaceTextQuietly(readBack.text);
+      }
+    }
     setState(() {
       _setLoaded(ref, readBack, _Status.ok);
       _failure = null;
@@ -886,7 +913,15 @@ class _TextFileBoxState extends State<_TextFileBox> {
     // After the page's own switch (it commits open editors, then turns
     // read-only): a save then finds the page read-only and writes nothing.
     onSessionEnded: () => scheduleMicrotask(() {
-      if (mounted) unawaited(save());
+      if (!mounted) return;
+      // The session a Ctrl+S left running has ended: the editor is shown as
+      // the file reads, if the box holds no newer draft.
+      // (A newer draft is saved first, as typed; that save ends it.)
+      if (_normalise && _data.draft == null) {
+        _editorKey.currentState?.replaceTextQuietly(_loaded?.text ?? '');
+        _normalise = false;
+      }
+      unawaited(save());
     }),
     onOutside: _outsideChange,
     onData: (d) {
