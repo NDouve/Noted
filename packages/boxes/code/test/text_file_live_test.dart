@@ -658,6 +658,43 @@ void main() {
       expect(find.textContaining('went away'), findsOneWidget);
     });
 
+    codeTest('R-7: a read-back that fails late warns while this install\'s newer draft is in the box', (t) async {
+      final store = _LateStore();
+      final base = await textData(store, 'start');
+      store.keep = base.file.file;
+      final h = await TextHarness.pump(t, store: store, data: base);
+      await h.focusEditor(t);
+      await h.type(t, 'A');
+      store.gate = Completer<void>();
+      await h.blur(t); // the save of A is written; its read-back waits
+      await h.focusEditor(t);
+      await h.type(t, 'B'); // a newer draft of this install
+      expect(h.saved.draft, contains('B'));
+      store.gate!.complete(); // A's file reads as missing
+      await h.settle(t);
+      expect(h.saved.draft, contains('B'));
+      expect(find.text(_readBackNotice), findsOneWidget);
+      expect(find.text('Unsaved'), findsOneWidget);
+    });
+
+    codeTest('R-7: another install\'s draft replaces the record before a put fails: no failure notice', (t) async {
+      final store = _LateStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(t, store: store, data: base);
+      await h.focusEditor(t);
+      await h.type(t, 'A');
+      store.failPutAfterGate = true;
+      store.gate = Completer<void>();
+      await h.blur(t); // the put waits
+      h.c.editBox(h.id, base.copyWith(draft: 'start from elsewhere', draftBy: 'device-b'));
+      await h.settle(t);
+      expect(h.saved.draftBy, 'device-b');
+      store.gate!.complete(); // the put fails
+      await h.settle(t);
+      expect(h.saved.draftBy, 'device-b');
+      expect(find.textContaining('went away'), findsNothing);
+    });
+
     codeTest('a draft that reads back as other text is kept with the notice (R-6)', (t) async {
       // A byte order mark at the start of a file that has none: written as
       // the bytes of a BOM, it reads back as a BOM, not as text.

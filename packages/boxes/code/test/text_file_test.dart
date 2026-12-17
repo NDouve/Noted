@@ -670,6 +670,20 @@ codeTest('a draft whose file is damaged waits and says why', (t) async {
       expect(store.folder, files);
     });
 
+    for (final (label, brk) in [('CRLF', '\r\n'), ('CR', '\r')]) {
+      codeTest('a draft with $label breaks is exported as the bytes Save writes', (t) async {
+        final store = FakeStore();
+        final base = await textData(store, 'one\ntwo');
+        final draft = 'one${brk}two${brk}three';
+        final data = base.copyWith(draft: draft, draftBy: TextHarness.device);
+        final exported = await module.export(data, ExportFormat.original, ctx(store));
+        expect(exported!.bytes, bytesOf('one\ntwo\nthree'));
+        final h = await TextHarness.pump(t, store: store, data: data);
+        expect(h.saved.draft, isNull, reason: 'the draft was saved on load');
+        expect(store.folder[h.saved.file.file!], exported.bytes);
+      });
+    }
+
     test('a pending draft is exported without a store', () async {
       final store = FakeStore(storage: AttachmentStorage.embedded);
       final ref = await storeIncoming(IncomingFile('n.txt', bytesOf('a\r\nb\r\n')), store);
