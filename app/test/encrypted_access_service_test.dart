@@ -193,6 +193,48 @@ void main() {
       clip.dispose();
     });
 
+    // A copy queued behind a slow clipboard operation never writes after the
+    // box locks, by any way it locks (invariant 3).
+    final lockWays = <String, Future<void> Function(EncryptedAccessService s)>{
+      'Lock all': (s) async => s.lockAllNow(),
+      'the box\'s own lock': (s) async => s.clearSecureCopy(),
+      'quit': (s) => s.quit(),
+    };
+    lockWays.forEach((name, lock) {
+      testWidgets('a copy queued behind a slow one is dropped by $name', (t) async {
+        const channel = MethodChannel('noted/secure_clipboard');
+        final copies = <String>[];
+        final gate = Completer<void>();
+        final m = t.binding.defaultBinaryMessenger;
+        m.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'copy') {
+            copies.add((call.arguments as Map)['text'] as String);
+            await gate.future;
+            return 1;
+          }
+          return null;
+        });
+        m.setMockMethodCallHandler(SystemChannels.platform, (call) async => null);
+        addTearDown(() {
+          m.setMockMethodCallHandler(channel, null);
+          m.setMockMethodCallHandler(SystemChannels.platform, null);
+        });
+        final clip = SecureClipboard(platform: ClipboardPlatform.windows);
+        final s = service(platform: TargetPlatform.windows, clipboard: clip);
+        final first = s.secureCopy('first');
+        await t.pump();
+        final second = s.secureCopy('SECRET-CUT');
+        // (Quit waits for the clear, which waits behind the held copy.)
+        final locking = lock(s);
+        gate.complete();
+        await locking;
+        await first;
+        expect(await second, isFalse);
+        expect(copies, ['first'], reason: 'the queued copy never reached the platform');
+        clip.dispose();
+      });
+    });
+
     testWidgets('a biometric prompt (inactive) locks nothing; paused still locks (N2)', (t) async {
       final prompt = Completer<bool>();
       final s = service(platform: TargetPlatform.iOS, auth: (_) => prompt.future);

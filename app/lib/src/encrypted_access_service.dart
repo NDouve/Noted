@@ -276,7 +276,10 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   }
 
   @override
-  void clearSecureCopy() => unawaited(clipboard.clearIfOurs());
+  void clearSecureCopy() {
+    clipboard.cancelPendingCopies();
+    unawaited(clipboard.clearIfOurs());
+  }
 
   // Locking ----------------------------------------------------------------
 
@@ -288,6 +291,7 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
     _autoLock?.cancel();
     _autoLock = null;
     _lockAll.fire();
+    clipboard.cancelPendingCopies();
     unawaited(clipboard.clearIfOurs());
   }
 
@@ -298,6 +302,7 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   Future<void> quit({Duration limit = const Duration(seconds: 5)}) async {
     _autoLock?.cancel();
     _lockAll.fire();
+    clipboard.cancelPendingCopies();
     await clipboard.clearIfOurs().timeout(limit, onTimeout: () {});
   }
 
