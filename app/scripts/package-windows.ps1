@@ -60,13 +60,12 @@ function Test-FileHeld([string]$Path) {
   try { [IO.File]::Open($Path, 'Open', 'Write', 'None').Dispose(); return $false } catch { return $true }
 }
 
-# The version: line of the MCP server package's pubspec.yaml in $AppFolder's
-# repository ($null when there is none).
+# The version the MCP server must report (V): the version: line of its
+# package's pubspec.yaml in $AppFolder's repository. It throws when there is
+# none: no server is compiled, installed or packaged without a version to check
+# it against.
 function Get-McpPackageVersion([string]$AppFolder) {
-  $pubspec = Join-Path $AppFolder '..\packages\noted_mcp\pubspec.yaml'
-  if (-not (Test-Path -LiteralPath $pubspec)) { return $null }
-  $m = Select-String -LiteralPath $pubspec -Pattern '^version:\s*(\S+)' | Select-Object -First 1
-  if ($m) { $m.Matches[0].Groups[1].Value } else { $null }
+  Get-McpExpectedVersion -Exe '' -Pubspec (Join-Path $AppFolder '..\packages\noted_mcp\pubspec.yaml')
 }
 
 $mcpDone = $false
@@ -116,10 +115,12 @@ if (-not $SkipBuild) {
       $release = $fresh
       # Also from the worktree, before it is removed: the MCP server and the version.
       $mcpSource = Join-Path $buildApp '..\packages\noted_mcp\bin\noted_mcp.dart'
+      # The version is read before compiling, from the worktree, which is
+      # removed below.
+      $mcpVersion = Get-McpPackageVersion $buildApp
       dart compile exe $mcpSource -o (Join-Path $fresh 'noted_mcp.exe')
       if ($LASTEXITCODE -ne 0) { throw "dart compile exe failed ($LASTEXITCODE)" }
       $mcpDone = $true
-      $mcpVersion = Get-McpPackageVersion $buildApp
       $version = (Select-String -Path (Join-Path $buildApp 'pubspec.yaml') -Pattern '^version:\s*(.+)$').Matches[0].Groups[1].Value
     }
   } finally {
@@ -151,9 +152,9 @@ if (Test-Path $mcpRelease) {
   }
 }
 if (-not $mcpDone) {
+  $mcpVersion = Get-McpPackageVersion $app.Path
   dart compile exe $mcpSource -o $mcpBuilt
   if ($LASTEXITCODE -ne 0) { throw "dart compile exe failed ($LASTEXITCODE)" }
-  $mcpVersion = Get-McpPackageVersion $app.Path
 }
 
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -163,7 +164,7 @@ if ($mcpBuilt -ne $mcpRelease) { Copy-Item $mcpBuilt (Join-Path $stage 'noted_mc
 
 # The version the server must report travels with it: register-mcp.ps1, run
 # from the unzipped folder, refuses a noted_mcp.exe that reports another one.
-if ($mcpVersion) { [IO.File]::WriteAllText((Join-Path $stage 'noted_mcp.version'), $mcpVersion) }
+[IO.File]::WriteAllText((Join-Path $stage 'noted_mcp.version'), $mcpVersion)
 
 # The copy Claude sessions run, replaced even while sessions run it. Not
 # refreshing it is not a failure. The expected version is the one the server's

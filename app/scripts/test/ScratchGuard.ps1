@@ -405,9 +405,12 @@ function Get-ShortcutTarget([string]$Lnk) {
 # wrongName (answers as another server).
 function New-FakeMcpServer([string]$Path, [string]$Version, [string]$Payload = '', [ValidateSet('answer', 'silent', 'wrongName')][string]$Mode = 'answer') {
   Assert-ScratchPath $Path 'fake server exe'
+  # (Compiled for x64 like the real server: a PE image of this machine's type,
+  # which Assert-RunnableImage and the installer's probe accept.)
   $template = @'
 using System;
 using System.IO;
+// platform: x64
 public static class FakeServer {
   static readonly string Payload = "@PAYLOAD@";
   static readonly string Mode = "@MODE@";
@@ -458,7 +461,7 @@ public static class FakeServer {
     $part = Join-Path $cache "$id.exe"
     $cs = Join-Path $cache "$id.cs"
     [IO.File]::WriteAllText($cs, $src)
-    $log = & $csc /nologo /target:exe "/out:$part" $cs 2>&1
+    $log = & $csc /nologo /target:exe /platform:x64 "/out:$part" $cs 2>&1
     Remove-Item -LiteralPath $cs -Force
     if (-not (Test-Path -LiteralPath $part)) { throw "the fake server did not compile: $($log -join ' ')" }
     # Another run may have built the same file meanwhile: keep that one.
@@ -471,10 +474,79 @@ public static class FakeServer {
   Copy-Item -LiteralPath $built $Path -Force
 }
 
+# Throws (so the test fails) unless the file is a PE program for this machine
+# (x64, or arm64 on an arm64 OS). A test never starts a file that is not one:
+# Windows pops up "this application could not be started" for a text file
+# named .exe. Every start of an exe by a test goes through this check (the
+# source test in register-mcp.tests.ps1 finds one that does not).
+function Assert-RunnableImage([string]$Path) {
+  $fs = $null
+  try {
+    $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]'ReadWrite, Delete'))
+    $head = New-Object byte[] 64
+    if ($fs.Read($head, 0, 64) -lt 64 -or $head[0] -ne 0x4D -or $head[1] -ne 0x5A) { throw 'it is not a PE program (no MZ header)' }
+    $pe = [BitConverter]::ToUInt32($head, 0x3C)
+    if ($pe -lt 64 -or ([long]$pe + 6) -gt $fs.Length) { throw 'its PE header offset is outside the file' }
+    [void]$fs.Seek([long]$pe, [IO.SeekOrigin]::Begin)
+    $sig = New-Object byte[] 6
+    if ($fs.Read($sig, 0, 6) -lt 6 -or $sig[0] -ne 0x50 -or $sig[1] -ne 0x45 -or $sig[2] -ne 0 -or $sig[3] -ne 0) { throw 'it has no PE signature' }
+    $machine = [BitConverter]::ToUInt16($sig, 4)
+    $want = 0x8664
+    try { if ([string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { $want = 0xAA64 } } catch { }
+    if ($machine -ne $want) { throw ('its machine type is 0x{0:X4}, not 0x{1:X4}' -f $machine, $want) }
+  } catch {
+    throw "scratch guard: '$Path' is not a program this machine can run, so it was not started ($($_.Exception.Message))"
+  } finally { if ($fs) { $fs.Dispose() } }
+}
+
+# The Windows events that mean a program could not be started and a dialog was
+# shown ("Wow64 Emulation Layer" 1109 in the Application log, "Application
+# Popup" in the System log), since $Since, whose text names a path under $Root.
+# $Events replaces the log query (for a test of the filter).
+function Get-DialogEvents([datetime]$Since, [string]$Root, $Events) {
+  if ($null -eq $Events) {
+    $Events = @()
+    foreach ($q in @(@{ LogName = 'Application'; Id = 1109 }, @{ LogName = 'System'; ProviderName = 'Application Popup' })) {
+      $q.StartTime = $Since
+      try { $Events += @(Get-WinEvent -FilterHashtable $q -ErrorAction Stop) } catch {
+        if ($_.FullyQualifiedErrorId -notlike '*NoMatchingEventsFound*') { throw }
+      }
+    }
+  }
+  @($Events | Where-Object { $_.Message -and $_.Message.IndexOf($Root, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+}
+
+# A tiny exe of the given platform (x86 or x64) that writes "<exe>.ran" when it
+# starts: a test starts it through the code under test to see whether that
+# code started it. Cached; copied to $Path.
+function New-FakeMarkerExe([string]$Path, [ValidateSet('x86', 'x64')][string]$Platform) {
+  Assert-ScratchPath $Path 'marker exe'
+  $src = 'using System; using System.IO; public static class M { public static int Main(string[] a) { File.WriteAllText(System.Reflection.Assembly.GetExecutingAssembly().Location + ".ran", "ran"); return 0; } }'
+  $cache = Join-Path $global:NotedRealEnv.TempPath 'noted-fake-mcp-cache'
+  Assert-ScratchPath $cache 'fake server cache'
+  New-Item -ItemType Directory -Force $cache | Out-Null
+  $built = Join-Path $cache "marker-$Platform.exe"
+  if (-not (Test-Path -LiteralPath $built)) {
+    $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+    $id = [guid]::NewGuid().ToString('N')
+    $part = Join-Path $cache "$id.exe"
+    $cs = Join-Path $cache "$id.cs"
+    [IO.File]::WriteAllText($cs, $src)
+    $log = & $csc /nologo /target:exe "/platform:$Platform" "/out:$part" $cs 2>&1
+    Remove-Item -LiteralPath $cs -Force
+    if (-not (Test-Path -LiteralPath $part)) { throw "the marker exe did not compile: $($log -join ' ')" }
+    try { Move-Item -LiteralPath $part $built -ErrorAction Stop } catch { if (-not (Test-Path -LiteralPath $built)) { throw } }
+    Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+  }
+  New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
+  Copy-Item -LiteralPath $built $Path -Force
+}
+
 # Starts a scratch exe (a fake server) with stdin held open, and waits until
 # it has answered `initialize` (so its image is loaded). Returns the process.
 function Start-ScratchExe([string]$Path, [string[]]$ArgList = @()) {
   Assert-ScratchPath $Path 'exe'
+  Assert-RunnableImage $Path
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = $Path
   $psi.Arguments = (@('--no-isolation-check') + $ArgList) -join ' '

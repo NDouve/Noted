@@ -6,14 +6,48 @@
 # (dot-sourced; it defines functions only). It ships in the package beside
 # register-mcp.ps1.
 
+# $null when the file at $Path is a program this machine can run (a PE image
+# whose machine is the OS's: x64, or arm64), else why not. Nothing is started.
+# Windows opens a file that is not such an image with a "this application could
+# not be started" dialog (it takes a text file for a 16-bit program), so every
+# start of an exe the installer did not build goes through this check first
+# (the caller holds the file, so it cannot change between the check and the
+# start).
+function Test-McpRunnableImage([string]$Path) {
+  $fs = $null
+  try {
+    $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]'ReadWrite, Delete'))
+    $head = New-Object byte[] 64
+    if ($fs.Read($head, 0, 64) -lt 64) { return 'it is too short to be a program' }
+    if ($head[0] -ne 0x4D -or $head[1] -ne 0x5A) { return 'it does not start with MZ' }
+    $pe = [BitConverter]::ToUInt32($head, 0x3C)
+    if ($pe -lt 64 -or ([long]$pe + 6) -gt $fs.Length) { return 'its PE header offset is outside the file' }
+    [void]$fs.Seek([long]$pe, [IO.SeekOrigin]::Begin)
+    $sig = New-Object byte[] 6
+    if ($fs.Read($sig, 0, 6) -lt 6 -or $sig[0] -ne 0x50 -or $sig[1] -ne 0x45 -or $sig[2] -ne 0 -or $sig[3] -ne 0) { return 'it has no PE signature' }
+    $machine = [BitConverter]::ToUInt16($sig, 4)
+    $want = 0x8664
+    try { if ([string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { $want = 0xAA64 } } catch { }
+    if ($machine -ne $want) { return ('its machine type is 0x{0:X4}, not 0x{1:X4}' -f $machine, $want) }
+    return $null
+  } catch {
+    return "it could not be read ($($_.Exception.Message))"
+  } finally {
+    if ($fs) { $fs.Dispose() }
+  }
+}
+
 # Asks the server at $Exe who it is: starts it with $EmptyDir as its data
 # folder, alias folder, APPDATA and LOCALAPPDATA (so nothing real is read),
 # sends `initialize` and reads the answer. Returns @{ Ok; Name; Version;
 # Error }. Never throws; kills only the process it started and removes
-# $EmptyDir afterwards.
+# $EmptyDir afterwards. A file that is not a program for this machine
+# (Test-McpRunnableImage) is not started.
 function Get-McpServerVersion([string]$Exe, [string]$EmptyDir, [int]$TimeoutSec = 10) {
   $p = $null
   try {
+    $notRunnable = Test-McpRunnableImage $Exe
+    if ($notRunnable) { return @{ Ok = $false; Error = "not a Noted server executable ($notRunnable); it was not started" } }
     New-Item -ItemType Directory -Force $EmptyDir | Out-Null
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = $Exe
@@ -49,23 +83,519 @@ function Get-McpServerVersion([string]$Exe, [string]$EmptyDir, [int]$TimeoutSec 
   }
 }
 
+# --- Held files ---------------------------------------------------------
+# One rule over every file the installer decides about (H1-H4): a file is held
+# before anything is decided about it, and every later read, rename and delete
+# goes through that hold; a file is never acted on by name after a check.
+# .NET cannot rename or delete through an open handle (File.Move, File.Delete
+# and File.Replace act by path, and FileOptions.DeleteOnClose deletes on any
+# close), so the type below is compiled once with Add-Type. Windows only.
+#   Hold-to-act (HoldToAct): GENERIC_READ and DELETE, for the files the run may
+#     rename or delete (the installer's own names in the held MCP folder, the
+#     config temp file, .displaced). Refuses a reparse point, a directory, a
+#     file with more than one link and a file outside the held folder.
+#   Hold-to-read (HoldToRead): GENERIC_READ, share READ, for every other file a
+#     decision reads (it needs no delete right, so it works in a read-only
+#     package or in Program Files).
+function Get-NotedHeldFileSource {
+@'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
+
+public class NotedRefusedException : IOException {
+  public NotedRefusedException(string message) : base(message) { }
+}
+
+public class NotedRead {
+  public byte[] Bytes;
+  public string Identity;
+}
+
+public sealed class NotedHold : IDisposable {
+  public string Path;
+  public string Folder;
+  public string Name;
+  public string Identity;
+  public bool CanAct;
+  public bool IsFolder;
+  public bool IsDisposed;
+  public string LastHash;
+  public SafeFileHandle Handle;
+  public FileStream Stream;
+
+  public long Length { get { return Stream == null ? 0 : Stream.Length; } }
+
+  public string Hash() {
+    Stream.Position = 0;
+    byte[] h;
+    using (SHA256 sha = SHA256.Create()) { h = sha.ComputeHash(Stream); }
+    Stream.Position = 0;
+    LastHash = BitConverter.ToString(h).Replace("-", "");
+    return LastHash;
+  }
+
+  public byte[] ReadAll() {
+    Stream.Position = 0;
+    MemoryStream ms = new MemoryStream();
+    Stream.CopyTo(ms);
+    Stream.Position = 0;
+    return ms.ToArray();
+  }
+
+  public void Dispose() {
+    if (IsDisposed) return;
+    IsDisposed = true;
+    if (Stream != null) Stream.Dispose();
+    else if (Handle != null) Handle.Dispose();
+  }
+}
+
+public static class NotedHeldFile {
+  // Tests only: use the classic delete (the name lingers while another handle is open).
+  public static bool ForceClassicDelete;
+
+  const uint GENERIC_READ = 0x80000000;
+  const uint GENERIC_WRITE = 0x40000000;
+  const uint DELETE = 0x00010000;
+  const uint FILE_LIST_DIRECTORY = 0x1;
+  const uint FILE_READ_ATTRIBUTES = 0x80;
+  const uint SHARE_READ = 1;
+  const uint SHARE_WRITE = 2;
+  const uint SHARE_DELETE = 4;
+  const uint CREATE_NEW = 1;
+  const uint OPEN_EXISTING = 3;
+  const uint OPEN_ALWAYS = 4;
+  const uint FLAG_BACKUP = 0x02000000;
+  const uint FLAG_REPARSE = 0x00200000;
+  const uint ATTR_NORMAL = 0x80;
+  const uint ATTR_DIR = 0x10;
+  const uint ATTR_REPARSE = 0x400;
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct ByHandleInfo {
+    public uint Attributes;
+    public System.Runtime.InteropServices.ComTypes.FILETIME Created;
+    public System.Runtime.InteropServices.ComTypes.FILETIME Accessed;
+    public System.Runtime.InteropServices.ComTypes.FILETIME Written;
+    public uint Volume;
+    public uint SizeHigh;
+    public uint SizeLow;
+    public uint Links;
+    public uint IndexHigh;
+    public uint IndexLow;
+  }
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool GetFileInformationByHandle(SafeFileHandle handle, out ByHandleInfo info);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder buffer, uint length, uint flags);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool SetFileInformationByHandle(SafeFileHandle handle, int infoClass, IntPtr buffer, uint size);
+
+  static Win32Exception Last() { return new Win32Exception(Marshal.GetLastWin32Error()); }
+
+  static ByHandleInfo Info(SafeFileHandle h) {
+    ByHandleInfo info;
+    if (!GetFileInformationByHandle(h, out info)) throw Last();
+    return info;
+  }
+
+  static string Id(ByHandleInfo i) {
+    return i.Volume.ToString("x8") + ":" + i.IndexHigh.ToString("x8") + i.IndexLow.ToString("x8");
+  }
+
+  static string FinalPath(SafeFileHandle h) {
+    StringBuilder sb = new StringBuilder(1024);
+    uint n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
+    if (n == 0) throw Last();
+    if (n > sb.Capacity) {
+      sb = new StringBuilder((int)n + 1);
+      n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
+      if (n == 0) throw Last();
+    }
+    string p = sb.ToString();
+    if (p.StartsWith(@"\\?\UNC\")) return @"\\" + p.Substring(8);
+    if (p.StartsWith(@"\\?\")) return p.Substring(4);
+    return p;
+  }
+
+  static void CheckName(string name) {
+    if (string.IsNullOrEmpty(name) || name == "." || name == ".." || name.IndexOfAny(new char[] { '\\', '/', ':' }) >= 0)
+      throw new NotedRefusedException("'" + name + "' is not a name inside the held folder");
+  }
+
+  static NotedHold Wrap(SafeFileHandle h, string folder, string name, string path, bool canAct, ByHandleInfo info) {
+    NotedHold r = new NotedHold();
+    r.Handle = h;
+    r.Folder = folder;
+    r.Name = name;
+    r.Path = path;
+    r.CanAct = canAct;
+    r.Identity = Id(info);
+    r.Stream = new FileStream(h, FileAccess.Read, 4096, false);
+    return r;
+  }
+
+  // The kind and boundary checks of every hold-to-act (H4).
+  static void CheckAct(SafeFileHandle h, ByHandleInfo info, NotedHold folder, string name, out string finalPath) {
+    if ((info.Attributes & ATTR_REPARSE) != 0) throw new NotedRefusedException(name + " is a link (reparse point)");
+    if ((info.Attributes & ATTR_DIR) != 0) throw new NotedRefusedException(name + " is a directory");
+    if (info.Links != 1) throw new NotedRefusedException(name + " has " + info.Links + " links");
+    finalPath = FinalPath(h);
+    string parent = System.IO.Path.GetDirectoryName(finalPath);
+    if (!string.Equals(parent, folder.Path, StringComparison.OrdinalIgnoreCase))
+      throw new NotedRefusedException(name + " is not directly inside " + folder.Path + " (it resolves to " + finalPath + ")");
+  }
+
+  // The folder, held so it cannot be renamed or removed; its final path is the
+  // boundary every other hold is checked against. Refuses a reparse point.
+  public static NotedHold HoldFolder(string dir) {
+    SafeFileHandle h = CreateFileW(dir, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, SHARE_READ | SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, FLAG_BACKUP | FLAG_REPARSE, IntPtr.Zero);
+    if (h.IsInvalid) throw Last();
+    try {
+      ByHandleInfo info = Info(h);
+      if ((info.Attributes & ATTR_REPARSE) != 0) throw new NotedRefusedException(dir + " is a link (reparse point)");
+      if ((info.Attributes & ATTR_DIR) == 0) throw new NotedRefusedException(dir + " is not a folder");
+      NotedHold r = new NotedHold();
+      r.Handle = h;
+      r.Path = FinalPath(h);
+      r.Folder = r.Path;
+      r.Name = "";
+      r.IsFolder = true;
+      r.Identity = Id(info);
+      return r;
+    } catch {
+      h.Dispose();
+      throw;
+    }
+  }
+
+  public static NotedHold HoldToAct(NotedHold folder, string name, bool exe) {
+    CheckName(name);
+    string path = folder.Path + "\\" + name;
+    SafeFileHandle h = CreateFileW(path, GENERIC_READ | DELETE, exe ? SHARE_READ : 0, IntPtr.Zero, OPEN_EXISTING, FLAG_REPARSE, IntPtr.Zero);
+    if (h.IsInvalid) throw Last();
+    try {
+      ByHandleInfo info = Info(h);
+      string fp;
+      CheckAct(h, info, folder, name, out fp);
+      return Wrap(h, folder.Path, name, fp, true, info);
+    } catch {
+      h.Dispose();
+      throw;
+    }
+  }
+
+  public static NotedHold HoldToRead(string path) {
+    SafeFileHandle h = CreateFileW(path, GENERIC_READ, SHARE_READ, IntPtr.Zero, OPEN_EXISTING, ATTR_NORMAL, IntPtr.Zero);
+    if (h.IsInvalid) throw Last();
+    try {
+      ByHandleInfo info = Info(h);
+      if ((info.Attributes & ATTR_DIR) != 0) throw new NotedRefusedException(path + " is a directory");
+      return Wrap(h, System.IO.Path.GetDirectoryName(path), System.IO.Path.GetFileName(path), path, false, info);
+    } catch {
+      h.Dispose();
+      throw;
+    }
+  }
+
+  // The install lock: an empty file, held with no sharing.
+  public static NotedHold OpenLock(NotedHold folder) {
+    string name = "noted_mcp.install.lock";
+    string path = folder.Path + "\\" + name;
+    SafeFileHandle h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, 0, IntPtr.Zero, OPEN_ALWAYS, FLAG_REPARSE, IntPtr.Zero);
+    if (h.IsInvalid) throw Last();
+    try {
+      ByHandleInfo info = Info(h);
+      string fp;
+      CheckAct(h, info, folder, name, out fp);
+      NotedHold r = Wrap(h, folder.Path, name, fp, true, info);
+      if (r.Stream.Length != 0) throw new NotedRefusedException(name + " is not empty");
+      return r;
+    } catch {
+      h.Dispose();
+      throw;
+    }
+  }
+
+  static string Write(NotedHold folder, string name, byte[] bytes, NotedHold src) {
+    CheckName(name);
+    string path = folder.Path + "\\" + name;
+    SafeFileHandle h = CreateFileW(path, GENERIC_WRITE, 0, IntPtr.Zero, CREATE_NEW, ATTR_NORMAL, IntPtr.Zero);
+    if (h.IsInvalid) throw Last();
+    using (FileStream fs = new FileStream(h, FileAccess.Write, 4096, false)) {
+      if (bytes != null) fs.Write(bytes, 0, bytes.Length);
+      else {
+        src.Stream.Position = 0;
+        src.Stream.CopyTo(fs);
+        src.Stream.Position = 0;
+      }
+      fs.Flush(true);
+      return Id(Info(h));
+    }
+  }
+
+  // Creates a new file (it must not exist), writes and flushes it through its
+  // own write handle, closes that handle and returns the file's identity. The
+  // write handle is never the hold; the caller takes HoldToAct and requires
+  // this identity.
+  public static string CreateBytes(NotedHold folder, string name, byte[] bytes) { return Write(folder, name, bytes, null); }
+  public static string CreateFromHold(NotedHold folder, string name, NotedHold src) { return Write(folder, name, null, src); }
+
+  // Attributes of the file at $path without following a link, or -1 when it is missing.
+  public static int Inspect(string path) {
+    SafeFileHandle h = CreateFileW(path, FILE_READ_ATTRIBUTES, SHARE_READ | SHARE_WRITE | SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FLAG_BACKUP | FLAG_REPARSE, IntPtr.Zero);
+    if (h.IsInvalid) {
+      int e = Marshal.GetLastWin32Error();
+      if (e == 2 || e == 3) return -1;
+      throw new Win32Exception(e);
+    }
+    using (h) { return (int)Info(h).Attributes; }
+  }
+
+  // Reads the file sharing everything (a read only); null when missing.
+  public static NotedRead ReadShared(string path) {
+    SafeFileHandle h = CreateFileW(path, GENERIC_READ, SHARE_READ | SHARE_WRITE | SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, ATTR_NORMAL, IntPtr.Zero);
+    if (h.IsInvalid) {
+      int e = Marshal.GetLastWin32Error();
+      if (e == 2 || e == 3) return null;
+      throw new Win32Exception(e);
+    }
+    using (FileStream fs = new FileStream(h, FileAccess.Read, 4096, false)) {
+      NotedRead r = new NotedRead();
+      r.Identity = Id(Info(h));
+      MemoryStream ms = new MemoryStream();
+      fs.CopyTo(ms);
+      r.Bytes = ms.ToArray();
+      return r;
+    }
+  }
+
+  // Renames the held file inside its own folder through its handle; never
+  // replaces (error 183 means the target exists). The new name must match
+  // $pattern and contain no separator.
+  public static void Rename(NotedHold h, string newName, string pattern) {
+    if (!h.CanAct) throw new NotedRefusedException("not held to act");
+    CheckName(newName);
+    if (!Regex.IsMatch(newName, pattern, RegexOptions.CultureInvariant)) throw new NotedRefusedException("'" + newName + "' is not a name this installer owns");
+    string target = h.Folder + "\\" + newName;
+    if (!string.Equals(System.IO.Path.GetDirectoryName(target), h.Folder, StringComparison.OrdinalIgnoreCase))
+      throw new NotedRefusedException(target + " is not directly inside " + h.Folder);
+    int nameBytes = target.Length * 2;
+    int offset = 2 * IntPtr.Size + 4;
+    int size = offset + nameBytes + 2;
+    IntPtr buf = Marshal.AllocHGlobal(size);
+    try {
+      for (int i = 0; i < size; i++) Marshal.WriteByte(buf, i, 0);
+      Marshal.WriteInt32(buf, 0, 0);
+      Marshal.WriteIntPtr(buf, IntPtr.Size, IntPtr.Zero);
+      Marshal.WriteInt32(buf, 2 * IntPtr.Size, nameBytes);
+      Marshal.Copy(target.ToCharArray(), 0, new IntPtr(buf.ToInt64() + offset), target.Length);
+      if (!SetFileInformationByHandle(h.Handle, 3, buf, (uint)size)) throw Last();
+    } finally {
+      Marshal.FreeHGlobal(buf);
+    }
+    h.Name = newName;
+    h.Path = target;
+  }
+
+  // Deletes the held file through its handle (POSIX semantics, so the name goes
+  // at once; the classic delete when that is not supported), then closes it.
+  public static void Delete(NotedHold h) {
+    if (!h.CanAct) throw new NotedRefusedException("not held to act");
+    int err = 0;
+    bool ok = false;
+    IntPtr buf = Marshal.AllocHGlobal(4);
+    try {
+      if (!ForceClassicDelete) {
+        Marshal.WriteInt32(buf, 0, 3);
+        ok = SetFileInformationByHandle(h.Handle, 21, buf, 4);
+        if (!ok) err = Marshal.GetLastWin32Error();
+      }
+      if (!ok && (ForceClassicDelete || err == 87 || err == 50)) {
+        Marshal.WriteInt32(buf, 0, 1);
+        ok = SetFileInformationByHandle(h.Handle, 4, buf, 1);
+        if (!ok) err = Marshal.GetLastWin32Error();
+      }
+    } finally {
+      Marshal.FreeHGlobal(buf);
+    }
+    if (!ok) throw new Win32Exception(err);
+    h.Dispose();
+  }
+}
+'@
+}
+
+# Compiles the held-file type once. Fails (before anything is changed) where
+# Add-Type is not allowed, as in Constrained Language Mode: the installer never
+# falls back to acting by path.
+function Initialize-NotedHeldFile {
+  if ('NotedHeldFile' -as [type]) { return }
+  if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+    throw "this PowerShell session is in $($ExecutionContext.SessionState.LanguageMode) mode, which does not allow the file handles the installer works through"
+  }
+  Add-Type -TypeDefinition (Get-NotedHeldFileSource)
+}
+
+# The Win32 error of an exception from NotedHeldFile (0 for none known), or -1
+# when the hold refused the file (a link, a directory, more links, outside the folder).
+function Get-HoldErrorCode($Exception) {
+  $e = $Exception
+  while ($e) {
+    if ($e -is [ComponentModel.Win32Exception]) { return $e.NativeErrorCode }
+    if ($e.GetType().Name -eq 'NotedRefusedException') { return -1 }
+    $e = $e.InnerException
+  }
+  0
+}
+
+function Get-HoldErrorText($Exception) {
+  $e = $Exception
+  while ($e.InnerException) { $e = $e.InnerException }
+  $e.Message
+}
+
+# The folder, held (refuses a link).
+function HoldFolder([string]$Dir) {
+  Initialize-NotedHeldFile
+  [NotedHeldFile]::HoldFolder($Dir)
+}
+
+# A new file in the held folder, created and then held to act, with the same
+# identity and bytes as were written. Returns the hold.
+function New-HeldFile([string]$Folder, [string]$Name, [byte[]]$Bytes, [bool]$Exe = $false) {
+  Initialize-NotedHeldFile
+  $f = [NotedHeldFile]::HoldFolder($Folder)
+  try {
+    $id = [NotedHeldFile]::CreateBytes($f, $Name, $Bytes)
+    $h = [NotedHeldFile]::HoldToAct($f, $Name, $Exe)
+    if ($h.Identity -ne $id) { $h.Dispose(); throw "$Name is not the file that was written" }
+    $h
+  } finally { $f.Dispose() }
+}
+
+# Holds a file in the held folder to act, trying again (five times, 200 ms
+# apart) while another program has it open (an antivirus scan, an indexer).
+# Returns @{ Hold; Code; Message }: Code is 0 (held), 2 (no such file), -1
+# (refused: a link, a directory, more links, outside the folder) or the Win32
+# error (5 and 32: in use).
+function Request-McpHold($Folder, [string]$Name, [bool]$Exe = $false, [int]$Tries = 5) {
+  $code = 0
+  $msg = ''
+  for ($i = 1; $i -le $Tries; $i++) {
+    try {
+      return @{ Hold = [NotedHeldFile]::HoldToAct($Folder, $Name, $Exe); Code = 0; Message = '' }
+    } catch {
+      $code = Get-HoldErrorCode $_.Exception
+      $msg = Get-HoldErrorText $_.Exception
+      if (($code -ne 5 -and $code -ne 32 -and $code -ne 33) -or $i -ge $Tries) { break }
+      Start-Sleep -Milliseconds 200
+    }
+  }
+  @{ Hold = $null; Code = $code; Message = $msg }
+}
+
+# Renames the held file through its hold (never replacing). Returns 0, or the
+# error (183: the target exists).
+function Rename-McpHold($Hold, [string]$NewName, [string]$Pattern) {
+  try { [NotedHeldFile]::Rename($Hold, $NewName, $Pattern); 0 } catch {
+    $c = Get-HoldErrorCode $_.Exception
+    if ($c -eq 0) { -2 } else { $c }
+  }
+}
+
+# Deletes the held file through its hold, which is then closed. Returns 0, or
+# the error (5: a running exe cannot be deleted); the hold stays open then.
+function Remove-McpHold($Hold) {
+  try { [NotedHeldFile]::Delete($Hold); 0 } catch {
+    $c = Get-HoldErrorCode $_.Exception
+    if ($c -eq 0) { -2 } else { $c }
+  }
+}
+
+# --- The version a server must report (V) --------------------------------
+# $E, from the version file beside $Exe (held to read, and read through that
+# hold), else -Expect, else the first `version:` line of -Pubspec; it throws
+# when there is none, when the version file is empty or malformed, or when it
+# differs from -Expect. Nothing is installed, registered or reported as
+# current without one. A hold on the version file is added to $Holds (the
+# caller releases it after it registered); without $Holds it is released here.
+function Get-McpExpectedVersion([string]$Exe, [string]$Expect, [string]$Pubspec, $Holds) {
+  Initialize-NotedHeldFile
+  $re = '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$'
+  if ($Expect -and $Expect -cnotmatch $re) { throw "-Expect '$Expect' is not a server version (major.minor.patch)." }
+  function Read-VersionText($Hold) {
+    $b = $Hold.ReadAll()
+    $s = if ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) { 3 } else { 0 }
+    (New-Object Text.UTF8Encoding($false)).GetString($b, $s, $b.Length - $s)
+  }
+  if ($Exe) {
+    $vf = Join-Path (Split-Path -Parent $Exe) 'noted_mcp.version'
+    $h = $null
+    try { $h = [NotedHeldFile]::HoldToRead($vf) } catch {
+      $c = Get-HoldErrorCode $_.Exception
+      if ($c -ne 2 -and $c -ne 3) { throw "$vf could not be held to read ($(Get-HoldErrorText $_.Exception)), so there is no version to check $Exe against." }
+    }
+    if ($h) {
+      $keep = $false
+      try {
+        $v = (Read-VersionText $h).Trim()
+        if (-not $v) { throw "$vf is empty, so there is no version to check $Exe against; build the package again." }
+        if ($v -cnotmatch $re) { throw "$vf does not hold a server version (major.minor.patch), so there is nothing to check $Exe against; build the package again." }
+        if ($Expect -and $Expect -cne $v) { throw "-Expect $Expect differs from $vf ($v); nothing is registered." }
+        if ($null -ne $Holds) { [void]$Holds.Add($h); $keep = $true }
+        return $v
+      } finally { if (-not $keep) { $h.Dispose() } }
+    }
+  }
+  if ($Expect) { return $Expect }
+  if ($Pubspec) {
+    $h = $null
+    try { $h = [NotedHeldFile]::HoldToRead($Pubspec) } catch { $h = $null }
+    if ($h) {
+      try {
+        $m = [regex]::Match((Read-VersionText $h), '(?m)^version:\s*(\S+)')
+        if ($m.Success) {
+          $v = $m.Groups[1].Value
+          if ($v -cnotmatch $re) { throw "$Pubspec declares '$v', which is not a server version (major.minor.patch)." }
+          return $v
+        }
+      } finally { $h.Dispose() }
+    }
+  }
+  if ($Exe) { throw "$Exe has no noted_mcp.version beside it and no -Expect was given, so there is nothing to check it against and it is not used. Pass -Expect <version> (the version the server reports) or build the package (app\scripts\package-windows.ps1)." }
+  throw 'no server version is known: there is no noted_mcp.version, no -Expect and no version: line in the server pubspec.yaml, so nothing can be checked.'
+}
+
+# --- The installer ------------------------------------------------------
 # Installs the MCP server $Source as $Root\Noted\mcp\noted_mcp.exe, which is
 # what Claude sessions run (a self-contained `dart compile exe` output;
 # nothing else is needed beside it), even while sessions run it: Windows
 # refuses to overwrite or delete a running exe but lets it be renamed, so the
 # old copy is renamed aside (noted_mcp.old-<guid>.exe, deleted by a later
-# install once nothing runs it) and the new one moved in. The new copy is
-# staged beside it, checked by hash and by asking it who it is, first. Nothing
-# is overwritten: every move is a plain move, and a failed step puts the old
-# name back. Returns the path of a copy that was checked (or the old one,
-# kept), or $null when there is none or the file at the path was not checked
-# as the server. Sets $Status.Ran when there is a root, so a caller can tell
-# "no root" from "ran and failed or skipped"; $Status.ExpectVersion, if the
-# finder sets it, is the version the source must report.
-# Never throws. $FindSource, if given, is called under the lock to find the
-# source (it may throw or return nothing). $script:InstallHook, when set (tests
-# only), is called with the name of each step after it ran.
-function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [string]$ExpectVersion, [int]$LockWait = 60, [string]$ProbeRoot = [IO.Path]::GetTempPath(), [int]$ProbeTimeout = 10, [scriptblock]$FindSource, [hashtable]$Status) {
+# install once nothing runs it) and the new one renamed in. Every file is held
+# before it is decided about, and renamed or deleted through that hold (see
+# Held files); a rename never replaces. Returns the path of a copy that was
+# checked (probed while held as the Noted server with exactly
+# $ExpectVersion), or $null when there is none. Sets $Status.Ran when there
+# is a root, so a caller can tell "no root" from "ran and failed or skipped";
+# with $Status.Hold the copy's hold comes back in $Status.Guard, and the caller
+# releases it after it registered the path.
+# $SourceHold is the caller's hold-to-read on $Source (kept by the caller);
+# $SourceError is why the caller found none: the install then only repairs a
+# missing copy from an aside and returns nothing.
+# Never throws. $script:InstallHook, when set (tests only), is called with the
+# name of each step after it ran.
+function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [string]$ExpectVersion, [int]$LockWait = 60, [string]$ProbeRoot = [IO.Path]::GetTempPath(), [int]$ProbeTimeout = 10, [hashtable]$Status, $SourceHold, [string]$SourceError) {
   if (-not $Root) { return $null }
   # A root was given: a caller that gets no path back must not register
   # anything in its place (no lock, a failed check, a lost race).
@@ -73,70 +603,38 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
   $dir = Join-Path $Root 'Noted\mcp'
   $stable = Join-Path $dir 'noted_mcp.exe'
   $hook = $script:InstallHook
-  $lock = $null
-  # The verified copy, held open (see Open-Guard); disposed in the finally.
-  $guard = $null
-  # Only these names are ever touched, by exact name.
-  $reStaged = '^noted_mcp\.new-[0-9a-f]{32}\.exe$'
-  $reAside = '^noted_mcp\.old-[0-9a-f]{32}\.exe$'
+  try { Initialize-NotedHeldFile } catch {
+    Write-Host "The MCP server was NOT installed: $($_.Exception.Message). Nothing was changed. To install it by hand, rename a copy in use aside, copy noted_mcp.exe to $stable, and register that path."
+    return $null
+  }
+  # Only these names are ever touched, by exact name (H4).
+  $reNew = '^noted_mcp\.new-[0-9a-f]{32}\.exe$'
+  $reOld = '^noted_mcp\.old-[0-9a-f]{32}\.exe$'
   $reGone = '^noted_mcp\.gone-[0-9a-f]{32}\.exe$'
   $reLegacy = '^noted_mcp\.exe\.tmp$|^noted_mcp\.exe~RF[0-9a-f]+\.TMP$'
+  $reOwn = '^noted_mcp\.(exe|(new|old|unexpected)-[0-9a-f]{32}\.exe)$'
+  $reVersion = '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$'
+  $eOk = [bool]($ExpectVersion -and $ExpectVersion -cmatch $reVersion)
+
+  # G, the hold on the copy at the name, lives in $ctx so nested functions can set it.
+  $ctx = @{ G = $null; HOld = $null; Verified = $false }
+  $folder = $null
+  $lock = $null
+  $n = $null
+  $ownSource = $null
 
   function Step([string]$Name) { if ($hook) { & $hook $Name | Out-Null } }
-  function NewName([string]$Kind) { Join-Path $dir "noted_mcp.$Kind-$([guid]::NewGuid().ToString('N')).exe" }
-  # Five tries, 200 ms apart (an antivirus scan or an indexer may hold a file
-  # for a moment); a name that already exists is not retried.
-  function Retry([scriptblock]$Do) {
-    for ($i = 1; ; $i++) {
-      try { return (& $Do) } catch {
-        $e = $_.Exception
-        if ($e.InnerException) { $e = $e.InnerException }
-        if ($i -ge 5 -or $e.HResult -eq -2147024816 -or $e.HResult -eq -2147024713) { throw }
-        Start-Sleep -Milliseconds 200
-      }
-    }
-  }
-  function Get-Sha([string]$Path) {
-    Retry {
-      $fs = [IO.File]::Open($Path, 'Open', 'Read', ([IO.FileShare]'Read, Delete'))
-      try { [BitConverter]::ToString(([Security.Cryptography.SHA256]::Create()).ComputeHash($fs)) } finally { $fs.Dispose() }
-    }
-  }
-  function Move-Plain([string]$From, [string]$To) { Retry { [IO.File]::Move($From, $To) } | Out-Null }
-  function Remove-Plain([string]$Path) { try { Retry { [IO.File]::Delete($Path) } | Out-Null; $true } catch { $false } }
-  function Get-Entries([string]$Pattern) {
-    @(Get-ChildItem -LiteralPath $dir -Filter 'noted_mcp.*' -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $Pattern })
-  }
   function Probe([string]$Exe) {
     Get-McpServerVersion $Exe (Join-Path $ProbeRoot "noted-mcp-probe-$([guid]::NewGuid().ToString('N'))") $ProbeTimeout
   }
   # A path as a single-quoted PowerShell string's content.
   function Quote([string]$Path) { $Path.Replace("'", "''") }
-  # Moves the newest aside that answers as the server back to the stable name
-  # and checks it by hash afterwards. Returns 'ok', 'mismatch' (moved, but it
-  # is not the file that was moved: nothing is registered from it) or 'none'.
-  function Restore-Aside {
-    foreach ($a in @(Get-Entries $reAside | Sort-Object LastWriteTimeUtc -Descending)) {
-      $r = Probe $a.FullName
-      if (-not ($r.Ok -and $r.Name -ceq 'noted')) { continue }
-      try {
-        $before = Get-Sha $a.FullName
-        Move-Plain $a.FullName $stable
-        Step 'restored'
-        $after = $null
-        try { $after = Get-Sha $stable } catch { }
-        if ($after -ne $before) {
-          Write-Host "The previous MCP copy was put back at $stable but does not match what was moved; it was not checked as the server. Run package-windows.ps1 or register-mcp.ps1 again."
-          return 'mismatch'
-        }
-        Write-Host "Restored the previous MCP copy: $stable"
-        return 'ok'
-      } catch { return 'none' }
-    }
-    return 'none'
+  function NewName([string]$Kind) { "noted_mcp.$Kind-$([guid]::NewGuid().ToString('N')).exe" }
+  function Get-Entries([string]$Pattern) {
+    @((New-Object IO.DirectoryInfo $folder.Path).GetFiles('noted_mcp.*') | Where-Object { $_.Name -cmatch $Pattern })
   }
   function Write-NoCopy {
-    $a = @(Get-Entries $reAside | Sort-Object LastWriteTimeUtc -Descending) | Select-Object -First 1
+    $a = @(Get-Entries $reOld | Sort-Object LastWriteTimeUtc -Descending) | Select-Object -First 1
     if ($a) {
       Write-Host "There is no MCP copy at $stable. The previous copy is kept; put it back with:"
       Write-Host "  Move-Item -LiteralPath '$(Quote $a.FullName)' -Destination '$(Quote $stable)'"
@@ -145,128 +643,197 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       Write-Host "There is no MCP copy at $stable and no previous copy to restore. Run package-windows.ps1 or register-mcp.ps1 again with a built noted_mcp.exe."
     }
   }
-  function Get-Result { if (Test-Path -LiteralPath $stable) { $stable } else { $null } }
-  # Holds the copy at the name open, readable but not writable, renamable or
-  # deletable by anyone else, so it cannot be replaced while it is checked and
-  # while the old copies are swept; nothing is registered from a file that was
-  # not hashed through this handle.
-  function Open-Guard {
-    try { Retry { New-Object IO.FileStream($stable, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read) } } catch { $null }
+  # Deletes the staged copy through its hold, only if its bytes equal the held
+  # source's (H3); otherwise it is kept and named.
+  function Remove-Staged($Hold, [string]$SourceHash) {
+    if (-not $Hold -or $Hold.IsDisposed) { return }
+    $same = $false
+    try { $same = ($Hold.Hash() -ceq $SourceHash) } catch { }
+    if ($same -and (Remove-McpHold $Hold) -eq 0) { return }
+    $p = $Hold.Path
+    $Hold.Dispose()
+    Write-Host "Kept ${p}: it could not be deleted (or is not the checked copy); remove it yourself."
   }
-  function Get-GuardSha($Held) {
-    $Held.Position = 0
-    [BitConverter]::ToString(([Security.Cryptography.SHA256]::Create()).ComputeHash($Held))
-  }
-  # The path of a copy that was kept after a refresh failed or was skipped,
-  # only if it answers as the Noted server with the expected version (the
-  # same probe the new copy passed); otherwise no path.
-  # The copy is held open (see Open-Guard) before it is probed, and, when the
-  # caller asked for it ($Status.Hold), stays held in $Status.Guard for the
-  # caller to release after it registered the path.
-  function Get-Checked {
-    if (-not (Test-Path -LiteralPath $stable)) { return $null }
-    if ($Status -and $Status.RequireVersion -and -not $ExpectVersion) {
+  # K: the kept copy. A path comes back only through a hold on the copy at the
+  # name whose hash this run took and whose probe, while held, answered as the
+  # Noted server with exactly $ExpectVersion.
+  function Get-Kept {
+    if (-not $ctx.G) {
+      $r = Request-McpHold $folder 'noted_mcp.exe' $true
+      if ($r.Hold) {
+        try { [void]$r.Hold.Hash(); $ctx.G = $r.Hold } catch { $r.Hold.Dispose() }
+      } elseif ($r.Code -ne 2) {
+        Write-Host "The existing copy at $stable could not be held open to check it ($($r.Message)); another program may hold it open without sharing, so it is not used."
+        return $null
+      }
+    }
+    if (-not $ctx.G) { return $null }
+    if ($ctx.G.Name -cne 'noted_mcp.exe') { return $null }
+    if (-not $eOk) {
       Write-Host "The existing copy at $stable is not used: no expected version is known to check it against."
+      $ctx.G.Dispose(); $ctx.G = $null
       return $null
     }
-    $g = Open-Guard
-    if (-not $g) {
-      Write-Host "The existing copy at $stable could not be held open to check it (another program may hold it open without sharing), so it is not used."
-      return $null
+    if (-not $ctx.G.LastHash) { try { [void]$ctx.G.Hash() } catch { $ctx.G.Dispose(); $ctx.G = $null; return $null } }
+    if (-not $ctx.Verified) {
+      $u = Probe $stable
+      if (-not ($u.Ok -and $u.Name -ceq 'noted')) {
+        $ctx.G.Dispose(); $ctx.G = $null
+        Write-Host "The existing copy at $stable does not answer as the Noted server ($($u.Error)); another program may hold it open without sharing, so it is not used."
+        return $null
+      }
+      if ($u.Version -cne $ExpectVersion) {
+        $ctx.G.Dispose(); $ctx.G = $null
+        Write-Host "The existing copy at $stable is version $($u.Version), not the expected $ExpectVersion, so it is not used."
+        return $null
+      }
     }
-    $u = Probe $stable
-    if (-not ($u.Ok -and $u.Name -ceq 'noted')) {
-      $g.Dispose()
-      Write-Host "The existing copy at $stable does not answer as the Noted server ($($u.Error)); another program may hold it open without sharing, so it is not used."
-      return $null
-    }
-    if ($ExpectVersion -and $u.Version -cne $ExpectVersion) {
-      $g.Dispose()
-      Write-Host "The existing copy at $stable is version $($u.Version), not the expected $ExpectVersion, so it is not used."
-      return $null
-    }
+    $stable
+  }
+  # The caller registers the path, so the copy stays held until it says so.
+  function Hand-Over {
     if ($Status -and $Status.Hold) {
       if ($Status.Guard) { $Status.Guard.Dispose() }
-      $Status.Guard = $g
-    } else { $g.Dispose() }
-    $stable
+      $Status.Guard = $ctx.G
+      $ctx.G = $null
+    }
+  }
+  # I6: under G, the installer's own old files go: a file is deleted through
+  # its hold when its bytes equal the checked source's or G's, or when it
+  # answers as the Noted server while held (an older build, which can be
+  # rebuilt). Anything else is kept and named.
+  function Invoke-Sweep([string]$SourceHash) {
+    Step 'sweep'
+    foreach ($pattern in $reNew, $reOld, $reGone, $reLegacy) {
+      foreach ($f in @(Get-Entries $pattern)) {
+        $r = Request-McpHold $folder $f.Name $true 3
+        if (-not $r.Hold) { continue }
+        $h = $r.Hold
+        $hash = $null
+        try { $hash = $h.Hash() } catch { $h.Dispose(); continue }
+        $del = ($hash -ceq $SourceHash) -or ($ctx.G.LastHash -and $hash -ceq $ctx.G.LastHash)
+        if (-not $del) {
+          $p = Probe $f.FullName
+          $del = [bool]($p.Ok -and $p.Name -ceq 'noted')
+        }
+        if (-not $del) {
+          $h.Dispose()
+          Write-Host "Kept $($f.FullName): it does not answer as the Noted server, so it is not deleted."
+          continue
+        }
+        Step 'probed'
+        # A running aside cannot be deleted: it is kept under its name.
+        if ((Remove-McpHold $h) -ne 0) { $h.Dispose() }
+      }
+    }
+    Step '6'
   }
 
   try {
-    New-Item -ItemType Directory -Force $dir | Out-Null
+    [void][IO.Directory]::CreateDirectory($dir)
+    try { $folder = [NotedHeldFile]::HoldFolder($dir) } catch {
+      Write-Host "The MCP server was NOT installed: the folder $dir could not be held ($(Get-HoldErrorText $_.Exception)); nothing was changed."
+      return $null
+    }
 
-    # 0. Lock: one install at a time. The handle deletes the file on close, so
-    # a killed install leaves nothing behind.
-    $lockPath = Join-Path $dir 'noted_mcp.install.lock'
+    # I0. Lock: one install at a time, an empty file held with no sharing and
+    # deleted through its handle at the end. A kill leaves an empty file, which
+    # is reused.
     $until = [DateTime]::UtcNow.AddSeconds($LockWait)
     while (-not $lock) {
-      try {
-        $lock = New-Object IO.FileStream($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
-      } catch {
+      try { $lock = [NotedHeldFile]::OpenLock($folder) } catch {
+        $c = Get-HoldErrorCode $_.Exception
+        if ($c -eq -1) {
+          Write-Host "The MCP server was NOT installed: the install lock in $dir was refused ($(Get-HoldErrorText $_.Exception)); nothing was changed."
+          return $null
+        }
         if ([DateTime]::UtcNow -ge $until) { break }
         Start-Sleep -Milliseconds 250
       }
     }
     if (-not $lock) {
       Write-Host "Another install of the MCP server is running; this one was skipped (the MCP copy was not changed): $stable"
-      return (Get-Checked)
+      return (Get-Kept)
     }
     Step '0'
 
-    # A missing copy with a previous copy aside (a kill or a failed step left
-    # it) is put back first, whatever the source turns out to do.
-    if (-not (Test-Path -LiteralPath $stable)) {
-      if ((Restore-Aside) -eq 'mismatch') { return $null }
+    # I2. A missing copy with a previous copy aside (a kill or a failed step
+    # left it) is put back first, before any source or version is needed.
+    if (-not [IO.File]::Exists($stable)) {
+      foreach ($a in @(Get-Entries $reOld | Sort-Object LastWriteTimeUtc -Descending)) {
+        $r = Request-McpHold $folder $a.Name $true 1
+        if (-not $r.Hold) { continue }
+        $h = $r.Hold
+        $hash = $null
+        try { $hash = $h.Hash() } catch { $h.Dispose(); continue }
+        $p = Probe $a.FullName
+        if (-not ($p.Ok -and $p.Name -ceq 'noted')) { $h.Dispose(); continue }
+        $c = Rename-McpHold $h 'noted_mcp.exe' $reOwn
+        if ($c -ne 0) { $h.Dispose(); if ($c -eq 183) { break }; continue }
+        $ctx.G = $h
+        $ctx.HOld = $hash
+        Step 'restored'
+        Write-Host "Restored the previous MCP copy: $stable"
+        break
+      }
+    }
+    if ($SourceError) {
+      Write-Host "The MCP server was NOT installed ($SourceError)."
+      return $null
+    }
+    if (-not $eOk) {
+      Write-Host "The MCP server was NOT installed: no expected server version is known ('$ExpectVersion' is not a version), so nothing can be checked. Nothing was changed except what is printed above."
+      return $null
     }
 
-    # 1 and 2. Find the source, stage a copy of it and ask the copy who it is.
-    $staged = $null
-    $hash = $null
-    $version = $null
+    # I3. Stage: a copy of the held source, written through its own handle,
+    # then held; it must be the file that was written and must answer as the
+    # server of the expected version.
     $problem = $null
-    $changed = $null
+    $hSrc = $null
+    $version = $null
     try {
-      if ($FindSource) { $Source = & $FindSource }
-      # The finder may know the version the package declares (it is a file
-      # beside the exe in a release folder).
-      if ($Status -and $Status.ExpectVersion) {
-        # A version read before the lock must still be the package's now.
-        if ($ExpectVersion -and $ExpectVersion -cne [string]$Status.ExpectVersion) { $changed = "the package changed while this waited for the lock (its server version was $ExpectVersion, now $($Status.ExpectVersion))" }
-        else { $ExpectVersion = [string]$Status.ExpectVersion }
+      $S = $SourceHold
+      if (-not $S) {
+        if (-not $Source) { throw 'no noted_mcp.exe to install was found' }
+        try { $ownSource = [NotedHeldFile]::HoldToRead($Source) } catch { throw "$Source could not be held to read: $(Get-HoldErrorText $_.Exception)" }
+        $S = $ownSource
       }
-      if (-not $Source) { throw 'no noted_mcp.exe to install was found' }
-      if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) { throw "$Source does not exist" }
-      $hash = Get-Sha $Source
-      $staged = NewName 'new'
-      [IO.File]::Copy($Source, $staged)
-      $fs = [IO.File]::Open($staged, 'Open', 'ReadWrite', 'None')
-      try { $fs.Flush($true) } finally { $fs.Dispose() }
+      $hSrc = $S.Hash()
+      $nName = NewName 'new'
+      $id = [NotedHeldFile]::CreateFromHold($folder, $nName, $S)
       Step 'copied'
-      if ((Get-Sha $staged) -ne $hash) { throw 'the copy does not match the source' }
+      $r = Request-McpHold $folder $nName $true
+      if (-not $r.Hold) { throw "the new copy could not be held ($($r.Message))" }
+      $n = $r.Hold
+      if ($n.Identity -cne $id -or $n.Hash() -cne $hSrc) {
+        $other = NewName 'unexpected'
+        $c = Rename-McpHold $n $other $reOwn
+        $where = if ($c -eq 0) { $other } else { $nName }
+        $n.Dispose(); $n = $null
+        throw "the new copy is not the file that was written (another program replaced it); it is kept as $where and was not used"
+      }
       Step '1'
-      $r = Probe $staged
+      $r = Probe (Join-Path $dir $nName)
       if (-not $r.Ok) { throw "the server did not answer: $($r.Error)" }
       if ($r.Name -cne 'noted') { throw "the program answers as '$($r.Name)', not as the Noted server" }
-      if ($ExpectVersion -and $r.Version -cne $ExpectVersion) { throw "the server is version $($r.Version), expected $ExpectVersion" }
+      if ($r.Version -cne $ExpectVersion) { throw "the server is version $($r.Version), expected $ExpectVersion" }
       $version = $r.Version
       Step '2'
     } catch {
       $problem = $_.Exception.Message
-      if ($staged) { [void](Remove-Plain $staged) }
-    }
-    if ($changed) {
-      if ($staged) { [void](Remove-Plain $staged) }
-      Write-Host "The MCP server was NOT installed ($changed); nothing was changed, and no path is used. Run this again."
-      return $null
+      Remove-Staged $n $hSrc
+      $n = $null
     }
     if ($problem) {
-      if (Test-Path -LiteralPath $stable) {
+      if ($ctx.G -or [IO.File]::Exists($stable)) {
         # The existing copy is returned only if it answers as the server, with
         # the version the source was held to (a copy of another version is not
         # a fallback).
-        $kept = Get-Checked
+        $kept = Get-Kept
         if ($kept) {
           Write-Host "The MCP copy was NOT refreshed ($problem); the existing copy is untouched: $stable"
+          Hand-Over
           return $kept
         }
         Write-Host "The MCP copy was NOT refreshed ($problem), and the existing copy at $stable is not used."
@@ -277,247 +844,108 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       return $null
     }
 
-    # 3 to 5. Compare with the existing copy, then swap.
-    $verified = $hash
+    # I4. Compare with the copy at the name, held to act as G.
     $state = 'installed'
-    if (Test-Path -LiteralPath $stable) {
-      try { $oldHash = Get-Sha $stable } catch {
-        [void](Remove-Plain $staged)
-        Write-Host "The MCP copy was NOT refreshed (it cannot be read: $($_.Exception.Message)); the old copy is kept: $stable"
-        return (Get-Checked)
+    if (-not $ctx.G -and [IO.File]::Exists($stable)) {
+      $r = Request-McpHold $folder 'noted_mcp.exe' $true
+      $held = $null
+      if ($r.Hold) { try { $ctx.HOld = $r.Hold.Hash(); $held = $r.Hold } catch { $r.Hold.Dispose() } }
+      if (-not $held) {
+        Remove-Staged $n $hSrc
+        $n = $null
+        Write-Host "The MCP copy was NOT refreshed (it cannot be held: $($r.Message)); the old copy is kept: $stable"
+        return $null
       }
-      if ($oldHash -eq $hash) {
-        [void](Remove-Plain $staged)
+      $ctx.G = $held
+    }
+    if ($ctx.G) {
+      if ($ctx.HOld -ceq $hSrc) {
+        Remove-Staged $n $hSrc
+        $n = $null
         $state = 'unchanged'
       } else {
         Step '3'
-        # (a) Still the copy that was compared?
-        $again = $null
-        try { $again = Get-Sha $stable } catch { }
-        if ($again -ne $oldHash) {
-          [void](Remove-Plain $staged)
-          Write-Host "The MCP copy was NOT refreshed (it changed while this ran, and the new file was not checked as the server); nothing was changed: $stable"
-          return $null
-        }
         Step '5a'
-        # (a') Pre-flight: the staged copy must be movable.
-        $ready = NewName 'new'
-        try { Move-Plain $staged $ready } catch {
-          [void](Remove-Plain $staged)
-          Write-Host "The MCP copy was NOT refreshed (the new copy cannot be moved: $($_.Exception.Message)); the old copy is kept: $stable"
-          return (Get-Checked)
-        }
-        $staged = $ready
         Step '5a2'
-        # (b) The old copy goes aside.
+        # I5a. The old copy goes aside, through its hold.
         $aside = NewName 'old'
-        try { Move-Plain $stable $aside } catch {
-          [void](Remove-Plain $staged)
-          Write-Host "The MCP copy was NOT refreshed (the old copy cannot be renamed: $($_.Exception.Message)); it is kept: $stable"
-          return (Get-Checked)
-        }
-        # What went aside must be the copy that was compared; anything else
-        # was put at the name in between. It goes back to the name (a plain
-        # move, so nothing is overwritten); if that fails, it is kept as
-        # noted_mcp.unexpected-<guid>.exe, which nothing sweeps; if that fails
-        # too, it stays where it is, and the sweep deletes an old-* file only
-        # when it answers as the Noted server, so unchecked bytes are never
-        # deleted.
-        $asideHash = $null
-        try { $asideHash = Get-Sha $aside } catch { }
-        if ($asideHash -ne $oldHash) {
-          Step 'unexpected'
-          $kept = $aside
-          try { Move-Plain $aside $stable; $kept = $stable } catch {
-            $other = Join-Path $dir "noted_mcp.unexpected-$([guid]::NewGuid().ToString('N')).exe"
-            try { Move-Plain $aside $other; $kept = $other } catch { }
-          }
-          [void](Remove-Plain $staged)
-          Write-Host "The MCP copy was NOT refreshed: the file at $stable was not the copy that was checked (another program replaced it). It was not deleted or checked as the server; it is now at $kept. Look at it, and run package-windows.ps1 or register-mcp.ps1 again."
-          return $null
+        $c = Rename-McpHold $ctx.G $aside $reOwn
+        if ($c -ne 0) {
+          Remove-Staged $n $hSrc
+          $n = $null
+          Write-Host "The MCP copy was NOT refreshed (the old copy cannot be renamed: error $c); it is kept: $stable"
+          return (Get-Kept)
         }
         Step '5b'
-        # (c) The new copy takes the name.
-        try { Move-Plain $staged $stable } catch {
-          $why = $_.Exception.Message
-          if (Test-Path -LiteralPath $stable) {
-            [void](Remove-Plain $staged)
-            Write-Host "The MCP copy was NOT refreshed (another program put a file at $stable first; it was kept, not checked as the server, and the old copy is beside it as $aside). Existing registrations point at that file. To put the old copy back, move the file at $stable away, then:"
-            Write-Host "  Move-Item -LiteralPath '$(Quote $aside)' -Destination '$(Quote $stable)'"
+        # I5b. The new copy takes the name, through its hold.
+        $c = Rename-McpHold $n 'noted_mcp.exe' $reOwn
+        if ($c -ne 0) {
+          if ($c -eq 183) {
+            Remove-Staged $n $hSrc
+            $n = $null
+            Write-Host "The MCP copy was NOT refreshed (another program put a file at $stable first; it was kept, not checked as the server, and the old copy is beside it as $dir\$aside). Existing registrations point at that file. To put the old copy back, move the file at $stable away, then:"
+            Write-Host "  Move-Item -LiteralPath '$(Quote (Join-Path $dir $aside))' -Destination '$(Quote $stable)'"
             Write-Host 'or run package-windows.ps1 or register-mcp.ps1 again.'
             return $null
           }
-          try {
-            Move-Plain $aside $stable
-            [void](Remove-Plain $staged)
-            Write-Host "The MCP copy was NOT refreshed ($why); the old copy was put back: $stable"
-          } catch {
-            Write-Host "The MCP copy could NOT be put back after a failed refresh ($why). The old copy is kept as $aside. Restore it with:"
-            Write-Host "  Move-Item -LiteralPath '$(Quote $aside)' -Destination '$(Quote $stable)'"
+          # I5c. Anything else: the old copy goes back, without replacing.
+          $back = Rename-McpHold $ctx.G 'noted_mcp.exe' $reOwn
+          Remove-Staged $n $hSrc
+          $n = $null
+          if ($back -eq 0) {
+            Write-Host "The MCP copy was NOT refreshed (the new copy could not be renamed: error $c); the old copy was put back: $stable"
+          } else {
+            Write-Host "The MCP copy could NOT be put back after a failed refresh (error $c). The old copy is kept as $(Join-Path $dir $aside). Restore it with:"
+            Write-Host "  Move-Item -LiteralPath '$(Quote (Join-Path $dir $aside))' -Destination '$(Quote $stable)'"
             Write-Host 'or run package-windows.ps1 or register-mcp.ps1 again.'
           }
-          return (Get-Checked)
+          return (Get-Kept)
         }
         Step '5c'
-        # (d) Held first, then hashed through the handle, so a replacement
-        # after the check cannot happen; one before the hold is a mismatch.
-        $guard = Open-Guard
-        $now = $null
-        if ($guard) { try { $now = Get-GuardSha $guard } catch { } }
-        if ($now -ne $hash) {
-          if ($guard) { $guard.Dispose(); $guard = $null }
-          # Not the bytes that were checked. They are kept (never deleted,
-          # never registered) as noted_mcp.unexpected-<guid>.exe, and the
-          # previous copy goes back to the name; where it cannot, the repair
-          # command is printed.
-          Step 'mismatch'
-          $other = Join-Path $dir "noted_mcp.unexpected-$([guid]::NewGuid().ToString('N')).exe"
-          $moved = $false
-          try { Move-Plain $stable $other; $moved = $true } catch { }
-          $back = $false
-          if ($moved) { try { Move-Plain $aside $stable; $back = $true } catch { } }
-          if ($back) {
-            $again = $null
-            try { $again = Get-Sha $stable } catch { }
-            if ($again -eq $oldHash) {
-              Write-Host "The MCP copy at $stable does not match the new server (another program changed it after it was checked). Those bytes are kept as $other; the previous copy was put back. Look at it, and run package-windows.ps1 or register-mcp.ps1 again."
-              return (Get-Checked)
-            }
-            Write-Host "The MCP copy at $stable does not match the new server; the previous copy was put back but does not match what was moved, so it is not used. The bytes found are kept as $other. Run package-windows.ps1 or register-mcp.ps1 again."
-            return $null
-          }
-          Write-Host "The MCP copy at $stable does not match the new server (another program changed it after it was checked); nothing was deleted, and no path is used."
-          if ($moved) {
-            Write-Host "Those bytes are kept as $other. The previous copy is kept as $aside. Put it back with:"
-            Write-Host "  Move-Item -LiteralPath '$(Quote $aside)' -Destination '$(Quote $stable)'"
-          } else {
-            Write-Host "They could not be moved aside. The previous copy is kept as $aside. Move the file at $stable away, then put the previous copy back with:"
-            Write-Host "  Move-Item -LiteralPath '$(Quote $aside)' -Destination '$(Quote $stable)'"
-          }
-          Write-Host 'or run package-windows.ps1 or register-mcp.ps1 again.'
-          return $null
-        }
+        # The old copy's hold is released; the new one, never released since it
+        # was hashed and probed, is the copy at the name.
+        $ctx.G.Dispose()
+        $ctx.G = $n
+        $n = $null
+        $ctx.Verified = $true
         Step '5d'
       }
     } else {
-      # 4. No copy at all: the new one takes the name. If another program took
-      # it first, that file was not checked, so no path comes back.
+      # No copy at all: the new one takes the name. If another program took it
+      # first, that file was not checked, so no path comes back.
       Step '4'
-      try { Move-Plain $staged $stable } catch {
-        [void](Remove-Plain $staged)
-        Write-Host "The MCP copy could NOT be made at ${stable}: $($_.Exception.Message)"
+      $c = Rename-McpHold $n 'noted_mcp.exe' $reOwn
+      if ($c -ne 0) {
+        Remove-Staged $n $hSrc
+        $n = $null
+        Write-Host "The MCP copy could NOT be made at ${stable}: error $c"
         return $null
       }
+      $ctx.G = $n
+      $n = $null
+      $ctx.Verified = $true
       Step '5c'
     }
 
-    # 6. Sweep: only behind a copy that is the probed server.
-    # The verified copy is held open (readable, not writable, renamable or
-    # deletable by anyone else) from the check to the end of the sweep, so it
-    # cannot be replaced while the old copies are probed and deleted; the path
-    # comes back only if the held file still is the verified one.
-    # (After a swap it is already held, from step (d).)
-    if (-not $guard) { $guard = Open-Guard }
-    try {
-      $current = $null
-      if ($guard) { try { $current = Get-GuardSha $guard } catch { } }
-      if ($current -ne $verified) {
-        Write-Host "The MCP copy at $stable is not the server that was checked; nothing was deleted. Run package-windows.ps1 or register-mcp.ps1 again."
-        return $null
-      }
-      Step 'sweep'
-      foreach ($pattern in $reStaged, $reLegacy) {
-        foreach ($f in @(Get-Entries $pattern)) { [void](Remove-Plain $f.FullName) }
-      }
-      # An aside is deleted only if it answers as the Noted server: a file that
-      # does not was not checked, and may be bytes another program put there.
-      # What a kill left in quarantine goes back to an aside name first.
-      foreach ($f in @(Get-Entries $reGone)) { try { Move-Plain $f.FullName (NewName 'old') } catch { } }
-      foreach ($f in @(Get-Entries $reAside)) {
-        $h0 = $null; try { $h0 = Get-Sha $f.FullName } catch { }
-        $r = Probe $f.FullName
-        $h1 = $null; try { $h1 = Get-Sha $f.FullName } catch { }
-        if (-not ($r.Ok -and $r.Name -ceq 'noted' -and $h0 -and $h0 -eq $h1)) {
-          Write-Host "Kept $($f.FullName): it does not answer as the Noted server, so it is not deleted."
-          continue
-        }
-        Step 'probed'
-        # The file at the name may have changed since the probe, so it is
-        # renamed to a name only this run knows, checked there, and deleted
-        # only if it still is the file that was probed; anything else is kept.
-        $gone = NewName 'gone'
-        try { Move-Plain $f.FullName $gone } catch { Write-Host "Kept $($f.FullName): it could not be renamed to be deleted."; continue }
-        Step 'gone'
-        # Held with no sharing (readable, deletable by this handle only):
-        # what is hashed through the handle is exactly what its delete
-        # removes. A file that cannot be held (a running exe) goes back to an
-        # aside name. Nothing is ever deleted by a handle that was not hashed.
-        $sh = $null
-        try {
-          if (-not ('NotedFileHold' -as [type])) {
-            Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
-public static class NotedFileHold {
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-  static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
-  [DllImport("kernel32.dll", SetLastError = true)]
-  static extern bool SetFileInformationByHandle(SafeFileHandle handle, int infoClass, ref byte info, int size);
-  public static SafeFileHandle Open(string path) { return CreateFileW(path, 0x80000000u | 0x00010000u, 0, IntPtr.Zero, 3, 0x80, IntPtr.Zero); }
-  public static bool Delete(SafeFileHandle handle) { byte on = 1; return SetFileInformationByHandle(handle, 4, ref on, 1); }
-}
-"@
-          }
-          $sh = [NotedFileHold]::Open($gone)
-          if ($sh.IsInvalid) { $sh = $null }
-        } catch { $sh = $null }
-        if (-not $sh) { try { Move-Plain $gone (NewName 'old') } catch { }; continue }
-        $gs = New-Object IO.FileStream($sh, [IO.FileAccess]::Read)
-        $h2 = $null; try { $h2 = Get-GuardSha $gs } catch { }
-        Step 'gone-hashed'
-        if ($h2 -eq $h0) {
-          $deleted = $false
-          try { $deleted = [NotedFileHold]::Delete($sh) } catch { }
-          $gs.Dispose()
-          # A file that is still there (a running exe cannot be deleted) is an aside again.
-          if (Test-Path -LiteralPath $gone) { try { Move-Plain $gone (NewName 'old') } catch { } }
-          continue
-        }
-        # Not the file that was probed: it is kept, never deleted. Renamed to
-        # unexpected-*; where that fails it stays at the private name, which
-        # the next sweep turns into an aside.
-        $gs.Dispose()
-        Step 'mismatch-closed'
-        $other = NewName 'unexpected'
-        try { Move-Plain $gone $other; Write-Host "Kept ${other}: the file at $($f.FullName) was changed after it was checked, so it was not deleted." }
-        catch { Write-Host "Kept ${gone}: the file at $($f.FullName) was changed after it was checked, so it was not deleted; the next install sweeps it." }
-      }
-      Step '6'
-      $after = $null
-      try { $after = Get-GuardSha $guard } catch { }
-      if ($after -ne $verified) {
-        Write-Host "The MCP copy at $stable is not the server that was checked; no path is used. Run package-windows.ps1 or register-mcp.ps1 again."
-        return $null
-      }
-      # The caller registers the path, so the copy stays held until it says so.
-      if ($Status -and $Status.Hold) {
-        if ($Status.Guard) { $Status.Guard.Dispose() }
-        $Status.Guard = $guard
-        $guard = $null
-      }
-    } finally {
-      if ($guard) { $guard.Dispose(); $guard = $null }
-    }
-
+    # K for an unchanged copy (a probe, while held), then the sweep, which
+    # runs in every case that reached here (I6 under G).
+    $kept = Get-Kept
+    if (-not $kept) { return $null }
+    Invoke-Sweep $hSrc
     if ($state -eq 'unchanged') { Write-Host "MCP server $version is up to date: $stable" }
     else { Write-Host "Installed MCP server ${version}: $stable" }
-    return (Get-Result)
+    Hand-Over
+    return $kept
   } catch {
     Write-Host "The MCP server was NOT installed: $($_.Exception.Message)"
-    return (Get-Checked)
+    return $null
   } finally {
-    if ($guard) { $guard.Dispose() }
-    if ($lock) { $lock.Dispose() }
+    # I7. The lock is deleted through its handle; every hold the caller does
+    # not keep is released.
+    if ($n) { $n.Dispose() }
+    if ($ctx.G) { $ctx.G.Dispose() }
+    if ($ownSource) { $ownSource.Dispose() }
+    if ($lock) { if ((Remove-McpHold $lock) -ne 0) { $lock.Dispose() } }
+    if ($folder) { $folder.Dispose() }
   }
 }

@@ -225,6 +225,11 @@ public static class NotedShot {
 
 [NotedShot]::InitDpi()
 
+# A file that is not a program for this machine is never started (Windows
+# would show a "could not be started" dialog).
+. (Join-Path $PSScriptRoot 'mcp-install.ps1')
+$notRunnable = Test-McpRunnableImage $Exe
+if ($notRunnable) { throw "$Exe is not a program this machine can run ($notRunnable); it was not started." }
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $Exe
 $psi.WorkingDirectory = Split-Path $Exe
