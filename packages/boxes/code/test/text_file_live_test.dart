@@ -323,12 +323,14 @@ void main() {
       await t.pump(); // the host is reading C
       h.c.editBox(h.id, a); // back to A, no draft
       h.controllerIn(t).replaceSelection('1'); // before a frame: the guard loads A
+      expect(h.saved.draft, isNull); // the keystroke is dropped, not written
       await t.pump();
       await h.settle(t);
       expect(h.controllerIn(t).text, 'aye');
       await h.type(t, 'Z');
       expect(h.saved.draft, contains('Z'));
       expect(h.saved.draft, contains('aye'));
+      expect(h.saved.draft, isNot(contains('1')));
     });
   });
 

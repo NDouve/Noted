@@ -373,8 +373,10 @@ class _TextFileBoxState extends State<_TextFileBox> {
     _outsideChange(widget.box.data);
     if (widget.editable && !oldWidget.editable) {
       // Writable again (the State survived a read-only spell): a draft of this
-      // install's left meanwhile is saved, as on a first load.
+      // install's left meanwhile is saved, as on a first load. A save the
+      // outside change above already started is not asked for twice.
       widget.module._live[widget.box.boxId] = this;
+      if (_saving) return;
       if (_holdsMyDraft) _wantLoadSave = true;
       _afterLoad();
     }
