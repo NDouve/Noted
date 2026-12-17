@@ -139,4 +139,27 @@ void main() {
     expect(find.textContaining('**loud** and ![y](http://example.invalid/q.png)'), findsOneWidget);
     await finish(tester);
   });
+
+  testWidgets('reviewer-ui: the File to page… picker has a visible Cancel, also when no page allows note boxes', (tester) async {
+    await start(tester);
+    inboxMd().writeAsStringSync('${inboxMd().readAsStringSync()}\n${entry('2026-12-15T09:00:00Z', 'A', 'to file')}');
+    await show(tester);
+    await tester.runAsync(() => tester.tap(find.text('File to page…')));
+    await settle(tester);
+    expect(find.text('Cancel'), findsOneWidget);
+    await tester.runAsync(() => tester.tap(find.text('Cancel')));
+    await settle(tester);
+    expect(find.text('File to page'), findsNothing, reason: 'the picker closed');
+    expect(find.text('Filed'), findsNothing, reason: 'nothing was filed');
+    // No page allows note boxes: the message and the same Cancel.
+    await tester.runAsync(() => nb.setBoxType(pageId, 'noted.note', false));
+    await tester.runAsync(() => tester.tap(find.text('File to page…')));
+    await settle(tester);
+    expect(find.text('No page here allows note boxes.'), findsOneWidget);
+    expect(find.text('Cancel'), findsOneWidget);
+    await tester.runAsync(() => tester.tap(find.text('Cancel')));
+    await settle(tester);
+    expect(find.text('File to page'), findsNothing);
+    await finish(tester);
+  });
 }

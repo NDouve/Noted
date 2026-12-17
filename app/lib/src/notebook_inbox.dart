@@ -1027,7 +1027,7 @@ extension NotebookInbox on Notebook {
   Future<void> _inboxFileLocked(String binderPath, String hash, String pageId, {String by = 'user', AiLinkCode? Function()? check, ({String code, String? stewardId})? owner}) async {
     _stewardWritable(binderPath);
     if (_loc[pageId] != binderPath) throw const NotebookException("That page isn't in this binder.");
-    if (isReadOnlyPage(pageId) || disallowedBoxTypesFor(pageId).contains('noted.note')) {
+    if (isReadOnlyPage(pageId) || !boxTypeAvailabilityFor(pageId, 'noted.note').allowed) {
       throw const NotebookException("That page doesn't allow note boxes.");
     }
     final data = await _inboxReadNow(binderPath);

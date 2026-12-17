@@ -87,7 +87,7 @@ class _InboxPageState extends State<InboxPage> {
     }
     final ok = [
       for (final r in rows)
-        if (!_nb.isReadOnlyPage(r.$1.id) && !_nb.disallowedBoxTypesFor(r.$1.id).contains('noted.note')) r,
+        if (!_nb.isReadOnlyPage(r.$1.id) && _nb.boxTypeAvailabilityFor(r.$1.id, 'noted.note').allowed) r,
     ];
     return showDialog<String>(
       context: context,
@@ -104,6 +104,13 @@ class _InboxPageState extends State<InboxPage> {
                 child: Text(_nb.pageTitleOf(r.$1.id) ?? 'Untitled page', maxLines: 1, overflow: TextOverflow.ellipsis),
               ),
             ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: TextButton(key: const ValueKey('inbox-page-pick-cancel'), onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+            ),
+          ),
         ],
       ),
     );
