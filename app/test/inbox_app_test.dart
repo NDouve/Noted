@@ -334,7 +334,7 @@ void main() {
       '{"format":1,"entries":{"HASH":{"dismissedN":1},"HASH":{"dismissedN":1}}}',
       '{"format":1,"entries":{"HASH":{"dismissedN":1,"dismissedN":1}}}',
     ]) {
-      test('a duplicate key in the member refuses Dismiss and writes nothing: '"$dupShape", () async {
+      test('a duplicate key in the member refuses Dismiss and writes nothing: $dupShape', () async {
         final m = dupShape.replaceAll('HASH', h);
         setMember(m);
         final before = binderFile().readAsStringSync();
@@ -1263,10 +1263,13 @@ void main() {
         await nb.inboxTickForTest();
         expect(nb.inboxData(binderPath)!.items, isEmpty, reason: 'held while locked');
         locked = false;
+        final later = DateTime.now().add(const Duration(seconds: 31));
+        inboxNowForTest = () => later;
         await nb.inboxTickForTest();
-        expect(nb.inboxData(binderPath)!.items.single.boxGone, isTrue, reason: 'the lock cleared: the box is gone, the entry is open');
+        expect(nb.inboxData(binderPath)!.items.single.boxGone, isTrue, reason: 'the lock cleared and the retry is due: the box is gone, the entry is open');
       } finally {
         NotebookSteward.stewardPageReadHookForTest = null;
+        inboxNowForTest = DateTime.now;
       }
     }, skip: Platform.isWindows ? null : 'a sharing violation is a Windows error');
 
@@ -1311,6 +1314,77 @@ void main() {
       await expectLater(nb.inboxFileToPage(binderPath, h, pageId), throwsA(isA<NotebookException>()));
       expect(pageFile(pageId).readAsStringSync(), '{ not a page');
       expect(state().record(h), isNull);
+    });
+  });
+
+  group('ticks do not hammer (coordinator review of R-3, R-4)', () {
+    late DateTime now;
+    late int notifies;
+    late void Function() listener;
+    setUp(() {
+      now = DateTime(2026, 12, 18, 12);
+      inboxNowForTest = () => now;
+      inboxReadCountForTest = 0;
+      notifies = 0;
+      listener = () => notifies++;
+      nb.addListener(listener);
+    });
+    tearDown(() {
+      nb.removeListener(listener);
+      inboxNowForTest = DateTime.now;
+      noFileStampsForTest = false;
+    });
+
+    test('an unstamped file that did not change: no re-read and no notify; a real change refreshes at once', () async {
+      outsideAppend(entry('2026-12-15T09:00:00Z', 'A', 'one'));
+      noFileStampsForTest = true;
+      await refresh();
+      final reads = inboxReadCountForTest;
+      notifies = 0;
+      for (var i = 0; i < 3; i++) {
+        await nb.inboxTickForTest();
+      }
+      expect(inboxReadCountForTest, reads);
+      expect(notifies, 0);
+      outsideAppend(entry('2026-12-15T10:00:00Z', 'B', 'two'));
+      await nb.inboxTickForTest();
+      expect(nb.inboxData(binderPath)!.items, hasLength(2));
+    });
+
+    test('an inconclusive read is retried after 30 s, then 60 s, and a real change reads at once', () async {
+      outsideAppend(entry('2026-12-15T09:00:00Z', 'A', 'one'));
+      await refresh();
+      debugMarkDataless(inboxFile().path);
+      nb.askDownload = (p) async => null;
+      try {
+        await refresh();
+        expect(nb.inboxData(binderPath)!.inconclusive, isTrue);
+        var reads = inboxReadCountForTest;
+        notifies = 0;
+        now = now.add(const Duration(seconds: 29));
+        await nb.inboxTickForTest();
+        await nb.inboxTickForTest();
+        expect(inboxReadCountForTest, reads, reason: 'inside the backoff');
+        expect(notifies, 0);
+        now = now.add(const Duration(seconds: 2));
+        await nb.inboxTickForTest();
+        expect(inboxReadCountForTest, reads + 1, reason: 'one retry after 30 s');
+        expect(notifies, 0, reason: 'the same data is not announced again');
+        reads = inboxReadCountForTest;
+        now = now.add(const Duration(seconds: 31));
+        await nb.inboxTickForTest();
+        expect(inboxReadCountForTest, reads, reason: 'the delay doubled to 60 s');
+        now = now.add(const Duration(seconds: 30));
+        await nb.inboxTickForTest();
+        expect(inboxReadCountForTest, reads + 1);
+      } finally {
+        debugUnmarkDataless(inboxFile().path);
+        nb.askDownload = null;
+      }
+      final reads = inboxReadCountForTest;
+      await nb.inboxTickForTest();
+      expect(inboxReadCountForTest, reads + 1, reason: 'the file is back: a real change, read at once');
+      expect(nb.inboxData(binderPath)!.inconclusive, isFalse);
     });
   });
 }

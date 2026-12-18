@@ -12386,6 +12386,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // stamps), and the running job's tail.
   final Map<String, InboxPageData> _inboxData = {};
   final Map<String, String> _inboxSeen = {};
+  final Map<String, ({DateTime at, Duration delay})> _inboxRetry = {};
   final Map<String, Future<void>> _inboxQueue = {};
 
   /// A seam for tests: called with a step's name between two writes of a filing

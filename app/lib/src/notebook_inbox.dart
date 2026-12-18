@@ -19,6 +19,16 @@ part of 'notebook.dart';
 /// running (here or on another device sharing the folder): step 1 leaves it.
 const Duration inboxLiveTempAge = Duration(minutes: 10);
 
+/// The first and the longest wait before an inconclusive or unstamped inbox read
+/// is tried again by a tick (doubling); a changed file or a user open reads at
+/// once.
+const Duration inboxRetryFirst = Duration(seconds: 30);
+const Duration inboxRetryLongest = Duration(minutes: 5);
+
+/// Test seams: the clock the retry schedule uses, and the count of reads.
+DateTime Function() inboxNowForTest = DateTime.now;
+int inboxReadCountForTest = 0;
+
 /// What Dismiss and File say when the binder file's `inboxState` is from a
 /// newer Noted.
 const String inboxStateNewerText =
@@ -116,6 +126,32 @@ final class InboxPageData {
   /// Whether the next automatic read must read again whatever the stamps say.
   bool get retry => inconclusive || busy != null;
 
+  /// Whether [other] shows what this shows (and retries as this does): a read
+  /// that finds the same is not announced again.
+  bool sameShownAs(InboxPageData other) =>
+      _shownKey() == other._shownKey();
+
+  String _shownKey() => jsonEncode([
+    [
+      for (final i in items)
+        [i.hash, i.count, i.covered, i.boxGone, [for (final t in i.filed) t.toJson()]],
+    ],
+    filedTotal,
+    dismissedTotal,
+    notice,
+    problems,
+    exists,
+    headerless,
+    newerFormat,
+    refusal,
+    busy,
+    writable,
+    canCreate,
+    canAdopt,
+    inconclusive,
+    targetPages.toList()..sort(),
+  ]);
+
   /// It has no header and isn't adopted: the page offers "Use Inbox.md as the
   /// inbox".
   final bool headerless;
@@ -177,19 +213,35 @@ extension NotebookInbox on Notebook {
           binderPath,
           before?.targetPages ?? const {},
         );
+        final now = inboxNowForTest();
+        final unstamped = seen.contains('=unstamped');
         if (onlyIfChanged &&
             before != null &&
-            !before.retry &&
             seen == _inboxSeen[binderPath]) {
-          return before;
+          // Nothing changed. A read that was inconclusive (or can't be judged
+          // by stamps) is tried again only on its schedule.
+          final wait = _inboxRetry[binderPath];
+          if (!before.retry && !unstamped) return before;
+          if (wait != null && now.isBefore(wait.at)) return before;
         }
+        final changed = seen != _inboxSeen[binderPath];
         final data = await _inboxReadNow(binderPath);
+        final same = before != null && before.sameShownAs(data);
         if (_inboxBinderId(binderPath) == id && !_disposed) {
-          _inboxData[binderPath] = data;
+          if (data.retry || unstamped) {
+            final last = _inboxRetry[binderPath]?.delay;
+            final delay = (onlyIfChanged && !changed && last != null)
+                ? (last * 2 > inboxRetryLongest ? inboxRetryLongest : last * 2)
+                : inboxRetryFirst;
+            _inboxRetry[binderPath] = (at: now.add(delay), delay: delay);
+          } else {
+            _inboxRetry.remove(binderPath);
+          }
+          if (!same) _inboxData[binderPath] = data;
           _inboxSeen[binderPath] = seen;
-          notifyListeners();
+          if (!same) notifyListeners();
         }
-        return data;
+        return same ? before : data;
       });
     } on NotebookException catch (e) {
       return InboxPageData(busy: e.message);
@@ -202,26 +254,28 @@ extension NotebookInbox on Notebook {
   void _inboxForget(String path) {
     _inboxData.remove(path);
     _inboxSeen.remove(path);
+    _inboxRetry.remove(path);
     _inboxQueue.remove(path);
   }
 
   // What the page data depends on, by file stamps (no reads): `Inbox.md`, its
   // stub, the binder file and its copies, and the pages of every target of every
   // record in the merged state.
-  static int _inboxNonce = 0;
-
   String _inboxSignature(String binderPath, Set<String> targetPages) {
     final parts = <String>[];
     String stamp(String path) {
       final s = fileStamp(path);
       if (s != null) return '${s.size}:${s.modifiedNs}:${s.fileId}';
-      // A null stamp means "missing" or "can't be stamped": for a file that is
-      // there, only a read can say, so this signature never equals another.
-      final gone =
-          FileSystemEntity.typeSync(path, followLinks: false) ==
-          FileSystemEntityType.notFound;
-      if (gone) return '-';
-      return 'unstamped:${_inboxNonce++}';
+      // No stamp (a file system that gives no file id, a missing file): size and
+      // modified time stand in for it; a file that can't even be stat'ed is
+      // "unstamped" (only a read can say, on the retry schedule).
+      try {
+        final st = File(path).statSync();
+        if (st.type == FileSystemEntityType.notFound) return '-';
+        return 'stat:${st.size}:${st.modified.microsecondsSinceEpoch}';
+      } on FileSystemException {
+        return '=unstamped';
+      }
     }
 
     try {
@@ -456,6 +510,7 @@ extension NotebookInbox on Notebook {
   }
 
   Future<InboxPageData> _inboxReadNow(String binderPath) async {
+    inboxReadCountForTest++;
     final s = _binders[binderPath];
     if (s == null || !s.available) {
       return const InboxPageData(busy: 'That binder is not available.');
