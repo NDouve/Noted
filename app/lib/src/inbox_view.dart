@@ -343,7 +343,7 @@ class _InboxPageState extends State<InboxPage> {
     if (inbox == null) return const [];
     final open = [
       for (final x in inbox.data.entries)
-        if (x.status == 'open') x,
+        if (x.isOpenAt(DateTime.now())) x,
     ];
     if (open.isEmpty) return const [];
     return [

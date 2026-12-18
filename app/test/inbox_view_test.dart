@@ -276,4 +276,14 @@ void main() {
     expect(find.byKey(ValueKey('inbox-page-pick-$pageId')), findsOneWidget);
     expect(find.byKey(ValueKey('inbox-page-pick-$second')), findsNothing);
   });
+
+  testWidgets('a deferred steward entry is not listed on the Inbox page (as the badge does not count it)', (t) async {
+    await stewardEntry(t);
+    final id = nb.stewardViewOf(binderPath)!.inbox!.data.entries.single.id;
+    await io(t, () => nb.deferStewardEntry(binderPath, id, DateTime.now().add(const Duration(hours: 2))));
+    await show(t);
+    expect(find.byKey(ValueKey('steward-entry-$id')), findsNothing);
+    expect(find.byKey(const ValueKey('inbox-steward')), findsNothing);
+    expect(nb.stewardBadgeOf(binderPath).count, 0);
+  });
 }
