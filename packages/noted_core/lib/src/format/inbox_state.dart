@@ -426,7 +426,11 @@ final class InboxState {
       final mine = entries[e.key];
       entries[e.key] = mine == null ? e.value : mine.merge(e.value);
     }
-    final idFirst = identifiedAt != null && (o.identifiedAt == null || identifiedAt!.compareTo(o.identifiedAt!) <= 0);
+    // An explicit adoption (the user's choice) outranks an identification of any
+    // other kind in any copy, so a stale copy never undoes it; otherwise, and
+    // between two of a kind, the earlier stamp.
+    final mineRank = adopted ? 0 : 1, theirRank = o.adopted ? 0 : 1;
+    final idFirst = identifiedAt != null && (o.identifiedAt == null || (mineRank != theirRank ? mineRank < theirRank : identifiedAt!.compareTo(o.identifiedAt!) <= 0));
     return InboxState(
       format: format > o.format ? format : o.format,
       created: _earlier(created, o.created),
@@ -483,7 +487,6 @@ extension BinderInboxState on Binder {
     }
   }
 
-  /// A copy whose member is [state]; the file's other members keep their bytes.
   /// A copy whose member is the on-disk member with [after]'s changes spliced in
   /// ([InboxState.spliceInto]): untouched values keep their bytes.
   Binder withInboxStateChange(InboxState after) =>

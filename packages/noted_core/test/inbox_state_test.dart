@@ -268,4 +268,23 @@ void main() {
       expect(decoded, {'format': 1, 'created': 'c', 'identified': {'at': 'i', 'by': 'header'}, 'entries': {}});
     });
   });
+
+  group('identification in a union (Codex R-7)', () {
+    InboxState ident(String by, String at) => InboxState.empty.copyWith(identifiedBy: by, identifiedAt: at);
+
+    test('an explicit adoption wins over an earlier identification, in either order', () {
+      final adopted = ident('adopted', '2026-12-10T00:00:00Z');
+      final header = ident('header', '2026-12-01T00:00:00Z');
+      for (final u in [adopted.merge(header), header.merge(adopted), InboxState.union([header, adopted]), InboxState.union([adopted, header])]) {
+        expect(u.identifiedBy, 'adopted');
+        expect(u.identifiedAt, '2026-12-10T00:00:00Z');
+        expect(u.adopted, isTrue);
+      }
+    });
+
+    test('two adoptions, or two header identifications, still take the earlier', () {
+      expect(ident('adopted', 'b').merge(ident('adopted', 'a')).identifiedAt, 'a');
+      expect(ident('header', 'b').merge(ident('header', 'a')).identifiedAt, 'a');
+    });
+  });
 }
