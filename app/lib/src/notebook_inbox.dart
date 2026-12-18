@@ -774,7 +774,7 @@ extension NotebookInbox on Notebook {
 
   String _inboxNowIso() => now().toUtc().toIso8601String();
 
-  void _inboxSeam(String step) => inboxSeamForTest?.call(step);
+  Future<void> _inboxSeam(String step) async => await inboxSeamForTest?.call(step);
 
   // Refuses before anything is written when the binder file's state can't take a
   // write (a box with no record is avoided by asking first).
@@ -859,7 +859,7 @@ extension NotebookInbox on Notebook {
         }
         _inboxAlive();
         await tmp.writeAsBytes(bytes, flush: true);
-        _inboxSeam('create-temp-written');
+        await _inboxSeam('create-temp-written');
         // 3. Published only when nothing is at the name; the result is checked. A
         // temp that is gone is a lost publish (another writer removed it), not a
         // crash; any other failure says why.
@@ -886,7 +886,7 @@ extension NotebookInbox on Notebook {
         "Inbox.md couldn't be created: ${e.osError?.message ?? e.message}",
       );
     }
-    _inboxSeam('create-published');
+    await _inboxSeam('create-published');
     // 5. The state write follows a published file only: another writer's file
     // that won, headed or not, is shown as it is.
     if (published) {
@@ -983,7 +983,7 @@ extension NotebookInbox on Notebook {
         "That page can't be read now, so nothing was filed: ${e is StorageBusy ? 'it is busy or not downloaded' : (e.osError?.message ?? e.message)}",
       );
     }
-    _inboxSeam('box-written');
+    await _inboxSeam('box-written');
     // 3. Re-read the page.
     final there = await _inboxBoxState(binderPath, pageId, hash);
     // 4. Box present: the state write. Absent or busy: nothing.

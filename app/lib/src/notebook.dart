@@ -12390,9 +12390,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<String, Future<void>> _inboxQueue = {};
 
   /// A seam for tests: called with a step's name between two writes of a filing
-  /// or a create; it may throw to stop there.
+  /// or a create; it may throw to stop there, or be async (the step waits for it).
   @visibleForTesting
-  void Function(String step)? inboxSeamForTest;
+  FutureOr<void> Function(String step)? inboxSeamForTest;
 
   /// Where Create Inbox.md draws its temp's random name from (a test seeds it).
   @visibleForTesting

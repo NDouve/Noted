@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async' show FutureOr;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -49,7 +50,7 @@ void main() {
   late String binderPath;
   late String pageId;
 
-  Future<Notebook> make(Directory dataDir, {List<String> readOnlyRoots = const []}) async {
+  Future<Notebook> make(Directory dataDir, {List<String> readOnlyRoots = const [], bool recovery = false}) async {
     final n = Notebook(
       PageStore(await Directory('${dataDir.path}/pages').create()),
       buildModules(aiAccess: service),
@@ -58,6 +59,7 @@ void main() {
       aiAccess: service,
       deviceName: dataDir.path.split(RegExp(r'[\\/]')).last,
       readOnlyRoots: readOnlyRoots,
+      recoveryDirectory: recovery ? await Directory('${dataDir.path}/recovery').create() : null,
     );
     n.aiApprover = (r) async => true;
     return n;
@@ -979,15 +981,15 @@ void main() {
       await refresh();
     });
 
-    Future<void> fileDuring(void Function() action, {bool elsewhere = false}) async {
+    Future<void> fileDuring(FutureOr<void> Function() action, {bool elsewhere = false}) async {
       if (elsewhere) {
         await nb.open(await nb.createPage(binderPath: binderPath));
         await nb.flush();
       }
-      nb.inboxSeamForTest = (s) {
+      nb.inboxSeamForTest = (s) async {
         if (s == 'box-written') {
           nb.inboxSeamForTest = null;
-          action();
+          await action();
         }
       };
       try {
@@ -1020,24 +1022,36 @@ void main() {
       await thenFileAgainOnce();
     });
 
-    // Guard: no code change makes this fail (the behaviour is what the design says; it pins it).
-    test('page renamed, moved in the tree or opened elsewhere (Rename page, Move page in tree, Open binder/page): the filing holds', () async {
-      await fileDuring(() {
-        final f = pageFile(pageId);
-        final p = readPage(f.readAsStringSync());
-        f.writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Renamed'))));
-      });
+    test('page renamed through Noted (Rename page) at the seam: the filing holds', () async {
+      await fileDuring(() async => nb.rename(pageId, 'Renamed'));
+      expect(nb.treeOfPage(pageId)[pageId]?.title, 'Renamed');
       expect((await refresh()).items, isEmpty);
       expect(boxesOf(h), 1);
+      expect(state().record(h)!.filedN, 1);
+    });
+
+    test('page moved in the tree through Noted (Move page in tree) at the seam: the filing holds', () async {
+      final parent = await nb.createPage(binderPath: binderPath);
+      await nb.flush();
+      await fileDuring(() async => expect(await nb.move(pageId, parentId: parent), isTrue));
+      expect(nb.treeOfPage(pageId).parentIdOf(pageId), parent, reason: 'the move really happened');
+      expect((await refresh()).items, isEmpty);
+      expect(boxesOf(h), 1);
+      expect(state().record(h)!.filedN, 1);
+    });
+
+    test('the page opened in the editor during the publication (Open page at the seam): the filing holds', () async {
+      await fileDuring(() async => nb.open(pageId));
+      expect(nb.current?.page.id, pageId, reason: 'the editor opened it');
+      expect((await refresh()).items, isEmpty);
+      expect(boxesOf(h), 1);
+      expect(state().record(h)!.filedN, 1);
     });
 
     test('page moved across binders at the seam: this binder writes no record and shows the entry open; the other binder gets none', () async {
       final other = await Directory('${root.path}/Other').create();
       final b2 = (await nb.addBinder(other.path)).path;
-      await fileDuring(() {
-        pageFile(pageId).copySync('${other.path}$sep$pageId.canvas');
-        pageFile(pageId).deleteSync();
-      }, elsewhere: true);
+      await fileDuring(() async => expect(await nb.moveToLocation(pageId, binderPath: b2), isTrue), elsewhere: true);
       expect(state().record(h), isNull);
       expect((await item(h)).openCount, 1);
       expect(Binder.parse(binderFile(b2).readAsStringSync()).inboxState.entries, isEmpty);
@@ -1053,21 +1067,34 @@ void main() {
       expect(readPage(File('$to$sep$pageId.canvas').readAsStringSync()).nodes.whereType<BoxRecord>().where((b) => b.toRaw().text.contains(inboxEntryId(h))), hasLength(1));
     });
 
-    // Guard: no code change makes this fail (the behaviour is what the design says; it pins it).
-    test('a steward write to the page at the seam: the box and the steward\'s change both stay', () async {
-      await fileDuring(() {
-        final f = pageFile(pageId);
-        final p = readPage(f.readAsStringSync());
-        f.writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Steward title'))));
+    test('a steward write to the page at the seam, through the steward path: the box and the steward\'s change both stay', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      await nb.setBinderAiAccess(binderPath, AiAccess.open);
+      await fileDuring(() async {
+        final r = await nb.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: 'rename_page', args: {'page_id': pageId, 'title': 'Steward title'}));
+        expect(r.ok, isTrue, reason: '$r');
       });
       expect(boxesOf(h), 1);
       expect(readPage(pageFile(pageId).readAsStringSync()).meta.title, 'Steward title');
+      expect(state().record(h)!.filedN, 1);
     });
 
-    test('an older copy of the page arrives by sync (Sync older copy; Recovery replay of a base without the box): entry open, filing again makes one box', () async {
-      final older = pageFile(pageId).readAsBytesSync();
+    test('an older copy of the page arrives by sync, and recovery replays a base without the box: entry open, filing again makes one box', () async {
+      await nb.flush();
+      nb.dispose();
+      nb = await make(data, recovery: true);
+      await nb.load();
+      await refresh();
+      final olderText = pageFile(pageId).readAsStringSync();
       await fileDuring(() {});
-      pageFile(pageId).writeAsBytesSync(older);
+      expect(boxesOf(h), 1);
+      pageFile(pageId).writeAsStringSync(olderText);
+      await nb.checkFolders();
+      final store = nb.recoveryStoreForTest!;
+      await store.write(folder: binderPath, page: readPage(olderText), baseText: olderText, time: DateTime.now());
+      expect(store.indexEntries.where((e) => e.pageId == pageId), isNotEmpty, reason: 'recovery holds the older base');
+      await nb.recoverNowForTest();
+      expect(store.indexEntries.where((e) => e.pageId == pageId && !store.isLanded(e.gen)), isEmpty, reason: 'the replay ran and retired the entry');
       expect((await item(h)).boxGone, isTrue);
       await thenFileAgainOnce();
     });
