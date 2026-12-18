@@ -333,6 +333,7 @@ void main() {
     for (final dupShape in [
       '{"format":1,"entries":{"HASH":{"dismissedN":1},"HASH":{"dismissedN":1}}}',
       '{"format":1,"entries":{"HASH":{"dismissedN":1,"dismissedN":1}}}',
+      '{"format":1,"identified":{"by":"header","by":"header"},"entries":{}}',
     ]) {
       test('a duplicate key in the member refuses Dismiss and writes nothing: $dupShape', () async {
         final m = dupShape.replaceAll('HASH', h);

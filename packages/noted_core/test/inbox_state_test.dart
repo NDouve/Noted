@@ -296,6 +296,8 @@ void main() {
         '{"format":1,"entries":{},"entries":{}}',
         '{"format":1,"entries":{"h":{"dismissedN":1},"h":{"dismissedN":1}}}',
         '{"format":1,"entries":{"h":{"dismissedN":1,"dismissedN":2}}}',
+        '{"format":1,"identified":{"by":"header","by":"header"}}',
+        '{"format":1,"identified":{"at":"a","at":"b"},"entries":{}}',
       ]) {
         expect(withMember(m).inboxStateUnreadable, isTrue, reason: m);
       }

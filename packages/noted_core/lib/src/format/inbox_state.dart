@@ -496,6 +496,9 @@ extension BinderInboxState on Binder {
     }
 
     if (dup(member)) return true;
+    // `identified` is spliced into as well.
+    final id = RawObject.parse(member)['identified'];
+    if (id != null && id.isObject && dup(id.text)) return true;
     final o = RawObject.parse(member);
     final es = o['entries'];
     if (es == null || !es.isObject) return false;
