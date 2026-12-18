@@ -55,7 +55,7 @@ skipped or loosened.
   removes or renews it at each finish (a renewal sets a new `addedRun` and
   `expires`).
 - Never covered (the check rejects the entry): `delete_sites_test`,
-  `stored_reads_test`, `invariant_test`, `version_gate*_test`,
+  `write_sites_test`, `stored_reads_test`, `invariant_test`, `version_gate*_test`,
   `recovery_store*_test`, `*codec*_test`, `disallowed*_test` and
   `page_merge*_test` (the codec guard tests for invariant 2), `*_source_test`.
 

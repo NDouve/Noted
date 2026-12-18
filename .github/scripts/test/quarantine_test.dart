@@ -265,6 +265,7 @@ void main() {
   // forbidden entries
   for (final f in [
     'app/test/delete_sites_test.dart',
+    'app/test/write_sites_test.dart',
     'app/test/stored_reads_test.dart',
     'packages/noted_mcp/test/invariant_test.dart',
     'packages/noted_mcp/test/version_gate_test.dart',
