@@ -400,7 +400,7 @@ public static class NotedHeldFile {
     // started while held; the first rename or delete through the hold gives it
     // DELETE access (EnsureActing), checked to be the same file with the same
     // bytes. Any other file is held with DELETE access at once, sharing nothing.
-    SafeFileHandle h = CreateFileW(path, exe ? GENERIC_READ : (GENERIC_READ | DELETE), SHARE_READ | SHARE_WRITE | SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FLAG_REPARSE, IntPtr.Zero);
+    SafeFileHandle h = CreateFileW(path, exe ? GENERIC_READ : (GENERIC_READ | DELETE), exe ? SHARE_READ : 0, IntPtr.Zero, OPEN_EXISTING, FLAG_REPARSE, IntPtr.Zero);
     if (h.IsInvalid) throw Last();
     try {
       ByHandleInfo info = Info(h);
@@ -562,7 +562,7 @@ public static class NotedHeldFile {
 # Add-Type is not allowed, as in Constrained Language Mode: the installer never
 # falls back to acting by path.
 function Initialize-NotedHeldFile {
-  if ($false) {
+  if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
     throw "this PowerShell session is in $($ExecutionContext.SessionState.LanguageMode) mode, which does not allow the file handles the installer works through"
   }
   if ('NotedHeldFile' -as [type]) { return }
