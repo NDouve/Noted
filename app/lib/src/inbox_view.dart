@@ -526,7 +526,12 @@ class _InboxPageState extends State<InboxPage> {
   // Defer, Mark handled); `readOnly` is the binder's real read-only state.
   List<Widget> _stewardSection(BuildContext context) {
     final view = _nb.stewardViewOf(_path);
-    final inbox = view?.inbox;
+    // A view read from another binder (one replaced at this path) is not shown.
+    final s = _nb.binders.where((b) => b.path == _path).firstOrNull;
+    final current = s?.saved?.id ?? s?.binder?.id;
+    final inbox = view != null && current != null && view.binderId == current
+        ? view.inbox
+        : null;
     if (inbox == null) return const [];
     final open = [
       for (final x in inbox.data.entries)

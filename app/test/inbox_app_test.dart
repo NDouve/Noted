@@ -965,6 +965,34 @@ void main() {
       expect(boxesOf(h), 1);
     });
 
+    test('RV-4: a steward view read in flight when the binder is replaced at the same path is not stored under the new binder', () async {
+      final oldId = Binder.parse(binderFile().readAsStringSync()).id;
+      final gate = Completer<void>();
+      final reading = Completer<void>();
+      var reads = 0;
+      NotebookSteward.stewardPageReadHookForTest = (phase) {
+        // The binder file is read first (the old id); the next read is held.
+        if (phase != 'reading' || ++reads != 2) return null;
+        reading.complete();
+        return gate.future;
+      };
+      try {
+        final inflight = nb.stewardView(binderPath, settle: false);
+        await reading.future;
+        await nb.removeBinder(binderPath);
+        Directory(binderPath).deleteSync(recursive: true);
+        Directory(binderPath).createSync();
+        await nb.addBinder(binderPath);
+        expect(Binder.parse(binderFile().readAsStringSync()).id, isNot(oldId), reason: 'a different binder is at the path');
+        gate.complete();
+        await inflight;
+      } finally {
+        NotebookSteward.stewardPageReadHookForTest = null;
+        if (!gate.isCompleted) gate.complete();
+      }
+      expect(nb.stewardViewOf(binderPath)?.binderId, isNot(oldId), reason: 'the old binder\'s reading is dropped');
+    });
+
     test('a job for a binder that is not listed ends with "That binder is not available."', () async {
       await expectLater(nb.inboxDismiss('${root.path}${sep}nowhere', 'x'), throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'That binder is not available.')));
     });

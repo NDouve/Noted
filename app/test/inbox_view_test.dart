@@ -434,6 +434,30 @@ void main() {
     expect(find.byKey(ValueKey('steward-entry-$stewardId')), findsOneWidget, reason: 'the steward section follows the binder to its new path');
   });
 
+  testWidgets('RV-4: a steward view that belongs to another binder is not shown', (t) async {
+    await stewardEntry(t);
+    final own = nb.stewardViewOf(binderPath)!;
+    final id = own.inbox!.data.entries.single.id;
+    nb.putStewardViewForTest(
+      binderPath,
+      StewardView(binderPath: binderPath, binderId: 'another-binder', effective: own.effective, settings: own.settings, inbox: own.inbox, inboxes: own.inboxes),
+    );
+    t.view.physicalSize = const Size(1000, 3000);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    // The page's own read of the right view is real IO and has not come back
+    // after one frame: what is shown is the wrong view, or nothing.
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: InboxPage(notebook: nb, binderPath: binderPath))));
+    expect(find.byKey(ValueKey('steward-entry-$id')), findsNothing, reason: 'the view was read from another binder');
+    addTearDown(() async {
+      await t.pumpWidget(const SizedBox());
+      await t.runAsync(() => settleNotebooks(notebooks: [nb]));
+    });
+    // The page asked for the right view (the one it holds is another binder's).
+    await settle(t);
+    expect(find.byKey(ValueKey('steward-entry-$id')), findsOneWidget, reason: 'its own view is shown once read');
+  });
+
   testWidgets('R-8 (round 2): a completed action reads the inbox twice (its check and its refresh), not three times', (t) async {
     final a = entry('2026-12-15T09:00:00Z', 'A', 'x');
     writeInbox([a]);
