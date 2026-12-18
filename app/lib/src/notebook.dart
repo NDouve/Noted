@@ -2808,7 +2808,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// its copies merged and its recovery replayed; `adopted`
   /// after the binder file of a listed folder was taken over; `root-list` before
   /// a root is listed (throw to make that fail); `claimed`
-  /// in a template's creation after its binder file was written; `settings-read`
+  /// in a template's creation after its binder file was written; `made` after
+  /// New binder (and New binder from template) has made its folder, before
+  /// anything is written in it; `pages-written` in a template's creation after
+  /// its pages were written, before its files are copied; `settings-read`
   /// before every read of `binders.json`: throw a [FileSystemException] to make
   /// it fail as a lock; `load-open` before each listed binder is opened by load;
   /// `settings-loaded` once the load has succeeded and settled the hold, before
@@ -9267,6 +9270,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<BinderSection> createBinder({String name = 'New binder'}) async {
     _refuseWhileHeld();
     final path = await _newBinderFolder(name);
+    await _binderSeam('made', path);
     try {
       return _showNewBinder(await addBinder(path));
     } on StorageBusy {
@@ -9284,6 +9288,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<BinderSection> createBinderFromTemplateInDefault(NotedTemplate template) async {
     _refuseWhileHeld();
     final path = await _newBinderFolder(template.name);
+    await _binderSeam('made', path);
     try {
       return _showNewBinder(await createBinderFromTemplate(template, path, openCover: false));
     } on Object {
@@ -9317,6 +9322,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// folder the user chose is never created: a missing one throws a
   /// [NotebookException].
   Future<String> _newBinderFolder(String name) async {
+    return _newBinderFolderInTurn(name);
+  }
+
+  /// Test seam: called with the folder path just before a new binder's folder
+  /// is made, after its name was found free.
+  @visibleForTesting
+  Future<void> Function(String path)? beforeCreateFolder;
+
+  Future<String> _newBinderFolderInTurn(String name) async {
     final root = defaultBinderFolderPath;
     if (_pullOnly(root)) throw NotebookException(pullOnlyMessageFor(root));
     _assertTested(root);
@@ -9338,6 +9352,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             await FileSystemEntity.type(path) != FileSystemEntityType.notFound) {
           continue;
         }
+        await beforeCreateFolder?.call(path);
         await createFolderCoordinated(Directory(path), recursive: false);
         // A bookmark of its own, on record before binders.json lists the binder (R5.3).
         await icloud?.bookmarkCreated(path);
@@ -10675,6 +10690,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         written.add(p);
       }
+      await _binderSeam('pages-written', path);
       // Binder templates are app-wide; their pages' images and files follow
       // the new page ids.
       final templates = appTemplatesDirectory;
