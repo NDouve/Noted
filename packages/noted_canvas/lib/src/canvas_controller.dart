@@ -101,8 +101,8 @@ class CanvasController extends ChangeNotifier {
 
   final Map<String, Set<RawJson>> _placedFrom = {};
 
-  /// The recorded versions Place both took out of a box (box id → their raw
-  /// nodes), kept like [carriers]: a save between Place both and a delete of the
+  /// The recorded elements Place both took out of a box (box id → their raw
+  /// `conflicts` elements), kept like [carriers]: a save between Place both and a delete of the
   /// original has already lost them from the box's records. Host only.
   Map<String, Set<RawJson>> get placedFrom => _placedFrom;
 
@@ -1035,7 +1035,7 @@ class CanvasController extends ChangeNotifier {
     final picked = conflict ?? (box.conflicts.isEmpty ? null : box.conflicts.first);
     final recorded = picked?.node;
     if (recorded != null) {
-      (_placedFrom[id] ??= {}).add(recorded);
+      (_placedFrom[id] ??= {}).add(picked!.raw); // the element as recorded
       for (final n in next.nodes) {
         if (!known.contains(n.id)) (_carriers[n.id] ??= {}).add(recorded);
       }

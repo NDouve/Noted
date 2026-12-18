@@ -787,7 +787,10 @@ void main() {
       final bV = noteBox('theirs B', at: const Bounds(10, 900, 200, 40));
       final preMerge = await mergedNeither([BoxConflict.other(node: bV.toRaw(), at: 1)]);
       final c = nb.current!;
+      final element = recorded(c, bV).raw;
       c.resolveKeepBoth(baseBox.id, conflict: recorded(c, bV));
+      // RV2-5: the controller keeps the element as it was recorded, not only its node.
+      expect(c.placedFrom[baseBox.id], {element});
       await nb.flush(); // the autosave advances the base: A no longer records B
       c.delete(baseBox.id);
       await nb.flush();

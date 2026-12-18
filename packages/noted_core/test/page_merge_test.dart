@@ -693,6 +693,9 @@ void _sameRevTests() {
       final fields = [for (final n in r.nodes.whereType<BoxRecord>()) n.noted['conflicts']?.text];
       expect(fields, containsAll([field.text, field2.text]), reason: 'neither field is dropped');
       expect((r.node('a')! as BoxRecord).noted['conflicts']!.text, field.text);
+      // VR-5: the losing version is kept whole once, not a second time as a record.
+      expect(r.nodes.whereType<BoxRecord>().where((n) => n.id != 'a' && dataOf(n) == 'theirs'), hasLength(1));
+      expect(r.nodes.length, 2, reason: 'the box and exactly one box beside it');
     });
 
     test('RB-3: an opaque field on the side that did not change meets the other side\'s versions: the field stays', () {
@@ -701,9 +704,43 @@ void _sameRevTests() {
         BoxConflict.other(node: edit(box('a', 'test.plain', 'one'), 'other').toRaw(), at: 3).raw,
       ]);
       final r = readPage(writePage(merge(pageOf([base0]), pageOf([withB]), pageOf([base0])).page));
+      // Mine changed the field (an array), theirs is the base's opaque field: mine
+      // is chosen as it stands, nothing is filtered, and the base's field is not
+      // a change to keep.
       final shown = r.node('a')! as BoxRecord;
-      expect(shown.noted['conflicts']!.text, field.text);
-      expect(r.nodes.whereType<BoxRecord>().where((n) => n.id != 'a' && dataOf(n) == 'other'), isNotEmpty, reason: 'the readable version goes beside');
+      expect(conflictEntries(shown), hasLength(1), reason: 'the array is kept as it was');
+      expect(r.nodes.length, 1);
+    });
+
+    // VR-1 (verification R-1, reviewer B1): an unreadable element in one side's
+    // array meets the other side's opaque field: the displaced side's whole box
+    // is kept beside, raw, so neither is lost, in both directions.
+    test('VR-1: unreadable content in an array against an opaque field on the other side is kept whole', () {
+      final future = RawJson.trusted('{"future":1}');
+      final b0 = box('a', 'test.plain', 'one');
+      final withElem = withConflictEntries(edit(b0, 'array'), [future]);
+      final opaque = rawField(edit(b0, 'opaque'), field);
+      for (final (mine, theirs) in [(withElem, opaque), (opaque, withElem)]) {
+        final r = readPage(writePage(merge(pageOf([b0]), pageOf([mine]), pageOf([theirs])).page));
+        final texts = [for (final n in r.nodes.whereType<BoxRecord>()) rawConflictsField(n)?.text];
+        expect(texts, contains(field.text), reason: 'the opaque field survives as an object');
+        expect([for (final n in r.nodes.whereType<BoxRecord>()) ...conflictEntries(n).map((e) => e.text)], contains(future.text), reason: 'the unreadable element survives');
+        expect(r.nodes.whereType<BoxRecord>().where((n) => n.id != 'a'), hasLength(1), reason: 'one whole box beside');
+      }
+    });
+
+    // R-7 (deferred, with its test): a delete against an edit of a box holding an
+    // opaque field keeps the edited box, its field untouched.
+    test('R-7: delete against an edit of a box with an opaque conflicts field keeps the edited box', () {
+      final base0 = rawField(box('a', 'test.plain', 'one'), field);
+      final edited = rawField(edit(box('a', 'test.plain', 'one'), 'edited'), field);
+      for (final (mine, theirs) in [(pageOf([edited]), pageOf([])), (pageOf([]), pageOf([edited]))]) {
+        final r = readPage(writePage(merge(pageOf([base0]), mine, theirs).page));
+        final kept = r.node('a') as BoxRecord?;
+        expect(kept, isNotNull, reason: 'the edited box survives');
+        expect(dataOf(kept), 'edited');
+        expect(rawConflictsField(kept!)?.text, field.text, reason: 'its field is untouched');
+      }
     });
   });
 }

@@ -199,28 +199,23 @@ BoxRecord withRawConflictsField(BoxRecord b, RawJson? field) {
   return BoxRecord.tryRead(fields, fields.toRaw()) ?? b;
 }
 
-/// The merge of two boxes' `conflicts` when either field is opaque, for [r] (the
-/// box a merge keeps, with the field of the side it chose) and [other] (the other
-/// side's box). An opaque field is never rewritten and never dropped: it stays on
-/// the box as its raw bytes, and what can't go in it goes beside the box as nodes
-/// with fresh ids (the other side's readable versions; or, when both fields are
-/// opaque and differ, the other side's whole box with its own raw field).
+/// Whether [b]'s `conflicts` hold content this build can't read: a field that
+/// isn't an array, or an array element that isn't a readable record. Such
+/// content is only ever copied whole (invariant 2): never filtered, stripped or
+/// settled.
+bool hasUnreadableConflicts(BoxRecord b) =>
+    conflictsOpaque(b) || conflictEntries(b).any((e) => BoxConflict.tryRead(e) == null);
+
+/// The merge of two boxes' `conflicts` when either field isn't an array
+/// ([conflictsOpaque]; an array's unreadable elements are carried raw by the
+/// ordinary union), for [r] (the box a merge keeps, whose own field
+/// is left exactly as it is) and [other] (the displaced side's box). No array is
+/// filtered or replaced: when the two fields differ, the displaced side's whole
+/// box is kept beside, raw, under a fresh id.
 ({BoxRecord box, List<CanvasNode> beside}) carryOpaqueConflicts(BoxRecord r, BoxRecord other) {
-  final rOpaque = conflictsOpaque(r);
-  final oOpaque = conflictsOpaque(other);
-  if (!rOpaque && !oOpaque) return (box: r, beside: const []);
-  if (rOpaque && oOpaque) {
-    final same = r.noted['conflicts']?.text == other.noted['conflicts']?.text;
-    return (box: r, beside: same ? const [] : [other.withId(newId())]);
-  }
-  if (rOpaque) {
-    final versions = [for (final e in conflictEntries(other)) ?BoxConflict.tryRead(e)];
-    return (box: r, beside: addConflictEntries(r, versions).beside);
-  }
-  // r reads and the other side's field doesn't: the field wins its place on the box.
-  final versions = [for (final e in conflictEntries(r)) ?BoxConflict.tryRead(e)];
-  final box = withRawConflictsField(r, other.noted['conflicts']);
-  return (box: box, beside: addConflictEntries(box, versions).beside);
+  if (!conflictsOpaque(r) && !conflictsOpaque(other)) return (box: r, beside: const []);
+  if (rawConflictsField(r)?.text == rawConflictsField(other)?.text) return (box: r, beside: const []);
+  return (box: r, beside: [other.withId(newId())]);
 }
 
 /// The form in which [c] is recorded in a box's `conflicts`: for a recovery
@@ -407,7 +402,7 @@ class _Match {
   final Set<String> madeHere;
   final Set<String> fileIds;
   final Map<BoxRecord, Set<RawJson>> _entries = Map.identity();
-  final Map<RawJson, bool> _nested = {};
+  final Map<String, bool> _nested = {};
   int _visits = 0;
 
   bool accepts(Held h) => switch (use) {
@@ -477,7 +472,7 @@ class _Match {
   List<RawJson> _unheld(BoxRecord x, BoxRecord? holder, Set<RawJson> settled, int depth) {
     final out = <RawJson>[];
     for (final e in conflictEntries(x)) {
-      if (_altHeld(e, holder, depth)) continue;
+      if (_altHeld(e, x, holder, depth)) continue;
       if (settled.contains(e)) {
         final inner = readRecordedEntry(e);
         if (inner != null) {
@@ -494,7 +489,7 @@ class _Match {
     return out;
   }
 
-  bool _altHeld(RawJson e, BoxRecord? holder, int depth) {
+  bool _altHeld(RawJson e, BoxRecord parent, BoxRecord? holder, int depth) {
     if (holder != null) {
       if (entriesOf(holder).contains(e)) return true;
     } else {
@@ -507,36 +502,47 @@ class _Match {
     // for `select`: the settlement re-check sees the holder alone (the identity
     // of the candidate that supplied it is not kept).
     if (holder != null && use == HeldUse.select) return false;
-    return _nestedHeld(e, depth);
+    return _nestedHeld(e, parent, depth);
   }
 
   // Whether the version [e] records is itself held, as a nested want, by some
   // candidate. Memoised per element: the answer doesn't depend on who asks, so
   // the work is bounded by the elements and candidates, and past [_maxVisits]
   // the answer is "unheld" (a duplicate record, never a loss).
-  bool _nestedHeld(RawJson e, int depth) {
-    final known = _nested[e];
+  bool _nestedHeld(RawJson e, BoxRecord parent, int depth) {
+    final rec = readRecordedEntry(e);
+    // The box recording a version that shares its revision (or was edited from
+    // it) with other content makes a later edit's `baseRev` no evidence.
+    final shared = rec != null && (parent.rev == rec.rev || parent.baseRev == rec.rev) && !sameBoxContent(parent, rec);
+    final key = '${shared ? 1 : 0}${e.text}';
+    final known = _nested[key];
     if (known != null) return known;
     if (++_visits > _maxVisits) return false;
-    _nested[e] = false; // a cycle of records holds nothing
-    final rec = readRecordedEntry(e);
+    _nested[key] = false; // a cycle of records holds nothing
     var held = false;
     if (rec != null) {
       final nested = Want(rec);
       for (final d in cands) {
         final rel = relation(nested, d);
         if (!accepts(rel)) continue;
-        // A later edit holds a recorded version only when the revision it was
-        // edited from names that very version: a shared revision with other content
-        // (another editor kept it) is not evidence, so a successor is no holder.
-        if (rel == Held.successor) continue;
+        // A later edit holds a recorded version when the revision it was edited
+        // from names that version; not when the box recording it shares that
+        // revision with other content (another editor kept it), unless the
+        // controller knows the edit as the version's own Place-both copy.
+        if (rel == Held.successor && shared && !(d is BoxRecord && _carries(d, rec))) continue;
         if (complete(nested, d, depth + 1)) {
           held = true;
           break;
         }
       }
     }
-    return _nested[e] = held;
+    return _nested[key] = held;
+  }
+
+  // Whether the controller knows [d] as a Place-both copy of [rec].
+  bool _carries(BoxRecord d, BoxRecord rec) {
+    final c = carriers[d.id];
+    return c != null && (c.contains(rec.toRaw()) || c.contains(rec.withoutConflicts().toRaw()));
   }
 
   List<RawJson> unheldOf(Want w) {

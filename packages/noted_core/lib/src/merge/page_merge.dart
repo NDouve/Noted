@@ -295,15 +295,18 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   final mc = conflictEntries(m);
   final tc = conflictEntries(t);
   final bc = b == null ? const <RawJson>[] : conflictEntries(b);
+  var keptWhole = false;
   if (conflictsOpaque(m) || conflictsOpaque(t)) {
-    // A field that isn't an array is never rewritten (invariant 2): the chosen
-    // side's field is carried as its raw bytes, and what the other side has that
-    // can't go in it is kept beside the box.
+    // Unreadable conflict content is only ever copied whole (invariant 2): the
+    // side that changed the field wins it raw, and when both changed it the
+    // displaced side's whole box is kept beside, raw.
     final chosen = _sameList(mc, bc) ? t : m;
-    final otherSide = identical(chosen, t) ? m : t;
-    final carried = carryOpaqueConflicts(withRawConflictsField(r, rawConflictsField(chosen)), otherSide);
-    r = carried.box;
-    beside.addAll(carried.beside);
+    r = withRawConflictsField(r, rawConflictsField(chosen));
+    if (!_sameList(mc, bc) && !_sameList(tc, bc)) {
+      final carried = carryOpaqueConflicts(r, t);
+      beside.addAll(carried.beside);
+      keptWhole = carried.beside.isNotEmpty;
+    }
   } else {
     final List<RawJson> want;
     if (_sameList(mc, bc)) {
@@ -331,7 +334,9 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     r = l == null ? r.withoutLanded() : r.withLanded(l);
   }
 
-  if (isConflict) {
+  // The losing version, when it is `t` (the box kept whole beside), is not added
+  // a second time.
+  if (isConflict && !(keptWhole && recordOther == null)) {
     final o = recordOther ?? t;
     final other = BoxConflict.other(node: o.toRaw(), at: theirsTime, device: o.device);
     final added = addConflictEntries(r, [other]);

@@ -18332,8 +18332,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // advanced the base (the controller remembers them).
       final records = [
         for (final e in conflictEntries(b)) ?BoxConflict.tryRead(e),
-        for (final node in carry.placedFrom[id] ?? const <RawJson>{})
-          if (!conflictEntries(b).any((e) => BoxConflict.tryRead(e)?.node == node)) BoxConflict.other(node: node, at: 0),
+        for (final e in carry.placedFrom[id] ?? const <RawJson>{})
+          if (!conflictEntries(b).contains(e)) ?BoxConflict.tryRead(e),
       ];
       if (!records.any((k) => carriedByMine(id, k))) continue;
       placed[id] = [

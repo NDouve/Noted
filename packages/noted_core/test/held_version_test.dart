@@ -406,6 +406,26 @@ void main() {
       expect(sw.elapsedMilliseconds, lessThan(1000));
     });
 
+    // RV2-2: B was placed as a box and edited: the edit holds B through its
+    // `baseRev` unless the box recording B shares B's revision with other content.
+    test('RV2-2: a Place-both copy edited later retires the version it came from', () {
+      final bAlt = _rec(id: 'a', data: '"B"', rev: 'rb');
+      final a = _rec(id: 'a', data: '"A"', rev: 'r1', conflicts: [entry(bAlt)]);
+      final edited = _rec(id: 'x', data: '"B2"', rev: 'r2', baseRev: 'rb');
+      final h = one(Want(a), [_rec(id: 'a', data: '"A"', rev: 'r1', conflicts: [entry(bAlt)]), edited], HeldUse.retire);
+      expect(h.held, Held.same);
+      expect(h.unheld, isEmpty);
+      // Bare A: B is held only through the edit.
+      final bare = one(Want(a), [_rec(id: 'a', data: '"A"', rev: 'r1'), edited], HeldUse.retire);
+      expect(bare.unheld, isEmpty, reason: 'the edit of the placed B holds B');
+      // The box recording B shares its revision with other content: not evidence,
+      // unless the controller knows the edit as B's own copy.
+      final shared = _rec(id: 'a', data: '"A"', rev: 'r1', baseRev: 'rb', conflicts: [entry(bAlt)]);
+      final bareShared = _rec(id: 'a', data: '"A"', rev: 'r1', baseRev: 'rb');
+      expect(one(Want(shared), [bareShared, edited], HeldUse.retire).unheld, isNotEmpty);
+      expect(one(Want(shared), [bareShared, edited], HeldUse.retire, carriers: {'x': {bAlt.toRaw()}}).unheld, isEmpty);
+    });
+
     // Discovery R-4: for `select` an alternative held only by a separate
     // candidate is not counted (the re-check would not see which one it was).
     test('discovery R-4: select needs the holder itself to hold the alternative', () {
@@ -515,8 +535,10 @@ void main() {
             final copy = _page([c]);
             final m = mergeConflictCopy(original, copy, CodecRegistry(), copyTime: 9, topOfChain: false);
             final disk = readPage(writePage(m.page));
-            final shown = disk.node('a')! as BoxRecord;
-            final have = conflictEntries(shown);
+            // On the displayed box, or on a box kept whole beside it (raw).
+            final have = [
+              for (final b in disk.nodes.whereType<BoxRecord>()) ...conflictEntries(b),
+            ];
             for (final side in [o, c]) {
               for (final e in conflictEntries(side)) {
                 if (!have.contains(e)) failures.add('dropped ${e.text.substring(0, 12)} of ${side.rev} ($oc + $cc)');

@@ -528,6 +528,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     // A sealed box keeps its record: Keep the other version only for the
     // certified sealed record, and no AI merge.
     final keepOtherWhy = deleted ? null : keepOtherRefusal(box, c);
+    final placeWhy = deleted ? null : placeBothRefusal(box, c);
     // Keeping a version of an encrypted box needs its passphrase first.
     // "Delete it" needs no plaintext, so it stays ungated.
     final gateMine = isEncryptedBox(box);
@@ -682,13 +683,13 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               if (placeable && encrypted)
                 FilledButton(
                   key: const ValueKey('conflict-place-both'),
-                  onPressed: _unlocking ? null : () => _resolve(() => _c.resolveKeepBoth(id, conflict: c)),
+                  onPressed: _unlocking || placeWhy != null ? null : () => _resolve(() => _c.resolveKeepBoth(id, conflict: c)),
                   child: const Text('Place both'),
                 )
               else if (placeable)
                 OutlinedButton(
                   key: const ValueKey('conflict-place-both'),
-                  onPressed: _unlocking ? null : () => _resolve(() => _c.resolveKeepBoth(id, conflict: c)),
+                  onPressed: _unlocking || placeWhy != null ? null : () => _resolve(() => _c.resolveKeepBoth(id, conflict: c)),
                   child: const Text('Place both'),
                 ),
               if (placeable)
@@ -740,6 +741,11 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
           Padding(
             padding: EdgeInsets.only(top: metrics.space2),
             child: Text(keepOtherWhy, key: const ValueKey('conflict-keep-theirs-sealed')),
+          )
+        else if (placeable && placeWhy != null)
+          Padding(
+            padding: EdgeInsets.only(top: metrics.space2),
+            child: Text(placeWhy, key: const ValueKey('conflict-place-both-refused')),
           ),
         if (_note != null)
           Padding(

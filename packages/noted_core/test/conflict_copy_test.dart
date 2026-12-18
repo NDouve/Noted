@@ -61,7 +61,7 @@ String dataOf(CanvasNode? n) => (n as BoxRecord).data!.decode()! as String;
 PageMerge merge(NotedPage original, NotedPage copy) =>
     mergeConflictCopy(original, copy, registry(), copyTime: 777, topOfChain: false);
 
-String? verifyMerge(NotedPage onDisk, NotedPage original, NotedPage copy, {bool forRecovery = false}) =>
+String? verifyMerge(NotedPage onDisk, NotedPage original, NotedPage copy) =>
     verifyConflictCopyMerge(onDisk, original, copy, topOfChain: false);
 
 List<String> o2(String n) => conflictCopyOriginalNames(n);
@@ -387,7 +387,7 @@ void main() {
       expect((merge(original, copy).page.node('y')! as BoxRecord).landed, isNotNull);
       final r = recover(original, copy).page;
       expect((r.node('y')! as BoxRecord).landed, isNull);
-      expect(verifyMerge(readPage(writePage(r)), original, copy, forRecovery: true), isNull);
+      expect(verifyMerge(readPage(writePage(r)), original, copy), isNull);
     });
 
     test('a landed marker already on either side is kept', () {
@@ -406,7 +406,7 @@ void main() {
       var cur = x;
       for (var i = 0; i < 3; i++) {
         final next = readPage(writePage(recover(cur, copy).page));
-        expect(verifyMerge(next, cur, copy, forRecovery: true), isNull, reason: 'round $i');
+        expect(verifyMerge(next, cur, copy), isNull, reason: 'round $i');
         cur = next;
       }
       final m = cur.node('a')! as BoxRecord;
@@ -790,10 +790,10 @@ void main() {
         isTrue,
         reason: 'the alternative is in the file',
       );
-      expect(verifyMerge(disk, original, copy, forRecovery: true), isNull);
+      expect(verifyMerge(disk, original, copy), isNull);
       expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
       // Verification doesn't accept the original, which lacks the record.
-      expect(verifyMerge(original, original, copy, forRecovery: true), isNotNull);
+      expect(verifyMerge(original, original, copy), isNotNull);
     });
 
     test('a foreign-id collision where the copy box has a landed marker the matching box lacks: the first result passes the check', () {
@@ -889,8 +889,8 @@ void main() {
       final original = pageOf([o]);
       final copy = pageOf([c]);
       final disk = readPage(writePage(merge(original, copy).page));
-      final shown = disk.node('a')! as BoxRecord;
-      expect(conflictEntries(shown).map((e) => e.text), contains(future));
+      // On the displayed box or on a box kept whole beside it (raw).
+      expect([for (final b in disk.nodes.whereType<BoxRecord>()) ...conflictEntries(b).map((e) => e.text)], contains(future));
       expect(verifyMerge(disk, original, copy), isNull);
       expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
     });
@@ -904,16 +904,50 @@ void main() {
       final o = withRawConflictsField(box('a', 'one'), field);
       final c = edit(box('a', 'one'), 'copy');
       final r1 = readPage(writePage(merge(pageOf([o]), pageOf([c])).page));
-      expect((r1.node('a')! as BoxRecord).noted['conflicts']?.text, field.text, reason: 'the original\'s field stays an object');
+      List<String?> fieldsOf(NotedPage p) => [for (final n in p.nodes.whereType<BoxRecord>()) n.noted['conflicts']?.text];
+      expect(fieldsOf(r1), contains(field.text), reason: 'the original\'s field stays an object, on a box');
       // The copy's field, the original unchanged.
       final r2 = readPage(writePage(merge(pageOf([box('a', 'one')]), pageOf([withRawConflictsField(edit(box('a', 'one'), 'copy'), field)])).page));
-      expect((r2.node('a')! as BoxRecord).noted['conflicts']?.text, field.text, reason: 'the copy\'s field comes over as an object');
+      expect(fieldsOf(r2), contains(field.text), reason: 'the copy\'s field comes over as an object');
       // Two different fields: neither is dropped.
       final r3 = readPage(
         writePage(merge(pageOf([withRawConflictsField(box('a', 'one'), field)]), pageOf([withRawConflictsField(edit(box('a', 'one'), 'copy'), field2)])).page),
       );
       final fields = [for (final n in r3.nodes.whereType<BoxRecord>()) n.noted['conflicts']?.text];
       expect(fields, containsAll([field.text, field2.text]));
+    });
+
+    // VR-1 (verification R-1): an unreadable element in an array against an opaque
+    // field on the other side, copy merge, both directions: the displaced side's
+    // whole box is kept beside, raw, and the merge verifies.
+    test('VR-1: unreadable content against an opaque field is kept whole, both ways', () {
+      final future = RawJson.trusted('{"future":1}');
+      final field = RawJson.trusted('{"future":true}');
+      final withElem = withConflictEntries(edit(box('a', 'one'), 'array'), [future]);
+      final opaque = withRawConflictsField(edit(box('a', 'one'), 'opaque'), field);
+      for (final (o, c) in [(withElem, opaque), (opaque, withElem)]) {
+        final original = pageOf([o]);
+        final copy = pageOf([c]);
+        final disk = readPage(writePage(merge(original, copy).page));
+        final boxes = disk.nodes.whereType<BoxRecord>().toList();
+        expect([for (final b in boxes) rawConflictsField(b)?.text], contains(field.text), reason: 'the opaque field survives as an object');
+        expect([for (final b in boxes) ...conflictEntries(b).map((e) => e.text)], contains(future.text), reason: 'the unreadable element survives');
+        expect(verifyMerge(disk, original, copy), isNull, reason: 'the sibling is counted');
+      }
+    });
+
+    // VR-4 (verification R-4): the RN-1 fixture, two different opaque fields at one
+    // id, verifies: the sibling that preserves the second field is counted.
+    test('VR-4: two different opaque fields: the merge verifies through the sibling', () {
+      final f1 = RawJson.trusted('{"future":true}');
+      final f2 = RawJson.trusted('{"future":2}');
+      final original = pageOf([withRawConflictsField(box('a', 'one'), f1)]);
+      final copy = pageOf([withRawConflictsField(edit(box('a', 'one'), 'copy'), f2)]);
+      final disk = readPage(writePage(merge(original, copy).page));
+      expect(disk.nodes.length, 2);
+      expect(verifyMerge(disk, original, copy), isNull);
+      // One sibling is claimed once: without it the box alone fails.
+      expect(verifyMerge(pageOf([disk.nodes.first]), original, copy), isNotNull);
     });
 
     // Discovery R-5: C recorded only beneath B; the user settled B and the page

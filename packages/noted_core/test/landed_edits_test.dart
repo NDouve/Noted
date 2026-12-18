@@ -541,6 +541,38 @@ void main() {
       );
     });
 
+    // VR-2 (verification R-2): a repair that put only a bare sibling is not
+    // complete; the version with its unreadable element is kept whole, once.
+    test('VR-2: a bare sibling does not stand for a version with an unreadable element', () {
+      final future = RawJson.trusted('{"future":9}');
+      final field = RawJson.trusted('{"future":true}');
+      final mineA = withConflictEntries(edit(a, 'mine'), [future]);
+      final landed = pageOf([mineA, b, c]);
+      final opaque = withRawConflictsField(edit(a, 'other'), field);
+      final bare = mineA.withoutConflicts().withId('z');
+      final now = pageOf([opaque, bare, b, c]);
+      final r1 = recordLostEdits(base, landed, landed, now, at: 500).page;
+      expect([for (final n in r1.nodes.whereType<BoxRecord>()) ...conflictEntries(n).map((e) => e.text)], contains(future.text), reason: 'the unreadable element is on the page, byte for byte');
+      // The next round finds its own complete work and adds nothing.
+      final r2 = recordLostEdits(base, landed, landed, r1, at: 501).page;
+      expect(r2.nodes.length, r1.nodes.length);
+    });
+
+    // RV2-4: a sibling the repair itself removes is no published copy.
+    test('RV2-4: the publication check looks at the nodes the repair leaves', () {
+      final mineA = edit(a, 'mine');
+      final landed = pageOf([mineA, b, c]);
+      final qLike = mineA.withId('q'); // the version, as a box at another id
+      final qNow = withConflictEntries(qLike, [BoxConflict.other(node: box('q', 'y').toRaw(), at: 1).raw]);
+      final opaque = withRawConflictsField(edit(a, 'other'), RawJson.trusted('{"future":true}'));
+      // The base had q (conflicted, as qNow is now) and mine deleted it: it is removed again.
+      final baseQ = pageOf([a, b, c, qNow]);
+      final now = pageOf([opaque, b, c, qNow]);
+      final r = recordLostEdits(baseQ, landed, landed, now, at: 500).page;
+      expect(r.node('q'), isNull, reason: 'the deleted conflicted box is removed again');
+      expect(r.nodes.whereType<BoxRecord>().where((n) => n.id != 'a' && n.data?.decode() == 'mine'), isNotEmpty, reason: 'the version is kept beside the box');
+    });
+
     // Discovery R-6: the repair beside an opaque box finds its own earlier work.
     test('discovery R-6: a version kept beside an opaque box is not kept again in the next round', () {
       final opaqueB = withRawConflictsField(edit(a, 'other'), RawJson.trusted('{"future":true}'));

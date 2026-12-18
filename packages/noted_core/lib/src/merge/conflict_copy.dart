@@ -193,17 +193,16 @@ PageMerge mergeConflictCopy(
   final held = versionOf(r, loser);
   final isConflict = sealed ? held != Held.same : held == Held.none;
 
+  final carried = carryOpaqueConflicts(r, loser);
   if (conflictsOpaque(r) || conflictsOpaque(loser)) {
-    // A field that isn't an array is never rewritten (invariant 2): it stays on
-    // the box as its raw bytes, and the versions that can't go in it are kept
-    // beside the box.
-    final rOpaque = conflictsOpaque(r);
-    final carried = carryOpaqueConflicts(r, loser);
-    r = carried.box;
+    // Unreadable conflict content is only ever copied whole (invariant 2): r's
+    // field stays as it is, and a loser whose field differs is kept beside as a
+    // whole box, raw.
     beside.addAll(carried.beside);
-    final wholeKept = rOpaque && conflictsOpaque(loser) && carried.beside.isNotEmpty;
-    if (isConflict && !wholeKept) {
-      beside.addAll(addConflictEntries(r, [BoxConflict.other(node: recordedForm(loser, forRecovery), at: copyTime)]).beside);
+    if (isConflict && carried.beside.isEmpty) {
+      final added = addConflictEntries(r, [BoxConflict.other(node: recordedForm(loser, forRecovery), at: copyTime)]);
+      r = added.box;
+      beside.addAll(added.beside);
     }
   } else {
     // Conflicts already recorded on either side are all kept, every element by
@@ -404,6 +403,23 @@ String? verifyConflictCopyMerge(
       return 'foreign node ${c.id} is missing or changed';
     }
   }
+  // A sibling the merge kept whole beside a box (a version whose unreadable
+  // conflict content could not go on the kept box) is a disk node left over
+  // after the claims above that equals the source box but for its id; each is
+  // claimed once.
+  final claimedBy = {for (final h in found) ?h.at};
+  final siblings = <int>{};
+  bool sibling(BoxRecord x) {
+    for (var i = 0; i < free.length; i++) {
+      final s = free[i];
+      if (claimedBy.contains(i) || siblings.contains(i) || s is! BoxRecord || s.id == x.id) continue;
+      if (s.withId(x.id).toRaw() != x.toRaw()) continue;
+      siblings.add(i);
+      return true;
+    }
+    return false;
+  }
+
   for (final o in original.nodes) {
     final c = copyById[o.id];
     if (c == null || o.toRaw() == c.toRaw()) continue;
@@ -411,7 +427,7 @@ String? verifyConflictCopyMerge(
     final d = onDisk.node(o.id);
     if (d is! BoxRecord) return 'box ${o.id} is no longer a box';
     bool isVersion(BoxRecord x) => versionOf(d, x) == Held.same;
-    bool covered(BoxRecord x) => heldVersion([Want(x)], [d], use: HeldUse.retire).single.held != Held.none;
+    bool covered(BoxRecord x) => heldVersion([Want(x)], [d], use: HeldUse.retire).single.held != Held.none || sibling(x);
     // A hold the copy has (held or pinned) must still be a hold in the result
     // (N5): otherwise the copy is kept.
     if ((c.layout == null || c.layout!.pinned) && d.layout != null && !d.layout!.pinned) {
@@ -664,10 +680,16 @@ List<BoxConflict> _settledRecords(BoxRecord b, BoxRecord mn) {
 /// `deleted` record, as the page issues list shows the first one. A `conflicts`
 /// field that isn't an array is never rewritten: each added version goes into
 /// [beside] as a node of its own.
-BoxRecord _withRecords(BoxRecord x, List<RawJson> add, List<CanvasNode> beside) {
+BoxRecord _withRecords(BoxRecord x, List<RawJson> add, List<CanvasNode> beside, {BoxRecord? whole}) {
   if (add.isEmpty) return x;
   if (conflictsOpaque(x)) {
-    beside.addAll(addConflictEntries(x, [for (final e in add) ?BoxConflict.tryRead(e)]).beside);
+    // An element that doesn't read can't go in a version record: [whole], the box
+    // the elements are of, is kept beside as it is, raw (never filtered).
+    if (whole != null && add.any((e) => BoxConflict.tryRead(e) == null)) {
+      beside.add(whole.withId(newId()));
+    } else {
+      beside.addAll(addConflictEntries(x, [for (final e in add) ?BoxConflict.tryRead(e)]).beside);
+    }
     return x;
   }
   // Every element, also one that doesn't read, is kept by its bytes.
@@ -758,7 +780,7 @@ BoxRecord _withRecords(BoxRecord x, List<RawJson> add, List<CanvasNode> beside) 
             r = _withRecords(r, [
               if (!_recordsNode(r, node)) BoxConflict.other(node: node, at: at, device: xx.device).raw,
               ..._missingRecords(r, xx),
-            ], lost);
+            ], lost, whole: xx);
             if (lost.isNotEmpty) beside[m.id] = [...?beside[m.id], ...lost];
             if (!identical(r, x)) repl[m.id] = r;
             continue;
@@ -773,7 +795,7 @@ BoxRecord _withRecords(BoxRecord x, List<RawJson> add, List<CanvasNode> beside) 
           }
           add.addAll(_missingRecords(xx, m));
           final lost = <CanvasNode>[];
-          var r = _withRecords(xx, add, lost);
+          var r = _withRecords(xx, add, lost, whole: m);
           if (lost.isNotEmpty) beside[m.id] = [...?beside[m.id], ...lost];
           if (structure && mn is BoxRecord) {
             final bb = b is BoxRecord ? b : null;
@@ -844,7 +866,13 @@ BoxRecord _withRecords(BoxRecord x, List<RawJson> add, List<CanvasNode> beside) 
   // A version kept beside a box in an earlier round (another box of the file is
   // that very version) is not kept a second time: a repair that finds its own
   // earlier work adds nothing.
-  bool publishedBeside(CanvasNode s) => now.nodes.any(
+  // The nodes the repair leaves (after its replacements and removals) are the
+  // ones asked, not the file as it was read.
+  final leftNodes = [
+    for (final n in now.nodes)
+      if (!removed.contains(n.id)) repl[n.id] ?? n,
+  ];
+  bool publishedBeside(CanvasNode s) => leftNodes.any(
     (e) => e.id != s.id && switch (s) {
       BoxRecord() => e is BoxRecord && heldVersion([Want(s)], [e], use: HeldUse.select).single.held == Held.same,
       ForeignNode() => sameModuloId(e, s),
@@ -985,7 +1013,7 @@ NotedPage settledInFile(NotedPage base, NotedPage mine, NotedPage theirs) {
     // other content is merged as a conflict by the replay, never written here.
     if (m.isCertifiedSeal && !t.isCertifiedSeal && versionOf(t, m) != Held.same) continue;
     final lost = <CanvasNode>[];
-    var r = _withRecords(t, _missingRecords(t, m), lost);
+    var r = _withRecords(t, _missingRecords(t, m), lost, whole: m);
     if (lost.isNotEmpty) besides[m.id] = lost;
     final bb = b is BoxRecord ? b : null;
     if (bb == null || m.bounds != bb.bounds || m.rawLayout != bb.rawLayout) {

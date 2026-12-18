@@ -804,6 +804,28 @@ void main() {
       expect(kept.noted['conflicts']!.text, field.text);
     });
 
+    // VR-3 (verification R-3): the placed copy starts without conflicts, so a
+    // version whose conflicts can't be read is refused, with the message.
+    test('VR-3: Place both is refused for a version holding unreadable conflict content', () {
+      final field = RawJson.trusted('{"future":true}');
+      final bOpaque = withRawConflictsField(other, field);
+      final bRec = BoxConflict.other(node: bOpaque.toRaw(), at: 8);
+      final cRec = BoxConflict.other(node: box('a', 'third').toRaw(), at: 9);
+      final p = pageOf([withConflictEntries(a, [bRec.raw, cRec.raw])]);
+      expect(placeBothRefusal(boxOf(p, 'a'), bRec), keepOtherOpaqueText);
+      expect(identical(placeBoth(p, 'a', conflict: bRec), p), isTrue, reason: 'nothing is placed, the page is as it was');
+      // An unreadable element inside an array counts the same.
+      final inner = withConflictEntries(other, [RawJson.trusted('{"future":1}')]);
+      final dRec = BoxConflict.other(node: inner.toRaw(), at: 8);
+      final q = pageOf([withConflictEntries(a, [dRec.raw])]);
+      expect(placeBothRefusal(boxOf(q, 'a'), dRec), keepOtherOpaqueText);
+      expect(keepOtherRefusal(boxOf(pageOf([withConflictEntries(a, [dRec.raw, cRec.raw])]), 'a'), dRec), keepOtherOpaqueText);
+      // A readable version is still placed.
+      final ok = BoxConflict.other(node: other.toRaw(), at: 8);
+      final r = placeBoth(pageOf([withConflictEntries(a, [ok.raw])]), 'a', conflict: ok);
+      expect(r.nodes.length, 2);
+    });
+
     test('clearLanded', () {
       final p = pageOf([a.withLanded(BoxLanded(at: 4))]);
       expect(boxOf(clearLanded(p, 'a'), 'a').toRaw().text, a.toRaw().text);

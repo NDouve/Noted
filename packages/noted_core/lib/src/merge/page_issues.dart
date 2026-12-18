@@ -254,9 +254,21 @@ BoxRecord? _otherAs(BoxConflict c, String boxId) {
 /// What Keep the other version answers on a sealed box.
 const String keepOtherSealedText = 'Place both to keep the other version.';
 
-/// What Keep the other version answers when the other version's `conflicts`
-/// field can't be rewritten and other versions are recorded on the box.
-const String keepOtherOpaqueText = 'Place both to keep the other version: this box records more versions.';
+/// What a resolution that would rewrite another version's `conflicts` answers
+/// when they hold content this build can't read (Keep the other version with
+/// other records recorded, and Place both): that content is only ever copied
+/// whole.
+const String keepOtherOpaqueText =
+    'This version records content this version of Noted can\'t read, so it can\'t be kept or placed. Keep this version, or open the page in a newer Noted.';
+
+/// Why Place both may not place [conflict] (the box's first recorded one if
+/// null) of [box], or null: the placed copy starts without `conflicts`, which
+/// would drop unreadable content of the other version.
+String? placeBothRefusal(BoxRecord box, BoxConflict? conflict) {
+  final c = _pick(box, conflict);
+  final other = c == null ? null : _otherAs(c, box.id);
+  return other != null && hasUnreadableConflicts(other) ? keepOtherOpaqueText : null;
+}
 
 /// Why Keep the other version may not settle [conflict] (the box's first
 /// recorded one if null) on [box], or null: refused whenever [box] is sealed,
@@ -267,7 +279,7 @@ String? keepOtherRefusal(BoxRecord box, BoxConflict? conflict) {
   final other = c == null ? null : _otherAs(c, box.id);
   // The other version's own `conflicts` field is never rewritten, so the records
   // left on this box would have nowhere to go: Place both keeps them all.
-  if (c != null && other != null && conflictsOpaque(other) && _without(box, c).isNotEmpty) return keepOtherOpaqueText;
+  if (c != null && other != null && hasUnreadableConflicts(other) && _without(box, c).isNotEmpty) return keepOtherOpaqueText;
   if (!box.isSealed) return null;
   return other != null && other.isCertifiedSeal ? null : keepOtherSealedText;
 }
@@ -356,6 +368,7 @@ NotedPage placeBoth(
   if (c == null || raw == null) return page;
   final other = readNode(raw, fallbackId: boxId);
   if (other is! BoxRecord) return page;
+  if (placeBothRefusal(box, c) != null) return page;
   final size = other.bounds;
   final mine = box.bounds;
   var place = Bounds(mine.right + placeBothGap, mine.y, size.width, size.height);
