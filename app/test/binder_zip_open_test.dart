@@ -358,6 +358,52 @@ void main() {
       }
     });
 
+    test('B2a. a binder file of another id put in place between the rename and the add is refused, and nothing is listed', () async {
+      final nb = await started();
+      final folder = '${parent.path}${sep}Shared';
+      final foreign = binderJson(id: 'ffffffffffffffff', title: 'Foreign');
+      final e = await opener(
+        nb,
+        standardZip(),
+        afterRename: (f) async => File('$f$sep$binderFileName').writeAsStringSync(foreign),
+      ).run().then<Object>((_) => fail('opened'), onError: (Object e) => e);
+      expect((e as BinderZipException).message, contains('left in'));
+      expect(nb.binders, isEmpty);
+      expect(File('$folder$sep$binderFileName').readAsStringSync(), foreign, reason: 'the foreign file is left');
+    });
+
+    test('B2b. a binder file deleted between the rename and the add is not made again with a new id', () async {
+      final nb = await started();
+      final folder = '${parent.path}${sep}Shared';
+      final e = await opener(
+        nb,
+        standardZip(),
+        afterRename: (f) async => File('$f$sep$binderFileName').deleteSync(),
+      ).run().then<Object>((_) => fail('opened'), onError: (Object e) => e);
+      expect(e, isA<BinderZipException>());
+      expect(nb.binders, isEmpty);
+      expect(File('$folder$sep$binderFileName').existsSync(), isFalse, reason: 'no new binder file');
+    });
+
+    test('N7. the recovery listing runs once for an open, however many names are taken', () async {
+      final nb = await started();
+      Directory('${parent.path}${sep}Shared').createSync();
+      Directory('${parent.path}${sep}Shared (2)').createSync();
+      var lists = 0;
+      nb.recoveryStoreForTest!.hook = (point) async {
+        if (point == 'list') lists++;
+      };
+      var atRename = -1;
+      final r = await opener(
+        nb,
+        standardZip(),
+        afterExtract: (_) async => lists = 0,
+        afterRename: (_) async => atRename = lists,
+      ).run();
+      expect(r.path, '${parent.path}${sep}Shared (3)');
+      expect(atRename, 1);
+    });
+
     test('taken names give " (2)", then " (3)"', () async {
       final nb = await started();
       Directory('${parent.path}${sep}Shared').createSync();

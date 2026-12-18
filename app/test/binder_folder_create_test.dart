@@ -61,6 +61,7 @@ void main() {
       settings: s,
       recoveryLock: lock,
       pickFolder: () async => pickAnswer,
+      folderCheckInterval: Duration.zero,
     );
     opened.add(nb);
     return nb;
@@ -503,6 +504,77 @@ void main() {
       final next = await again.createBinder();
       expect(last(next.path), 'New binder 2');
       expect(Directory(made).listSync(), isEmpty);
+    });
+  });
+
+  group('review follow-ups', () {
+    String entryStem(File f) => last(f.path).split('.').first;
+
+    test('B1a. a torn temporary of a recovery entry for another folder does not stop New binder', () async {
+      final nb = make();
+      await nb.load();
+      final other = '${nb.defaultBinderFolderPath}${Platform.pathSeparator}Other';
+      final e = await nb.recoveryStoreForTest!.write(folder: other, page: stray(), baseText: null, time: DateTime.now());
+      final torn = File('${e.file.parent.path}/${last(e.file.path)}.1234567-1.tmp')..writeAsStringSync('{ torn');
+      e.file.deleteSync();
+      expect(entryStem(torn), isNot(contains('.')));
+      final s = await nb.createBinder(name: 'Plain');
+      expect(last(s.path), 'Plain');
+      expect(torn.existsSync(), isTrue, reason: 'the torn file is left as it is');
+    });
+
+    test('B1b. a torn temporary that names the folder reserves it', () async {
+      final nb = make();
+      await nb.load();
+      final absent = '${nb.defaultBinderFolderPath}${Platform.pathSeparator}Work';
+      final e = await nb.recoveryStoreForTest!.write(folder: absent, page: stray(), baseText: null, time: DateTime.now());
+      File('${e.file.parent.path}/${last(e.file.path)}.1234567-1.tmp').writeAsStringSync('{ torn');
+      e.file.deleteSync();
+      expect(last((await nb.createBinder(name: 'Work')).path), 'Work 2');
+    });
+
+    test('N1a. a binder file of another id put in place between the first write and the listing is refused', () async {
+      final nb = make();
+      await nb.load();
+      final foreign = Binder.create(title: 'Foreign', color: binderPalette[0]);
+      nb.binderHook = (point, path) async {
+        if (point != 'recheck') return;
+        File('$path/$binderFileName').writeAsStringSync(foreign.write());
+      };
+      await expectLater(
+        nb.createBinder(),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('changed before it was listed'), contains('left in')))),
+      );
+      expect(nb.binders, isEmpty);
+      expect(File('${binderRoot().path}/New binder/$binderFileName').readAsStringSync(), foreign.write());
+    });
+
+    test('N1b. a file dropped into a template folder after it was made refuses the first write and is left', () async {
+      final nb = make();
+      await nb.load();
+      final t = await templateWithAsset(nb);
+      late File dropped;
+      nb.binderHook = (point, path) async {
+        if (point != 'made') return;
+        dropped = File('$path/note.txt')..writeAsStringSync('mine');
+      };
+      await expectLater(nb.createBinderFromTemplateInDefault(t), throwsA(isA<NotebookException>()));
+      expect(dropped.readAsStringSync(), 'mine');
+      expect(File('${dropped.parent.path}/$binderFileName').existsSync(), isFalse);
+      expect(nb.binders, isEmpty);
+    });
+
+    test('N6. a busy folder when the new binder is listed says where the binder is left', () async {
+      final nb = make();
+      await nb.load();
+      nb.binderHook = (point, path) async {
+        if (point == 'recheck') throw StorageBusy(StorageBusyReason.coordination, [path]);
+      };
+      await expectLater(
+        nb.createBinder(),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('busy'), contains('left in')))),
+      );
+      expect(File('${binderRoot().path}/New binder/$binderFileName').existsSync(), isTrue, reason: 'the published binder file stays');
     });
   });
 }
