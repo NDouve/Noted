@@ -311,6 +311,17 @@ void main() {
       }
     });
 
+    test('a member with a wrong-typed entries, identified or record refuses like an unreadable one, and its bytes stay', () async {
+      for (final raw in ['{"format":1,"entries":"x"}', '{"format":1,"identified":"header","entries":{}}', '{"format":1,"entries":{"a":{"filedN":"2"}}}']) {
+        setMember(raw);
+        final bytes = binderFile().readAsBytesSync();
+        await expectLater(nb.inboxDismiss(binderPath, h), throwsA(isA<NotebookException>().having((e) => e.message, 'message', inboxStateUnreadableText)), reason: raw);
+        await expectLater(nb.inboxFileToPage(binderPath, h, pageId), throwsA(isA<NotebookException>()), reason: raw);
+        expect(binderFile().readAsBytesSync(), bytes, reason: raw);
+        expect((await refresh()).refusal, inboxStateUnreadableText, reason: raw);
+      }
+    });
+
     test('a write racing in a newer member between the check and the publish is refused inside the change, not replaced', () async {
       // The pre-check passes; the member turns newer before the state write.
       nb.inboxSeamForTest = (s) {

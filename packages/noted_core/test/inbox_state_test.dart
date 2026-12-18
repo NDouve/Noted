@@ -14,30 +14,44 @@ InboxRecord rec(Map<String, Object?> m) => InboxRecord.tryRead(m)!;
 Object? roundTrip(InboxState s) => jsonDecode(jsonEncode(s.toJson()));
 
 void main() {
-  test('reads leniently: wrong types read as absent, unknown keys are kept', () {
+  test('reads leniently; a wrong-typed record is kept as written and never rewritten from a guess; unknown keys are kept', () {
     final s = read({
       'format': 1,
       'created': '2026-12-15T10:00:00Z',
       'identified': {'at': '2026-12-15T10:00:00Z', 'by': 'header'},
       'future': {'x': 1},
       'entries': {
-        'a': {'filedN': 2, 'filedAt': 't', 'filed': [{'page': 'p', 'box': 'b'}, 7], 'extra': true},
+        'a': {'filedN': 2, 'filedAt': 't', 'filed': [{'page': 'p', 'box': 'b'}], 'extra': true},
         'b': 'junk',
         'c': {'dismissedN': -3, 'filedN': 'x'},
+        'd': {'filed': [{'page': 'p', 'box': 'b'}, 7], 'filedN': 1},
       },
     });
     expect(s.identifiedBy, 'header');
-    expect(s.entries.keys, ['a', 'c']);
+    expect(s.entries.keys, ['a']);
     expect(s.entries['a']!.filed, [const InboxTarget('p', 'b')]);
     expect(s.entries['a']!.filedN, 2);
-    expect(s.entries['c']!.dismissedN, 0);
-    expect(s.entries['c']!.filedN, 0);
     final back = roundTrip(s) as Map;
     expect(back['future'], {'x': 1});
     expect((back['entries'] as Map)['a']['extra'], true);
     expect((back['entries'] as Map)['b'], 'junk');
+    expect((back['entries'] as Map)['c'], {'dismissedN': -3, 'filedN': 'x'});
+    expect((back['entries'] as Map)['d'], {'filed': [{'page': 'p', 'box': 'b'}, 7], 'filedN': 1});
     expect(read(null), same(InboxState.empty));
     expect(read([1]), same(InboxState.empty));
+  });
+
+  test('wellTyped: a wrong-typed entries, identified, created, format or record is not well typed; a good or empty one is', () {
+    expect(InboxState.wellTyped({'format': 1, 'entries': {}}), isTrue);
+    expect(InboxState.wellTyped({}), isTrue);
+    expect(InboxState.wellTyped({'entries': 'x'}), isFalse);
+    expect(InboxState.wellTyped({'entries': [1]}), isFalse);
+    expect(InboxState.wellTyped({'identified': 'header'}), isFalse);
+    expect(InboxState.wellTyped({'identified': {'by': 3}}), isFalse);
+    expect(InboxState.wellTyped({'created': 5}), isFalse);
+    expect(InboxState.wellTyped({'format': 'one'}), isFalse);
+    expect(InboxState.wellTyped({'entries': {'a': {'filedN': 'x'}}}), isFalse);
+    expect(InboxState.wellTyped({'entries': {'a': {'filedN': 1}}}), isTrue);
   });
 
   test('unknown keys pass through, including route, deferUntil, pending, cleaning and filing (0050)', () {

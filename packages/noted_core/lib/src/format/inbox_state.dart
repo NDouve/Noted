@@ -157,6 +157,12 @@ final class InboxRecord {
   static InboxRecord? tryRead(Object? v) {
     if (v is! Map) return null;
     final m = _map(v);
+    // A wrong-typed field makes the record unreadable: it is kept as written
+    // (see [InboxState.unreadable]) and never rewritten from a guess.
+    bool bad(String k, bool Function(Object?) ok) => m[k] != null && !ok(m[k]);
+    bool isCount(Object? x) => x is int && x >= 0;
+    if (bad('filedN', isCount) || bad('dismissedN', isCount) || bad('filedAt', (x) => x is String) || bad('dismissedAt', (x) => x is String)) return null;
+    if (bad('filed', (x) => x is List && x.every((t) => InboxTarget.tryRead(t) != null))) return null;
     final filed = <InboxTarget>[];
     final f = m['filed'];
     if (f is List) {
@@ -281,6 +287,31 @@ final class InboxState {
 
   static const _known = {'format', 'created', 'identified', 'entries'};
 
+  /// Whether every part of the decoded member has the type it is read as. A
+  /// member that isn't (a wrong-typed `entries`, `identified`, `created`,
+  /// `format` or record) is kept as written and refuses a write, like a member
+  /// that isn't an object: reading it into the model would drop what it holds.
+  static bool wellTyped(Object? json) {
+    if (json is! Map) return false;
+    final m = _map(json);
+    final fmt = m['format'];
+    if (fmt != null && !(fmt is int && fmt >= 0)) return false;
+    if (m['created'] != null && m['created'] is! String) return false;
+    final id = m['identified'];
+    if (id != null) {
+      if (id is! Map) return false;
+      if ((id['at'] != null && id['at'] is! String) || (id['by'] != null && id['by'] is! String)) return false;
+    }
+    final entries = m['entries'];
+    if (entries != null) {
+      if (entries is! Map) return false;
+      for (final e in entries.values) {
+        if (InboxRecord.tryRead(e) == null) return false;
+      }
+    }
+    return true;
+  }
+
   final int format;
 
   /// When Noted created Inbox.md (ISO 8601).
@@ -389,7 +420,7 @@ extension BinderInboxState on Binder {
     final raw = fields[inboxStateKey];
     if (raw == null) return false;
     try {
-      return raw.decode() is! Map;
+      return !InboxState.wellTyped(raw.decode());
     } on FormatException {
       return true;
     }
