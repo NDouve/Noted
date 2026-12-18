@@ -641,6 +641,23 @@ void main() {
       expect(nb.binders, isEmpty);
     });
 
+    test('a binder file replaced after the last copy, before the listing: refused, the template\'s pages and files go, the other binder file stays', () async {
+      final nb = make();
+      await nb.load();
+      final t = await templateWithAsset(nb);
+      final foreign = Binder.create(title: 'Foreign', color: binderPalette[0]);
+      late String made;
+      nb.binderHook = (point, path) async {
+        if (point != 'recheck') return;
+        made = path;
+        File('$path/$binderFileName').writeAsStringSync(foreign.write());
+      };
+      await expectLater(nb.createBinderFromTemplateInDefault(t), throwsA(isA<NotebookException>()));
+      expect(File('$made/$binderFileName').readAsStringSync(), foreign.write());
+      expect([for (final e in Directory(made).listSync()) last(e.path)], [binderFileName], reason: 'the pages and files it wrote are gone');
+      expect(nb.binders, isEmpty);
+    });
+
     test('R-5. a folder swapped for a link to another empty folder is refused: nothing is written through the link', () async {
       final nb = make();
       await nb.load();

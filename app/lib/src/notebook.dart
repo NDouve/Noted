@@ -10946,6 +10946,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final written = <NotedPage>[];
     final copies = <String, AttachmentCopy>{}; // by new page id: its copy of its template files
     var binderWritten = false;
+    BinderSection? listed;
     try {
       final binderIdentity = _identityOf(() => made.binder.write());
       // C: published without replacing, under the folder's lock.
@@ -11032,6 +11033,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         );
         if (c.notDownloaded.isNotEmpty) throw _downloadRefusal(c.notDownloaded);
       }
+      // The listing of a folder this call made is inside the rollback: a refusal removes what was written here, by content.
+      if (inNewFolder) listed = await _addBinderBody(path, made: made.binder.id);
     } on Object catch (e) {
       // Only what was published here goes, and only while it still holds what
       // was written; anything that changed since is kept. A page's copied files go
@@ -11081,7 +11084,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       debugPrint('Creating the binder failed: $e');
       throw NotebookException('Could not create the binder.${_osReason(e)}${kept.isEmpty ? '' : ' $kept'}', needsAction: kept.isNotEmpty);
     }
-    final section = await _addBinderBody(path, made: inNewFolder ? made.binder.id : null);
+    final section = listed ?? await _addBinderBody(path);
     if (openCover && section.available) showCover(section.path);
     return section;
   }
