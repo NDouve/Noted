@@ -5496,25 +5496,6 @@ void main() {
       expect(states(), ['started', 'void']);
     });
 
-    // Rule 2: the saved parent of the page says the box type is not allowed, the
-    // index does not know yet: the saved chain refuses, and nothing is decoded.
-    test('closed page: the saved parentId moves the page under a parent that disallows the box type: not writable, nothing decoded, file untouched', () async {
-      final t = await page(true);
-      final parent = t.nb.currentId!;
-      await t.nb.setBoxType(parent, 'test.ai', false);
-      await t.nb.flush();
-      final read = savedRevision(t.a);
-      final disk = readPage(fileOf(t.a).readAsStringSync());
-      fileOf(t.a).writeAsStringSync(writePage(disk.withMeta(disk.meta.withParent(parent))));
-      final bytes = fileOf(t.a).readAsBytesSync();
-      _Codec.decodes = 0;
-      final r = await append(t.nb, t.code, expect: read);
-      expect(r, isA<AiLinkError>());
-      expect((r as AiLinkError).code, AiLinkCode.notWritable);
-      expect(_Codec.decodes, 0);
-      expect(fileOf(t.a).readAsBytesSync(), bytes);
-    });
-
     // The screen shows the page's AI box disallowed, the file does not: the
     // difference is stale with no revision, never judged.
     test('open page: a restriction typed on screen while the replace waits: stale with no revision, nothing written', () async {

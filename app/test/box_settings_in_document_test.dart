@@ -783,6 +783,7 @@ void main() {
       AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: ' more', expectRevision: read),
     );
     expect(r, isA<AiLinkError>());
+    expect((r as AiLinkError).code, AiLinkCode.notWritable, reason: r.message);
     expect(a.decodes, 0, reason: 'the disallowed AI box was decoded');
     expect(file.readAsBytesSync(), bytes);
   });
