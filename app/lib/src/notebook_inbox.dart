@@ -337,7 +337,8 @@ extension NotebookInbox on Notebook {
     final prev = _inboxQueue[binderPath] ?? Future<void>.value();
     final run = prev.then((_) {
       final now = _inboxBinderId(binderPath);
-      if (id == null ||
+      if (_disposed ||
+          id == null ||
           now != id ||
           _binders[binderPath] == null ||
           _removedBinders.contains(id)) {
@@ -347,6 +348,11 @@ extension NotebookInbox on Notebook {
     });
     _inboxQueue[binderPath] = run.then<void>((_) {}, onError: (Object _) {});
     return run;
+  }
+
+  // Before each write of a job: a notebook that was disposed writes nothing more.
+  void _inboxAlive() {
+    if (_disposed) throw const NotebookException('That binder is not available.');
   }
 
   String _inboxPath(String binderPath, [String name = inboxFileName]) =>
@@ -733,6 +739,7 @@ extension NotebookInbox on Notebook {
     InboxState Function(InboxState onDisk) change, {
     String? hash,
   }) async {
+    _inboxAlive();
     final s = _binders[binderPath];
     if (s == null) {
       throw const NotebookException("The binder file can't be written now.");
@@ -814,6 +821,7 @@ extension NotebookInbox on Notebook {
             await deleteFileIfMatches(e.path, bytes: bytes);
           }
         }
+        _inboxAlive();
         // 2. An exclusive temp under a name drawn at random; a taken name draws
         // another, up to five times. No existing file is ever opened for writing.
         File? tmp;
@@ -836,6 +844,7 @@ extension NotebookInbox on Notebook {
         if (tmp == null) {
           throw const NotebookException("The inbox can't be written now.");
         }
+        _inboxAlive();
         await tmp.writeAsBytes(bytes, flush: true);
         _inboxSeam('create-temp-written');
         // 3. Published only when nothing is at the name; the result is checked. A
@@ -843,6 +852,7 @@ extension NotebookInbox on Notebook {
         // crash; any other failure says why.
         bool won;
         try {
+          _inboxAlive();
           won = await publishExclusive(tmp, path);
         } on FileSystemException catch (e) {
           if (!tmp.existsSync()) return false;
@@ -985,6 +995,7 @@ extension NotebookInbox on Notebook {
     String pageId,
     String box,
   ) async {
+    _inboxAlive();
     String? refusal;
     await _stewardPublishPage(binderPath, pageId, (p) {
       refusal = null;

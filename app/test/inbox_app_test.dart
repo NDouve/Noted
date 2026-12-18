@@ -1239,6 +1239,21 @@ void main() {
       final again = nb3.inboxCreateFile(path3).then<Object?>((_) => null, onError: (Object e) => e);
       expect(await again, isA<NotebookException>());
     });
+
+    test('R-5 (round 2): Create queued before dispose writes nothing when its turn comes', () async {
+      final nb3 = await make(await Directory('${root.path}/data5').create());
+      await nb3.load();
+      final dir5 = await Directory('${root.path}/Work5').create();
+      final path5 = (await nb3.addBinder(dir5.path)).path;
+      final before = dir5.listSync().map((e) => e.path).toList()..sort();
+      var notified = 0;
+      nb3.addListener(() => notified++);
+      final queued = nb3.inboxCreateFile(path5).then<Object?>((_) => null, onError: (Object e) => e);
+      nb3.dispose();
+      expect(await queued, isA<NotebookException>());
+      expect(dir5.listSync().map((e) => e.path).toList()..sort(), before, reason: 'no Inbox.md, no temp, no binder-file change');
+      expect(notified, 0);
+    });
   });
 
   group('automatic reads (Codex R-3, R-4)', () {
