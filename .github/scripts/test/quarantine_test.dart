@@ -34,6 +34,15 @@ List<String> stream(
   String root = 'file:///work/noted',
   int? testCount,
   Set<String> unfinished = const {},
+  // The `done` event's success: false is a finished, unsuccessful run; null is
+  // the reporter's "engine closed prematurely".
+  bool? success = false,
+  // Whether a failing test is reported with an `error` event.
+  Set<String> noError = const {},
+  // The testDone result of a failing test: `failure` or `error`.
+  String failResult = 'failure',
+  // Failing tests whose error is the test runner's own timeout.
+  Set<String> timeouts = const {},
 }) {
   final out = <String>[];
   var id = 1;
@@ -49,13 +58,17 @@ List<String> stream(
         },
       }),
     );
-    if (fails) {
+    if (fails && !noError.contains(name)) {
+      final timeout = timeouts.contains(name);
       out.add(
         jsonEncode({
           'type': 'error',
           'testID': id,
-          'error': 'boom',
+          'error': timeout
+              ? 'TimeoutException after 0:04:00.000000: Test timed out after 4 minutes.'
+              : 'boom',
           'stackTrace': '',
+          'isFailure': !timeout,
         }),
       );
     }
@@ -64,7 +77,7 @@ List<String> stream(
         jsonEncode({
           'type': 'testDone',
           'testID': id,
-          'result': fails ? 'failure' : 'success',
+          'result': fails ? failResult : 'success',
           'skipped': skipped,
           'hidden': false,
         }),
@@ -87,7 +100,7 @@ List<String> stream(
       }),
     );
   }
-  if (done) out.add(jsonEncode({'type': 'done', 'success': false}));
+  if (done) out.add(jsonEncode({'type': 'done', 'success': success}));
   return out;
 }
 
@@ -252,6 +265,10 @@ void main() {
   // forbidden entries
   for (final f in [
     'app/test/delete_sites_test.dart',
+    'app/test/write_sites_test.dart',
+    'app/test/storage_busy_sites_test.dart',
+    'app/test/android_publish_sites_test.dart',
+    'packages/noted_core/test/stored_read_test.dart',
     'app/test/stored_reads_test.dart',
     'packages/noted_mcp/test/invariant_test.dart',
     'packages/noted_mcp/test/version_gate_test.dart',
@@ -303,6 +320,145 @@ void main() {
   check(v.fail && has(v, 'fixByRun'), 'fixByRun must look like a run id');
   v = list([entry(addedRun: 'yesterday')]);
   check(v.fail, 'addedRun must look like a run id');
+  v = list([entry(fixByRun: '2026-13-40-01')]);
+  check(v.fail && has(v, 'fixByRun'), 'an impossible fixByRun date fails');
+  v = list([entry(fixByRun: '2026-12-32-01')]);
+  check(v.fail, 'a rolled-over fixByRun date fails');
+  v = list([entry(addedRun: '2026-13-40-01', fixByRun: '2026-13-41-01')]);
+  check(v.fail, 'an impossible addedRun date fails');
+
+  // the run must have completed unsuccessfully
+  final one = {'group flaky one': true};
+  v = run([entry()], stream('flaky_test.dart', one, success: null));
+  check(v.fail, 'done with success null (engine closed) fails: ${v.lines}');
+  v = run([entry()], stream('flaky_test.dart', one, success: true));
+  check(v.fail, 'done with success true and exit 1 fails: ${v.lines}');
+  v = run([entry()], stream('flaky_test.dart', one, success: false));
+  check(!v.fail, 'done with success false is excused: ${v.lines}');
+
+  // every terminal result is a failure, with or without an error event
+  v = run(
+    [entry()],
+    stream(
+      'flaky_test.dart',
+      {'group flaky one': true, 'other': true},
+      noError: {'other'},
+    ),
+  );
+  check(v.fail, 'a failed testDone with no error event fails: ${v.lines}');
+  v = run(
+    [entry()],
+    stream(
+      'flaky_test.dart',
+      {'group flaky one': true, 'other': true},
+      failResult: 'error',
+      noError: {'other'},
+    ),
+  );
+  check(v.fail, 'a testDone with result error fails: ${v.lines}');
+  v = run([
+    entry(),
+  ], stream('flaky_test.dart', one, noError: {'group flaky one'}));
+  check(
+    !v.fail && v.lines.any((l) => l.startsWith('::warning')),
+    'a quarantined failed testDone with no error event is a warning: ${v.lines}',
+  );
+
+  // a quarantined test's own timeout is not excused
+  v = run([
+    entry(),
+  ], stream('flaky_test.dart', one, timeouts: {'group flaky one'}));
+  check(
+    v.fail && has(v, 'timed out'),
+    'a quarantined timeout fails: ${v.lines}',
+  );
+  check(
+    !v.lines.any((l) => l.startsWith('::warning')),
+    'a timeout is not a warning: ${v.lines}',
+  );
+  v = run([], stream('flaky_test.dart', one, timeouts: {'group flaky one'}));
+  check(
+    v.fail && has(v, 'Test timed out in') && !has(v, 'Quarantined test'),
+    'an unquarantined timeout fails without naming the quarantine: ${v.lines}',
+  );
+  // a test's own wait that fails is an ordinary failure, so it is excused
+  v = run(
+    [entry()],
+    stream(
+      'flaky_test.dart',
+      one,
+    ).map((l) => l.replaceAll('boom', 'pumpAndSettle timed out')).toList(),
+  );
+  check(!v.fail, 'pumpAndSettle timed out is an ordinary failure: ${v.lines}');
+  // only the runner's own text is a timeout: other wording is an ordinary failure
+  for (final text in [
+    'watcher timed out after 5 s',
+    'TimeoutException after 0:00:05.000000: Future not completed',
+  ]) {
+    v = run(
+      [entry()],
+      stream(
+        'flaky_test.dart',
+        one,
+      ).map((l) => l.replaceAll('boom', text)).toList(),
+    );
+    check(!v.fail, 'a failure saying "$text" is excused: ${v.lines}');
+  }
+
+  // a stream that contradicts itself fails. The quarantined failure is in each
+  // stream, so only the contradiction stands between the run and an excuse.
+  final okTest = stream('flaky_test.dart', {
+    'group flaky one': true,
+    'other': false,
+  });
+  v = run(
+    [entry()],
+    [
+      ...okTest.take(okTest.length - 1),
+      jsonEncode({
+        'type': 'error',
+        'testID': 2,
+        'error': 'late',
+        'stackTrace': '',
+      }),
+      okTest.last,
+    ],
+  );
+  check(v.fail, 'an error after a successful testDone fails: ${v.lines}');
+  final twice = stream('flaky_test.dart', {
+    'group flaky one': true,
+    'other': true,
+  });
+  v = run(
+    [entry()],
+    [
+      ...twice.take(twice.length - 1),
+      jsonEncode({
+        'type': 'testDone',
+        'testID': 2,
+        'result': 'success',
+        'skipped': false,
+        'hidden': false,
+      }),
+      twice.last,
+    ],
+  );
+  check(v.fail, 'a test done twice (failure, then success) fails: ${v.lines}');
+  final hidden =
+      stream(
+            'flaky_test.dart',
+            {'group flaky one': true, 'x (setUpAll)': true},
+            failResult: 'error',
+            noError: {'x (setUpAll)'},
+          )
+          .map(
+            (l) => l.contains('"testID":2')
+                ? l.replaceAll('"hidden":false', '"hidden":true')
+                : l,
+          )
+          .toList();
+  v = run([entry()], hidden);
+  check(v.fail, 'a hidden testDone with result error fails: ${v.lines}');
 
   // malformed
   final bad = <String, String>{

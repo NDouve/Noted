@@ -165,16 +165,22 @@ bool noteLightViewEnabled = true;
 /// blocks are built from.
 ColorScheme? _lightScheme;
 Map<String, BlockComponentBuilder>? _lightBuilders;
+Map<String, BlockComponentBuilder>? _privateLightBuilders;
 
-Map<String, BlockComponentBuilder> _lightBuildersFor(ColorScheme scheme) {
+Map<String, BlockComponentBuilder> _lightBuildersFor(ColorScheme scheme, {required bool privateImages}) {
   if (_lightBuilders == null || _lightScheme != scheme) {
     _lightScheme = scheme;
     _lightBuilders = themedStandardBlocks(
       scheme,
       paragraphPlaceholder: 'Type here',
     );
+    _privateLightBuilders = themedStandardBlocks(
+      scheme,
+      paragraphPlaceholder: 'Type here',
+      privateImages: true,
+    );
   }
-  return _lightBuilders!;
+  return privateImages ? _privateLightBuilders! : _lightBuilders!;
 }
 
 class _NoteEditorState extends State<_NoteEditor>
@@ -531,7 +537,7 @@ class _NoteEditorState extends State<_NoteEditor>
   void _applyTheme(ColorScheme scheme, {required bool renderer}) {
     final editor = _editor!;
     _scheme = scheme;
-    _builders = _blockBuilders(editor, scheme, _formulas);
+    _builders = _blockBuilders(editor, scheme, _formulas, privateImages: widget.options.privateInput);
     _shortcuts = _characterShortcuts(scheme, widget.options.privateInput);
     if (renderer) {
       editor.renderer = BlockComponentRenderer(builders: {..._builders});
@@ -1002,7 +1008,7 @@ class _NoteEditorState extends State<_NoteEditor>
   Widget _lightView(ColorScheme scheme) => NoteLightView(
     key: _lightKey,
     document: _document,
-    builders: _lightBuildersFor(scheme),
+    builders: _lightBuildersFor(scheme, privateImages: widget.options.privateInput),
     scheme: scheme,
     headerKey: _lightHeaderKey,
     footerKey: _lightFooterKey,
@@ -1126,12 +1132,14 @@ const List<LocalizationsDelegate<Object>> noteLocalizationsDelegates = [
 Map<String, BlockComponentBuilder> _blockBuilders(
   EditorState editor,
   ColorScheme scheme,
-  TableFormulas formulas,
-) => {
+  TableFormulas formulas, {
+  required bool privateImages,
+}) => {
   ...themedStandardBlocks(
     scheme,
     paragraphPlaceholder: 'Type here',
     tableMenuBuilder: tableMenuBuilder(formulas, scheme),
+    privateImages: privateImages,
   ),
   ...mathBlockBuilders(editor),
 };
@@ -1159,30 +1167,41 @@ KeyEventResult _copyTo(
   final selection = editor.selection?.normalized;
   if (selection == null || selection.isCollapsed) return KeyEventResult.ignored;
   final text = editor.getTextInSelection(selection).join('\n');
-  unawaited(_copyThenCut(editor, selection, text, handler, cut: cut));
+  // The wait below keeps only a weak reference to the editor and a fingerprint
+  // of the text, never the editor or the text (invariant 3): a lock during the
+  // wait must be able to release them. The text goes to the handler here, in
+  // this synchronous frame, so the waiting frame never holds it.
+  FutureOr<bool> copied = true;
+  if (text.isNotEmpty) {
+    try {
+      copied = handler(text);
+    } on Object {
+      copied = false;
+    }
+  }
+  unawaited(_copyThenCut(WeakReference(editor), selection, textFingerprint(text), copied, cut: cut));
   return KeyEventResult.handled;
 }
 
 // Cut deletes only once the handler reports that the text was copied: a
 // refused or failed copy must not lose the text.
 Future<void> _copyThenCut(
-  EditorState editor,
+  WeakReference<EditorState> weak,
   Selection selection,
-  String text,
-  FutureOr<bool> Function(String text) handler, {
+  (int, int) fingerprint,
+  FutureOr<bool> pending, {
   required bool cut,
 }) async {
   var copied = true;
-  if (text.isNotEmpty) {
-    try {
-      copied = await handler(text);
-    } on Object {
-      copied = false;
-    }
+  try {
+    copied = await pending;
+  } on Object {
+    copied = false;
   }
-  if (!cut || !copied || editor.isDisposed) return;
+  final editor = weak.target;
+  if (!cut || !copied || editor == null || editor.isDisposed) return;
   // The text may have changed while the copy was going.
-  if (editor.getTextInSelection(selection).join('\n') != text) return;
+  if (textFingerprint(editor.getTextInSelection(selection).join('\n')) != fingerprint) return;
   await editor.deleteSelection(selection);
 }
 

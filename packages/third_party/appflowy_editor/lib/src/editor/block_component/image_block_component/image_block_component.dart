@@ -52,11 +52,20 @@ typedef ImageBlockComponentMenuBuilder = Widget Function(
   ImageBlockComponentWidgetState state,
 );
 
+typedef ImageBlockComponentImageBuilder = Widget Function(
+  BuildContext context,
+  String src,
+  double width,
+  double? height,
+  Alignment alignment,
+);
+
 class ImageBlockComponentBuilder extends BlockComponentBuilder {
   ImageBlockComponentBuilder({
     super.configuration,
     this.showMenu = false,
     this.menuBuilder,
+    this.imageBuilder,
   });
 
   /// Whether to show the menu of this block component.
@@ -64,6 +73,10 @@ class ImageBlockComponentBuilder extends BlockComponentBuilder {
 
   ///
   final ImageBlockComponentMenuBuilder? menuBuilder;
+
+  /// Draws the image in place of [ResizableImage] (which loads through the
+  /// shared image cache and the network). Null keeps the default.
+  final ImageBlockComponentImageBuilder? imageBuilder;
 
   @override
   BlockComponentWidget build(BlockComponentContext blockComponentContext) {
@@ -84,6 +97,7 @@ class ImageBlockComponentBuilder extends BlockComponentBuilder {
       ),
       showMenu: showMenu,
       menuBuilder: menuBuilder,
+      imageBuilder: imageBuilder,
     );
   }
 
@@ -102,12 +116,15 @@ class ImageBlockComponentWidget extends BlockComponentStatefulWidget {
     super.configuration = const BlockComponentConfiguration(),
     this.showMenu = false,
     this.menuBuilder,
+    this.imageBuilder,
   });
 
   /// Whether to show the menu of this block component.
   final bool showMenu;
 
   final ImageBlockComponentMenuBuilder? menuBuilder;
+
+  final ImageBlockComponentImageBuilder? imageBuilder;
 
   @override
   State<ImageBlockComponentWidget> createState() =>
@@ -152,20 +169,23 @@ class ImageBlockComponentWidgetState extends State<ImageBlockComponentWidget>
         MediaQuery.of(context).size.width;
     final height = attributes[ImageBlockKeys.height]?.toDouble();
 
-    Widget child = ResizableImage(
-      src: src,
-      width: width,
-      height: height,
-      editable: editorState.editable,
-      alignment: alignment,
-      onResize: (width) {
-        final transaction = editorState.transaction
-          ..updateNode(node, {
-            ImageBlockKeys.width: width,
-          });
-        editorState.apply(transaction);
-      },
-    );
+    final imageBuilder = widget.imageBuilder;
+    Widget child = imageBuilder != null
+        ? imageBuilder(context, src as String, width as double, height as double?, alignment)
+        : ResizableImage(
+            src: src,
+            width: width,
+            height: height,
+            editable: editorState.editable,
+            alignment: alignment,
+            onResize: (width) {
+              final transaction = editorState.transaction
+                ..updateNode(node, {
+                  ImageBlockKeys.width: width,
+                });
+              editorState.apply(transaction);
+            },
+          );
 
     child = Padding(
       key: imageKey,

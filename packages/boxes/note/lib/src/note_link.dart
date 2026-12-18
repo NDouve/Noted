@@ -642,6 +642,21 @@ const Map<ShortcutActivator, Intent> _secureCopyShortcuts = {
   SingleActivator(LogicalKeyboardKey.delete, shift: true): _SecureCopyIntent(cut: true),
 };
 
+/// A one-way stand-in for [text] that tells whether the text changed, without
+/// keeping it: a pending Cut that held the plaintext would outlive a lock
+/// (invariant 3).
+(int, int) textFingerprint(String text) => (text.length, Object.hash(text, text.length));
+
+// Hands [text] to [handler] in the caller's synchronous frame, so the frame that
+// waits for the answer never holds it. A throw is a refusal.
+FutureOr<bool> _sendText(FutureOr<bool> Function(String text) handler, String text) {
+  try {
+    return handler(text);
+  } on Object {
+    return false;
+  }
+}
+
 /// What a dialog takes from its host: the text it shows, the secure copy and the
 /// lock signal. The dialog empties it when it closes. Flutter keeps the state of
 /// the last text field it had, and with it the dialog's widgets, until another
@@ -732,21 +747,27 @@ class _LinkDialogState extends State<_LinkDialog> {
     });
   }
 
-  Future<void> _handOver(bool cut) async {
+  // The waiting part keeps a fingerprint of the field, not its text: a lock
+  // during the wait must be able to release it (invariant 3).
+  Future<void> _handOver(bool cut) {
     final handler = widget.hold.copyHandler;
     final value = _controller.value;
     final selection = value.selection;
-    if (handler == null || !selection.isValid || selection.isCollapsed) return;
-    final text = selection.textInside(value.text);
+    if (handler == null || !selection.isValid || selection.isCollapsed) return Future<void>.value();
+    return _afterCopy(cut, selection, textFingerprint(value.text), _sendText(handler, selection.textInside(value.text)));
+  }
+
+  Future<void> _afterCopy(bool cut, TextSelection selection, (int, int) fingerprint, FutureOr<bool> pending) async {
     var copied = false;
     try {
-      copied = await handler(text);
+      copied = await pending;
     } on Object {
       copied = false;
     }
-    if (!cut || !copied || !mounted || _controller.text != value.text) return;
+    if (!cut || !copied || !mounted || textFingerprint(_controller.text) != fingerprint) return;
+    final text = _controller.text;
     _controller.value = TextEditingValue(
-      text: selection.textBefore(value.text) + selection.textAfter(value.text),
+      text: selection.textBefore(text) + selection.textAfter(text),
       selection: TextSelection.collapsed(offset: selection.start),
     );
   }
@@ -966,21 +987,28 @@ class _SecureFieldScopeState extends State<SecureFieldScope> {
     });
   }
 
-  Future<void> _handOver(bool cut) async {
+  // As in the link dialog: the wait keeps a fingerprint, not the text.
+  Future<void> _handOver(bool cut) {
     final handler = widget.hold.copyHandler;
-    final controller = widget.controller;
-    final value = controller.value;
+    final value = widget.controller.value;
     final selection = value.selection;
-    if (handler == null || !selection.isValid || selection.isCollapsed) return;
+    if (handler == null || !selection.isValid || selection.isCollapsed) return Future<void>.value();
+    return _afterCopy(cut, selection, textFingerprint(value.text), _sendText(handler, selection.textInside(value.text)));
+  }
+
+  Future<void> _afterCopy(bool cut, TextSelection selection, (int, int) fingerprint, FutureOr<bool> pending) async {
     var copied = false;
     try {
-      copied = await handler(selection.textInside(value.text));
+      copied = await pending;
     } on Object {
       copied = false;
     }
-    if (!cut || !copied || !mounted || controller.text != value.text) return;
+    if (!cut || !copied || !mounted) return;
+    final controller = widget.controller;
+    final text = controller.text;
+    if (textFingerprint(text) != fingerprint) return;
     controller.value = TextEditingValue(
-      text: selection.textBefore(value.text) + selection.textAfter(value.text),
+      text: selection.textBefore(text) + selection.textAfter(text),
       selection: TextSelection.collapsed(offset: selection.start),
     );
   }
