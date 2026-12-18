@@ -1119,10 +1119,14 @@ void main() {
       pageFile(pageId).writeAsStringSync(olderText);
       await nb.checkFolders();
       final store = nb.recoveryStoreForTest!;
-      await store.write(folder: binderPath, page: readPage(olderText), baseText: olderText, time: DateTime.now());
+      // An unsaved edit on the older base (a title), kept by the recovery store.
+      final older = readPage(olderText);
+      await store.write(folder: binderPath, page: older.withMeta(older.meta.withTitle('Replayed edit')), baseText: olderText, time: DateTime.now());
       expect(store.indexEntries.where((e) => e.pageId == pageId), isNotEmpty, reason: 'recovery holds the older base');
       await nb.recoverNowForTest();
       expect(store.indexEntries.where((e) => e.pageId == pageId && !store.isLanded(e.gen)), isEmpty, reason: 'the replay ran and retired the entry');
+      expect(readPage(pageFile(pageId).readAsStringSync()).meta.title, 'Replayed edit', reason: 'the replay landed its edit on the older file');
+      expect(boxesOf(h), 0, reason: 'and the older base has no box');
       expect((await item(h)).boxGone, isTrue);
       await thenFileAgainOnce();
     });
@@ -1374,6 +1378,86 @@ void main() {
       expect(r, isA<NotebookException>());
       expect(pageFile(page7, path7).readAsBytesSync(), pageBefore, reason: 'no box after the dispose');
       expect(binderFile(path7).readAsBytesSync(), binderBefore);
+    });
+  });
+
+  // Each write of a job checks the notebook is alive just before it (review
+  // RV-6): the notebook is disposed at the named point and the job ends with a
+  // NotebookException having written nothing more.
+  group('a job on a notebook disposed at each write step (review RV-6)', () {
+    late Notebook nb3;
+    late String path, page, h;
+
+    setUp(() async {
+      nb3 = await make(await Directory('${root.path}/data8').create());
+      await nb3.load();
+      path = (await nb3.addBinder((await Directory('${root.path}/Work8').create()).path)).path;
+      page = await nb3.createPage(binderPath: path);
+      await nb3.open(page);
+      await nb3.flush();
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+      inboxFile(path).writeAsStringSync('$inboxHeaderLine\n\n$text');
+      h = hashOf(text);
+      await nb3.refreshInbox(path);
+    });
+
+    Future<Object?> ending(Future<Object?> job) async {
+      final r = await job.then<Object?>((_) => null, onError: (Object e) => e);
+      await realIoPause(50);
+      return r;
+    }
+
+    test('Create disposed after its temp is written: nothing is published', () async {
+      inboxFile(path).deleteSync();
+      final binderBefore = binderFile(path).readAsBytesSync();
+      nb3.inboxSeamForTest = (s) {
+        if (s == 'create-temp-written') nb3.dispose();
+      };
+      expect(await ending(nb3.inboxCreateFile(path)), isA<NotebookException>());
+      expect(inboxFile(path).existsSync(), isFalse, reason: 'no Inbox.md after the dispose');
+      expect(binderFile(path).readAsBytesSync(), binderBefore);
+    });
+
+    test('Create disposed while it waits for the folder lock: no temp, no Inbox.md', () async {
+      inboxFile(path).deleteSync();
+      final before = Directory(path).listSync().map((e) => e.path).toList()..sort();
+      final gate = Completer<void>();
+      unawaited(nb3.folderLocks.run(Directory(path), () => gate.future));
+      final job = nb3.inboxCreateFile(path);
+      unawaited(
+        realIoPause(150).then((_) {
+          nb3.dispose();
+          gate.complete();
+        }),
+      );
+      expect(await ending(job), isA<NotebookException>());
+      expect(Directory(path).listSync().map((e) => e.path).toList()..sort(), before);
+    });
+
+    test('File disposed before its page publish: the page is unchanged', () async {
+      final pageBefore = pageFile(page, path).readAsBytesSync();
+      nb3.inboxSeamForTest = (s) {
+        if (s == 'before-publish') nb3.dispose();
+      };
+      expect(await ending(nb3.inboxFileToPage(path, h, page)), isA<NotebookException>());
+      expect(pageFile(page, path).readAsBytesSync(), pageBefore);
+    });
+
+    test('File disposed after its box is written: no record is written', () async {
+      final binderBefore = binderFile(path).readAsBytesSync();
+      nb3.inboxSeamForTest = (s) {
+        if (s == 'box-written') nb3.dispose();
+      };
+      expect(await ending(nb3.inboxFileToPage(path, h, page)), isA<NotebookException>());
+      expect(binderFile(path).readAsBytesSync(), binderBefore);
+    });
+
+    test('Dismiss on a disposed notebook writes no record', () async {
+      final binderBefore = binderFile(path).readAsBytesSync();
+      final job = nb3.inboxDismiss(path, h);
+      nb3.dispose();
+      expect(await ending(job), isA<NotebookException>());
+      expect(binderFile(path).readAsBytesSync(), binderBefore);
     });
   });
 

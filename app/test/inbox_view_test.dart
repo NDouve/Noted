@@ -456,6 +456,8 @@ void main() {
     // The page asked for the right view (the one it holds is another binder's).
     await settle(t);
     expect(find.byKey(ValueKey('steward-entry-$id')), findsOneWidget, reason: 'its own view is shown once read');
+    // RV-6: the page reloads a view whose binderId isn't its binder's.
+    expect(nb.stewardViewOf(binderPath)!.binderId, own.binderId, reason: 'the other binder\'s view was replaced by a reload');
   });
 
   testWidgets('R-8 (round 2): a completed action reads the inbox twice (its check and its refresh), not three times', (t) async {
