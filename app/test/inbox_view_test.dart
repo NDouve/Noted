@@ -109,10 +109,19 @@ void main() {
     await show(t);
     expect(find.byKey(ValueKey('inbox-entry-${idOf(a)}')), findsOneWidget);
     expect(t.getTopLeft(find.byKey(ValueKey('inbox-entry-${idOf(b)}'))).dy, lessThan(t.getTopLeft(find.byKey(ValueKey('inbox-entry-${idOf(a)}'))).dy));
-    final body = t.widget<StewardEntryBody>(find.byKey(ValueKey('inbox-entry-${idOf(a)}-body')));
-    expect(body.text, contains('<b>bold</b>'));
-    expect(body.text, contains('[x](http://e.com)'));
-    expect(find.byType(Image), findsNothing);
+    final body = find.byKey(ValueKey('inbox-entry-${idOf(a)}-body'));
+    final rendered = [for (final r in t.widgetList<RichText>(find.descendant(of: body, matching: find.byType(RichText)))) r.text.toPlainText()].join(' ');
+    expect(rendered, contains('<b>bold</b>'), reason: 'the HTML is shown as text');
+    var recognizers = 0;
+    for (final r in t.widgetList<RichText>(find.descendant(of: body, matching: find.byType(RichText)))) {
+      r.text.visitChildren((s) {
+        if (s is TextSpan && s.recognizer != null) recognizers++;
+        return true;
+      });
+    }
+    expect(recognizers, 0, reason: 'a link in the entry does nothing when tapped');
+    expect(rendered, contains('older'));
+    expect(find.descendant(of: body, matching: find.byType(Image)), findsNothing);
   });
 
   testWidgets('a dismissed entry is hidden and the total line says so', (t) async {

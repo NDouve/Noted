@@ -568,6 +568,7 @@ void main() {
       expect((await refresh()).items, isEmpty);
     });
 
+    // Guard: no code change makes this fail (the behaviour is what the design says; it pins it).
     test('two notebooks filing one entry to one page make the one derived box; on two pages, the merged state has both targets', () async {
       final t2 = entry('2026-12-15T10:00:00Z', 'B', 'for two pages');
       outsideAppend(t2);
@@ -939,6 +940,7 @@ void main() {
       await thenFileAgainOnce();
     });
 
+    // Guard: no code change makes this fail (the behaviour is what the design says; it pins it).
     test('page renamed, moved in the tree or opened elsewhere (Rename page, Move page in tree, Open binder/page): the filing holds', () async {
       await fileDuring(() {
         final f = pageFile(pageId);
@@ -971,6 +973,7 @@ void main() {
       expect(readPage(File('$to$sep$pageId.canvas').readAsStringSync()).nodes.whereType<BoxRecord>().where((b) => b.toRaw().text.contains(inboxEntryId(h))), hasLength(1));
     });
 
+    // Guard: no code change makes this fail (the behaviour is what the design says; it pins it).
     test('a steward write to the page at the seam: the box and the steward\'s change both stay', () async {
       await fileDuring(() {
         final f = pageFile(pageId);
@@ -1080,6 +1083,7 @@ void main() {
       expect(inboxFile().existsSync(), isFalse);
     });
 
+    // Guard: no code change makes this fail (the behaviour is what the design says; it pins it).
     test('a recorded filing whose page file was removed outside Noted is absent at once: the entry is open with "Its filed box is gone"', () async {
       final text = entry('2026-12-15T09:00:00Z', 'A', 'to file');
       outsideAppend(text);
