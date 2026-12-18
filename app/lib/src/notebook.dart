@@ -6106,29 +6106,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       rethrow;
     }
-    final refusedBack = <String, Directory>{};
-    for (final p in keptIds) {
-      // Its attachments go back, and the version on disk is read like any
-      // external change.
-      final dir = stash.remove(p);
-      if (dir != null) {
-        try {
-          await _gateMove(locOf(p));
-          _postCopyNotices(
-            await _moveDir(dir, _assetsDir(locOf(p), p), fromTrash: true, expect: check),
-            'the page',
-            'the folder of deleted pages',
-          );
-        } on FileSystemException catch (e) {
-          debugPrint('Putting back the attachments of page $p failed: $e');
-          _postKept(e, dir, 'the page', 'the folder of deleted pages');
-          keepTrash.add(dir.path); // what is left there is never cleaned up with the trash
-          refusedBack[p] = dir; // and owed for the session, as a refused rollback's is
-        }
-      }
-      await _checkFile(stOf(p).pathFor(p));
-    }
-    _oweFolders(loc, refusedBack, keepTrash, records);
+    // The set-aside folders of the kept pages leave the Undo entry now, and are put back below,
+    // after the entry exists: a failure there can never lose a page the delete already took.
+    final keptDirs = <String, Directory>{for (final p in keptIds) if (stash.containsKey(p)) p: stash.remove(p)!};
     // What the user chose to delete with the pages goes once they are gone,
     // by exact generation. A page kept because it changed keeps its entries.
     for (final s in {...stores}) {
@@ -6150,6 +6130,35 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     );
     _handOver(deleted);
     _lastDeleted = deleted;
+    final refusedBack = <String, Directory>{};
+    for (final p in keptIds) {
+      // Its attachments go back, and the version on disk is read like any
+      // external change. A destination that is unavailable (its location was removed) is
+      // refused like any other: the folder is owed, and nothing else is affected.
+      final dir = keptDirs[p];
+      if (dir != null) {
+        try {
+          await _gateMove(locOf(p));
+          _postCopyNotices(
+            await _moveDir(dir, _assetsDir(locOf(p), p), fromTrash: true, expect: check),
+            'the page',
+            'the folder of deleted pages',
+          );
+        } on Object catch (e) {
+          debugPrint('Putting back the attachments of page $p failed: $e');
+          if (e is FileSystemException) _postKept(e, dir, 'the page', 'the folder of deleted pages');
+          keepTrash.add(dir.path); // what is left there is never cleaned up with the trash
+          deleted._keepTrash.add(dir.path); // the entry copied the set before
+          refusedBack[p] = dir; // and owed for the session, as a refused rollback's is
+        }
+      }
+      try {
+        await _checkFile(stOf(p).pathFor(p));
+      } on Object catch (e) {
+        debugPrint('Reading the file of kept page $p after a delete failed: $e');
+      }
+    }
+    _oweFolders(loc, refusedBack, keepTrash, records);
     _touch(loc);
     _rebuildTree();
     // A page kept because it changed is opened for editing, not as a preview
@@ -7260,10 +7269,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<_PutBackResult> _putBackHeld(_AsideRecord rec, String target, String sourcePlace, String? entryLoc, bool undo) async {
     final p = rec.pageId;
     const transient = _PutBackResult(_PutBack.transient);
-    // The put-back's one decision, taken before its first await: it rides the sweep and the move,
-    // never a fresh check taken after a release (t2c).
-    final to = _assetsDir(target, p);
-    final check = captureCoordinationCheck([rec.dir.path, to.path]);
+    // The put-back's one decision, taken before its first await (the destination is resolved in the
+    // guarded block below, with no await between): it rides the sweep and the move, never a fresh
+    // check taken after a release (t2c). A location that is unavailable is transient for this page.
+    Directory? toDir;
     try {
       // A set-aside that is gone is put back (an in-place one only while its
       // folder is there to tell).
@@ -7272,9 +7281,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       _assertWritable(target);
       _storeOf(target);
+      toDir = _assetsDir(target, p);
     } on NotebookException catch (e) {
       return _PutBackResult(_PutBack.transient, error: e);
     }
+    final to = toDir;
+    final check = captureCoordinationCheck([rec.dir.path, to.path]);
     try {
       await sweepAsideFiles(
         rec.dir,

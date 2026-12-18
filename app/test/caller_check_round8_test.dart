@@ -9,6 +9,7 @@
 // and checks what is on disk.
 
 import 'dart:io';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -236,6 +237,67 @@ void main() {
     expect(left.existsSync(), isTrue);
   });
 
+  // A subpage of `a` stored in the other standalone folder, each with an attachment in its folder.
+  Future<(Notebook, String, String, Directory)> splitTree() async {
+    final extra = await Directory('$real/Elsewhere').create();
+    final nb = await make(backoff: const Duration(milliseconds: 50));
+    await nb.addStandaloneFolder(extra.path);
+    final a = await nb.createPage();
+    final sub = await nb.createPage(parentId: a);
+    await nb.flush();
+    File('${pages.path}/$sub.canvas').renameSync('${extra.path}/$sub.canvas');
+    await nb.checkFile('${pages.path}/$sub.canvas');
+    await nb.checkFile('${extra.path}/$sub.canvas');
+    Directory('${pages.path}/$a.assets').createSync();
+    File('${pages.path}/$a.assets/p.txt').writeAsStringSync('parent attachment');
+    Directory('${extra.path}/$sub.assets').createSync();
+    File('${extra.path}/$sub.assets/c.txt').writeAsStringSync('child attachment');
+    return (nb, a, sub, extra);
+  }
+
+  test('V R-1: the child\'s folder removed and released during its final read: the parent\'s Undo still works', () async {
+    final (nb, a, sub, extra) = await splitTree();
+    Notebook.forceCopyMoveForTest = true; // set aside in place
+    debugBeforeCompare = (target) {
+      if (!target.endsWith('$sub.canvas')) return;
+      debugBeforeCompare = null;
+      File(target).writeAsStringSync('${File(target).readAsStringSync()} '); // changed on another device
+      unawaited(nb.removeStandaloneFolder(extra.path));
+      unregisterCoordinator(real);
+    };
+    DeletedPages? deleted;
+    try {
+      deleted = await nb.delete(a);
+    } on NotebookException {
+      // Refused for the child: the parent was deleted before.
+    }
+    debugBeforeCompare = null;
+    Notebook.forceCopyMoveForTest = false;
+    expect(File('${pages.path}/$a.canvas').existsSync(), isFalse, reason: 'the parent was deleted');
+    expect(deleted, isNotNull, reason: 'the delete left before the parent had an Undo record');
+    registerCoordinator(real, _PassThrough());
+    await nb.undoDelete(deleted!);
+    expect(File('${pages.path}/$a.canvas').existsSync(), isTrue, reason: 'the parent is back');
+  });
+
+  test('V R-2: the child\'s folder removed between the attachment restorations: the parent is written back, the child stays held', () async {
+    final (nb, a, sub, extra) = await splitTree();
+    Notebook.forceCopyMoveForTest = true;
+    final deleted = await nb.delete(a);
+    Notebook.forceCopyMoveForTest = false;
+    debugSweepExists = () async {
+      debugSweepExists = null; // the first put-back's sweep
+      await nb.removeStandaloneFolder(extra.path);
+    };
+    try {
+      await nb.undoDelete(deleted);
+    } on Object {
+      // The child is not restored: what matters is the parent.
+    }
+    debugSweepExists = null;
+    expect(File('${pages.path}/$a.canvas').existsSync(), isTrue, reason: 'Undo aborted before the parent was written back');
+  });
+
   test('V-1: a busy Save a copy before the page is published names the copy it kept', () async {
     final dest = await Directory('$real/dest').create();
     final nb = await make(pick: () async => dest.path);
@@ -389,5 +451,6 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     expect(back.existsSync(), isTrue, reason: 'the attachments never returned after the replay');
+    expect(nb.assetsOwedAtExit, isEmpty, reason: 'nothing is owed once the attachments are back');
   });
 }
