@@ -689,7 +689,28 @@ CreateOutcome createFolderExclusiveUncoordinated(String path) {
   if (_isAbsent(folderOf(path))) {
     throw FileSystemException('The parent folder is missing', path);
   }
+  // A refusal that waiting won't change (access denied, a read-only place) is
+  // an error with the system's reason; anything else may pass (busy).
+  final denied = _deniedReason(code);
+  if (denied != null) throw FileSystemException('The folder can\'t be made: $denied', path, OSError(denied, code));
   return CreateOutcome.busy;
+}
+
+// The reason for a mkdir error code that waiting won't change, or null.
+String? _deniedReason(int code) {
+  if (Platform.isWindows) {
+    return switch (code) {
+      5 => 'Access is denied',
+      19 => 'The media is write protected',
+      _ => null,
+    };
+  }
+  return switch (code) {
+    1 => 'Operation not permitted',
+    13 => 'Permission denied',
+    30 => 'Read-only file system',
+    _ => null,
+  };
 }
 
 int _mkdirOs(String path) {

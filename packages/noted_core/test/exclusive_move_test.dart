@@ -574,10 +574,22 @@ void suite() {
       await expectLater(createFolderExclusive(p('nope/child')), throwsA(isA<FileSystemException>()));
     });
 
-    test('a failed call is busy and makes nothing', () async {
-      debugCreateFolderErrno = 5;
+    test('a failed call that may pass (a sharing violation, a busy folder) is busy and makes nothing', () async {
+      debugCreateFolderErrno = Platform.isWindows ? 32 : 11;
       expect(await createFolderExclusive(p('x')), CreateOutcome.busy);
       expect(Directory(p('x')).existsSync(), isFalse);
+    });
+
+    test('access denied and a read-only place throw, with the reason (they will not pass by waiting)', () async {
+      for (final code in Platform.isWindows ? [5, 19] : [13, 30]) {
+        debugCreateFolderErrno = code;
+        await expectLater(
+          createFolderExclusive(p('y')),
+          throwsA(isA<FileSystemException>().having((e) => e.osError?.errorCode, 'code', code).having((e) => e.message, 'message', isNot(isEmpty))),
+          reason: '$code',
+        );
+        expect(Directory(p('y')).existsSync(), isFalse);
+      }
     });
   });
 }
