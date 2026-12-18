@@ -16,5 +16,14 @@
     "addedRun": "2026-12-17-01",
     "fixByRun": "2026-12-18-01",
     "expires": "2026-12-20"
+  },
+  {
+    "file": "app/test/tracker_proposals_test.dart",
+    "test": "approve and reject Reject is refused, with the store reason, when the binder file can not be moved aside",
+    "package": "app",
+    "owner": "pm",
+    "addedRun": "2026-12-17-01",
+    "fixByRun": "2026-12-18-01",
+    "expires": "2026-12-20"
   }
 ]
