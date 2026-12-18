@@ -603,8 +603,6 @@ $script:GuardedFunctions = @{
   'install-mcpserver'        = @('Source', 'Root')
   'get-mcpserverversion'     = @('Exe', 'EmptyDir')
   'get-mcpexpectedversion'   = @('Exe', 'Pubspec')
-  'new-heldfile'             = @('Folder')
-  'holdfolder'               = @('Dir')
   'publish-configbytes'      = @('Tmp', 'Path', 'Displaced')
   'get-desktopconfigtarget'  = @('AppData', 'LocalAppData', 'Override')
   'write-desktopconfig'      = @('Path', 'Name', 'Exe')
@@ -614,10 +612,9 @@ $script:GuardedFunctions = @{
 # Further named parameters of a guarded function that name no real target (a
 # version, a wait, the folder the probe makes its empty folder in), allowed.
 $script:GuardedOptional = @{
-  'install-mcpserver'    = @('ExpectVersion', 'LockWait', 'ProbeRoot', 'ProbeTimeout', 'FindSource', 'Status', 'SourceHold', 'SourceError')
+  'install-mcpserver'    = @('ExpectVersion', 'LockWait', 'ProbeRoot', 'ProbeTimeout', 'Status', 'SourceHold', 'SourceError')
   'get-mcpserverversion' = @('TimeoutSec')
   'get-mcpexpectedversion' = @('Expect', 'Holds')
-  'new-heldfile'         = @('Name', 'Bytes', 'Exe')
 }
 
 # Finds the ways a suite starts a script, or runs script text, other than

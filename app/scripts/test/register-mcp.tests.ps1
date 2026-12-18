@@ -757,6 +757,32 @@ foreach ($name in 'mcp-install.ps1') {
       Test-SameFile $script:stable $script:v2 | Should Be $true
     }
 
+    # R-4: only a verified aside is suggested; a missing source prints the repair text.
+    It 'suggests no aside that does not answer as the server, and a missing source prints the repair text' {
+      New-Item -ItemType Directory -Force $script:mcp | Out-Null
+      $bad = Join-Path $script:mcp "noted_mcp.old-$('c' * 32).exe"
+      [IO.File]::WriteAllText($bad, 'not a server')
+      $out = Install-McpServer $null $script:local -ExpectVersion '0.2.0' -ProbeRoot $script:probe -ProbeTimeout 3 -SourceError 'no exe here' 6>&1
+      $said = Get-Said $out
+      $said | Should Match 'no previous copy'
+      $said | Should Not Match 'Move-Item'
+      Test-Path $bad | Should Be $true
+    }
+
+    # R-1 (N4): once a copy is the installed one it is held without DELETE
+    # access, so a session can start it while the sweep runs.
+    It 'lets the installed copy start while the sweep runs (R-1)' {
+      Invoke-Install $script:v1 '0.1.0' | Out-Null
+      $script:started = $null
+      $script:InstallHook = { param($s)
+        if ($s -eq 'sweep') { $script:started = Start-Running $script:stable }
+      }
+      Invoke-Install $script:v2 '0.2.0' | Out-Null
+      $script:InstallHook = $null
+      $script:started | Should Not BeNullOrEmpty
+      $script:started.HasExited | Should Be $false
+    }
+
     # Test 18 (N5): the old copy's hold is released before the sweep, so the sweep
     # can delete it in the same run when nothing runs it.
     It 'releases the old copy before the sweep and deletes it in the same run (N5)' {
@@ -1559,6 +1585,21 @@ Describe 'register-mcp.ps1' {
       $r.Out | Should Match 'not compared'
     }
 
+    # R-3: a bare or relative -Package is relative to PowerShell's location.
+    It 'resolves a bare and a relative -Package against the current location' {
+      [IO.File]::WriteAllText((Join-Path $script:app 'pkg\noted_mcp.version'), '0.5.0')
+      Push-Location (Join-Path $script:app 'pkg')
+      try {
+        $r = Run-Check @{ Package = 'noted_mcp.exe' }
+        $r.Code | Should Be 0
+        $r.Out | Should Match 'is current'
+        Set-Location $script:app
+        $r = Run-Check @{ Package = '.\pkg\noted_mcp.exe' }
+        $r.Code | Should Be 0
+        $r.Out | Should Match 'is current'
+      } finally { Pop-Location }
+    }
+
     It 'checks a package in a folder that denies Delete (hold to read needs no delete right) (test 13)' {
       [IO.File]::WriteAllText((Join-Path $script:app 'pkg\noted_mcp.version'), '0.5.0')
       $dir = Join-Path $script:app 'pkg'
@@ -1905,7 +1946,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
     Read-Text $script:pkgCfg | Should BeExactly '{}'
   }
 
-  It 'puts the config back when the publish fails after the move (11b)' {
+  It 'puts the config back when the publish fails after the move (11b, D7, test 17)' {
     Import-ScriptFunction $script:lib; Import-ScriptFunction $script:reg
     Put $script:pkgCfg (Utf8 $other)
     function Publish-ConfigBytes([string]$Tmp, [string]$Path, [string]$Displaced) {
@@ -1917,7 +1958,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
     Leftovers $script:pkgDir | Should Be 0
   }
 
-  It 'keeps both files and names the displaced one when a program re-created the config meanwhile (11c)' {
+  It 'keeps both files and names the displaced one when a program re-created the config meanwhile (11c, D7, test 17)' {
     Import-ScriptFunction $script:lib; Import-ScriptFunction $script:reg
     Put $script:pkgCfg (Utf8 $other)
     function Publish-ConfigBytes([string]$Tmp, [string]$Path, [string]$Displaced) {
@@ -2839,6 +2880,32 @@ Describe 'a file that is not a program image is never started' {
     $r = Test-RunnableImage $f
     $r.Ok | Should Be $false
     $r.Error | Should Match 'PE32\+'
+  }
+  # R-2: a copy cut short is refused without starting.
+  foreach ($case in @(@{ n = 'half of its length'; keep = 0.5 }, @{ n = 'its last 100 bytes missing'; drop = 100 }, @{ n = 'only its headers and a little more'; keep = 0.02 })) {
+    It "refuses a real image cut to $($case.n)" {
+      $all = [IO.File]::ReadAllBytes($script:good)
+      $n = if ($case.keep) { [int]($all.Length * $case.keep) } else { $all.Length - $case.drop }
+      $cut = New-Planted ($all[0..($n - 1)])
+      $r = Test-RunnableImage $cut
+      $r.Ok | Should Be $false
+      $r.Error | Should Match 'cut short|outside the file'
+    }
+  }
+  It 'refuses an image whose section data lies beyond the file, and one with no sections' {
+    # A section's raw size patched to run past the end of the file.
+    $all = [IO.File]::ReadAllBytes($script:good)
+    $pe = [BitConverter]::ToInt32($all, 0x3C)
+    $table = $pe + 24 + [BitConverter]::ToUInt16($all, $pe + 20)
+    $big = [BitConverter]::GetBytes([uint32]0x7FFFFFF0)
+    for ($i = 0; $i -lt 4; $i++) { $all[$table + 16 + $i] = $big[$i] }
+    $r = Test-RunnableImage (New-Planted $all)
+    $r.Ok | Should Be $false
+    $r.Error | Should Match 'section 0 is cut short'
+    $none = New-Patched ([byte[]](0, 0)) 6 -FromPe
+    $r = Test-RunnableImage $none
+    $r.Ok | Should Be $false
+    $r.Error | Should Match 'not valid'
   }
   It 'refuses a file it cannot read' {
     $r = Test-RunnableImage (Join-Path $script:dir 'nothing-here.exe')

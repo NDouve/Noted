@@ -72,6 +72,40 @@ try {
         $r = Get-McpServerVersion $s.Path (Join-Path $root 'probe3') 15
         Expect ($r.Ok -and $r.Name -ceq 'noted') "a server answers while it is held for registration ($($r.Error))"
       } finally { $s.Dispose() }
+      # V-1: the installed copy of a chat that is running (stdin open) goes aside
+      # through its hold, and the server keeps running.
+      $run = 'noted_mcp.new-' + ('d' * 32) + '.exe'
+      [IO.File]::Copy($Server, (Join-Path $root $run))
+      $empty = Join-Path $root 'probe4'
+      [void][IO.Directory]::CreateDirectory($empty)
+      $psi = New-Object Diagnostics.ProcessStartInfo
+      $psi.FileName = (Join-Path $root $run)
+      $psi.Arguments = "--data-dir `"$empty`" --alias-dir `"$empty`""
+      $psi.UseShellExecute = $false
+      $psi.CreateNoWindow = $true
+      $psi.RedirectStandardInput = $true
+      $psi.RedirectStandardOutput = $true
+      $psi.RedirectStandardError = $true
+      $psi.EnvironmentVariables['APPDATA'] = $empty
+      $psi.EnvironmentVariables['LOCALAPPDATA'] = $empty
+      $p = Start-CheckedProcess $psi
+      try {
+        $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}')
+        $p.StandardInput.Flush()
+        $line = $null
+        if ($p.StandardOutput.ReadLineAsync().Wait(15000)) { $line = 'answered' }
+        Expect ($line -eq 'answered') 'a running server answered initialize'
+        $rh = [NotedHeldFile]::HoldToAct($f, $run, $true)
+        try {
+          $aside = 'noted_mcp.old-' + ('d' * 32) + '.exe'
+          $code = Rename-McpHold $rh $aside $re
+        } finally { $rh.Dispose() }
+        Expect ($code -eq 0) "a running server's copy is renamed aside through its hold (code $code)"
+        Expect (-not $p.HasExited) 'the server keeps running after its file was renamed'
+      } finally {
+        try { $p.StandardInput.Close() } catch { }
+        if (-not $p.WaitForExit(5000)) { try { $p.Kill() } catch { } }
+      }
     }
   } finally { $f.Dispose() }
 } finally {

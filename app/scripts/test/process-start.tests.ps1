@@ -24,7 +24,7 @@ $scripts = Split-Path -Parent $PSScriptRoot
 # first word of the command (or 'Start-Process explorer.exe').
 $allowed = @{
   # Scriptblocks the installer calls (a test hook, a retry body, the source finder).
-  'mcp-install.ps1'           = @('$hook', '$Do', '$FindSource')
+  'mcp-install.ps1'           = @('$hook')
   # The user's own `claude` command (a fake .cmd in every test).
   # (and a test hook).
   'register-mcp.ps1'          = @('$ClaudeCommand', '$hook')
