@@ -1,0 +1,189 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/inbox_view.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted/src/steward_settings_section.dart' show StewardEntryBody;
+import 'package:noted_core/noted_core.dart';
+
+import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
+
+// The Inbox page as the user sees it (design 2026-12-17-01-t4-inbox-part1).
+void main() {
+  late Directory root;
+  late Notebook nb;
+  late AiAccessService service;
+  late String binderPath;
+  late String pageId;
+  final sep = Platform.pathSeparator;
+
+  Future<T> io<T>(WidgetTester t, Future<T> Function() f) async => (await t.runAsync(f)) as T;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('noted_inbox_view');
+    final data = await Directory('${root.path}/data').create();
+    service = AiAccessService(dataFolder: data);
+    nb = Notebook(
+      PageStore(await Directory('${data.path}/pages').create()),
+      buildModules(aiAccess: service),
+      saveDelay: Duration.zero,
+      bindersFile: File('${data.path}/binders.json'),
+      aiAccess: service,
+    );
+    nb.aiApprover = (r) async => true;
+    await nb.load();
+    final folder = await Directory('${root.path}/Work').create();
+    binderPath = (await nb.addBinder(folder.path)).path;
+    pageId = await nb.createPage(binderPath: binderPath);
+    await nb.flush();
+  });
+  tearDown(() async {
+    await nb.flush();
+    nb.dispose();
+    service.dispose();
+    try {
+      await root.delete(recursive: true);
+    } on FileSystemException {
+      // A folder still open in the test process is left to the temp cleaner.
+    }
+  });
+
+  // One open entry in the steward's inbox box (the steward writes it on main).
+  Future<void> stewardEntry(WidgetTester t) async {
+    await io(t, () async {
+      await nb.setBinderAiAccess(binderPath, AiAccess.open);
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      await nb.stewardView(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+      final r = await nb.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: 'add_inbox_entry', args: {'text': 'steward says', 'type': 'finding'}));
+      expect(r.ok, isTrue, reason: '$r');
+      for (var i = 0; i < 100 && nb.stewardBadgeOf(binderPath).count == 0; i++) {
+        await realIoPause(20);
+        await settleNotebooks(notebooks: [nb]);
+      }
+    });
+  }
+
+  String entry(String time, String who, String body) => '## $time · $who\n\n$body\n';
+  void writeInbox(List<String> entries) =>
+      File('$binderPath${sep}Inbox.md').writeAsStringSync('$inboxHeaderLine\n\n${entries.join('\n')}');
+
+  Future<void> settle(WidgetTester t) async {
+    for (var i = 0; i < 25; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+      await t.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  Future<void> show(WidgetTester t) async {
+    t.view.physicalSize = const Size(1000, 3000);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await io(t, () => nb.refreshInbox(binderPath));
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: InboxPage(notebook: nb, binderPath: binderPath))));
+    addTearDown(() async {
+      await t.pumpWidget(const SizedBox());
+      await t.runAsync(() => settleNotebooks(notebooks: [nb]));
+    });
+    await settle(t);
+  }
+
+  String idOf(String text) => inboxEntryId(inboxEntryHash(utf8.encode(text)));
+
+  testWidgets('entries are listed newest first; text is inert: HTML and links are plain text', (t) async {
+    final a = entry('2026-12-15T09:00:00Z', 'A', 'older <b>bold</b> [x](http://e.com)');
+    final b = entry('2026-12-16T09:00:00Z', 'B', 'newer');
+    writeInbox([a, b]);
+    await show(t);
+    expect(find.byKey(ValueKey('inbox-entry-${idOf(a)}')), findsOneWidget);
+    expect(t.getTopLeft(find.byKey(ValueKey('inbox-entry-${idOf(b)}'))).dy, lessThan(t.getTopLeft(find.byKey(ValueKey('inbox-entry-${idOf(a)}'))).dy));
+    final body = t.widget<StewardEntryBody>(find.byKey(ValueKey('inbox-entry-${idOf(a)}-body')));
+    expect(body.text, contains('<b>bold</b>'));
+    expect(body.text, contains('[x](http://e.com)'));
+    expect(find.byType(Image), findsNothing);
+  });
+
+  testWidgets('a dismissed entry is hidden and the total line says so', (t) async {
+    final a = entry('2026-12-15T09:00:00Z', 'A', 'gone soon');
+    final b = entry('2026-12-16T09:00:00Z', 'B', 'stays');
+    writeInbox([a, b]);
+    await io(t, () => nb.refreshInbox(binderPath));
+    await io(t, () => nb.inboxDismiss(binderPath, inboxEntryHash(utf8.encode(a))));
+    await show(t);
+    await settle(t);
+    expect(find.byKey(ValueKey('inbox-entry-${idOf(a)}')), findsNothing);
+    expect(find.byKey(ValueKey('inbox-entry-${idOf(b)}')), findsOneWidget);
+    expect(find.text('1 dismissed'), findsOneWidget);
+  });
+
+  testWidgets('an identical entry appended after a dismissal shows "1 more occurrence"', (t) async {
+    final a = entry('2026-12-15T09:00:00Z', 'A', 'again');
+    writeInbox([a]);
+    await io(t, () => nb.refreshInbox(binderPath));
+    await io(t, () => nb.inboxDismiss(binderPath, inboxEntryHash(utf8.encode(a))));
+    writeInbox([a, a]);
+    await show(t);
+    expect(find.byKey(ValueKey('inbox-entry-${idOf(a)}-more')), findsOneWidget);
+    expect(find.textContaining('1 more occurrence'), findsOneWidget);
+  });
+
+  testWidgets('the file picker offers Cancel and files nothing', (t) async {
+    final a = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+    writeInbox([a]);
+    await show(t);
+    await t.tap(find.byKey(ValueKey('inbox-file-${idOf(a)}')));
+    await settle(t);
+    expect(find.byKey(ValueKey('inbox-page-pick-$pageId')), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('inbox-page-pick-cancel')));
+    await settle(t);
+    expect(find.byKey(const ValueKey('inbox-page-pick-cancel')), findsNothing);
+    final p = readPage(File('$binderPath$sep$pageId.canvas').readAsStringSync());
+    expect(p.nodes.whereType<BoxRecord>(), isEmpty);
+    expect(find.byKey(ValueKey('inbox-entry-${idOf(a)}')), findsOneWidget);
+  });
+
+  testWidgets('no Inbox.md: Create is offered and the steward section is still there', (t) async {
+    await stewardEntry(t);
+    await show(t);
+    expect(find.byKey(const ValueKey('inbox-create')), findsOneWidget);
+    expect(find.text('This binder has no Inbox.md.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('inbox-steward')), findsOneWidget);
+  });
+
+  testWidgets('a headerless file offers "Use Inbox.md as the inbox" and shows no entries until used', (t) async {
+    File('$binderPath${sep}Inbox.md').writeAsStringSync(entry('2026-12-15T09:00:00Z', 'A', 'plain'));
+    await show(t);
+    expect(find.byKey(const ValueKey('inbox-adopt')), findsOneWidget);
+    expect(find.byKey(const ValueKey('inbox-create')), findsNothing);
+    expect(find.byKey(ValueKey('inbox-entry-${idOf(entry('2026-12-15T09:00:00Z', 'A', 'plain'))}')), findsNothing);
+  });
+
+  testWidgets('a directory named Inbox.md is not read; the steward section stays', (t) async {
+    Directory('$binderPath${sep}Inbox.md').createSync();
+    await stewardEntry(t);
+    await show(t);
+    expect(find.byKey(const ValueKey('inbox-notice')), findsOneWidget);
+    expect(find.byKey(const ValueKey('inbox-create')), findsNothing);
+    expect(find.byKey(const ValueKey('inbox-steward')), findsOneWidget);
+  });
+
+  testWidgets('a newer-format inboxState shows the update text and keeps the entries', (t) async {
+    final a = entry('2026-12-15T09:00:00Z', 'A', 'kept');
+    writeInbox([a]);
+    final f = File('$binderPath$sep$binderFileName');
+    final b = Binder.parse(f.readAsStringSync());
+    f.writeAsStringSync(Binder.tryRead(b.fields.set(inboxStateKey, RawJson.trusted('{"format":2,"entries":{}}')))!.write());
+    await show(t);
+    expect(find.text(inboxStateNewerText), findsOneWidget);
+    expect(find.byKey(ValueKey('inbox-entry-${idOf(a)}')), findsOneWidget);
+  });
+}

@@ -499,6 +499,18 @@ const List<Site> writeSites = [
   ),
   ('app/lib/src/attachment_copy.dart', 'await tmp.writeAsBytes(bytes, flush: true);', 1, _freshTemp),
   (
+    'app/lib/src/notebook_inbox.dart',
+    'candidate.createSync(exclusive: true);',
+    1,
+    "$_tempMark: Create Inbox.md's temp, a random name made exclusively (up to five draws), published by publishExclusive or removed by deleteFileIfMatches",
+  ),
+  (
+    'app/lib/src/notebook_inbox.dart',
+    'await tmp.writeAsBytes(bytes, flush: true);',
+    1,
+    "$_tempMark: Create Inbox.md's temp, the header only, published by publishExclusive or removed by deleteFileIfMatches",
+  ),
+  (
     'app/lib/src/export/export_write.dart',
     'await tmp.writeAsBytes(bytes, flush: true);',
     1,

@@ -59,7 +59,7 @@ final class InboxItem {
   final bool boxGone;
 
   /// The occurrences still open.
-  int get open => count - covered;
+  int get openCount => count - covered;
 
   String get id => inboxEntryId(hash);
 }

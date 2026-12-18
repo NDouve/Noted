@@ -298,7 +298,7 @@ class _InboxPageState extends State<InboxPage> {
             if (i.boxGone) Text('Its filed box is gone', key: ValueKey('inbox-entry-${i.id}-gone'), style: warn),
             if (i.covered > 0)
               Text(
-                i.open == 1 ? '1 more occurrence' : '${i.open} more occurrences',
+                i.openCount == 1 ? '1 more occurrence' : '${i.openCount} more occurrences',
                 key: ValueKey('inbox-entry-${i.id}-more'),
                 style: muted,
               ),
