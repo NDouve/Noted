@@ -36,7 +36,7 @@ typedef _Allowed = ({String path, String snippet, String reason});
 const List<_Allowed> _allowed = [
   (
     path: 'packages/noted_canvas/lib/src/attachment_convert.dart',
-    snippet: '_stampOf(BoxRecord box)',
+    snippet: 'box.snapshotText, box.rev, box.data?.text',
     reason: 'a conversion currency stamp: exact, and wider than a version; a sealed record refuses content writes',
   ),
   (
@@ -61,8 +61,8 @@ const List<_Allowed> _allowed = [
   ),
   (
     path: 'packages/noted_core/lib/src/merge/conflict_copy.dart',
-    snippet: 'if (m.isCertifiedSeal && !xx.isCertifiedSeal && heldVersion(xx, m) != Held.same)',
-    reason: 'the sealed keep rule of the replay: which record stays; the held test is heldVersion',
+    snippet: 'if (m.isCertifiedSeal && !xx.isCertifiedSeal && versionOf(xx, m) != Held.same)',
+    reason: 'the sealed keep rule of the replay: which record stays; the held test is versionOf',
   ),
   (
     path: 'packages/noted_core/lib/src/merge/conflict_copy.dart',
@@ -71,8 +71,8 @@ const List<_Allowed> _allowed = [
   ),
   (
     path: 'packages/noted_core/lib/src/merge/conflict_copy.dart',
-    snippet: 'if (m.isCertifiedSeal && !t.isCertifiedSeal && heldVersion(t, m) != Held.same) continue;',
-    reason: 'the sealed keep rule of the replay: which record stays; the held test is heldVersion',
+    snippet: 'if (m.isCertifiedSeal && !t.isCertifiedSeal && versionOf(t, m) != Held.same) continue;',
+    reason: 'the sealed keep rule of the replay: which record stays; the held test is versionOf',
   ),
   (
     path: 'packages/noted_core/lib/src/merge/merge_rules.dart',
@@ -135,6 +135,172 @@ const List<_Allowed> _allowed = [
     reason: 'one record\'s property: a filter, not a comparison',
   ),
 ];
+
+// Run 2026-12-18-01, task 3 (design t3-held-version, revision 3). Whether a page
+// still holds a version is decided by `heldVersion` alone, so outside it:
+//
+// Q1: no call to, or tear-off of, a pairwise or private test (the page-level
+//     function replaced them), and none of the removed names.
+// Q2: no use of the filtering `conflicts` getter or of the getter-based writers
+//     and no direct read or write of the `conflicts` key. A decision or a writer
+//     goes through `conflictEntries` / `withConflictEntries` / `heldVersion`;
+//     what remains is display, settings and MCP reads, each on the list below.
+final RegExp _q1 = RegExp(
+  r'\b(mayHold|placedAs|carriedBy|claimByRev|_sameModuloId|_recordedForm|_holdsRecorded|_recordIsVersionOf|_recordHeldBy)\b',
+);
+final RegExp _q2 = RegExp(r'\.conflicts\b|withConflicts?\(|withoutConflicts\(|[' "'" r'"]conflicts[' "'" r'"]');
+final RegExp _removedPage = RegExp(r'\b(claimByRev|_holdsRecorded|_recordIsVersionOf|_recordHeldBy)\b');
+
+/// `model/page.dart` defines the getter and its writers: the whole file is the
+/// getter's own definition.
+const String _pageModel = 'packages/noted_core/lib/src/model/page.dart';
+
+const List<_Allowed> _allowedQ1 = [
+  (
+    path: 'packages/noted_core/lib/src/steward/steward_effective.dart',
+    snippet: 'bool mayHold(String pageId)',
+    reason: 'an unrelated name: a steward file may hold a page',
+  ),
+  (
+    path: 'packages/noted_core/lib/src/steward/steward_effective.dart',
+    snippet: 'pages.any(f.mayHold)',
+    reason: 'an unrelated name: a steward file may hold a page',
+  ),
+  (
+    path: 'app/lib/src/notebook_steward.dart',
+    snippet: 'ids.any(f.mayHold)',
+    reason: 'an unrelated name: a steward file may hold a page',
+  ),
+  (
+    path: 'app/lib/src/notebook_steward.dart',
+    snippet: 'pages.any(f.mayHold)',
+    reason: 'an unrelated name: a steward file may hold a page',
+  ),
+];
+
+const List<_Allowed> _allowedQ2 = [
+  (
+    path: 'app/lib/src/ai/ai_merge_service.dart',
+    snippet: 'for (final c in box.conflicts)',
+    reason: 'display: the first readable recorded version offered to the page AI; never written back',
+  ),
+  (
+    path: 'app/lib/src/notebook.dart',
+    snippet: "final raw = n.noted['conflicts'];",
+    reason: 'Save a copy (0286, 0290): counts the raw entries to see that none was dropped; a read',
+  ),
+  (
+    path: 'app/lib/src/notebook.dart',
+    snippet: 'final readable = n.conflicts;',
+    reason: 'Save a copy (0286, 0290): the readable entries it asks; a read',
+  ),
+  (
+    path: 'packages/noted_canvas/lib/src/canvas_controller.dart',
+    snippet: 'final raw = box.conflicts.isEmpty',
+    reason: 'the issue being shown: the first readable record (UI)',
+  ),
+  (
+    path: 'packages/noted_canvas/lib/src/canvas_controller.dart',
+    snippet: 'final settled = (conflict',
+    reason: 'the issue being resolved: its record, dropped from carriers (UI)',
+  ),
+  (
+    path: 'packages/noted_canvas/lib/src/canvas_controller.dart',
+    snippet: 'final picked = conflict',
+    reason: 'the issue being resolved: its record, written to carriers (UI)',
+  ),
+  (
+    path: 'packages/noted_canvas/lib/src/canvas_controller.dart',
+    snippet: 'final c = conflict ?? (box.conflicts',
+    reason: 'the issue being resolved (UI)',
+  ),
+  (
+    path: 'packages/noted_canvas/lib/src/canvas_controller.dart',
+    snippet: '!box.conflicts.contains(c)',
+    reason: 'the issue being resolved is still the box\'s (UI)',
+  ),
+  (
+    path: 'packages/noted_canvas/lib/src/page_ai_merge.dart',
+    snippet: 'final raw = box.conflicts.first.node!;',
+    reason: 'the issue being merged by the page AI: its readable record',
+  ),
+  (
+    path: 'packages/noted_canvas/lib/src/page_issues_dialog.dart',
+    snippet: 'now.conflicts.isEmpty',
+    reason: 'the issue being resolved is still there (UI)',
+  ),
+  (
+    path: 'packages/noted_canvas/lib/src/page_issues_dialog.dart',
+    snippet: 'box.conflicts.toSet().length',
+    reason: 'the count of other versions shown (UI)',
+  ),
+  (
+    path: 'packages/noted_core/lib/src/ai/box_settings.dart',
+    snippet: 'for (final c in box.conflicts)',
+    reason: 'settings of every readable recorded version; a read',
+  ),
+  (
+    path: 'packages/noted_core/lib/src/merge/page_issues.dart',
+    snippet: 'final conflicts = box.conflicts;',
+    reason: 'the issues list: the first readable record is the issue shown',
+  ),
+  (
+    path: 'packages/noted_core/lib/src/merge/page_issues.dart',
+    snippet: 'final all = box.conflicts;',
+    reason: '_pick: the readable record a resolution is about; the removal is raw (_without)',
+  ),
+  (
+    path: 'packages/noted_core/lib/src/merge/page_issues.dart',
+    snippet: '.withoutConflicts()',
+    reason: 'Place both: the placed copy is the version itself; its stripped descendants stay required (rule 5)',
+  ),
+  (
+    path: 'packages/noted_core/lib/src/steward/steward_settings.dart',
+    snippet: 'for (final c in box.conflicts)',
+    reason: 'settings of every readable recorded version; a read',
+  ),
+  (
+    path: 'packages/noted_core/lib/src/template/template.dart',
+    snippet: ".remove('conflicts')",
+    reason: 'a new template copy starts without recorded versions; no version is compared',
+  ),
+  (
+    path: 'packages/noted_mcp/lib/src/tools.dart',
+    snippet: 'for (final c in node.conflicts)',
+    reason: 'the MCP read: the first readable record; never written back (invariant 4)',
+  ),
+];
+
+/// The lines of [src] that [pattern] hits: the comment lines are dropped.
+List<String> _hitsOf(RegExp pattern, String src) => [
+  for (final line in src.split(RegExp(r'\r?\n')))
+    if (!line.trimLeft().startsWith('//') && pattern.hasMatch(line)) line,
+];
+
+/// Every source line [pattern] hits outside [skip], and the lines no entry of
+/// [allowed] covers; also the entries that cover no line or more than one.
+({List<String> unlisted, List<String> notOnce}) _scan(RegExp pattern, List<_Allowed> allowed, Set<String> skip) {
+  final unlisted = <String>[];
+  final per = List<int>.filled(allowed.length, 0);
+  for (final e in _sources().entries) {
+    if (skip.contains(e.key)) continue;
+    for (final line in _hitsOf(pattern, e.value.readAsStringSync())) {
+      final at = allowed.indexWhere((a) => a.path == e.key && line.contains(a.snippet));
+      if (at < 0) {
+        unlisted.add('${e.key}: ${line.trim()}');
+      } else {
+        per[at]++;
+      }
+    }
+  }
+  return (
+    unlisted: unlisted,
+    notOnce: [
+      for (var i = 0; i < allowed.length; i++)
+        if (per[i] != 1) '${per[i]} hits: ${allowed[i].path}: ${allowed[i].snippet}',
+    ],
+  );
+}
 
 /// The lines of [src] that hold a hit: the comment lines are dropped.
 List<String> _hits(String src) => [
@@ -215,6 +381,43 @@ void main() {
     }
     expect(seen, isEmpty);
     expect(_allowed.any((a) => removed.hasMatch(a.snippet)), isFalse, reason: 'a removed name has no allow entry');
+  });
+
+  test('Q1: no call to a pairwise or private test outside held_version.dart, and none of the removed names', () {
+    final r = _scan(_q1, _allowedQ1, {_helper});
+    expect(r.unlisted, isEmpty, reason: 'ask heldVersion (held_version.dart) instead');
+    expect(r.notOnce, isEmpty, reason: 'each allow entry matches exactly one line');
+    // The removed names are named nowhere, the helper included.
+    final seen = <String>[];
+    for (final e in _sources().entries) {
+      for (final line in _hitsOf(_removedPage, e.value.readAsStringSync())) {
+        seen.add('${e.key}: ${line.trim()}');
+      }
+    }
+    expect(seen, isEmpty);
+  });
+
+  test('Q2: the filtering conflicts getter and its writers are read only where listed', () {
+    final r = _scan(_q2, _allowedQ2, {_helper, _pageModel});
+    expect(
+      r.unlisted,
+      isEmpty,
+      reason: 'decide with heldVersion and write with conflictEntries / withConflictEntries (held_version.dart), or add an entry for a read',
+    );
+    expect(r.notOnce, isEmpty, reason: 'each allow entry matches exactly one line');
+  });
+
+  test('the Q1 and Q2 scanners flag the old forms and ignore the new function', () {
+    for (final line in ['x.conflicts.every(y.conflicts.contains)', '[...x.conflicts, ...add]', 'mayHold(a, b)']) {
+      expect(_hitsOf(_q1, line).isNotEmpty || _hitsOf(_q2, line).isNotEmpty, isTrue, reason: line);
+    }
+    expect(_hitsOf(_q1, 'pages.any(f.mayHold)'), isNotEmpty, reason: 'a tear-off');
+    expect(_hitsOf(_q2, "n.noted['conflicts']"), isNotEmpty);
+    expect(_hitsOf(_q2, 'r.withConflicts(want)'), isNotEmpty);
+    for (final line in ['heldVersion(ws, cs, use: HeldUse.retire)', 'conflictEntries(b)', 'withConflictEntries(b, e)']) {
+      expect(_hitsOf(_q1, line), isEmpty, reason: line);
+      expect(_hitsOf(_q2, line), isEmpty, reason: line);
+    }
   });
 
   test('the scanner flags a hand-written comparison and ignores a null check', () {

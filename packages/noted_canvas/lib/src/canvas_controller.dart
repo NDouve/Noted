@@ -35,6 +35,7 @@ class CanvasController extends ChangeNotifier {
     int Function()? clock,
     bool readOnly = false,
   }) : _page = page,
+       _seen = {for (final n in page.nodes) n.id},
        // ignore: prefer_initializing_formals
        _readOnly = readOnly,
        _clock = clock ?? _systemClock;
@@ -85,6 +86,23 @@ class CanvasController extends ChangeNotifier {
   final Set<String> _mayShrink = {};
 
   NotedPage get page => _page;
+
+  // Per page, in memory only (design t3-held-version, rule 3): which boxes carry
+  // a record forward, and which boxes this session made.
+  final Map<String, Set<RawJson>> _carriers = {};
+  final Set<String> _madeHere = {};
+  final Set<String> _seen;
+
+  /// The records the boxes made by Place both carry (box id → the recorded
+  /// versions' raw nodes): written when the command creates the box, whether or
+  /// not a recovery mark exists, and kept across edits, delete and Undo. Host
+  /// only; read to keep a recorded version required (`HeldUse.carry`).
+  Map<String, Set<RawJson>> get carriers => _carriers;
+
+  /// The ids of the boxes this session created by anything but Place both (a new
+  /// box, paste, a template, an AI write): such a box carries no record unless
+  /// [carriers] or the version relations say so. Host only.
+  Set<String> get madeHere => _madeHere;
 
   /// The host's hold on the editor's focus (an app menu). Host only: the
   /// app calls `hold` and `release`; modules read [editorFocusHeld].
@@ -894,6 +912,9 @@ class CanvasController extends ChangeNotifier {
     if (_disposed) return;
     _history.changedElsewhere(_page, page);
     _noteTakenIn(_page, page);
+    for (final n in page.nodes) {
+      _seen.add(n.id); // from disk or another device: not this session's own
+    }
     final shown = _reflowed(page);
     // The reflow moved something the file doesn't have: it is saved too.
     save = save || !identical(shown, page);
@@ -965,6 +986,14 @@ class CanvasController extends ChangeNotifier {
       at: _stampTime,
     );
     if (identical(next, _page)) return;
+    // Keep this version settles that record: no box carries it for the
+    // re-check any more (a record recorded again can be settled again).
+    final settled = (conflict ?? (box.conflicts.isEmpty ? null : box.conflicts.first))?.node;
+    if (settled != null) {
+      for (final s in _carriers.values) {
+        s.remove(settled);
+      }
+    }
     _history.record(PageChange.replaced(box));
     _set(next);
   }
@@ -994,6 +1023,15 @@ class CanvasController extends ChangeNotifier {
     final next = placeBoth(_page, id, conflict: conflict, codec: _settingsCodec(box));
     if (identical(next, _page)) return;
     final known = {for (final n in _page.nodes) n.id};
+    // The copy carries the recorded version it was made of, from now on (the
+    // command writes it as it creates the box).
+    final picked = conflict ?? (box.conflicts.isEmpty ? null : box.conflicts.first);
+    final recorded = picked?.node;
+    if (recorded != null) {
+      for (final n in next.nodes) {
+        if (!known.contains(n.id)) (_carriers[n.id] ??= {}).add(recorded);
+      }
+    }
     _history.record(
       PageChange.group([
         PageChange.replaced(box),
@@ -1305,6 +1343,10 @@ class CanvasController extends ChangeNotifier {
   void _set(NotedPage page) {
     if (_readOnly) return; // safety net: no mutator gets past its own guard
     page = _reflowed(page);
+    // A box this session made (not Place both's, which wrote [carriers] first).
+    for (final n in page.nodes) {
+      if (_seen.add(n.id) && !_carriers.containsKey(n.id)) _madeHere.add(n.id);
+    }
     _page = page;
     if (_selectedId != null && _page.node(_selectedId!) == null) {
       _selectedId = null;

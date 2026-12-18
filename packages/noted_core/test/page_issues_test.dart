@@ -772,6 +772,21 @@ void main() {
       expect(boxOf(keepOther(p, 'a'), 'a').landed, isNull);
     });
 
+    // B2 (design t3-held-version): resolving a readable record keeps every other
+    // element of `conflicts` by its bytes, an unreadable one (a newer format's) too.
+    test('B2: resolving a readable sibling keeps the unreadable entry', () {
+      const future = '{"future":true}';
+      final boxWith = withConflictEntries(a, [
+        BoxConflict.other(node: other.toRaw(), at: 8).raw,
+        RawJson.trusted(future),
+      ]);
+      final p = pageOf([boxWith]);
+      for (final r in [keepMine(p, 'a'), keepOther(p, 'a'), placeBoth(p, 'a')]) {
+        expect(conflictEntries(boxOf(r, 'a')).map((e) => e.text), [future], reason: 'only the resolved record went');
+        expect(boxOf(r, 'a').hasRecordedConflicts, isTrue);
+      }
+    });
+
     test('clearLanded', () {
       final p = pageOf([a.withLanded(BoxLanded(at: 4))]);
       expect(boxOf(clearLanded(p, 'a'), 'a').toRaw().text, a.toRaw().text);

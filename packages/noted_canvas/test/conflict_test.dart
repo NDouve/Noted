@@ -155,6 +155,36 @@ void main() {
       expect(c.conflictedBoxes, isEmpty);
     });
 
+    // Design t3-held-version, rule 3: the page's in-memory carriers and madeHere.
+    test('keep both writes carriers as it creates the box; it survives edits, delete and Undo; made-here boxes are apart', () {
+      final c = controllerOf(conflicted);
+      c.resolveKeepBoth('a');
+      final other = c.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != 'a');
+      final recorded = conflicted.conflicts.first.node!;
+      expect(c.carriers[other.id], {recorded}, reason: 'written by the command itself, before the page is saved');
+      expect(c.madeHere, isNot(contains(other.id)), reason: 'not a box made by anything but Place both');
+      c.delete(other.id);
+      c.undo();
+      expect(c.page.node(other.id), isNotNull);
+      expect(c.carriers[other.id], {recorded}, reason: 'it survives delete and Undo');
+      // Another box this session made (a new box) is in madeHere and has no carriers.
+      final made = c.createBoxAt(const Bounds(500, 500, 100, 50));
+      expect(c.madeHere, contains(made.id));
+      expect(c.carriers.containsKey(made.id), isFalse);
+      // A box that arrives from disk is not one this session made.
+      final arriving = _box('z', 'from disk', at: const Bounds(900, 900, 100, 50));
+      c.applyExternal(c.page.insertNode(arriving), save: false);
+      expect(c.madeHere, isNot(contains('z')));
+    });
+
+    // Keep this version settles a record: no box carries it for the re-check any more.
+    test('keep this version drops the settled record from the carriers', () {
+      final c = controllerOf(conflicted);
+      c.carriers['x'] = {conflicted.conflicts.first.node!};
+      c.resolveKeepMine('a');
+      expect(c.carriers['x'], isEmpty);
+    });
+
     test('deleted on the other side: keep or delete, both undoable', () {
       final c = controllerOf(deletedFlag);
       expect(c.hasConflicts, isTrue);

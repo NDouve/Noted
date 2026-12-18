@@ -18102,19 +18102,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // nodes this app deleted since and without the conflicts and landed
     // markers the user settled (0120), and with the user's own last AI access
     // when they changed it (after a revert the disk's is the pre-merge one).
-    var redo = e.page;
-    if (m.touched.isNotEmpty || m.resolved.isNotEmpty || m.dismissed.isNotEmpty) {
-      redo = NotedPage.fromParts(redo.top, redo.meta, [
-        for (final n in redo.nodes)
-          if (!m.touched.contains(n.id)) ?_settledOf(m, n),
-      ]);
-    }
+    var source = e.page;
     if (m.headerTouched) {
       final raw = m.userAi;
-      final fields = raw == null ? redo.meta.fields.remove(aiAccessKey) : redo.meta.fields.set(aiAccessKey, raw);
-      redo = redo.withMeta(PageMeta.tryRead(fields) ?? redo.meta);
+      final fields = raw == null ? source.meta.fields.remove(aiAccessKey) : source.meta.fields.set(aiAccessKey, raw);
+      source = source.withMeta(PageMeta.tryRead(fields) ?? source.meta);
     }
-    final missing = consumedCopyHeld(disk, redo, topOfChain: _topOfChain(at, disk));
+    final resolved = _resolvedRaw(m);
+    final redo = consumedCopyRedo(disk, source, touched: m.touched, resolved: resolved, dismissed: m.dismissed);
+    final missing = consumedCopyHeld(
+      disk,
+      source,
+      touched: m.touched,
+      resolved: resolved,
+      dismissed: m.dismissed,
+      topOfChain: _topOfChain(at, disk),
+    );
     if (missing == null) {
       // The page must still hold what this read accepted at the unlink.
       if (!await _deleteEntry(rec, e, _pageHolds(path, text))) {
@@ -18229,7 +18232,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // edited is still required: a revert brings it back in the copy's version.
   void _noteOwnEdits(String id, NotedPage? base, NotedPage mine, {NotedPage? fileBase}) {
     if (base == null || !_consumedCopies.values.any((m) => m.pageId == id)) return;
-    final edits = _ownEditsOf(base, mine, fileBase: fileBase);
+    final edits = _ownEditsOf(base, mine, fileBase: fileBase, carry: _pageCarry(id));
     for (final m in _consumedCopies.values) {
       if (m.pageId != id) continue;
       final before = m.record;
@@ -18239,9 +18242,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  // The in-memory state of the open page [id] that says which boxes carry a
+  // record (Place both's, and the boxes made this session), or none when the page
+  // isn't open: a box then keeps today's type clause (design t3-held-version §2).
+  _PageCarry _pageCarry(String id) {
+    final c = _current;
+    if (c == null || c.page.id != id) return (carriers: const {}, madeHere: const {});
+    return (carriers: c.carriers, madeHere: c.madeHere);
+  }
+
   // What changing [base] into [mine] means for the marks of the page: pure, so the
   // first write of a mark can hold it.
-  static _OwnEdits _ownEditsOf(NotedPage base, NotedPage mine, {NotedPage? fileBase}) {
+  static _OwnEdits _ownEditsOf(NotedPage base, NotedPage mine, {NotedPage? fileBase, required _PageCarry carry}) {
     final kept = {for (final n in mine.nodes) n.id};
     final ids = {
       for (final n in base.nodes)
@@ -18255,6 +18267,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // The boxes the file held: a box of mine outside them was added since.
     final fileIds = {for (final n in base.nodes) n.id, if (fileBase != null) for (final n in fileBase.nodes) n.id};
     final settled = <String, List<BoxConflict>>{};
+    final carriedBack = <String, List<BoxConflict>>{};
     final cleared = <String>{};
     final mineBoxes = [for (final n in mine.nodes) if (n is BoxRecord) n];
     for (final n in mineBoxes) {
@@ -18265,20 +18278,54 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // version, and no box of mine holds the recorded one (Place both, a
       // merged result or Keep theirs carry it forward, so it stays required:
       // after a revert it may be recorded again, but it is never lost).
-      final kept = heldVersion(n, b) == Held.same;
+      final kept = versionOf(n, b) == Held.same;
       if (!kept) continue;
       // The user's own box counts only as the exact version (Keep this version
       // between two seals of one version is their choice, 0120); another box
-      // carrying the record, such as a Place-both copy, counts as before.
-      settled[n.id] = [
-        for (final k in b.conflicts)
-          if (!n.conflicts.contains(k) &&
-              !mineBoxes.any((x) => _recordHeldBy(k, x, own: x.id == n.id, fileIds: fileIds)))
-            k,
-      ];
+      // carries the record when heldVersion says so (use carry: a Place-both copy
+      // however often edited, a box of the record's version, a box of unknown
+      // origin of its type; never a box made this session that is none of these).
+      final mineEntries = conflictEntries(n);
+      bool carried(BoxConflict k) {
+        final x = readRecorded(k);
+        if (x == null) return false;
+        for (final box in mineBoxes) {
+          if (box.id == n.id) {
+            if (versionOf(box, x) == Held.same) return true;
+            continue;
+          }
+          final h = heldVersion(
+            [Want(x)],
+            [box],
+            use: HeldUse.carry,
+            carriers: carry.carriers,
+            madeHere: carry.madeHere,
+            fileIds: fileIds,
+          );
+          if (h.single.held != Held.none) return true;
+        }
+        return false;
+      }
+
+      settled[n.id] = [];
+      carriedBack[n.id] = [];
+      for (final e in conflictEntries(b)) {
+        final k = BoxConflict.tryRead(e);
+        if (k == null || mineEntries.contains(e)) continue;
+        (carried(k) ? carriedBack : settled)[n.id]!.add(k);
+      }
     }
     final ai = mine.meta.rawAiAccess;
-    return (kept: kept, deleted: ids, settled: settled, cleared: cleared, mineBoxes: mineBoxes, ai: ai, header: base.meta.rawAiAccess != ai);
+    return (
+      kept: kept,
+      deleted: ids,
+      settled: settled,
+      carriedBack: carriedBack,
+      cleared: cleared,
+      mineBoxes: mineBoxes,
+      ai: ai,
+      header: base.meta.rawAiAccess != ai,
+    );
   }
 
   static void _applyOwnEdits(_ConsumedCopy m, _OwnEdits o) {
@@ -18287,7 +18334,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ..addAll(o.deleted);
     for (final n in o.mineBoxes) {
       final r = m.resolved[n.id];
-      if (r != null) r.removeAll(n.conflicts);
+      if (r != null) {
+        final back = conflictEntries(n);
+        r.removeWhere((k) => back.contains(k.raw));
+        // A record a box carries again (an Undo brought the placed copy back) is
+        // required again, as long as it is carried.
+        final again = o.carriedBack[n.id];
+        if (again != null) r.removeAll(again);
+      }
       final s = o.settled[n.id];
       if (s != null && s.isNotEmpty) (m.resolved[n.id] ??= {}).addAll(s);
       if (m.resolved[n.id]?.isEmpty ?? false) m.resolved.remove(n.id);
@@ -18304,51 +18358,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // Whether [b] holds the version recorded in [k]: the user kept it, in that box
-  // (a true answer settles nothing, so the record stays required).
-  // [own]: [b] is the user's own box, which must hold exactly that version
-  // (heldVersion). Any other box carries it when [mayHold] (the loose test, as
-  // before: a box with the content and no revision counts too), when [carriedBy]
-  // says so (a Place-both copy: exact, or with its settings rewritten, a new
-  // revision made from the recorded one), or when it is a box of the record's type
-  // whose id is not in [fileIds], the boxes the file held (the base and, after a
-  // merge, the original; never the merged page, which holds the screen's unsaved
-  // boxes): a placed copy, however often it was edited
-  // before the save lands (this runs against that on every change).
-  static bool _recordHeldBy(
-    BoxConflict k,
-    BoxRecord b, {
-    required bool own,
-    required Set<String> fileIds,
-  }) {
-    final x = readRecorded(k);
-    if (x == null) return false;
-    if (own) return heldVersion(b, x) == Held.same;
-    return carriedBy(b, x) || mayHold(b, x) || (!fileIds.contains(b.id) && b.typeId == x.typeId);
-  }
-
-  // The copy's node [n] as a consumed copy's re-check requires it, without
-  // what the user settled since the merge (0120): null when [n] is itself a
-  // version the user resolved away; otherwise [n] without its resolved
-  // recorded versions and, when dismissed, its landed marker.
-  static CanvasNode? _settledOf(_ConsumedCopy m, CanvasNode n) {
-    if (n is! BoxRecord) return n;
-    final r = m.resolved[n.id];
-    var b = n;
-    if (r != null) {
-      final own = n.toRaw();
-      final bare = n.withConflicts(const []).toRaw();
-      if (r.any((k) => k.node == own || k.node == bare)) return null;
-      if (n.conflicts.any(r.contains)) {
-        b = b.withConflicts([
-          for (final k in n.conflicts)
-            if (!r.contains(k)) k,
-        ]);
-      }
-    }
-    if (m.dismissed.contains(n.id) && b.landed != null) b = b.withoutLanded();
-    return b;
-  }
+  // The recorded versions the user settled since the merge (0120), per box id, as
+  // the raw `conflicts` elements consumedCopyHeld and consumedCopyRedo take.
+  static Map<String, Set<RawJson>> _resolvedRaw(_ConsumedCopy m) => {
+    for (final e in m.resolved.entries) e.key: {for (final k in e.value) k.raw},
+  };
 
   // A delete holding page(s) [d] was let go: their marks are decided by the
   // re-check that follows, with a read of the file (no file retires them).
@@ -22498,7 +22512,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } else {
       // The own changes go into the mark's first write; a retried keep applies
       // them to the mark it has and writes it (_noteOwnEdits).
-      mark = await _keepConsumedCopy(st, copy, time, own: screen == null ? null : _ownEditsOf(copy, screen(), fileBase: fileBase));
+      mark = await _keepConsumedCopy(
+        st,
+        copy,
+        time,
+        own: screen == null ? null : _ownEditsOf(copy, screen(), fileBase: fileBase, carry: _pageCarry(copy.id)),
+      );
       _consumedForCopy[ck] = (text: consumed, mark: mark);
     }
     if (screen != null) _noteOwnEdits(copy.id, copy, screen(), fileBase: fileBase);
@@ -26249,11 +26268,16 @@ typedef _OwnEdits = ({
   Set<String> kept,
   Set<String> deleted,
   Map<String, List<BoxConflict>> settled,
+  Map<String, List<BoxConflict>> carriedBack,
   Set<String> cleared,
   List<BoxRecord> mineBoxes,
   RawJson? ai,
   bool header,
 });
+
+// The in-memory state of an open page that says which boxes carry a record
+// forward (CanvasController.carriers, madeHere).
+typedef _PageCarry = ({Map<String, Set<RawJson>> carriers, Set<String> madeHere});
 
 // A conflict copy that a merge consumed and that is kept as recovery entry
 // [gen] until a read of its page file shows the merge holds (copy retire).

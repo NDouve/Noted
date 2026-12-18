@@ -586,6 +586,167 @@ void main() {
     });
   });
 
+  // Design t3-held-version (run 2026-12-18-01, task 3): which boxes carry a
+  // record the user hasn't settled, decided by heldVersion with the page's
+  // carriers and madeHere; and a settled copy box that records alternatives.
+  group('held version over a page (task 3)', () {
+    // [theirs]'s version is on the file's page: shown, or recorded on a box.
+    bool survives(NotedPage p, BoxRecord theirs) => p.nodes.whereType<BoxRecord>().any(
+      (b) => b.snapshotText == theirs.snapshotText || conflictEntries(b).any((e) => e.text.contains(theirs.toRaw().text)),
+    );
+
+    // The copy holds A recording each of [records]; the page takes it in, the
+    // original arrives without them and is merged, so the mark exists.
+    Future<String> mergedWith(List<BoxConflict> records, {BoxRecord Function(BoxRecord)? shown}) async {
+      final copyBox = (shown?.call(baseBox) ?? baseBox).withConflicts(records);
+      File(copyPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(copyBox)));
+      await nb.checkFile(copyPath()).timeout(within); // the page takes the records in
+      final a = noteBox('only in the original', at: const Bounds(400, 10, 200, 40));
+      final preMerge = writePage(read(copyPath()).replaceNode(baseBox.withConflicts(const [])).insertNode(a));
+      File(originalPath()).writeAsStringSync(preMerge);
+      await nb.checkFile(copyPath()).timeout(within);
+      expect(nb.pageFileForTest(id), originalPath());
+      expect(await entries(), contains(id), reason: 'the copy is kept in recovery, with its mark');
+      return preMerge;
+    }
+
+    BoxConflict recorded(CanvasController c, BoxRecord version) =>
+        (c.page.node(baseBox.id)! as BoxRecord).conflicts.firstWhere((k) => k.node == version.toRaw());
+
+    // R-4: an unrelated note typed after the merge, not yet saved, carries nothing.
+    test('R-4: an unrelated unsaved note doesn\'t keep a kept-away record required', () async {
+      await start();
+      final theirs = noteBox('theirs B', at: const Bounds(10, 900, 200, 40));
+      final preMerge = await mergedWith([BoxConflict.other(node: theirs.toRaw(), at: 1)]);
+      final c = nb.current!;
+      type('U unrelated'); // unsaved, a note: today's type clause counted it as carrying B
+      c.resolveKeepMine(baseBox.id); // Keep this version: B is settled
+      await nb.flush();
+      await nb.createPage(); // the page is left
+      File(originalPath()).writeAsStringSync(preMerge); // sync puts the pre-merge original back
+      await nb.recheckConsumedCopiesForTest();
+      await nb.recheckConsumedCopiesForTest();
+      expect(survives(read(originalPath()), theirs), isFalse, reason: 'B was settled; it is not brought back');
+      expect(await entries(), isEmpty, reason: 'nothing is required any more: the entry retires');
+    });
+
+    // B1a: a placed copy edited twice before the autosave carries C by the
+    // command's carriers, whatever its type or its revisions.
+    test('B1a: Place both C, edited twice before the save: C stays required after a revert', () async {
+      await start();
+      final theirs = noteBox('theirs C', at: const Bounds(10, 900, 200, 40));
+      final cRec = BoxConflict.other(node: theirs.toRaw(), at: 1);
+      File(copyPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(baseBox.withConflicts([cRec]))));
+      await nb.checkFile(copyPath()).timeout(within);
+      final c = nb.current!;
+      c.resolveKeepBoth(baseBox.id); // X is a copy of C, without a mark yet
+      final x = c.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != baseBox.id);
+      final codec = modules.codecs.codecFor('noted.note')!;
+      c.commit(x.id, codec.decode(doc('X edit 1'), 1));
+      c.commit(x.id, codec.decode(doc('X edit 2'), 1));
+      expect(c.carriers[x.id], isNotNull, reason: 'the command wrote carriers when it made the box');
+      expect(c.madeHere, isNot(contains(x.id)), reason: 'Place both\'s box is not a box made here by anything else');
+      final a = noteBox('only in the original', at: const Bounds(400, 10, 200, 40));
+      final preMerge = writePage(read(copyPath()).replaceNode(baseBox).insertNode(a));
+      File(originalPath()).writeAsStringSync(preMerge);
+      await nb.checkFile(copyPath()).timeout(within); // the first mark is written here
+      await nb.flush();
+      await nb.createPage();
+      File(originalPath()).writeAsStringSync(preMerge); // sync restores the pre-merge file
+      await nb.recheckConsumedCopiesForTest();
+      final kept = (await entries()).isNotEmpty;
+      expect(kept || survives(read(originalPath()), theirs), isTrue, reason: 'C is on the page, recorded, or the entry is kept');
+      await nb.recheckConsumedCopiesForTest();
+      expect((await entries()).isNotEmpty || survives(read(originalPath()), theirs), isTrue);
+    });
+
+    // B1b: with a mark: Place both C, edit, delete, Undo, then Keep B.
+    test('B1b: Place both C, edit twice, delete, Undo, Keep B before the save: C required, B settled', () async {
+      await start();
+      final cV = noteBox('theirs C', at: const Bounds(10, 900, 200, 40));
+      final bV = noteBox('theirs B', at: const Bounds(10, 1000, 200, 40));
+      final preMerge = await mergedWith([
+        BoxConflict.other(node: cV.toRaw(), at: 1),
+        BoxConflict.other(node: bV.toRaw(), at: 2),
+      ]);
+      final c = nb.current!;
+      c.resolveKeepBoth(baseBox.id, conflict: recorded(c, cV));
+      final x = c.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != baseBox.id);
+      final codec = modules.codecs.codecFor('noted.note')!;
+      c.commit(x.id, codec.decode(doc('X edit 1'), 1));
+      c.commit(x.id, codec.decode(doc('X edit 2'), 1));
+      c.delete(x.id);
+      c.undo();
+      expect(c.page.node(x.id), isNotNull);
+      expect(c.carriers[x.id], isNotNull, reason: 'carriers survive delete and Undo');
+      c.resolveKeepMine(baseBox.id, conflict: recorded(c, bV));
+      await nb.flush();
+      await nb.createPage();
+      File(originalPath()).writeAsStringSync(preMerge);
+      await nb.recheckConsumedCopiesForTest();
+      await nb.recheckConsumedCopiesForTest();
+      final disk = read(originalPath());
+      expect((await entries()).isNotEmpty || survives(disk, cV), isTrue, reason: 'C is required: the placed copy is gone with the revert');
+      expect(survives(disk, bV), isFalse, reason: 'B was settled');
+    });
+
+    // R-1: the merged box records C and B, and B records C; Place both C, Keep B.
+    test('R-1 (run-diff-7): a settled parent keeps its nested alternative across a revert and a re-check', () async {
+      // The page opens from the copy, whose box is B, recording C; the original's is A
+      // (another box's version at B's id, not edited from B), so A is shown and B recorded.
+      late BoxRecord cV;
+      await start(
+        makeBase: () {
+          cV = noteBox('theirs C', at: const Bounds(10, 900, 200, 40));
+          return noteBox('theirs B').withConflicts([BoxConflict.other(node: cV.toRaw(), at: 1)]);
+        },
+      );
+      final a = noteBox('only in the original', at: const Bounds(400, 10, 200, 40));
+      final aBox = noteBox('A').withId(baseBox.id);
+      final preMerge = writePage(read(copyPath()).replaceNode(aBox).insertNode(a));
+      File(originalPath()).writeAsStringSync(preMerge);
+      await nb.checkFile(copyPath()).timeout(within);
+      expect(await entries(), contains(id));
+      final c = nb.current!;
+      final shown = c.page.node(baseBox.id)! as BoxRecord;
+      final bRecord = shown.conflicts.firstWhere((k) => k.node != cV.toRaw());
+      c.resolveKeepBoth(baseBox.id, conflict: shown.conflicts.firstWhere((k) => k.node == cV.toRaw()));
+      await nb.flush();
+      c.resolveKeepMine(baseBox.id, conflict: bRecord); // B is settled; C was nested in it
+      await nb.flush();
+      await nb.createPage();
+      File(originalPath()).writeAsStringSync(preMerge); // sync restores the pre-merge original
+      await nb.recheckConsumedCopiesForTest();
+      await nb.recheckConsumedCopiesForTest();
+      expect(
+        (await entries()).isNotEmpty || survives(read(originalPath()), cV),
+        isTrue,
+        reason: 'C is on the page or recorded: the settled parent didn\'t take it with it',
+      );
+    });
+
+    // N3: the same with an element that doesn't read, and no revert.
+    test('N3: an unreadable nested alternative held on disk: the entry retires, nothing is said to be older', () async {
+      await start();
+      const future = '{"future":true}';
+      final bNode = withConflictEntries(noteBox('theirs B').withId(baseBox.id), [RawJson.trusted(future)]);
+      File(copyPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(bNode)));
+      await nb.checkFile(copyPath()).timeout(within);
+      final a = noteBox('only in the original', at: const Bounds(400, 10, 200, 40));
+      File(originalPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(baseBox).insertNode(a)));
+      await nb.checkFile(copyPath()).timeout(within);
+      final c = nb.current!;
+      final shown = c.page.node(baseBox.id)! as BoxRecord;
+      expect(conflictEntries(shown).map((e) => e.text), contains(future), reason: 'the unreadable element reached the page');
+      c.resolveKeepMine(baseBox.id, conflict: shown.conflicts.firstWhere((k) => k.node != null));
+      await nb.flush();
+      await nb.createPage();
+      await nb.recheckConsumedCopiesForTest();
+      expect(conflictEntries(read(originalPath()).node(baseBox.id)! as BoxRecord).map((e) => e.text), contains(future));
+      expect(await entries(), isEmpty, reason: 'held on disk by its bytes: retired on the first re-check');
+    });
+  });
+
   group('seams', () {
     test('an edit typed between the read-back and the re-point is kept and saved into the original', () async {
       await start();

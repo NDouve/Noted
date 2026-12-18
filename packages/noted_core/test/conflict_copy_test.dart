@@ -729,7 +729,8 @@ void main() {
       final wrong = sameRev(b, 'other').withId('n1');
       final right = b.withId('n2');
       expect(consumedCopyHeld(pageOf([wrong, right]), copy, topOfChain: false), isNull);
-      expect(consumedCopyHeld(pageOf([wrong]), copy, topOfChain: false), contains('older'));
+      // Not claimed by its revision alone any more (no claimByRev pass): missing.
+      expect(consumedCopyHeld(pageOf([wrong]), copy, topOfChain: false), contains('missing'));
       expect(consumedCopyHeld(pageOf([wrong, sameRev(b, 'else').withId('n2')]), copy, topOfChain: false),
           isNotNull);
     });
@@ -836,6 +837,81 @@ void main() {
       expect(mayHold(u('{"k":1}'), u('{"k":1}')), isTrue);
       expect(sameVersion(u('{"k":1}'), u('{"k": 1}')), isFalse);
       expect(sameVersion(u('{"k":1}'), u('{"k":1}')), isTrue);
+    });
+  });
+
+  // Design t3-held-version, revision 3: claims are one to one and complete before
+  // they are claimed; every `conflicts` element is kept by its raw bytes.
+  group('held version over a page (run 2026-12-18-01 task 3)', () {
+    const f = '{"id":"x","type":"text","x":0,"y":0,"width":5,"height":5,"text":"A"}';
+
+    // R-5 (and R-2): the original holds Y, a box of X's version without B, then a
+    // foreign node at X's id. The copy's X records B. The merge keeps X as Z after
+    // the foreign node, so Y is met first by the re-check but lacks B.
+    test('R-5: a candidate that lacks the copy box\'s alternative is not claimed; the complete one is, in the first re-check', () {
+      final bRec = BoxConflict.other(node: edit(box('x', 'v'), 'B').toRaw(), at: 5);
+      final x = box('x', 'v').withConflict(bRec);
+      final y = box('x', 'v').withId('y'); // X's version, no B
+      final original = pageOf([y, raw(f, 'x')]);
+      final copy = pageOf([x]);
+      final m = merge(original, copy);
+      final disk = readPage(writePage(m.page));
+      final order = [for (final n in disk.nodes) n.id];
+      expect(order.first, 'y', reason: 'Y comes before the new box: the reversed order that exposed the premature claim');
+      expect(verifyMerge(disk, original, copy), isNull);
+      expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull, reason: 'retires on the first re-check');
+      // The page where only Y is left (the other box was put back by sync) is not held.
+      expect(consumedCopyHeld(pageOf([y, raw(f, 'x')]), copy, topOfChain: false), isNotNull);
+    });
+
+    // B2 (revision 3): an element of `conflicts` that does not read (a newer format's) on
+    // the original's box stays by its bytes when the copy's node at that id isn't a box.
+    test('B2: an unreadable element of the original\'s conflicts is kept when the copy has a foreign node at its id', () {
+      const future = '{"future":true}';
+      final o = withConflictEntries(box('a', 'one'), [RawJson.trusted(future)]);
+      final original = pageOf([o]);
+      final copy = pageOf([raw('{"id":"a","type":"text","x":0,"y":0,"width":5,"height":5,"text":"foreign"}', 'a')]);
+      final m = merge(original, copy);
+      final disk = readPage(writePage(m.page));
+      final shown = disk.node('a')! as BoxRecord;
+      expect(conflictEntries(shown).map((e) => e.text), contains(future), reason: 'kept by its raw bytes');
+      expect(conflictEntries(shown), hasLength(2), reason: 'and the copy\'s node is recorded beside it');
+      expect(verifyMerge(disk, original, copy), isNull);
+      // A repeat of the merge records nothing new.
+      final again = merge(disk, copy);
+      expect(conflictEntries(again.page.node('a')! as BoxRecord), hasLength(2));
+    });
+
+    test('an unreadable element on either side is kept by a box-to-box merge', () {
+      const future = '{"future":true}';
+      final o = withConflictEntries(box('a', 'one'), [RawJson.trusted(future)]);
+      final c = edit(box('a', 'one'), 'copy');
+      final original = pageOf([o]);
+      final copy = pageOf([c]);
+      final disk = readPage(writePage(merge(original, copy).page));
+      final shown = disk.node('a')! as BoxRecord;
+      expect(conflictEntries(shown).map((e) => e.text), contains(future));
+      expect(verifyMerge(disk, original, copy), isNull);
+      expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
+    });
+
+    // R-1 at the core: a settled box whose nested alternative nothing holds comes
+    // back for that alternative alone.
+    test('R-1: the redo of a settled parent carries only its unheld alternative', () {
+      final c = box('a', 'C');
+      final cRec = BoxConflict.other(node: c.toRaw(), at: 5);
+      final bBox = edit(box('a', 'one'), 'B').withConflict(cRec);
+      final copy = pageOf([bBox]);
+      final bRec = BoxConflict.other(node: bBox.toRaw(), at: 6);
+      final pre = pageOf([box('a', 'one')]); // the revert: A, with neither B nor C
+      final settled = {'a': {bRec.raw}};
+      expect(consumedCopyHeld(pre, copy, topOfChain: false, resolved: settled), contains('recorded version'));
+      final redo = consumedCopyRedo(pre, copy, resolved: settled);
+      final shown = redo.node('a')! as BoxRecord;
+      expect(dataOf(shown), 'one', reason: 'the settled B is not brought back');
+      expect(conflictEntries(shown).map((e) => e.text), [cRec.raw.text], reason: 'C comes back, by itself');
+      // With C on the page (placed) nothing is required.
+      expect(consumedCopyHeld(pageOf([box('a', 'one'), c.withId('x')]), copy, topOfChain: false, resolved: settled), isNull);
     });
   });
 }

@@ -501,6 +501,50 @@ void main() {
     });
   });
 
+  // Design t3-held-version, revision 3 (run-diff-7 R-2, R-3).
+  group('recordLostEdits: claims and raw alternatives', () {
+    ForeignNode foreignAt(String id) => readNode(
+      RawJson.trusted('{"id":"$id","type":"text","x":0,"y":0,"width":5,"height":5,"text":"F"}'),
+      fallbackId: id,
+    ) as ForeignNode;
+
+    test('R-2: Y before foreign X: B survives a replace after publication', () {
+      final bAlt = BoxConflict.other(node: edit(box('x', 'v'), 'B').toRaw(), at: 5);
+      final xb = box('x', 'v').withConflict(bAlt); // the entry's box, with no base
+      final y = box('x', 'v').withId('y'); // X's version without B
+      final z = xb.withId('z'); // what the merge kept the entry's box as
+      final mine = pageOf([xb]);
+      final landed = pageOf([y, foreignAt('x'), z]);
+      final now = pageOf([y, foreignAt('x')]); // sync put the original back after the publication
+      final r = recordLostEdits(pageOf([]), mine, landed, now, at: 500, structure: false).page;
+      expect(ids(r), contains('z'), reason: 'Z is claimed by the want (Y lacks B), so it is restored, not skipped');
+      expect((r.node('z')! as BoxRecord).conflicts.where((k) => !k.deleted).map((k) => k.node), [bAlt.node]);
+    });
+
+    test('an edit the merge kept nowhere is recorded on the box at its id, never skipped', () {
+      final bAlt = BoxConflict.other(node: edit(box('x', 'v'), 'B').toRaw(), at: 5);
+      final xb = box('x', 'v').withConflict(bAlt);
+      final mine = pageOf([xb]);
+      final landed = pageOf([foreignAt('x')]); // nothing holds the entry's box
+      final now = pageOf([foreignAt('x')]);
+      final r = recordLostEdits(pageOf([]), mine, landed, now, at: 500, structure: false).page;
+      expect(r.nodes.whereType<BoxRecord>(), isNotEmpty, reason: 'the version is on the page, beside the foreign node');
+    });
+
+    test('R-3: an unreadable nested entry kept by bytes after readPage(writePage())', () {
+      const future = '{"future":true}';
+      final other = withConflictEntries(edit(a, 'other'), [RawJson.trusted(future)]);
+      final rec = BoxConflict.other(node: other.toRaw(), at: 5);
+      final shown = withConflictEntries(a1, [rec.raw]);
+      final landed = pageOf([shown, b, c]);
+      final now = pageOf([withConflictEntries(other, const []), b, c]); // the file replaced with B, bare
+      final r = readPage(writePage(recordLostEdits(base, landed, landed, now, at: 500).page));
+      expect(conflictEntries(boxOf(r, 'a')), contains(rec.raw), reason: 'B is recorded whole with its raw array');
+      final back = readRecorded(BoxConflict.tryRead(conflictEntries(boxOf(r, 'a')).firstWhere((e) => e == rec.raw))!)!;
+      expect(conflictEntries(back).map((e) => e.text), [future]);
+    });
+  });
+
   group('settledInFile', () {
     test('an entry holding A with an alternative C over a file holding B with A recorded keeps C', () {
       final cAlt = edit(a, 'alt');

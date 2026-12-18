@@ -9,6 +9,7 @@ import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/ids.dart';
 import '../model/page.dart';
+import 'held_version.dart';
 
 /// Whether [a] and [b] share a rectangle of positive area. Edges that only
 /// touch don't overlap.
@@ -188,9 +189,11 @@ BoxConflict? _pick(BoxRecord box, BoxConflict? conflict) {
   return all.contains(conflict) ? conflict : null;
 }
 
-List<BoxConflict> _without(BoxRecord box, BoxConflict c) => [
-  for (final x in box.conflicts)
-    if (x != c) x,
+// The raw elements of [box]'s `conflicts` without the one resolved [c]: every
+// other element, readable or not, stays as stored.
+List<RawJson> _without(BoxRecord box, BoxConflict c) => [
+  for (final x in conflictEntries(box))
+    if (x != c.raw) x,
 ];
 
 // The decoded data of [box] through [codec], or null when it isn't decoded
@@ -279,7 +282,7 @@ NotedPage keepMine(
   final c = _pick(box, conflict);
   if (c == null) return page;
   final kept = _withSettled(box, _otherOf(c, boxId), codec, device: device, at: at);
-  return page.replaceNode(kept.withConflicts(_without(box, c)));
+  return page.replaceNode(withConflictEntries(kept, _without(box, c)));
 }
 
 /// Keep the other version: the recorded other node's content replaces this
@@ -309,7 +312,7 @@ NotedPage keepOther(
   // Only the content comes from the other node; where the box is and its
   // fixed height stay as this device has them.
   r = r.withBounds(box.bounds).withFixedHeight(box.fixedHeight);
-  r = r.withConflicts(_without(box, c));
+  r = withConflictEntries(r, _without(box, c));
   // The landed state is this box's too: a marker the recorded other version
   // carried doesn't come back once this box's was cleared.
   final landed = box.landed;
@@ -378,7 +381,7 @@ NotedPage placeBoth(
   final kept = _withSettled(box, other, codec, device: device, at: at);
   final i = page.indexOf(boxId);
   return page
-      .replaceNode(kept.withConflicts(_without(box, c)))
+      .replaceNode(withConflictEntries(kept, _without(box, c)))
       .insertNode(added, i + 1);
 }
 
@@ -424,13 +427,16 @@ NotedPage acceptMerged(
     final m = mergeBoxSettingsTwoWay(codec.boxSettings(mine), codec.boxSettings(theirs));
     if (m.ok) kept = codec.withBoxSettings(data, m.value) ?? data;
   }
-  final next = commitBox(
-    box,
-    codec,
-    kept,
-    device: device,
-    at: at,
-  ).withConflicts(_without(box, c));
+  final next = withConflictEntries(
+    commitBox(
+      box,
+      codec,
+      kept,
+      device: device,
+      at: at,
+    ),
+    _without(box, c),
+  );
   return page.replaceNode(next);
 }
 

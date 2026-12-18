@@ -4,6 +4,7 @@
 
 import '../box_api/box_codec.dart';
 import '../box_api/codec_registry.dart';
+import '../json/raw_json.dart';
 import '../model/ids.dart';
 import '../model/managed_layout.dart';
 import '../model/page.dart';
@@ -78,7 +79,9 @@ PageMerge mergePage(
       }
       if (_unchanged(b, m)) continue; // removed there, unchanged here
       if (m is BoxRecord) {
-        out.add(m.withConflict(BoxConflict.deleted(at: theirsTime)));
+        final r = addConflictEntries(m, [BoxConflict.deleted(at: theirsTime)]);
+        out.add(r.box);
+        out.addAll(r.beside);
         conflicted.add(m.id);
       } else {
         out.add(m);
@@ -86,8 +89,10 @@ PageMerge mergePage(
       continue;
     }
     if (m is BoxRecord && t is BoxRecord && (b == null || b is BoxRecord)) {
-      final (node, isConflict) = _mergeBox(b as BoxRecord?, m, t, codecs, theirsTime);
+      final beside = <CanvasNode>[];
+      final (node, isConflict) = _mergeBox(b as BoxRecord?, m, t, codecs, theirsTime, beside);
       out.add(node);
+      out.addAll(beside);
       if (isConflict) conflicted.add(m.id);
       continue;
     }
@@ -97,7 +102,11 @@ PageMerge mergePage(
     } else if (b != null && _same(b, m)) {
       out.add(t);
     } else if (m is BoxRecord) {
-      out.add(m.withConflict(BoxConflict.other(node: t.toRaw(), at: theirsTime, device: t is BoxRecord ? t.device : null)));
+      final r = addConflictEntries(m, [
+        BoxConflict.other(node: t.toRaw(), at: theirsTime, device: t is BoxRecord ? t.device : null),
+      ]);
+      out.add(r.box);
+      out.addAll(r.beside);
       conflicted.add(m.id);
     } else {
       // Mine is a node Noted doesn't own and both changed it: keep mine and
@@ -125,13 +134,16 @@ PageMerge mergePage(
     if (mineIds.contains(t.id)) continue;
     final b = baseById[t.id];
     CanvasNode add = t;
+    var addBeside = const <CanvasNode>[];
     if (b == null && t is BoxRecord) {
       add = markLandedIfOverlapping(t, existing, mergeTime: theirsTime);
     }
     if (b != null) {
       if (_unchanged(b, t)) continue; // removed here, unchanged there
       if (t is BoxRecord) {
-        add = t.withConflict(BoxConflict.deleted(at: theirsTime));
+        final r = addConflictEntries(t, [BoxConflict.deleted(at: theirsTime)]);
+        add = r.box;
+        addBeside = r.beside;
         conflicted.add(t.id);
       }
     }
@@ -144,6 +156,7 @@ PageMerge mergePage(
       }
     }
     out.insert(at, add);
+    out.insertAll(at + 1, addBeside);
   }
 
   final merged = NotedPage.fromParts(
@@ -191,6 +204,7 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   BoxRecord t,
   CodecRegistry codecs,
   int theirsTime,
+  List<CanvasNode> beside,
 ) {
   if (m.toRaw() == t.toRaw()) return (m, false);
 
@@ -276,10 +290,12 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   if (!sealed) r = r.withRawLabel(mergedLabel(b, m, t));
 
   // The conflicts field is core-owned: a three-way choice like the rest.
-  final mc = m.conflicts;
-  final tc = t.conflicts;
-  final bc = b?.conflicts ?? const <BoxConflict>[];
-  final List<BoxConflict> want;
+  // Over the raw elements, readable or not (the side that changed it wins, 0120;
+  // both changed: the union). A field that isn't an array is never rewritten.
+  final mc = conflictEntries(m);
+  final tc = conflictEntries(t);
+  final bc = b == null ? const <RawJson>[] : conflictEntries(b);
+  final List<RawJson> want;
   if (_sameList(mc, bc)) {
     want = tc;
   } else if (_sameList(tc, bc)) {
@@ -291,7 +307,13 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
         if (!mc.contains(c)) c,
     ];
   }
-  if (!_sameList(want, r.conflicts)) r = r.withConflicts(want);
+  if (!_sameList(want, conflictEntries(r))) {
+    if (conflictsOpaque(r)) {
+      beside.addAll(addConflictEntries(r, [for (final e in want) ?BoxConflict.tryRead(e)]).beside);
+    } else {
+      r = withConflictEntries(r, want);
+    }
+  }
 
   // The landed marker is core-owned too, a three-way choice: theirs if mine
   // is unchanged from base, else mine (a clear or a new marker made here).
@@ -307,12 +329,14 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   if (isConflict) {
     final o = recordOther ?? t;
     final other = BoxConflict.other(node: o.toRaw(), at: theirsTime, device: o.device);
-    if (!r.conflicts.any((c) => c.node == other.node)) r = r.withConflict(other);
+    final added = addConflictEntries(r, [other]);
+    r = added.box;
+    beside.addAll(added.beside);
   }
   return (r, isConflict);
 }
 
-bool _sameList(List<BoxConflict> a, List<BoxConflict> b) {
+bool _sameList(List<RawJson> a, List<RawJson> b) {
   if (a.length != b.length) return false;
   for (var i = 0; i < a.length; i++) {
     if (a[i] != b[i]) return false;
