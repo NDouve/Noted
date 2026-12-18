@@ -1345,6 +1345,21 @@ void main() {
     });
   });
 
+  group('what the card renders (Codex round 2 R-6)', () {
+    test('an entry that crosses the oversize limit under an unchanged hash is shown as plain text', () async {
+      final base = entry('2026-12-15T09:00:00Z', 'A', 'x' * (inboxEntryMaxBytes - 200));
+      outsideAppend(base);
+      var d = await refresh();
+      expect(d.items.single.entry.plain, isFalse);
+      final hashBefore = d.items.single.hash;
+      // Trailing whitespace is outside the hash and inside the byte length.
+      outsideAppend(' ' * 400);
+      d = await refresh();
+      expect(d.items.single.hash, hashBefore);
+      expect(d.items.single.entry.plain, isTrue, reason: 'a restart would render it plain');
+    });
+  });
+
   group('ticks do not hammer (coordinator review of R-3, R-4)', () {
     late DateTime now;
     late int notifies;

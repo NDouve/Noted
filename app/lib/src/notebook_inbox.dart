@@ -134,7 +134,20 @@ final class InboxPageData {
   String _shownKey() => jsonEncode([
     [
       for (final i in items)
-        [i.hash, i.count, i.covered, i.boxGone, [for (final t in i.filed) t.toJson()]],
+        [
+          i.hash,
+          // What the card renders: the hash ignores trailing whitespace and
+          // line-ending spelling; the rendering mode depends on the raw length.
+          i.entry.plain,
+          i.entry.validUtf8,
+          i.entry.heading,
+          i.entry.body.length,
+          i.entry.body.hashCode,
+          i.count,
+          i.covered,
+          i.boxGone,
+          [for (final t in i.filed) t.toJson()],
+        ],
     ],
     filedTotal,
     dismissedTotal,
