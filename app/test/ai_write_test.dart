@@ -3954,6 +3954,8 @@ void main() {
       };
       unawaited(t.nb.recoverNowForTest());
       await until(() => reached && t.nb.isBusy(t.a), what: 'the replay to start');
+      // Earlier ticks must not have made it discardable already, so the end state below comes from the press's wait.
+      expect(t.nb.trouble.canDiscardKept, isFalse);
 
       await t.nb.retrySave();
 
