@@ -9343,7 +9343,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final path = await _newBinderFolder(template.name, inside: _templateInside(template));
     try {
       await _binderSeam('made', path);
-      return _showNewBinder(await createBinderFromTemplate(template, path, openCover: false, inNewFolder: true));
+      return _showNewBinder(await _createBinderFromTemplate(template, path, openCover: false, inNewFolder: true));
     } on Object {
       await _removeEmptyNewFolder(path);
       rethrow;
@@ -10823,11 +10823,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// [template]: its settings (with a new binder id) and page tree (with new
   /// ids), then adds it like [addBinder] and shows its cover (unless
   /// [openCover] is false). A folder that has a binder is refused.
-  ///
-  /// With [inNewFolder] (the folder was just made by [createBinderFromTemplateInDefault],
-  /// which holds its claim) the folder must still exist and be empty when the
-  /// binder file is published, and nothing in this call makes a folder.
-  Future<BinderSection> createBinderFromTemplate(
+  Future<BinderSection> createBinderFromTemplate(NotedTemplate template, String path, {bool openCover = true}) =>
+      _createBinderFromTemplate(template, path, openCover: openCover);
+
+  // With [inNewFolder] (the folder was just made by [createBinderFromTemplateInDefault],
+  // which holds its claim) the folder must still exist and be empty when the
+  // binder file is published, and nothing in this call makes a folder.
+  Future<BinderSection> _createBinderFromTemplate(
     NotedTemplate template,
     String path, {
     bool openCover = true,
