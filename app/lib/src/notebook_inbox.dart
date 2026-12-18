@@ -873,7 +873,21 @@ extension NotebookInbox on Notebook {
     final c = item.count;
     final box = inboxFileBoxId(hash, pageId);
     // 2. Publish the page with the box, checking the restrictions inside.
-    await _inboxPublishBox(binderPath, hash, item.entry, pageId, box);
+    try {
+      await _inboxPublishBox(binderPath, hash, item.entry, pageId, box);
+    } on NotebookException {
+      rethrow;
+    } on PageFormatException {
+      await _inboxRefreshJob(binderPath, id);
+      throw const NotebookException(
+        "That page's file can't be read as a page, so nothing was filed.",
+      );
+    } on FileSystemException catch (e) {
+      await _inboxRefreshJob(binderPath, id);
+      throw NotebookException(
+        "That page can't be read now, so nothing was filed: ${e is StorageBusy ? 'it is busy or not downloaded' : (e.osError?.message ?? e.message)}",
+      );
+    }
     _inboxSeam('box-written');
     // 3. Re-read the page.
     final there = await _inboxBoxState(binderPath, pageId, hash);

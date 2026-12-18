@@ -1267,4 +1267,31 @@ void main() {
       expect(nb.inboxData(binderPath)!.items, hasLength(1));
     });
   });
+
+  group('File to page… at the boundary (Codex R-5)', () {
+    late String h;
+    late String second;
+    setUp(() async {
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+      outsideAppend(text);
+      h = hashOf(text);
+      second = await nb.createPage(binderPath: binderPath);
+      await nb.open(second);
+      await nb.flush();
+      await refresh();
+    });
+
+    test('a target page whose file vanished before the read: a message, the entry stays open', () async {
+      pageFile(pageId).deleteSync();
+      await expectLater(nb.inboxFileToPage(binderPath, h, pageId), throwsA(isA<NotebookException>()));
+      expect((await refresh()).items.single.hash, h);
+    });
+
+    test('a target page whose file is malformed: a message, nothing written to it', () async {
+      pageFile(pageId).writeAsStringSync('{ not a page');
+      await expectLater(nb.inboxFileToPage(binderPath, h, pageId), throwsA(isA<NotebookException>()));
+      expect(pageFile(pageId).readAsStringSync(), '{ not a page');
+      expect(state().record(h), isNull);
+    });
+  });
 }
