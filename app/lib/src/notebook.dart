@@ -6040,22 +6040,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // hand-off was refused): owed for the session, as an Undo's folder is (0217), whether or not
       // its page is listed now. The retry skips an id with no page and takes it up once a replay
       // has written the page back. An owed entry never causes a delete.
-      final owedIds = [
-        for (final id in stash.keys)
-          if (!(held?._assets.containsKey(id) ?? false)) id,
-      ];
-      if (owedIds.isNotEmpty) {
-        final owed = DeletedPages._(
-          const [],
-          null,
-          loc,
-          {for (final id in owedIds) id: stash[id]!},
-          keepTrash: keepTrash,
-          records: {for (final id in owedIds) if (records[id] != null) id: records[id]!},
-        );
-        owed._assetsLeft.addAll(owedIds);
-        _assetsOwed.add(owed);
-      }
+      _oweFolders(loc, {
+        for (final e in stash.entries)
+          if (!(held?._assets.containsKey(e.key) ?? false)) e.key: e.value,
+      }, keepTrash, records);
       } finally {
         // After the decision: until then the pages are only in memory or in
         // an entry nobody has taken over, and exit must not pass them by.
@@ -6118,6 +6106,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       rethrow;
     }
+    final refusedBack = <String, Directory>{};
     for (final p in keptIds) {
       // Its attachments go back, and the version on disk is read like any
       // external change.
@@ -6134,10 +6123,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           debugPrint('Putting back the attachments of page $p failed: $e');
           _postKept(e, dir, 'the page', 'the folder of deleted pages');
           keepTrash.add(dir.path); // what is left there is never cleaned up with the trash
+          refusedBack[p] = dir; // and owed for the session, as a refused rollback's is
         }
       }
       await _checkFile(stOf(p).pathFor(p));
     }
+    _oweFolders(loc, refusedBack, keepTrash, records);
     // What the user chose to delete with the pages goes once they are gone,
     // by exact generation. A page kept because it changed keeps its entries.
     for (final s in {...stores}) {
@@ -6464,6 +6455,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // [d] keeps only the `_assets` and `_records` of its `_assetsLeft`; it leaves
   // [_assetsOwed] when nothing is left.
+  // The set-aside [folders] (by page id) that were not put back or handed to recovery, owed for
+  // the session as an Undo's folder is (0217). It never causes a delete: [keepTrash] still
+  // protects them from the trash's clean-up.
+  void _oweFolders(String loc, Map<String, Directory> folders, Set<String> keepTrash, Map<String, _AsideRecord> records) {
+    if (folders.isEmpty) return;
+    final owed = DeletedPages._(
+      const [],
+      null,
+      loc,
+      {...folders},
+      keepTrash: keepTrash,
+      records: {for (final id in folders.keys) if (records[id] != null) id: records[id]!},
+    );
+    owed._assetsLeft.addAll(folders.keys);
+    _assetsOwed.add(owed);
+  }
+
   void _trimToOwed(DeletedPages d) {
     d._assets.removeWhere((id, _) => !d._assetsLeft.contains(id));
     d._records.removeWhere((id, _) => !d._assetsLeft.contains(id));

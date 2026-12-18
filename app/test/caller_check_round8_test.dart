@@ -46,6 +46,42 @@ class _DatalessAfter implements StorageCoordinator {
   }
 }
 
+/// A store whose page deletes run [onFinalRead] during the verification read of the
+/// moved-aside file (the root released after the move aside, before the unlink).
+class _ReleasingStore extends PageStore {
+  _ReleasingStore(super.directory, this.onFinalRead);
+
+  final void Function() onFinalRead;
+
+  @override
+  Future<DeleteResult> deleteIfUnchanged(
+    String pageId,
+    String expectedText, {
+    void Function()? beforeMoveAside,
+    void Function()? afterRead,
+    Future<void> Function()? beforeDelete,
+    void Function()? beforeRestore,
+    Future<void> Function(String path)? beforeAsideDelete,
+    Future<void> Function(String path)? beforeFinalCheck,
+    Future<void> Function(String path)? afterFinalRead,
+    CoordinationCheck? expect,
+  }) => super.deleteIfUnchanged(
+    pageId,
+    expectedText,
+    beforeMoveAside: beforeMoveAside,
+    afterRead: afterRead,
+    beforeDelete: beforeDelete,
+    beforeRestore: beforeRestore,
+    beforeAsideDelete: beforeAsideDelete,
+    beforeFinalCheck: beforeFinalCheck,
+    afterFinalRead: (path) async {
+      onFinalRead();
+      await afterFinalRead?.call(path);
+    },
+    expect: expect,
+  );
+}
+
 void main() {
   late Directory root;
   late String real;
@@ -80,9 +116,9 @@ void main() {
     opened.clear();
   });
 
-  Future<Notebook> make({Future<String?> Function()? pick, Duration? backoff}) async {
+  Future<Notebook> make({Future<String?> Function()? pick, Duration? backoff, PageStore? store}) async {
     final nb = Notebook(
-      PageStore(pages),
+      store ?? PageStore(pages),
       buildModules(),
       saveDelay: Duration.zero,
       bindersFile: File('$real/app/binders.json'),
@@ -192,6 +228,29 @@ void main() {
     await nb.checkFolders();
     expect(File('${pages.path}/$a.assets/x.txt').existsSync(), isTrue, reason: 'put back once the root is registered again');
     expect(nb.assetsOwedAtExit, isEmpty);
+  });
+
+  test('R-1 (discovery): a delete refused at the final unlink (the page kept) owes the in-place attachments', () async {
+    final nb = await make(store: _ReleasingStore(pages, () => unregisterCoordinator(real)));
+    final a = nb.currentId!;
+    final other = await nb.createPage();
+    await nb.open(other);
+    await nb.flush();
+    Directory('${pages.path}/$a.assets').createSync();
+    File('${pages.path}/$a.assets/x.txt').writeAsStringSync('attachment');
+    Notebook.forceCopyMoveForTest = true; // set aside in place, beside the page
+    try {
+      await nb.delete(a);
+    } on Object {
+      // Kept or refused: what matters is what the notebook owes.
+    }
+    expect(File('${pages.path}/$a.assets/x.txt').existsSync(), isFalse, reason: 'put back with no coordination');
+    expect(nb.assetsOwedAtExit, hasLength(1), reason: 'the refused restoration is not recorded');
+    registerCoordinator(real, _PassThrough());
+    await nb.checkFolders();
+    final left = [for (final e in pages.listSync(recursive: true)) if (e is File && e.path.endsWith('x.txt')) e.path];
+    expect(left, hasLength(1), reason: 'the set-aside folder is never deleted by the owed record');
+    expect(nb.assetsOwedAtExit, hasLength(1), reason: 'still owed while the page is not back');
   });
 
   test('R-2: a parent deleted, the root released at the child: the hand-off of the parent\'s attachments is owed and returns after the replay', () async {
