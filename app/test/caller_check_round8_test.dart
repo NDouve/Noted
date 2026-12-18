@@ -207,6 +207,35 @@ void main() {
   });
 
 
+  test('V-1: a binder from a template with only the template folder released before its sweep: it is not swept', () async {
+    final nb = await make();
+    final src = await Directory('$real/src').create();
+    final section = await nb.addBinder(src.path);
+    final id = await nb.createPage(binderPath: section.path);
+    await nb.flush();
+    final t = await nb.saveBinderAsTemplate(section.path, name: 'Tpl');
+    await nb.removeBinder(section.path);
+    final bytes = Uint8List.fromList([1, 2, 3, 4]);
+    final name = attachmentFileName(contentHash(bytes), 'txt');
+    final assetsOfTemplate = await Directory('$real/app/templates/${t.id}.assets/${t.pages.first.id}').create(recursive: true);
+    final left = File('${assetsOfTemplate.path}/$name.1700000000000-1.tmp')..writeAsBytesSync(bytes);
+    final outside = await Directory.systemTemp.createTemp('noted_round8_made');
+    addTearDown(() => deleteTestFolder(outside));
+    debugSweepExists = () async {
+      debugSweepExists = null;
+      unregisterCoordinator(real); // the template folder only: the new binder is under no root
+    };
+    try {
+      await nb.createBinderFromTemplate(t, outside.path, openCover: false);
+    } on Object {
+      // Busy or not: what matters is the template folder.
+    }
+    debugSweepExists = null;
+    expect(id, isNotEmpty);
+    expect(File('${assetsOfTemplate.path}/$name').existsSync(), isFalse, reason: 'the template folder was swept with no coordination');
+    expect(left.existsSync(), isTrue);
+  });
+
   test('V-1: a busy Save a copy before the page is published names the copy it kept', () async {
     final dest = await Directory('$real/dest').create();
     final nb = await make(pick: () async => dest.path);
