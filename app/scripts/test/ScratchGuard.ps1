@@ -679,7 +679,9 @@ function Get-UnsafeLaunches([string]$Path) {
         if ($e -is [Management.Automation.Language.CommandParameterAst]) {
           $m = @($params | Where-Object { $_ -like "$($e.ParameterName)*" })
           $o = @(@($script:GuardedOptional[$lower]) | Where-Object { $_ -and $_ -like "$($e.ParameterName)*" })
-          if ($m.Count -eq 1 -and $o.Count -eq 0) { $named += $m[0] }
+          $exact = @($params | Where-Object { $_ -eq $e.ParameterName })
+          if ($exact.Count -eq 1) { $named += $exact[0] }
+          elseif ($m.Count -eq 1 -and $o.Count -eq 0) { $named += $m[0] }
           elseif ($m.Count -eq 0 -and $o.Count -eq 1) { }
           else { $bad = $true }
           if (-not $e.Argument) { $i++ }

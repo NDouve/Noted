@@ -1427,7 +1427,7 @@ Describe 'register-mcp.ps1' {
       $out | Should Match 'Installed MCP server 0\.3'
       $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
       (Get-FileHash -LiteralPath $dest).Hash | Should Be $before
-      $out = Invoke-RegisterScript ($targets + @{ NoCopy = $true; LocalAppData = '' }) $reg $script:app
+      $out = Invoke-RegisterScript ($targets + @{ NoCopy = $true }) $reg $script:app
       $out | Should Match 'registered in place'
       $out = Invoke-RegisterScript (@{ CheckInstalled = $true } + (Get-RegisterTargets $script:app)) $reg $script:app
       $out | Should Match 'is current'
