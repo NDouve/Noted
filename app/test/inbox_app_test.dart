@@ -1429,5 +1429,32 @@ void main() {
       expect(inboxReadCountForTest, reads + 1, reason: 'the file is back: a real change, read at once');
       expect(nb.inboxData(binderPath)!.inconclusive, isFalse);
     });
+
+    test('a completed action starts the retry schedule again', () async {
+      final a = entry('2026-12-15T09:00:00Z', 'A', 'to dismiss');
+      final b = entry('2026-12-15T10:00:00Z', 'B', 'to file');
+      outsideAppend(a);
+      outsideAppend(b);
+      await refresh();
+      await nb.inboxFileToPage(binderPath, hashOf(b), pageId);
+      NotebookSteward.stewardPageReadHookForTest = (phase) {
+        if (phase == 'reading') throw FileSystemException('locked', pageFile(pageId).path, const OSError('sharing violation', 32));
+        return null;
+      };
+      try {
+        await refresh();
+        for (final s in [31, 61]) {
+          now = now.add(Duration(seconds: s));
+          await nb.inboxTickForTest();
+        }
+        await nb.inboxDismiss(binderPath, hashOf(a));
+        final reads = inboxReadCountForTest;
+        now = now.add(const Duration(seconds: 31));
+        await nb.inboxTickForTest();
+        expect(inboxReadCountForTest, reads + 1, reason: 'the schedule restarted at 30 s, not 120 s');
+      } finally {
+        NotebookSteward.stewardPageReadHookForTest = null;
+      }
+    }, skip: Platform.isWindows ? null : 'a sharing violation is a Windows error');
   });
 }

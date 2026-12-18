@@ -926,6 +926,15 @@ extension NotebookInbox on Notebook {
     if (_inboxBinderId(binderPath) != id || _disposed) return;
     _inboxData[binderPath] = data;
     _inboxSeen[binderPath] = seen;
+    // A user action restarts the retry schedule (30 s), as an open does.
+    if (data.retry || seen.contains('=unstamped')) {
+      _inboxRetry[binderPath] = (
+        at: inboxNowForTest().add(inboxRetryFirst),
+        delay: inboxRetryFirst,
+      );
+    } else {
+      _inboxRetry.remove(binderPath);
+    }
     notifyListeners();
   }
 
