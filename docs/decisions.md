@@ -103,7 +103,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0010 — Copying from encrypted boxes
 - **Date:** 2026-10-24
-- **Status:** Active; refined by 0250.
+- **Status:** Active; refined by 0250; extended by 0289 (pending copies dropped on lock).
 - **Decision:**
   - Every copy from an encrypted box is a secure copy with a visible countdown and a configurable timed clear.
   - The copy is excluded from clipboard history and cloud clipboard sync, using platform-specific mechanisms on Windows, macOS, KDE, Android and iOS.
@@ -3549,7 +3549,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0267 — Nothing keeps a locked encrypted editor
 - **Date:** 2026-12-14
-- **Status:** Active (the build team: the PM, run 2026-12-13-02). Extends 0009, 0247, 0250, 0251 and 0258.
+- **Status:** Active (the build team: the PM, run 2026-12-13-02). Extends 0009, 0247, 0250, 0251 and 0258; extended by 0289, which amends its last point (an image given by address or by file shows a placeholder, and images in an encrypted box can't be resized).
 - **Decision:**
   - After a lock nothing in the app reaches the box's editor, its undo history, or the text of a dialog that was open over it. Permanent tests force a garbage collection and check that the editor is gone after every way a box ends.
   - A click on a link opens Noted's own link dialog in every note, instead of the editor package's menu, which no lock could close. A double click, or a click with Ctrl or Cmd held, opens the link.
@@ -3751,7 +3751,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0285 — Text file box: checked writes, per-line breaks, and a per-install draft owner
 - **Date:** 2026-12-17
-- **Status:** Active (the build team (PM), lane text-file-fixes, merged in run 2026-12-16-01; the draft owner confirmed by the maintainer, 2026-12-17). Amends 0282
+- **Status:** Active (the build team (PM), lane text-file-fixes, merged in run 2026-12-16-01; the draft owner confirmed by the maintainer, 2026-12-17). Amends 0282; extended by 0289 (attachment conversion skips a newer data version)
 - **Decision:**
   - Before every write, the code block's and text file's editors check the page's current record for the box: the same type, enabled and allowed, not sealed, a data version no newer than the codec's, and the data this editor last wrote or loaded. Otherwise nothing is written and the editor loads the record or turns read-only. `CanvasController.commit` and `editBox` refuse a record of a newer data version for every module (Box API 0.24).
   - A save is read back before the draft is cleared; if the new file doesn't read back as written, the draft stays, with a notice.
@@ -3768,7 +3768,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0286 — A box with recorded conflicts is never removed automatically; Save a copy checks recorded versions' attachments
 - **Date:** 2026-12-17
-- **Status:** Active (the build team (PM), run 2026-12-16-01, task 2a, from area data-integrity R-1 and R-7). Amends 0138's Save a copy elsewhere
+- **Status:** Active (the build team (PM), run 2026-12-16-01, task 2a, from area data-integrity R-1 and R-7). Amends 0138's Save a copy elsewhere; its second point amended by 0290 (to a depth of 64, unreadable entries)
 - **Decision:**
   - A box whose record has any `conflicts` field, readable or not, is never removed automatically: not when any box is left empty (`CanvasController`), and not by the drawing eraser emptying it. The user removes it, or settles the conflict first. The check is `BoxRecord.hasRecordedConflicts` in noted_core, listed under 0.24 in the Box API changelog; the bundled drawing module calls it, so a drawing module of this version needs a host that has it.
   - Save a copy elsewhere checks the attachments of every recorded version of a box as well as its current one, and names those it left out. A version it can't inspect counts as not checked, once per box.
@@ -3788,7 +3788,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0288 — Flaky tests can be quarantined in CI for at most three days
 - **Date:** 2026-12-17
-- **Status:** Active (the rules from the maintainer's PM chat, 2026-12-16 retro; built by the build team (PM), run 2026-12-16-01, task 5b). Amends 0093's "a failing package fails the job"
+- **Status:** Active (the rules from the maintainer's PM chat, 2026-12-16 retro; built by the build team (PM), run 2026-12-16-01, task 5b). Amends 0093's "a failing package fails the job"; amended by 0291 (the timeout definition, more tests never covered)
 - **Decision:**
   - `.github/quarantine.json` lists tests whose failure doesn't fail CI. Each entry names the file, the whole test name, the package, an owner (a build role, never a person), the run that added it, the later run that must fix it, and an expiry at most three days after it was added. `.github/quarantine.md` describes the rules.
   - The test still runs in full; nothing in a test file is skipped or loosened. A run is excused only when it exits 1 with a complete stream and every failed test is named by an entry; a crash, a timeout, a cut stream, a missing test or another failure still fails. An excused failure is a CI warning; a quarantined test that passes is a notice.
@@ -3796,6 +3796,35 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - At this entry's date the list holds one entry: the iCloud reload-equivalence test's seed 28, to be fixed by run 2026-12-17-01, expiring 2026-12-19.
 - **Rationale:** a flake on main blocked every branch's CI, and loosening or skipping a test hides what it guards.
 - **Alternatives considered:** re-running failed jobs (hides the flake without a record or an owner); skipping the test (loses its coverage).
+
+## 0289 — The encrypted editor: pending copies dropped on lock, private image decoding, newer inner notes left alone; conversions skip newer data
+- **Date:** 2026-12-18
+- **Status:** Active (the build team (PM), run 2026-12-17-01, task 1, from area-invariants R-1, R-2, R-4 and R-5). Extends 0010, 0267 and 0285; amends 0267's last point; applies 0035 inside an encrypted box
+- **Decision:**
+  - A secure Copy or Cut from an encrypted box that is still waiting to reach the clipboard is dropped by Lock all (auto-lock included), the box's own Lock and quitting; nothing of it is written after those. A dropped Cut deletes nothing.
+  - Images inside an encrypted note are decoded privately, never through Flutter's shared image cache, and can't be resized. An image stored in the note (base64) shows; an image given by address or by file shows the placeholder "Image not shown in an encrypted box", with no network or file read.
+  - An encrypted box whose inner note was saved by a newer Noted, or whose inner type this build can't edit, shows as "Editable on other devices": its data never reaches the codec and it is never committed, so it passes through unchanged (0035).
+  - Attachment conversion (`replaceBoxData`) skips a box whose data version is newer than its module's codec, and applies only to the version of each box it read (type, data version, snapshot, `rev` and raw data).
+- **Rationale:** a queued copy, the shared image cache and the codec of an older build each kept or rewrote decrypted content past what invariants 2 and 3 allow; a conversion could rewrite a newer version it didn't read.
+- **Alternatives considered:** showing images given by address (needs a network read of an address chosen inside an encrypted note); decoding a newer note with the current codec (rewrites data it doesn't know).
+
+## 0290 — Save a copy checks recorded versions to a depth of 64
+- **Date:** 2026-12-18
+- **Status:** Active (the build team (PM), run 2026-12-17-01, from `2026-12-17-codex-run-diff` R-5). Amends 0286's second point
+- **Decision:**
+  - Save a copy elsewhere follows recorded versions inside recorded versions, to any depth up to 64. A deeper chain counts its box as not checked.
+  - A `conflicts` entry that can't be read, including one a newer format wrote and the reader drops, counts its box as not checked, as does a `conflicts` field that isn't an array.
+- **Rationale:** a nested version, or an entry the reader skipped, could hold the only reference to an attachment the copy then left out without naming it.
+- **Alternatives considered:** checking one level only (the rule before); refusing the copy when an entry can't be read (loses the copy of everything else).
+
+## 0291 — Quarantine: what a timeout is, and more tests that are never covered
+- **Date:** 2026-12-18
+- **Status:** Active (the build team (PM), run 2026-12-17-01, the quarantine runner fixes and the quarantine list). Amends 0288
+- **Decision:**
+  - A timeout that fails the job regardless of the list is the test runner's own (`Test timed out after …`) or a process timeout. A test's own wait that fails (a `fail('timed out waiting…')`, `pumpAndSettle timed out`, a `.timeout()` `TimeoutException`) is an ordinary failure and can be covered by an entry.
+  - The tests no entry may name also include `write_sites_test`, `storage_busy_sites_test` and `android_publish_sites_test` (the audit tests for write and storage sites) and noted_core's `stored_read_test` (the stored-read gate).
+- **Rationale:** the runner needs one rule to tell a stuck job from a slow test, and a quarantined audit test would hide exactly the write it guards.
+- **Alternatives considered:** treating every timeout as unexcusable (a test's own slow wait on a CI runner would block every branch); excusing the runner's own timeout too (a hung test would pass CI unnoticed).
 
 ---
 
