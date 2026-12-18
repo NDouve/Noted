@@ -25358,7 +25358,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// Retry on a preview: replays the kept changes now.
   Future<void> retryPreview() async {
     final p = _preview;
-    if (p == null || _isBusy(p.id)) return;
+    if (p == null) return;
+    if (_isBusy(p.id)) {
+      // A pass already holds the page. When it fails it schedules nothing, so
+      // the press must: else a preview with no wait running stays as it is.
+      if (!_disposed) _backoff.schedule();
+      return;
+    }
     try {
       _busy[p.id] = _busyReplaying;
       try {
