@@ -106,7 +106,9 @@ class _InboxPageState extends State<InboxPage> {
     // The steward inbox box's entries are loaded here when nothing has loaded
     // them yet (a binder added after startup), best effort: a binder that can't
     // give one shows the Inbox.md side only.
-    _run(() async {}, quiet: true);
+    _run(() async {
+      await nb.refreshInbox(path);
+    }, quiet: true);
     // Not part of the page's own job, so the Inbox.md side never waits for it.
     final seen = nb.stewardViewOf(path);
     if (seen == null || (_binderId != null && seen.binderId != _binderId)) {
@@ -132,7 +134,8 @@ class _InboxPageState extends State<InboxPage> {
     });
     try {
       await job();
-      await nb.refreshInbox(path);
+      // Each action ends with its own refresh inside the job: one per completed
+      // action. A refusal ends without one, so it is read in the catch.
     } on NotebookException catch (e) {
       if (mounted) setState(() => _error = e.message);
       await nb.refreshInbox(path);

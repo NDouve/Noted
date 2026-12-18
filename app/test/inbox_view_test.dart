@@ -391,4 +391,19 @@ void main() {
     expect(find.text('Reading the inbox…'), findsNothing);
     expect(find.byKey(ValueKey('inbox-entry-${idOf(entry('2026-12-15T09:00:00Z', 'A', 'followed text'))}')), findsOneWidget);
   });
+
+  testWidgets('R-8 (round 2): a completed action reads the inbox twice (its check and its refresh), not three times', (t) async {
+    final a = entry('2026-12-15T09:00:00Z', 'A', 'x');
+    writeInbox([a]);
+    await show(t);
+    final before = inboxReadCountForTest;
+    await t.tap(find.byKey(ValueKey('inbox-dismiss-${idOf(a)}')));
+    await settle(t);
+    await settle(t);
+    await settle(t);
+    expect(find.byKey(ValueKey('inbox-entry-${idOf(a)}')), findsNothing);
+    // The action's own check read and the one refresh that ends its job; the
+    // dialog adds none.
+    expect(inboxReadCountForTest - before, 2);
+  });
 }
