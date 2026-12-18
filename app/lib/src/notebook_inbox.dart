@@ -825,7 +825,7 @@ extension NotebookInbox on Notebook {
       }
       if (refusal != null) return onDisk;
       return onDisk.withInboxStateChange(change(onDisk.inboxState));
-    });
+    }, stillAllowed: () => !_disposed);
     if (refusal != null) throw NotebookException(refusal!);
     if (r is BinderRefused) throw NotebookException(r.reason);
   }

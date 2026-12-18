@@ -823,7 +823,7 @@ extension NotebookTracker on Notebook {
       changed = (result is BinderUpdated && (result as BinderUpdated).wrote) || kept.isNotEmpty;
       if (kept.isNotEmpty || changed && s.copies.isNotEmpty) await _listCopiesLocked(s, store);
     });
-    if (changed) notifyListeners();
+    if (changed && !_disposed) notifyListeners();
     return result;
   }
 

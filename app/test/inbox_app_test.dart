@@ -14,6 +14,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 
+import 'support/binder_seams.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 
@@ -50,10 +51,11 @@ void main() {
   late String binderPath;
   late String pageId;
 
-  Future<Notebook> make(Directory dataDir, {List<String> readOnlyRoots = const [], bool recovery = false}) async {
+  Future<Notebook> make(Directory dataDir, {List<String> readOnlyRoots = const [], bool recovery = false, BinderStore Function(Directory)? binderStoreFactory}) async {
     final n = Notebook(
       PageStore(await Directory('${dataDir.path}/pages').create()),
       buildModules(aiAccess: service),
+      binderStoreFactory: binderStoreFactory ?? BinderStore.new,
       saveDelay: Duration.zero,
       bindersFile: File('${dataDir.path}/binders.json'),
       aiAccess: service,
@@ -1149,7 +1151,11 @@ void main() {
     });
 
     test('the page opened in the editor during the publication (Open page at the seam): the filing holds', () async {
-      await fileDuring(() async => nb.open(pageId));
+      // Another page is the open one when filing starts; the target opens at the seam.
+      await fileDuring(() async {
+        expect(nb.current?.page.id, isNot(pageId));
+        await nb.open(pageId);
+      }, elsewhere: true);
       expect(nb.current?.page.id, pageId, reason: 'the editor opened it');
       expect((await refresh()).items, isEmpty);
       expect(boxesOf(h), 1);
@@ -1187,7 +1193,18 @@ void main() {
       expect(state().record(h)!.filedN, 1);
     });
 
-    test('an older copy of the page arrives by sync, and recovery replays a base without the box: entry open, filing again makes one box', () async {
+    test('an older copy of the page arrives by sync: entry open (its box is gone), filing again makes one box', () async {
+      final olderText = pageFile(pageId).readAsStringSync();
+      await fileDuring(() {});
+      expect(boxesOf(h), 1);
+      pageFile(pageId).writeAsStringSync(olderText);
+      await nb.checkFolders();
+      expect(boxesOf(h), 0, reason: 'the older copy has no box');
+      expect((await item(h)).boxGone, isTrue);
+      await thenFileAgainOnce();
+    });
+
+    test('recovery replays an edit based on the older page onto the page that holds the published box: the edit and exactly one filed box survive', () async {
       await nb.flush();
       nb.dispose();
       nb = await make(data, recovery: true);
@@ -1196,19 +1213,16 @@ void main() {
       final olderText = pageFile(pageId).readAsStringSync();
       await fileDuring(() {});
       expect(boxesOf(h), 1);
-      pageFile(pageId).writeAsStringSync(olderText);
-      await nb.checkFolders();
       final store = nb.recoveryStoreForTest!;
       // An unsaved edit on the older base (a title), kept by the recovery store.
       final older = readPage(olderText);
       await store.write(folder: binderPath, page: older.withMeta(older.meta.withTitle('Replayed edit')), baseText: olderText, time: DateTime.now());
-      expect(store.indexEntries.where((e) => e.pageId == pageId), isNotEmpty, reason: 'recovery holds the older base');
       await nb.recoverNowForTest();
       expect(store.indexEntries.where((e) => e.pageId == pageId && !store.isLanded(e.gen)), isEmpty, reason: 'the replay ran and retired the entry');
-      expect(readPage(pageFile(pageId).readAsStringSync()).meta.title, 'Replayed edit', reason: 'the replay landed its edit on the older file');
-      expect(boxesOf(h), 0, reason: 'and the older base has no box');
-      expect((await item(h)).boxGone, isTrue);
-      await thenFileAgainOnce();
+      expect(readPage(pageFile(pageId).readAsStringSync()).meta.title, 'Replayed edit', reason: 'the edit landed');
+      expect(boxesOf(h), 1, reason: 'the published box is still there, once');
+      expect(state().record(h)!.filedN, 1);
+      expect((await refresh()).items, isEmpty);
     });
 
     test('another device files the same entry to the same page at the seam: one box, one merged record', () async {
@@ -1528,6 +1542,24 @@ void main() {
       };
       expect(await ending(nb3.inboxFileToPage(path, h, page)), isA<NotebookException>());
       expect(binderFile(path).readAsBytesSync(), binderBefore);
+    });
+
+    test('VR-1: Dismiss disposed right before the binder file is published: unchanged bytes, a handled refusal, no notification', () async {
+      final seams = Seams();
+      final nb4 = await make(await Directory('${root.path}/data9').create(), binderStoreFactory: (d) => SeamStore(d, seams));
+      await nb4.load();
+      final path4 = (await nb4.addBinder((await Directory('${root.path}/Work9').create()).path)).path;
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'to dismiss');
+      inboxFile(path4).writeAsStringSync('$inboxHeaderLine\n\n$text');
+      await nb4.refreshInbox(path4);
+      final before = binderFile(path4).readAsBytesSync();
+      seams.beforePublish = nb4.dispose;
+      var notified = 0;
+      nb4.addListener(() => notified++);
+      final r = await ending(nb4.inboxDismiss(path4, hashOf(text)));
+      expect(r, isA<NotebookException>());
+      expect(binderFile(path4).readAsBytesSync(), before, reason: 'the dismissal was not published');
+      expect(notified, 0);
     });
 
     test('Dismiss on a disposed notebook writes no record', () async {
