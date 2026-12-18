@@ -582,6 +582,7 @@ void main() {
       try {
         await nb2.load();
         await nb2.addBinder(replica.path);
+        final base = readPage(pageFile(pageId).readAsStringSync());
         await nb.inboxFileToPage(binderPath, h, pageId);
         await nb2.inboxFileToPage(replica.path, h, pageId);
         // Each device's page holds the box under the same id and revision: the
@@ -591,6 +592,9 @@ void main() {
         expect(box(replica.path).rev, box(binderPath).rev);
         expect(boxesOf(h, folder: replica.path), 1);
         expect(boxesOf(h), 1);
+        final merged1 = mergePage(base, readPage(pageFile(pageId).readAsStringSync()), readPage(pageFile(pageId, replica.path).readAsStringSync()), nb.modules.codecs, theirsTime: 1);
+        expect(merged1.page.nodes.where((n) => n.id == inboxFileBoxId(h, pageId)), hasLength(1), reason: 'the per-box merge of the two pages is one box');
+        expect(merged1.conflictedIds, isEmpty);
         // The second device filed it to another page; its binder file arrives as a
         // same-id copy: the merged state has both targets (the maximum of the counts).
         await nb.inboxFileToPage(binderPath, h2, pageId);
