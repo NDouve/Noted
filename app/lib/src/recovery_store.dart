@@ -699,6 +699,20 @@ class RecoveryStore {
     return (id: id, name: '$id-${m.group(2)}');
   }
 
+  /// The recovery files that stand under a set-aside name (an interrupted
+  /// replace or delete whose sweep could not put them back yet), host only. A
+  /// later sweep restores them, so each still names a folder (R-1).
+  Future<List<UnreadablePage>> asideLeftovers() async {
+    final out = <UnreadablePage>[];
+    if (!await directory.exists()) return out;
+    await for (final f in directory.list(followLinks: false)) {
+      if (f is File && (f.path.endsWith(asideSuffix) || f.path.endsWith(verifiedSuffix))) {
+        out.add(UnreadablePage(f.path, 'Recovery file set aside'));
+      }
+    }
+    return out;
+  }
+
   /// Whether a damaged entry of [damaged] may be one kept for a page in
   /// [folder] (host only): its file name is `<id>-<hash of folder and id>`,
   /// in the current or the legacy form. An entry whose name can't be decoded

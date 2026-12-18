@@ -2509,6 +2509,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   ];
 
   List<UnreadablePage> _recoveryDamaged = const [];
+  // Recovery files under a set-aside name at the last name check (R-1).
+  List<UnreadablePage> _recoveryAsides = const [];
 
   /// [recoveryProblems] as sidebar entries (path and reason). They stay
   /// until fixed or removed outside the app.
@@ -9424,17 +9426,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (rec == null) return;
     if (_lockProblem() != null) throw const NotebookException(_keptEditsRefusal);
     final RecoveryListing listing;
+    final List<UnreadablePage> asides;
     try {
       listing = await rec.transaction((tx) async {
         if (_relist) _relist = false;
         return tx.list();
       });
+      asides = await rec.asideLeftovers();
     } on Object catch (e) {
       debugPrint('Listing recovery for a folder name failed: $e');
       throw const NotebookException(_keptEditsRefusal);
     }
     _takeRecoveryListing(listing);
-    if (rec.damagedNamesUnknown(_recoveryDamaged)) throw const NotebookException(_damagedEditsRefusal);
+    _recoveryAsides = asides;
+    if (rec.damagedNamesUnknown([..._recoveryDamaged, ..._recoveryAsides])) throw const NotebookException(_damagedEditsRefusal);
   }
 
   // What the notebook keeps of a recovery listing (shared with the replay).
@@ -9533,7 +9538,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final f = _key(_normalizePath(e.folder)).toLowerCase();
         if (f == k || f.startsWith('$k/')) return true;
       }
-      if (rec.damagedMayHold(_normalizePath(path), _recoveryDamaged)) return true;
+      if (rec.damagedMayHold(_normalizePath(path), [..._recoveryDamaged, ..._recoveryAsides])) return true;
     }
     return false;
   }

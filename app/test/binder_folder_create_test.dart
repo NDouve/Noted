@@ -578,4 +578,36 @@ void main() {
       expect(File('${binderRoot().path}/New binder/$binderFileName').existsSync(), isTrue, reason: 'the published binder file stays');
     });
   });
+
+  group('Codex round 1', () {
+    test('R-1. an entry left under a set-aside name that the sweep could not put back still reserves its name', () async {
+      final nb = make();
+      await nb.load();
+      final rec = nb.recoveryStoreForTest!;
+      final absent = '${nb.defaultBinderFolderPath}${Platform.pathSeparator}Work';
+      final e = await rec.write(folder: absent, page: stray(), baseText: null, time: DateTime.now());
+      final aside = File('${e.file.path}.1a2b3c.cas-old');
+      e.file.renameSync(aside.path);
+      // The sweep can't put it back: the file is held open (Windows) or the folder is read-only (elsewhere).
+      RandomAccessFile? held;
+      if (Platform.isWindows) {
+        held = aside.openSync();
+      } else {
+        Process.runSync('chmod', ['555', rec.directory.path]);
+      }
+      try {
+        final s = await nb.createBinder(name: 'Work');
+        expect(last(s.path), 'Work 2');
+        expect(aside.existsSync(), isTrue, reason: 'still under its aside name');
+      } finally {
+        held?.closeSync();
+        if (!Platform.isWindows) Process.runSync('chmod', ['755', rec.directory.path]);
+      }
+      // Once the obstruction is gone the sweep puts it back, and the replay lands nothing in the new binder.
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      expect(Directory(absent).existsSync(), isFalse);
+      expect([for (final f in files(Directory('${nb.defaultBinderFolderPath}/Work 2'))) last(f.path)], [binderFileName]);
+    });
+  });
 }
