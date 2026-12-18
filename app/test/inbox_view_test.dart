@@ -314,6 +314,7 @@ void main() {
     await stewardEntry(t);
     final other = Directory('${root.path}/data-other')..createSync();
     final first = nb;
+    final id = first.stewardViewOf(binderPath)!.inbox!.data.entries.single.id;
     await io(t, () => first.flush());
     addTearDown(first.dispose);
     nb = await io(t, () async {
@@ -323,7 +324,6 @@ void main() {
     });
     expect(nb.stewardViewOf(binderPath), isNull, reason: 'nothing has loaded the steward yet');
     await show(t);
-    final id = nb.stewardViewOf(binderPath)!.inbox!.data.entries.single.id;
     expect(find.byKey(ValueKey('steward-entry-$id')), findsOneWidget);
   });
 
