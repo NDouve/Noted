@@ -26,21 +26,28 @@ void main() {
   late String pageId;
   final sep = Platform.pathSeparator;
 
-  Future<T> io<T>(WidgetTester t, Future<T> Function() f) async => (await t.runAsync(f)) as T;
+  late Directory data;
 
-  setUp(() async {
-    root = await Directory.systemTemp.createTemp('noted_inbox_view');
-    final data = await Directory('${root.path}/data').create();
-    service = AiAccessService(dataFolder: data);
-    nb = Notebook(
+  Future<Notebook> build({List<String> readOnlyRoots = const []}) async {
+    final n = Notebook(
       PageStore(await Directory('${data.path}/pages').create()),
       buildModules(aiAccess: service),
       saveDelay: Duration.zero,
       bindersFile: File('${data.path}/binders.json'),
       aiAccess: service,
+      readOnlyRoots: readOnlyRoots,
     );
-    nb.aiApprover = (r) async => true;
-    await nb.load();
+    n.aiApprover = (r) async => true;
+    await n.load();
+    return n;
+  }
+
+  Future<T> io<T>(WidgetTester t, Future<T> Function() f) async => (await t.runAsync(f)) as T;
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('noted_inbox_view');
+    data = await Directory('${root.path}/data').create();
+    service = AiAccessService(dataFolder: data);
+    nb = await build();
     final folder = await Directory('${root.path}/Work').create();
     binderPath = (await nb.addBinder(folder.path)).path;
     pageId = await nb.createPage(binderPath: binderPath);
@@ -50,11 +57,7 @@ void main() {
     await nb.flush();
     nb.dispose();
     service.dispose();
-    try {
-      await root.delete(recursive: true);
-    } on FileSystemException {
-      // A folder still open in the test process is left to the temp cleaner.
-    }
+    await deleteTestFolder(root);
   });
 
   // One open entry in the steward's inbox box (the steward writes it on main).
@@ -185,5 +188,92 @@ void main() {
     await show(t);
     expect(find.text(inboxStateNewerText), findsOneWidget);
     expect(find.byKey(ValueKey('inbox-entry-${idOf(a)}')), findsOneWidget);
+  });
+
+
+  testWidgets('an oversized Inbox.md still shows the steward box entries', (t) async {
+    await stewardEntry(t);
+    final big = File('$binderPath${sep}Inbox.md').openSync(mode: FileMode.write);
+    big.writeStringSync('$inboxHeaderLine\n\n');
+    big.truncateSync(inboxFileMaxBytes + 1);
+    big.closeSync();
+    await show(t);
+    expect(find.text(inboxTooLargeText(17)), findsOneWidget);
+    expect(find.byKey(const ValueKey('inbox-steward')), findsOneWidget);
+    expect(find.byKey(const ValueKey('inbox-create')), findsNothing);
+  });
+
+  testWidgets('a symlink Inbox.md is not read and still shows the steward box entries', (t) async {
+    await stewardEntry(t);
+    final target = File('${root.path}${sep}elsewhere.md')..writeAsStringSync('$inboxHeaderLine\n\n${entry('2026-12-15T09:00:00Z', 'A', 'x')}');
+    try {
+      Link('$binderPath${sep}Inbox.md').createSync(target.path);
+    } on FileSystemException {
+      markTestSkipped('symbolic links can\'t be made here');
+      return;
+    }
+    await show(t);
+    expect(find.text("Inbox.md isn't a regular file, so Noted doesn't read it."), findsOneWidget);
+    expect(find.byKey(const ValueKey('inbox-steward')), findsOneWidget);
+  });
+
+  testWidgets('a newer-format inboxState still shows the steward box entries, and File and Dismiss are disabled', (t) async {
+    await stewardEntry(t);
+    final a = entry('2026-12-15T09:00:00Z', 'A', 'kept');
+    writeInbox([a]);
+    final f = File('$binderPath$sep$binderFileName');
+    final b = Binder.parse(f.readAsStringSync());
+    f.writeAsStringSync(Binder.tryRead(b.fields.set(inboxStateKey, RawJson.trusted('{"format":2,"entries":{}}')))!.write());
+    await show(t);
+    expect(find.byKey(const ValueKey('inbox-steward')), findsOneWidget);
+    expect(t.widget<TextButton>(find.byKey(ValueKey('inbox-file-${idOf(a)}'))).onPressed, isNull);
+    expect(t.widget<TextButton>(find.byKey(ValueKey('inbox-dismiss-${idOf(a)}'))).onPressed, isNull);
+  });
+
+  testWidgets('pull-only: no Inbox.md says it is not synced, offers no Create, and the steward entry cards are disabled', (t) async {
+    await stewardEntry(t);
+    await io(t, () async {
+      await nb.flush();
+      nb.dispose();
+      nb = await build(readOnlyRoots: [binderPath]);
+      await nb.stewardView(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+    });
+    await show(t);
+    expect(find.text("Inbox.md isn't synced to this device yet."), findsOneWidget);
+    expect(find.byKey(const ValueKey('inbox-create')), findsNothing);
+    expect(find.byKey(const ValueKey('inbox-steward')), findsOneWidget);
+    final entryId = nb.stewardViewOf(binderPath)!.inbox!.data.entries.single.id;
+    expect(t.widget<TextButton>(find.byKey(ValueKey('steward-entry-$entryId-file'))).onPressed, isNull, reason: 'readOnly is the binder\'s real state');
+  });
+
+  testWidgets('pull-only with an Inbox.md: File and Dismiss are disabled', (t) async {
+    final a = entry('2026-12-15T09:00:00Z', 'A', 'x');
+    writeInbox([a]);
+    await io(t, () async {
+      await nb.flush();
+      nb.dispose();
+      nb = await build(readOnlyRoots: [binderPath]);
+    });
+    await show(t);
+    expect(find.byKey(ValueKey('inbox-entry-${idOf(a)}')), findsOneWidget);
+    expect(t.widget<TextButton>(find.byKey(ValueKey('inbox-file-${idOf(a)}'))).onPressed, isNull);
+    expect(t.widget<TextButton>(find.byKey(ValueKey('inbox-dismiss-${idOf(a)}'))).onPressed, isNull);
+  });
+
+  testWidgets('the picker lists only pages that allow note boxes', (t) async {
+    final second = await io(t, () async {
+      final p = await nb.createPage(binderPath: binderPath);
+      await nb.setBoxType(p, 'noted.note', false);
+      await nb.flush();
+      return p;
+    });
+    final a = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+    writeInbox([a]);
+    await show(t);
+    await t.tap(find.byKey(ValueKey('inbox-file-${idOf(a)}')));
+    await settle(t);
+    expect(find.byKey(ValueKey('inbox-page-pick-$pageId')), findsOneWidget);
+    expect(find.byKey(ValueKey('inbox-page-pick-$second')), findsNothing);
   });
 }
