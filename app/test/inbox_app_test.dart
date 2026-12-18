@@ -417,7 +417,7 @@ void main() {
 
     FileSystemException locked() => FileSystemException('The process cannot access the file', pageFile(pageId).path, const OSError('sharing violation', 32));
 
-    test('a target page that is locked (a sharing violation) is held at display, not absent', () async {
+    test('a target page that is locked (a sharing violation) is held at display, not absent', skip: Platform.isWindows ? null : 'a sharing violation is a Windows error', () async {
       await nb.inboxFileToPage(binderPath, h, pageId);
       NotebookSteward.stewardPageReadHookForTest = (phase) {
         if (phase == 'reading') throw locked();
@@ -432,7 +432,22 @@ void main() {
       }
     });
 
-    test('File step 3 finding the page locked writes no record and says it will confirm later; the entry stays hidden once confirmed', () async {
+    test('a target page that is access-denied (not a sharing violation) is unreadable: absent, the entry shows open with "Its filed box is gone"', () async {
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      NotebookSteward.stewardPageReadHookForTest = (phase) {
+        if (phase == 'reading') throw FileSystemException('Access is denied', pageFile(pageId).path, const OSError('access denied', 5));
+        return null;
+      };
+      try {
+        final i = await item(h);
+        expect(i.boxGone, isTrue);
+        expect(i.openCount, 1);
+      } finally {
+        NotebookSteward.stewardPageReadHookForTest = null;
+      }
+    });
+
+    test('File step 3 finding the page locked writes no record and says it will confirm later', skip: Platform.isWindows ? null : 'a sharing violation is a Windows error', () async {
       nb.inboxSeamForTest = (s) {
         if (s == 'box-written') {
           NotebookSteward.stewardPageReadHookForTest = (phase) {

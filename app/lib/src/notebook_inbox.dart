@@ -350,10 +350,11 @@ extension NotebookInbox on Notebook {
       return _BoxFound.unjudged;
     } on PathNotFoundException {
       return _BoxFound.absent;
-    } on FileSystemException {
-      // Locked (a sharing violation), a permission, a bad link: the file may be
-      // fine, so nothing is judged from it.
-      return _BoxFound.unjudged;
+    } on FileSystemException catch (e) {
+      // Locked by another process: the file may be fine, so nothing is judged
+      // from it. Any other failure (access denied, an I/O error) is an
+      // unreadable file: absent.
+      return isSharingViolation(e) ? _BoxFound.unjudged : _BoxFound.absent;
     } on Object {
       return _BoxFound.absent;
     }
