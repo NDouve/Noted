@@ -649,8 +649,14 @@ class BinderStore {
   /// call wrote and didn't publish is deleted by its bytes.
   ///
   /// [beforePublish] is a test seam, run after the temporary file is written.
-  Future<BinderCreated> create(Binder binder, {void Function()? beforePublish}) async {
+  ///
+  /// With [createFolder] false (host only) a missing folder is never made: it
+  /// throws a [FileSystemException], so a folder that vanished is not re-made.
+  Future<BinderCreated> create(Binder binder, {void Function()? beforePublish, bool createFolder = true}) async {
     if (await file.exists() || isDataless(file.path)) return BinderCreated.exists;
+    if (!createFolder && !await directory.exists()) {
+      throw FileSystemException('The folder is missing', directory.path);
+    }
     // One coordinated write on the folder that holds it (N4): a refusal is a
     // StorageBusy with nothing made, never a failure to fall back from.
     if (!await directory.exists()) {

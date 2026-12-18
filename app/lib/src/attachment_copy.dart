@@ -737,19 +737,23 @@ Future<PutBackEnd> putBackEnd(Directory from, Directory to, {bool Function(Strin
 ///
 /// With [sweepSource] false the leftovers in [from] are not put back or
 /// reported: a source that is only read (a pull-only folder) is never written.
-Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, {bool sweepSource = true}) async {
+///
+/// With [createParents] false (host only) every folder it makes is made without
+/// its parents, so a missing parent (a binder folder that vanished) throws and
+/// is not re-made.
+Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, {bool sweepSource = true, bool createParents = true}) async {
   if (!await from.exists()) return;
   r.sourceExisted = true;
   if (sweepSource) await sweepAttachmentLeftovers(from, r);
   if (!await to.exists()) {
-    await createFolderCoordinated(to);
+    await createFolderCoordinated(to, recursive: createParents);
     r.created.add(to.path);
   }
   final sep = Platform.pathSeparator;
   await for (final e in from.list()) {
     final raw = _baseName(e.path);
     if (e is Directory) {
-      await copyAttachmentTree(e, Directory('${to.path}$sep$raw'), r, sweepSource: sweepSource);
+      await copyAttachmentTree(e, Directory('${to.path}$sep$raw'), r, sweepSource: sweepSource, createParents: createParents);
       continue;
     }
     if (e is! File) continue;
