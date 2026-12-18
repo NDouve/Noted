@@ -1422,7 +1422,6 @@ void main() {
       };
       final before = binderFile(path6).readAsBytesSync();
       final r = await nb3.inboxFileToPage(path6, h, page6).then<Object?>((_) => null, onError: (Object e) => e);
-      await realIoPause(100);
       expect(r, isA<NotebookException>());
       expect(binderFile(path6).readAsBytesSync(), before, reason: 'no record after the dispose');
     });
@@ -1454,7 +1453,6 @@ void main() {
       final pageBefore = pageFile(page7, path7).readAsBytesSync();
       final binderBefore = binderFile(path7).readAsBytesSync();
       final r = await nb3.inboxFileToPage(path7, h, page7).then<Object?>((_) => null, onError: (Object e) => e);
-      await realIoPause(100);
       expect(r, isA<NotebookException>());
       expect(pageFile(page7, path7).readAsBytesSync(), pageBefore, reason: 'no box after the dispose');
       expect(binderFile(path7).readAsBytesSync(), binderBefore);
