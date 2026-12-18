@@ -9269,25 +9269,28 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<BinderSection> createBinder({String name = 'New binder'}) async {
     _refuseWhileHeld();
     final path = await _newBinderFolder(name, inside: binderFileName.length);
+    var published = false;
     try {
       await _binderSeam('made', path);
       final id = await _publishFirstBinderFile(path);
+      published = true;
       return _showNewBinder(await _addBinderBody(path, made: id));
     } on Object catch (e) {
       await _removeEmptyNewFolder(path);
-      throw _creationFailure(e);
+      throw _creationFailure(e, left: published ? path : null);
     } finally {
       _claims.remove(_key(path));
     }
   }
 
-  // The failure of a creation as the exception the caller sees.
-  Object _creationFailure(Object e) {
+  // The failure of a creation as the exception the caller sees. [left] is the
+  // folder that holds the published binder file, when the failure came after it.
+  Object _creationFailure(Object e, {String? left}) {
     if (e is NotebookException) return e;
     if (e is StorageBusy) {
-      return const NotebookException('Could not create the binder: the folder is busy. Try again.');
+      return NotebookException('Could not create the binder: the folder is busy.${left == null ? ' Try again.' : ' It is left in $left.'}');
     }
-    if (e is FileSystemException) return NotebookException('Could not create the binder: ${e.message}');
+    if (e is FileSystemException) return NotebookException('Could not create the binder: ${e.message}${left == null ? '' : '. It is left in $left.'}');
     return e;
   }
 
@@ -9480,6 +9483,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           await icloud?.bookmarkCreated(path);
         } on Object {
           _claims.remove(claim);
+          await _removeEmptyNewFolder(path);
           rethrow;
         }
         return path;
@@ -9539,9 +9543,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Stream<FileSystemEntity> Function(Directory dir)? listFolderForTest;
 
   /// The whole reservation test for a folder the `.zip` open is about to name.
-  /// Runs the recovery check first (C2a), which may throw a [NotebookException].
+  /// The recovery check (C2a) is [prepareFolderNames], made once before the names are tried.
+  /// Throws a [NotebookException] when the parent can't be listed.
   Future<bool> folderNameReserved(String path) async {
-    await _recoveryReadyForNames();
     return _folderNameReserved(path, listFailure: "Noted can't list the folder the binder is opened in.");
   }
 
@@ -9982,6 +9986,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> binderZipFolderMade(String path) async {
     await icloud?.bookmarkCreated(path);
   }
+
+  /// Claims [path], a folder the `.zip` open has just renamed into place, until
+  /// the returned function is called: discovery and the hand adds leave it alone.
+  void Function() binderZipClaim(String path) {
+    final k = _key(_normalizePath(path));
+    _claims.add(k);
+    return () => _claims.remove(k);
+  }
+
+  /// Adds the folder [path] the `.zip` open made, listing it only while it
+  /// still holds the binder [binderId] (J2): nothing is made or swept, and a
+  /// binder file that was replaced or removed is refused with a
+  /// [NotebookException] and left as it is. The caller holds the claim.
+  Future<({BinderSection section, bool added, bool wasRemoved})> binderZipAdd(String path, String binderId) {
+    _refuseWhileHeld();
+    return _addBinderBodyChecked(_normalizePath(path), made: binderId);
+  }
+
+  /// The recovery check of a name given to a new folder (C2a), once before a
+  /// `.zip` open tries its names. Throws a [NotebookException] when it refuses.
+  Future<void> prepareFolderNames() => _recoveryReadyForNames();
 
   // Standalone folders ---------------------------------------------------------
 

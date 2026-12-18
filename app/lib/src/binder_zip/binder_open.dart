@@ -247,6 +247,12 @@ class BinderZipOpen {
   // free; a busy rename is tried again for [busyFor]. Just before the OS call
   // the binder file is read back once more (Z1; on Apple after the move's walk).
   Future<String> _rename(String staging, String parent, String name, ContentIdentity written, String id) async {
+    // C2a, once: the recovery folder is listed fresh; each name is then tested in memory and on disk.
+    try {
+      await notebook.prepareFolderNames();
+    } on NotebookException catch (e) {
+      throw folderNotMade(e.message.replaceAll(RegExp(r'\.$'), ''));
+    }
     for (var n = 1; n <= 99; n++) {
       final to = '$parent$_sep${n == 1 ? name : '$name ($n)'}';
       // S8: a name another folder is named for, or an entry is kept under, is
@@ -311,15 +317,26 @@ class BinderZipOpen {
     throw folderNotMade('every name for it is taken');
   }
 
-  // Step 7: the add, with the Guarded backstop.
+  // Step 7: the add, with the Guarded backstop. The folder is claimed from the
+  // rename to the add, which lists it only while it still holds this binder's id
+  // (J2): a binder file replaced or removed since is refused and left as it is.
   Future<BinderZipOpened> _add(String folder, BinderZipPlan plan, bool patched, List<String> leftOut) async {
+    final release = notebook.binderZipClaim(folder);
+    try {
+      return await _addClaimed(folder, plan, patched, leftOut);
+    } finally {
+      release();
+    }
+  }
+
+  Future<BinderZipOpened> _addClaimed(String folder, BinderZipPlan plan, bool patched, List<String> leftOut) async {
     await afterRename?.call(folder);
     await notebook.binderZipFolderMade(folder);
     await beforeAdd?.call(folder);
     final BinderSection section;
     final bool added;
     try {
-      final r = await notebook.addBinderChecked(folder);
+      final r = await notebook.binderZipAdd(folder, plan.binderId);
       section = r.section;
       added = r.added;
     } on NotebookException catch (e) {

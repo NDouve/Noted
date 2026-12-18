@@ -682,6 +682,12 @@ class RecoveryStore {
   static String _legacyName(String folder, String pageId) =>
       '${_safe(pageId)}-${_fnv('${folder.replaceAll(r'\', '/').toLowerCase()}|$pageId').toRadixString(16)}';
 
+  // The name part of a recovery file: the file name up to its first `.`. Every
+  // form starts with the entry's name (`<name>.entry`, a torn
+  // `<name>.entry.<micros>-<n>.tmp`, a legacy `<name>.canvas.tmp` or `.json.tmp`),
+  // and a page id has no `.` (see [_safe]).
+  static String _nameOf(String path) => path.split(RegExp(r'[\\/]')).last.split('.').first;
+
   // The page id and entry name of a damaged entry's file stem, `<id>-<hex>` or
   // `<id>-<hex>_dupN`; null when the stem is not of that form, or the id part
   // may have been changed by [_safe] (it holds `_`, or has the cut length of 40).
@@ -699,7 +705,7 @@ class RecoveryStore {
   /// matches nothing here; see [damagedNamesUnknown].
   bool damagedMayHold(String folder, List<UnreadablePage> damaged) {
     for (final d in damaged) {
-      final n = _decodeStem(_stemOf(d.path));
+      final n = _decodeStem(_nameOf(d.path));
       if (n == null) continue;
       if (n.name == _name(folder, n.id) || n.name == _legacyName(folder, n.id)) return true;
     }
@@ -711,7 +717,7 @@ class RecoveryStore {
   /// re-key pass couldn't read is still there. A new folder name is not given
   /// while this holds.
   bool damagedNamesUnknown(List<UnreadablePage> damaged) =>
-      (isMobilePlatform && _unreadStems.isNotEmpty) || damaged.any((d) => _decodeStem(_stemOf(d.path)) == null);
+      (isMobilePlatform && _unreadStems.isNotEmpty) || damaged.any((d) => _decodeStem(_nameOf(d.path)) == null);
 
   String _path(String stem, String ext) => '${directory.path}${Platform.pathSeparator}$stem.$ext';
 
