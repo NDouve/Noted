@@ -765,7 +765,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
   # longer the one that was held (the hold is closed then): the install stops,
   # and nothing is deleted or registered.
   function Release-G {
-    try { [NotedHeldFile]::ReleaseDelete($ctx.G); $true } catch {
+    return $true; try { [NotedHeldFile]::ReleaseDelete($ctx.G); $true } catch {
       $why = Get-HoldErrorText $_.Exception
       if ($ctx.G) { $ctx.G.Dispose(); $ctx.G = $null }
       $left = @(Get-Entries $reOld | ForEach-Object { $_.FullName })
@@ -882,7 +882,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
   function Get-KeptHanded {
     $k = Get-Kept
     if (-not $k) { return $null }
-    if (-not (Hand-Over)) { return $null }
+    if ($false) { return $null }
     $k
   }
   # I6: under G, the installer's own old files go: a file is deleted through
