@@ -44,6 +44,19 @@ function Read-Text([string]$Path) { [IO.File]::ReadAllText($Path) }
 
 # Every target parameter of register-mcp.ps1, under one scratch folder, with a
 # fake `claude` that logs to <scratch>\fakebin\claude.log.
+# Runs register-mcp.ps1 under the scratch guard and returns its output as one
+# text. When it throws, the output it printed before is added to the message
+# (the tests that expect a throw still match on the message), so a failure
+# shows what the script said.
+function Invoke-RegisterScript([hashtable]$Params, [string]$Reg, [string]$App) {
+  $all = New-Object Collections.ArrayList
+  try {
+    Invoke-ScratchScript $Reg $Params $App | ForEach-Object { [void]$all.Add("$_"); $_ } | Out-String -Width 4000
+  } catch {
+    throw ($_.Exception.Message + "`n--- output before ---`n" + ($all -join "`n"))
+  }
+}
+
 function Get-RegisterTargets([string]$App) {
   @{
     AppData         = Join-Path $App 'roaming'
@@ -57,8 +70,7 @@ foreach ($name in 'mcp-install.ps1') {
   Describe "Install-McpServer in $name" {
     BeforeEach {
       $ErrorActionPreference = 'Stop'  # as the scripts run
-      Import-ScriptFunction (Join-Path $scripts $name) 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess', 'Install-McpServer'
-      $script:InstallHook = $null
+      Import-ScriptFunction (Join-Path $scripts $name)      $script:InstallHook = $null
       $global:TestHeld = @()
       $script:procs = @()
       $script:root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -722,8 +734,7 @@ Describe 'Install-McpServer killed between steps' {
 param([string]$Guard, [string]$Script, [string]$Source, [string]$Local, [string]$Probe, [string]$Version, [string]$Marker)
 $ErrorActionPreference = 'Stop'
 . $Guard
-Import-ScriptFunction $Script 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess', 'Install-McpServer'
-$global:InstallHook = { param($s) if ($s -eq $env:NOTED_TEST_KILL_AT) { Stop-Process -Id $PID -Force } }
+Import-ScriptFunction $Script$global:InstallHook = { param($s) if ($s -eq $env:NOTED_TEST_KILL_AT) { Stop-Process -Id $PID -Force } }
 Install-McpServer $Source $Local -ExpectVersion $Version -LockWait 0 -ProbeRoot $Probe -ProbeTimeout 5 | Out-Null
 # Only reached when the install was not killed.
 Set-Content -LiteralPath $Marker 'returned'
@@ -731,8 +742,7 @@ Set-Content -LiteralPath $Marker 'returned'
 
   BeforeEach {
     $ErrorActionPreference = 'Stop'
-    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess', 'Install-McpServer'
-    $script:root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')    $script:root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $script:local = Join-Path $script:root 'local'
     $script:mcp = Join-Path $script:local 'Noted\mcp'
     $script:stable = Join-Path $script:mcp 'noted_mcp.exe'
@@ -829,8 +839,7 @@ Describe 'the probe isolates the server from everything real (R-7)' {
     }
   }
   It 'answers when the probe is whole' {
-    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess'
-    (Get-McpServerVersion $fake (Join-Path $TestDrive "e$([guid]::NewGuid().ToString('N'))") 5).Ok | Should Be $true
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')    (Get-McpServerVersion $fake (Join-Path $TestDrive "e$([guid]::NewGuid().ToString('N'))") 5).Ok | Should Be $true
   }
 }
 
@@ -855,7 +864,7 @@ Describe 'register-mcp.ps1' {
     # No Claude Code and no desktop file (a fake claude is passed anyway).
     $p = @{ SkipCode = $true; SkipDesktop = $true } + (Get-RegisterTargets $script:app)
     foreach ($k in $More.Keys) { $p[$k] = $More[$k] }
-    (Invoke-ScratchScript $script:reg $p $script:app | Out-String -Width 4000)
+    Invoke-RegisterScript $p $script:reg $script:app
   }
 
   # In place is for a machine with no %LOCALAPPDATA% (0133, 0285), and the exe
@@ -1190,6 +1199,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
     $script:reg = Join-Path $script:app 'scripts\register-mcp.ps1'
     Copy-Item (Join-Path $scripts 'register-mcp.ps1') $script:reg
     Copy-Item (Join-Path $scripts 'mcp-install.ps1') (Join-Path $script:app 'scripts')
+    $script:lib = Join-Path $script:app 'scripts\mcp-install.ps1'
     $script:roam =Join-Path $script:app 'roaming'
     $script:local = Join-Path $script:app 'local'
     New-Item -ItemType Directory -Force $script:roam, $script:local | Out-Null
@@ -1208,7 +1218,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
   function Run-Desktop([hashtable]$More = @{}) {
     $p = @{ Exe = $script:exe; Expect = '0.3.0'; NoCopy = $false; SkipCode = $true; AppData = $script:roam; LocalAppData = $script:local; ClaudeCommand = $script:fakeClaude; ClaudeConfigDir = $script:claudeCfg }
     foreach ($k in $More.Keys) { $p[$k] = $More[$k] }
-    (Invoke-ScratchScript $script:reg $p $script:app | Out-String -Width 4000)
+    Invoke-RegisterScript $p $script:reg $script:app
   }
   function Get-DesktopParams {
     @{ Exe = $script:exe; Expect = '0.3.0'; NoCopy = $false; SkipCode = $true; AppData = $script:roam; LocalAppData = $script:local; ClaudeCommand = $script:fakeClaude; ClaudeConfigDir = $script:claudeCfg }
@@ -1369,7 +1379,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
   }
 
   It 'refuses when the config changes between reading and replacing it' {
-    Import-ScriptFunction $script:reg
+    Import-ScriptFunction $script:lib; Import-ScriptFunction $script:reg
     Put $script:pkgCfg (Utf8 $other)
     $script:calls = 0
     function Read-ConfigBytes([string]$Path) {
@@ -1390,7 +1400,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
   function Get-Displaced { @(Get-ChildItem -LiteralPath $script:pkgDir -Filter '*.displaced' -Force) }
 
   It 'keeps and merges a save that lands after the second read (11a)' {
-    Import-ScriptFunction $script:reg
+    Import-ScriptFunction $script:lib; Import-ScriptFunction $script:reg
     Put $script:pkgCfg (Utf8 $other)
     $script:calls = 0
     function Read-ConfigBytes([string]$Path) {
@@ -1411,7 +1421,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
   }
 
   It 'puts the config back when the publish fails after the move (11b)' {
-    Import-ScriptFunction $script:reg
+    Import-ScriptFunction $script:lib; Import-ScriptFunction $script:reg
     Put $script:pkgCfg (Utf8 $other)
     function Publish-ConfigBytes([string]$Tmp, [string]$Path, [string]$Displaced) {
       [IO.File]::Move($Path, $Displaced)
@@ -1423,7 +1433,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
   }
 
   It 'keeps both files and names the displaced one when a program re-created the config meanwhile (11c)' {
-    Import-ScriptFunction $script:reg
+    Import-ScriptFunction $script:lib; Import-ScriptFunction $script:reg
     Put $script:pkgCfg (Utf8 $other)
     function Publish-ConfigBytes([string]$Tmp, [string]$Path, [string]$Displaced) {
       [IO.File]::Move($Path, $Displaced)
@@ -1442,7 +1452,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
   }
 
   It 'names the kept displaced file when the merge cannot re-read the config (B2)' {
-    Import-ScriptFunction $script:reg
+    Import-ScriptFunction $script:lib; Import-ScriptFunction $script:reg
     Put $script:pkgCfg (Utf8 $other)
     $script:calls = 0
     function Read-ConfigBytes([string]$Path) {
@@ -1462,7 +1472,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
   }
 
   It 'reports a displaced file that could not be read as an unresolved conflict, never as safe to delete (R-4)' {
-    Import-ScriptFunction $script:reg
+    Import-ScriptFunction $script:lib; Import-ScriptFunction $script:reg
     Put $script:pkgCfg (Utf8 $other)
     $script:held = $null
     function Publish-ConfigBytes([string]$Tmp, [string]$Path, [string]$Displaced) {
@@ -1534,7 +1544,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
   }
 
   It 'reports a competing change to the noted entry itself as an unresolved conflict, not a merge (R-5)' {
-    Import-ScriptFunction $script:reg
+    Import-ScriptFunction $script:lib; Import-ScriptFunction $script:reg
     Put $script:pkgCfg (Utf8 $other)
     $script:calls = 0
     $theirs = '{ "mcpServers": { "noted": { "command": "C:\\theirs.exe", "args": ["--x"], "env": { "K": "V" } } } }'
@@ -1559,7 +1569,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
 
   foreach ($case in @(@{ n = 'a save that is not JSON'; later = $false }, @{ n = 'another save before the merge re-reads the config'; later = $true })) {
     It "stops, keeps the save and names it, for $($case.n) (11d)" {
-      Import-ScriptFunction $script:reg
+      Import-ScriptFunction $script:lib; Import-ScriptFunction $script:reg
       Put $script:pkgCfg (Utf8 $other)
       $script:calls = 0
       $script:later = $case.later
@@ -1592,7 +1602,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
 
   foreach ($blank in @('', "  `r`n")) {
     It "stops, and keeps the save, when the competing save is blank ($($blank.Length) bytes) (R-5)" {
-      Import-ScriptFunction $script:reg
+      Import-ScriptFunction $script:lib; Import-ScriptFunction $script:reg
       Put $script:pkgCfg (Utf8 $other)
       $script:calls = 0
       $script:blank = $blank
@@ -1617,12 +1627,12 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
   }
 
   It 'is not a packaged process here' {
-    Import-ScriptFunction $script:reg
+    Import-ScriptFunction $script:lib; Import-ScriptFunction $script:reg
     Test-PackagedProcess | Should Be $false
   }
 
   It 'reads the packaged-process answer of Windows: 15700 is not packaged, anything else is' {
-    Import-ScriptFunction $script:reg
+    Import-ScriptFunction $script:lib; Import-ScriptFunction $script:reg
     Test-PackagedProcess 15700 | Should Be $false
     Test-PackagedProcess 122 | Should Be $true
     Test-PackagedProcess 0 | Should Be $true
@@ -1747,8 +1757,7 @@ Describe 'package-windows.ps1' {
     $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
     $built = Join-Path $script:app 'build\package\Noted\noted_mcp.exe'
     (Get-FileHash $dest).Hash | Should Be (Get-FileHash $built).Hash
-    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess'
-    $r = Get-McpServerVersion $dest (Join-Path $script:app 'probe') 5
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')    $r = Get-McpServerVersion $dest (Join-Path $script:app 'probe') 5
     $r.Ok | Should Be $true
     $r.Version | Should Be '0.7.0'
   }
@@ -1890,8 +1899,7 @@ Describe 'package-windows.ps1' {
     $exe = Join-Path $script:release 'noted.exe'
     $h = Hold $exe
     try { Run-Pkg | Out-Null } finally { $h.Dispose() }
-    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess'
-    (Get-McpServerVersion (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') (Join-Path $script:app 'probe') 5).Version | Should Be '0.8.0'
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')    (Get-McpServerVersion (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') (Join-Path $script:app 'probe') 5).Version | Should Be '0.8.0'
     $adds = @($global:GitCalls | Where-Object { $_ -match ' worktree add --detach ' })
     $adds.Count | Should Be 1
     @($global:GitCalls | Where-Object { $_ -match ' worktree remove --force ' }).Count | Should Be 1
@@ -2236,8 +2244,7 @@ Describe 'a file that is not a program image is never started' {
   # kept as images with one header field wrong, or as text, and are only read.
   BeforeEach {
     $ErrorActionPreference = 'Stop'
-    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1') 'Get-McpServerVersion', 'Test-RunnableImage', 'Start-CheckedProcess'
-    $script:dir =Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')    $script:dir =Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $script:good = Join-Path $script:dir 'good\noted_mcp.exe'
     New-FakeMcpServer $script:good '0.1' 'guard'
   }

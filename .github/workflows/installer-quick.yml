@@ -1,0 +1,39 @@
+# TEMPORARY (run 2026-12-18-01, task 4): the installer suite alone, so the
+# branch gets an answer without the Flutter jobs. Removed before the merge.
+name: Installer quick
+
+on:
+  push:
+    branches: [run/i1-install]
+    paths:
+      - 'app/scripts/**'
+      - '.github/workflows/installer-quick.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse every script
+        shell: powershell
+        run: |
+          $bad = 0
+          Get-ChildItem app/scripts -Recurse -Filter *.ps1 | ForEach-Object {
+            $e = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$e)
+            if ($e) { $bad++; $e | ForEach-Object { "$($_.Extent.File):$($_.Extent.StartLineNumber): $($_.Message)" } }
+          }
+          if ($bad) { exit 1 }
+      - name: Installer suite
+        shell: powershell
+        run: |
+          Import-Module Pester -MaximumVersion 3.99 -Force
+          $r = Invoke-Pester app/scripts/test/register-mcp.tests.ps1 -PassThru
+          if ($r.FailedCount -gt 0) { exit 1 }
+          $r = Invoke-Pester app/scripts/test/process-start.tests.ps1 -PassThru
+          if ($r.FailedCount -gt 0) { exit 1 }
+          exit 0
