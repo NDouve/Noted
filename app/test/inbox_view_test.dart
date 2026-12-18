@@ -360,4 +360,35 @@ void main() {
     expect(nb.stewardViewOf(binderPath), isNull);
     expect(nb.stewardBadgeOf(binderPath).count, 0);
   });
+
+  testWidgets('R-2 (round 2): an open Inbox follows its binder when a pull-only folder is renamed', (t) async {
+    final ro = Directory('${root.path}/onedrive')..createSync();
+    final data2 = Directory('${root.path}/data-ro')..createSync();
+    final old = Directory('${ro.path}/Work')..createSync();
+    final moved = '${ro.path}${sep}Work-renamed';
+    await io(t, () async {
+      final seed = await build(dir: data2);
+      await seed.addBinder(old.path);
+      await seed.flush();
+      File('${old.path}${sep}Inbox.md').writeAsStringSync('$inboxHeaderLine\n\n${entry('2026-12-15T09:00:00Z', 'A', 'followed text')}');
+      seed.dispose();
+    });
+    final first = nb;
+    addTearDown(first.dispose);
+    nb = await io(t, () => build(dir: data2, readOnlyRoots: [ro.path]));
+    await io(t, () async => nb.discoveryIdle);
+    binderPath = old.path;
+    await show(t);
+    expect(find.byKey(ValueKey('inbox-entry-${idOf(entry('2026-12-15T09:00:00Z', 'A', 'followed text'))}')), findsOneWidget);
+    await io(t, () async {
+      old.renameSync(moved);
+      await nb.discoverBinders();
+      await nb.discoveryIdle;
+    });
+    expect(nb.binders.map((b) => b.path), [moved]);
+    await io(t, () => nb.refreshInbox(moved));
+    await settle(t);
+    expect(find.text('Reading the inbox…'), findsNothing);
+    expect(find.byKey(ValueKey('inbox-entry-${idOf(entry('2026-12-15T09:00:00Z', 'A', 'followed text'))}')), findsOneWidget);
+  });
 }

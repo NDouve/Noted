@@ -83,17 +83,33 @@ class _InboxPageState extends State<InboxPage> {
 
   Notebook get _nb => widget.notebook;
 
+  // The binder is followed by its id: a pull-only folder renamed outside Noted is
+  // rehomed under a new path, and this page goes on showing it.
+  String? _binderId;
+  late String _lastPath = widget.binderPath;
+
+  String get _path {
+    final id = _binderId;
+    if (id != null) {
+      final s = _nb.binders.where((b) => b.binder?.id == id).firstOrNull;
+      if (s != null) _lastPath = s.path;
+    }
+    return _lastPath;
+  }
+
   @override
   void initState() {
     super.initState();
+    _binderId = widget.notebook.binders.where((b) => b.path == widget.binderPath).firstOrNull?.binder?.id;
     final nb = widget.notebook;
-    final path = widget.binderPath;
+    final path = _path;
     // The steward inbox box's entries are loaded here when nothing has loaded
     // them yet (a binder added after startup), best effort: a binder that can't
     // give one shows the Inbox.md side only.
     _run(() async {}, quiet: true);
     // Not part of the page's own job, so the Inbox.md side never waits for it.
-    if (nb.stewardViewOf(path) == null) {
+    final seen = nb.stewardViewOf(path);
+    if (seen == null || (_binderId != null && seen.binderId != _binderId)) {
       unawaited(
         nb
             .stewardView(path, settle: false)
@@ -106,7 +122,7 @@ class _InboxPageState extends State<InboxPage> {
     if (_busy) return;
     // Everything after an await uses these, never the State (it may be gone).
     final nb = widget.notebook;
-    final path = widget.binderPath;
+    final path = _path;
     setState(() {
       _busy = true;
       if (!quiet) {
@@ -136,12 +152,12 @@ class _InboxPageState extends State<InboxPage> {
   // Whether binder settings would show this binder read-only (the value the
   // steward list gets there too).
   bool get _readOnly {
-    final s = _nb.binders.where((b) => b.path == widget.binderPath).firstOrNull;
+    final s = _nb.binders.where((b) => b.path == _path).firstOrNull;
     return s == null || !s.available || _nb.isPullOnlyLocation(s.path);
   }
 
   Future<String?> _pickPage(BuildContext context) async {
-    final s = _nb.binders.where((b) => b.path == widget.binderPath).firstOrNull;
+    final s = _nb.binders.where((b) => b.path == _path).firstOrNull;
     if (s == null) return null;
     final rows = <(PageMeta, int)>[];
     void walk(PageMeta p, int depth) {
@@ -211,7 +227,7 @@ class _InboxPageState extends State<InboxPage> {
     return ListenableBuilder(
       listenable: _nb,
       builder: (context, _) {
-        final data = _nb.inboxData(widget.binderPath);
+        final data = _nb.inboxData(_path);
         final text = Theme.of(context).textTheme;
         final scheme = Theme.of(context).colorScheme;
         final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
@@ -249,7 +265,7 @@ class _InboxPageState extends State<InboxPage> {
                 children: [
                   Expanded(
                     child: Text(
-                      inboxRowLabel(_nb.inboxCount(widget.binderPath)),
+                      inboxRowLabel(_nb.inboxCount(_path)),
                       key: const ValueKey('inbox-title'),
                       style: text.titleMedium,
                     ),
@@ -313,7 +329,7 @@ class _InboxPageState extends State<InboxPage> {
               key: const ValueKey('inbox-adopt'),
               onPressed: _busy
                   ? null
-                  : () => _run(() => _nb.inboxAdopt(widget.binderPath)),
+                  : () => _run(() => _nb.inboxAdopt(_path)),
               child: const Text('Use Inbox.md as the inbox'),
             ),
           ),
@@ -327,7 +343,7 @@ class _InboxPageState extends State<InboxPage> {
               key: const ValueKey('inbox-create'),
               onPressed: _busy
                   ? null
-                  : () => _run(() => _nb.inboxCreateFile(widget.binderPath)),
+                  : () => _run(() => _nb.inboxCreateFile(_path)),
               child: const Text('Create Inbox.md'),
             ),
           ),
@@ -452,7 +468,7 @@ class _InboxPageState extends State<InboxPage> {
                                 if (page == null || !mounted) return;
                                 await _run(() async {
                                   final note = await _nb.inboxFileToPage(
-                                    widget.binderPath,
+                                    _path,
                                     i.hash,
                                     page,
                                   );
@@ -467,7 +483,7 @@ class _InboxPageState extends State<InboxPage> {
                             ? null
                             : () => _run(
                                 () =>
-                                    _nb.inboxDismiss(widget.binderPath, i.hash),
+                                    _nb.inboxDismiss(_path, i.hash),
                               ),
                         child: const Text('Dismiss'),
                       ),
@@ -484,7 +500,7 @@ class _InboxPageState extends State<InboxPage> {
   // The steward inbox box's open entries, with today's cards (File into, Route,
   // Defer, Mark handled); `readOnly` is the binder's real read-only state.
   List<Widget> _stewardSection(BuildContext context) {
-    final view = _nb.stewardViewOf(widget.binderPath);
+    final view = _nb.stewardViewOf(_path);
     final inbox = view?.inbox;
     if (inbox == null) return const [];
     final open = [
@@ -504,7 +520,7 @@ class _InboxPageState extends State<InboxPage> {
           key: ValueKey('steward-entry-${x.id}'),
           entry: x,
           notebook: _nb,
-          binderPath: widget.binderPath,
+          binderPath: _path,
           readOnly: _readOnly,
           run: _runCard,
         ),
