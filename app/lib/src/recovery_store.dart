@@ -692,6 +692,8 @@ class RecoveryStore {
   // `<id>-<hex>_dupN`; null when the stem is not of that form, or the id part
   // may have been changed by [_safe] (it holds `_`, or has the cut length of 40).
   static ({String id, String name})? _decodeStem(String stem) {
+    // A kept conflict or recovered copy is its entry's name plus `-conflict-<8 hex>` or `-recovered-<8 hex>`.
+    stem = stem.replaceFirst(RegExp(r'-(conflict|recovered)-[0-9a-f]{8}$'), '');
     final m = RegExp(r'^(.+)-([0-9a-f]+)(?:_dup\d+)?$').firstMatch(stem);
     if (m == null) return null;
     final id = m.group(1)!;

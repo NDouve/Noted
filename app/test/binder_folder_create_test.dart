@@ -610,6 +610,20 @@ void main() {
       expect([for (final f in files(Directory('${nb.defaultBinderFolderPath}/Work 2'))) last(f.path)], [binderFileName]);
     });
 
+    test('a kept conflict or recovered copy of an entry for another folder does not stop New binder; one for the folder reserves it', () async {
+      final nb = make();
+      await nb.load();
+      final rec = nb.recoveryStoreForTest!;
+      final sep = Platform.pathSeparator;
+      final other = await rec.write(folder: '${nb.defaultBinderFolderPath}${sep}Other', page: stray(), baseText: null, time: DateTime.now());
+      final work = await rec.write(folder: '${nb.defaultBinderFolderPath}${sep}Work', page: stray(), baseText: null, time: DateTime.now());
+      String stem(File f) => last(f.path).split('.').first;
+      other.file.renameSync('${rec.directory.path}$sep${stem(other.file)}-conflict-abcdef12.entry');
+      work.file.renameSync('${rec.directory.path}$sep${stem(work.file)}-recovered-0badf00d.entry');
+      expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain');
+      expect(last((await nb.createBinder(name: 'Work')).path), 'Work 2');
+    });
+
     test('R-2. a binder file replaced after it was written: no page and no file is written beside the other binder', () async {
       final nb = make();
       await nb.load();
