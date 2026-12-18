@@ -35,6 +35,29 @@ function Get-Code([string]$Action, [string]$Path) {
   } catch { $c = Get-HoldErrorCode $_.Exception; if ($c -eq 0) { -2 } else { $c } }
 }
 
+function Test-ServerStarts([string]$Exe, [string]$Empty) {
+  [void][IO.Directory]::CreateDirectory($Empty)
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = $Exe
+  $psi.Arguments = "--data-dir `"$Empty`" --alias-dir `"$Empty`""
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.EnvironmentVariables['APPDATA'] = $Empty
+  $psi.EnvironmentVariables['LOCALAPPDATA'] = $Empty
+  try { $p = Start-CheckedProcess $psi } catch { return "not started: $($_.Exception.Message)" }
+  try {
+    $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}')
+    $p.StandardInput.Flush()
+    if ($p.StandardOutput.ReadLineAsync().Wait(15000)) { 'answered' } else { 'no answer' }
+  } finally {
+    try { $p.StandardInput.Close() } catch { }
+    if (-not $p.WaitForExit(5000)) { try { $p.Kill() } catch { } }
+  }
+}
+
 try {
   $f = [NotedHeldFile]::HoldFolder($root)
   try {
@@ -106,6 +129,15 @@ try {
         try { $p.StandardInput.Close() } catch { }
         if (-not $p.WaitForExit(5000)) { try { $p.Kill() } catch { } }
       }
+      # R-1: while the sweep runs, a session can start the copy just installed.
+      $inst = Join-Path $root 'inst'
+      $ver = (Get-McpServerVersion $Server (Join-Path $root 'probe5') 15).Version
+      $script:sweepStart = $null
+      $script:InstallHook = { param($s)
+        if ($s -eq 'sweep') { $script:sweepStart = Test-ServerStarts (Join-Path $inst 'Noted\mcp\noted_mcp.exe') (Join-Path $root 'probe6') }
+      }
+      try { $got = Install-McpServer $Server $inst -ExpectVersion $ver -ProbeRoot $root -ProbeTimeout 20 6>$null } finally { $script:InstallHook = $null }
+      Expect ($got -and $script:sweepStart -eq 'answered') "the installed copy starts while the sweep runs ($script:sweepStart)"
     }
   } finally { $f.Dispose() }
 } finally {
