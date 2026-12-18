@@ -835,6 +835,86 @@ void main() {
     });
   });
 
+  // C-1 (2026-12-09 run-diff-2 R-3) and C-2 (2026-12-16 run-diff-10 R-2).
+  group('a note box of a type the page disallows is never decoded; a restriction arriving during the folder-lock wait is honoured', () {
+    late String text, h, parent, kid;
+    setUp(() async {
+      text = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+      outsideAppend(text);
+      h = hashOf(text);
+      parent = await nb.createPage(binderPath: binderPath);
+      kid = await nb.createPage(binderPath: binderPath, parentId: parent);
+      await nb.flush();
+      await refresh();
+    });
+
+    void rewrite(String id, NotedPage Function(NotedPage p) f) => pageFile(id).writeAsStringSync(writePage(f(readPage(pageFile(id).readAsStringSync()))));
+    void disallowNotes() => rewrite(parent, (p) => p.withMeta(p.meta.withBoxType('noted.note', false)));
+
+    test('C-1: the scan for a marked box, with the type disallowed, decodes nothing and holds the entry', () async {
+      await nb.inboxFileToPage(binderPath, h, kid);
+      // The marked box now sits under another id (a copy); nothing is at the derived id.
+      final derived = inboxFileBoxId(h, kid);
+      pageFile(kid).writeAsStringSync(pageFile(kid).readAsStringSync().replaceAll(derived, 'copied-box-id'));
+      disallowNotes();
+      inboxDecodeCountForTest = 0;
+      final d = await refresh();
+      expect(inboxDecodeCountForTest, 0, reason: 'a disallowed type is not decoded');
+      expect(d.items, isEmpty, reason: 'it can\'t be judged: held, not gone');
+      expect(d.filedTotal, 1);
+    });
+
+    test('C-1: an existing marked box at the derived id with the type disallowed is refused without decoding it', () async {
+      nb.inboxSeamForTest = (s) {
+        if (s == 'box-written') throw StateError('kill');
+      };
+      await expectLater(nb.inboxFileToPage(binderPath, h, kid), throwsStateError);
+      nb.inboxSeamForTest = null;
+      disallowNotes();
+      final before = pageFile(kid).readAsBytesSync();
+      inboxDecodeCountForTest = 0;
+      await expectLater(nb.inboxFileToPage(binderPath, h, kid), throwsA(isA<NotebookException>()));
+      expect(inboxDecodeCountForTest, 0);
+      expect(pageFile(kid).readAsBytesSync(), before);
+      expect(state().record(h), isNull);
+    });
+
+    // Holds the binder folder's lock from the 'before-publish' seam, runs [arrive]
+    // while File waits for it, then releases.
+    Future<void> arrivesDuringWait(void Function() arrive) async {
+      final gate = Completer<void>();
+      nb.inboxSeamForTest = (s) {
+        if (s != 'before-publish') return;
+        nb.inboxSeamForTest = null;
+        unawaited(nb.folderLocks.run(Directory(binderPath), () => gate.future));
+        unawaited(
+          realIoPause(150).then((_) {
+            arrive();
+            gate.complete();
+          }),
+        );
+      };
+    }
+
+    test('C-2: an ancestor that disallows note boxes arrives while File waits for the folder lock: refused, nothing written', () async {
+      await arrivesDuringWait(disallowNotes);
+      final before = pageFile(kid).readAsBytesSync();
+      await expectLater(nb.inboxFileToPage(binderPath, h, kid), throwsA(isA<NotebookException>().having((e) => e.message, 'message', "That page doesn't allow note boxes.")));
+      expect(pageFile(kid).readAsBytesSync(), before);
+      expect(state().record(h), isNull);
+    });
+
+    test('C-2: the binder file disallowing note boxes arrives while File waits for the folder lock: refused, nothing written', () async {
+      await arrivesDuringWait(() {
+        final b = Binder.parse(binderFile().readAsStringSync());
+        binderFile().writeAsStringSync(b.withBoxType('noted.note', false).write());
+      });
+      final before = pageFile(kid).readAsBytesSync();
+      await expectLater(nb.inboxFileToPage(binderPath, h, kid), throwsA(isA<NotebookException>()));
+      expect(pageFile(kid).readAsBytesSync(), before);
+    });
+  });
+
   group('Inbox.md is never written, and copies are never read', () {
     late String text, h;
     setUp(() async {
@@ -1474,6 +1554,49 @@ void main() {
       } finally {
         noFileStampsForTest = false;
       }
+    });
+  });
+
+  // C-4 (round 1, deferred): where the file system gives no file id, a
+  // replacement with the same size and the same modified time isn't seen by a
+  // tick. Recoverable: the next real change, or a reopen, reads it.
+  group('a same-size, same-time replacement on a stat-only volume (C-4, deferred)', () {
+    late File f;
+    late DateTime stamp;
+    late String one, two;
+    setUp(() async {
+      one = entry('2026-12-15T09:00:00Z', 'A', 'aaaa');
+      two = entry('2026-12-15T09:00:00Z', 'A', 'bbbb');
+      outsideAppend(one);
+      f = inboxFile();
+      stamp = f.lastModifiedSync();
+      noFileStampsForTest = true;
+      await refresh();
+      expect(nb.inboxData(binderPath)!.items.single.entry.body, contains('aaaa'));
+      // The replacement: the same size, the same modified time.
+      f.writeAsStringSync('$inboxHeaderLine\n\n$two');
+      f.setLastModifiedSync(stamp);
+      expect(f.lengthSync(), utf8.encode('$inboxHeaderLine\n\n$one').length);
+    });
+    tearDown(() => noFileStampsForTest = false);
+
+    test('the tick does not see it (the limit), and the next real change reads it', () async {
+      await nb.inboxTickForTest();
+      expect(nb.inboxData(binderPath)!.items.single.entry.body, contains('aaaa'), reason: 'the known limit on a stat-only volume');
+      outsideAppend(entry('2026-12-16T09:00:00Z', 'B', 'cccc'));
+      await nb.inboxTickForTest();
+      final bodies = nb.inboxData(binderPath)!.items.map((i) => i.entry.body).join();
+      expect(bodies, contains('bbbb'), reason: 'the replaced content shows once the file really changes');
+      expect(bodies, isNot(contains('aaaa')));
+    });
+
+    test('a reopened notebook reads it at once', () async {
+      await nb.flush();
+      nb.dispose();
+      nb = await make(data);
+      await nb.load();
+      final d = await refresh();
+      expect(d.items.single.entry.body, contains('bbbb'));
     });
   });
 

@@ -29,6 +29,10 @@ const Duration inboxRetryLongest = Duration(minutes: 5);
 DateTime Function() inboxNowForTest = DateTime.now;
 int inboxReadCountForTest = 0;
 
+/// Test seam: how many note-box data values the inbox decoded (a note box of a
+/// type the page doesn't allow is never decoded, 0166).
+int inboxDecodeCountForTest = 0;
+
 /// What Dismiss and File say when the binder file's `inboxState` is from a
 /// newer Noted.
 const String inboxStateNewerText =
@@ -449,6 +453,7 @@ extension NotebookInbox on Notebook {
       return false;
     }
     try {
+      inboxDecodeCountForTest++;
       final d = n.data?.decode();
       return d is Map &&
           noteDocumentHasEntry(d['document'], inboxEntryId(hash));
@@ -534,21 +539,38 @@ extension NotebookInbox on Notebook {
       return _BoxFound.absent;
     }
     final at = page.node(inboxFileBoxId(hash, pageId));
-    if (at is BoxRecord && (at.typeId == 'noted.note' || isEncryptedBox(at))) {
-      if (isEncryptedBox(at)) return _BoxFound.unjudged;
-      final fresh = _inboxFreshChain(binderPath, page);
-      // The restrictions couldn't be read now: held, and asked again.
-      if (fresh.refusal != null) return _BoxFound.busy;
-      if (!effectiveBoxTypeAllowed(
-            'noted.note',
-            fresh.chain,
-            binder: fresh.binder,
-          ).allowed ||
-          modules.codecs.codecFor('noted.note') == null) {
-        return _BoxFound.unjudged;
+    if (at is BoxRecord && isEncryptedBox(at)) return _BoxFound.unjudged;
+    // A note box is decoded only where the page allows its type and the module
+    // is on (0166): asked once, at the first note box, from fresh reads. Not
+    // allowed: held and said nothing about. The restrictions couldn't be read
+    // now: held, and asked again.
+    _BoxFound? held;
+    var asked = false;
+    _BoxFound? cannotDecode() {
+      if (!asked) {
+        asked = true;
+        final fresh = _inboxFreshChain(binderPath, page);
+        if (fresh.refusal != null) {
+          held = _BoxFound.busy;
+        } else if (!effectiveBoxTypeAllowed(
+              'noted.note',
+              fresh.chain,
+              binder: fresh.binder,
+            ).allowed ||
+            modules.codecs.codecFor('noted.note') == null) {
+          held = _BoxFound.unjudged;
+        }
       }
+      return held;
+    }
+
+    if (at is BoxRecord && at.typeId == 'noted.note') {
+      final why = cannotDecode();
+      if (why != null) return why;
       try {
-        if (at.dataVersion != 1 || at.data?.decode() is! Map) {
+        if (at.dataVersion != 1) return _BoxFound.unjudged;
+        inboxDecodeCountForTest++;
+        if (at.data?.decode() is! Map) {
           return _BoxFound.unjudged;
         }
       } on Object {
@@ -556,7 +578,15 @@ extension NotebookInbox on Notebook {
       }
     }
     for (final n in page.nodes) {
-      if (n is BoxRecord && _inboxMarked(n, hash)) return _BoxFound.present;
+      if (n is! BoxRecord ||
+          n.typeId != 'noted.note' ||
+          n.dataVersion != 1 ||
+          isEncryptedBox(n)) {
+        continue;
+      }
+      final why = cannotDecode();
+      if (why != null) return why;
+      if (_inboxMarked(n, hash)) return _BoxFound.present;
     }
     return _BoxFound.absent;
   }
@@ -1001,8 +1031,6 @@ extension NotebookInbox on Notebook {
       await _inboxPublishBox(binderPath, hash, item.entry, pageId, box);
     } on NotebookException {
       rethrow;
-    } on _StewardDenied {
-      throw const NotebookException(inboxUnavailableText);
     } on PageFormatException {
       await _inboxRefreshJob(binderPath, id);
       throw const NotebookException(
@@ -1050,10 +1078,29 @@ extension NotebookInbox on Notebook {
   ) async {
     _inboxAlive();
     String? refusal;
+    // The page whose bytes the last try built on, and why a write was denied.
+    NotedPage? lastTry;
+    String? denial;
     // [authorize] is asked inside the folder lock after any wait, and again right
-    // before the replace: a notebook disposed meanwhile writes nothing.
-    await _stewardPublishPage(binderPath, pageId, authorize: () => _disposed ? AiLinkCode.busy : null, (p) {
+    // before the replace: a notebook disposed meanwhile writes nothing, and an
+    // ancestor's or the binder's restriction that arrived during the wait (the
+    // page's own file is unchanged, so the publish would land) is checked again
+    // from fresh reads.
+    AiLinkCode? authorize() {
+      if (_disposed) {
+        denial = inboxUnavailableText;
+        return AiLinkCode.busy;
+      }
+      final p = lastTry;
+      final why = p == null ? null : _inboxWriteRefusal(binderPath, p);
+      if (why == null) return null;
+      denial = why;
+      return AiLinkCode.notWritable;
+    }
+
+    await _stewardPublishPage(binderPath, pageId, authorize: authorize, (p) {
       refusal = null;
+      lastTry = p;
       // Asked again inside the folder lock, after any wait.
       if (_disposed) {
         refusal = inboxUnavailableText;
@@ -1061,36 +1108,28 @@ extension NotebookInbox on Notebook {
       }
       final existing = p.node(box);
       if (existing != null) {
-        // Accepted only as a note box carrying the marker; any other box
-        // refuses and nothing is written.
-        if (existing is BoxRecord && _inboxMarked(existing, hash)) return null;
+        // Accepted only as a note box carrying the marker, and only where the
+        // page allows note boxes (it isn't decoded otherwise, 0166); any other
+        // box refuses and nothing is written.
+        if (existing is BoxRecord && existing.typeId == 'noted.note') {
+          final why = _inboxWriteRefusal(binderPath, p);
+          if (why != null) {
+            refusal = why;
+            return null;
+          }
+          if (_inboxMarked(existing, hash)) return null;
+        }
         refusal = 'A box with this id already exists on this page.';
         return null;
       }
       // The restrictions from fresh reads, on every try (B2): the target's own
       // header from these bytes, each ancestor and the binder from the files.
-      final fresh = _inboxFreshChain(binderPath, p);
-      if (fresh.refusal != null) {
-        refusal = fresh.refusal;
+      final why = _inboxWriteRefusal(binderPath, p);
+      if (why != null) {
+        refusal = why;
         return null;
       }
-      if (_isLocked(binderPath)) {
-        refusal = "The binder file can't be written now.";
-        return null;
-      }
-      if (!effectiveBoxTypeAllowed(
-        'noted.note',
-        fresh.chain,
-        binder: fresh.binder,
-      ).allowed) {
-        refusal = "That page doesn't allow note boxes.";
-        return null;
-      }
-      final codec = modules.codecs.codecFor('noted.note');
-      if (codec == null) {
-        refusal = "That page doesn't allow note boxes.";
-        return null;
-      }
+      final codec = modules.codecs.codecFor('noted.note')!;
       var blocks = markdownToNoteBlocks(inboxBodyWithoutImages(entry.body));
       if (blocks.isEmpty) {
         blocks = [
@@ -1140,8 +1179,28 @@ extension NotebookInbox on Notebook {
         estimated: true,
       );
       return p.insertNode(record);
-    });
+    }).onError<_StewardDenied>(
+      (e, _) => throw NotebookException(denial ?? inboxUnavailableText),
+    );
     if (refusal != null) throw NotebookException(refusal!);
+  }
+
+  // Why a note box can't be written to [p] now, or null: the restrictions from
+  // fresh reads (the page's own header from [p], each ancestor and the binder
+  // from the files), the binder file's lock, the type's availability.
+  String? _inboxWriteRefusal(String binderPath, NotedPage p) {
+    final fresh = _inboxFreshChain(binderPath, p);
+    if (fresh.refusal != null) return fresh.refusal;
+    if (_isLocked(binderPath)) return "The binder file can't be written now.";
+    if (!effectiveBoxTypeAllowed(
+          'noted.note',
+          fresh.chain,
+          binder: fresh.binder,
+        ).allowed ||
+        modules.codecs.codecFor('noted.note') == null) {
+      return "That page doesn't allow note boxes.";
+    }
+    return null;
   }
 
   /// Dismiss: the entry [hash] is handled. One state write.
