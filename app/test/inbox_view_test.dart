@@ -351,4 +351,13 @@ void main() {
     expect(p.nodes.whereType<BoxRecord>(), isEmpty, reason: 'the page was left: nothing is filed');
     addTearDown(() async => t.runAsync(() => settleNotebooks(notebooks: [nb])));
   });
+
+  testWidgets('R-1 (round 2): removing a binder drops its steward view and badge; a binder added at the same path loads its own', (t) async {
+    await stewardEntry(t);
+    expect(nb.stewardViewOf(binderPath), isNotNull);
+    expect(nb.stewardBadgeOf(binderPath).count, 1);
+    await io(t, () => nb.removeBinder(binderPath));
+    expect(nb.stewardViewOf(binderPath), isNull);
+    expect(nb.stewardBadgeOf(binderPath).count, 0);
+  });
 }

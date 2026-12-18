@@ -256,6 +256,13 @@ extension NotebookInbox on Notebook {
     _inboxSeen.remove(path);
     _inboxRetry.remove(path);
     _inboxQueue.remove(path);
+    // The steward's reading of that path goes too, so a binder added at the same
+    // path never shows (or counts) the old one's entries.
+    _stewardViews.remove(path);
+    _stewardBadges.remove(path);
+    _stewardSkipped.remove(path);
+    _stewardRefreshTimers.remove(path)?.cancel();
+    _stewardRefreshTimers.remove('defer:$path')?.cancel();
   }
 
   // What the page data depends on, by file stamps (no reads): `Inbox.md`, its
