@@ -553,7 +553,7 @@ function Write-DesktopConfig([string]$Path, [string]$Name, [string]$Exe) {
 # none. $Root is the folder the candidates are relative to (this script's).
 function Find-McpExe([string]$Given, [string]$Root = $PSScriptRoot) {
   # A relative or bare name is relative to PowerShell's location, not the process's.
-  $found = $Given
+  $found = if ($Given) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Given) } else { $Given }
   if (-not $found) {
     $candidates = @(
       (Join-Path $Root 'noted_mcp.exe'),
@@ -570,7 +570,7 @@ function Find-McpExe([string]$Given, [string]$Root = $PSScriptRoot) {
     }
     if (-not $found) { throw "noted_mcp.exe not found. Pass -Exe <path>, or build the release first (app\scripts\package-windows.ps1)." }
   }
-  $found
+  (Resolve-Path $found).Path
 }
 
 # The candidates' existence and times, as one text: a choice is still the same
