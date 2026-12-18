@@ -1480,6 +1480,29 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return got != null && got != _gateSig(const [], s.binder);
   }
 
+  // Whether any saved ancestor of snapshot [s]'s page now has other gating
+  // settings (box types, AI access, its own parent) than the snapshot took: each
+  // ancestor's header is read again from its file, in its own place. Unreadable
+  // counts as changed. Called inside the folder lock, right before the publish
+  // (0264).
+  Future<bool> _ancestorsChanged(String loc, _AiSnap s) async {
+    await syncHook?.call('ancestor-gate', loc);
+    final fresh = <PageMeta>[];
+    for (final old in s.chain.skip(1)) {
+      final at = old.id;
+      final parentLoc = _loc[at];
+      if (parentLoc == null) return true;
+      try {
+        final p = readPage(await _stewardPageRead(() => _storeOf(parentLoc).readText(at)));
+        if (p.id != at) return true;
+        fresh.add(p.meta);
+      } on Object {
+        return true;
+      }
+    }
+    return _gateSig(fresh, null) != _gateSig(s.chain.skip(1), null);
+  }
+
   // An empty gated turn at binder folder [loc], for work that writes outside
   // the lock: false when the gate refused it. The caller also checks
   // [_isLocked] right after, with no await between.
@@ -16228,6 +16251,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Whether the last check before the replace of this round said yes: the
       // file may then hold the candidate (rule 6).
       var mayHavePublished = false;
+      var ancestorsMoved = false; // the saved ancestors changed under the lock
       try {
         // Over exactly the file that was judged; asked again right before the
         // replace, after the folder lock and the temporary file were awaited.
@@ -16237,8 +16261,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           text,
           onlyAtPath: path,
           holdFor: pageId,
+          underLock: () async => ancestorsMoved = await _ancestorsChanged(loc, snap),
           authorize: () {
-            if (_binderChangedUnderLock(loc, snap)) {
+            if (ancestorsMoved || _binderChangedUnderLock(loc, snap)) {
               no = (code: AiLinkCode.busy, answer: AiLinkResponse.error(AiLinkCode.busy));
               return AiLinkCode.busy;
             }
@@ -16717,6 +16742,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (refused != null) throw _SaveRefused(refusal(refused));
       if (_loc[id] != loc && !folderGone) throw _SaveRefused(AiLinkResponse.error(AiLinkCode.noBox));
       mayHavePublished = false;
+      var ancestorsMoved = false; // the saved ancestors changed under the lock
       // What the file says of the candidate, after a failure that came once the
       // last check had said yes (a conditional write; rule 6).
       Future<bool> publishedBack() async {
@@ -16752,9 +16778,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           loc,
           toSave,
           again.text,
+          underLock: snap == null ? null : () async => ancestorsMoved = await _ancestorsChanged(loc, snap!),
           authorize: () {
             if (snap == null) return check(toSave, onFile);
-            if (_binderChangedUnderLock(loc, snap)) return AiLinkCode.busy;
+            if (ancestorsMoved || _binderChangedUnderLock(loc, snap)) return AiLinkCode.busy;
             return conditional!.judge(snap);
           },
           onLastCheck: (ok) => mayHavePublished = ok,
@@ -20421,6 +20448,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String? atPath,
     String? holdFor,
     AiLinkCode? Function()? authorize,
+    Future<void> Function()? underLock,
     bool adoptMeta = true,
     void Function(bool allowed)? onLastCheck,
     bool Function()? stillRedundant,
@@ -20451,6 +20479,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await ticket.beforeLock();
     final result = await _underFolderLock(st, () async {
       await _assertCanWrite(loc);
+      // What the caller reads under the lock before it is asked (the saved
+      // ancestors of a conditional AI write): a throw refuses as busy.
+      if (underLock != null) {
+        try {
+          await underLock();
+        } on Object {
+          denied = AiLinkCode.busy;
+          return null;
+        }
+      }
       if (authorize != null && (denied = ask()) != null) return null;
       final path = atPath ?? st.pathFor(page.id);
       if (holdFor != null && _deleteHolds(holdFor) && !_heldPath(holdFor, path)) {

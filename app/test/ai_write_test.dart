@@ -5584,6 +5584,40 @@ void main() {
       expect(fileOf(t.a).readAsBytesSync(), bytes);
     });
 
+    // Codex 2026-12-17 R-2: the saved parent's file is replaced by one that
+    // disallows the box type after the snapshot, while the write waits for the
+    // folder lock (the watcher has not told the index): busy, the try void.
+    for (final open in [false, true]) {
+      test('${open ? 'open' : 'closed'} page: the saved parent disallows the box type after the snapshot, before the last check: busy, the try is void, nothing written', () async {
+        final nb = make(recovery: Directory('${root.path}/rec'));
+        await nb.load();
+        final parent = nb.currentId!;
+        final child = await nb.createPage(parentId: parent);
+        nb.current!.insertBox(box('ba', text: 'old'));
+        await nb.flush();
+        final code = await issue('ba');
+        if (!open) await nb.open(parent);
+        final file = File('${pages.path}/$child.canvas');
+        final read = boxContentRevision((readPage(file.readAsStringSync()).node('ba')! as BoxRecord).data!.decode());
+        final bytes = file.readAsBytesSync();
+        final parentFile = File('${pages.path}/$parent.canvas');
+        var fired = false;
+        nb.syncHook = (point, _) async {
+          if (point != 'ancestor-gate' || fired) return;
+          fired = true;
+          final pd = readPage(parentFile.readAsStringSync());
+          parentFile.writeAsStringSync(writePage(pd.withMeta(pd.meta.withBoxType('test.ai', false))));
+        };
+        final r = await append(nb, code, id: 'e1', expect: read);
+        nb.syncHook = null;
+        expect(fired, isTrue);
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).wireCode, 'busy', reason: r.message);
+        expect(states(), ['started', 'void']);
+        expect(file.readAsBytesSync(), bytes);
+      });
+    }
+
     // Test 5b: the binder's file disallows the box type; the in-memory binder
     // does not know yet.
     test('closed page in a binder: the binder file disallows the box type: not writable, nothing decoded, file untouched', () async {
