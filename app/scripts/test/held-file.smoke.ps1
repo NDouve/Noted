@@ -28,8 +28,11 @@ $failed = 0
 function Expect([bool]$Ok, [string]$What) {
   if ($Ok) { Write-Host "ok   $What" } else { Write-Host "FAIL $What"; $script:failed++ }
 }
-function Get-Code([scriptblock]$Do) {
-  try { & $Do; 0 } catch { $c = Get-HoldErrorCode $_.Exception; if ($c -eq 0) { -2 } else { $c } }
+function Get-Code([string]$Action, [string]$Path) {
+  try {
+    if ($Action -eq 'write') { [IO.File]::WriteAllText($Path, 'x') } else { [IO.File]::Move($Path, $Path + '.moved') }
+    0
+  } catch { $c = Get-HoldErrorCode $_.Exception; if ($c -eq 0) { -2 } else { $c } }
 }
 
 try {
@@ -41,9 +44,9 @@ try {
     Expect ($h.Identity -ceq $id) 'the hold has the identity of the file that was written'
     Expect ($h.ReadAll().Length -eq 200) 'the hold reads what was written'
     # Another handle can read but not write or rename while it is held.
-    $w = Get-Code { [IO.File]::WriteAllText($h.Path, 'x') }
+    $w = Get-Code 'write' $h.Path
     Expect ($w -ne 0) "a write by path is refused ($w)"
-    $m = Get-Code { [IO.File]::Move($h.Path, $h.Path + '.moved') }
+    $m = Get-Code 'move' $h.Path
     Expect ($m -ne 0 -and (Test-Path -LiteralPath $h.Path)) "a rename by path is refused ($m)"
     # Rename through the hold; a rename onto an existing name is error 183.
     $other = 'noted_mcp.new-' + ('b' * 32) + '.exe'
