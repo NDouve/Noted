@@ -40,6 +40,9 @@ const int maxDays = 3;
 final List<RegExp> forbidden = [
   RegExp(r'(^|/)delete_sites_test\.dart$'),
   RegExp(r'(^|/)write_sites_test\.dart$'),
+  RegExp(r'(^|/)storage_busy_sites_test\.dart$'),
+  RegExp(r'(^|/)android_publish_sites_test\.dart$'),
+  RegExp(r'(^|/)stored_read_test\.dart$'),
   RegExp(r'(^|/)stored_reads_test\.dart$'),
   RegExp(r'(^|/)invariant_test\.dart$'),
   RegExp(r'version_gate\w*_test\.dart$'),
