@@ -336,9 +336,6 @@ extension NotebookInbox on Notebook {
   Future<_BoxFound> _inboxBoxState(String binderPath, String pageId, String hash) async {
     if (_loc[pageId] != binderPath) return _BoxFound.absent;
     final store = _storeOf(binderPath);
-    // A file that is not there (deleted or moved outside Noted) is absent at
-    // once, whatever the notebook's own listing still says.
-    if (_readSync(store.pathFor(pageId)) is StoredMissing) return _BoxFound.absent;
     final NotedPage page;
     try {
       page = await _stewardPageRead(() => _loadPage(store, pageId));

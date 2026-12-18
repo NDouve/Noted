@@ -958,6 +958,8 @@ void main() {
       expect(d.notice, 'Inbox.md is still downloading');
       expect(d.canCreate, isFalse);
       expect(asked, isNotEmpty);
+      await expectLater(nb.inboxCreateFile(binderPath), throwsA(isA<NotebookException>()));
+      expect(inboxFile().existsSync(), isFalse);
       nb.askDownload = null;
     });
 
@@ -1009,8 +1011,8 @@ void main() {
       final h = hashOf(text);
       await refresh();
       await nb.inboxFileToPage(binderPath, h, pageId);
-      await nb.open((await nb.createPage(binderPath: binderPath)));
       await nb.flush();
+      // The page is still the open one in the notebook, which holds the box in memory.
       pageFile(pageId).deleteSync();
       final i = await item(h);
       expect(i.boxGone, isTrue);
