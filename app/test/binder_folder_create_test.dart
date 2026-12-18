@@ -6,6 +6,7 @@
 @Timeout(Duration(minutes: 5))
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -26,6 +27,7 @@ void main() {
   late File settingsFile;
   late List<Notebook> opened;
   late List<AppSettings> openedSettings;
+  String? pickAnswer;
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('noted_folder_create');
@@ -34,6 +36,7 @@ void main() {
     settingsFile = File('${root.path}/app/settings.json');
     opened = [];
     openedSettings = [];
+    pickAnswer = null;
   });
 
   tearDown(() async {
@@ -57,6 +60,7 @@ void main() {
       bindersFile: binders,
       settings: s,
       recoveryLock: lock,
+      pickFolder: () async => pickAnswer,
     );
     opened.add(nb);
     return nb;
@@ -339,6 +343,166 @@ void main() {
       await nb.createBinder();
       expect(thrown, isA<NotebookException>().having((e) => e.message, 'message', contains('being made into a binder')));
       expect(nb.binders, hasLength(1));
+    });
+  });
+
+  group('entry points, listed locations and kills (pre-merge round)', () {
+    test('11. New binder in another folder… and Open binder… refuse a folder being made into a binder', () async {
+      final nb = make();
+      await nb.load();
+      final t = await templateWithAsset(nb);
+      final thrown = <String, Object?>{};
+      nb.binderHook = (point, path) async {
+        pickAnswer = path;
+        if (point == 'made') {
+          try {
+            await nb.newBinderInFolder();
+          } on Object catch (e) {
+            thrown['newBinderInFolder'] = e;
+          }
+        }
+        // Past the binder file (C5), still unlisted: the file exists, so Open binder… gets as far as the add.
+        if (point == 'pages-written') {
+          try {
+            await nb.openBinder();
+          } on Object catch (e) {
+            thrown['openBinder'] = e;
+          }
+        }
+      };
+      final made = await nb.createBinderFromTemplateInDefault(t);
+      for (final k in ['newBinderInFolder', 'openBinder']) {
+        expect(thrown[k], isA<NotebookException>().having((e) => e.message, 'message', contains('being made into a binder')), reason: k);
+      }
+      expect(nb.binders.map((b) => b.path), [made.path]);
+    });
+
+    test('12. a move and a folder check while a folder is claimed and not yet listed leave it alone', () async {
+      final nb = make();
+      await nb.load();
+      final t = await templateWithAsset(nb);
+      final src = await Directory('${root.path}/Src2').create();
+      final from = await nb.addBinder(src.path);
+      final page = await nb.createPage(binderPath: from.path);
+      await nb.flush();
+      var listedEarly = true;
+      String? claimed;
+      nb.binderHook = (point, path) async {
+        if (point != 'pages-written') return;
+        claimed = path;
+        final before = [for (final f in Directory(path).listSync()) last(f.path)]..sort();
+        await nb.moveToFolder(page, nb.defaultFolderPath);
+        await nb.checkFolders();
+        await nb.discoveryIdle;
+        listedEarly = nb.binders.any((b) => b.path.toLowerCase() == path.toLowerCase());
+        expect([for (final f in Directory(path).listSync()) last(f.path)]..sort(), before, reason: 'the claimed folder was not touched');
+      };
+      final made = await nb.createBinderFromTemplateInDefault(t);
+      expect(listedEarly, isFalse, reason: 'not listed before the add');
+      expect(made.path, claimed);
+      expect(nb.binders.where((b) => b.path == made.path), hasLength(1));
+      expect(File('${nb.defaultFolderPath}/$page.canvas').existsSync(), isTrue, reason: 'the move landed in the default folder');
+    });
+  });
+
+  group('kills: a restart equals an uninterrupted run (K1, K2, K3)', () {
+    final id16 = RegExp('[0-9a-f]{16}');
+
+    // What a restarted notebook shows of the one binder that was made, with ids
+    // replaced (they differ per run) after checking the id is the file's own.
+    Future<Map<String, Object?>> restarted() async {
+      final nb = make();
+      await nb.load();
+      await nb.discoveryIdle;
+      await nb.recoverNowForTest();
+      final b = nb.binders.single;
+      final onDisk = Binder.parse(File('${b.path}/$binderFileName').readAsStringSync());
+      String norm(String s) => s.replaceAll(id16, 'ID').replaceAll(RegExp(r'"created":\d+'), '"created":T');
+      return {
+        'idIsTheFiles': b.binder!.id == onDisk.id,
+        'folder': last(b.path),
+        'files': [for (final f in Directory(b.path).listSync()) last(f.path)]..sort(),
+        'binderFile': norm(onDisk.write()),
+        'tree': [for (final r in b.tree.roots) r.title],
+        'bindersJson': norm(binders.readAsStringSync()),
+        'recoveryEntries': nb.recoveryStoreForTest!.indexEntries.length,
+      };
+    }
+
+    void resetDisk() {
+      binderRoot().deleteSync(recursive: true);
+      binders.deleteSync();
+    }
+
+    // Runs New binder in a notebook that is killed (abandoned, never unwound)
+    // the first time [point] is reached, then returns the restarted state.
+    Future<Map<String, Object?>> killedAt(String point) async {
+      final nb = make();
+      await nb.load();
+      final hit = Completer<void>();
+      nb.binderHook = (p, path) async {
+        if (p != point || hit.isCompleted) return;
+        hit.complete();
+        final gone = Completer<void>(); // never completed during the test: the process is gone
+        addTearDown(() => gone.complete());
+        await gone.future;
+      };
+      unawaited(nb.createBinder().then<void>((_) {}, onError: (_) {}));
+      await hit.future.timeout(const Duration(seconds: 10));
+      opened.remove(nb);
+      nb.dispose();
+      return restarted();
+    }
+
+    Future<Map<String, Object?>> control() async {
+      final nb = make();
+      await nb.load();
+      await nb.createBinder();
+      await nb.flush();
+      opened.remove(nb);
+      nb.dispose();
+      final s = await restarted();
+      resetDisk();
+      return s;
+    }
+
+    test('K2. killed after the binder file was published (C5), before it was listed', () async {
+      final want = await control();
+      final got = await killedAt('recheck');
+      expect(got, want);
+    });
+
+    test('K3. killed after the binder was listed and binders.json saved (J2)', () async {
+      final want = await control();
+      final got = await killedAt('listed');
+      expect(got, want);
+    });
+
+    test('K1. killed after the folder was made (C3): no binder, the empty folder untouched, and the next is "New binder 2"', () async {
+      final nb = make();
+      await nb.load();
+      final hit = Completer<void>();
+      late String made;
+      nb.binderHook = (p, path) async {
+        if (p != 'made') return;
+        made = path;
+        hit.complete();
+        final gone = Completer<void>();
+        addTearDown(() => gone.complete());
+        await gone.future;
+      };
+      unawaited(nb.createBinder().then<void>((_) {}, onError: (_) {}));
+      await hit.future.timeout(const Duration(seconds: 10));
+      opened.remove(nb);
+      nb.dispose();
+      final again = make();
+      await again.load();
+      await again.discoveryIdle;
+      expect(again.binders, isEmpty);
+      expect(Directory(made).listSync(), isEmpty, reason: 'nobody removes it after a restart');
+      final next = await again.createBinder();
+      expect(last(next.path), 'New binder 2');
+      expect(Directory(made).listSync(), isEmpty);
     });
   });
 }
