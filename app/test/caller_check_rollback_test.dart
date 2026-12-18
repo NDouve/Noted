@@ -43,7 +43,7 @@ class _ReleaseAfter implements StorageCoordinator {
   }
 }
 
-/// A temporary file whose stream gives one chunk, releases the root, then fails.
+/// A temporary file whose stream gives one chunk, releases the root, gives a second chunk, then fails.
 class _FailingFill implements File {
   _FailingFill(this.path, this.onFirstChunkDone);
 
@@ -56,6 +56,7 @@ class _FailingFill implements File {
     yield [1, 2, 3];
     if (start != null) return; // the look at what was written so far
     onFirstChunkDone();
+    yield [4, 5, 6]; // a second chunk: the fill must not write it once the root is released
     throw const FileSystemException('the fill failed');
   }
 
@@ -316,6 +317,7 @@ void main() {
     final tmp = _FailingFill('${dir.path}/y.tmp', () => unregisterCoordinator(real));
     await expectLater(publishAttachment(tmp, target, expect: check), throwsA(isA<FileSystemException>()));
     expect(File(target).existsSync(), isTrue, reason: 'the partial file was deleted with no coordination');
+    expect(File(target).readAsBytesSync(), [1, 2, 3], reason: 'a chunk was written after the root was released');
   });
 }
 
