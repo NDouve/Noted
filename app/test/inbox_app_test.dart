@@ -1218,11 +1218,11 @@ void main() {
   group('automatic reads (Codex R-3, R-4)', () {
     test('R-3: when stamps are unavailable, a tick still reads: an outside append shows', () async {
       outsideAppend(entry('2026-12-15T09:00:00Z', 'A', 'one'));
-      await refresh();
-      expect(nb.inboxData(binderPath)!.items, hasLength(1));
-      outsideAppend(entry('2026-12-15T10:00:00Z', 'B', 'two'));
       noFileStampsForTest = true;
       try {
+        await refresh();
+        expect(nb.inboxData(binderPath)!.items, hasLength(1));
+        outsideAppend(entry('2026-12-15T10:00:00Z', 'B', 'two'));
         await nb.inboxTickForTest();
         expect(nb.inboxData(binderPath)!.items, hasLength(2));
       } finally {
