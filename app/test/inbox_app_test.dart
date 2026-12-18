@@ -233,6 +233,14 @@ void main() {
       expect(inboxFile().readAsBytesSync(), inboxNewFileBytes());
     });
 
+    test('any file-system failure inside Create (here a full disk after the temp is written) is a message with the OS reason, not a raw exception', () async {
+      nb.inboxSeamForTest = (s) {
+        if (s == 'create-temp-written') throw FileSystemException('write failed', binderPath, const OSError('There is not enough space on the disk', 112));
+      };
+      await expectLater(nb.inboxCreateFile(binderPath), throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('not enough space'))));
+      expect(inboxFile().existsSync(), isFalse);
+    });
+
     test('a temp removed under a Create before its publish is a lost publish: no raw error, no state write, the page just refreshes', () async {
       nb.inboxSeamForTest = (s) {
         if (s == 'create-temp-written') {
