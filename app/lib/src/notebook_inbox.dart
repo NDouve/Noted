@@ -323,6 +323,9 @@ extension NotebookInbox on Notebook {
       for (final n in names) {
         parts.add('$n=${stamp(_inboxPath(binderPath, n))}');
       }
+      // Whether note boxes can be decoded at all: a held entry is read again when
+      // the module is switched back on.
+      parts.add('note=${modules.codecs.isEnabled('noted.note')}');
       final main = _inboxPath(binderPath);
       parts.add('dl=${isDataless(main) || hasStub(main)}');
       final store = _storeOf(binderPath);
@@ -550,8 +553,13 @@ extension NotebookInbox on Notebook {
       if (!asked) {
         asked = true;
         final fresh = _inboxFreshChain(binderPath, page);
-        if (fresh.refusal != null) {
+        if (fresh.refusal == inboxSettingsUnreadableText) {
+          // Could not be read now: asked again. The other refusals (a parent
+          // loop, a parent in another binder or missing) are permanent until a
+          // file changes: held, and read again when one does.
           held = _BoxFound.busy;
+        } else if (fresh.refusal != null) {
+          held = _BoxFound.unjudged;
         } else if (!effectiveBoxTypeAllowed(
               'noted.note',
               fresh.chain,
@@ -1101,7 +1109,9 @@ extension NotebookInbox on Notebook {
     await _stewardPublishPage(binderPath, pageId, authorize: authorize, (p) {
       refusal = null;
       lastTry = p;
-      // Asked again inside the folder lock, after any wait.
+      // This closure runs on every try, before the write waits for the folder
+      // lock; what is asked again inside the lock, after the wait, and right
+      // before the replace, is [authorize] above.
       if (_disposed) {
         refusal = inboxUnavailableText;
         return null;

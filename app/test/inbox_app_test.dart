@@ -1737,6 +1737,71 @@ void main() {
       expect(nb.inboxData(binderPath)!.items, isEmpty);
     });
 
+    test('N3: a looped parent is a held verdict, not a retry: no retry is scheduled, and breaking the loop resolves it', () async {
+      final f = await filedUnderParent();
+      final loop = readPage(pageFile(f.parent).readAsStringSync());
+      pageFile(f.parent).writeAsStringSync(writePage(loop.withMeta(loop.meta.withParent(pageId))));
+      final d = await refresh();
+      expect(d.items, isEmpty, reason: 'held');
+      expect(d.inconclusive, isFalse, reason: 'a permanent refusal is not retried');
+      expect(d.retry, isFalse);
+      pageFile(f.parent).writeAsBytesSync(f.parentBytes);
+      final again = await nb.refreshInbox(binderPath, onlyIfChanged: true);
+      expect(again.items, isEmpty);
+      expect(again.filedTotal, 1, reason: 'judged present again once the loop is gone');
+    });
+
+    // The filed box of [f] becomes an unmarked note box under another id: while
+    // note boxes can't be decoded it can't be judged (held); once they can, the
+    // entry is open again with its box gone.
+    Future<({String h, String parent})> blockerInsteadOfFiledBox() async {
+      final f = await filedUnderParent();
+      final derived = inboxFileBoxId(f.h, pageId);
+      pageFile(pageId).writeAsStringSync(pageFile(pageId).readAsStringSync().replaceAll(derived, 'other-box-id').replaceAll(inboxEntryId(f.h), 'not-a-marker'));
+      return (h: f.h, parent: f.parent);
+    }
+
+    void expectHeld(InboxPageData d) {
+      expect(d.items, isEmpty, reason: 'held while it can\'t be judged');
+      expect(d.filedTotal, 1);
+    }
+
+    test('N4: held while an ancestor disallows note boxes; resolved once it allows them again', () async {
+      final b = await blockerInsteadOfFiledBox();
+      final parentFile = pageFile(b.parent);
+      final p = readPage(parentFile.readAsStringSync());
+      parentFile.writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType('noted.note', false))));
+      expectHeld(await nb.refreshInbox(binderPath, onlyIfChanged: true));
+      parentFile.writeAsStringSync(writePage(p));
+      final d = await nb.refreshInbox(binderPath, onlyIfChanged: true);
+      expect(d.items.single.hash, b.h);
+      expect(d.items.single.boxGone, isTrue);
+    });
+
+    test('N4: held while the binder disallows note boxes; resolved once it allows them again', () async {
+      final h = (await blockerInsteadOfFiledBox()).h;
+      final b = Binder.parse(binderFile().readAsStringSync());
+      binderFile().writeAsStringSync(b.withBoxType('noted.note', false).write());
+      expectHeld(await nb.refreshInbox(binderPath, onlyIfChanged: true));
+      binderFile().writeAsStringSync(b.withBoxType('noted.note', true).write());
+      final d = await nb.refreshInbox(binderPath, onlyIfChanged: true);
+      expect(d.items.single.hash, h);
+      expect(d.items.single.boxGone, isTrue);
+    });
+
+    test('N4: held while the note module is off; resolved once it is switched on again', () async {
+      final h = (await blockerInsteadOfFiledBox()).h;
+      nb.modules.codecs.setEnabled('noted.note', false);
+      try {
+        expectHeld(await nb.refreshInbox(binderPath, onlyIfChanged: true));
+      } finally {
+        nb.modules.codecs.setEnabled('noted.note', true);
+      }
+      final d = await nb.refreshInbox(binderPath, onlyIfChanged: true);
+      expect(d.items.single.hash, h);
+      expect(d.items.single.boxGone, isTrue);
+    });
+
     test('a change to the ancestor of a target page is seen by an on-change refresh', () async {
       final f = await filedUnderParent();
       await refresh();
