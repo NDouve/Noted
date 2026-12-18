@@ -404,6 +404,42 @@ void main() {
       }
     });
 
+    FileSystemException locked() => FileSystemException('The process cannot access the file', pageFile(pageId).path, const OSError('sharing violation', 32));
+
+    test('a target page that is locked (a sharing violation) is held at display, not absent', () async {
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      NotebookSteward.stewardPageReadHookForTest = (phase) {
+        if (phase == 'reading') throw locked();
+        return null;
+      };
+      try {
+        final d = await refresh();
+        expect(d.items, isEmpty, reason: 'held: a lock says nothing about the box');
+        expect(d.filedTotal, 1);
+      } finally {
+        NotebookSteward.stewardPageReadHookForTest = null;
+      }
+    });
+
+    test('File step 3 finding the page locked writes no record and says it will confirm later; the entry stays hidden once confirmed', () async {
+      nb.inboxSeamForTest = (s) {
+        if (s == 'box-written') {
+          NotebookSteward.stewardPageReadHookForTest = (phase) {
+            if (phase == 'reading') throw locked();
+            return null;
+          };
+        }
+      };
+      try {
+        final note = await nb.inboxFileToPage(binderPath, h, pageId);
+        expect(note, inboxFiledUnconfirmedText);
+        expect(state().record(h), isNull);
+      } finally {
+        NotebookSteward.stewardPageReadHookForTest = null;
+      }
+      expect(boxesOf(h), 1);
+    });
+
     test('a target page that is busy is held', () async {
       await nb.inboxFileToPage(binderPath, h, pageId);
       NotebookSteward.stewardPageReadHookForTest = (phase) {
