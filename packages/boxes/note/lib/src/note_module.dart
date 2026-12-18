@@ -1184,6 +1184,12 @@ KeyEventResult _copyTo(
     if (editor is NoteEditorState) editor.options?.cutRefused?.call();
     return KeyEventResult.handled;
   }
+  // A Cut on a document the host no longer shows is refused before it copies,
+  // so a copy is never left without its delete.
+  if (cut && editor is NoteEditorState && !(editor.options?.documentCurrent?.call() ?? true)) {
+    editor.options?.cutStale?.call();
+    return KeyEventResult.handled;
+  }
   final text = editor.getTextInSelection(selection).join('\n');
   // An empty selected text is never a copy, so a Cut of it deletes nothing.
   if (text.isEmpty) return KeyEventResult.handled;

@@ -10,6 +10,7 @@ import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderImage;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
+import 'package:noted_canvas/noted_canvas.dart' show DesignMetrics;
 
 /// The image block's renderer inside an encrypted box (invariant 3, decisions
 /// 0009 and 0267). appflowy's own goes through Flutter's shared `ImageCache`,
@@ -234,11 +235,11 @@ class _PrivateImageState extends State<PrivateImage> {
         ? RawImage(key: _rawKey, image: image, width: widget.width, height: widget.height, fit: BoxFit.contain)
         : Container(
             key: const ValueKey('private-image-placeholder'),
-            height: 100,
+            height: DesignMetrics.row * 3,
             width: widget.width,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              borderRadius: const BorderRadius.all(Radius.circular(4)),
+              borderRadius: const BorderRadius.all(Radius.circular(DesignMetrics.radiusSm)),
               border: Border.all(color: scheme.outline),
             ),
             child: Text(

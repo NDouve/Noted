@@ -883,7 +883,13 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   void didUpdateWidget(_EncryptedBox oldWidget) {
     super.didUpdateWidget(oldWidget);
     final d = widget.box.data;
-    if (identical(d, oldWidget.box.data) || identical(d, _current)) return;
+    if (identical(d, oldWidget.box.data) || identical(d, _current)) {
+      // The data is still what the editor shows: a layout-only change (a drag,
+      // a resize, a managed layout move, an undo of one) rebuilds the record
+      // with a new rev, and that is a build, not a replacement (R1).
+      if (identical(d, _current)) _builtRev = _liveRev();
+      return;
+    }
     final before = _current;
     _current = d;
     _m.references.feed(d, pageId: _pageId);
@@ -1133,6 +1139,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
           privateInput: true,
           documentCurrent: _documentCurrent,
           cutRefused: () => _say('Only text can be cut from an encrypted box'),
+          cutStale: () => _say('The note changed. Cut again.'),
         ),
       ),
     );

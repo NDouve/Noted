@@ -40,6 +40,7 @@ final class NoteEditorOptions {
     this.privateInput = false,
     this.documentCurrent,
     this.cutRefused,
+    this.cutStale,
   });
 
   /// Marks some top-level blocks, in the editor and in the light view alike.
@@ -79,6 +80,10 @@ final class NoteEditorOptions {
   /// (an image, an equation, a table's structure, a link or a mention): nothing
   /// was copied or deleted.
   final VoidCallback? cutRefused;
+
+  /// Called when a Cut is refused before its copy because [documentCurrent] is
+  /// false: nothing was copied or deleted, so no copy is left without its delete.
+  final VoidCallback? cutStale;
 
   /// Opens the keyboard with learning, suggestions and autocorrect off (an
   /// encrypted box's editor; invariant 3). Default: the platform's own.

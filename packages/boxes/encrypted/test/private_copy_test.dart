@@ -21,6 +21,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_encrypted/src/seal.dart';
 import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_note/src/math_blocks.dart' show MathView;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -373,6 +374,50 @@ void main() {
       expect(text(editor), 'secret words', reason: 'only the token refuses this Cut');
     });
 
+    // A layout-only change gives the record a new rev and keeps its data: the
+    // editor still shows what the record holds, so a Cut deletes (R1, B1).
+    group('a layout-only change is a build, not a replacement', () {
+      Future<EditorState> laidOut(WidgetTester t) async {
+        final (data, _) = await sealedText('secret words');
+        final record = encryptedRecord(
+          'e',
+          data,
+        ).withLayoutRestored(RawJson.encode({'mode': 'test'}), rev: 'r-e', baseRev: null);
+        await open(t, [record]);
+        await unlock(t);
+        return edit(t);
+      }
+
+      testWidgets('after a drag of a box that has a layout, a Cut deletes the text', (t) async {
+        final editor = await laidOut(t);
+        canvas.beginGesture('e');
+        canvas.updateGesture('e', const Bounds(140, 120, 360, 120));
+        canvas.endGesture('e');
+        await frames(t);
+        expect(canvas.page.node('e'), isA<BoxRecord>().having((b) => b.rev, 'rev', isNot('r-e')));
+        await select(t, editor, [0], 0, [0], 6);
+        await ctrl(t, LogicalKeyboardKey.keyX);
+        await settle(t);
+        expect(access.copies, ['secret']);
+        expect(text(editor), ' words');
+      });
+
+      testWidgets('after the undo of that drag, a Cut deletes the text', (t) async {
+        final editor = await laidOut(t);
+        canvas.beginGesture('e');
+        canvas.updateGesture('e', const Bounds(140, 120, 360, 120));
+        canvas.endGesture('e');
+        await frames(t);
+        canvas.undo();
+        await frames(t);
+        await select(t, editor, [0], 0, [0], 6);
+        await ctrl(t, LogicalKeyboardKey.keyX);
+        await settle(t);
+        expect(access.copies, ['secret']);
+        expect(text(editor), ' words');
+      });
+    });
+
     group('against a sync', () {
       late EncryptedBoxData data;
       late SecretKeyData dataKey;
@@ -414,8 +459,10 @@ void main() {
         applyRemote();
         press(t, editor, cut: true);
         await settle(t);
+        expect(access.copies, isEmpty, reason: 'a Cut on a stale document is refused before it copies');
         expect(storedData(canvas.page, 'e').body, remoteBody, reason: 'the synced version was not written over');
         await frames(t);
+        expect(find.text('The note changed. Cut again.'), findsOneWidget);
         expect(find.textContaining('remote line', findRichText: true), findsOneWidget);
       });
     });
@@ -506,6 +553,11 @@ void main() {
         await end(t);
         await release(t);
         expect(access.copies, isEmpty);
+        // The end cancels the waiting copy only: a copy that is live on the
+        // clipboard is kept, not cleared (only the box's own Lock and Lock all
+        // clear it).
+        expect(access.secureCopyClears, 0, reason: 'a quiet end must not clear the live copy');
+        expect(access.clearBoxIds, isEmpty);
       });
     });
 
@@ -519,6 +571,22 @@ void main() {
       await ctrl(t, LogicalKeyboardKey.keyC);
       await settle(t);
       expect(access.copies, ['new']);
+    });
+
+    testWidgets('after an inner type this build can\'t edit the new editor can still copy (5e)', (t) async {
+      await waitingCopy(t);
+      replaceWith(data.withBody(sealBody(dataKey, noteInner('x', type: 'noted.other'), data.kid)));
+      await frames(t);
+      await release(t);
+      expect(access.copies, isEmpty, reason: 'the waiting copy of the old generation is gone');
+      // The box shows its unsupported state; a note body replaces it again.
+      replaceWith(data.withBody(sealBodyFor(dataKey, data, 'fresh start')));
+      await frames(t);
+      final editor = await edit(t);
+      await select(t, editor, [0], 0, [0], 5);
+      await ctrl(t, LogicalKeyboardKey.keyC);
+      await settle(t);
+      expect(access.copies, ['fresh']);
     });
 
     testWidgets('after an empty body the new editor can still copy', (t) async {
@@ -602,6 +670,22 @@ void main() {
         await frames(t);
         await release(t);
         expect(access.copies, isEmpty);
+      });
+
+      testWidgets('the equation dialog closes with the editor generation (5h)', (t) async {
+        (data, dataKey) = await sealed(_innerOf([
+          _para('secret words'),
+          {'type': 'math_equation', 'data': {'formula': 'x^2'}},
+        ]));
+        await open(t, [encryptedRecord('e', data)]);
+        await unlock(t);
+        await edit(t);
+        await t.tap(find.byType(MathView).first);
+        await frames(t);
+        expect(k('math-source'), findsOneWidget);
+        replaceWith(data.withBody(sealBodyFor(dataKey, data, 'new secret words')));
+        await frames(t);
+        expect(k('math-source'), findsNothing, reason: 'the dialog closed with its generation');
       });
 
       testWidgets('a delayed Cut in it, then a same-key replacement: it closes, its controller is cleared and nothing is cut', (t) async {
