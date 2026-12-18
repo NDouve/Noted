@@ -394,6 +394,7 @@ void main() {
         final before = [for (final f in Directory(path).listSync()) last(f.path)]..sort();
         await nb.moveToFolder(page, nb.defaultFolderPath);
         await nb.checkFolders();
+        await nb.discoverBinders(); // a discovery pass over the default folder while it is claimed
         await nb.discoveryIdle;
         listedEarly = nb.binders.any((b) => b.path.toLowerCase() == path.toLowerCase());
         expect([for (final f in Directory(path).listSync()) last(f.path)]..sort(), before, reason: 'the claimed folder was not touched');
