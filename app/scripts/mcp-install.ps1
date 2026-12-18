@@ -62,7 +62,7 @@ function Test-RunnableImage([string]$Path) {
     }
     return @{ Ok = $true; Error = $null }
   } catch {
-    return @{ Ok = $false; Error = "cannot read it:$($_.Exception.Message)" }
+    return @{ Ok = $false; Error = "cannot read it: $($_.Exception.Message)" }
   } finally {
     if ($fs) { $fs.Dispose() }
   }
@@ -761,12 +761,26 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     @((New-Object IO.DirectoryInfo $folder.Path).GetFiles('noted_mcp.*') | Where-Object { $_.Name -cmatch $Pattern })
   }
   # G is the installed copy now: sessions may start it, so it is held without
-  # DELETE access from here on. When that fails the copy is checked again.
+  # DELETE access from here on. Returns $false when the file at the name is no
+  # longer the one that was held (the hold is closed then): the install stops,
+  # and nothing is deleted or registered.
   function Release-G {
-    try { [NotedHeldFile]::ReleaseDelete($ctx.G) } catch {
-      $ctx.Verified = $false
-      if ($ctx.G.IsDisposed) { $ctx.G = $null }
+    try { [NotedHeldFile]::ReleaseDelete($ctx.G); $true } catch {
+      $why = Get-HoldErrorText $_.Exception
+      if ($ctx.G) { $ctx.G.Dispose(); $ctx.G = $null }
+      $left = @(Get-Entries $reOld | ForEach-Object { $_.FullName })
+      Write-Host "The MCP server was NOT installed: the file at $stable could not be held again after it was put there ($why), so it may not be the copy that was checked. Nothing was deleted or registered; the file at that name is kept as it is.$(if ($left) { ' Previous copies kept: ' + ($left -join ', ') + '.' }) Run package-windows.ps1 or register-mcp.ps1 again."
+      $false
     }
+  }
+  # The old copy G, now under an aside name, may be suggested as a restore only
+  # if it answers as the Noted server (probed while held, without DELETE access).
+  function Test-GAnswers {
+    try {
+      [NotedHeldFile]::ReleaseDelete($ctx.G)
+      $p = Probe (Join-Path $dir $ctx.G.Name)
+      [bool]($p.Ok -and $p.Name -ceq 'noted')
+    } catch { $false }
   }
   # An aside is suggested only after it was held and answered as the Noted
   # server.
@@ -946,7 +960,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         if ($c -ne 0) { $h.Dispose(); if ($c -eq 183) { break }; continue }
         $ctx.G = $h
         $ctx.HOld = $hash
-        Release-G
+        if (-not (Release-G)) { return $null }
         Step 'restored'
         Write-Host "Restored the previous MCP copy: $stable"
         break
@@ -1060,9 +1074,13 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
           if ($c -eq 183) {
             Remove-Staged $n $hSrc
             $n = $null
-            Write-Host "The MCP copy was NOT refreshed (another program put a file at $stable first; it was kept, not checked as the server, and the old copy is beside it as $dir\$aside). Existing registrations point at that file. To put the old copy back, move the file at $stable away, then:"
-            Write-Host "  Move-Item -LiteralPath '$(Quote (Join-Path $dir $aside))' -Destination '$(Quote $stable)'"
-            Write-Host 'or run package-windows.ps1 or register-mcp.ps1 again.'
+            if (Test-GAnswers) {
+              Write-Host "The MCP copy was NOT refreshed (another program put a file at $stable first; it was kept, not checked as the server, and the old copy is beside it as $dir\$aside). Existing registrations point at that file. To put the old copy back, move the file at $stable away, then:"
+              Write-Host "  Move-Item -LiteralPath '$(Quote (Join-Path $dir $aside))' -Destination '$(Quote $stable)'"
+              Write-Host 'or run package-windows.ps1 or register-mcp.ps1 again.'
+            } else {
+              Write-Host "The MCP copy was NOT refreshed (another program put a file at $stable first; it was kept, not checked as the server). The old copy is beside it as $dir\$aside, but it does not answer as the Noted server, so it is not suggested as a restore. Run package-windows.ps1 or register-mcp.ps1 again with a built noted_mcp.exe."
+            }
             return $null
           }
           # I5c. Anything else: the old copy goes back, without replacing.
@@ -1071,10 +1089,12 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
           $n = $null
           if ($back -eq 0) {
             Write-Host "The MCP copy was NOT refreshed (the new copy could not be renamed: error $c); the old copy was put back: $stable"
-          } else {
+          } elseif (Test-GAnswers) {
             Write-Host "The MCP copy could NOT be put back after a failed refresh (error $c). The old copy is kept as $(Join-Path $dir $aside). Restore it with:"
             Write-Host "  Move-Item -LiteralPath '$(Quote (Join-Path $dir $aside))' -Destination '$(Quote $stable)'"
             Write-Host 'or run package-windows.ps1 or register-mcp.ps1 again.'
+          } else {
+            Write-Host "The MCP copy could NOT be put back after a failed refresh (error $c). The old copy is kept as $(Join-Path $dir $aside), but it does not answer as the Noted server, so it is not suggested as a restore. Run package-windows.ps1 or register-mcp.ps1 again with a built noted_mcp.exe."
           }
           return (Get-KeptHanded)
         }
@@ -1085,7 +1105,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         $ctx.G = $n
         $n = $null
         $ctx.Verified = $true
-        Release-G
+        if (-not (Release-G)) { return $null }
         Step '5d'
       }
     } else {
@@ -1102,7 +1122,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       $ctx.G = $n
       $n = $null
       $ctx.Verified = $true
-      Release-G
+      if (-not (Release-G)) { return $null }
       Step '5c'
     }
 
