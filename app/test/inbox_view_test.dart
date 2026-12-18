@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:io';
 
@@ -324,5 +325,30 @@ void main() {
     await show(t);
     final id = nb.stewardViewOf(binderPath)!.inbox!.data.entries.single.id;
     expect(find.byKey(ValueKey('steward-entry-$id')), findsOneWidget);
+  });
+
+  testWidgets('R-9: a page left while its picker is open files nothing and touches nothing after', (t) async {
+    final a = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+    writeInbox([a]);
+    t.view.physicalSize = const Size(1000, 3000);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await io(t, () => nb.refreshInbox(binderPath));
+    final route = MaterialPageRoute<void>(builder: (_) => Scaffold(body: InboxPage(notebook: nb, binderPath: binderPath)));
+    final key = GlobalKey<NavigatorState>();
+    await t.pumpWidget(MaterialApp(navigatorKey: key, home: const SizedBox()));
+    unawaited(key.currentState!.push(route));
+    await settle(t);
+    await t.tap(find.byKey(ValueKey('inbox-file-${idOf(a)}')));
+    await settle(t);
+    key.currentState!.removeRoute(route);
+    await settle(t);
+    expect(find.byType(InboxPage), findsNothing);
+    await t.tap(find.byKey(ValueKey('inbox-page-pick-$pageId')));
+    await settle(t);
+    expect(t.takeException(), isNull);
+    final p = readPage(File('$binderPath$sep$pageId.canvas').readAsStringSync());
+    expect(p.nodes.whereType<BoxRecord>(), isEmpty, reason: 'the page was left: nothing is filed');
+    addTearDown(() async => t.runAsync(() => settleNotebooks(notebooks: [nb])));
   });
 }
