@@ -36,7 +36,7 @@ void main() {
   final clipboard = File('lib/src/secure_clipboard.dart').readAsStringSync();
 
   const serviceSignature =
-      'Future<bool> secureCopy(String text, {required Object origin, required String boxId}) {';
+      'Future<bool> secureCopy(String text, {required Object origin, required String boxId, String? pageId}) {';
 
   test('the service\'s secureCopy forwards the text without an async frame', () {
     expect(service, contains(serviceSignature));
@@ -63,7 +63,7 @@ void main() {
 
   test('SecureClipboard.copy forwards the text without an async frame', () {
     expect(
-      _after(clipboard, 'Future<bool> copy(String text, {Object? origin, String? boxId})').trimLeft(),
+      _after(clipboard, 'Future<bool> copy(String text, {Object? origin, String? boxId, String? pageId})').trimLeft(),
       startsWith('{'),
     );
   });
@@ -82,6 +82,11 @@ void main() {
     final step = _body(clipboard, 'Future<bool> _copy(');
     expect(step, isNot(matches(RegExp(r'\basync\b'))));
     expect(step, contains('.text = null'));
+    // The holder of the sent copy is emptied in the `finally` of the send itself
+    // (R-7: the Linux and web branch has a `.text = null` of its own).
+    final sent = step.substring(step.indexOf('binaryMessenger.send'));
+    expect(sent, contains('finally'));
+    expect(sent.substring(sent.indexOf('finally')), contains('.text = null'));
   });
 
   test('SecureClipboard never reads the clipboard\'s text (R6)', () {

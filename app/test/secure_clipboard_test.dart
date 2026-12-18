@@ -24,6 +24,7 @@ void main() {
   late int changeCount;
   // How many native clears fail as a busy clipboard, and whether a copy fails.
   late int failClears;
+  late String clearErrorCode;
   late bool failCopy;
   // The desktop copy reports sequence 0 (the runner couldn't record one).
   late bool recordZero;
@@ -47,6 +48,7 @@ void main() {
     stamp = 1700000000000;
     changeCount = 7;
     failClears = 0;
+    clearErrorCode = 'clipboard_busy';
     failCopy = false;
     recordZero = false;
   });
@@ -79,7 +81,7 @@ void main() {
           // match and answers a result code, never text: 0 cleared, 1 not ours.
           if (failClears > 0) {
             failClears--;
-            throw PlatformException(code: 'clipboard_busy');
+            throw PlatformException(code: clearErrorCode);
           }
           await readGate?.future;
           final args = call.arguments as Map;
@@ -316,6 +318,24 @@ void main() {
       expect(c.live, isTrue);
       await t.pump(const Duration(seconds: 2));
       await t.pump();
+      expect(held, isNull);
+      expect(c.live, isFalse);
+      c.dispose();
+    });
+
+    // R-4 of the discovery review: a runner that can't read or hash the
+    // clipboard text answers an error, never "not ours" (1). The copy stays
+    // tracked and the next try, a lock or the quit, clears it.
+    testWidgets('an unreadable clipboard answers an error: the copy stays tracked, and a later try clears it', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 30));
+      await c.copy('secret');
+      clearErrorCode = 'clipboard_unreadable';
+      failClears = 1;
+      await c.clearIfOurs();
+      expect(held, 'secret', reason: 'not cleared, and not given up on');
+      expect(c.live, isTrue, reason: 'the copy is still tracked');
+      await c.clearIfOurs();
       expect(held, isNull);
       expect(c.live, isFalse);
       c.dispose();
@@ -605,10 +625,23 @@ void main() {
       await t.pump();
       expect(sent, isNotNull, reason: 'the call was sent before any await');
       c.cancelPendingCopies();
+      // The holder of the sent copy is still there while the reply is pending,
+      // and empty (R-7: the check no longer passes when the holder is not
+      // looked at).
+      expect(c.debugHolders, hasLength(1), reason: 'the sent holder is observed');
       expect(c.debugHolders.whereType<String>(), isEmpty, reason: 'no holder keeps the text');
       expect(sent!.buffer.asUint8List(sent!.offsetInBytes, sent!.lengthInBytes).every((b) => b == 0), isTrue,
           reason: 'the encoded call is zeroed after the send');
       unawaited(copying);
+    });
+
+    testWidgets('text with a U+0000 is never sent: the runner would keep only what precedes it (R-2)', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows);
+      expect(await c.copy('first\u0000second', origin: Object(), boxId: 'a'), isFalse);
+      expect(native.where((m) => m.method == 'copy'), isEmpty);
+      expect(c.live, isFalse);
+      c.dispose();
     });
 
     testWidgets('guard: an error reply is an error, so a Cut deletes nothing', (t) async {

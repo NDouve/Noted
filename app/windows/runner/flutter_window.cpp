@@ -138,29 +138,37 @@ bool Sha256(const std::string& data, std::vector<uint8_t>* out) {
   return BCRYPT_SUCCESS(status);
 }
 
-// The text on the open clipboard (CF_UNICODETEXT) as UTF-8; false when there is
-// none.
-bool ReadClipboardText(std::string* out) {
+enum class ReadResult { kRead, kNoText, kFailed };
+
+// The text on the open clipboard (CF_UNICODETEXT) as UTF-8. kNoText: the
+// clipboard holds no such format (evidence that it was replaced). kFailed: the
+// text is there but couldn't be read (the answer can't be told).
+ReadResult ReadClipboardText(std::string* out) {
+  if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+    return ReadResult::kNoText;
+  }
   HANDLE handle = GetClipboardData(CF_UNICODETEXT);
   if (handle == nullptr) {
-    return false;
+    return ReadResult::kFailed;
   }
   const wchar_t* wide = static_cast<const wchar_t*>(GlobalLock(handle));
   if (wide == nullptr) {
-    return false;
+    return ReadResult::kFailed;
   }
   const int length =
       WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
   bool ok = length > 0;
   if (ok) {
     std::string buffer(static_cast<size_t>(length), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide, -1, buffer.data(), length, nullptr,
-                        nullptr);
-    buffer.resize(static_cast<size_t>(length) - 1);
-    *out = std::move(buffer);
+    ok = WideCharToMultiByte(CP_UTF8, 0, wide, -1, buffer.data(), length,
+                             nullptr, nullptr) > 0;
+    if (ok) {
+      buffer.resize(static_cast<size_t>(length) - 1);
+      *out = std::move(buffer);
+    }
   }
   GlobalUnlock(handle);
-  return ok;
+  return ok ? ReadResult::kRead : ReadResult::kFailed;
 }
 
 // Empties the clipboard only while |owner| still owns it, its sequence number
@@ -168,7 +176,9 @@ bool ReadClipboardText(std::string* out) {
 // |digest| (R6), all checked and cleared under the same clipboard lock. The
 // text never leaves this function. With |expected| 0, ownership and the digest
 // decide; an app that writes the same text without EmptyClipboard is then a
-// known limit.
+// known limit. kNotOurs only on evidence of replacement (another owner, another
+// sequence number, no text, another digest); a check that can't be made
+// (a failed read, lock or hash) is kBusy, an error that Dart retries (R-4).
 ClearResult ClearClipboardIfOurs(HWND owner, DWORD expected,
                                  const std::vector<uint8_t>& digest) {
   if (!OpenClipboard(owner)) {
@@ -181,9 +191,16 @@ ClearResult ClearClipboardIfOurs(HWND owner, DWORD expected,
       (expected == 0 || GetClipboardSequenceNumber() == expected)) {
     std::string text;
     std::vector<uint8_t> actual;
-    if (ReadClipboardText(&text) && Sha256(text, &actual) && actual == digest) {
-      result =
-          EmptyClipboard() != 0 ? ClearResult::kCleared : ClearResult::kBusy;
+    const ReadResult read = ReadClipboardText(&text);
+    if (read == ReadResult::kFailed) {
+      result = ClearResult::kBusy;
+    } else if (read == ReadResult::kRead) {
+      if (!Sha256(text, &actual)) {
+        result = ClearResult::kBusy;
+      } else if (actual == digest) {
+        result =
+            EmptyClipboard() != 0 ? ClearResult::kCleared : ClearResult::kBusy;
+      }
     }
     std::fill(text.begin(), text.end(), '\0');
   }

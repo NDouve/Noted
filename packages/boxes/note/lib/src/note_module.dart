@@ -1193,6 +1193,12 @@ KeyEventResult _copyTo(
   final text = editor.getTextInSelection(selection).join('\n');
   // An empty selected text is never a copy, so a Cut of it deletes nothing.
   if (text.isEmpty) return KeyEventResult.handled;
+  // Text the system clipboard can't hold whole (a U+0000 ends a Windows
+  // clipboard text) is never copied, so a Cut of it deletes nothing either.
+  if (text.contains('\u0000')) {
+    if (editor is NoteEditorState) editor.options?.textRefused?.call();
+    return KeyEventResult.handled;
+  }
   final token = cut ? (editor is NoteEditorState ? editor.takeCutToken() : CutToken()) : null;
   // The wait below keeps only a weak reference to the editor and a fingerprint
   // of the text, never the editor or the text (invariant 3): a lock during the
@@ -1255,6 +1261,8 @@ Future<void> _copyThenCut(
     copied = false;
   }
   final editor = weak.target;
+  // The Cut has its answer: it stops waiting, whichever it is.
+  if (token != null && editor is NoteEditorState) editor.retireCut(token);
   if (token == null || !copied || editor == null || editor.isDisposed) return;
   if (token.revoked) return;
   if (_holdsMoreThanText(editor, selection)) return;

@@ -191,6 +191,11 @@ class _PrivateImageState extends State<PrivateImage> {
       if (!current()) return;
       codec = await steps.codec(descriptor);
       if (!current()) return;
+      // The descriptor is the codec's: it stays until the codec is released. The
+      // buffer is not needed once the descriptor exists, and is not kept while the
+      // first frame is awaited (R-9).
+      steps.release(buffer);
+      buffer = null;
       image = (await steps.frame(codec)).image;
     } on Object {
       image = null;

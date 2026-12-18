@@ -276,6 +276,58 @@ void main() {
       clip.dispose();
     });
 
+    // A page saved as a copy keeps its box ids under a new page id (R-5 of the
+    // discovery review): the box id alone does not tell whose copy is live.
+    testWidgets('the same box id on another page: its Lock leaves this page\'s copy, and its own Lock clears it', (t) async {
+      const channel = MethodChannel('noted/secure_clipboard');
+      var clears = 0;
+      final m = t.binding.defaultBinaryMessenger;
+      m.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'copy') return 1;
+        if (call.method == 'clearIfOurs') clears++;
+        return 0;
+      });
+      addTearDown(() => m.setMockMethodCallHandler(channel, null));
+      final clip = SecureClipboard(platform: ClipboardPlatform.windows);
+      final s = service(platform: TargetPlatform.windows, clipboard: clip);
+      expect(await s.secureCopy('of a on one', origin: Object(), boxId: 'a', pageId: 'one'), isTrue);
+      s.clearSecureCopy(boxId: 'a', pageId: 'two');
+      await t.pump();
+      expect(clears, 0, reason: 'the other page\'s box did not clear it');
+      expect(clip.live, isTrue);
+      s.clearSecureCopy(boxId: 'a', pageId: 'one');
+      await t.pump();
+      expect(clears, 1);
+      expect(clip.live, isFalse);
+      clip.dispose();
+    });
+
+    testWidgets('the same box id on another page: its Lock does not cancel this page\'s waiting copy', (t) async {
+      const channel = MethodChannel('noted/secure_clipboard');
+      final gate = Completer<void>();
+      var n = 0;
+      final m = t.binding.defaultBinaryMessenger;
+      m.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'copy') {
+          if (++n > 1) await gate.future;
+          return n;
+        }
+        return 0;
+      });
+      addTearDown(() => m.setMockMethodCallHandler(channel, null));
+      final clip = SecureClipboard(platform: ClipboardPlatform.windows);
+      final s = service(platform: TargetPlatform.windows, clipboard: clip);
+      expect(await s.secureCopy('first', origin: Object(), boxId: 'a', pageId: 'one'), isTrue);
+      final sent = s.secureCopy('second', origin: Object(), boxId: 'a', pageId: 'one');
+      await t.pump();
+      final queued = s.secureCopy('queued', origin: Object(), boxId: 'a', pageId: 'one');
+      s.clearSecureCopy(boxId: 'a', pageId: 'two');
+      gate.complete();
+      expect(await sent, isTrue);
+      expect(await queued, isTrue, reason: 'the other page\'s Lock cancelled nothing here');
+      clip.dispose();
+    });
+
     testWidgets('an error reply makes secureCopy answer false', (t) async {
       const channel = MethodChannel('noted/secure_clipboard');
       final m = t.binding.defaultBinaryMessenger;
@@ -449,5 +501,5 @@ class _HungClipboard extends SecureClipboard {
   _HungClipboard() : super(platform: ClipboardPlatform.windows);
 
   @override
-  Future<void> clearIfOurs({String? boxId}) => Completer<void>().future;
+  Future<void> clearIfOurs({String? boxId, String? pageId}) => Completer<void>().future;
 }

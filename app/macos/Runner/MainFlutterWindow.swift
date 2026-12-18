@@ -84,8 +84,9 @@ class MainFlutterWindow: NSWindow {
         let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
         let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
         board.clearContents()
-        board.declareTypes([.string, concealed, transient], owner: nil)
-        let declared = board.changeCount
+        // The count that belongs to this declaration (not the one read after:
+        // another app may have taken the pasteboard in between).
+        let declared = board.declareTypes([.string, concealed, transient], owner: nil)
         guard board.setString(text, forType: .string) else {
           // The write failed: the copy is refused, and what is ours of it goes
           // (only while nothing else has written since).
@@ -111,14 +112,22 @@ class MainFlutterWindow: NSWindow {
           result(FlutterError(code: "bad_args", message: "Expected {digest, sequence}.", details: nil))
           return
         }
-        if board.changeCount == sequence,
-          let held = board.string(forType: .string),
-          MainFlutterWindow.sha256(held) == digest.data
-        {
-          board.clearContents()
-          result(0)
-        } else {
+        // Not ours only on evidence of replacement (another count, another
+        // digest). A pasteboard that is still ours by count but can't be read
+        // is an error that Dart retries, never "not ours" (R-4).
+        if board.changeCount != sequence {
           result(1)
+        } else if let held = board.string(forType: .string) {
+          // The count is checked again right before the clear: reading and
+          // hashing the text came after the first check (R-3).
+          if MainFlutterWindow.sha256(held) == digest.data && board.changeCount == sequence {
+            board.clearContents()
+            result(0)
+          } else {
+            result(1)
+          }
+        } else {
+          result(FlutterError(code: "clipboard_unreadable", message: "The pasteboard text could not be read.", details: nil))
         }
       default:
         result(FlutterMethodNotImplemented)

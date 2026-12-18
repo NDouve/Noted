@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'note_options.dart';
 
@@ -64,6 +65,14 @@ class NoteEditorState extends EditorState {
     _cuts.add(token);
     return token;
   }
+
+  /// Retires a Cut whose copy has answered, whatever the answer: it no longer
+  /// waits, so it is not kept until the next transaction or lock.
+  void retireCut(CutToken token) => _cuts.remove(token);
+
+  /// How many Cuts wait for their copy (tests).
+  @visibleForTesting
+  int get debugWaitingCuts => _cuts.length;
 
   /// Revokes every waiting Cut: a transaction, or the end of the editor's
   /// generation.

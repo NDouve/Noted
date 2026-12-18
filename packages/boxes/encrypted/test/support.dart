@@ -42,6 +42,14 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
 
   /// When set, [secureCopy] waits for it before answering.
   Completer<void>? secureCopyGate;
+
+  /// Holds a copy that is already sent to the platform (it is no longer
+  /// queued: a lock can not cancel it) until completed. [secureCopyGate] holds
+  /// a copy still queued behind an earlier operation.
+  Completer<void>? sentGate;
+
+  /// What each secure copy answered, in the order they answered.
+  final List<bool> answers = [];
   int secureCopyAsks = 0;
   final List<bool> anyUnlocked = [];
   final List<bool> keysHeld = [];
@@ -102,11 +110,13 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   /// What reached the platform, with the origin and box id each came with.
   final List<Object?> copyOrigins = [];
   final List<String?> copyBoxIds = [];
+  final List<String?> copyPageIds = [];
 
   /// The origin of each [cancelCopies] call (null: all) and the box id of each
   /// [clearSecureCopy] call (null: all).
   final List<Object?> cancelCalls = [];
   final List<String?> clearBoxIds = [];
+  final List<String?> clearPageIds = [];
 
   final Set<_FakeWaiting> _waiting = {};
 
@@ -114,16 +124,22 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   /// clipboard queue does, by [cancelCopies] and [clearSecureCopy]: it then
   /// answers false and never reaches [copies].
   @override
-  Future<bool> secureCopy(String text, {Object? origin, String? boxId}) async {
+  Future<bool> secureCopy(String text, {Object? origin, String? boxId, String? pageId}) async {
     secureCopyAsks++;
     final waiting = _FakeWaiting(origin, boxId);
     _waiting.add(waiting);
-    await secureCopyGate?.future;
+    if (secureCopyGate != null) await secureCopyGate!.future;
     _waiting.remove(waiting);
-    if (waiting.cancelled || !copySucceeds) return false;
+    if (waiting.cancelled || !copySucceeds) {
+      answers.add(false);
+      return false;
+    }
     copies.add(text);
     copyOrigins.add(origin);
     copyBoxIds.add(boxId);
+    copyPageIds.add(pageId);
+    await sentGate?.future;
+    answers.add(true);
     return true;
   }
 
@@ -136,9 +152,10 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   }
 
   @override
-  void clearSecureCopy({String? boxId}) {
+  void clearSecureCopy({String? boxId, String? pageId}) {
     secureCopyClears++;
     clearBoxIds.add(boxId);
+    clearPageIds.add(pageId);
     for (final w in _waiting) {
       if (boxId == null || w.boxId == boxId) w.cancelled = true;
     }

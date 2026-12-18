@@ -72,9 +72,10 @@ abstract class EncryptedBoxAccess {
   /// unavailable or failed (Cut then keeps the text).
   ///
   /// [origin] is the editor generation that asks (an opaque object that
-  /// reaches nothing), [boxId] the box. A copy still waiting for its turn when
+  /// reaches nothing), [boxId] the box and [pageId] its page (a copy of a page
+  /// has the same box ids). A copy still waiting for its turn when
   /// its generation ends ([cancelCopies]) answers false and sends nothing.
-  Future<bool> secureCopy(String text, {required Object origin, required String boxId});
+  Future<bool> secureCopy(String text, {required Object origin, required String boxId, String? pageId});
 
   /// Cancels the copies of [origin] that still wait for their turn (an editor
   /// generation ended); null cancels every waiting copy (Lock all, quit). A
@@ -83,8 +84,9 @@ abstract class EncryptedBoxAccess {
 
   /// A box's own Lock (0010): cancels that box's waiting copies and clears the
   /// clipboard if it still holds the live secure copy of [boxId], whichever
-  /// editor generation made it; another box's copy is left. Null [boxId]: any.
-  void clearSecureCopy({String? boxId});
+  /// editor generation made it; another box's copy, or the same box id on
+  /// another page ([pageId]), is left. Null [boxId]: any.
+  void clearSecureCopy({String? boxId, String? pageId});
 
   /// Notifies when every box must lock: the timeout, the app going to the
   /// background, quit, or [lockAllNow].
@@ -157,13 +159,13 @@ class NoEncryptedBoxAccess implements EncryptedBoxAccess {
   Future<bool> authenticate(String reason) async => false;
 
   @override
-  Future<bool> secureCopy(String text, {required Object origin, required String boxId}) async => false;
+  Future<bool> secureCopy(String text, {required Object origin, required String boxId, String? pageId}) async => false;
 
   @override
   void cancelCopies({Object? origin}) {}
 
   @override
-  void clearSecureCopy({String? boxId}) {}
+  void clearSecureCopy({String? boxId, String? pageId}) {}
 
   @override
   Listenable get lockAll => _lockAll;

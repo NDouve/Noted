@@ -665,9 +665,9 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// after the generation ended; a copy of a closed origin is refused.
   Object? _origin;
 
-  /// The `rev` of this box's record when the editor last built from it or
+  /// This box's record when the editor last built from it or
   /// committed to it. A Cut deletes only while the live record still has it.
-  String? _builtRev;
+  BoxRecord? _built;
 
   FocusNode _editorArea = FocusNode(canRequestFocus: false, skipTraversal: true);
 
@@ -686,25 +686,33 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   EncryptedBoxAccess get _access => widget.module.access;
   bool get _unlocked => _dataKey != null;
 
-  /// The `rev` of this box's record on the canvas now (a sync or a commit
-  /// changes it at once, before any frame), or null when there is none.
-  String? _liveRev() {
+  /// The record of this box on the canvas now (a sync or a commit changes it at
+  /// once, before any frame), or null when there is none.
+  BoxRecord? _liveRecord() {
     if (!mounted) return null;
     final node = context.findAncestorStateOfType<PageCanvasState>()?.controller.page.node(widget.box.boxId);
-    return node is BoxRecord ? node.rev : null;
+    return node is BoxRecord ? node : null;
   }
 
   /// Whether the record still holds what the editor was built from or last
-  /// committed: a Cut deletes only then (R1).
+  /// committed: a Cut deletes only then (R1). Its data must be the object the
+  /// editor built from or committed (a replacement under the same revision has
+  /// another one), and its revision the same where there is one. A record with
+  /// no revision is judged by its data alone.
   bool _documentCurrent() {
-    final built = _builtRev;
-    return _origin != null && built != null && _liveRev() == built;
+    final built = _built;
+    final live = _liveRecord();
+    return _origin != null && built != null && live != null && identical(live.data, built.data) && live.rev == built.rev;
   }
+
+  /// Takes the live record as the one this editor shows (it built from it, or
+  /// committed to it).
+  void _markBuilt() => _built = _liveRecord();
 
   /// A new editor generation begins: its copies carry a fresh origin.
   void _beginGeneration() {
     _origin = Object();
-    _builtRev = _liveRev();
+    _markBuilt();
   }
 
   /// The editor generation ends, at once: its waiting copies are cancelled, its
@@ -722,7 +730,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   void initState() {
     super.initState();
     _current = widget.box.data;
-    _builtRev = _liveRev();
+    _markBuilt();
     (_live[widget.box.boxId] ??= []).add(this);
     _m.references.feed(_current, pageId: _pageId);
     _access.lockAll.addListener(_onLockAll);
@@ -856,7 +864,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   // Another box's copy stays (R5).
   void _lockByUser() {
     _lock();
-    _access.clearSecureCopy(boxId: widget.box.boxId);
+    _access.clearSecureCopy(boxId: widget.box.boxId, pageId: _pageId);
   }
 
   // [_lock] without asking for a build, for didUpdateWidget (a build follows).
@@ -887,7 +895,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       // The data is still what the editor shows: a layout-only change (a drag,
       // a resize, a managed layout move, an undo of one) rebuilds the record
       // with a new rev, and that is a build, not a replacement (R1).
-      if (identical(d, _current)) _builtRev = _liveRev();
+      if (identical(d, _current)) _markBuilt();
       return;
     }
     final before = _current;
@@ -908,7 +916,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     if (body == before.body) {
       // A rewrap, or the same content again: the editor already shows it, and
       // keeps its generation (waiting copies, a Cut, images, dialogs).
-      _builtRev = _liveRev();
+      _markBuilt();
       return;
     }
     // A new body: the editor is replaced, so its generation ends before the
@@ -956,7 +964,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _current = _current.withBody(body);
     widget.box.commit(_current);
     // The record now holds what the editor committed (a new `rev`).
-    _builtRev = _liveRev();
+    _markBuilt();
   }
 
   /// Whether this build may derive or open this box: not on a build that
@@ -1062,7 +1070,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final wrap = wrapDataKey(kek, key.bytes, scope: ref.scope, kid: kid, kdf: ref.kdf);
     setState(() => _current = _current.withWrap(scope: ref.scope, kdf: ref.kdf, wrap: wrap));
     widget.box.commit(_current);
-    _builtRev = _liveRev();
+    _markBuilt();
     _m.references.replace(_current, pageId: _pageId);
   }
 
@@ -1082,7 +1090,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     }
     Future<bool> copying;
     try {
-      copying = _access.secureCopy(text, origin: origin, boxId: widget.box.boxId);
+      copying = _access.secureCopy(text, origin: origin, boxId: widget.box.boxId, pageId: _pageId);
     } on Object {
       return Future.value(false);
     }
@@ -1140,6 +1148,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
           documentCurrent: _documentCurrent,
           cutRefused: () => _say('Only text can be cut from an encrypted box'),
           cutStale: () => _say('The note changed. Cut again.'),
+          textRefused: () => _say('This text can\'t be copied from an encrypted box'),
         ),
       ),
     );

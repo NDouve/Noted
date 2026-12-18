@@ -33,10 +33,11 @@ const String secureClipLabel = 'noted-secure';
 /// step that sends it. The editor generation ([origin]) and the box that asked
 /// say which copies a lock cancels.
 class _Waiting {
-  _Waiting(this.text, this.origin, this.boxId);
+  _Waiting(this.text, this.origin, this.boxId, this.pageId);
   String? text;
   final Object? origin;
   final String? boxId;
+  final String? pageId;
 }
 
 /// A copy from an encrypted box (0010): kept out of clipboard history and cloud
@@ -97,6 +98,7 @@ class SecureClipboard extends ChangeNotifier {
 
   // The box that made the live copy: only that box's own Lock clears it (R5).
   String? _boxId;
+  String? _pageId;
 
   /// Whether a copy is live (its countdown is running).
   bool get live => _left != null;
@@ -120,11 +122,14 @@ class SecureClipboard extends ChangeNotifier {
   /// [origin] is the editor generation that asks and [boxId] its box: a lock
   /// cancels the waiting copies by them ([cancelPendingCopies]), and a box's own
   /// lock clears only a live copy of its box ([clearIfOurs]).
-  Future<bool> copy(String text, {Object? origin, String? boxId}) {
+  Future<bool> copy(String text, {Object? origin, String? boxId, String? pageId}) {
     if (platform == ClipboardPlatform.web || platform == ClipboardPlatform.linux) return Future.value(false);
+    // A U+0000 ends a Windows clipboard text: the copy would lose what follows
+    // it, and a native check would hash only the part before it (R-2).
+    if (text.contains('\u0000')) return Future.value(false);
     // The queued action holds the text only through this holder, so a lock can
     // empty it while the copy waits for its turn.
-    final waiting = _Waiting(text, origin, boxId);
+    final waiting = _Waiting(text, origin, boxId, pageId);
     _waiting.add(waiting);
     return _exclusive(() => _copy(waiting));
   }
@@ -132,20 +137,24 @@ class SecureClipboard extends ChangeNotifier {
   // Copies still waiting behind an earlier clipboard operation.
   final Set<_Waiting> _waiting = {};
 
+  // Copies sent to the platform whose reply is pending: their holders are
+  // empty (R3), kept only so a test can see that.
+  final Set<_Waiting> _sent = {};
+
   /// What the waiting copies still hold (tests): a copy that was sent holds
   /// nothing, and is no longer among them.
   @visibleForTesting
-  List<String?> get debugHolders => [for (final w in _waiting) w.text];
+  List<String?> get debugHolders => [for (final w in [..._waiting, ..._sent]) w.text];
 
   /// A lock: every copy still waiting for its turn answers false without
   /// reaching the platform and drops its text (invariant 3). With [origin], only
   /// the copies of that editor generation; with [boxId], only those of that box;
   /// with neither, all of them (Lock all, quit). A copy already in its platform
   /// call is the one the user asked for and finishes.
-  void cancelPendingCopies({Object? origin, String? boxId}) {
+  void cancelPendingCopies({Object? origin, String? boxId, String? pageId}) {
     final all = origin == null && boxId == null;
     _waiting.removeWhere((w) {
-      final cancel = all || (origin != null && identical(w.origin, origin)) || (boxId != null && w.boxId == boxId);
+      final cancel = all || (origin != null && identical(w.origin, origin)) || (boxId != null && w.boxId == boxId && w.pageId == pageId);
       if (cancel) w.text = null;
       return cancel;
     });
@@ -183,11 +192,14 @@ class SecureClipboard extends ChangeNotifier {
       message.buffer.asUint8List(message.offsetInBytes, message.lengthInBytes).fillRange(0, message.lengthInBytes, 0);
       waiting.text = null;
     }
-    return _finishCopy(reply, digest, timeout, waiting.boxId);
+    // The holder stays observable while the reply is pending (tests): it holds
+    // no text by now.
+    _sent.add(waiting);
+    return _finishCopy(reply, digest, timeout, waiting.boxId, waiting.pageId).whenComplete(() => _sent.remove(waiting));
   }
 
   // Awaits the platform's answer and records the copy. Holds no plaintext (R3).
-  Future<bool> _finishCopy(Future<ByteData?>? reply, String? digest, Duration timeout, String? boxId) async {
+  Future<bool> _finishCopy(Future<ByteData?>? reply, String? digest, Duration timeout, String? boxId, String? pageId) async {
     final ByteData? envelope = await reply;
     // No runner side answered: nothing copied, and a live copy stays tracked.
     if (envelope == null) return false;
@@ -217,6 +229,7 @@ class SecureClipboard extends ChangeNotifier {
     _changeCount = changeCount;
     _sequence = sequence;
     _boxId = boxId;
+    _pageId = pageId;
     _left = (timeout.inMilliseconds / 1000).ceil();
     _clearTimer = Timer(timeout, () => unawaited(_cleanup(generation)));
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -254,15 +267,15 @@ class SecureClipboard extends ChangeNotifier {
   /// With [boxId] (a box's own Lock) only a live copy of that box is cleared;
   /// another box's copy, and its countdown, are left (R5). The check is made
   /// when the clear gets its turn, behind any copy still in its platform call.
-  Future<void> clearIfOurs({String? boxId}) => _cleanup(null, boxId: boxId);
+  Future<void> clearIfOurs({String? boxId, String? pageId}) => _cleanup(null, boxId: boxId, pageId: pageId);
 
   /// Back in the foreground: tries the clear that was left pending, if any.
   Future<void> retryPending() => _pending ? _cleanup(null) : Future<void>.value();
 
   // [generation] is the copy a timer was set for; null acts on the live copy.
-  Future<void> _cleanup(int? generation, {String? boxId}) => _exclusive(() async {
+  Future<void> _cleanup(int? generation, {String? boxId, String? pageId}) => _exclusive(() async {
     if (!_owned || (generation != null && generation != _generation)) return;
-    if (boxId != null && boxId != _boxId) return;
+    if (boxId != null && (boxId != _boxId || pageId != _pageId)) return;
     var failed = false;
     try {
       if (_digest != null) {
@@ -342,6 +355,7 @@ class SecureClipboard extends ChangeNotifier {
     _changeCount = null;
     _sequence = null;
     _boxId = null;
+    _pageId = null;
     _failures = 0;
     _pending = false;
   }

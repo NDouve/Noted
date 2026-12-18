@@ -145,6 +145,18 @@ void main() {
     stop.value++;
   });
 
+  testWidgets('while the first frame is awaited, the buffer is already released (R-9)', (t) async {
+    steps.gates['frame'] = Completer<void>();
+    await show(t);
+    await real(t, 200);
+    expect(steps.asked, order, reason: 'the decode waits at the frame');
+    expect(steps.released, contains(steps.results[0]), reason: 'the buffer');
+    expect(steps.released, isNot(contains(steps.results[1])), reason: 'the codec still needs its descriptor');
+    expect(steps.released, isNot(contains(steps.results[2])), reason: 'and is needed for the frame');
+    steps.gates['frame']!.complete();
+    await real(t, 200);
+  });
+
   testWidgets('guard: without a signal an image decodes and shows', (t) async {
     await show(t);
     await real(t);

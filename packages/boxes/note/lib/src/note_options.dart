@@ -41,6 +41,7 @@ final class NoteEditorOptions {
     this.documentCurrent,
     this.cutRefused,
     this.cutStale,
+    this.textRefused,
   });
 
   /// Marks some top-level blocks, in the editor and in the light view alike.
@@ -84,6 +85,10 @@ final class NoteEditorOptions {
   /// Called when a Cut is refused before its copy because [documentCurrent] is
   /// false: nothing was copied or deleted, so no copy is left without its delete.
   final VoidCallback? cutStale;
+
+  /// Called when a Cut or a Copy is refused because its text can't be held whole
+  /// by the system clipboard (it contains U+0000): nothing was copied or deleted.
+  final VoidCallback? textRefused;
 
   /// Opens the keyboard with learning, suggestions and autocorrect off (an
   /// encrypted box's editor; invariant 3). Default: the platform's own.
