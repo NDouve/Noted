@@ -531,7 +531,7 @@ foreach ($name in 'mcp-install.ps1') {
       Get-Said $out | Should Match 'no previous copy'
     }
 
-    It 'prints the repair command, with a quote in the path doubled, when the only aside does not answer (N4, N7)' {
+    It 'prints no repair command when the only aside does not answer as the server (R-4)' {
       $local = Join-Path $script:root "it's\local"
       $mcp = Join-Path $local 'Noted\mcp'
       New-Item -ItemType Directory -Force $mcp | Out-Null
@@ -540,6 +540,21 @@ foreach ($name in 'mcp-install.ps1') {
       $bad = Join-Path $script:root 'bad\noted_mcp.exe'
       New-FakeMcpServer $bad '0.2.0' 'x' 'wrongName'
       $out = Install-McpServer $bad $local -ExpectVersion '0.2.0' -ProbeRoot $script:probe -ProbeTimeout 3 6>&1
+      Get-Returned $out | Should BeNullOrEmpty
+      Get-Said $out | Should Not Match 'Move-Item'
+      Get-Said $out | Should Match 'no previous copy'
+    }
+
+    It 'prints the repair command, with a quote in the path doubled, for an aside that answers as the server but could not be restored (N4, N7, R-4)' {
+      $local = Join-Path $script:root "it's\local"
+      $mcp = Join-Path $local 'Noted\mcp'
+      New-Item -ItemType Directory -Force $mcp | Out-Null
+      $aside = Join-Path $mcp "noted_mcp.old-$('c' * 32).exe"
+      Copy-Item -LiteralPath $script:v1 $aside
+      $bad = Join-Path $script:root 'bad\noted_mcp.exe'
+      New-FakeMcpServer $bad '0.2.0' 'x' 'wrongName'
+      $script:RenameHook = { param($h, $n) if ($n -ceq 'noted_mcp.exe') { 5 } }
+      try { $out = Install-McpServer $bad $local -ExpectVersion '0.2.0' -ProbeRoot $script:probe -ProbeTimeout 3 6>&1 } finally { $script:RenameHook = $null }
       Get-Returned $out | Should BeNullOrEmpty
       Get-Said $out | Should Match ([regex]::Escape("Move-Item -LiteralPath '$(Quote-Ps $aside)' -Destination '$(Quote-Ps (Join-Path $mcp 'noted_mcp.exe'))'"))
     }
