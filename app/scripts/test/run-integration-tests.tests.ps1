@@ -425,7 +425,7 @@ Describe 'the imported script functions' {
   It 'are removed again, so a later call cannot reach a script default such as the real LOCALAPPDATA' {
     Remove-ImportedScriptFunction
     @($global:NotedImported).Count | Should Be 0
-    Get-Command Update-McpCopy -ErrorAction SilentlyContinue | Should BeNullOrEmpty
+    Get-Command Install-McpServer -ErrorAction SilentlyContinue | Should BeNullOrEmpty
     Get-Command Write-DesktopConfig -ErrorAction SilentlyContinue | Should BeNullOrEmpty
   }
 }

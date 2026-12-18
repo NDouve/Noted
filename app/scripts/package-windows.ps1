@@ -18,8 +18,14 @@
 
   It also copies noted_mcp.exe to %LOCALAPPDATA%\Noted\mcp, the copy that
   register-mcp.ps1 registers with Claude, so sessions do not hold the build
-  output. If a process holds that copy, it is left as it is (with a message)
-  and the zip is still built. If a process holds the exe in the build output,
+  output. The copy is replaced even while Claude sessions run it: the running
+  file is renamed aside (noted_mcp.old-*.exe, deleted by a later install once
+  nothing runs it) and the new one moved in; running sessions keep the old
+  server, new ones start the new one. The new copy is checked (hash, and it
+  must answer as the server of the version in packages\noted_mcp\pubspec.yaml)
+  before anything is renamed. If the copy cannot be refreshed, the old one is
+  kept (with a message) and the zip is still built. If a process holds the exe
+  in the build output,
   the server is compiled to app\build\noted_mcp.new.exe instead and the held
   file is left alone.
 
@@ -41,63 +47,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Copies noted_mcp.exe to $env:LOCALAPPDATA\Noted\mcp, which is what Claude
-# sessions should run: they keep the exe open, and a held exe in the build
-# output blocks rebuilding. Returns the path of the copy (the existing one if
-# it could not be refreshed), or $null when there is no LOCALAPPDATA or no
-# copy exists. Never throws. The copy is written to a .tmp file, checked by
-# hash and swapped in, so a failed copy leaves the existing one untouched.
-# NOTE: this function is duplicated in package-windows.ps1 and
-# register-mcp.ps1 (which ships alone in the zip); keep the two identical.
-function Update-McpCopy([string]$Source, [string]$Root = $env:LOCALAPPDATA) {
-  if (-not $Root) { return $null }
-  $dir = Join-Path $Root 'Noted\mcp'
-  $dest = Join-Path $dir 'noted_mcp.exe'
-  $tmp = "$dest.tmp"
-  try {
-    New-Item -ItemType Directory -Force $dir | Out-Null
-    # A leftover from an interrupted run.
-    Remove-Item $tmp -Force -ErrorAction SilentlyContinue
-    # Replace renames a running exe aside as noted_mcp.exe~RF<hex>.TMP; drop
-    # those left by earlier runs, skipping any still held.
-    foreach ($old in @(Get-ChildItem -LiteralPath $dir -Filter 'noted_mcp.exe~RF*.TMP' -ErrorAction SilentlyContinue)) {
-      try { Remove-Item -LiteralPath $old.FullName -Force } catch { }
-    }
-    $hash = (Get-FileHash $Source).Hash
-    if (Test-Path $dest) {
-      if ((Get-FileHash $dest).Hash -eq $hash) {
-        Write-Host "MCP copy is up to date: $dest"
-        return $dest
-      }
-      try {
-        # Opening for write with no sharing fails while a process runs or
-        # has the file open.
-        [IO.File]::Open($dest, 'Open', 'Write', 'None').Dispose()
-      } catch {
-        Write-Host "The MCP copy was NOT refreshed because a process holds it (usually a Claude session running noted_mcp.exe): $dest"
-        Write-Host "The old copy is kept and still works. To refresh it, close the Claude sessions using it and run this script again."
-        return $dest
-      }
-    }
-    Copy-Item $Source $tmp -Force
-    if ((Get-FileHash $tmp).Hash -ne $hash) { throw 'the copy does not match the source' }
-    if (Test-Path $dest) {
-      [IO.File]::Replace($tmp, $dest, [NullString]::Value)
-    } else {
-      Move-Item $tmp $dest
-    }
-  } catch {
-    Remove-Item $tmp -Force -ErrorAction SilentlyContinue
-    if (Test-Path $dest) {
-      Write-Host "The MCP copy was NOT refreshed ($($_.Exception.Message)); the existing copy is untouched. Close the Claude sessions using it and run this script again."
-      return $dest
-    }
-    Write-Host "Could not copy noted_mcp.exe to ${dest}: $($_.Exception.Message)"
-    return $null
-  }
-  Write-Host "Copied noted_mcp.exe to $dest"
-  return $dest
-}
+. (Join-Path $PSScriptRoot 'mcp-install.ps1')
 
 $app = Resolve-Path (Join-Path $PSScriptRoot '..')
 $release = Join-Path $app 'build\windows\x64\runner\Release'
@@ -110,8 +60,17 @@ function Test-FileHeld([string]$Path) {
   try { [IO.File]::Open($Path, 'Open', 'Write', 'None').Dispose(); return $false } catch { return $true }
 }
 
+# The version the MCP server must report (V): the version: line of its
+# package's pubspec.yaml in $AppFolder's repository. It throws when there is
+# none: no server is compiled, installed or packaged without a version to check
+# it against.
+function Get-McpPackageVersion([string]$AppFolder) {
+  Get-McpExpectedVersion -Exe '' -Pubspec (Join-Path $AppFolder '..\packages\noted_mcp\pubspec.yaml')
+}
+
 $mcpDone = $false
 $version = $null
+$mcpVersion = $null
 if (-not $SkipBuild) {
   # A running noted.exe in the build output blocks the build (the linker cannot
   # replace it) and the process must not be killed. Then build HEAD in a
@@ -156,6 +115,9 @@ if (-not $SkipBuild) {
       $release = $fresh
       # Also from the worktree, before it is removed: the MCP server and the version.
       $mcpSource = Join-Path $buildApp '..\packages\noted_mcp\bin\noted_mcp.dart'
+      # The version is read before compiling, from the worktree, which is
+      # removed below.
+      $mcpVersion = Get-McpPackageVersion $buildApp
       dart compile exe $mcpSource -o (Join-Path $fresh 'noted_mcp.exe')
       if ($LASTEXITCODE -ne 0) { throw "dart compile exe failed ($LASTEXITCODE)" }
       $mcpDone = $true
@@ -190,6 +152,7 @@ if (Test-Path $mcpRelease) {
   }
 }
 if (-not $mcpDone) {
+  $mcpVersion = Get-McpPackageVersion $app.Path
   dart compile exe $mcpSource -o $mcpBuilt
   if ($LASTEXITCODE -ne 0) { throw "dart compile exe failed ($LASTEXITCODE)" }
 }
@@ -199,10 +162,15 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item (Join-Path $release '*') $stage -Recurse
 if ($mcpBuilt -ne $mcpRelease) { Copy-Item $mcpBuilt (Join-Path $stage 'noted_mcp.exe') -Force }
 
-# The copy Claude sessions run (a self-contained `dart compile exe` output;
-# nothing else is needed beside it). Not refreshing it is not a failure.
+# The version the server must report travels with it: register-mcp.ps1, run
+# from the unzipped folder, refuses a noted_mcp.exe that reports another one.
+[IO.File]::WriteAllText((Join-Path $stage 'noted_mcp.version'), $mcpVersion)
+
+# The copy Claude sessions run, replaced even while sessions run it. Not
+# refreshing it is not a failure. The expected version is the one the server's
+# package declares, read from the tree the server was compiled in.
 try {
-  Update-McpCopy (Join-Path $stage 'noted_mcp.exe') $LocalAppData | Out-Null
+  Install-McpServer (Join-Path $stage 'noted_mcp.exe') $LocalAppData $mcpVersion | Out-Null
 } catch {
   Write-Host "MCP copy not refreshed: $($_.Exception.Message)"
 }
@@ -218,6 +186,8 @@ foreach ($dll in $runtime) {
 
 Copy-Item (Join-Path $PSScriptRoot 'install-shortcuts.ps1') $stage
 Copy-Item (Join-Path $PSScriptRoot 'register-mcp.ps1') $stage
+# register-mcp.ps1 dot-sources it and stops without it.
+Copy-Item (Join-Path $PSScriptRoot 'mcp-install.ps1') $stage
 
 if (-not $version) { $version = (Select-String -Path (Join-Path $app 'pubspec.yaml') -Pattern '^version:\s*(.+)$').Matches[0].Groups[1].Value }
 $commit = (git -C $app rev-parse --short HEAD) 2>$null
@@ -256,8 +226,10 @@ AI (MCP server)
     powershell -ExecutionPolicy Bypass -File register-mcp.ps1
   It registers a copy of noted_mcp.exe in %LOCALAPPDATA%\Noted\mcp, so
   updating this folder is not blocked by a chat that is using the server.
-  Run it again after an update to refresh the copy (close the chats using
-  the server first if it says the copy was not refreshed).
+  Run it again after an update to refresh the copy: it is replaced even
+  while a chat uses the server (that chat keeps the old server until it
+  ends; new chats start the new one).
+  register-mcp.ps1 needs mcp-install.ps1 beside it: keep both files together.
   See docs/mcp.md in the source.
 
 Runtime
