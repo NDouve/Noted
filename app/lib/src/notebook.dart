@@ -6034,6 +6034,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               '${directHeld.isEmpty ? '' : ' A newer file is in the place of ${titles(directHeld)} and a copy could not be saved beside it.'}';
         }
       }
+      // A set-aside folder whose page is still there and that was not put back (the
+      // restoration was refused): owed for the session, as an Undo's folder is (0217).
+      final owedIds = [
+        for (final id in stash.keys)
+          if (_loc.containsKey(id) && !(held?._assets.containsKey(id) ?? false)) id,
+      ];
+      if (owedIds.isNotEmpty) {
+        final owed = DeletedPages._(
+          const [],
+          null,
+          loc,
+          {for (final id in owedIds) id: stash[id]!},
+          keepTrash: keepTrash,
+          records: {for (final id in owedIds) if (records[id] != null) id: records[id]!},
+        );
+        owed._assetsLeft.addAll(owedIds);
+        _assetsOwed.add(owed);
+      }
       } finally {
         // After the decision: until then the pages are only in memory or in
         // an entry nobody has taken over, and exit must not pass them by.
@@ -25708,6 +25726,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // asked for, and nothing is copied.
     final (:held, :unreadable) = _notDownloadedIn(sources);
     if (held.isNotEmpty) throw _downloadRefusal(held, unreadable: unreadable);
+    var pagePublished = false;
     try {
       await createFolderCoordinated(dir, expect: saveCheck);
       for (final src in sources) {
@@ -25746,6 +25765,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!copied) {
         throw const NotebookException('A file for the copy already exists, so nothing was written.');
       }
+      pagePublished = true;
       if (await target.readText(newPageId) != writePage(copy)) {
         throw const NotebookException('The copy was not written correctly.');
       }
@@ -25754,7 +25774,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final keptNote = _retainedNote([result]);
       if (keptNote.isNotEmpty && !_notices.isClosed) _notices.add(keptNote);
     } on StorageBusy {
-      // What this copy made goes again, under the check it ran under (kept if that is gone).
+      // Before the page was published, what this copy made goes again, under the check it ran
+      // under (kept if that is gone). Once it is published its attachments stay: the page refers to them.
+      if (pagePublished) {
+        throw const NotebookException(
+          "The copy was saved, but the folder is busy, so it couldn't be checked. Open the copy to see it.",
+          needsAction: true,
+        );
+      }
       await removeCreated(result);
       final keptNote = _retainedNote([result]);
       throw NotebookException(
