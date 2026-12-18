@@ -12347,13 +12347,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final seen = <String>{page.id};
     var parent = page.meta.parentId;
     try {
-      final st = _storeOf(loc);
       while (parent != null) {
         // A loop ends at the first repeat, as the page tree and the server end it.
         if (!seen.add(parent)) break;
         // Not a page id: no such page, and no path is built from it.
         if (!_pageIdShape.hasMatch(parent)) break;
         final at = parent;
+        // The page's own place: the standalone folders share one tree, so a
+        // standalone parent may be in another folder; a binder's pages stay in
+        // their binder. A parent the app knows in no place ends the chain.
+        final parentLoc = _loc[at];
+        if (parentLoc == null || (parentLoc != loc && !(_isStandaloneLoc(loc) && _isStandaloneLoc(parentLoc)))) break;
+        final st = _storeOf(parentLoc);
         final String parentText;
         try {
           parentText = await _stewardPageRead(() => st.readText(at));

@@ -5560,6 +5560,30 @@ void main() {
       });
     }
 
+    // Codex 2026-12-17 R-1: the saved parent is a standalone page in another
+    // standalone folder (the standalone folders share one tree): it is read from
+    // its own folder, and its restriction applies.
+    test('closed page whose saved parent is a standalone page in another folder that disallows the box type: not writable, nothing decoded, file untouched', () async {
+      final t = await page(true);
+      final second = await Directory('${root.path}/second').create();
+      final loc = await t.nb.addStandaloneFolder(second.path);
+      final parent = await t.nb.createPage(folderPath: loc);
+      await t.nb.flush();
+      final parentFile = File('${second.path}/$parent.canvas');
+      expect(parentFile.existsSync(), isTrue, reason: 'the parent is in the other folder');
+      final pd = readPage(parentFile.readAsStringSync());
+      parentFile.writeAsStringSync(writePage(pd.withMeta(pd.meta.withBoxType('test.ai', false))));
+      final read = savedRevision(t.a);
+      syncMeta(t.a, (m) => m.withParent(parent));
+      final bytes = fileOf(t.a).readAsBytesSync();
+      _Codec.decodes = 0;
+      final r = await append(t.nb, t.code, expect: read);
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, AiLinkCode.notWritable, reason: r.message);
+      expect(_Codec.decodes, 0);
+      expect(fileOf(t.a).readAsBytesSync(), bytes);
+    });
+
     // Test 5b: the binder's file disallows the box type; the in-memory binder
     // does not know yet.
     test('closed page in a binder: the binder file disallows the box type: not writable, nothing decoded, file untouched', () async {
