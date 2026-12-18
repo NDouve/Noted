@@ -771,16 +771,20 @@ foreach ($name in 'mcp-install.ps1') {
 
     # R-1 (N4): once a copy is the installed one it is held without DELETE
     # access, so a session can start it while the sweep runs.
-    It 'lets the installed copy start while the sweep runs (R-1)' {
-      Invoke-Install $script:v1 '0.1.0' | Out-Null
-      $script:started = $null
+    It 'holds the installed copy without DELETE access while the sweep runs, for a swap, a first install and a restore (R-1)' {
+      # A program that opens the file the way a Dart server opens its own (read, sharing read and write but not delete) fails while a DELETE-access handle is open.
+      $script:opened = @()
       $script:InstallHook = { param($s)
-        if ($s -eq 'sweep') { $script:started = Start-Running $script:stable }
+        if ($s -eq 'sweep') {
+          try { [IO.File]::Open($script:stable, 'Open', 'Read', ([IO.FileShare]'ReadWrite')).Dispose(); $script:opened += 'ok' } catch { $script:opened += 'refused' }
+        }
       }
+      Invoke-Install $script:v1 '0.1.0' | Out-Null
+      Invoke-Install $script:v2 '0.2.0' | Out-Null
+      New-Aside $script:stable
       Invoke-Install $script:v2 '0.2.0' | Out-Null
       $script:InstallHook = $null
-      $script:started | Should Not BeNullOrEmpty
-      $script:started.HasExited | Should Be $false
+      ($script:opened -join ',') | Should Be 'ok,ok,ok'
     }
 
     # Test 18 (N5): the old copy's hold is released before the sweep, so the sweep
