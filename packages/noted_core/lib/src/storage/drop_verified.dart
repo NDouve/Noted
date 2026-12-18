@@ -61,17 +61,23 @@ Future<DropResult> dropVerified(
   Future<void> Function(String path)? beforeFinalCheck,
   Future<void> Function(String path)? afterFinalRead,
   bool late = true,
+  bool Function()? stillAllowed,
 }) async {
   final drop = File(dropPath);
+  // [stillAllowed] (the caller's coordination check) is asked synchronously
+  // right before each rename and before the unlink: a no keeps the file where
+  // it is, as a failed rename does.
+  final denied = FileSystemException('the drop was refused', aside.path);
   // V1. Rename to a fresh name only this call knows.
   try {
     if (beforeRename != null) await beforeRename(aside.path);
     for (var attempt = 1;; attempt++) {
       try {
+        if (stillAllowed != null && !stillAllowed()) throw denied;
         await aside.rename(dropPath);
         break;
       } on FileSystemException catch (e) {
-        if (isNotFoundError(e) || attempt >= 4) rethrow;
+        if (isNotFoundError(e) || attempt >= 4 || identical(e, denied)) rethrow;
         await Future<void>.delayed(Duration(milliseconds: 25 * attempt));
       }
     }
@@ -131,6 +137,7 @@ Future<DropResult> dropVerified(
     keep = true;
   }
   if (!keep && stillRedundant != null && !stillRedundant()) keep = true;
+  if (!keep && stillAllowed != null && !stillAllowed()) keep = true;
   Object? failure;
   if (!keep) {
     try {

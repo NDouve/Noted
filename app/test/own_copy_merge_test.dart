@@ -61,6 +61,7 @@ class FailingStore extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     if (fail) {
       throw FileSystemException(
@@ -73,6 +74,7 @@ class FailingStore extends PageStore {
       page,
       expectedText,
       onPublishStamp: onPublishStamp,
+      expect: expect,
     );
   }
 }

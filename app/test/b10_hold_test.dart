@@ -60,6 +60,7 @@ class _Store extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     String? at,
     bool Function()? stillAllowed,
+    CoordinationCheck? expect,
   }) async {
     if (failNew.contains(page.id)) {
       throw const FileSystemException('destination gone');
@@ -71,6 +72,7 @@ class _Store extends PageStore {
       onPublishStamp: onPublishStamp,
       at: at,
       stillAllowed: stillAllowed,
+      expect: expect,
     );
   }
 
@@ -86,6 +88,7 @@ class _Store extends PageStore {
     Future<void> Function(String path)? beforeAsideDelete,
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
+    CoordinationCheck? expect,
   }) {
     onDelete?.call(pageId);
     if (failDelete.contains(pageId)) {
@@ -101,6 +104,7 @@ class _Store extends PageStore {
       beforeAsideDelete: beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
+      expect: expect,
     );
   }
 }

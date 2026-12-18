@@ -68,10 +68,11 @@ class _StallStore extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     final s = stall;
     if (s != null) await s.future;
-    return super.publishAtIfUnchanged(path, page, expectedText, onPublishStamp: onPublishStamp);
+    return super.publishAtIfUnchanged(path, page, expectedText, onPublishStamp: onPublishStamp, expect: expect);
   }
 
   @override
@@ -88,10 +89,11 @@ class _StallStore extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     final s = stall;
     if (s != null) await s.future;
-    return super.saveIfUnchanged(page, expectedText, onPublishStamp: onPublishStamp);
+    return super.saveIfUnchanged(page, expectedText, onPublishStamp: onPublishStamp, expect: expect);
   }
 }
 

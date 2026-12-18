@@ -27,10 +27,10 @@ class _FlakyStore extends PageStore {
   Completer<void>? hangOn;
 
   @override
-  Future<List<PageEntry>> scan({bool createFolder = true, bool sweep = true, bool stamps = false, void Function(String path)? afterFileRead, Map<String, String> registered = const {}}) async {
+  Future<List<PageEntry>> scan({bool createFolder = true, bool sweep = true, bool stamps = false, void Function(String path)? afterFileRead, Map<String, String> registered = const {}, CoordinationCheck? expect, bool Function()? stillAllowed,}) async {
     if (failWith case final e?) throw e;
     if (hangOn case final h?) await h.future;
-    return super.scan(createFolder: createFolder, sweep: sweep, stamps: stamps, afterFileRead: afterFileRead, registered: registered);
+    return super.scan(createFolder: createFolder, sweep: sweep, stamps: stamps, afterFileRead: afterFileRead, registered: registered, expect: expect, stillAllowed: stillAllowed);
   }
 }
 
