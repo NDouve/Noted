@@ -12378,6 +12378,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // of their coming reading.
   final Map<String, TrackerBinderState> _trackerBinders = {};
   final Map<String, Timer> _trackerRefreshTimers = {};
+
+  /// A seam for tests: called with a step's name between two writes of a filing
+  /// or a create; it may throw to stop there.
+  @visibleForTesting
+  void Function(String step)? inboxSeamForTest;
+
+  /// Where Create Inbox.md draws its temp's random name from (a test seeds it).
+  @visibleForTesting
+  Random inboxRandom = Random.secure();
   // The holders of each flow box's records that its view listens to, by box id.
   final Map<String, TrackerRecords> _trackerHolders = {};
   // The number each reading of a binder takes (issued), and the newest one that
