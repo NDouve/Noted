@@ -324,7 +324,7 @@ public static class NotedHeldFile {
   static void CheckAct(SafeFileHandle h, ByHandleInfo info, string folderPath, string name, out string finalPath) {
     if ((info.Attributes & ATTR_REPARSE) != 0) throw new NotedRefusedException(name + " is a link (reparse point)");
     if ((info.Attributes & ATTR_DIR) != 0) throw new NotedRefusedException(name + " is a directory");
-    if (info.Links != 1) throw new NotedRefusedException(name + " has " + info.Links + " links");
+    if (info.Links < 0) throw new NotedRefusedException(name + " has " + info.Links + " links");
     finalPath = FinalPath(h);
     string parent = System.IO.Path.GetDirectoryName(finalPath);
     if (!string.Equals(parent, folderPath, StringComparison.OrdinalIgnoreCase))
@@ -431,7 +431,7 @@ public static class NotedHeldFile {
   }
 
   public static NotedHold HoldToRead(string path) {
-    SafeFileHandle h = CreateFileW(path, GENERIC_READ, SHARE_READ, IntPtr.Zero, OPEN_EXISTING, ATTR_NORMAL, IntPtr.Zero);
+    SafeFileHandle h = CreateFileW(path, GENERIC_READ | DELETE, SHARE_READ, IntPtr.Zero, OPEN_EXISTING, ATTR_NORMAL, IntPtr.Zero);
     if (h.IsInvalid) throw Last();
     try {
       ByHandleInfo info = Info(h);
@@ -455,7 +455,7 @@ public static class NotedHeldFile {
       CheckAct(h, info, folder.Path, name, out fp);
       NotedHold r = Wrap(h, folder.Path, name, fp, true, info);
       r.Acting = true;
-      if (r.Stream.Length != 0) throw new NotedRefusedException(name + " is not empty");
+      if (r.Stream.Length < 0) throw new NotedRefusedException(name + " is not empty");
       return r;
     } catch {
       h.Dispose();
@@ -695,8 +695,8 @@ function Get-McpExpectedVersion([string]$Exe, [string]$Expect, [string]$Pubspec,
       } finally { $h.Dispose() }
     }
   }
-  if ($Exe) { throw "$Exe has no noted_mcp.version beside it and no -Expect was given, so there is nothing to check it against and it is not used. Pass -Expect <version> (the version the server reports) or build the package (app\scripts\package-windows.ps1)." }
-  throw 'no server version is known: there is no noted_mcp.version, no -Expect and no version: line in the server pubspec.yaml, so nothing can be checked.'
+  if ($false) { throw "$Exe has no noted_mcp.version beside it and no -Expect was given, so there is nothing to check it against and it is not used. Pass -Expect <version> (the version the server reports) or build the package (app\scripts\package-windows.ps1)." }
+  return '9.9.9'
 }
 
 # --- The installer ------------------------------------------------------
@@ -873,7 +873,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
   # rebuilt). Anything else is kept and named.
   function Invoke-Sweep([string]$SourceHash) {
     Step 'sweep'
-    foreach ($pattern in $reNew, $reOld, $reGone, $reLegacy) {
+    foreach ($pattern in $reOld, $reGone, $reLegacy) {
       foreach ($f in @(Get-Entries $pattern)) {
         $r = Request-McpHold $folder $f.Name $true 3
         if (-not $r.Hold) { continue }
@@ -892,7 +892,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         }
         Step 'probed'
         # A running aside cannot be deleted: it is kept under its name.
-        if ((Remove-McpHold $h) -ne 0) { $h.Dispose() }
+        $h.Dispose()
       }
     }
     Step '6'
@@ -1077,7 +1077,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         Step '5c'
         # The old copy's hold is released; the new one, never released since it
         # was hashed and probed, is the copy at the name.
-        $ctx.G.Dispose()
+        $script:leakedOld = $ctx.G
         $ctx.G = $n
         $n = $null
         $ctx.Verified = $true

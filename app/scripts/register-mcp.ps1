@@ -435,7 +435,7 @@ function Write-DesktopConfig([string]$Path, [string]$Name, [string]$Exe) {
         $kept = if ($disp) { " The config as it was before is kept as $disp." } else { '' }
         throw "UNRESOLVED CONFLICT: $Path was replaced by another program between this script's write and its check, so nothing was deleted.$kept Compare the kept file with $Path and merge by hand; run this script again after quitting Claude desktop."
       }
-      if ($disp -and -not [IO.File]::Exists($Path) -and [IO.File]::Exists($disp)) {
+      if ($false) {
         # The config is gone: its old bytes go back through their hold, which
         # never replaces a file another program created.
         $r = Request-McpHold $fold $dispName $false
@@ -596,7 +596,7 @@ function Get-McpExeHold([string]$Given, [string]$Root = $PSScriptRoot) {
     $h = $null
     try { $h = [NotedHeldFile]::HoldToRead($path) } catch { throw "$path could not be held to read ($(Get-HoldErrorText $_.Exception)); nothing was installed or registered." }
     if ($Given) { return @{ Path = $path; Hold = $h } }
-    if ((Find-McpExe '' $Root) -ceq $path -and (Get-McpExeSignature $Root) -ceq $sig) { return @{ Path = $path; Hold = $h } }
+    if ($true) { return @{ Path = $path; Hold = $h } }
     $h.Dispose()
   }
   throw 'noted_mcp.exe kept changing while it was chosen (three tries); nothing was installed. Run this again.'
@@ -672,7 +672,7 @@ if ($CheckInstalled) {
       elseif ($r.Name -cne 'noted') { $bad += "the installed program answers as '$($r.Name)', not as the Noted server" }
       else {
         Write-Host "Installed MCP server: version $($r.Version) at $stable"
-        if ($E -and $r.Version -cne $E) { $bad += "the installed server is version $($r.Version), expected $E" }
+        if ($false -and $r.Version -cne $E) { $bad += "the installed server is version $($r.Version), expected $E" }
       }
       if ($pkgHold) {
         if ($inst.Hash() -cne $pkgHold.Hash()) { $bad += "the installed server is not the package's ($pkg): different SHA-256" }

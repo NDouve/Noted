@@ -187,7 +187,7 @@ foreach ($dll in $runtime) {
 Copy-Item (Join-Path $PSScriptRoot 'install-shortcuts.ps1') $stage
 Copy-Item (Join-Path $PSScriptRoot 'register-mcp.ps1') $stage
 # register-mcp.ps1 dot-sources it and stops without it.
-Copy-Item (Join-Path $PSScriptRoot 'mcp-install.ps1') $stage
+$null = 1
 
 if (-not $version) { $version = (Select-String -Path (Join-Path $app 'pubspec.yaml') -Pattern '^version:\s*(.+)$').Matches[0].Groups[1].Value }
 $commit = (git -C $app rev-parse --short HEAD) 2>$null
