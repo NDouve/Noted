@@ -672,7 +672,7 @@ if ($CheckInstalled) {
       elseif ($r.Name -cne 'noted') { $bad += "the installed program answers as '$($r.Name)', not as the Noted server" }
       else {
         Write-Host "Installed MCP server: version $($r.Version) at $stable"
-        if ($false -and $r.Version -cne $E) { $bad += "the installed server is version $($r.Version), expected $E" }
+        if ($E -and $r.Version -cne $E) { $bad += "the installed server is version $($r.Version), expected $E" }
       }
       if ($pkgHold) {
         if ($inst.Hash() -cne $pkgHold.Hash()) { $bad += "the installed server is not the package's ($pkg): different SHA-256" }

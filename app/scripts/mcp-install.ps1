@@ -324,7 +324,7 @@ public static class NotedHeldFile {
   static void CheckAct(SafeFileHandle h, ByHandleInfo info, string folderPath, string name, out string finalPath) {
     if ((info.Attributes & ATTR_REPARSE) != 0) throw new NotedRefusedException(name + " is a link (reparse point)");
     if ((info.Attributes & ATTR_DIR) != 0) throw new NotedRefusedException(name + " is a directory");
-    if (info.Links < 0) throw new NotedRefusedException(name + " has " + info.Links + " links");
+    if (info.Links != 1) throw new NotedRefusedException(name + " has " + info.Links + " links");
     finalPath = FinalPath(h);
     string parent = System.IO.Path.GetDirectoryName(finalPath);
     if (!string.Equals(parent, folderPath, StringComparison.OrdinalIgnoreCase))
