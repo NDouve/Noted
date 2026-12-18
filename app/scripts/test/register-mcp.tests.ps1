@@ -87,7 +87,7 @@ foreach ($name in 'mcp-install.ps1') {
     AfterEach {
       $script:InstallHook = $null
       $script:RenameHook = $null
-      if ('NotedHeldFile' -as [type]) { [NotedHeldFile]::ForceClassicDelete = $false }
+      if ('NotedHeldFile' -as [type]) { [NotedHeldFile]::ForceClassicDelete = $false; [NotedHeldFile]::ReopenHook = $null }
       foreach ($h in @($global:TestHeld)) { try { $h.Dispose() } catch { } }
       $global:TestHeld = @()
       foreach ($p in @($script:procs)) { Stop-ScratchExe $p }
@@ -237,6 +237,95 @@ foreach ($name in 'mcp-install.ps1') {
       Invoke-Install $script:v2 '0.2.0' | Out-Null
       Test-SameFile $script:stable $script:v2 | Should Be $true
       Get-Leftover | Should BeNullOrEmpty
+    }
+
+    # VR-1: the file at the name is substituted while the hold is reopened
+    # without DELETE access: the install stops, deletes nothing, registers nothing.
+    foreach ($case in @(@{ n = 'a swap'; first = $false }, @{ n = 'a first install'; first = $true })) {
+      It "stops before the sweep and the registration when the copy is substituted while its hold is reopened, in $($case.n) (VR-1)" {
+        if (-not $case.first) { Invoke-Install $script:v1 '0.1.0' | Out-Null }
+        $sub = Join-Path $script:root 'sub\noted_mcp.exe'
+        New-FakeMcpServer $sub '0.2.0' 'substitute'
+        $script:swapped = 0
+        [NotedHeldFile]::ReopenHook = [Action[string,bool]]{ param($p, $a)
+          if (-not $a -and $script:swapped -eq 0 -and $p -like '*\noted_mcp.exe') {
+            $script:swapped = 1
+            [IO.File]::Delete($p)
+            [IO.File]::Copy($sub, $p)
+          }
+        }
+        $st = @{ Hold = $true }
+        $out = Install-McpServer $script:v2 $script:local -ExpectVersion '0.2.0' -ProbeRoot $script:probe -ProbeTimeout 3 -Status $st 6>&1
+        [NotedHeldFile]::ReopenHook = $null
+        $script:swapped | Should Be 1
+        Get-Returned $out | Should BeNullOrEmpty
+        $st.Guard | Should BeNullOrEmpty
+        Get-Said $out | Should Match 'could not be held again after it was put there'
+        Test-SameFile $script:stable $sub | Should Be $true
+        # Nothing was swept: the previous copy (swap) is still beside it.
+        if (-not $case.first) {
+          $old = Get-Mcp 'noted_mcp.old-*.exe'
+          $old.Count | Should Be 1
+          Test-SameFile $old[0].FullName $script:v1 | Should Be $true
+        }
+      }
+    }
+
+    # VR-2: a restore command is printed only for an old copy that answers as the server.
+    It 'prints no restore command for a damaged old copy when another program took the name (VR-2)' {
+      Invoke-Install $script:v1 '0.1.0' | Out-Null
+      [IO.File]::WriteAllText($script:stable, 'damaged old copy')
+      $script:InstallHook = { param($s) if ($s -eq '5b') { [IO.File]::WriteAllText($script:stable, 'someone else') } }
+      $out = Invoke-Install $script:v2 '0.2.0'
+      $script:InstallHook = $null
+      Get-Returned $out | Should BeNullOrEmpty
+      Get-Said $out | Should Match 'does not answer as the Noted server'
+      Get-Said $out | Should Not Match 'Move-Item'
+      [IO.File]::ReadAllText($script:stable) | Should Be 'someone else'
+      (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 1
+    }
+
+    It 'prints no restore command for a damaged old copy that cannot be put back (VR-2)' {
+      Invoke-Install $script:v1 '0.1.0' | Out-Null
+      [IO.File]::WriteAllText($script:stable, 'damaged old copy')
+      $script:RenameHook = { param($h, $n) if ($n -eq 'noted_mcp.exe') { 5 } }
+      $out = Invoke-Install $script:v2 '0.2.0'
+      $script:RenameHook = $null
+      Get-Returned $out | Should BeNullOrEmpty
+      Get-Said $out | Should Match 'does not answer as the Noted server'
+      Get-Said $out | Should Not Match 'Move-Item'
+      (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 1
+    }
+
+    # V-5 (reviewer 3): an early return hands the copy over like any other.
+    It 'hands the kept copy over when another install holds the lock, and the copy cannot be moved (V-5)' {
+      Invoke-Install $script:v1 '0.1.0' | Out-Null
+      $lockFile = Join-Path $script:mcp 'noted_mcp.install.lock'
+      [IO.File]::WriteAllBytes($lockFile, [byte[]]@())
+      Hold-File $lockFile 'None' | Out-Null
+      $st = @{ Hold = $true }
+      $out = Install-McpServer $script:v1 $script:local -ExpectVersion '0.1.0' -LockWait 1 -ProbeRoot $script:probe -ProbeTimeout 3 -Status $st 6>&1
+      Release-Held
+      Get-Said $out | Should Match 'Another install'
+      Get-Returned $out | Should Be $script:stable
+      $st.Guard | Should Not BeNullOrEmpty
+      { [IO.File]::Move($script:stable, "$($script:stable).moved") } | Should Throw
+      $st.Guard.Dispose()
+    }
+
+    # R-1 (reviewer 4): the restore window.
+    It 'holds a restored copy without DELETE access while the new copy is probed (R-1, restore)' {
+      Invoke-Install $script:v1 '0.1.0' | Out-Null
+      New-Aside $script:stable
+      $script:opened = @()
+      $script:InstallHook = { param($s)
+        if ($s -eq '1') {
+          try { [IO.File]::Open($script:stable, 'Open', 'Read', ([IO.FileShare]'ReadWrite')).Dispose(); $script:opened += 'ok' } catch { $script:opened += 'refused' }
+        }
+      }
+      Invoke-Install $script:v1 '0.1.0' | Out-Null
+      $script:InstallHook = $null
+      ($script:opened -join ',') | Should Be 'ok'
     }
 
     It 'keeps a file another program put at the name before the new copy was moved in' {
@@ -1223,6 +1312,14 @@ Describe 'register-mcp.ps1' {
     $out | Should Match '-NoCopy: .* is registered in place'
     Get-PrintedCommand $out | Should Be (Resolve-Path $script:release).Path
     Test-Path (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') | Should Be $false
+  }
+
+  # R-3: a bare or relative -Exe is relative to PowerShell's location.
+  It 'resolves a bare -Exe against the current location' {
+    New-FakeMcpServer $script:release '0.3.0' 'x'
+    Push-Location (Split-Path -Parent $script:release)
+    try { $out = Run-Register @{ NoCopy = $true; Exe = 'noted_mcp.exe'; Expect = '0.3.0' } } finally { Pop-Location }
+    Get-PrintedCommand $out | Should Be (Resolve-Path $script:release).Path
   }
 
   It 'refuses an unchecked exe with -NoCopy when there is a LOCALAPPDATA: the pubspec version applies to an exe it found (N1, N5)' {
@@ -2905,10 +3002,10 @@ Describe 'a file that is not a program image is never started' {
     $r.Error | Should Match 'PE32\+'
   }
   # R-2: a copy cut short is refused without starting.
-  foreach ($case in @(@{ n = 'half of its length'; keep = 0.5 }, @{ n = 'its last 100 bytes missing'; drop = 100 }, @{ n = 'only its headers and a little more'; keep = 0.02 })) {
+  foreach ($case in @(@{ n = 'half of its length'; keep = 0.5 }, @{ n = 'its last 100 bytes missing'; drop = 100 }, @{ n = 'just past its section table, inside the section data'; pastTable = 16 })) {
     It "refuses a real image cut to $($case.n)" {
       $all = [IO.File]::ReadAllBytes($script:good)
-      $n = if ($case.keep) { [int]($all.Length * $case.keep) } else { $all.Length - $case.drop }
+      $n = if ($case.pastTable) { $pe = [BitConverter]::ToInt32($all, 0x3C); $pe + 24 + [BitConverter]::ToUInt16($all, $pe + 20) + 40 * [BitConverter]::ToUInt16($all, $pe + 6) + $case.pastTable } elseif ($case.keep) { [int]($all.Length * $case.keep) } else { $all.Length - $case.drop }
       $cut = New-Planted ($all[0..($n - 1)])
       $r = Test-RunnableImage $cut
       $r.Ok | Should Be $false

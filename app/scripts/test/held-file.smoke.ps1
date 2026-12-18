@@ -35,6 +35,19 @@ function Get-Code([string]$Action, [string]$Path) {
   } catch { $c = Get-HoldErrorCode $_.Exception; if ($c -eq 0) { -2 } else { $c } }
 }
 
+# 'answered' only for a line that has serverInfo naming noted; a closed output
+# (null line), a timeout or any other answer is described.
+function Get-InitializeAnswer([Diagnostics.Process]$P) {
+  $task = $P.StandardOutput.ReadLineAsync()
+  if (-not $task.Wait(15000)) { return 'no answer' }
+  $line = $task.Result
+  if (-not $line) { return 'the server closed its output without answering' }
+  try { $info = ($line | ConvertFrom-Json).result.serverInfo } catch { return 'the answer is not JSON' }
+  if (-not $info) { return 'the answer has no serverInfo' }
+  if ([string]$info.name -cne 'noted') { return "the answer names '$($info.name)'" }
+  'answered'
+}
+
 function Test-ServerStarts([string]$Exe, [string]$Empty) {
   [void][IO.Directory]::CreateDirectory($Empty)
   $psi = New-Object Diagnostics.ProcessStartInfo
@@ -51,7 +64,7 @@ function Test-ServerStarts([string]$Exe, [string]$Empty) {
   try {
     $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}')
     $p.StandardInput.Flush()
-    if ($p.StandardOutput.ReadLineAsync().Wait(15000)) { 'answered' } else { 'no answer' }
+    Get-InitializeAnswer $p
   } finally {
     try { $p.StandardInput.Close() } catch { }
     if (-not $p.WaitForExit(5000)) { try { $p.Kill() } catch { } }
@@ -89,8 +102,6 @@ try {
         $r = Get-McpServerVersion $s.Path (Join-Path $root 'probe1') 15
         Expect ($r.Ok -and $r.Name -ceq 'noted') "a server answers while it is held ($($r.Error))"
         Expect ((Rename-McpHold $s 'noted_mcp.exe' $re) -eq 0) 'a rename through the hold of a server works'
-        $r = Get-McpServerVersion $s.Path (Join-Path $root 'probe2') 15
-        # After the rename the hold has DELETE access, which a Dart server's own open refuses.
         [NotedHeldFile]::ReleaseDelete($s)
         $r = Get-McpServerVersion $s.Path (Join-Path $root 'probe3') 15
         Expect ($r.Ok -and $r.Name -ceq 'noted') "a server answers while it is held for registration ($($r.Error))"
@@ -115,9 +126,8 @@ try {
       try {
         $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}')
         $p.StandardInput.Flush()
-        $line = $null
-        if ($p.StandardOutput.ReadLineAsync().Wait(15000)) { $line = 'answered' }
-        Expect ($line -eq 'answered') 'a running server answered initialize'
+        $line = Get-InitializeAnswer $p
+        Expect ($line -eq 'answered') "a running server answered initialize ($line)"
         $rh = [NotedHeldFile]::HoldToAct($f, $run, $true)
         try {
           $aside = 'noted_mcp.old-' + ('d' * 32) + '.exe'

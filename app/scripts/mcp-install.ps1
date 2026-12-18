@@ -338,12 +338,16 @@ public static class NotedHeldFile {
   // program could rename it away or put other bytes in its place. On a failure
   // to open, the file is reopened as it was held, if it can be, and the error is
   // thrown; a hold that cannot be recovered is closed (IsDisposed).
+  // Tests only: called after the handle was closed and before the file is
+  // opened again, with the path and whether DELETE access is asked for.
+  public static Action<string, bool> ReopenHook;
   static void Reopen(NotedHold h, bool acting) {
     string want = h.LastHash != null ? h.LastHash : h.Hash();
     string path = h.Folder + "\\" + h.Name;
     h.Stream.Dispose();
     h.Stream = null;
     h.Handle = null;
+    if (ReopenHook != null) ReopenHook(path, acting);
     SafeFileHandle n = CreateFileW(path, acting ? (GENERIC_READ | DELETE) : GENERIC_READ, SHARE_READ, IntPtr.Zero, OPEN_EXISTING, FLAG_REPARSE, IntPtr.Zero);
     int err = 0;
     bool fell = false;
