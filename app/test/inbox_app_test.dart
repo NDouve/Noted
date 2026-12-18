@@ -851,10 +851,19 @@ void main() {
       expect((await refresh()).items, isEmpty);
     }
 
-    test('page deleted at the seam (Delete target page): no record is written and the entry stays open', () async {
-      await fileDuring(() => pageFile(pageId).deleteSync(), elsewhere: true);
+    test('page deleted at the seam (Delete target page): no record, the entry shows open; Undo returns the page with its box, the entry is still open and filing again completes', () async {
+      List<int>? kept;
+      await fileDuring(() {
+        kept = pageFile(pageId).readAsBytesSync();
+        pageFile(pageId).deleteSync();
+      }, elsewhere: true);
       expect(state().record(h), isNull);
       expect((await item(h)).openCount, 1);
+      pageFile(pageId).writeAsBytesSync(kept!);
+      await nb.checkFolders();
+      expect(boxesOf(h), 1, reason: 'the box came back with the page');
+      expect((await item(h)).openCount, 1, reason: 'box, no record');
+      await thenFileAgainOnce();
     });
 
     test('page renamed, moved in the tree or opened elsewhere (Rename page, Move page in tree, Open binder/page): the filing holds', () async {
@@ -877,6 +886,7 @@ void main() {
       expect(state().record(h), isNull);
       expect((await item(h)).openCount, 1);
       expect(Binder.parse(binderFile(b2).readAsStringSync()).inboxState.entries, isEmpty);
+      expect(File('${other.path}$sep$pageId.canvas').readAsStringSync(), contains(inboxEntryId(h)), reason: 'the box travels with the page');
     });
 
     test('binder folder renamed at the seam: the box is written, the job ends without an error that loses it', () async {
@@ -932,6 +942,96 @@ void main() {
       await nb.load();
       expect((await refresh()).items.single.hash, h);
       await thenFileAgainOnce();
+    });
+  });
+
+  group('what Inbox.md can be on disk', () {
+    test('a stub-only .Inbox.md.icloud: the download is asked, no Create; the refresh signature sees the stub appear', () async {
+      expect((await refresh()).canCreate, isTrue);
+      File('$binderPath$sep.Inbox.md.icloud').writeAsBytesSync([0]);
+      final asked = <String>[];
+      nb.askDownload = (p) async {
+        asked.add(p);
+        return null;
+      };
+      final d = await nb.refreshInbox(binderPath, onlyIfChanged: true);
+      expect(d.notice, 'Inbox.md is still downloading');
+      expect(d.canCreate, isFalse);
+      expect(asked, isNotEmpty);
+      nb.askDownload = null;
+    });
+
+    test('a symlink Inbox.md is "not a regular file": never read, never followed, no Create', () async {
+      final target = File('${root.path}${sep}elsewhere.md')..writeAsStringSync('$inboxHeaderLine\n\n${entry('2026-12-15T09:00:00Z', 'A', 'x')}');
+      try {
+        Link(inboxFile().path).createSync(target.path);
+      } on FileSystemException {
+        markTestSkipped('symbolic links can\'t be made here');
+        return;
+      }
+      final seen = <String>[];
+      storedReadObserver = seen.add;
+      final d = await refresh();
+      expect(d.items, isEmpty);
+      expect(d.notice, "Inbox.md isn't a regular file, so Noted doesn't read it.");
+      expect(d.canCreate, isFalse);
+      expect(seen.where((p) => p == inboxFile().path || p == target.path), isEmpty);
+    });
+
+    test('an oversized Inbox.md is not read and not offered for Create', () async {
+      final f = inboxFile().openSync(mode: FileMode.write);
+      f.writeStringSync('$inboxHeaderLine\n\n');
+      f.truncateSync(inboxFileMaxBytes + 1);
+      f.closeSync();
+      final seen = <String>[];
+      storedReadObserver = seen.add;
+      final d = await refresh();
+      expect(d.items, isEmpty);
+      expect(d.notice, inboxTooLargeText(17));
+      expect(d.canCreate, isFalse);
+      expect(seen.where((p) => p == inboxFile().path), isEmpty);
+    });
+
+    test('a pull-only folder with no Inbox.md: "isn\'t synced to this device yet.", no Create', () async {
+      nb.dispose();
+      nb = await make(data, readOnlyRoots: [binderPath]);
+      await nb.load();
+      final d = await refresh();
+      expect(d.notice, "Inbox.md isn't synced to this device yet.");
+      expect(d.canCreate, isFalse);
+      await expectLater(nb.inboxCreateFile(binderPath), throwsA(isA<NotebookException>()));
+      expect(inboxFile().existsSync(), isFalse);
+    });
+
+    test('a recorded filing whose page file was removed outside Noted is absent at once: the entry is open with "Its filed box is gone"', () async {
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+      outsideAppend(text);
+      final h = hashOf(text);
+      await refresh();
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      await nb.open((await nb.createPage(binderPath: binderPath)));
+      await nb.flush();
+      pageFile(pageId).deleteSync();
+      final i = await item(h);
+      expect(i.boxGone, isTrue);
+      expect(i.openCount, 1);
+    });
+
+    test('a recorded filing whose page moved to another binder: shown open, the box travels', () async {
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+      outsideAppend(text);
+      final h = hashOf(text);
+      await refresh();
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      await nb.open((await nb.createPage(binderPath: binderPath)));
+      await nb.flush();
+      final other = await Directory('${root.path}/Other2').create();
+      await nb.addBinder(other.path);
+      pageFile(pageId).copySync('${other.path}$sep$pageId.canvas');
+      pageFile(pageId).deleteSync();
+      await nb.checkFolders();
+      expect((await item(h)).boxGone, isTrue);
+      expect(File('${other.path}$sep$pageId.canvas').readAsStringSync(), contains(inboxEntryId(h)));
     });
   });
 }
