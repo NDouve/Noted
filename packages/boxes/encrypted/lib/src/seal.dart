@@ -252,3 +252,21 @@ Future<List<int>> deriveKekBytes(DeriveRequest r) async {
   final key = await algorithm.deriveKey(secretKey: SecretKeyData(r.passphrase), nonce: r.salt);
   return key.extractBytes();
 }
+
+/// Whether the system clipboard can hold [text] whole: no U+0000 (it ends a
+/// Windows clipboard text) and no lone surrogate (it becomes U+FFFD on the
+/// platform channel).
+bool textHeldWhole(String text) {
+  final units = text.codeUnits;
+  for (var i = 0; i < units.length; i++) {
+    final u = units[i];
+    if (u == 0) return false;
+    if (u >= 0xD800 && u <= 0xDBFF) {
+      if (i + 1 >= units.length || units[i + 1] < 0xDC00 || units[i + 1] > 0xDFFF) return false;
+      i++;
+    } else if (u >= 0xDC00 && u <= 0xDFFF) {
+      return false;
+    }
+  }
+  return true;
+}

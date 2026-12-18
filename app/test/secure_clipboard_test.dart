@@ -326,7 +326,7 @@ void main() {
     // R-4 of the discovery review: a runner that can't read or hash the
     // clipboard text answers an error, never "not ours" (1). The copy stays
     // tracked and the next try, a lock or the quit, clears it.
-    testWidgets('an unreadable clipboard answers an error: the copy stays tracked, and a later try clears it', (t) async {
+    testWidgets('guard: an unreadable clipboard answers an error: the copy stays tracked, and a later try clears it', (t) async {
       install(t);
       final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 30));
       await c.copy('secret');
@@ -635,14 +635,16 @@ void main() {
       unawaited(copying);
     });
 
-    testWidgets('text with a U+0000 is never sent: the runner would keep only what precedes it (R-2)', (t) async {
+    for (final (what, bad) in [('a U+0000', 'first\u0000second'), ('a lone surrogate', 'first\ud800second')]) {
+    testWidgets('text with $what is never sent: the channel would lose or change part of it (R-2)', (t) async {
       install(t);
       final c = SecureClipboard(platform: ClipboardPlatform.windows);
-      expect(await c.copy('first\u0000second', origin: Object(), boxId: 'a'), isFalse);
+      expect(await c.copy(bad, origin: Object(), boxId: 'a', pageId: 'p'), isFalse);
       expect(native.where((m) => m.method == 'copy'), isEmpty);
       expect(c.live, isFalse);
       c.dispose();
     });
+    }
 
     testWidgets('guard: an error reply is an error, so a Cut deletes nothing', (t) async {
       install(t);

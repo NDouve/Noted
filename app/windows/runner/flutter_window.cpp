@@ -525,7 +525,7 @@ void FlutterWindow::HandleSecureClipboardCall(
         result->Success(EncodableValue(1));
         break;
       default:
-        result->Error("clipboard_busy", "The clipboard could not be opened.");
+        result->Error("clipboard_busy", "The clipboard could not be opened or read.");
     }
   } else {
     result->NotImplemented();

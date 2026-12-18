@@ -45,7 +45,7 @@ void main() {
     expect(copy.indexOf('identical(origin, _origin)'), lessThan(copy.indexOf('secureCopy(')));
     expect(copy, contains('origin: origin'));
     expect(copy, contains('boxId: widget.box.boxId'));
-    expect(copy, contains('pageId: _pageId'));
+    expect(copy, contains('pageId: page'));
   });
 
   test('a generation ends by cancelling its copies, closing its origin and firing its signal (R2)', () {

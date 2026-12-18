@@ -109,11 +109,12 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
 
   /// What reached the platform, with the origin and box id each came with.
   final List<Object?> copyOrigins = [];
+  final List<Object?> askOrigins = [];
   final List<String?> copyBoxIds = [];
   final List<String?> copyPageIds = [];
 
   /// The origin of each [cancelCopies] call (null: all) and the box id of each
-  /// [clearSecureCopy] call (null: all).
+  /// [clearBoxCopy] call (null: [clearSecureCopy], all).
   final List<Object?> cancelCalls = [];
   final List<String?> clearBoxIds = [];
   final List<String?> clearPageIds = [];
@@ -126,7 +127,8 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   @override
   Future<bool> secureCopy(String text, {Object? origin, String? boxId, String? pageId}) async {
     secureCopyAsks++;
-    final waiting = _FakeWaiting(origin, boxId);
+    askOrigins.add(origin);
+    final waiting = _FakeWaiting(origin, boxId, pageId);
     _waiting.add(waiting);
     if (secureCopyGate != null) await secureCopyGate!.future;
     _waiting.remove(waiting);
@@ -152,12 +154,22 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   }
 
   @override
-  void clearSecureCopy({String? boxId, String? pageId}) {
+  void clearBoxCopy({required String boxId, required String pageId}) {
     secureCopyClears++;
     clearBoxIds.add(boxId);
     clearPageIds.add(pageId);
     for (final w in _waiting) {
-      if (boxId == null || w.boxId == boxId) w.cancelled = true;
+      if (w.boxId == boxId && w.pageId == pageId) w.cancelled = true;
+    }
+  }
+
+  @override
+  void clearSecureCopy() {
+    secureCopyClears++;
+    clearBoxIds.add(null);
+    clearPageIds.add(null);
+    for (final w in _waiting) {
+      w.cancelled = true;
     }
   }
 
@@ -178,9 +190,10 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
 }
 
 class _FakeWaiting {
-  _FakeWaiting(this.origin, this.boxId);
+  _FakeWaiting(this.origin, this.boxId, this.pageId);
   final Object? origin;
   final String? boxId;
+  final String? pageId;
   bool cancelled = false;
 }
 

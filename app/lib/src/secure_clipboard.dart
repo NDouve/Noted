@@ -7,7 +7,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:noted_box_encrypted/noted_box_encrypted.dart' show textDigest;
+import 'package:noted_box_encrypted/noted_box_encrypted.dart' show textDigest, textHeldWhole;
 import 'package:noted_canvas/noted_canvas.dart' show NotedMetrics, NotedTypography;
 
 /// Where the secure clipboard runs: each platform marks and recognizes its copy
@@ -125,8 +125,8 @@ class SecureClipboard extends ChangeNotifier {
   Future<bool> copy(String text, {Object? origin, String? boxId, String? pageId}) {
     if (platform == ClipboardPlatform.web || platform == ClipboardPlatform.linux) return Future.value(false);
     // A U+0000 ends a Windows clipboard text: the copy would lose what follows
-    // it, and a native check would hash only the part before it (R-2).
-    if (text.contains('\u0000')) return Future.value(false);
+    // it, and a lone surrogate becomes U+FFFD on the channel (R-2).
+    if (!textHeldWhole(text)) return Future.value(false);
     // The queued action holds the text only through this holder, so a lock can
     // empty it while the copy waits for its turn.
     final waiting = _Waiting(text, origin, boxId, pageId);

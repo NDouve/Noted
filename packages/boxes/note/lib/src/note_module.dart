@@ -1194,8 +1194,9 @@ KeyEventResult _copyTo(
   // An empty selected text is never a copy, so a Cut of it deletes nothing.
   if (text.isEmpty) return KeyEventResult.handled;
   // Text the system clipboard can't hold whole (a U+0000 ends a Windows
-  // clipboard text) is never copied, so a Cut of it deletes nothing either.
-  if (text.contains('\u0000')) {
+  // clipboard text, a lone surrogate becomes U+FFFD) is never copied, so a Cut of
+  // it deletes nothing either.
+  if (!_heldWhole(text)) {
     if (editor is NoteEditorState) editor.options?.textRefused?.call();
     return KeyEventResult.handled;
   }
@@ -1284,3 +1285,21 @@ List<CharacterShortcutEvent> _characterShortcuts(ColorScheme scheme, bool privat
     if (e.key != slashCommand.key) e,
   noteSlashCommandWith(noteSelectionMenuStyle(scheme), images: !privateInput),
 ];
+
+/// Whether the system clipboard can hold [text] whole: no U+0000 (it ends a
+/// Windows clipboard text) and no lone surrogate (it becomes U+FFFD on the
+/// platform channel).
+bool _heldWhole(String text) {
+  final units = text.codeUnits;
+  for (var i = 0; i < units.length; i++) {
+    final u = units[i];
+    if (u == 0) return false;
+    if (u >= 0xD800 && u <= 0xDBFF) {
+      if (i + 1 >= units.length || units[i + 1] < 0xDC00 || units[i + 1] > 0xDFFF) return false;
+      i++;
+    } else if (u >= 0xDC00 && u <= 0xDFFF) {
+      return false;
+    }
+  }
+  return true;
+}

@@ -36,7 +36,7 @@ void main() {
   final clipboard = File('lib/src/secure_clipboard.dart').readAsStringSync();
 
   const serviceSignature =
-      'Future<bool> secureCopy(String text, {required Object origin, required String boxId, String? pageId}) {';
+      'Future<bool> secureCopy(String text, {required Object origin, required String boxId, required String pageId}) {';
 
   test('the service\'s secureCopy forwards the text without an async frame', () {
     expect(service, contains(serviceSignature));

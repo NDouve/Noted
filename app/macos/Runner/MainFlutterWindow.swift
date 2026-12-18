@@ -96,8 +96,9 @@ class MainFlutterWindow: NSWindow {
         }
         board.setString("", forType: concealed)
         board.setString("", forType: transient)
-        // The change count right after our own write.
-        result(board.changeCount)
+        // The change count of our own declaration (setString does not change it),
+        // so another app's later write can never be mistaken for ours.
+        result(declared)
       case "clearIfOurs":
         // {digest: bytes (SHA-256 of the copied text), sequence: Int}, the count
         // returned by "copy": clears only while the pasteboard is unchanged since

@@ -53,6 +53,7 @@ String _innerOf(List<Object?> children, {String type = 'noted.note'}) =>
     bodyPlaintext(type, 1, jsonEncode({'document': {'type': 'page', 'children': children}}));
 
 void main() {
+  _heldWholeTests();
   late FakeEncryptedAccess access;
   late EncryptedModule module;
   late ModuleRegistry modules;
@@ -325,22 +326,28 @@ void main() {
     });
 
     // A U+0000 ends a Windows clipboard text, so the copy would lose what
-    // follows it and a Cut would delete it (R-2 of the discovery review).
-    for (final cut in [true, false]) {
-      testWidgets('${cut ? 'Ctrl+X' : 'Ctrl+C'} on text with a null character copies nothing, deletes nothing and says why', (t) async {
-        final (data, _) = await sealed(_innerOf([_para('first\u0000second')]));
-        await open(t, [encryptedRecord('e', data)]);
-        await unlock(t);
-        final editor = await edit(t);
-        await select(t, editor, [0], 0, [0], 12);
-        await ctrl(t, cut ? LogicalKeyboardKey.keyX : LogicalKeyboardKey.keyC);
-        await settle(t);
-        await frames(t);
-        expect(access.secureCopyAsks, 0, reason: 'never asked');
-        expect(access.copies, isEmpty);
-        expect(text(editor), 'first\u0000second');
-        expect(find.text('This text can\'t be copied from an encrypted box'), findsOneWidget);
-      });
+    // follows it and a Cut would delete it (R-2 of the discovery review); a lone
+    // surrogate becomes U+FFFD on the channel (reviewer 3 of the verification).
+    const heldRefusal = 'This text can’t be copied from an encrypted box';
+    // (A lone surrogate can't be shown by the editor at all, so it is tested on the
+    // function and on the clipboard, not through a widget.)
+    for (final (what, bad) in [('a null character', 'first\u0000second')]) {
+      for (final cut in [true, false]) {
+        testWidgets('${cut ? 'Ctrl+X' : 'Ctrl+C'} on text with $what copies nothing, deletes nothing and says why', (t) async {
+          final (data, _) = await sealed(_innerOf([_para(bad)]));
+          await open(t, [encryptedRecord('e', data)]);
+          await unlock(t);
+          final editor = await edit(t);
+          await select(t, editor, [0], 0, [0], 12);
+          await ctrl(t, cut ? LogicalKeyboardKey.keyX : LogicalKeyboardKey.keyC);
+          await settle(t);
+          await frames(t);
+          expect(access.secureCopyAsks, 0, reason: 'never asked');
+          expect(access.copies, isEmpty);
+          expect(text(editor), bad);
+          expect(find.text(heldRefusal), findsOneWidget);
+        });
+      }
     }
 
     testWidgets('guard: Ctrl+C on an image alone has no text, so nothing is copied', (t) async {
@@ -654,7 +661,7 @@ void main() {
       await frames(t);
       await release(t);
       expect(access.copies, isEmpty, reason: 'the waiting copy of the old generation is gone');
-      expect(access.secureCopyAsks, 1, reason: 'no channel call was made after the unsupported replacement');
+      expect(access.cancelCalls, contains(access.askOrigins.first), reason: 'the old generation cancelled its waiting copy');
       // The box shows its unsupported state; a note body replaces it again.
       replaceWith(data.withBody(sealBodyFor(dataKey, data, 'fresh start')));
       await frames(t);
@@ -747,6 +754,23 @@ void main() {
         await release(t);
         expect(access.copies, isEmpty);
       });
+
+      // The shared copy handler refuses what the clipboard can't hold, so the
+      // dialogs show the message too (VR-1).
+      for (final (what, bad) in [('a null character', 'a\u0000b')]) {
+        testWidgets('a copy in the link dialog of text with $what is refused with the message', (t) async {
+          final field = await openDialog(t);
+          await t.enterText(k('link-address'), bad);
+          await t.pump();
+          field.widget.controller.selection = const TextSelection(baseOffset: 0, extentOffset: 3);
+          await ctrl(t, LogicalKeyboardKey.keyC);
+          await settle(t);
+          await frames(t);
+          expect(access.secureCopyAsks, 0, reason: 'never asked');
+          expect(access.copies, isEmpty);
+          expect(find.text('This text can’t be copied from an encrypted box'), findsOneWidget);
+        });
+      }
 
       testWidgets('the equation dialog closes with the editor generation (5h)', (t) async {
         (data, dataKey) = await sealed(_innerOf([
@@ -865,6 +889,20 @@ void main() {
       expect(access.clearBoxIds, ['a']);
       expect(access.clearPageIds, ['copy-of-p']);
     });
+
+    // The fake cancels by both ids, as the app's clipboard does (VR-2).
+    testWidgets('the same box id on another page: its Lock cancels nothing here', (t) async {
+      final gate = access.secureCopyGate = Completer<void>();
+      final here = access.secureCopy('here', origin: Object(), boxId: 'a', pageId: 'one');
+      access.clearBoxCopy(boxId: 'a', pageId: 'two');
+      gate.complete();
+      expect(await here, isTrue, reason: 'page two\'s Lock did not cancel page one\'s copy');
+      access.secureCopyGate = Completer<void>();
+      final again = access.secureCopy('again', origin: Object(), boxId: 'a', pageId: 'one');
+      access.clearBoxCopy(boxId: 'a', pageId: 'one');
+      access.secureCopyGate!.complete();
+      expect(await again, isFalse, reason: 'its own page\'s Lock cancelled it');
+    });
   });
 
   // ------------------------------------------------ retired Cuts (R-8)
@@ -909,7 +947,7 @@ void main() {
     }
 
     for (final end in ['Lock all', 'a quiet lock (another key id)']) {
-      testWidgets('a decode held at its codec step takes no frame step after $end', (t) async {
+      testWidgets('guard: a decode held at its codec step takes no frame step after $end', (t) async {
         final data = await imageBox();
         steps.gates['codec'] = Completer<void>();
         await open(t, [encryptedRecord('e', data)]);
@@ -996,4 +1034,17 @@ class _Gated extends PrivateImageSteps {
 
   @override
   Future<ui.FrameInfo> frame(ui.Codec codec) => _gated('frame', super.frame(codec));
+}
+
+void _heldWholeTests() {
+  test('textHeldWhole: a null character or a lone surrogate is not held whole', () {
+    expect(textHeldWhole('plain text'), isTrue);
+    expect(textHeldWhole(''), isTrue);
+    expect(textHeldWhole('a pair \u{1F600} stays'), isTrue);
+    expect(textHeldWhole('first\u0000second'), isFalse);
+    expect(textHeldWhole('first\ud800second'), isFalse, reason: 'a lone high surrogate');
+    expect(textHeldWhole('first\udc00second'), isFalse, reason: 'a lone low surrogate');
+    expect(textHeldWhole('ends\ud800'), isFalse);
+    expect(textHeldWhole('\udc00\ud800'), isFalse, reason: 'reversed');
+  });
 }

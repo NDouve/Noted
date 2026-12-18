@@ -186,9 +186,9 @@ void main() {
       addTearDown(() => m.setMockMethodCallHandler(channel, null));
       final clip = SecureClipboard(platform: ClipboardPlatform.windows);
       final s = service(platform: TargetPlatform.windows, clipboard: clip);
-      expect(await s.secureCopy('first', origin: Object(), boxId: 'b'), isTrue);
+      expect(await s.secureCopy('first', origin: Object(), boxId: 'b', pageId: 'p'), isTrue);
       fail = true;
-      expect(await s.secureCopy('second', origin: Object(), boxId: 'b'), isFalse);
+      expect(await s.secureCopy('second', origin: Object(), boxId: 'b', pageId: 'p'), isFalse);
       expect(clip.live, isTrue, reason: 'the first copy is still tracked');
       clip.dispose();
     });
@@ -197,7 +197,7 @@ void main() {
     // box locks, by any way it locks (invariant 3).
     final lockWays = <String, Future<void> Function(EncryptedAccessService s)>{
       'Lock all': (s) async => s.lockAllNow(),
-      'the box\'s own lock': (s) async => s.clearSecureCopy(boxId: 'b'),
+      'the box\'s own lock': (s) async => s.clearBoxCopy(boxId: 'b', pageId: 'p'),
       'quit': (s) => s.quit(),
     };
     lockWays.forEach((name, lock) {
@@ -226,9 +226,9 @@ void main() {
         });
         final clip = SecureClipboard(platform: ClipboardPlatform.windows);
         final s = service(platform: TargetPlatform.windows, clipboard: clip);
-        final first = s.secureCopy('first', origin: Object(), boxId: 'b');
+        final first = s.secureCopy('first', origin: Object(), boxId: 'b', pageId: 'p');
         await t.pump();
-        final second = s.secureCopy('SECRET-CUT', origin: Object(), boxId: 'b');
+        final second = s.secureCopy('SECRET-CUT', origin: Object(), boxId: 'b', pageId: 'p');
         // (Quit waits for the clear, which waits behind the held copy.)
         final locking = lock(s);
         gate.complete();
@@ -262,11 +262,11 @@ void main() {
       addTearDown(() => m.setMockMethodCallHandler(channel, null));
       final clip = SecureClipboard(platform: ClipboardPlatform.windows);
       final s = service(platform: TargetPlatform.windows, clipboard: clip);
-      expect(await s.secureCopy('of b', origin: Object(), boxId: 'b'), isTrue);
-      final waiting = s.secureCopy('of b again', origin: Object(), boxId: 'b');
+      expect(await s.secureCopy('of b', origin: Object(), boxId: 'b', pageId: 'p'), isTrue);
+      final waiting = s.secureCopy('of b again', origin: Object(), boxId: 'b', pageId: 'p');
       await t.pump();
-      final queued = s.secureCopy('of b queued', origin: Object(), boxId: 'b');
-      s.clearSecureCopy(boxId: 'a');
+      final queued = s.secureCopy('of b queued', origin: Object(), boxId: 'b', pageId: 'p');
+      s.clearBoxCopy(boxId: 'a', pageId: 'p');
       gate.complete();
       expect(await waiting, isTrue);
       expect(await queued, isTrue, reason: 'box A\'s lock did not cancel box B\'s waiting copy');
@@ -291,11 +291,11 @@ void main() {
       final clip = SecureClipboard(platform: ClipboardPlatform.windows);
       final s = service(platform: TargetPlatform.windows, clipboard: clip);
       expect(await s.secureCopy('of a on one', origin: Object(), boxId: 'a', pageId: 'one'), isTrue);
-      s.clearSecureCopy(boxId: 'a', pageId: 'two');
+      s.clearBoxCopy(boxId: 'a', pageId: 'two');
       await t.pump();
       expect(clears, 0, reason: 'the other page\'s box did not clear it');
       expect(clip.live, isTrue);
-      s.clearSecureCopy(boxId: 'a', pageId: 'one');
+      s.clearBoxCopy(boxId: 'a', pageId: 'one');
       await t.pump();
       expect(clears, 1);
       expect(clip.live, isFalse);
@@ -321,7 +321,7 @@ void main() {
       final sent = s.secureCopy('second', origin: Object(), boxId: 'a', pageId: 'one');
       await t.pump();
       final queued = s.secureCopy('queued', origin: Object(), boxId: 'a', pageId: 'one');
-      s.clearSecureCopy(boxId: 'a', pageId: 'two');
+      s.clearBoxCopy(boxId: 'a', pageId: 'two');
       gate.complete();
       expect(await sent, isTrue);
       expect(await queued, isTrue, reason: 'the other page\'s Lock cancelled nothing here');
@@ -335,7 +335,7 @@ void main() {
       addTearDown(() => m.setMockMethodCallHandler(channel, null));
       final clip = SecureClipboard(platform: ClipboardPlatform.windows);
       final s = service(platform: TargetPlatform.windows, clipboard: clip);
-      expect(await s.secureCopy('x', origin: Object(), boxId: 'b'), isFalse);
+      expect(await s.secureCopy('x', origin: Object(), boxId: 'b', pageId: 'p'), isFalse);
       clip.dispose();
     });
 
@@ -357,11 +357,11 @@ void main() {
       final s = service(platform: TargetPlatform.windows, clipboard: clip);
       final one = Object();
       final two = Object();
-      final inCall = s.secureCopy('in call', origin: one, boxId: 'a');
+      final inCall = s.secureCopy('in call', origin: one, boxId: 'a', pageId: 'p');
       await t.pump();
-      final a = s.secureCopy('one', origin: one, boxId: 'a');
-      final b = s.secureCopy('two', origin: two, boxId: 'b');
-      final c = s.secureCopy('three', origin: two, boxId: 'b');
+      final a = s.secureCopy('one', origin: one, boxId: 'a', pageId: 'p');
+      final b = s.secureCopy('two', origin: two, boxId: 'b', pageId: 'p');
+      final c = s.secureCopy('three', origin: two, boxId: 'b', pageId: 'p');
       s.cancelCopies(origin: one);
       s.cancelCopies();
       gate.complete();

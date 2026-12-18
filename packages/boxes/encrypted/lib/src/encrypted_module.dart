@@ -864,7 +864,14 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   // Another box's copy stays (R5).
   void _lockByUser() {
     _lock();
-    _access.clearSecureCopy(boxId: widget.box.boxId, pageId: _pageId);
+    final page = _pageId;
+    // Without a page id the copy of this box cannot be told from another page's:
+    // the clipboard is cleared whoever made the copy.
+    if (page == null) {
+      _access.clearSecureCopy();
+    } else {
+      _access.clearBoxCopy(boxId: widget.box.boxId, pageId: page);
+    }
   }
 
   // [_lock] without asking for a build, for didUpdateWidget (a build follows).
@@ -1074,6 +1081,8 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _m.references.replace(_current, pageId: _pageId);
   }
 
+  static const String _textRefused = 'This text can’t be copied from an encrypted box';
+
   void _say(String message) =>
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
 
@@ -1088,9 +1097,18 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       _say('Copying from an encrypted box isn’t available on this device');
       return Future.value(false);
     }
+    // Text the system clipboard can't hold whole is never copied, whoever asks
+    // (the editor, the link and equation dialogs): a U+0000 ends a Windows
+    // clipboard text, and a lone surrogate becomes U+FFFD on the channel.
+    if (!textHeldWhole(text)) {
+      _say(_textRefused);
+      return Future.value(false);
+    }
+    final page = _pageId;
+    if (page == null) return Future.value(false);
     Future<bool> copying;
     try {
-      copying = _access.secureCopy(text, origin: origin, boxId: widget.box.boxId, pageId: _pageId);
+      copying = _access.secureCopy(text, origin: origin, boxId: widget.box.boxId, pageId: page);
     } on Object {
       return Future.value(false);
     }
@@ -1148,7 +1166,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
           documentCurrent: _documentCurrent,
           cutRefused: () => _say('Only text can be cut from an encrypted box'),
           cutStale: () => _say('The note changed. Cut again.'),
-          textRefused: () => _say('This text can\'t be copied from an encrypted box'),
+          textRefused: () => _say(_textRefused),
         ),
       ),
     );
