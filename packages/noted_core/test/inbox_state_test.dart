@@ -41,7 +41,7 @@ void main() {
     expect(read([1]), same(InboxState.empty));
   });
 
-  test('wellTyped: a wrong-typed entries, identified, created, format or record is not well typed; a good or empty one is', () {
+  test('wellTyped: a wrong-typed entries, identified, created or format is not well typed; a good or empty one is, and so is a bad record', () {
     expect(InboxState.wellTyped({'format': 1, 'entries': {}}), isTrue);
     expect(InboxState.wellTyped({}), isTrue);
     expect(InboxState.wellTyped({'entries': 'x'}), isFalse);
@@ -50,7 +50,7 @@ void main() {
     expect(InboxState.wellTyped({'identified': {'by': 3}}), isFalse);
     expect(InboxState.wellTyped({'created': 5}), isFalse);
     expect(InboxState.wellTyped({'format': 'one'}), isFalse);
-    expect(InboxState.wellTyped({'entries': {'a': {'filedN': 'x'}}}), isFalse);
+    expect(InboxState.wellTyped({'entries': {'a': {'filedN': 'x'}}}), isTrue, reason: 'a bad record is per key (unreadable), not a refusal of every write');
     expect(InboxState.wellTyped({'entries': {'a': {'filedN': 1}}}), isTrue);
   });
 

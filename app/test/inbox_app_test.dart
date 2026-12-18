@@ -319,8 +319,8 @@ void main() {
       }
     });
 
-    test('a member with a wrong-typed entries, identified or record refuses like an unreadable one, and its bytes stay', () async {
-      for (final raw in ['{"format":1,"entries":"x"}', '{"format":1,"identified":"header","entries":{}}', '{"format":1,"entries":{"a":{"filedN":"2"}}}']) {
+    test('a member with a wrong-typed entries or identified refuses like an unreadable one, and its bytes stay', () async {
+      for (final raw in ['{"format":1,"entries":"x"}', '{"format":1,"identified":"header","entries":{}}']) {
         setMember(raw);
         final bytes = binderFile().readAsBytesSync();
         await expectLater(nb.inboxDismiss(binderPath, h), throwsA(isA<NotebookException>().having((e) => e.message, 'message', inboxStateUnreadableText)), reason: raw);
@@ -328,6 +328,20 @@ void main() {
         expect(binderFile().readAsBytesSync(), bytes, reason: raw);
         expect((await refresh()).refusal, inboxStateUnreadableText, reason: raw);
       }
+    });
+
+    test('a wrong-typed record for one entry refuses only a write to that entry; its bytes are written back as they were', () async {
+      final y = entry('2026-12-16T09:00:00Z', 'B', 'another');
+      outsideAppend(y);
+      setMember('{"format":1,"entries":{"$h":{"filedN":"2","keep":true}}}');
+      await refresh();
+      await expectLater(nb.inboxDismiss(binderPath, h), throwsA(isA<NotebookException>().having((e) => e.message, 'message', inboxStateUnreadableText)));
+      await expectLater(nb.inboxFileToPage(binderPath, h, pageId), throwsA(isA<NotebookException>().having((e) => e.message, 'message', inboxStateUnreadableText)));
+      expect(boxesOf(h), 0, reason: 'refused before any box is written');
+      await nb.inboxDismiss(binderPath, hashOf(y));
+      final entries = Binder.parse(binderFile().readAsStringSync()).fields[inboxStateKey]!.decode() as Map;
+      expect((entries['entries'] as Map)[h], {'filedN': '2', 'keep': true}, reason: 'written back as it was');
+      expect(state().record(hashOf(y))!.dismissedN, 1);
     });
 
     test('a write racing in a newer member between the check and the publish is refused inside the change, not replaced', () async {
@@ -1106,7 +1120,6 @@ void main() {
       expect(inboxFile().existsSync(), isFalse);
     });
 
-    // Guard: no code change makes this fail (the behaviour is what the design says; it pins it).
     test('a recorded filing whose page file was removed outside Noted is absent at once: the entry is open with "Its filed box is gone"', () async {
       final text = entry('2026-12-15T09:00:00Z', 'A', 'to file');
       outsideAppend(text);

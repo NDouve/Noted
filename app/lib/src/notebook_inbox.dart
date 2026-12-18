@@ -166,8 +166,9 @@ extension NotebookInbox on Notebook {
           binderPath,
           before?.targetPages ?? const {},
         );
-        if (onlyIfChanged && before != null && seen == _inboxSeen[binderPath])
+        if (onlyIfChanged && before != null && seen == _inboxSeen[binderPath]) {
           return before;
+        }
         final data = await _inboxReadNow(binderPath);
         if (_inboxBinderId(binderPath) == id && !_disposed) {
           _inboxData[binderPath] = data;
@@ -255,8 +256,9 @@ extension NotebookInbox on Notebook {
       if (id == null ||
           now != id ||
           _binders[binderPath] == null ||
-          _removedBinders.contains(id))
+          _removedBinders.contains(id)) {
         throw const NotebookException('That binder is not available.');
+      }
       return job(id);
     });
     _inboxQueue[binderPath] = run.then<void>((_) {}, onError: (Object _) {});
@@ -315,8 +317,9 @@ extension NotebookInbox on Notebook {
   // The marked note box of [hash] in [n]: a readable note box carrying the entry's
   // marker. Anything else (another type, encrypted, unreadable) isn't.
   bool _inboxMarked(BoxRecord n, String hash) {
-    if (n.typeId != 'noted.note' || n.dataVersion != 1 || isEncryptedBox(n))
+    if (n.typeId != 'noted.note' || n.dataVersion != 1 || isEncryptedBox(n)) {
       return false;
+    }
     try {
       final d = n.data?.decode();
       return d is Map &&
@@ -416,8 +419,9 @@ extension NotebookInbox on Notebook {
         return _BoxFound.unjudged;
       }
       try {
-        if (at.dataVersion != 1 || at.data?.decode() is! Map)
+        if (at.dataVersion != 1 || at.data?.decode() is! Map) {
           return _BoxFound.unjudged;
+        }
       } on Object {
         return _BoxFound.unjudged;
       }
@@ -430,13 +434,15 @@ extension NotebookInbox on Notebook {
 
   Future<InboxPageData> _inboxReadNow(String binderPath) async {
     final s = _binders[binderPath];
-    if (s == null || !s.available)
+    if (s == null || !s.available) {
       return const InboxPageData(busy: 'That binder is not available.');
+    }
     final locked = _isLocked(binderPath);
     final pullOnly = _pullOnly(binderPath);
     final bs = await _inboxBinderStates(binderPath);
-    if (!bs.ok)
+    if (!bs.ok) {
       return const InboxPageData(busy: "The binder file can't be read now");
+    }
     final state = bs.state;
     final refusal =
         _inboxStateRefusal(bs.main!) ??
@@ -476,8 +482,9 @@ extension NotebookInbox on Notebook {
         exists = true;
         var big = -1;
         try {
-          if (File(path).lengthSync() > inboxFileMaxBytes)
+          if (File(path).lengthSync() > inboxFileMaxBytes) {
             big = (File(path).lengthSync() / (1024 * 1024)).ceil();
+          }
         } on FileSystemException {
           // Read below.
         }
@@ -604,10 +611,11 @@ extension NotebookInbox on Notebook {
               r.bytes.length == header.length &&
               _sameBytes(r.bytes, header);
         }
-        if (!same)
+        if (!same) {
           out.add(
             '$name: a leftover of Create with other content; Noted keeps it',
           );
+        }
       }
     } on FileSystemException {
       // The folder vanished: nothing to list.
@@ -631,14 +639,21 @@ extension NotebookInbox on Notebook {
   // message (never a silent no-op, never replaced).
   Future<void> _inboxStateWrite(
     String binderPath,
-    InboxState Function(InboxState onDisk) change,
-  ) async {
+    InboxState Function(InboxState onDisk) change, {
+    String? hash,
+  }) async {
     final s = _binders[binderPath];
-    if (s == null)
+    if (s == null) {
       throw const NotebookException("The binder file can't be written now.");
+    }
     String? refusal;
     final r = await _binderMemberUpdate(s, (onDisk) {
       refusal = _inboxStateRefusal(onDisk);
+      if (refusal == null &&
+          hash != null &&
+          onDisk.inboxState.unreadable.containsKey(hash)) {
+        refusal = inboxStateUnreadableText;
+      }
       if (refusal != null) return onDisk;
       return onDisk.withInboxState(change(onDisk.inboxState));
     });
@@ -652,15 +667,21 @@ extension NotebookInbox on Notebook {
 
   // Refuses before anything is written when the binder file's state can't take a
   // write (a box with no record is avoided by asking first).
-  Future<void> _inboxRequireWritable(String binderPath) async {
+  Future<void> _inboxRequireWritable(String binderPath, {String? hash}) async {
     _stewardWritable(binderPath);
     final bs = await _inboxBinderStates(binderPath);
-    if (!bs.ok)
+    if (!bs.ok) {
       throw const NotebookException("The binder file can't be read now.");
+    }
     final why =
         _inboxStateRefusal(bs.main!) ??
         (bs.state.newerFormat ? inboxStateNewerText : null);
     if (why != null) throw NotebookException(why);
+    // A record of this entry that could not be read is kept as written: a write
+    // to its key refuses, every other key is written as usual.
+    if (hash != null && bs.main!.inboxState.unreadable.containsKey(hash)) {
+      throw const NotebookException(inboxStateUnreadableText);
+    }
   }
 
   // Create Inbox.md -------------------------------------------------------------
@@ -675,8 +696,9 @@ extension NotebookInbox on Notebook {
   ) async {
     await _inboxRequireWritable(binderPath);
     final path = _inboxPath(binderPath);
-    if (File(path).existsSync() || isDataless(path) || hasStub(path))
+    if (File(path).existsSync() || isDataless(path) || hasStub(path)) {
       throw const NotebookException('Inbox.md already exists.');
+    }
     final bytes = inboxNewFileBytes();
     final bool published;
     try {
@@ -692,8 +714,9 @@ extension NotebookInbox on Notebook {
               )) {
             try {
               if (DateTime.now().difference(e.lastModifiedSync()) <
-                  inboxLiveTempAge)
+                  inboxLiveTempAge) {
                 continue;
+              }
             } on FileSystemException {
               continue;
             }
@@ -714,12 +737,14 @@ extension NotebookInbox on Notebook {
             tmp = candidate;
           } on FileSystemException {
             if (FileSystemEntity.typeSync(candidate.path, followLinks: false) ==
-                FileSystemEntityType.notFound)
+                FileSystemEntityType.notFound) {
               rethrow;
+            }
           }
         }
-        if (tmp == null)
+        if (tmp == null) {
           throw const NotebookException("The inbox can't be written now.");
+        }
         await tmp.writeAsBytes(bytes, flush: true);
         _inboxSeam('create-temp-written');
         // 3. Published only when nothing is at the name; the result is checked. A
@@ -807,13 +832,15 @@ extension NotebookInbox on Notebook {
     String hash,
     String pageId,
   ) => _inboxSerial(binderPath, (id) async {
-    await _inboxRequireWritable(binderPath);
-    if (_loc[pageId] != binderPath)
+    await _inboxRequireWritable(binderPath, hash: hash);
+    if (_loc[pageId] != binderPath) {
       throw const NotebookException("That page isn't in this binder.");
+    }
     // 1. Read the inbox now and take c.
     final data = await _inboxReadNow(binderPath);
-    if (!data.writable)
+    if (!data.writable) {
       throw const NotebookException("The inbox can't be written now.");
+    }
     final item = _inboxItemOrThrow(data, hash);
     final c = item.count;
     final box = inboxFileBoxId(hash, pageId);
@@ -825,7 +852,7 @@ extension NotebookInbox on Notebook {
     // 4. Box present: the state write. Absent or busy: nothing.
     String? note;
     if (there == _BoxFound.present) {
-      await _inboxStateWrite(binderPath, (st) {
+      await _inboxStateWrite(binderPath, hash: hash, (st) {
         final rec = st.entries[hash] ?? const InboxRecord();
         return st.copyWith(
           entries: {
@@ -945,14 +972,15 @@ extension NotebookInbox on Notebook {
   Future<void> inboxDismiss(String binderPath, String hash) => _inboxSerial(
     binderPath,
     (id) async {
-      await _inboxRequireWritable(binderPath);
+      await _inboxRequireWritable(binderPath, hash: hash);
       // 1. Read now and take c.
       final data = await _inboxReadNow(binderPath);
-      if (!data.writable)
+      if (!data.writable) {
         throw const NotebookException("The inbox can't be written now.");
+      }
       final c = _inboxItemOrThrow(data, hash).count;
       // 2. One state write.
-      await _inboxStateWrite(binderPath, (st) {
+      await _inboxStateWrite(binderPath, hash: hash, (st) {
         final rec = st.entries[hash] ?? const InboxRecord();
         return st.copyWith(
           entries: {...st.entries, hash: rec.withDismissed(c, _inboxNowIso())},

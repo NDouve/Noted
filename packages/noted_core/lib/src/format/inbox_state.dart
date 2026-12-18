@@ -287,7 +287,7 @@ final class InboxState {
 
   static const _known = {'format', 'created', 'identified', 'entries'};
 
-  /// Whether every part of the decoded member has the type it is read as. A
+  /// Whether the top-level parts of the decoded member have the type they are read as. A
   /// member that isn't (a wrong-typed `entries`, `identified`, `created`,
   /// `format` or record) is kept as written and refuses a write, like a member
   /// that isn't an object: reading it into the model would drop what it holds.
@@ -303,12 +303,9 @@ final class InboxState {
       if ((id['at'] != null && id['at'] is! String) || (id['by'] != null && id['by'] is! String)) return false;
     }
     final entries = m['entries'];
-    if (entries != null) {
-      if (entries is! Map) return false;
-      for (final e in entries.values) {
-        if (InboxRecord.tryRead(e) == null) return false;
-      }
-    }
+    // A wrong-typed record is not a reason to refuse every write: it sits in
+    // [unreadable] and only a write to its own key refuses.
+    if (entries != null && entries is! Map) return false;
     return true;
   }
 
