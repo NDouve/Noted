@@ -928,6 +928,11 @@ Map<String, _BoxVal> _boxesOf(
     out[n.id] = _val(n);
   }
   expect(opaque, 1, reason: '$where: the unregistered box is missing or repeated');
+  // Every foreign node the model holds is on the page, byte for byte (the loop
+  // above checked the ones present).
+  for (final id in foreign.keys) {
+    expect(page.node(id), isNotNull, reason: '$where: the foreign node $id is missing');
+  }
   // The other direction: a box the page still has and the model expects conflicted
   // must be (a dropped record passes the check above).
   for (final e in conflicts.entries) {
@@ -5792,6 +5797,22 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
           raw: e.value.raw,
           foreign: e.value.foreign,
         );
+        // The seal and every recorded element are what the file holds, byte for
+        // byte, not only the note text _boxesOf compares.
+        if (!_dups.any((d) => d.id == e.key) && File(_pathOf(e.key)).existsSync()) {
+          final onDisk = _disk(e.key);
+          for (final id in e.value.raw.keys) {
+            final f = other.current!.page.node(id);
+            final d = onDisk.node(id);
+            if (f is! BoxRecord || d is! BoxRecord) continue;
+            expect(f.noted['seal']?.text, d.noted['seal']?.text, reason: '$where: the fresh seal of ${_short(id)} is the file\'s');
+            expect(
+              [for (final x in conflictEntries(f)) x.text],
+              [for (final x in conflictEntries(d)) x.text],
+              reason: '$where: the fresh recorded elements of ${_short(id)} are the file\'s, byte for byte',
+            );
+          }
+        }
         final kept = [
           for (final d in _dups)
             if (d.id == e.key)

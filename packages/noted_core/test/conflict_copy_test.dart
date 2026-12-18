@@ -62,7 +62,7 @@ PageMerge merge(NotedPage original, NotedPage copy) =>
     mergeConflictCopy(original, copy, registry(), copyTime: 777, topOfChain: false);
 
 String? verifyMerge(NotedPage onDisk, NotedPage original, NotedPage copy, {bool forRecovery = false}) =>
-    verifyConflictCopyMerge(onDisk, original, copy, topOfChain: false, forRecovery: forRecovery);
+    verifyConflictCopyMerge(onDisk, original, copy, topOfChain: false);
 
 List<String> o2(String n) => conflictCopyOriginalNames(n);
 
@@ -893,6 +893,45 @@ void main() {
       expect(conflictEntries(shown).map((e) => e.text), contains(future));
       expect(verifyMerge(disk, original, copy), isNull);
       expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
+    });
+
+    // Discovery RB-3 and RN-1 for the copy merge: a field that isn't an array is
+    // carried as its bytes, the versions that can't go in it go beside the box.
+    test('RB-3: an opaque conflicts field on the original or the copy survives the merge as an object', () {
+      final field = RawJson.trusted('{"future":true}');
+      final field2 = RawJson.trusted('{"future":2}');
+      // The original's field, the copy a plain edit of it.
+      final o = withRawConflictsField(box('a', 'one'), field);
+      final c = edit(box('a', 'one'), 'copy');
+      final r1 = readPage(writePage(merge(pageOf([o]), pageOf([c])).page));
+      expect((r1.node('a')! as BoxRecord).noted['conflicts']?.text, field.text, reason: 'the original\'s field stays an object');
+      // The copy's field, the original unchanged.
+      final r2 = readPage(writePage(merge(pageOf([box('a', 'one')]), pageOf([withRawConflictsField(edit(box('a', 'one'), 'copy'), field)])).page));
+      expect((r2.node('a')! as BoxRecord).noted['conflicts']?.text, field.text, reason: 'the copy\'s field comes over as an object');
+      // Two different fields: neither is dropped.
+      final r3 = readPage(
+        writePage(merge(pageOf([withRawConflictsField(box('a', 'one'), field)]), pageOf([withRawConflictsField(edit(box('a', 'one'), 'copy'), field2)])).page),
+      );
+      final fields = [for (final n in r3.nodes.whereType<BoxRecord>()) n.noted['conflicts']?.text];
+      expect(fields, containsAll([field.text, field2.text]));
+    });
+
+    // Discovery R-5: C recorded only beneath B; the user settled B and the page
+    // reverted; A itself is still required, so the redo carries C as well.
+    test('R-5: the redo of a required box carries a missing descendant beneath its settled version', () {
+      final cV = box('a', 'C');
+      final cRec = BoxConflict.other(node: cV.toRaw(), at: 5);
+      final bBox = edit(box('a', 'one'), 'B').withConflict(cRec);
+      final bRec = BoxConflict.other(node: bBox.toRaw(), at: 6);
+      final aCopy = box('a', 'one').withConflict(bRec); // A with one record, B, which records C
+      final pre = pageOf([box('a', 'one')]);
+      final settled = {'a': {bRec.raw}};
+      final redo = consumedCopyRedo(pre, pageOf([aCopy]), resolved: settled);
+      final shown = redo.node('a')! as BoxRecord;
+      expect(conflictEntries(shown).map((e) => e.text), [cRec.raw.text], reason: 'C comes back on A; B stays settled');
+      // The redo is held by the page it merges into.
+      final merged = readPage(writePage(merge(pre, redo).page));
+      expect(consumedCopyHeld(merged, pageOf([aCopy]), topOfChain: false, resolved: settled), isNull);
     });
 
     // R-1 at the core: a settled box whose nested alternative nothing holds comes

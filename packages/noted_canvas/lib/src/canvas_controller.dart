@@ -99,6 +99,13 @@ class CanvasController extends ChangeNotifier {
   /// only; read to keep a recorded version required (`HeldUse.carry`).
   Map<String, Set<RawJson>> get carriers => _carriers;
 
+  final Map<String, Set<RawJson>> _placedFrom = {};
+
+  /// The recorded versions Place both took out of a box (box id → their raw
+  /// nodes), kept like [carriers]: a save between Place both and a delete of the
+  /// original has already lost them from the box's records. Host only.
+  Map<String, Set<RawJson>> get placedFrom => _placedFrom;
+
   /// The ids of the boxes this session created by anything but Place both (a new
   /// box, paste, a template, an AI write): such a box carries no record unless
   /// [carriers] or the version relations say so. Host only.
@@ -1028,6 +1035,7 @@ class CanvasController extends ChangeNotifier {
     final picked = conflict ?? (box.conflicts.isEmpty ? null : box.conflicts.first);
     final recorded = picked?.node;
     if (recorded != null) {
+      (_placedFrom[id] ??= {}).add(recorded);
       for (final n in next.nodes) {
         if (!known.contains(n.id)) (_carriers[n.id] ??= {}).add(recorded);
       }

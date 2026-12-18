@@ -692,7 +692,10 @@ void main() {
 
     // B1c: the placed copy is saved, then the process restarts: the page state
     // (carriers, madeHere) is gone, but C was already required by the save before it.
-    test('B1c: Place both C, edit twice, save, restart, Keep B: carriers are gone, C stays required', () async {
+    // guard: no app-level mutation turns this red (the type clause that keeps C is
+    // a core rule); the core test is B1c in `heldVersion over a page`,
+    // held_version_test.dart.
+    test('guard: B1c: Place both C, edit twice, save, restart, Keep B: carriers are gone, C stays required', () async {
       await start();
       final cV = noteBox('theirs C', at: const Bounds(10, 900, 200, 40));
       final bV = noteBox('theirs B', at: const Bounds(10, 1000, 200, 40));
@@ -733,6 +736,59 @@ void main() {
       final preMerge = await mergedWith([BoxConflict.other(node: bV.toRaw(), at: 1)]);
       final c = nb.current!;
       c.resolveKeepBoth(baseBox.id, conflict: recorded(c, bV));
+      c.delete(baseBox.id);
+      await nb.flush();
+      await nb.createPage();
+      File(originalPath()).writeAsStringSync(preMerge);
+      await nb.recheckConsumedCopiesForTest();
+      await nb.recheckConsumedCopiesForTest();
+      expect(survives(read(originalPath()), bV), isTrue, reason: 'the placed B is on the page or recorded');
+    });
+
+    // The page takes in a copy holding A that records [records], and the original
+    // holds neither A nor them: what a revert must bring back is A as well.
+    Future<String> mergedNeither(List<BoxConflict> records) async {
+      File(copyPath()).writeAsStringSync(writePage(read(copyPath()).replaceNode(baseBox.withConflicts(records))));
+      await nb.checkFile(copyPath()).timeout(within);
+      final a = noteBox('only in the original', at: const Bounds(400, 10, 200, 40));
+      final preMerge = writePage(read(copyPath()).removeNode(baseBox.id).insertNode(a));
+      File(originalPath()).writeAsStringSync(preMerge);
+      await nb.checkFile(copyPath()).timeout(within);
+      expect(nb.pageFileForTest(id), originalPath());
+      expect(await entries(), contains(id), reason: 'the copy is kept in recovery, with its mark');
+      return preMerge;
+    }
+
+    // RB-1 (and discovery R-1): the delete of A after Place both is undone: A is
+    // required again, so the revert can't take its copy version away for good.
+    test('RB-1: Place both B, delete A before the save, save, Undo, save, leave, revert: A is back', () async {
+      await start();
+      final bV = noteBox('theirs B', at: const Bounds(10, 900, 200, 40));
+      final preMerge = await mergedNeither([BoxConflict.other(node: bV.toRaw(), at: 1)]);
+      final c = nb.current!;
+      c.resolveKeepBoth(baseBox.id, conflict: recorded(c, bV));
+      c.delete(baseBox.id);
+      await nb.flush();
+      c.undo();
+      expect(c.page.node(baseBox.id), isNotNull, reason: 'the delete is undone');
+      await nb.flush();
+      await nb.createPage();
+      File(originalPath()).writeAsStringSync(preMerge);
+      await nb.recheckConsumedCopiesForTest();
+      await nb.recheckConsumedCopiesForTest();
+      final disk = read(originalPath());
+      expect(disk.node(baseBox.id), isNotNull, reason: 'A, the copy\'s version, is back or still recorded');
+      expect(survives(disk, bV), isTrue, reason: 'B too');
+    });
+
+    // The earlier design-review-3 R-1: a save between Place both and the delete.
+    test('design-review-3 R-1: Place both B, save, delete A, save, revert: B stays required', () async {
+      await start();
+      final bV = noteBox('theirs B', at: const Bounds(10, 900, 200, 40));
+      final preMerge = await mergedNeither([BoxConflict.other(node: bV.toRaw(), at: 1)]);
+      final c = nb.current!;
+      c.resolveKeepBoth(baseBox.id, conflict: recorded(c, bV));
+      await nb.flush(); // the autosave advances the base: A no longer records B
       c.delete(baseBox.id);
       await nb.flush();
       await nb.createPage();

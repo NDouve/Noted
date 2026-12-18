@@ -17161,7 +17161,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           topOfChain: top,
           forRecovery: true,
         ).page;
-        final why = verifyConflictCopyMerge(readPage(writePage(merged)), np, e.page, topOfChain: top, forRecovery: true);
+        final why = verifyConflictCopyMerge(readPage(writePage(merged)), np, e.page, topOfChain: top);
         if (why != null) {
           return KeepOutcome(
             KeepKind.refused,
@@ -18247,8 +18247,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // isn't open: a box then keeps today's type clause (design t3-held-version §2).
   _PageCarry _pageCarry(String id) {
     final c = _current;
-    if (c == null || c.page.id != id) return (carriers: const {}, madeHere: const {});
-    return (carriers: c.carriers, madeHere: c.madeHere);
+    if (c == null || c.page.id != id) return (carriers: const {}, madeHere: const {}, placedFrom: const {});
+    return (carriers: c.carriers, madeHere: c.madeHere, placedFrom: c.placedFrom);
   }
 
   // What changing [base] into [mine] means for the marks of the page: pure, so the
@@ -18328,8 +18328,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final id in ids) {
       final b = baseBoxes[id];
       if (b == null) continue;
+      // The records the box has, and those Place both took out of it before a save
+      // advanced the base (the controller remembers them).
       final records = [
         for (final e in conflictEntries(b)) ?BoxConflict.tryRead(e),
+        for (final node in carry.placedFrom[id] ?? const <RawJson>{})
+          if (!conflictEntries(b).any((e) => BoxConflict.tryRead(e)?.node == node)) BoxConflict.other(node: node, at: 0),
       ];
       if (!records.any((k) => carriedByMine(id, k))) continue;
       placed[id] = [
@@ -18359,8 +18363,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final p in o.placed.entries) {
       m.touched.remove(p.key);
       (m.resolved[p.key] ??= {}).addAll(p.value);
+      m.placedRecords[p.key] = p.value;
     }
     for (final n in o.mineBoxes) {
+      // The box is back (an Undo of the delete): what the delete settled for it
+      // is required again (the box's own version and the records it didn't carry).
+      final undone = m.placedRecords.remove(n.id);
+      if (undone != null) {
+        m.resolved[n.id]?.removeAll(undone);
+        if (m.resolved[n.id]?.isEmpty ?? false) m.resolved.remove(n.id);
+      }
       final r = m.resolved[n.id];
       if (r != null) {
         final back = conflictEntries(n);
@@ -18773,7 +18785,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       final result = _readForReplay(back, 'the saved file of $label');
       final why = theirs != null && noBase
-          ? verifyConflictCopyMerge(result, theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
+          ? verifyConflictCopyMerge(result, theirs, mine, topOfChain: _topOfChain(loc, theirs))
           : verifyRecoveredPage(base: base, mine: mine, theirs: theirs, result: result);
       if (why != null) throw _ReplayFailure(_notAllKept(label), detail: why);
       if (_deleteHolds(id)) return false;
@@ -18936,7 +18948,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // The page reads back as written: it must pass the check too. If not,
         // the entry is merged again (0124's "landed and verified").
         final why = theirs != null && noBase
-            ? verifyConflictCopyMerge(now, theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
+            ? verifyConflictCopyMerge(now, theirs, mine, topOfChain: _topOfChain(loc, theirs))
             : verifyRecoveredPage(base: base, mine: mine, theirs: theirs, result: now);
         if (why != null) {
           _landedText.remove(e.gen);
@@ -26306,7 +26318,7 @@ typedef _OwnEdits = ({
 
 // The in-memory state of an open page that says which boxes carry a record
 // forward (CanvasController.carriers, madeHere).
-typedef _PageCarry = ({Map<String, Set<RawJson>> carriers, Set<String> madeHere});
+typedef _PageCarry = ({Map<String, Set<RawJson>> carriers, Set<String> madeHere, Map<String, Set<RawJson>> placedFrom});
 
 // A conflict copy that a merge consumed and that is kept as recovery entry
 // [gen] until a read of its page file shows the merge holds (copy retire).
@@ -26334,6 +26346,9 @@ class _ConsumedCopy {
   // versions they resolved away, and landed markers they dismissed. A redo
   // and "held" leave them out, as for [touched].
   final Map<String, Set<BoxConflict>> resolved = {};
+  // What a delete of a box whose record a placed copy carries added to [resolved]
+  // (in memory only): taken out again when the box is back (an Undo).
+  final Map<String, List<BoxConflict>> placedRecords = {};
   final Set<String> dismissed = {};
   Timer? timer;
   // This process changed [touched] and the rest itself (a process without the

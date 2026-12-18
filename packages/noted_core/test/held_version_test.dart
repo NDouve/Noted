@@ -376,6 +376,46 @@ void main() {
         expect(one(Want(withAlt), [_rec(id: 'x', data: '"B"', rev: 'b1')], HeldUse.carry).held, Held.same);
       });
     });
+
+    // Discovery R-2: a successor holds a recorded alternative only through that
+    // alternative's own version. B kept the revision R another editor's content
+    // changed; A was edited from the original content at R, so A never held B.
+    test('discovery R-2: an edit from the shared revision does not hold the alternative that kept it', () {
+      final bAlt = _rec(id: 'a', data: '"B"', rev: 'r0'); // other content, the revision R kept
+      final a = _rec(id: 'a', data: '"A"', rev: 'r1', baseRev: 'r0'); // edited from the original at R
+      final withB = _rec(id: 'a', data: '"A"', rev: 'r1', baseRev: 'r0', conflicts: [entry(bAlt)]);
+      final h = one(Want(withB), [a], HeldUse.retire);
+      expect(h.held, Held.none, reason: 'bare A never contained B');
+      expect(h.unheld.map((e) => e.text), [entry(bAlt)]);
+      // The version that really is B's later edit still holds B (a plain successor of a top-level want).
+      final later = _rec(id: 'q', data: '"B2"', rev: 'r2', baseRev: 'r0');
+      expect(one(Want(bAlt), [later], HeldUse.retire).held, Held.successor, reason: 'a top-level successor is as before');
+    });
+
+    // RB-2: a chain of recorded versions nested 30 deep, every candidate the same
+    // version at every level, the last element held by nothing: the check ends at once.
+    test('RB-2: a nested chain 30 deep over several candidates finishes under a second', () {
+      var inner = _rec(id: 'a', data: '"L"', rev: 'l', conflicts: ['{"future":1}']);
+      for (var i = 0; i < 30; i++) {
+        inner = _rec(id: 'a', data: '"L"', rev: 'l', conflicts: [entry(inner)]);
+      }
+      final cands = [for (var i = 0; i < 4; i++) _rec(id: 'c$i', data: '"L"', rev: 'l')];
+      final sw = Stopwatch()..start();
+      final h = one(Want(inner), cands, HeldUse.retire);
+      expect(h.held, Held.none);
+      expect(sw.elapsedMilliseconds, lessThan(1000));
+    });
+
+    // Discovery R-4: for `select` an alternative held only by a separate
+    // candidate is not counted (the re-check would not see which one it was).
+    test('discovery R-4: select needs the holder itself to hold the alternative', () {
+      final bAlt = _rec(id: 'x', data: '"B"', rev: 'b1');
+      final xb = _rec(id: 'x', data: '"X"', rev: 'x1', conflicts: [entry(bAlt)]);
+      final y = _rec(id: 'y', data: '"X"', rev: 'x1');
+      final z = _rec(id: 'z', data: '"B"', rev: 'b1'); // B as a box of its own
+      expect(one(Want(xb), [y, z], HeldUse.select).held, Held.none, reason: 'Y lacks B itself');
+      expect(one(Want(xb), [y, z], HeldUse.hold).held, Held.same, reason: 'hold still counts the separate B');
+    });
   });
 
   group('the raw conflicts field', () {

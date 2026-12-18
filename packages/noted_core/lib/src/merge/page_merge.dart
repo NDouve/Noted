@@ -295,24 +295,29 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   final mc = conflictEntries(m);
   final tc = conflictEntries(t);
   final bc = b == null ? const <RawJson>[] : conflictEntries(b);
-  final List<RawJson> want;
-  if (_sameList(mc, bc)) {
-    want = tc;
-  } else if (_sameList(tc, bc)) {
-    want = mc;
+  if (conflictsOpaque(m) || conflictsOpaque(t)) {
+    // A field that isn't an array is never rewritten (invariant 2): the chosen
+    // side's field is carried as its raw bytes, and what the other side has that
+    // can't go in it is kept beside the box.
+    final chosen = _sameList(mc, bc) ? t : m;
+    final otherSide = identical(chosen, t) ? m : t;
+    final carried = carryOpaqueConflicts(withRawConflictsField(r, rawConflictsField(chosen)), otherSide);
+    r = carried.box;
+    beside.addAll(carried.beside);
   } else {
-    want = [
-      ...mc,
-      for (final c in tc)
-        if (!mc.contains(c)) c,
-    ];
-  }
-  if (!_sameList(want, conflictEntries(r))) {
-    if (conflictsOpaque(r)) {
-      beside.addAll(addConflictEntries(r, [for (final e in want) ?BoxConflict.tryRead(e)]).beside);
+    final List<RawJson> want;
+    if (_sameList(mc, bc)) {
+      want = tc;
+    } else if (_sameList(tc, bc)) {
+      want = mc;
     } else {
-      r = withConflictEntries(r, want);
+      want = [
+        ...mc,
+        for (final c in tc)
+          if (!mc.contains(c)) c,
+      ];
     }
+    if (!_sameList(want, conflictEntries(r))) r = withConflictEntries(r, want);
   }
 
   // The landed marker is core-owned too, a three-way choice: theirs if mine

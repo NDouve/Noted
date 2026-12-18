@@ -521,6 +521,40 @@ void main() {
       expect((r.node('z')! as BoxRecord).conflicts.where((k) => !k.deleted).map((k) => k.node), [bAlt.node]);
     });
 
+    // Discovery R-4: Y was counted complete only because a separate Z held B; the
+    // file replaced after the publication has no Z, so X must not stay "claimed".
+    test('discovery R-4: B held by a separate box that sync then drops is recorded again', () {
+      final bNode = edit(box('x', 'v'), 'B');
+      final bAlt = BoxConflict.other(node: bNode.toRaw(), at: 5);
+      final xb = box('x', 'v').withConflict(bAlt);
+      final y = box('x', 'v').withId('y');
+      final z = bNode.withId('z');
+      final q = box('q', 'Q');
+      final mine = pageOf([xb, q]);
+      final landed = pageOf([y, foreignAt('x'), z, q]); // the merge added Q and skipped X
+      final now = pageOf([y, foreignAt('x'), q]); // sync replaced the file: no Z
+      final r = recordLostEdits(pageOf([]), mine, landed, now, at: 500, structure: false).page;
+      expect(
+        r.nodes.whereType<BoxRecord>().any((b) => identical(b, null) || b.toRaw().text == bNode.withId(b.id).toRaw().text || conflictEntries(b).any((e) => e.text.contains(bNode.toRaw().text))),
+        isTrue,
+        reason: 'B is on the page again, or recorded on a box',
+      );
+    });
+
+    // Discovery R-6: the repair beside an opaque box finds its own earlier work.
+    test('discovery R-6: a version kept beside an opaque box is not kept again in the next round', () {
+      final opaqueB = withRawConflictsField(edit(a, 'other'), RawJson.trusted('{"future":true}'));
+      final landed = pageOf([a1, b, c]);
+      final now = pageOf([opaqueB, b, c]);
+      final r1 = recordLostEdits(base, landed, landed, now, at: 500).page;
+      expect(r1.nodes.length, now.nodes.length + 1, reason: 'the version is kept beside the box');
+      var r = r1;
+      for (var i = 0; i < 4; i++) {
+        r = recordLostEdits(base, landed, landed, r, at: 500 + i).page;
+      }
+      expect(r.nodes.length, r1.nodes.length, reason: 'no further copy in later rounds');
+    });
+
     test('an edit the merge kept nowhere is recorded on the box at its id, never skipped', () {
       final bAlt = BoxConflict.other(node: edit(box('x', 'v'), 'B').toRaw(), at: 5);
       final xb = box('x', 'v').withConflict(bAlt);

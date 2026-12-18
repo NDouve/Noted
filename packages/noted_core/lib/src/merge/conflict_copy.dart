@@ -193,24 +193,31 @@ PageMerge mergeConflictCopy(
   final held = versionOf(r, loser);
   final isConflict = sealed ? held != Held.same : held == Held.none;
 
-  // Conflicts already recorded on either side are all kept, every element by
-  // its raw bytes, readable or not.
-  final have = conflictEntries(r);
-  final add = <RawJson>[
-    for (final x in conflictEntries(loser))
-      if (!have.contains(x)) x,
-  ];
-  if (isConflict) {
-    final other = BoxConflict.other(node: recordedForm(loser, forRecovery), at: copyTime);
-    if (!have.followedBy(add).any((x) => BoxConflict.tryRead(x)?.node == other.node)) add.add(other.raw);
-  }
-  if (add.isNotEmpty) {
-    if (conflictsOpaque(r)) {
-      // Never rewritten: what it lacks is kept beside the box.
-      beside.addAll(addConflictEntries(r, [for (final e in add) ?BoxConflict.tryRead(e)]).beside);
-    } else {
-      r = withConflictEntries(r, [...have, ...add]);
+  if (conflictsOpaque(r) || conflictsOpaque(loser)) {
+    // A field that isn't an array is never rewritten (invariant 2): it stays on
+    // the box as its raw bytes, and the versions that can't go in it are kept
+    // beside the box.
+    final rOpaque = conflictsOpaque(r);
+    final carried = carryOpaqueConflicts(r, loser);
+    r = carried.box;
+    beside.addAll(carried.beside);
+    final wholeKept = rOpaque && conflictsOpaque(loser) && carried.beside.isNotEmpty;
+    if (isConflict && !wholeKept) {
+      beside.addAll(addConflictEntries(r, [BoxConflict.other(node: recordedForm(loser, forRecovery), at: copyTime)]).beside);
     }
+  } else {
+    // Conflicts already recorded on either side are all kept, every element by
+    // its raw bytes, readable or not.
+    final have = conflictEntries(r);
+    final add = <RawJson>[
+      for (final x in conflictEntries(loser))
+        if (!have.contains(x)) x,
+    ];
+    if (isConflict) {
+      final other = BoxConflict.other(node: recordedForm(loser, forRecovery), at: copyTime);
+      if (!have.followedBy(add).any((x) => BoxConflict.tryRead(x)?.node == other.node)) add.add(other.raw);
+    }
+    if (add.isNotEmpty) r = withConflictEntries(r, [...have, ...add]);
   }
 
   // The landed marker has no base either: kept when either side has it.
@@ -314,7 +321,7 @@ Set<CanvasNode> _heldCopyNodes(NotedPage original, NotedPage copy) {
 /// has (or one the original has as a foreign node) is matched by revision or
 /// content, as it may have taken a new id.
 ///
-/// [forRecovery] checks the form [mergeConflictCopy] gives with the same flag.
+/// Either recorded form of a version (with its own `conflicts`, or bare) counts.
 /// The AI access on disk must be at least as strict as either side's
 /// ([aiAccessRank] at [topOfChain]).
 ///
@@ -324,7 +331,6 @@ String? verifyConflictCopyMerge(
   NotedPage original,
   NotedPage copy, {
   required bool topOfChain,
-  bool forRecovery = false,
 }) {
   final rank = aiAccessRank(onDisk.meta, topOfChain: topOfChain);
   if (rank < aiAccessRank(original.meta, topOfChain: topOfChain) ||
@@ -513,11 +519,17 @@ Want _consumedWant(NotedPage onDisk, CanvasNode n, Set<RawJson>? settled, Set<St
       }
       if (!kept) nodes.add(withConflictEntries(n, unheld));
     } else {
+      // The records the user didn't settle, and the descendants nothing holds
+      // beneath the ones they did (a settled version is not required again, what
+      // it records is).
       final left = [
         for (final e in conflictEntries(n))
           if (!w.resolvedEntries.contains(e)) e,
+        for (final e in found[i].unheld)
+          if (!conflictEntries(n).contains(e)) e,
       ];
-      nodes.add(left.length == conflictEntries(n).length ? n : withConflictEntries(n, left));
+      final all = conflictEntries(n);
+      nodes.add(left.length == all.length && left.every(all.contains) ? n : withConflictEntries(n, left));
     }
   }
   final redo = NotedPage.fromParts(copy.top, copy.meta, nodes);
@@ -826,6 +838,24 @@ BoxRecord _withRecords(BoxRecord x, List<RawJson> add, List<CanvasNode> beside) 
       }
     } else if (b is ForeignNode && x is ForeignNode && x.toRaw() == b.toRaw()) {
       foreignBack = true;
+    }
+  }
+
+  // A version kept beside a box in an earlier round (another box of the file is
+  // that very version) is not kept a second time: a repair that finds its own
+  // earlier work adds nothing.
+  bool publishedBeside(CanvasNode s) => now.nodes.any(
+    (e) => e.id != s.id && switch (s) {
+      BoxRecord() => e is BoxRecord && heldVersion([Want(s)], [e], use: HeldUse.select).single.held == Held.same,
+      ForeignNode() => sameModuloId(e, s),
+    },
+  );
+  for (final k in beside.keys.toList()) {
+    final fresh = [for (final s in beside[k]!) if (!publishedBeside(s)) s];
+    if (fresh.isEmpty) {
+      beside.remove(k);
+    } else {
+      beside[k] = fresh;
     }
   }
 

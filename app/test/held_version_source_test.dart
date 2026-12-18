@@ -151,8 +151,8 @@ final RegExp _q1 = RegExp(
 final RegExp _q2 = RegExp(r'\.conflicts\b|withConflicts?\(|withoutConflicts\(|[' "'" r'"]conflicts[' "'" r'"]');
 final RegExp _removedPage = RegExp(r'\b(claimByRev|_holdsRecorded|_recordIsVersionOf|_recordHeldBy)\b');
 
-/// `model/page.dart` defines the getter and its writers: the whole file is the
-/// getter's own definition.
+/// `model/page.dart` defines the getter and its writers; its lines are listed one by one in
+/// [_allowedQ2].
 const String _pageModel = 'packages/noted_core/lib/src/model/page.dart';
 
 const List<_Allowed> _allowedQ1 = [
@@ -269,6 +269,18 @@ const List<_Allowed> _allowedQ2 = [
     snippet: 'for (final c in node.conflicts)',
     reason: 'the MCP read: the first readable record; never written back (invariant 4)',
   ),
+  // model/page.dart defines the getter and its writers; one entry per line.
+  (path: _pageModel, snippet: "final raw = noted['conflicts'];", reason: 'the definition: the getter reads the field'),
+  (path: _pageModel, snippet: 'bool get hasRecordedConflicts', reason: 'the definition: the field is present, readable or not'),
+  (path: _pageModel, snippet: 'bool get isConflicted', reason: 'the definition: a presence and a readable record'),
+  (path: _pageModel, snippet: 'BoxRecord withConflict(BoxConflict conflict) =>', reason: 'the definition of the getter-based writer'),
+  (path: _pageModel, snippet: 'withConflicts([...conflicts, conflict]);', reason: 'the definition of the getter-based writer'),
+  (path: _pageModel, snippet: 'BoxRecord withConflicts(List<BoxConflict> value) {', reason: 'the definition of the getter-based writer'),
+  (path: _pageModel, snippet: 'if (value.isEmpty) return withoutConflicts();', reason: 'the definition of the getter-based writer'),
+  (path: _pageModel, snippet: "if (noted['conflicts']?.text == text) return this;", reason: 'the definition: idempotence check of the writer'),
+  (path: _pageModel, snippet: "return _withNoted(noted.set('conflicts', RawJson.trusted(text)));", reason: 'the definition of the writer'),
+  (path: _pageModel, snippet: 'BoxRecord withoutConflicts() =>', reason: 'the definition of the writer'),
+  (path: _pageModel, snippet: "noted.containsKey('conflicts') ? _withNoted(noted.remove('conflicts')) : this;", reason: 'the definition of the writer'),
 ];
 
 /// The lines of [src] that [pattern] hits: the comment lines are dropped.
@@ -398,7 +410,7 @@ void main() {
   });
 
   test('Q2: the filtering conflicts getter and its writers are read only where listed', () {
-    final r = _scan(_q2, _allowedQ2, {_helper, _pageModel});
+    final r = _scan(_q2, _allowedQ2, {_helper});
     expect(
       r.unlisted,
       isEmpty,

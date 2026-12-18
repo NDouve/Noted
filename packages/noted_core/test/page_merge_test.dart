@@ -668,4 +668,42 @@ void _sameRevTests() {
       expect((third.page.node('s')! as BoxRecord).conflicts, hasLength(1));
     });
   });
+
+  group('an opaque conflicts field (discovery RB-3, RN-1)', () {
+    final field = RawJson.trusted('{"future":true}');
+    final field2 = RawJson.trusted('{"future":2}');
+    BoxRecord rawField(BoxRecord b, RawJson f) => withRawConflictsField(b, f);
+
+    test('RB-3: the chosen side\'s opaque field survives the three-way merge as an object', () {
+      final base0 = box('a', 'test.plain', 'one');
+      final mine = rawField(edit(base0, 'mine'), field);
+      final theirs = edit(base0, 'theirs'); // another editor's content: a conflict, mine kept
+      final r = readPage(writePage(merge(pageOf([base0]), pageOf([mine]), pageOf([theirs])).page));
+      final shown = r.node('a')! as BoxRecord;
+      expect(shown.noted['conflicts']!.text, field.text, reason: 'carried as its raw bytes, still an object');
+      expect(conflictsOpaque(shown), isTrue);
+      expect(r.nodes.whereType<BoxRecord>().any((n) => n.id != 'a' && dataOf(n) == 'theirs'), isTrue, reason: 'their version is kept beside the box');
+    });
+
+    test('RN-1: two different opaque fields: one stays on the box, the other box is kept beside it', () {
+      final base0 = box('a', 'test.plain', 'one');
+      final mine = rawField(edit(base0, 'mine'), field);
+      final theirs = rawField(edit(base0, 'theirs'), field2);
+      final r = readPage(writePage(merge(pageOf([base0]), pageOf([mine]), pageOf([theirs])).page));
+      final fields = [for (final n in r.nodes.whereType<BoxRecord>()) n.noted['conflicts']?.text];
+      expect(fields, containsAll([field.text, field2.text]), reason: 'neither field is dropped');
+      expect((r.node('a')! as BoxRecord).noted['conflicts']!.text, field.text);
+    });
+
+    test('RB-3: an opaque field on the side that did not change meets the other side\'s versions: the field stays', () {
+      final base0 = rawField(box('a', 'test.plain', 'one'), field);
+      final withB = withConflictEntries(edit(box('a', 'test.plain', 'one'), 'mine'), [
+        BoxConflict.other(node: edit(box('a', 'test.plain', 'one'), 'other').toRaw(), at: 3).raw,
+      ]);
+      final r = readPage(writePage(merge(pageOf([base0]), pageOf([withB]), pageOf([base0])).page));
+      final shown = r.node('a')! as BoxRecord;
+      expect(shown.noted['conflicts']!.text, field.text);
+      expect(r.nodes.whereType<BoxRecord>().where((n) => n.id != 'a' && dataOf(n) == 'other'), isNotEmpty, reason: 'the readable version goes beside');
+    });
+  });
 }

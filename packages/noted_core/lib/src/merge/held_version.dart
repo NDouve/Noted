@@ -101,6 +101,10 @@ bool sameBoxContent(BoxRecord x, BoxRecord y) =>
 /// The deepest nesting of recorded versions looked at (0290).
 const int _maxDepth = 64;
 
+/// The most nested-alternative checks one [heldVersion] call makes; past it an
+/// alternative counts as unheld (keeps a duplicate record, never loses one).
+const int _maxVisits = 20000;
+
 // ---------------------------------------------------------------------------
 // The raw `conflicts` field.
 
@@ -180,6 +184,43 @@ BoxRecord withConflictEntries(BoxRecord b, List<RawJson> entries) {
       if (deleted(e)) e,
   ];
   return (box: withConflictEntries(b, ordered), beside: const []);
+}
+
+/// [b]'s `conflicts` field as stored (null when it has none), readable or not.
+RawJson? rawConflictsField(BoxRecord b) => b.noted['conflicts'];
+
+/// [b] with its `conflicts` field set to [field] exactly as given (null removes
+/// it), whether or not [b]'s own field reads: the way an opaque field is carried
+/// from one box to another, byte for byte.
+BoxRecord withRawConflictsField(BoxRecord b, RawJson? field) {
+  if (b.noted['conflicts']?.text == field?.text) return b;
+  final noted = field == null ? b.noted.remove('conflicts') : b.noted.set('conflicts', field);
+  final fields = b.fields.set('noted', noted.toRaw());
+  return BoxRecord.tryRead(fields, fields.toRaw()) ?? b;
+}
+
+/// The merge of two boxes' `conflicts` when either field is opaque, for [r] (the
+/// box a merge keeps, with the field of the side it chose) and [other] (the other
+/// side's box). An opaque field is never rewritten and never dropped: it stays on
+/// the box as its raw bytes, and what can't go in it goes beside the box as nodes
+/// with fresh ids (the other side's readable versions; or, when both fields are
+/// opaque and differ, the other side's whole box with its own raw field).
+({BoxRecord box, List<CanvasNode> beside}) carryOpaqueConflicts(BoxRecord r, BoxRecord other) {
+  final rOpaque = conflictsOpaque(r);
+  final oOpaque = conflictsOpaque(other);
+  if (!rOpaque && !oOpaque) return (box: r, beside: const []);
+  if (rOpaque && oOpaque) {
+    final same = r.noted['conflicts']?.text == other.noted['conflicts']?.text;
+    return (box: r, beside: same ? const [] : [other.withId(newId())]);
+  }
+  if (rOpaque) {
+    final versions = [for (final e in conflictEntries(other)) ?BoxConflict.tryRead(e)];
+    return (box: r, beside: addConflictEntries(r, versions).beside);
+  }
+  // r reads and the other side's field doesn't: the field wins its place on the box.
+  final versions = [for (final e in conflictEntries(r)) ?BoxConflict.tryRead(e)];
+  final box = withRawConflictsField(r, other.noted['conflicts']);
+  return (box: box, beside: addConflictEntries(box, versions).beside);
 }
 
 /// The form in which [c] is recorded in a box's `conflicts`: for a recovery
@@ -366,6 +407,8 @@ class _Match {
   final Set<String> madeHere;
   final Set<String> fileIds;
   final Map<BoxRecord, Set<RawJson>> _entries = Map.identity();
+  final Map<RawJson, bool> _nested = {};
+  int _visits = 0;
 
   bool accepts(Held h) => switch (use) {
     HeldUse.compare => h == Held.same || h == Held.successor,
@@ -460,14 +503,40 @@ class _Match {
       }
     }
     if (depth >= _maxDepth) return false;
+    // A holder's alternative that only some other candidate holds is not counted
+    // for `select`: the settlement re-check sees the holder alone (the identity
+    // of the candidate that supplied it is not kept).
+    if (holder != null && use == HeldUse.select) return false;
+    return _nestedHeld(e, depth);
+  }
+
+  // Whether the version [e] records is itself held, as a nested want, by some
+  // candidate. Memoised per element: the answer doesn't depend on who asks, so
+  // the work is bounded by the elements and candidates, and past [_maxVisits]
+  // the answer is "unheld" (a duplicate record, never a loss).
+  bool _nestedHeld(RawJson e, int depth) {
+    final known = _nested[e];
+    if (known != null) return known;
+    if (++_visits > _maxVisits) return false;
+    _nested[e] = false; // a cycle of records holds nothing
     final rec = readRecordedEntry(e);
-    if (rec == null) return false;
-    final nested = Want(rec);
-    for (final d in cands) {
-      if (!accepts(relation(nested, d))) continue;
-      if (complete(nested, d, depth + 1)) return true;
+    var held = false;
+    if (rec != null) {
+      final nested = Want(rec);
+      for (final d in cands) {
+        final rel = relation(nested, d);
+        if (!accepts(rel)) continue;
+        // A later edit holds a recorded version only when the revision it was
+        // edited from names that very version: a shared revision with other content
+        // (another editor kept it) is not evidence, so a successor is no holder.
+        if (rel == Held.successor) continue;
+        if (complete(nested, d, depth + 1)) {
+          held = true;
+          break;
+        }
+      }
     }
-    return false;
+    return _nested[e] = held;
   }
 
   List<RawJson> unheldOf(Want w) {

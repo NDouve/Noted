@@ -254,14 +254,21 @@ BoxRecord? _otherAs(BoxConflict c, String boxId) {
 /// What Keep the other version answers on a sealed box.
 const String keepOtherSealedText = 'Place both to keep the other version.';
 
+/// What Keep the other version answers when the other version's `conflicts`
+/// field can't be rewritten and other versions are recorded on the box.
+const String keepOtherOpaqueText = 'Place both to keep the other version: this box records more versions.';
+
 /// Why Keep the other version may not settle [conflict] (the box's first
 /// recorded one if null) on [box], or null: refused whenever [box] is sealed,
 /// unless the other version is the certified sealed record (sealed, as box
 /// [box]'s id, and its `rev` is the one sealed).
 String? keepOtherRefusal(BoxRecord box, BoxConflict? conflict) {
-  if (!box.isSealed) return null;
   final c = _pick(box, conflict);
   final other = c == null ? null : _otherAs(c, box.id);
+  // The other version's own `conflicts` field is never rewritten, so the records
+  // left on this box would have nowhere to go: Place both keeps them all.
+  if (c != null && other != null && conflictsOpaque(other) && _without(box, c).isNotEmpty) return keepOtherOpaqueText;
+  if (!box.isSealed) return null;
   return other != null && other.isCertifiedSeal ? null : keepOtherSealedText;
 }
 

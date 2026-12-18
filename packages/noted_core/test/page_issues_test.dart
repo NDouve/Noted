@@ -787,6 +787,23 @@ void main() {
       }
     });
 
+    // Discovery R-3: the other version's own conflicts field can't be rewritten, so
+    // Keep the other version would drop the records left on the box: refused.
+    test('R-3: Keep the other version is refused when its field is opaque and other records remain', () {
+      final field = RawJson.trusted('{"future":true}');
+      final bOpaque = withRawConflictsField(other, field);
+      final cRec = BoxConflict.other(node: box('a', 'third').toRaw(), at: 9);
+      final bRec = BoxConflict.other(node: bOpaque.toRaw(), at: 8);
+      final p = pageOf([withConflictEntries(a, [bRec.raw, cRec.raw])]);
+      expect(keepOtherRefusal(boxOf(p, 'a'), bRec), keepOtherOpaqueText);
+      expect(identical(keepOther(p, 'a', conflict: bRec), p), isTrue, reason: 'nothing changes');
+      // With nothing else recorded the other version's field is simply its own.
+      final alone = pageOf([withConflictEntries(a, [bRec.raw])]);
+      expect(keepOtherRefusal(boxOf(alone, 'a'), bRec), isNull);
+      final kept = boxOf(keepOther(alone, 'a', conflict: bRec), 'a');
+      expect(kept.noted['conflicts']!.text, field.text);
+    });
+
     test('clearLanded', () {
       final p = pageOf([a.withLanded(BoxLanded(at: 4))]);
       expect(boxOf(clearLanded(p, 'a'), 'a').toRaw().text, a.toRaw().text);
