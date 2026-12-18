@@ -1489,14 +1489,16 @@ extension NotebookSteward on Notebook {
   Future<NotedPage?> _stewardPublishPage(
     String loc,
     String pageId,
-    NotedPage? Function(NotedPage p) change,
-  ) async {
+    NotedPage? Function(NotedPage p) change, {
+    AiLinkCode? Function()? authorize,
+  }) async {
     if (_current?.page.id == pageId) await flush();
     final published = await _updateClosedPage(
       loc,
       pageId,
       change,
       adoptMeta: false,
+      authorize: authorize,
     );
     if (published == null) return null;
     final c = _current;

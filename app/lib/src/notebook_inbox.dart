@@ -38,6 +38,9 @@ const String inboxStateNewerText =
 const String inboxStateUnreadableText =
     "The binder's inbox state can't be read, so Noted leaves it as it is.";
 
+/// What a job says when its binder is gone or the notebook was disposed.
+const String inboxUnavailableText = 'That binder is not available.';
+
 /// What a refused page write says when the page's settings can't be read.
 const String inboxSettingsUnreadableText =
     "The page's settings can't be read now. Try again.";
@@ -759,7 +762,9 @@ extension NotebookInbox on Notebook {
     }
     String? refusal;
     final r = await _binderMemberUpdate(s, (onDisk) {
-      refusal = _inboxStateRefusal(onDisk);
+      // Asked again inside the folder lock, after any wait: a notebook disposed
+      // meanwhile writes nothing.
+      refusal = _disposed ? inboxUnavailableText : _inboxStateRefusal(onDisk);
       if (refusal == null &&
           hash != null &&
           onDisk.inboxState.unreadable.containsKey(hash)) {
@@ -968,10 +973,13 @@ extension NotebookInbox on Notebook {
     final c = item.count;
     final box = inboxFileBoxId(hash, pageId);
     // 2. Publish the page with the box, checking the restrictions inside.
+    await _inboxSeam('before-publish');
     try {
       await _inboxPublishBox(binderPath, hash, item.entry, pageId, box);
     } on NotebookException {
       rethrow;
+    } on _StewardDenied {
+      throw const NotebookException(inboxUnavailableText);
     } on PageFormatException {
       await _inboxRefreshJob(binderPath, id);
       throw const NotebookException(
@@ -1019,8 +1027,15 @@ extension NotebookInbox on Notebook {
   ) async {
     _inboxAlive();
     String? refusal;
-    await _stewardPublishPage(binderPath, pageId, (p) {
+    // [authorize] is asked inside the folder lock after any wait, and again right
+    // before the replace: a notebook disposed meanwhile writes nothing.
+    await _stewardPublishPage(binderPath, pageId, authorize: () => _disposed ? AiLinkCode.busy : null, (p) {
       refusal = null;
+      // Asked again inside the folder lock, after any wait.
+      if (_disposed) {
+        refusal = inboxUnavailableText;
+        return null;
+      }
       final existing = p.node(box);
       if (existing != null) {
         // Accepted only as a note box carrying the marker; any other box

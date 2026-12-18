@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:async' show FutureOr;
+import 'dart:async' show Completer, FutureOr, unawaited;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -1280,6 +1280,72 @@ void main() {
       expect(await queued, isA<NotebookException>());
       expect(dir5.listSync().map((e) => e.path).toList()..sort(), before, reason: 'no Inbox.md, no temp, no binder-file change');
       expect(notified, 0);
+    });
+
+    test('RV-1: File waiting for the binder folder lock when the notebook is disposed writes no record and ends with a NotebookException', () async {
+      final nb3 = await make(await Directory('${root.path}/data6').create());
+      await nb3.load();
+      final dir6 = await Directory('${root.path}/Work6').create();
+      final path6 = (await nb3.addBinder(dir6.path)).path;
+      final page6 = await nb3.createPage(binderPath: path6);
+      await nb3.open(page6);
+      await nb3.flush();
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+      inboxFile(path6).writeAsStringSync('$inboxHeaderLine\n\n$text');
+      final h = hashOf(text);
+      await nb3.refreshInbox(path6);
+      final gate = Completer<void>();
+      nb3.inboxSeamForTest = (s) {
+        if (s != 'box-written') return;
+        nb3.inboxSeamForTest = null;
+        // The binder folder is held; the job waits for it; the notebook is
+        // disposed; the hold ends.
+        unawaited(nb3.folderLocks.run(dir6, () => gate.future));
+        unawaited(
+          realIoPause(150).then((_) {
+            nb3.dispose();
+            gate.complete();
+          }),
+        );
+      };
+      final before = binderFile(path6).readAsBytesSync();
+      final r = await nb3.inboxFileToPage(path6, h, page6).then<Object?>((_) => null, onError: (Object e) => e);
+      await realIoPause(100);
+      expect(r, isA<NotebookException>());
+      expect(binderFile(path6).readAsBytesSync(), before, reason: 'no record after the dispose');
+    });
+
+    test('RV-1: File waiting for the folder lock to publish the page, disposed meanwhile, writes no box', () async {
+      final nb3 = await make(await Directory('${root.path}/data7').create());
+      await nb3.load();
+      final dir7 = await Directory('${root.path}/Work7').create();
+      final path7 = (await nb3.addBinder(dir7.path)).path;
+      final page7 = await nb3.createPage(binderPath: path7);
+      await nb3.open(page7);
+      await nb3.flush();
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+      inboxFile(path7).writeAsStringSync('$inboxHeaderLine\n\n$text');
+      final h = hashOf(text);
+      await nb3.refreshInbox(path7);
+      final gate = Completer<void>();
+      nb3.inboxSeamForTest = (s) {
+        if (s != 'before-publish') return;
+        nb3.inboxSeamForTest = null;
+        unawaited(nb3.folderLocks.run(dir7, () => gate.future));
+        unawaited(
+          realIoPause(150).then((_) {
+            nb3.dispose();
+            gate.complete();
+          }),
+        );
+      };
+      final pageBefore = pageFile(page7, path7).readAsBytesSync();
+      final binderBefore = binderFile(path7).readAsBytesSync();
+      final r = await nb3.inboxFileToPage(path7, h, page7).then<Object?>((_) => null, onError: (Object e) => e);
+      await realIoPause(100);
+      expect(r, isA<NotebookException>());
+      expect(pageFile(page7, path7).readAsBytesSync(), pageBefore, reason: 'no box after the dispose');
+      expect(binderFile(path7).readAsBytesSync(), binderBefore);
     });
   });
 
