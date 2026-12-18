@@ -1145,4 +1145,20 @@ void main() {
       }
     });
   });
+
+  group('a refresh in flight at dispose', () {
+    test('ends without notifying a disposed notebook (no assertion, no error)', () async {
+      outsideAppend(entry('2026-12-15T09:00:00Z', 'A', 'x'));
+      final data3 = await Directory('${root.path}/data3').create();
+      final nb3 = await make(data3);
+      await nb3.load();
+      final path3 = (await nb3.addBinder((await Directory('${root.path}/Work3').create()).path)).path;
+      File('$path3${sep}Inbox.md').writeAsStringSync('$inboxHeaderLine\n\n${entry('2026-12-15T09:00:00Z', 'A', 'x')}');
+      final pending = nb3.refreshInbox(path3);
+      nb3.dispose();
+      await pending;
+      final again = nb3.inboxCreateFile(path3).then<Object?>((_) => null, onError: (Object e) => e);
+      expect(await again, isA<NotebookException>());
+    });
+  });
 }

@@ -156,7 +156,7 @@ extension NotebookInbox on Notebook {
         final seen = _inboxSignature(binderPath, before?.targetPages ?? const {});
         if (onlyIfChanged && before != null && seen == _inboxSeen[binderPath]) return before;
         final data = await _inboxReadNow(binderPath);
-        if (_inboxBinderId(binderPath) == id) {
+        if (_inboxBinderId(binderPath) == id && !_disposed) {
           _inboxData[binderPath] = data;
           _inboxSeen[binderPath] = seen;
           notifyListeners();
@@ -662,7 +662,7 @@ extension NotebookInbox on Notebook {
   Future<void> _inboxRefreshJob(String binderPath, String id) async {
     final seen = _inboxSignature(binderPath, _inboxData[binderPath]?.targetPages ?? const {});
     final data = await _inboxReadNow(binderPath);
-    if (_inboxBinderId(binderPath) != id) return;
+    if (_inboxBinderId(binderPath) != id || _disposed) return;
     _inboxData[binderPath] = data;
     _inboxSeen[binderPath] = seen;
     notifyListeners();
