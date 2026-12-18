@@ -109,15 +109,37 @@ class _InboxPageState extends State<InboxPage> {
     _run(() async {
       await nb.refreshInbox(path);
     }, quiet: true);
-    // Not part of the page's own job, so the Inbox.md side never waits for it.
-    final seen = nb.stewardViewOf(path);
+    _requestSteward(path);
+    nb.addListener(_followPath);
+  }
+
+  @override
+  void dispose() {
+    widget.notebook.removeListener(_followPath);
+    super.dispose();
+  }
+
+  // The path the steward view was last asked for.
+  String? _stewardAskedFor;
+
+  // Not part of the page's own job, so the Inbox.md side never waits for it.
+  void _requestSteward(String path) {
+    _stewardAskedFor = path;
+    final seen = _nb.stewardViewOf(path);
     if (seen == null || (_binderId != null && seen.binderId != _binderId)) {
       unawaited(
-        nb
+        _nb
             .stewardView(path, settle: false)
             .then<void>((_) {}, onError: (Object _) {}),
       );
     }
+  }
+
+  // A rehome gives the binder a new path, and nothing has read its steward
+  // there: asked once per path.
+  void _followPath() {
+    final path = _path;
+    if (path != _stewardAskedFor) _requestSteward(path);
   }
 
   Future<void> _run(Future<void> Function() job, {bool quiet = false}) async {

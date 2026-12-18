@@ -392,6 +392,48 @@ void main() {
     expect(find.byKey(ValueKey('inbox-entry-${idOf(entry('2026-12-15T09:00:00Z', 'A', 'followed text'))}')), findsOneWidget);
   });
 
+  testWidgets('RV-3: an open Inbox keeps its steward section when the pull-only folder is renamed', (t) async {
+    final ro = Directory('${root.path}/onedrive3')..createSync();
+    final data2 = Directory('${root.path}/data-ro3')..createSync();
+    final old = Directory('${ro.path}/Work')..createSync();
+    final moved = '${ro.path}${sep}Work-renamed';
+    late String stewardId;
+    await io(t, () async {
+      final seed = await build(dir: data2);
+      await seed.addBinder(old.path);
+      await seed.setBinderAiAccess(old.path, AiAccess.open);
+      await seed.createPage(binderPath: old.path);
+      await seed.flush();
+      final code = await seed.connectBinderSteward(old.path, 'Mine');
+      await seed.stewardView(old.path);
+      await settleNotebooks(notebooks: [seed]);
+      final r = await seed.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: 'add_inbox_entry', args: {'text': 'steward says', 'type': 'finding'}));
+      expect(r.ok, isTrue, reason: '$r');
+      for (var i = 0; i < 100 && seed.stewardBadgeOf(old.path).count == 0; i++) {
+        await realIoPause(20);
+        await settleNotebooks(notebooks: [seed]);
+      }
+      stewardId = seed.stewardViewOf(old.path)!.inbox!.data.entries.single.id;
+      await seed.flush();
+      seed.dispose();
+    });
+    final first = nb;
+    addTearDown(first.dispose);
+    nb = await io(t, () => build(dir: data2, readOnlyRoots: [ro.path]));
+    await io(t, () async => nb.discoveryIdle);
+    binderPath = old.path;
+    await show(t);
+    expect(find.byKey(ValueKey('steward-entry-$stewardId')), findsOneWidget);
+    await io(t, () async {
+      old.renameSync(moved);
+      await nb.discoverBinders();
+      await nb.discoveryIdle;
+    });
+    await io(t, () => nb.refreshInbox(moved));
+    await settle(t);
+    expect(find.byKey(ValueKey('steward-entry-$stewardId')), findsOneWidget, reason: 'the steward section follows the binder to its new path');
+  });
+
   testWidgets('R-8 (round 2): a completed action reads the inbox twice (its check and its refresh), not three times', (t) async {
     final a = entry('2026-12-15T09:00:00Z', 'A', 'x');
     writeInbox([a]);
