@@ -7,5 +7,14 @@
     "addedRun": "2026-12-16-01",
     "fixByRun": "2026-12-17-01",
     "expires": "2026-12-19"
+  },
+  {
+    "file": "app/test/ai_write_test.dart",
+    "test": "an AI write kept in recovery is checked again at replay 22. Discard kept changes on a preview deletes the pending AI entry shown; nothing is published afterwards",
+    "package": "app",
+    "owner": "pm",
+    "addedRun": "2026-12-17-01",
+    "fixByRun": "2026-12-18-01",
+    "expires": "2026-12-20"
   }
 ]
