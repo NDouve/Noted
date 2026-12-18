@@ -70,10 +70,27 @@ abstract class EncryptedBoxAccess {
   /// clipboard history and cloud sync, cleared after the timeout, on lock and
   /// on quit. True once the text is copied; false when copying is
   /// unavailable or failed (Cut then keeps the text).
-  Future<bool> secureCopy(String text);
+  ///
+  /// [origin] is the editor generation that asks (an opaque object that
+  /// reaches nothing), [boxId] the box and [pageId] its page (a copy of a page
+  /// has the same box ids). A copy still waiting for its turn when
+  /// its generation ends ([cancelCopies]) answers false and sends nothing.
+  Future<bool> secureCopy(String text, {required Object origin, required String boxId, required String pageId});
 
-  /// Clears the clipboard if it still holds the live secure copy (a box's own
-  /// Lock, 0010). Does nothing when there is none.
+  /// Cancels the copies of [origin] that still wait for their turn (an editor
+  /// generation ended); null cancels every waiting copy (Lock all, quit). A
+  /// copy already sent finishes.
+  void cancelCopies({Object? origin});
+
+  /// A box's own Lock (0010): cancels that box's waiting copies and clears the
+  /// clipboard if it still holds the live secure copy of [boxId], whichever
+  /// editor generation made it; another box's copy, or the same box id on
+  /// another page ([pageId]), is left. Both are required: a box id alone does
+  /// not say whose copy it is.
+  void clearBoxCopy({required String boxId, required String pageId});
+
+  /// Cancels every waiting copy and clears the clipboard if it holds a live
+  /// secure copy, whichever box made it.
   void clearSecureCopy();
 
   /// Notifies when every box must lock: the timeout, the app going to the
@@ -147,7 +164,13 @@ class NoEncryptedBoxAccess implements EncryptedBoxAccess {
   Future<bool> authenticate(String reason) async => false;
 
   @override
-  Future<bool> secureCopy(String text) async => false;
+  Future<bool> secureCopy(String text, {required Object origin, required String boxId, required String pageId}) async => false;
+
+  @override
+  void cancelCopies({Object? origin}) {}
+
+  @override
+  void clearBoxCopy({required String boxId, required String pageId}) {}
 
   @override
   void clearSecureCopy() {}

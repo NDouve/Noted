@@ -393,7 +393,9 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
-import 'package:flutter/widgets.dart' show Widget;
+import 'package:flutter/material.dart' show Brightness, MaterialApp, Scaffold;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/widgets.dart' show GlobalKey, Offset, Size, ValueKey, Widget;
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_running_lock.dart' show WaitingForLockApp;
@@ -405,11 +407,15 @@ import 'package:noted/src/recovery_store.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
+import 'package:noted_box_encrypted/noted_box_encrypted.dart' show debugAllowWeakKdf;
+import 'package:noted_box_note/noted_box_note.dart' show NoteEditorView, noteLocalizationsDelegates;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_sync/noted_sync.dart' show DavIdKind, PullEngine, RoundResult, WebDavClient, WebDavDriver;
 
 import '../../packages/noted_sync/test/fake_webdav.dart';
+import '../../packages/boxes/encrypted/test/support.dart'
+    show FakeEncryptedAccess, encryptedRecord, fakeDerive, noteInner, pageOf, sealBodyFor, sealedData, storedData;
 import '../../packages/noted_sync/test/helpers.dart' show FakeClock;
 import 'support/android_publish.dart';
 import 'support/binder_seams.dart';
@@ -10238,4 +10244,114 @@ void main() {
       });
     }
   });
+
+  // encrypted:cutDuringSync (run 2026-12-18-01, task 2, R1): a Cut of an
+  // unlocked encrypted box waits for its copy while a sync applies another
+  // version of the box. The Cut must delete nothing and commit nothing: the last
+  // page the controller saved, written to a file and read back, holds the synced
+  // body, and a fresh controller over that file shows, once unlocked, the synced
+  // text with the cut word still in it. Restoring the old behaviour (a Cut that
+  // deletes in the editor it started in) saves the cut text sealed over the
+  // synced body and fails both checks. (The file goes through `writePage` and
+  // `readPage`, not the notebook's save chain: that chain does real I/O, which a
+  // widget test's clock can't drive.)
+  for (final beforeCopy in [false, true]) {
+    testWidgets(
+      beforeCopy
+          ? 'encrypted:cutDuringSync: the sync lands before the Cut\'s key event'
+          : 'encrypted:cutDuringSync: the sync lands while the Cut waits for its copy',
+      (t) async {
+        debugAllowWeakKdf = true;
+        final canvasKey = GlobalKey<PageCanvasState>();
+        final access = FakeEncryptedAccess(context: () => canvasKey.currentContext);
+        final modules = buildModules(encryptedAccess: access, encryptedDerive: fakeDerive);
+        t.view.physicalSize = const Size(1400, 900);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+
+        Future<void> mount(CanvasController controller) async {
+          await t.pumpWidget(
+            MaterialApp(
+              theme: notedThemeData(Brightness.light),
+              localizationsDelegates: noteLocalizationsDelegates,
+              home: Scaffold(body: PageCanvas(key: canvasKey, controller: controller)),
+            ),
+          );
+          await t.pumpAndSettle();
+        }
+
+        Future<void> unlock() async {
+          // The key of this run may still be held, and the box opens by itself.
+          if (find.byKey(const ValueKey('enc-unlock')).evaluate().isEmpty) return;
+          await t.tap(find.byKey(const ValueKey('enc-unlock')));
+          await t.pumpAndSettle();
+          await t.enterText(find.byKey(const ValueKey('enc-passphrase')), 'correct horse battery');
+          await t.tap(find.byKey(const ValueKey('enc-ok')));
+          await t.pumpAndSettle();
+        }
+
+        Future<void> real() => t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+
+        final (data, dataKey) = await sealedData(inner: noteInner('secret words'));
+        final remoteBody = sealBodyFor(dataKey, data, 'secret words and the remote line');
+        final saved = <NotedPage>[];
+        final controller = CanvasController(pageOf([encryptedRecord('e', data)]), modules, onChanged: saved.add);
+        await mount(controller);
+        await unlock();
+        // Into the editor, the first six characters selected.
+        await t.tapAt(t.getTopLeft(find.byType(NoteEditorView)) + const Offset(20, 14));
+        await t.pump(const Duration(milliseconds: 200));
+        await t.sendKeyEvent(LogicalKeyboardKey.home);
+        await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        for (var i = 0; i < 6; i++) {
+          await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        }
+        await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        Future<void> cutKey() async {
+          await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          await t.sendKeyEvent(LogicalKeyboardKey.keyX);
+          await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        }
+
+        void sync() => controller.applyExternal(
+          controller.page.replaceNode(encryptedRecord('e', data.withBody(remoteBody), rev: 'r-remote')),
+        );
+
+        final gate = access.secureCopyGate = Completer<void>();
+        if (beforeCopy) {
+          sync();
+          access.secureCopyGate = null;
+          await cutKey();
+        } else {
+          await cutKey();
+          expect(access.secureCopyAsks, 1, reason: 'the Cut waits for its copy');
+          sync();
+        }
+        gate.complete();
+        await real();
+        await t.pump(const Duration(milliseconds: 200));
+        await real();
+        // Sync first: the Cut is refused before it copies (no copy without its
+        // delete). Sync during the wait: the copy the user asked for was made.
+        expect(access.copies, beforeCopy ? isEmpty : ['secret']);
+
+        // Flush: the last page that was saved goes to a file, and is read back.
+        final dir = (await t.runAsync(() => Directory.systemTemp.createTemp('noted_enc_cut')))!;
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final path = '${dir.path}/page.canvas';
+        final page = await t.runAsync(() async {
+          await File(path).writeAsString(writePage(saved.isEmpty ? controller.page : saved.last));
+          return readPage(await File(path).readAsString());
+        });
+        expect(storedData(page!, 'e').body, remoteBody, reason: 'the synced body, not the cut text, is on disk');
+
+        // A fresh editor over the file.
+        final fresh = CanvasController(page, modules, onChanged: (_) {});
+        await mount(fresh);
+        await unlock();
+        expect(find.textContaining('secret words and the remote line', findRichText: true), findsOneWidget);
+      },
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
 }

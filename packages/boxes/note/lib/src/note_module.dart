@@ -7,7 +7,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:appflowy_editor/appflowy_editor.dart';
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -515,6 +515,9 @@ class _NoteEditorState extends State<_NoteEditor>
   void _lockFired() {
     final editor = _editor;
     if (editor == null || editor.isDisposed) return;
+    // A Cut still waiting for its copy deletes nothing (R1): nothing may be
+    // applied to the document after the generation ended, so no history is made.
+    editor.revokeCuts();
     editor.undoManager.undoStack.clear();
     editor.undoManager.redoStack.clear();
   }
@@ -537,7 +540,13 @@ class _NoteEditorState extends State<_NoteEditor>
   void _applyTheme(ColorScheme scheme, {required bool renderer}) {
     final editor = _editor!;
     _scheme = scheme;
-    _builders = _blockBuilders(editor, scheme, _formulas, privateImages: widget.options.privateInput);
+    _builders = _blockBuilders(
+      editor,
+      scheme,
+      _formulas,
+      privateImages: widget.options.privateInput,
+      imageStop: widget.options.lockSignal,
+    );
     _shortcuts = _characterShortcuts(scheme, widget.options.privateInput);
     if (renderer) {
       editor.renderer = BlockComponentRenderer(builders: {..._builders});
@@ -1134,12 +1143,14 @@ Map<String, BlockComponentBuilder> _blockBuilders(
   ColorScheme scheme,
   TableFormulas formulas, {
   required bool privateImages,
+  Listenable? imageStop,
 }) => {
   ...themedStandardBlocks(
     scheme,
     paragraphPlaceholder: 'Type here',
     tableMenuBuilder: tableMenuBuilder(formulas, scheme),
     privateImages: privateImages,
+    imageStop: imageStop,
   ),
   ...mathBlockBuilders(editor),
 };
@@ -1166,32 +1177,84 @@ KeyEventResult _copyTo(
 }) {
   final selection = editor.selection?.normalized;
   if (selection == null || selection.isCollapsed) return KeyEventResult.ignored;
+  // A Cut takes only what its copy holds: text (R1). A selection with more in
+  // it (an image, an equation, a table's structure, a link, a mention) is
+  // refused whole: nothing is copied and nothing is deleted.
+  if (cut && _holdsMoreThanText(editor, selection)) {
+    if (editor is NoteEditorState) editor.options?.cutRefused?.call();
+    return KeyEventResult.handled;
+  }
+  // A Cut on a document the host no longer shows is refused before it copies,
+  // so a copy is never left without its delete.
+  if (cut && editor is NoteEditorState && !(editor.options?.documentCurrent?.call() ?? true)) {
+    editor.options?.cutStale?.call();
+    return KeyEventResult.handled;
+  }
   final text = editor.getTextInSelection(selection).join('\n');
+  // An empty selected text is never a copy, so a Cut of it deletes nothing.
+  if (text.isEmpty) return KeyEventResult.handled;
+  // Text the system clipboard can't hold whole (a U+0000 ends a Windows
+  // clipboard text, a lone surrogate becomes U+FFFD) is never copied, so a Cut of
+  // it deletes nothing either.
+  if (!_heldWhole(text)) {
+    if (editor is NoteEditorState) editor.options?.textRefused?.call();
+    return KeyEventResult.handled;
+  }
+  final token = cut ? (editor is NoteEditorState ? editor.takeCutToken() : CutToken()) : null;
   // The wait below keeps only a weak reference to the editor and a fingerprint
   // of the text, never the editor or the text (invariant 3): a lock during the
   // wait must be able to release them. The text goes to the handler here, in
   // this synchronous frame, so the waiting frame never holds it.
-  FutureOr<bool> copied = true;
-  if (text.isNotEmpty) {
-    try {
-      copied = handler(text);
-    } on Object {
-      copied = false;
-    }
+  FutureOr<bool> copied;
+  try {
+    copied = handler(text);
+  } on Object {
+    copied = false;
   }
-  unawaited(_copyThenCut(WeakReference(editor), selection, textFingerprint(text), copied, cut: cut));
+  unawaited(_copyThenCut(WeakReference(editor), selection, textFingerprint(text), copied, token));
   return KeyEventResult.handled;
 }
 
+/// The attributes of a text run that a Cut can't carry through a text copy.
+const Set<String> _notPlainText = {'formula', 'mention', 'href'};
+
+/// Whether [selection] holds more than text a copy of its plain text keeps: a
+/// node without text (image, block equation, divider, a table's structure), or
+/// an inline equation, a mention or a link, whose content the text loses.
+bool _holdsMoreThanText(EditorState editor, Selection selection) {
+  final nodes = editor.getNodesInSelection(selection);
+  if (nodes.isEmpty) return true;
+  final range = selection.normalized;
+  for (final node in nodes) {
+    final delta = node.delta;
+    if (delta == null) return true;
+    final from = listEquals(node.path, range.start.path) ? range.start.offset : 0;
+    final to = listEquals(node.path, range.end.path) ? range.end.offset : delta.length;
+    var at = 0;
+    for (final op in delta.whereType<TextInsert>()) {
+      final end = at + op.length;
+      if (end > from && at < to) {
+        final attributes = op.attributes;
+        if (attributes != null && _notPlainText.any(attributes.containsKey)) return true;
+      }
+      at = end;
+    }
+  }
+  return false;
+}
+
 // Cut deletes only once the handler reports that the text was copied: a
-// refused or failed copy must not lose the text.
+// refused or failed copy must not lose the text. And only on the document it
+// started on: its token is not revoked (no transaction since, its generation
+// not ended), the selection still holds the same plain text, and the host says
+// its record is still what the editor shows (a sync may have replaced it).
 Future<void> _copyThenCut(
   WeakReference<EditorState> weak,
   Selection selection,
   (int, int) fingerprint,
-  FutureOr<bool> pending, {
-  required bool cut,
-}) async {
+  FutureOr<bool> pending,
+  CutToken? token,
+) async {
   var copied = true;
   try {
     copied = await pending;
@@ -1199,9 +1262,14 @@ Future<void> _copyThenCut(
     copied = false;
   }
   final editor = weak.target;
-  if (!cut || !copied || editor == null || editor.isDisposed) return;
+  // The Cut has its answer: it stops waiting, whichever it is.
+  if (token != null && editor is NoteEditorState) editor.retireCut(token);
+  if (token == null || !copied || editor == null || editor.isDisposed) return;
+  if (token.revoked) return;
+  if (_holdsMoreThanText(editor, selection)) return;
   // The text may have changed while the copy was going.
   if (textFingerprint(editor.getTextInSelection(selection).join('\n')) != fingerprint) return;
+  if (editor is NoteEditorState && !(editor.options?.documentCurrent?.call() ?? true)) return;
   await editor.deleteSelection(selection);
 }
 
@@ -1217,3 +1285,21 @@ List<CharacterShortcutEvent> _characterShortcuts(ColorScheme scheme, bool privat
     if (e.key != slashCommand.key) e,
   noteSlashCommandWith(noteSelectionMenuStyle(scheme), images: !privateInput),
 ];
+
+/// Whether the system clipboard can hold [text] whole: no U+0000 (it ends a
+/// Windows clipboard text) and no lone surrogate (it becomes U+FFFD on the
+/// platform channel).
+bool _heldWhole(String text) {
+  final units = text.codeUnits;
+  for (var i = 0; i < units.length; i++) {
+    final u = units[i];
+    if (u == 0) return false;
+    if (u >= 0xD800 && u <= 0xDBFF) {
+      if (i + 1 >= units.length || units[i + 1] < 0xDC00 || units[i + 1] > 0xDFFF) return false;
+      i++;
+    } else if (u >= 0xDC00 && u <= 0xDFFF) {
+      return false;
+    }
+  }
+  return true;
+}

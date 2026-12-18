@@ -397,7 +397,9 @@ void main() {
         final c = await open(t);
         final weak = WeakReference<EditorState>(ed(t));
         final nodes = c.page.nodes.length;
-        ed(t).selection = Selection(start: Position(path: [0]), end: Position(path: [0], offset: 6));
+        // Plain text after the link: a Cut of a link is refused (R1, task 2 of
+        // run 2026-12-18-01), and this test needs a Cut that waits.
+        ed(t).selection = Selection(start: Position(path: [0], offset: 11), end: Position(path: [0], offset: 15));
         await frames(t);
         final gate = access.secureCopyGate = Completer<void>();
         await ctrl(t, key);
