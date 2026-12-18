@@ -10324,7 +10324,9 @@ void main() {
         await real();
         await t.pump(const Duration(milliseconds: 200));
         await real();
-        expect(access.copies, ['secret'], reason: 'the copy the user asked for was made');
+        // Sync first: the Cut is refused before it copies (no copy without its
+        // delete). Sync during the wait: the copy the user asked for was made.
+        expect(access.copies, beforeCopy ? isEmpty : ['secret']);
 
         // Flush: the last page that was saved goes to a file, and is read back.
         final dir = (await t.runAsync(() => Directory.systemTemp.createTemp('noted_enc_cut')))!;
