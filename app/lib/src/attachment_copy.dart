@@ -749,7 +749,17 @@ Future<PutBackEnd> putBackEnd(Directory from, Directory to, {bool Function(Strin
 ///
 /// With [sweepSource] false the leftovers in [from] are not put back or
 /// reported: a source that is only read (a pull-only folder) is never written.
-Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, {bool sweepSource = true, CoordinationCheck? expect}) async {
+///
+/// [sourceCheck] is the caller's own decision about the source folder, when [expect] (the
+/// destination's) does not cover it: the source sweep rides it, never [expect] alone.
+Future<void> copyAttachmentTree(
+  Directory from,
+  Directory to,
+  AttachmentCopy r, {
+  bool sweepSource = true,
+  CoordinationCheck? expect,
+  CoordinationCheck? sourceCheck,
+}) async {
   // The sweep's decision, taken before the source's existence is awaited (t2c).
   // It covers the destination too, and rides every destination write below (t2c, round 2).
   final check = expect ?? captureCoordinationCheck([from.path, to.path]);
@@ -758,7 +768,7 @@ Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, 
   r.check ??= expect ?? captureCoordinationCheck([to.path]);
   if (!await from.exists()) return;
   r.sourceExisted = true;
-  if (sweepSource) await sweepAttachmentLeftovers(from, r, expect: check);
+  if (sweepSource) await sweepAttachmentLeftovers(from, r, expect: sourceCheck ?? check);
   if (!await to.exists()) {
     await createFolderCoordinated(to, expect: check);
     r.created.add(to.path);
@@ -767,7 +777,7 @@ Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, 
   await for (final e in from.list()) {
     final raw = _baseName(e.path);
     if (e is Directory) {
-      await copyAttachmentTree(e, Directory('${to.path}$sep$raw'), r, sweepSource: sweepSource, expect: check);
+      await copyAttachmentTree(e, Directory('${to.path}$sep$raw'), r, sweepSource: sweepSource, expect: check, sourceCheck: sourceCheck);
       continue;
     }
     if (e is! File) continue;

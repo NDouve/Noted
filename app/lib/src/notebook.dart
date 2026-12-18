@@ -4825,7 +4825,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     AttachmentCopy? into,
     bool sweepSource = true,
     CoordinationCheck? expect,
-  }) => copyAttachmentTree(from, to, into ?? AttachmentCopy(), sweepSource: sweepSource, expect: expect);
+    CoordinationCheck? sourceCheck,
+  }) => copyAttachmentTree(from, to, into ?? AttachmentCopy(), sweepSource: sweepSource, expect: expect, sourceCheck: sourceCheck);
 
   /// [_copyDir] for a copy that has no rollback of its own (templates): what it
   /// kept aside or left alone is posted to [attachmentNotices], also when it
@@ -25712,6 +25713,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (_recovery != null)
         Directory('${_recovery!.directory.path}${Platform.pathSeparator}${assetsFolderName(oldId)}'),
     ];
+    // The sources' registration as it is now: the sweep of a source rides it, so a source released
+    // later is not swept, while the destination's rollback rests on [saveCheck] alone.
+    final sourceCheck = captureCoordinationCheck([for (final s in sources) s.path]);
     final result = AttachmentCopy();
     final targetAssets = Directory('${dir.path}${Platform.pathSeparator}${assetsFolderName(newPageId)}');
     // Into a binder folder: its binder file is checked at the folder's turn
@@ -25740,6 +25744,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             into: result,
             sweepSource: !_pullOnly(src.path) && !(pageSource && _isLocked(loc)),
             expect: saveCheck,
+            sourceCheck: sourceCheck,
           );
         } on StorageBusy {
           rethrow; // a refused call is "busy", not a source that could not be copied
