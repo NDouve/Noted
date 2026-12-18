@@ -55,6 +55,7 @@ class FailStore extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     attempts++;
     onAttempt?.call();
@@ -73,6 +74,7 @@ class FailStore extends PageStore {
       beforeAsideDelete: beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
+      expect: expect,
     );
   }
 }

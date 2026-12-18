@@ -352,6 +352,8 @@ class PullEngine {
   /// G15: puts back what a killed replace or delete left set aside, in every
   /// mirrored folder, under the folder's lock.
   Future<void> _sweepAll() async {
+    // Taken in the step that decides to sweep, before any listing (t2c).
+    final check = captureCoordinationCheck([workingCopy.path]);
     final dirs = <Directory>[workingCopy];
     Future<void> below(Directory d) async {
       await for (final e in d.list(followLinks: false)) {
@@ -378,15 +380,20 @@ class PullEngine {
       }
     }
     for (final d in dirs) {
-      await _sweepFolder(d);
+      await _sweepFolder(d, check);
     }
   }
 
-  Future<void> _sweepFolder(Directory d) async {
+  Future<void> _sweepFolder(Directory d, [CoordinationCheck? taken]) async {
+    // The roots over this folder, taken before its lock is awaited (t2c); the
+    // caller's earlier check (of the working copy, taken when the round decided
+    // to sweep) must hold too, and neither is ever taken again.
+    final check = captureCoordinationCheck([d.path]);
+    if (taken != null && !taken.holds()) return;
     try {
       await locks.run(
         Directory(_lockDirForAbsDir(d.path)),
-        () => sweepAsideFiles(d, extension: ''),
+        () => sweepAsideFiles(d, extension: '', expect: check),
       );
     } on FileSystemException {
       // Left for the next sweep.
@@ -525,13 +532,15 @@ class PullEngine {
     final j = _journal!;
     final m = j.moving;
     if (m == null) return;
+    // Taken in the step that decides to sweep (t2c).
+    final check = captureCoordinationCheck([_keep.dir.path]);
     String? holder;
     File? keep;
     var cleared = false;
     try {
       // A kept copy left mid-delete is put back first; one whose name was taken
       // is counted under its conflict-copy name.
-      await sweepAsideFiles(_keep.dir, extension: '');
+      await sweepAsideFiles(_keep.dir, extension: '', expect: check);
       // A set-aside kept copy the sweep could not put back (a failure that may
       // pass) is still the snapshot: wait, so the entry is retried next round.
       if (_asideOfKeep(m)) {

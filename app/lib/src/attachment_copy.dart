@@ -13,24 +13,26 @@ import 'package:noted_core/noted_core.dart';
 /// folder that holds it (N4). A folder that is there costs no call. Throws
 /// [StorageBusy] when the coordination refuses: nothing was made, and the
 /// caller must not fall back to another way of making it.
-Future<void> createFolderCoordinated(Directory dir, {bool recursive = true}) async {
+Future<void> createFolderCoordinated(Directory dir, {bool recursive = true, CoordinationCheck? expect}) async {
   if (await dir.exists()) return;
   await coordinated(
     CoordinatedWrite([CoordinationIntent(dir.parent.path, CoordinationKind.write)]),
     () async {
       await dir.create(recursive: recursive);
     },
+    expect: expect,
   );
 }
 
 /// Removes the folder [dir] as one coordinated write on the folder that holds
 /// it (N4); without [recursive] only if it is empty. Throws [StorageBusy] when
 /// the coordination refuses: nothing was removed.
-Future<void> removeFolderCoordinated(Directory dir, {bool recursive = false}) => coordinated(
+Future<void> removeFolderCoordinated(Directory dir, {bool recursive = false, CoordinationCheck? expect}) => coordinated(
   CoordinatedWrite([CoordinationIntent(dir.parent.path, CoordinationKind.write)]),
   () async {
     await dir.delete(recursive: recursive);
   },
+  expect: expect,
 );
 
 /// A source attachment file and the copy that was verified equal to it.
@@ -43,6 +45,11 @@ class CopiedFile {
 
 /// What copying an attachments folder did (see [copyAttachmentTree]).
 class AttachmentCopy {
+  /// The coordination check the copy ran under (set by the first
+  /// [copyAttachmentTree] that fills it). A rollback ([removeCreated]) with no
+  /// check of its own runs under this one, never a fresh one (t2c).
+  CoordinationCheck? check;
+
   /// Files this copy published and folders it created, in creation order, so
   /// a rollback can remove just those (see [removeCreated]).
   final List<String> created = [];
@@ -262,7 +269,7 @@ typedef SetAside = ({String? name, String leftAt});
 /// were kept before) leaves the damaged file where it is, and the caller does
 /// not publish the good copy under its name. [found] is what the check read. A
 /// file that changed between the check and the move is put back, not renamed.
-Future<SetAside> setAsideDamaged(File file, ContentIdentity found) async {
+Future<SetAside> setAsideDamaged(File file, ContentIdentity found, {CoordinationCheck? expect}) async {
   final sep = Platform.pathSeparator;
   final name = _baseName(file.path);
   final asideName = damagedCopyName(name, found.sha256);
@@ -270,13 +277,13 @@ Future<SetAside> setAsideDamaged(File file, ContentIdentity found) async {
   var leftAt = name;
   try {
     attachmentBeforeSetAsideHook?.call(aside);
-    if (await moveExclusive(file.path, aside) == MoveOutcome.moved) {
+    if (await moveExclusive(file.path, aside, expect: expect) == MoveOutcome.moved) {
       leftAt = asideName;
       attachmentAfterSetAsideHook?.call(aside);
       if (await ContentIdentity.ofFile(aside) == found) return (name: asideName, leftAt: asideName);
       // Something else was at the path when it was moved: not the file that
       // was checked. Put it back where it was if that is free.
-      if (await moveExclusive(aside, file.path) == MoveOutcome.moved) leftAt = name;
+      if (await moveExclusive(aside, file.path, expect: expect) == MoveOutcome.moved) leftAt = name;
       return (name: null, leftAt: leftAt);
     }
   } on FileSystemException catch (e) {
@@ -525,13 +532,17 @@ Future<void> sweepAttachmentLeftovers(
   Directory dir,
   AttachmentCopy r, {
   bool Function(String)? isPlaceholder,
+  CoordinationCheck? expect,
 }) async {
   final sep = Platform.pathSeparator;
+  // The decision to sweep is the caller's (taken before its first await), or is
+  // taken here before ours; it rides the aside sweep and the temporary-file pass (t2c).
+  final check = expect ?? captureCoordinationCheck([dir.path]);
   if (await dir.exists()) {
     try {
       // What was put back is not a loss; what was kept under another name (a
       // newer file was in the way) or could not be moved is reported.
-      for (final p in await sweepAsideFiles(dir, extension: '')) {
+      for (final p in await sweepAsideFiles(dir, extension: '', expect: check)) {
         if (p.contains('-recovered-') || p.contains('-conflict-')) r.keptAside.add(p);
       }
       await for (final e in dir.list(followLinks: false)) {
@@ -561,7 +572,7 @@ Future<void> sweepAttachmentLeftovers(
             r.notDownloaded.add(target);
             continue;
           }
-          if (await publishExclusive(f, target)) continue;
+          if (await publishExclusive(f, target, expect: check)) continue;
         }
         if (FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.file &&
             await sameContent(f, File(target))) {
@@ -572,6 +583,7 @@ Future<void> sweepAttachmentLeftovers(
           final del = await deleteFileIfMatches(
             f.path,
             identity: id,
+            expect: check,
             beforeFinalCheck: attachmentLeftoverBeforeFinalCheckHook,
             stillRedundant: () => copyHeldSync(target, id, isPlaceholder: isPlaceholder ?? _placeholderByState) == CopyHeld.held,
           );
@@ -737,19 +749,35 @@ Future<PutBackEnd> putBackEnd(Directory from, Directory to, {bool Function(Strin
 ///
 /// With [sweepSource] false the leftovers in [from] are not put back or
 /// reported: a source that is only read (a pull-only folder) is never written.
-Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, {bool sweepSource = true}) async {
+///
+/// [sourceCheck] is the caller's own decision about the source folder, when [expect] (the
+/// destination's) does not cover it: the source sweep rides it, never [expect] alone.
+Future<void> copyAttachmentTree(
+  Directory from,
+  Directory to,
+  AttachmentCopy r, {
+  bool sweepSource = true,
+  CoordinationCheck? expect,
+  CoordinationCheck? sourceCheck,
+}) async {
+  // The sweep's decision, taken before the source's existence is awaited (t2c).
+  // It covers the destination too, and rides every destination write below (t2c, round 2).
+  final check = expect ?? captureCoordinationCheck([from.path, to.path]);
+  // What a rollback of this copy rests on: the caller's decision, or the destination's alone (a
+  // source released later does not stop removing what was made in an unaffected destination).
+  r.check ??= expect ?? captureCoordinationCheck([to.path]);
   if (!await from.exists()) return;
   r.sourceExisted = true;
-  if (sweepSource) await sweepAttachmentLeftovers(from, r);
+  if (sweepSource) await sweepAttachmentLeftovers(from, r, expect: sourceCheck ?? check);
   if (!await to.exists()) {
-    await createFolderCoordinated(to);
+    await createFolderCoordinated(to, expect: check);
     r.created.add(to.path);
   }
   final sep = Platform.pathSeparator;
   await for (final e in from.list()) {
     final raw = _baseName(e.path);
     if (e is Directory) {
-      await copyAttachmentTree(e, Directory('${to.path}$sep$raw'), r, sweepSource: sweepSource);
+      await copyAttachmentTree(e, Directory('${to.path}$sep$raw'), r, sweepSource: sweepSource, expect: check, sourceCheck: sourceCheck);
       continue;
     }
     if (e is! File) continue;
@@ -762,7 +790,7 @@ Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, 
     }
     final name = await attachmentNameToTake(e, raw, r);
     if (name == null) continue;
-    await copyAttachmentFile(e, '${to.path}$sep$name', name, r);
+    await copyAttachmentFile(e, '${to.path}$sep$name', name, r, expect: check);
   }
 }
 
@@ -770,10 +798,17 @@ Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, 
 /// is at the target is checked (a damaged hash-named file is kept as
 /// `.damaged-<12 hex>`), the copy is published exclusively and verified. The
 /// outcome is in [r].
-Future<void> copyAttachmentFile(File src, String target, String name, AttachmentCopy r, {bool settleOnce = false}) async {
+Future<void> copyAttachmentFile(
+  File src,
+  String target,
+  String name,
+  AttachmentCopy r, {
+  bool settleOnce = false,
+  CoordinationCheck? expect,
+}) async {
   final type = FileSystemEntity.typeSync(target, followLinks: false);
   if (type != FileSystemEntityType.notFound) {
-    await _settleExisting(src, target, name, type, r, settleOnce: settleOnce);
+    await _settleExisting(src, target, name, type, r, settleOnce: settleOnce, expect: expect);
     return;
   }
   // Only a stub stands at the target: the file is there, not downloaded.
@@ -794,7 +829,7 @@ Future<void> copyAttachmentFile(File src, String target, String name, Attachment
     final written = await tmp.length();
     final writtenHash = await contentHashOfStream(tmp.openRead());
     if (attachmentBeforePublishHook != null) await attachmentBeforePublishHook!(target);
-    if (await _publish(tmp, target)) {
+    if ((await _publishDetailed(tmp, target, expect: expect)).published) {
       final published = ContentIdentity(written, writtenHash);
       r.created.add(target);
       r.createdIdentity[target] = published;
@@ -866,6 +901,7 @@ Future<void> copyAttachmentFile(File src, String target, String name, Attachment
     FileSystemEntity.typeSync(target, followLinks: false),
     r,
     settleOnce: settleOnce,
+    expect: expect,
   );
 }
 
@@ -881,6 +917,7 @@ Future<void> _settleExisting(
   FileSystemEntityType type,
   AttachmentCopy r, {
   bool settleOnce = false,
+  CoordinationCheck? expect,
 }) async {
   if (type != FileSystemEntityType.file) {
     r.differing.add(target); // a link or a folder is never trusted
@@ -956,7 +993,7 @@ Future<void> _settleExisting(
   // old bytes are kept under their own name; the good copy then takes the name.
   final incomplete = found.length < await src.length();
   final verifiedBefore = r.verified.length; // an earlier copy into this target must not count
-  final res = await setAsideDamaged(t, found);
+  final res = await setAsideDamaged(t, found, expect: expect);
   final base = _baseName(target);
   final kept = res.name ?? (res.leftAt != base ? res.leftAt : null);
   final entry = kept == null
@@ -965,11 +1002,11 @@ Future<void> _settleExisting(
   if (entry != null) r.damagedKept.add(entry);
   final now = FileSystemEntity.typeSync(target, followLinks: false);
   if (now == FileSystemEntityType.notFound) {
-    await copyAttachmentFile(src, target, name, r, settleOnce: true);
+    await copyAttachmentFile(src, target, name, r, settleOnce: true, expect: expect);
   } else {
     // Nothing was set aside (the file changed and was put back, or the move was
     // refused), or something arrived since: one more look, never another set-aside.
-    await _settleExisting(src, target, name, now, r, settleOnce: true);
+    await _settleExisting(src, target, name, now, r, settleOnce: true, expect: expect);
   }
   // Only reached when nothing threw: the good copy counts as in place when the
   // target was verified.
@@ -994,17 +1031,24 @@ Future<void> _streamCopy(File src, File dst) async {
 /// target is created exclusively and filled from [tmp], which is then left
 /// where it is (the caller removes it). Returns false when something is at
 /// [target] already.
-Future<bool> publishAttachment(File tmp, String target) async => (await _publishDetailed(tmp, target)).published;
+Future<bool> publishAttachment(File tmp, String target, {CoordinationCheck? expect}) async =>
+    (await _publishDetailed(tmp, target, expect: expect)).published;
 
 typedef _Published = ({bool published, bool copied});
 
-Future<bool> _publish(File tmp, String target) => publishAttachment(tmp, target);
-
-Future<_Published> _publishDetailed(File tmp, String target) async {
+// [expect], the caller's coordination check (t2c): a no is a [StorageBusy] with
+// nothing written, on every path below, the hook's included.
+Future<_Published> _publishDetailed(File tmp, String target, {CoordinationCheck? expect}) async {
   attachmentBeforeCreateHook?.call(target);
+  if (expect != null && !expect.holds()) {
+    throw StorageBusy(StorageBusyReason.coordination, [target], 'The folder\'s coordination changed');
+  }
   try {
     final hook = attachmentPublishHook;
-    return (published: await (hook != null ? hook(tmp, target) : publishExclusive(tmp, target)), copied: false);
+    return (
+      published: await (hook != null ? hook(tmp, target) : publishExclusive(tmp, target, expect: expect)),
+      copied: false,
+    );
   } on StorageBusy {
     // The folder refused the call: nothing was written, and a refusal is not a
     // volume without hard links, so the create-and-fill below never runs on it
@@ -1017,11 +1061,11 @@ Future<_Published> _publishDetailed(File tmp, String target) async {
     // publish does not depend on hard links, so a failure there (a refused
     // name, a locked file) is the caller's.
     if (Platform.isWindows && attachmentPublishHook == null) rethrow;
-    return (published: await _createExclusive(tmp, target), copied: true);
+    return (published: await _createExclusive(tmp, target, expect: expect), copied: true);
   }
 }
 
-Future<bool> _createExclusive(File tmp, String target) async {
+Future<bool> _createExclusive(File tmp, String target, {CoordinationCheck? expect}) async {
   final f = File(target);
   // The exclusive create and the fill are one coordinated write on the file's
   // folder (N4); the rollback is a primitive's own call, so it runs outside.
@@ -1049,12 +1093,17 @@ Future<bool> _createExclusive(File tmp, String target) async {
         return false; // not ours
       }
       await for (final chunk in tmp.openRead()) {
+        // No further write once the registration this call rests on is gone: the
+        // partial file stays where it is (t2c).
+        if (expect != null && !expect.holds()) {
+          throw StorageBusy(StorageBusyReason.coordination, [target], 'The folder\'s coordination changed');
+        }
         await o.writeFrom(chunk);
         written += chunk.length;
       }
       await o.flush();
       return true;
-    });
+    }, expect: expect);
   } on StorageBusy {
     // A refusal is never a failure to fall back from (C2). Nothing ran, so
     // there is nothing to roll back.
@@ -1069,7 +1118,7 @@ Future<bool> _createExclusive(File tmp, String target) async {
         final prefix = written == 0
             ? ContentIdentity(0, contentHash(Uint8List(0)))
             : ContentIdentity(written, await contentHashOfStream(tmp.openRead(0, written)));
-        await deleteFileIfMatches(target, identity: prefix);
+        await deleteFileIfMatches(target, identity: prefix, expect: expect);
       } on StorageBusy {
         // Left for the caller's verification to reject.
       } on FileSystemException {
@@ -1107,6 +1156,10 @@ enum RetainReason {
   /// The caller's own check refused (for instance another template copy or a
   /// binder that changed): kept, not looked at further.
   blocked,
+
+  /// The coordination the copy ran under is gone (its folder was released, or
+  /// registered again): nothing is removed.
+  coordination,
 }
 
 /// A copy a rollback kept (see [removeCreated]).
@@ -1138,8 +1191,8 @@ class RemoveResult {
 
 /// [removeCreatedDetailed] reduced to whether everything was removed. The
 /// copies it kept are in [AttachmentCopy.retained].
-Future<bool> removeCreated(AttachmentCopy? copy, {bool Function(String)? isPlaceholder, bool Function()? allow}) async =>
-    (await removeCreatedDetailed(copy, isPlaceholder: isPlaceholder, allow: allow)).complete;
+Future<bool> removeCreated(AttachmentCopy? copy, {bool Function(String)? isPlaceholder, bool Function()? allow, CoordinationCheck? expect}) async =>
+    (await removeCreatedDetailed(copy, isPlaceholder: isPlaceholder, allow: allow, expect: expect)).complete;
 
 /// Removes what [copyAttachmentTree] recorded in `created`: the files, then
 /// the folders it made (deepest first), each only if it is empty by then.
@@ -1151,13 +1204,18 @@ Future<bool> removeCreated(AttachmentCopy? copy, {bool Function(String)? isPlace
 /// says whether a source is a cloud placeholder (default: the platform's state).
 /// [allow] is the caller's own synchronous check, asked just before each unlink
 /// with the source check; a false keeps the file ([RetainReason.blocked]).
+/// [expect] is the caller's coordination check: it rides every unlink and folder
+/// removal, and a no keeps what is left (t2c).
 /// What was kept is in [RemoveResult.retained] and [AttachmentCopy.retained].
 Future<RemoveResult> removeCreatedDetailed(
   AttachmentCopy? copy, {
   bool Function(String)? isPlaceholder,
   bool Function()? allow,
+  CoordinationCheck? expect,
 }) async {
   if (copy == null) return const RemoveResult(true, []);
+  // No check of the caller's: the one the copy ran under, never a fresh one.
+  expect ??= copy.check;
   var all = true;
   copy.retained.clear();
   for (final p in copy.created.reversed) {
@@ -1181,6 +1239,7 @@ Future<RemoveResult> removeCreatedDetailed(
           res = await deleteFileIfMatches(
             p,
             identity: identity,
+            expect: expect,
             stillRedundant: () {
               if (allow != null && !allow()) {
                 blocked = true;
@@ -1195,7 +1254,8 @@ Future<RemoveResult> removeCreatedDetailed(
         } on Object catch (e) {
           // Nothing is known about it now: kept, and reported.
           all = false;
-          copy.retained.add(RetainedCopy(p, src, RetainReason.uncertain));
+          final refused = e is StorageBusy && e.reason == StorageBusyReason.coordination;
+          copy.retained.add(RetainedCopy(p, src, refused ? RetainReason.coordination : RetainReason.uncertain));
           debugPrint('Removing $p failed: $e');
           continue;
         }
@@ -1219,7 +1279,7 @@ Future<RemoveResult> removeCreatedDetailed(
           }
         }
       } else {
-        await removeFolderCoordinated(Directory(p));
+        await removeFolderCoordinated(Directory(p), expect: expect);
       }
     } on Object catch (e) {
       all = false;

@@ -2207,8 +2207,10 @@ class IcloudFolders extends ChangeNotifier {
     _versionAskTimer?.cancel();
     _versionAskTimer = null;
     _retryTimer = null;
+    // Ended, not unregistered: what the disposed process still has running is
+    // busy at its next coordinated call, never an uncoordinated write (t2c).
     for (final real in _registered.values) {
-      unregisterCoordinator(real);
+      endCoordinator(real);
     }
     _registered.clear();
     _channel.onEvent = null;

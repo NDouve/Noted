@@ -112,7 +112,12 @@ class PageStore {
     bool stamps = false,
     void Function(String path)? afterFileRead,
     Map<String, String> registered = const {},
+    CoordinationCheck? expect,
+    bool Function()? stillAllowed,
   }) async {
+    // The caller's coordination (see [withCoordination]): the folder create and
+    // the sweep ask it again, so a root released since the caller decided
+    // sweeps and creates nothing.
     if (createFolder && !await directory.exists()) {
       // One coordinated write on the folder that holds it (N4); a folder that
       // is there costs no call.
@@ -121,11 +126,19 @@ class PageStore {
         () async {
           await directory.create(recursive: true);
         },
+        expect: expect,
       );
     }
     // Put back what a crashed or failed replace left under a set-aside name
     // (see [sweepAsideFiles]); one that can't be moved yet is listed below.
-    if (sweep) await sweepAsideFiles(directory, extension: extension);
+    if (sweep) {
+      await sweepAsideFiles(
+        directory,
+        extension: extension,
+        expect: expect,
+        stillAllowed: stillAllowed,
+      );
+    }
     _paths.clear();
     _released = const {};
     final entries = <PageEntry>[];
@@ -448,6 +461,7 @@ class PageStore {
     void Function(FileStamp?)? onPublishStamp,
     String? at,
     bool Function()? stillAllowed,
+    CoordinationCheck? expect,
   }) => saveNewText(
     page,
     writePage(page),
@@ -455,6 +469,7 @@ class PageStore {
     onPublishStamp: onPublishStamp,
     at: at,
     stillAllowed: stillAllowed,
+    expect: expect,
   );
 
   /// As [saveNew], but writes [text] (the page's file text, for putting back a
@@ -466,6 +481,7 @@ class PageStore {
     void Function(FileStamp?)? onPublishStamp,
     String? at,
     bool Function()? stillAllowed,
+    CoordinationCheck? expect,
   }) async {
     final path = at == null ? _pathFor(page.id) : _checkedAt(at);
     final tmp = File('$path.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
@@ -478,8 +494,8 @@ class PageStore {
       // The guard is asked inside the coordinated body, right before the OS
       // call, so a coordination wait can't outlive the authority.
       published = stillAllowed == null
-          ? await publishExclusive(tmp, path)
-          : await publishExclusiveIf(tmp, path, stillAllowed: stillAllowed) == ExclusivePublish.published;
+          ? await publishExclusive(tmp, path, expect: expect)
+          : await publishExclusiveIf(tmp, path, stillAllowed: stillAllowed, expect: expect) == ExclusivePublish.published;
     } catch (_) {
       if (await tmp.exists()) await tmp.delete();
       rethrow;
@@ -527,6 +543,7 @@ class PageStore {
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     final path = _pathFor(page.id);
     final result = await _replaceAt(
@@ -543,6 +560,7 @@ class PageStore {
       onPublishStamp: onPublishStamp,
       stillAllowed: stillAllowed,
       stillRedundant: stillRedundant,
+      expect: expect,
     );
     if (result.replaced) _paths[page.id] = path;
     return result;
@@ -565,6 +583,7 @@ class PageStore {
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) {
     assert(_pathKey(File(path).parent.path) == _pathKey(directory.path), 'publishAtIfUnchanged: $path is not in ${directory.path}');
     return _replaceAt(
@@ -581,6 +600,7 @@ class PageStore {
       onPublishStamp: onPublishStamp,
       stillAllowed: stillAllowed,
       stillRedundant: stillRedundant,
+      expect: expect,
     );
   }
 
@@ -598,6 +618,7 @@ class PageStore {
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     final tmp = File('$path.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
     FileStamp? stamp;
@@ -624,6 +645,7 @@ class PageStore {
         afterFinalRead: afterFinalRead,
         stillAllowed: stillAllowed,
         stillRedundant: stillRedundant,
+        expect: expect,
       );
       if (result.replaced) onPublishStamp?.call(stamp);
       return result;
@@ -644,6 +666,7 @@ class PageStore {
     Future<void> Function(String path)? beforeAsideDelete,
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
+    CoordinationCheck? expect,
   }) async {
     final r = await deleteFileIfUnchanged(
       _pathFor(pageId),
@@ -655,6 +678,7 @@ class PageStore {
       beforeAsideDelete: beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
+      expect: expect,
     );
     if (r.deleted || r.outcome == DeleteOutcome.absent) _paths.remove(pageId);
     return r;
@@ -671,10 +695,10 @@ class PageStore {
   ///
   /// The caller serialises it with scans and saves of both folders.
   /// [beforeOsCall] is a seam for tests.
-  Future<MoveOutcome> moveTo(String pageId, PageStore to, {void Function()? beforeOsCall}) async {
+  Future<MoveOutcome> moveTo(String pageId, PageStore to, {void Function()? beforeOsCall, CoordinationCheck? expect}) async {
     final from = _pathFor(pageId);
     final target = '${to.directory.path}${Platform.pathSeparator}${_name(from)}';
-    final outcome = await moveExclusive(from, target, beforeOsCall: beforeOsCall);
+    final outcome = await moveExclusive(from, target, beforeOsCall: beforeOsCall, expect: expect);
     if (outcome == MoveOutcome.moved) {
       _paths.remove(pageId);
       _adopted.remove(pageId);
