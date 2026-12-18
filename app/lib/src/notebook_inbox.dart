@@ -89,6 +89,7 @@ final class InboxPageData {
     this.canCreate = false,
     this.canAdopt = false,
     this.targetPages = const {},
+    this.inconclusive = false,
   });
 
   /// The open entries, newest first.
@@ -106,6 +107,13 @@ final class InboxPageData {
 
   /// An `Inbox.md`, its stub or something by that name is in the folder.
   final bool exists;
+
+  /// Some read was inconclusive (a lock, a busy or not downloaded file): this
+  /// data is shown but never trusted as a cache hit.
+  final bool inconclusive;
+
+  /// Whether the next automatic read must read again whatever the stamps say.
+  bool get retry => inconclusive || busy != null;
 
   /// It has no header and isn't adopted: the page offers "Use Inbox.md as the
   /// inbox".
@@ -137,7 +145,9 @@ final class InboxPageData {
   int get openCount => items.length;
 }
 
-enum _BoxFound { present, unjudged, absent }
+// [busy] is unjudged because the read was inconclusive (a lock, a busy or
+// not downloaded file): the verdict must not be cached, the next tick asks again.
+enum _BoxFound { present, unjudged, busy, absent }
 
 extension NotebookInbox on Notebook {
   // Reading -------------------------------------------------------------------
@@ -166,7 +176,10 @@ extension NotebookInbox on Notebook {
           binderPath,
           before?.targetPages ?? const {},
         );
-        if (onlyIfChanged && before != null && seen == _inboxSeen[binderPath]) {
+        if (onlyIfChanged &&
+            before != null &&
+            !before.retry &&
+            seen == _inboxSeen[binderPath]) {
           return before;
         }
         final data = await _inboxReadNow(binderPath);
@@ -203,7 +216,10 @@ extension NotebookInbox on Notebook {
       if (s != null) return '${s.size}:${s.modifiedNs}:${s.fileId}';
       // A null stamp means "missing" or "can't be stamped": for a file that is
       // there, only a read can say, so this signature never equals another.
-      if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) return '-';
+      final gone =
+          FileSystemEntity.typeSync(path, followLinks: false) ==
+          FileSystemEntityType.notFound;
+      if (gone) return '-';
       return 'unstamped:${_inboxNonce++}';
     }
 
@@ -398,16 +414,16 @@ extension NotebookInbox on Notebook {
       page = await _stewardPageRead(() => _loadPage(store, pageId));
     } on StorageBusy {
       askSafely(store.pathFor(pageId), askDownload);
-      return _BoxFound.unjudged;
+      return _BoxFound.busy;
     } on NotebookException {
-      return _BoxFound.unjudged;
+      return _BoxFound.busy;
     } on PathNotFoundException {
       return _BoxFound.absent;
     } on FileSystemException catch (e) {
       // Locked by another process: the file may be fine, so nothing is judged
       // from it. Any other failure (access denied, an I/O error) is an
       // unreadable file: absent.
-      return isSharingViolation(e) ? _BoxFound.unjudged : _BoxFound.absent;
+      return isSharingViolation(e) ? _BoxFound.busy : _BoxFound.absent;
     } on Object {
       return _BoxFound.absent;
     }
@@ -458,6 +474,7 @@ extension NotebookInbox on Notebook {
         for (final t in r.filed) t.page,
     };
     final problems = <String>[...await _inboxLeftoverProblems(binderPath)];
+    var inconclusive = false;
 
     // `Inbox.md`, read only as a regular file (nothing follows a symlink), and
     // downloaded first when it isn't here.
@@ -472,6 +489,7 @@ extension NotebookInbox on Notebook {
       askSafely(path, askDownload);
       exists = true;
       notice = 'Inbox.md is still downloading';
+      inconclusive = true;
     } else {
       final type = FileSystemEntity.typeSync(path, followLinks: false);
       if (type == FileSystemEntityType.notFound) {
@@ -512,6 +530,7 @@ extension NotebookInbox on Notebook {
             }
           } else if (r is StoredNotDownloaded) {
             notice = 'Inbox.md is still downloading';
+            inconclusive = true;
           } else if (r is StoredMissing) {
             exists = false;
             notice = pullOnly
@@ -520,6 +539,7 @@ extension NotebookInbox on Notebook {
             canCreate = !pullOnly && !locked;
           } else {
             notice = "Inbox.md can't be read now.";
+            inconclusive = true;
           }
         }
       }
@@ -545,8 +565,9 @@ extension NotebookInbox on Notebook {
           // Held when any target is (a box that can't be judged now is held);
           // gone when every target is absent.
           for (final t in rec.filed) {
-            if (await _inboxBoxState(binderPath, t.page, h) !=
-                _BoxFound.absent) {
+            final st = await _inboxBoxState(binderPath, t.page, h);
+            if (st == _BoxFound.busy) inconclusive = true;
+            if (st != _BoxFound.absent) {
               held = true;
               break;
             }
@@ -597,6 +618,7 @@ extension NotebookInbox on Notebook {
       canCreate: canCreate && refusal == null,
       canAdopt: headerless && !locked && refusal == null,
       targetPages: targets,
+      inconclusive: inconclusive,
     );
   }
 

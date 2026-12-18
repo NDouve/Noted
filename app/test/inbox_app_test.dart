@@ -1224,4 +1224,47 @@ void main() {
       }
     });
   });
+
+  group('inconclusive reads are retried (Codex R-4)', () {
+    test('a box check that met a lock is not cached: after the lock clears, the next tick decides', () async {
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+      outsideAppend(text);
+      final h = hashOf(text);
+      await refresh();
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      final f = pageFile(pageId);
+      f.writeAsStringSync(writePage(readPage(f.readAsStringSync()).removeNode(inboxFileBoxId(h, pageId))));
+      await nb.flush();
+      var locked = true;
+      NotebookSteward.stewardPageReadHookForTest = (phase) {
+        if (locked && phase == 'reading') throw FileSystemException('locked', f.path, const OSError('busy', 32));
+        return null;
+      };
+      try {
+        await nb.inboxTickForTest();
+        expect(nb.inboxData(binderPath)!.items, isEmpty, reason: 'held while locked');
+        locked = false;
+        await nb.inboxTickForTest();
+        expect(nb.inboxData(binderPath)!.items.single.boxGone, isTrue, reason: 'the lock cleared: the box is gone, the entry is open');
+      } finally {
+        NotebookSteward.stewardPageReadHookForTest = null;
+      }
+    }, skip: Platform.isWindows ? null : 'a sharing violation is a Windows error');
+
+    test('a busy (not downloaded) Inbox.md is read again by the next tick without any file change', () async {
+      outsideAppend(entry('2026-12-15T09:00:00Z', 'A', 'x'));
+      await refresh();
+      debugMarkDataless(inboxFile().path);
+      nb.askDownload = (p) async => null;
+      try {
+        await nb.inboxTickForTest();
+        expect(nb.inboxData(binderPath)!.inconclusive, isTrue);
+      } finally {
+        debugUnmarkDataless(inboxFile().path);
+        nb.askDownload = null;
+      }
+      await nb.inboxTickForTest();
+      expect(nb.inboxData(binderPath)!.items, hasLength(1));
+    });
+  });
 }
