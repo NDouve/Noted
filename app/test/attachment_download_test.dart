@@ -1096,16 +1096,25 @@ void main() {
       }, 1));
       // Quit now: the save is queued behind the rename, which has 2.4 s to go.
       final quitting = Stopwatch()..start();
-      await nb.prepareToExit(limit: const Duration(milliseconds: 300));
+      final accepted = await nb.prepareToExit(limit: const Duration(milliseconds: 300));
       quitting.stop();
-      expect(quitting.elapsed, lessThan(const Duration(seconds: 2)), reason: 'the quit did not wait for the 3 s rename');
+      expect(accepted, isTrue, reason: 'the quit was accepted');
+      // The waits are 300 ms each; the margin is for a slow machine, far under the 2.4 s left of the rename.
+      expect(quitting.elapsed, lessThan(const Duration(milliseconds: 1500)), reason: 'the quit did not wait for the 3 s rename');
       // What a crash here would leave: the save is still queued behind the
       // rename, so the page file lacks the edit and the recovery entry holds it.
       final saved = File('${pages.path}$sep$b.canvas');
       final inPage = saved.existsSync() && saved.readAsStringSync().contains('typed before quitting');
       expect(inPage, isFalse, reason: 'the save is still waiting for the rename');
+      // Read the entry files again through the recovery store, not the index in memory.
+      await nb.refreshRecoveryIndexForTest();
       final kept = await nb.pendingRecovery();
-      expect(kept.entries.any((e) => e.pageId == b), isTrue, reason: 'the edit is in recovery when the quit returns');
+      final mine = kept.entries.where((e) => e.pageId == b).toList();
+      expect(mine, hasLength(1), reason: 'the edit is in recovery when the quit returns');
+      expect(mine.single.file.existsSync(), isTrue, reason: 'the entry is persisted');
+      expect(mine.single.pageText, contains('typed before quitting'), reason: 'the entry holds the edit');
+      expect(mine.single.file.readAsStringSync(), contains('typed before quitting'),
+          reason: 'the entry file on disk holds the edit');
       await move; // let the rename end before the notebook is disposed
     });
 

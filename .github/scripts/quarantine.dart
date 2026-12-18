@@ -15,10 +15,12 @@
 // Prints workflow commands and exits 0 (passes), 1 (fails) or 2 (usage).
 //
 // A run is excused only if its exit code is 1, its stream ends with a `done`
-// event, and every failed test is a known test that a valid, unexpired entry
-// names (same package, same file, the whole name). Then each failure is a
-// `::warning` and the package passes. Anything else fails: another failed
-// test, a crash or timeout (any other exit code), a stream that was cut, an
+// event with `success: false`, and every failed test (an `error` event or a
+// terminal result other than success) is a known test that a valid, unexpired
+// entry names (same package, same file, the whole name). Then each failure is
+// a `::warning` and the package passes. Anything else fails: another failed
+// test, a test the runner timed out, a crash or timeout (any other exit code), a
+// stream that was cut (including `success: null`), an
 // `error` for a test the stream never started, or a line that can't be read.
 // A quarantined test that passed is a `::notice`, so the entry can be
 // removed. A skipped test is neither. Nothing here skips or loosens a test:
@@ -37,6 +39,10 @@ const int maxDays = 3;
 /// Test files (by path) no entry may name: audit and source checks.
 final List<RegExp> forbidden = [
   RegExp(r'(^|/)delete_sites_test\.dart$'),
+  RegExp(r'(^|/)write_sites_test\.dart$'),
+  RegExp(r'(^|/)storage_busy_sites_test\.dart$'),
+  RegExp(r'(^|/)android_publish_sites_test\.dart$'),
+  RegExp(r'(^|/)stored_read_test\.dart$'),
   RegExp(r'(^|/)stored_reads_test\.dart$'),
   RegExp(r'(^|/)invariant_test\.dart$'),
   RegExp(r'version_gate\w*_test\.dart$'),
@@ -186,10 +192,11 @@ List<Entry> parseList(String text, DateTime today, Verdict v) {
       continue;
     }
     final added = _date(entry.addedRun.substring(0, 10));
+    final fixBy = _date(entry.fixByRun.substring(0, 10));
     final expires = _date(entry.expires);
-    if (added == null || expires == null) {
+    if (added == null || fixBy == null || expires == null) {
       bad(
-        'addedRun must start with a real date and expires must be an ISO date.',
+        'addedRun and fixByRun must start with a real date and expires must be an ISO date.',
       );
       continue;
     }
@@ -230,7 +237,12 @@ class _T {
   _T(this.name, this.file);
   final String name;
   final String? file;
+  // Failed: an `error` event, or a terminal result other than `success`.
   bool failed = false;
+  // The test runner's own timeout (the text "Test timed out after ..."), not a
+  // test's own wait that fails (a `.timeout()` TimeoutException, `fail(...)`):
+  // that is an ordinary failure.
+  bool timedOut = false;
   bool passed = false;
   bool finished = false;
   bool visible = false;
@@ -255,11 +267,12 @@ Verdict judge({
   final v = Verdict();
   final entries = parseList(listText, today, Verdict());
   final tests = <int, _T>{};
+  // A `done` event with `success: false`: the run completed and failed. A null
+  // success is the reporter's "engine closed prematurely".
   var done = false;
   var expectedTests = 0;
   // Anything in the stream that can't be read or tied to a started test.
   var unreadable = false;
-  final failedIds = <int>{};
   for (final raw in jsonLines) {
     try {
       final ev = jsonDecode(raw);
@@ -280,13 +293,19 @@ Verdict judge({
             unreadable = true;
           } else {
             t.failed = true;
-            failedIds.add(ev['testID'] as int);
+            final text = '${ev['error']}';
+            if (text.contains('Test timed out after')) {
+              t.timedOut = true;
+            }
           }
         case 'testDone':
           final t = tests[ev['testID']];
           if (t != null) {
             t.finished = true;
             t.visible = ev['hidden'] != true;
+            // Every terminal result but success is a failure, whether or not
+            // an `error` event came.
+            if (ev['result'] != 'success') t.failed = true;
           }
           if (t != null &&
               ev['result'] == 'success' &&
@@ -300,7 +319,7 @@ Verdict judge({
           final n = g['testCount'];
           if (g['parentID'] == null && n is int) expectedTests += n;
         case 'done':
-          done = true;
+          done = ev['success'] == false;
       }
     } on FormatException {
       unreadable = true;
@@ -315,6 +334,22 @@ Verdict judge({
   final used = <Entry>{};
   var unquarantined = 0;
   for (final t in failedTests) {
+    if (t.timedOut) {
+      // Decision 0288: a timeout fails, quarantined or not.
+      unquarantined++;
+      if (entries.any((e) => e.matches(t.name, t.file, dir))) {
+        v.error(
+          'Quarantined test timed out in $dir',
+          '${t.name} timed out (the test runner\'s timeout); a timeout is never excused.',
+        );
+      } else {
+        v.error(
+          'Test timed out in $dir',
+          '${t.name} timed out (the test runner\'s timeout).',
+        );
+      }
+      continue;
+    }
     final hit = entries.where((e) => e.matches(t.name, t.file, dir));
     if (hit.isEmpty) {
       unquarantined++;
@@ -369,7 +404,7 @@ Verdict judge({
       v.error(
         'Tests failed in $dir',
         'flutter test exited with $exitCode; the run is not wholly explained by the quarantine list'
-            '${done ? '' : ' (the stream has no done event)'}'
+            '${done ? '' : ' (the stream has no done event with success false)'}'
             '${unreadable ? ' (the stream has an unreadable line or an error for no known test)' : ''}'
             '${incomplete ? ' (a test never finished, or fewer tests ran than announced)' : ''}.',
       );

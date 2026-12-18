@@ -4824,7 +4824,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Directory to, {
     AttachmentCopy? into,
     bool sweepSource = true,
-  }) => copyAttachmentTree(from, to, into ?? AttachmentCopy(), sweepSource: sweepSource);
+    CoordinationCheck? expect,
+    CoordinationCheck? sourceCheck,
+  }) => copyAttachmentTree(from, to, into ?? AttachmentCopy(), sweepSource: sweepSource, expect: expect, sourceCheck: sourceCheck);
 
   /// [_copyDir] for a copy that has no rollback of its own (templates): what it
   /// kept aside or left alone is posted to [attachmentNotices], also when it
@@ -4841,6 +4843,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool sweepSource = true,
     String? sourceLoc,
     AttachmentCopy? into,
+    CoordinationCheck? expect,
+    CoordinationCheck? sourceCheck,
   }) async {
     final copy = into ?? AttachmentCopy();
     try {
@@ -4848,7 +4852,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Nor is a page folder [sourceLoc] that can't be written now (a held
       // binder folder).
       final sweep = sweepSource && !_pullOnly(from.path) && (sourceLoc == null || !_isLocked(sourceLoc));
-      await _copyDir(from, to, into: copy, sweepSource: sweep);
+      await _copyDir(from, to, into: copy, sweepSource: sweep, expect: expect, sourceCheck: sourceCheck);
     } finally {
       _postCopyNotices(copy, targetPlace, sourcePlace);
     }
@@ -4917,7 +4921,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// [stillOurs] (a put-back's hold) is asked inside the lock turn, before the
   /// rename, and right before the copy, which runs under no lock: false stops
   /// with nothing moved ([_FolderBusy]).
-  Future<AttachmentCopy> _moveDir(Directory from, Directory to, {required bool fromTrash, bool Function()? stillOurs}) async {
+  Future<AttachmentCopy> _moveDir(Directory from, Directory to, {required bool fromTrash, bool Function()? stillOurs, CoordinationCheck? expect}) async {
     final copy = AttachmentCopy();
     if (!await from.exists()) return copy;
     var cannotRename = fromTrash ? forcePutBackCannotRenameForTest : forceCopyMoveForTest;
@@ -4926,7 +4930,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A refused coordination (N4, C2) is "busy; try again": nothing is made, and
     // the copy below never runs on it.
     try {
-      if (!cannotRename || fromTrash) await createFolderCoordinated(to.parent);
+      if (!cannotRename || fromTrash) await createFolderCoordinated(to.parent, expect: expect);
     } on StorageBusy {
       throw _FolderBusy(to.parent.path);
     }
@@ -4944,7 +4948,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           _lockDirOfAssets(to),
           () {
             if (stillOurs != null && !stillOurs()) throw _FolderBusy(from.path);
-            return _moveFolder(from, to, kept: damaged, hydrated: hydrated, stopOnCannot: true, downloading: holding);
+            return _moveFolder(from, to, kept: damaged, hydrated: hydrated, stopOnCannot: true, downloading: holding, expect: expect);
           },
         ); // gated in the turn (0184): a hold planted since the caller's `_gateMove` refuses
         copy.damagedKept.addAll(damaged);
@@ -4990,7 +4994,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!fromTrash) throw _CannotRename(from.path);
     if (stillOurs != null && !stillOurs()) throw _FolderBusy(from.path);
     try {
-      await _copyDir(from, to, into: copy);
+      await _copyDir(from, to, into: copy, expect: expect); // the move's decision rides the copy (t2c)
     } on FileSystemException catch (e) {
       // Carries what was done so far (a file set aside stays reported).
       throw _IncompleteAttachments(copy, false, to.path, cause: e);
@@ -5038,6 +5042,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           RetainReason.targetChanged => 'The copy of "$name" in ${k.folder} changed; it is kept.',
           RetainReason.uncertain => 'The copy of "$name" in ${k.folder} could not be checked; it is kept.',
           RetainReason.blocked => 'The copy of "$name" in ${k.folder} is kept, because another copy of the template or the binder changed.',
+          RetainReason.coordination => 'The copy of "$name" in ${k.folder} is kept, because access to the folder was released or changed while it was being copied.',
         });
       }
       for (final s in c.sourceChanged) {
@@ -5282,10 +5287,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The paths of the files in [dir], for a coordinated folder move (they are
-  // checked with it), or none when the folder isn't under a registered root.
-  static List<String> _alsoMovedFor(Directory dir, [FolderWalk? walk]) {
+  // checked with it), or none when [check], the move attempt's own coordination
+  // check, found the folder under no registered root (t2c).
+  static List<String> _alsoMovedFor(CoordinationCheck check, Directory dir, [FolderWalk? walk]) {
     try {
-      if (!underCoordination([dir.path])) return const [];
+      if (!check.coordinated) return const [];
       if (walk != null) return List.of(walk.files); // the one walk of this move
       return [
         for (final e in dir.listSync(recursive: true, followLinks: false))
@@ -5539,6 +5545,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _assertWritable(loc);
     final st = _storeOf(loc);
     final ids = [id, ..._treeOf(loc).descendantsOf(id)];
+    // One decision for the whole delete, taken with its gate before any await (t2c): over
+    // the folder of every page of the tree (a subpage may be in another registered folder)
+    // and the trash and recovery folders, and handed to every page delete, folder move and
+    // rollback below (a rollback never takes a fresh one).
+    final check = captureCoordinationCheck([
+      for (final p in ids) _storeOf(_loc[p] ?? loc).directory.path,
+      _deletedAssetsDir.path,
+      ?_recovery?.directory.path,
+    ]);
     // A steward job queued or running on any of these pages: the delete
     // refuses, so the job never writes into a held page (B1).
     if (_stewardJobs.any((pages) => ids.any(pages.contains))) {
@@ -5560,7 +5575,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Rule 4 (curator stage 1): deleting the migrated steward box's page
       // retires it first; refused when that can't be checked.
       await _stewardBeforeRemoving(loc, ids);
-      result = await _deleteGuarded(id, loc, st, ids, openId, asked);
+      result = await _deleteGuarded(id, loc, st, ids, openId, asked, check);
     } finally {
       // On every exit path: the in-flight record goes, a page no entry holds loses its
       // hold-time adoption of B, and the drain looks at what waited.
@@ -5643,6 +5658,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     List<String> ids,
     String? openId,
     bool asked,
+    CoordinationCheck check,
   ) async {
     // Closing saves the open page, so the copies read below are current.
     if (openId != null) await _closeCurrent();
@@ -5727,7 +5743,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final to = Directory('${trash.path}${Platform.pathSeparator}${assetsFolderName(p)}');
         try {
           await _gateMove(pLoc);
-          _postCopyNotices(await _moveDir(dir, to, fromTrash: false), 'the folder of deleted pages', 'the page');
+          // The delete's decision, taken with its gate before the loop (t2c).
+          _postCopyNotices(await _moveDir(dir, to, fromTrash: false, expect: check), 'the folder of deleted pages', 'the page');
           stash[p] = to;
           record(to, inPlace: false);
         } on _CannotRename {
@@ -5748,7 +5765,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (inPlace) {
         try {
           await _gateMove(pLoc);
-          final aside = await _setAsideInPlace(dir);
+          final aside = await _setAsideInPlace(dir, check);
           if (aside == null) {
             notSetAside();
           } else {
@@ -5770,7 +5787,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (var i = 0; i < ids.length; i++) {
         final p = ids[i];
         await syncHook?.call('delete-before-unlink', stores[i].directory.path);
-        final r = await _deleteIfUnchanged(locs[i], p, texts[i], at: _deleting[p]?.path);
+        final r = await _deleteIfUnchanged(locs[i], p, texts[i], at: _deleting[p]?.path, expect: check); // the delete's own decision (t2c)
         if (!r.deleted && r.outcome != DeleteOutcome.absent) {
           keptIds.add(p);
           continue;
@@ -5859,7 +5876,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         for (final i in deletedNow) {
           try {
-            if (await _restoreText(locs[i], pages[i], texts[i], at: rOf(i))) {
+            if (await _restoreText(locs[i], pages[i], texts[i], at: rOf(i), expect: check)) {
               _metas[ids[i]] = pages[i].meta;
               _loc[ids[i]] = locs[i];
               safe.add(i);
@@ -5877,7 +5894,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               }
               if (there != texts[i]) {
                 inFile.add(i);
-                final copy = await _publishConflictCopy(stores[i], pages[i], basePath: rOf(i), named: (c) => _deleting[ids[i]]?.published.add(c));
+                final copy = await _publishConflictCopy(stores[i], pages[i], basePath: rOf(i), named: (c) => _deleting[ids[i]]?.published.add(c), expect: check);
                 if (copy != null) {
                   copied[i] = _baseName(copy);
                   safe.add(i);
@@ -5908,7 +5925,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         try {
           await _gateMove(locs[i]);
           _postCopyNotices(
-            await _moveDir(dir, _assetsDir(locs[i], ids[i]), fromTrash: true),
+            await _moveDir(dir, _assetsDir(locs[i], ids[i]), fromTrash: true, expect: check),
             'the page',
             'the folder of deleted pages',
           );
@@ -5937,6 +5954,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
                 stash[id]!,
                 Directory('${rec.directory.path}${Platform.pathSeparator}${assetsFolderName(id)}'),
                 fromTrash: true,
+                expect: check,
               ),
               'the recovery folder',
               'the folder of deleted pages',
@@ -6018,6 +6036,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               '${directHeld.isEmpty ? '' : ' A newer file is in the place of ${titles(directHeld)} and a copy could not be saved beside it.'}';
         }
       }
+      // A set-aside folder that was not put back or handed to recovery (the restoration or the
+      // hand-off was refused): owed for the session, as an Undo's folder is (0217), whether or not
+      // its page is listed now. The retry skips an id with no page and takes it up once a replay
+      // has written the page back. An owed entry never causes a delete.
+      _oweFolders(loc, {
+        for (final e in stash.entries)
+          if (!(held?._assets.containsKey(e.key) ?? false)) e.key: e.value,
+      }, keepTrash, records);
       } finally {
         // After the decision: until then the pages are only in memory or in
         // an entry nobody has taken over, and exit must not pass them by.
@@ -6080,26 +6106,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       rethrow;
     }
-    for (final p in keptIds) {
-      // Its attachments go back, and the version on disk is read like any
-      // external change.
-      final dir = stash.remove(p);
-      if (dir != null) {
-        try {
-          await _gateMove(locOf(p));
-          _postCopyNotices(
-            await _moveDir(dir, _assetsDir(locOf(p), p), fromTrash: true),
-            'the page',
-            'the folder of deleted pages',
-          );
-        } on FileSystemException catch (e) {
-          debugPrint('Putting back the attachments of page $p failed: $e');
-          _postKept(e, dir, 'the page', 'the folder of deleted pages');
-          keepTrash.add(dir.path); // what is left there is never cleaned up with the trash
-        }
-      }
-      await _checkFile(stOf(p).pathFor(p));
-    }
+    // The set-aside folders of the kept pages leave the Undo entry now, and are put back below,
+    // after the entry exists: a failure there can never lose a page the delete already took.
+    final keptDirs = <String, Directory>{for (final p in keptIds) if (stash.containsKey(p)) p: stash.remove(p)!};
     // What the user chose to delete with the pages goes once they are gone,
     // by exact generation. A page kept because it changed keeps its entries.
     for (final s in {...stores}) {
@@ -6121,6 +6130,35 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     );
     _handOver(deleted);
     _lastDeleted = deleted;
+    final refusedBack = <String, Directory>{};
+    for (final p in keptIds) {
+      // Its attachments go back, and the version on disk is read like any
+      // external change. A destination that is unavailable (its location was removed) is
+      // refused like any other: the folder is owed, and nothing else is affected.
+      final dir = keptDirs[p];
+      if (dir != null) {
+        try {
+          await _gateMove(locOf(p));
+          _postCopyNotices(
+            await _moveDir(dir, _assetsDir(locOf(p), p), fromTrash: true, expect: check),
+            'the page',
+            'the folder of deleted pages',
+          );
+        } on Object catch (e) {
+          debugPrint('Putting back the attachments of page $p failed: $e');
+          if (e is FileSystemException) _postKept(e, dir, 'the page', 'the folder of deleted pages');
+          keepTrash.add(dir.path); // what is left there is never cleaned up with the trash
+          deleted._keepTrash.add(dir.path); // the entry copied the set before
+          refusedBack[p] = dir; // and owed for the session, as a refused rollback's is
+        }
+      }
+      try {
+        await _checkFile(stOf(p).pathFor(p));
+      } on Object catch (e) {
+        debugPrint('Reading the file of kept page $p after a delete failed: $e');
+      }
+    }
+    _oweFolders(loc, refusedBack, keepTrash, records);
     _touch(loc);
     _rebuildTree();
     // A page kept because it changed is opened for editing, not as a preview
@@ -6426,6 +6464,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // [d] keeps only the `_assets` and `_records` of its `_assetsLeft`; it leaves
   // [_assetsOwed] when nothing is left.
+  // The set-aside [folders] (by page id) that were not put back or handed to recovery, owed for
+  // the session as an Undo's folder is (0217). It never causes a delete: [keepTrash] still
+  // protects them from the trash's clean-up.
+  void _oweFolders(String loc, Map<String, Directory> folders, Set<String> keepTrash, Map<String, _AsideRecord> records) {
+    if (folders.isEmpty) return;
+    final owed = DeletedPages._(
+      const [],
+      null,
+      loc,
+      {...folders},
+      keepTrash: keepTrash,
+      records: {for (final id in folders.keys) if (records[id] != null) id: records[id]!},
+    );
+    owed._assetsLeft.addAll(folders.keys);
+    _assetsOwed.add(owed);
+  }
+
   void _trimToOwed(DeletedPages d) {
     d._assets.removeWhere((id, _) => !d._assetsLeft.contains(id));
     d._records.removeWhere((id, _) => !d._assetsLeft.contains(id));
@@ -6680,7 +6735,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Publishes [page] beside its file as a conflict copy (never over anything)
   // and returns its path, or null if that failed.
-  Future<String?> _publishConflictCopy(PageStore st, NotedPage page, {String? basePath, void Function(String path)? named}) async {
+  Future<String?> _publishConflictCopy(
+    PageStore st,
+    NotedPage page, {
+    String? basePath,
+    void Function(String path)? named,
+    CoordinationCheck? expect,
+  }) async {
     final sep = Platform.pathSeparator;
     final name = basePath == null ? '${page.id}${PageStore.extension}' : _baseName(basePath);
     final text = writePage(page);
@@ -6692,7 +6753,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         await tmp.writeAsString(text, flush: true);
         await syncHook?.call('undo-copy-before-publish', st.directory.path);
         final published = await _underFolderLock(st, () async {
-          if (!await publishExclusive(tmp, path)) return false;
+          if (!await publishExclusive(tmp, path, expect: expect)) return false;
           _emitPublished(path, _identityOf(() => text), () => text);
           return true;
         });
@@ -6797,7 +6858,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Renames `<loc>/<p>.assets` to `<loc>/<p>.deleted-<12 hex>.assets` under the
   // folder's one lock (X2). Null when the rename isn't `moved` (nothing moved).
   // Under a registered coordination root the folder's files are passed along.
-  Future<Directory?> _setAsideInPlace(Directory dir) async {
+  Future<Directory?> _setAsideInPlace(Directory dir, CoordinationCheck check) async {
     final name = _baseName(dir.path);
     final stem = name.substring(0, name.length - '.assets'.length);
     final target = Directory('${dir.parent.path}${Platform.pathSeparator}$stem.deleted-${_hex12()}.assets');
@@ -6807,10 +6868,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // Apple: the folder is walked by name; a file evicted since the delete's
         // walk makes the move busy and is asked for (`ask`).
         final walk = appleMode() ? folderWalk(dir.path) : null;
-        final also = _alsoMovedFor(dir, walk);
         var o = MoveOutcome.busy;
         for (var i = 0; i < 3; i++) {
-          o = await moveExclusive(dir.path, target.path, alsoMoved: also, ask: askDownload, walk: walk);
+          // The caller's check, taken with its gate: an expired one is busy, the
+          // folder stays; it is never taken again (t2c).
+          if (!check.holds()) break;
+          final also = _alsoMovedFor(check, dir, walk);
+          o = await moveExclusive(dir.path, target.path, alsoMoved: also, ask: askDownload, walk: walk, expect: check);
           if (o != MoveOutcome.busy) break;
           await Future<void>.delayed(const Duration(milliseconds: 50));
         }
@@ -6924,7 +6988,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // quit: the sweep has no time limit; what it would put back stays).
     if (deadline == null) {
       try {
-        await sweepAsideFiles(rec.dir, extension: '');
+        await sweepAsideFiles(
+          rec.dir,
+          extension: '',
+          expect: captureCoordinationCheck([rec.dir.path]),
+          stillAllowed: () => !_disposed,
+        );
       } on Object catch (e) {
         debugPrint('Sweeping ${rec.dir.path} failed: $e');
       }
@@ -6968,6 +7037,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           return deleteFileIfMatches(
             f.path,
             identity: id,
+            expect: captureCoordinationCheck([f.path]),
             stillRedundant: () {
               var ok = false;
               try {
@@ -7199,6 +7269,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<_PutBackResult> _putBackHeld(_AsideRecord rec, String target, String sourcePlace, String? entryLoc, bool undo) async {
     final p = rec.pageId;
     const transient = _PutBackResult(_PutBack.transient);
+    // The put-back's one decision, taken before its first await (the destination is resolved in the
+    // guarded block below, with no await between): it rides the sweep and the move, never a fresh
+    // check taken after a release (t2c). A location that is unavailable is transient for this page.
+    Directory? toDir;
     try {
       // A set-aside that is gone is put back (an in-place one only while its
       // folder is there to tell).
@@ -7207,15 +7281,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       _assertWritable(target);
       _storeOf(target);
+      toDir = _assetsDir(target, p);
     } on NotebookException catch (e) {
       return _PutBackResult(_PutBack.transient, error: e);
     }
+    final to = toDir;
+    final check = captureCoordinationCheck([rec.dir.path, to.path]);
     try {
-      await sweepAsideFiles(rec.dir, extension: '');
+      await sweepAsideFiles(
+        rec.dir,
+        extension: '',
+        expect: check,
+        stillAllowed: () => !_disposed,
+      );
     } on Object catch (e) {
       debugPrint('Sweeping ${rec.dir.path} failed: $e'); // what it left keeps the folder owed
     }
-    final to = _assetsDir(target, p);
     // A folder whose remaining files are all same-named, same-bytes duplicates of
     // what is in place is done: nothing is moved, noticed or kept.
     final (before, beforeSig) = await _putBackEnd(rec, to);
@@ -7234,7 +7315,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // is where it was (a delete or move of it can't have begun).
     bool stillOurs() => (_busy[p] == _busyRestoring || !_busy.containsKey(p)) && _loc[p] == entryLoc;
     try {
-      _postCopyNotices(await _moveDir(rec.dir, to, fromTrash: true, stillOurs: stillOurs), 'the page', sourcePlace);
+      _postCopyNotices(await _moveDir(rec.dir, to, fromTrash: true, stillOurs: stillOurs, expect: check), 'the page', sourcePlace);
       if (!rec.inPlace) await _pruneSetAside(rec);
       _attachments?.filesChanged();
       return const _PutBackResult(_PutBack.moved);
@@ -7812,7 +7893,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     List<DamagedKept>? kept,
     Set<String> hydrated = const {},
     List<String>? downloading,
+    CoordinationCheck? expect,
   }) async {
+    // The decision this move rests on is taken once by the caller (the gate) and
+    // rides every step; an expired check stops the move, it is never taken again (t2c).
+    final check = expect ?? captureCoordinationCheck([from.path, to.path]);
     final left = <String>[];
     final apple = appleMode();
     // An evicted folder is not listed, moved or removed: it is asked for and stays.
@@ -7873,9 +7958,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             }
             var r = MoveOutcome.busy;
             try {
-              await createFolderCoordinated(d);
+              await createFolderCoordinated(d, expect: check);
               for (var i = 0; i < 3; i++) {
-                r = await moveExclusive(e.path, target, ask: askDownload);
+                if (!check.holds()) break; // expired: busy, the file stays
+                r = await moveExclusive(e.path, target, ask: askDownload, expect: check);
                 if (r != MoveOutcome.busy) break;
                 await Future<void>.delayed(const Duration(milliseconds: 50));
               }
@@ -7884,14 +7970,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             } on FileSystemException {
               r = MoveOutcome.busy;
             }
-            if (r == MoveOutcome.targetExists && kept != null) r = await _takenHashName(e.path, target, kept);
+            if (r == MoveOutcome.targetExists && kept != null) r = await _takenHashName(e.path, target, kept, check);
             if (r != MoveOutcome.moved) left.add(e.path);
           default:
             left.add(e.path); // a link or junction is never followed
         }
       }
       try {
-        if (s.listSync(followLinks: false).isEmpty) await removeFolderCoordinated(s); // an empty folder only
+        if (check.holds() && s.listSync(followLinks: false).isEmpty) await removeFolderCoordinated(s, expect: check); // an empty folder only
       } on StorageBusy {
         // Busy: the folder stays.
       } on FileSystemException {
@@ -7909,7 +7995,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // deleted), hashed there, and the source's file takes the freed name. A
   // placeholder is never hashed. Anything else leaves both files and answers
   // `targetExists`. [kept] gets what was set aside.
-  Future<MoveOutcome> _takenHashName(String src, String dst, List<DamagedKept> kept) async {
+  Future<MoveOutcome> _takenHashName(String src, String dst, List<DamagedKept> kept, CoordinationCheck check) async {
     try {
       final name = dst.split(RegExp(r'[\\/]')).last;
       final hash = attachmentNameHash(name);
@@ -7928,14 +8014,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final aside = damagedCopyName(name, found.sha256);
       final asidePath = '$folder${Platform.pathSeparator}$aside';
       await syncHook?.call('move-before-aside', dst);
-      if (await moveExclusive(dst, asidePath) != MoveOutcome.moved) return MoveOutcome.targetExists;
+      if (await moveExclusive(dst, asidePath, expect: check) != MoveOutcome.moved) return MoveOutcome.targetExists;
       await syncHook?.call('move-after-aside', dst);
       // What was set aside is what was checked; if not, it goes back when it can.
       if (await ContentIdentity.ofFile(asidePath) != found) {
-        await moveExclusive(asidePath, dst);
+        await moveExclusive(asidePath, dst, expect: check); // refused too when the check expired: the file stays under its aside name
         return MoveOutcome.targetExists;
       }
-      final r = await moveExclusive(src, dst);
+      final r = await moveExclusive(src, dst, expect: check);
       final k = DamagedKept(folder: folder, name: name, aside: aside, incomplete: found.length < srcLength);
       k.replaced = r == MoveOutcome.moved;
       kept.add(k);
@@ -7956,12 +8042,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     List<DamagedKept>? kept,
     Set<String> hydrated = const {},
     List<String>? downloading,
+    CoordinationCheck? expect,
   }) async {
     final src = _assetsDir(fromLoc, p), dst = _assetsDir(toLoc, p);
     if (FileSystemEntity.typeSync(src.path, followLinks: false) == FileSystemEntityType.notFound) return const [];
     if (hook) await syncHook?.call('move-before-assets', src.path);
     if (FileSystemEntity.typeSync(src.path, followLinks: false) != FileSystemEntityType.directory) return [src.path];
-    return (await _moveFolder(src, dst, kept: kept, hydrated: hydrated, downloading: downloading)).left;
+    return (await _moveFolder(src, dst, kept: kept, hydrated: hydrated, downloading: downloading, expect: expect)).left;
   }
 
   // Renames the folder [src] to [dst]; when that isn't `moved`, moves it file by
@@ -7976,7 +8063,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Set<String> hydrated = const {},
     bool stopOnCannot = false,
     List<String>? downloading,
+    CoordinationCheck? expect,
   }) async {
+    // The decision this move rests on is the caller's, taken with its gate; with none given it is
+    // taken here, once, before any await. An expired check is busy, never taken again (t2c).
+    final check = expect ?? captureCoordinationCheck([src.path, dst.path]);
     var r = MoveOutcome.busy;
     // Apple (t2a): the folder is walked by name once, here. Anything in it that is
     // not downloaded is asked for, and the folder is not renamed (the kernel may
@@ -8002,9 +8093,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         });
       }
       try {
-        final also = _alsoMovedFor(src, walk);
         for (var i = 0; i < 3; i++) {
-          r = await moveExclusive(src.path, dst.path, alsoMoved: also, ask: askDownload, walk: walk);
+          if (!check.holds()) break; // expired: busy, the files are tried one by one under the same check, never a fresh one (t2c)
+          final also = _alsoMovedFor(check, src, walk);
+          r = await moveExclusive(src.path, dst.path, alsoMoved: also, ask: askDownload, walk: walk, expect: check);
           if (r != MoveOutcome.busy) break;
           await Future<void>.delayed(const Duration(milliseconds: 50));
         }
@@ -8018,7 +8110,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (stopOnCannot && r == MoveOutcome.cannotRename) return (outcome: r, left: [src.path]);
     return (
       outcome: r,
-      left: await _moveFilesOneByOne(src, dst, kept: kept, hydrated: hydrated, downloading: downloading),
+      left: await _moveFilesOneByOne(src, dst, kept: kept, hydrated: hydrated, downloading: downloading, expect: check),
     );
   }
 
@@ -8252,11 +8344,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Gives page [p]'s file in [st] the path [to] (a rename that never replaces),
   // and the store its new path. False when that name is taken or won't move.
-  Future<bool> _renameStoreFile(PageStore st, String p, String to) async {
+  Future<bool> _renameStoreFile(PageStore st, String p, String to, {CoordinationCheck? expect}) async {
     final cur = st.pathFor(p);
     if (_key(cur) == _key(to)) return true;
     try {
-      if (await moveExclusive(cur, to) != MoveOutcome.moved) return false;
+      if (await moveExclusive(cur, to, expect: expect) != MoveOutcome.moved) return false;
     } on FileSystemException {
       return false;
     }
@@ -8292,6 +8384,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }) async {
     _assertWritable(fromLoc);
     _assertWritable(toLoc);
+    // The coordination the move rests on, taken with the gate above (t2c).
+    final check = captureCoordinationCheck([fromStore.directory.path, toStore.directory.path]);
     if (!fromStore.directory.existsSync() || !toStore.directory.existsSync()) {
       throw NotebookException('${_placeName(forward ? fromLoc : toLoc)} is not available right now.');
     }
@@ -8301,7 +8395,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       origNames[p] = _folderName(oldPath);
     } else if (origNames[p] case final want? when _folderName(oldPath) != want) {
       // A chosen file goes back under its own name.
-      if (!await _renameStoreFile(fromStore, p, '${fromStore.directory.path}$sep$want')) return _RenameOne.taken;
+      if (!await _renameStoreFile(fromStore, p, '${fromStore.directory.path}$sep$want', expect: check)) return _RenameOne.taken;
     }
     oldPath = fromStore.pathFor(p);
     final oldKey = _key(oldPath);
@@ -8315,7 +8409,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var r = MoveOutcome.busy;
     try {
       for (var i = 0; i < 3; i++) {
-        r = await fromStore.moveTo(p, toStore);
+        r = await fromStore.moveTo(p, toStore, expect: check);
         if (r != MoveOutcome.busy) break;
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
@@ -8335,7 +8429,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (forward) {
       // A chosen file arrives as the page's own file name when that is free (0149).
       final own = '${toStore.directory.path}$sep$p${PageStore.extension}';
-      if (_key(toStore.pathFor(p)) != _key(own) && await _renameStoreFile(toStore, p, own)) toStore.unadopt(p);
+      if (_key(toStore.pathFor(p)) != _key(own) && await _renameStoreFile(toStore, p, own, expect: check)) toStore.unadopt(p);
       atDest.add(p);
     } else {
       atDest.remove(p);
@@ -8388,6 +8482,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       kept: damaged,
       hydrated: hydrated,
       downloading: downloading,
+      expect: check,
     );
     if (damaged.isNotEmpty) {
       final all = AttachmentCopy()..damagedKept.addAll(damaged);
@@ -8597,6 +8692,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     required int rootOrder,
     required List<_Rekey> rekeys,
   }) async {
+    // One decision for the whole copy and its rollback, taken before the first await (t2c):
+    // both folders and every attachments folder it makes. A rollback never takes a fresh one.
+    final copyCheck = captureCoordinationCheck([
+      fromStore.directory.path,
+      toStore.directory.path,
+      for (final p in ids) _assetsDir(toLoc, p).path,
+    ]);
     String nameOf(String p) => '"${_titleOrUntitled(_metas[p]?.title ?? '')}"';
     // Every page is read before anything is written: one that can't be read (a
     // file that isn't downloaded) refuses the copy.
@@ -8647,13 +8749,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Future<void> removeCopies() async {
       for (final w in written) {
         try {
-          final r = await _deleteIfUnchanged(toLoc, w, writtenText[w]!);
+          final r = await _deleteIfUnchanged(toLoc, w, writtenText[w]!, expect: copyCheck);
           if (!r.deleted && r.outcome != DeleteOutcome.absent) keptCopies.add('page file of $w');
         } on Object catch (e) {
           debugPrint('Removing copy of page $w failed: $e');
           keptCopies.add('page file of $w');
         }
-        if (!await _mayRemoveIn(toLoc) || !await removeCreated(copies[w])) keptCopies.add('attachments of $w');
+        if (!await _mayRemoveIn(toLoc) || !await removeCreated(copies[w], expect: copyCheck)) {
+          keptCopies.add('attachments of $w');
+        }
       }
     }
 
@@ -8682,7 +8786,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final identities = <String, ContentIdentity>{}; // by copy path
     try {
       for (final p in moved) {
-        if (!await _writeNew(toLoc, p)) {
+        if (!await _writeNew(toLoc, p, expect: copyCheck)) {
           throw NotebookException(
             '${_placeName(toLoc)} already has a file for this page, so it was not moved. The '
             'existing file was left as it is, and the page stays where it was. Move or delete '
@@ -8705,6 +8809,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           into: c,
           // A held source folder is only read: its leftovers are not swept.
           sweepSource: !_isLocked(fromLoc),
+          expect: copyCheck,
         );
         // A file evicted since the listing was skipped: refused here, inside the
         // try, so the copies are removed and nothing is offered for deletion.
@@ -8830,6 +8935,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final from = _placeName(m.fromLoc), to = _placeName(m.toLoc);
     final dStore = _storeOf(m.toLoc);
     final name = '"${pg.title}"';
+    // One decision for this page's original and each of its files, taken before the first
+    // await: a root released after the page's delete stops the file deletions (t2c).
+    final delCheck = captureCoordinationCheck([pg.sourcePath, for (final f in pg.files) f.source, _assetsDir(m.fromLoc, pg.id).path]);
     final why = <String>[];
     // Which check kept the original last (a closure's answer can't be thrown).
     var copyProblem = '';
@@ -8894,6 +9002,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           r = await deleteFileIfMatches(
             src,
             bytes: utf8.encode(pg.sourceText),
+            expect: delCheck,
             stillRedundant: () => pageCopyHolds(dStore.pathFor(pg.id), ContentIdentity(want.length, contentHash(want))),
             beforeFinalCheck: (path) async => syncHook?.call('originals-before-final-check', path),
           );
@@ -8922,6 +9031,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // No pre-check for a missing file: a stub-only original is not gone, and
       // the checked delete answers absent only for one that is (0190).
       copyProblem = '';
+      final fileCheck = delCheck;
       try {
         // The check right before the unlink hashes the copy (an lstat-ed regular
         // file) with `ContentIdentity.ofFileSync` and compares it with the identity
@@ -8930,6 +9040,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final r = await deleteFileIfMatches(
           f.source,
           identity: f.identity,
+          expect: fileCheck,
           beforeFinalCheck: (path) async => syncHook?.call('originals-file-before-final-check', path),
           stillRedundant: () => copyHolds(f.target, f.identity),
         );
@@ -8954,20 +9065,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         why.add('a file in $from could not be deleted${_osReason(e)}');
       }
     }
-    await _pruneEmptyDirs(_assetsDir(m.fromLoc, pg.id));
+    await _pruneEmptyDirs(_assetsDir(m.fromLoc, pg.id), expect: delCheck);
     if (why.isEmpty) return null;
     return 'The page file of $name was deleted in $from, but ${why.toSet().join('; ')}, so '
         '${why.length == 1 ? 'one image or file was' : '${why.length} images and files were'} kept.';
   }
 
   // Removes [d] and the empty folders under it. Never a folder that holds a file.
-  static Future<void> _pruneEmptyDirs(Directory d) async {
+  static Future<void> _pruneEmptyDirs(Directory d, {CoordinationCheck? expect}) async {
     if (FileSystemEntity.typeSync(d.path, followLinks: false) != FileSystemEntityType.directory) return;
     try {
       for (final e in d.listSync(followLinks: false)) {
-        if (e is Directory) await _pruneEmptyDirs(e);
+        if (e is Directory) await _pruneEmptyDirs(e, expect: expect);
       }
-      if (d.listSync(followLinks: false).isEmpty) await removeFolderCoordinated(d);
+      if (d.listSync(followLinks: false).isEmpty) await removeFolderCoordinated(d, expect: expect);
     } on StorageBusy {
       // Busy: it stays, and the next clean-up tries again.
     } on FileSystemException {
@@ -9962,17 +10073,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final scope in scopes) {
       final dir = _templatesDirFor(scope);
       final sweep = _sweepOff == 0 && !_pullOnly(dir.path) && _mayTouch(dir.path);
+      // The decision rides the sweep (t2c): taken in the step of the _mayTouch line.
+      final check = captureCoordinationCheck([dir.path]);
       List<TemplateEntry> entries;
       if (sweep && scope != null) {
         // The sweep is decided inside its own turn at the binder's folder; a
         // refused turn lists the store read-only, its leftovers as unreadable.
         try {
-          entries = await _templateLocked(scope, snap, 'sweep', () => TemplateStore(dir).scan(sweep: true));
+          entries = await _templateLocked(scope, snap, 'sweep', () => TemplateStore(dir).scan(sweep: true, expect: check));
         } on NotebookException {
           entries = await TemplateStore(dir).scan(sweep: false);
         }
       } else {
-        entries = await TemplateStore(dir).scan(sweep: sweep);
+        entries = await TemplateStore(dir).scan(sweep: sweep, expect: check);
       }
       for (final e in entries) {
         switch (e) {
@@ -10422,6 +10535,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final assets = Directory('${dir.path}${Platform.pathSeparator}$id.assets');
     if (!_plainName.hasMatch(id) || _key(assets.parent.absolute.path) != _key(dir.absolute.path)) return true;
     if (!_mayTouch(dir.path)) return true; // an iCloud root not yet tested: nothing is swept or deleted
+    final check = captureCoordinationCheck([dir.path]); // the decision rides the sweeps below (t2c)
     if (!await assets.exists()) return false;
     final known = <String, String>{};
     if (await _templateAssetsShared(dir, id, known)) {
@@ -10432,12 +10546,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // the folder waits for one step at most, and a hold set between steps is
     // seen by the next.
     final dirs = <Directory>[assets];
-    await _templateLocked(binder, snap, 'assetsSweep', () => sweepAttachmentLeftovers(assets, AttachmentCopy()));
+    await _templateLocked(binder, snap, 'assetsSweep', () => sweepAttachmentLeftovers(assets, AttachmentCopy(), expect: check));
     await for (final e in assets.list(recursive: true, followLinks: false)) {
       if (e is Directory) dirs.add(e);
     }
     for (final d in dirs.skip(1)) {
-      await _templateLocked(binder, snap, 'assetsSweep', () => sweepAttachmentLeftovers(d, AttachmentCopy()));
+      await _templateLocked(binder, snap, 'assetsSweep', () => sweepAttachmentLeftovers(d, AttachmentCopy(), expect: check));
     }
     final files = <File>[];
     await for (final e in assets.list(recursive: true, followLinks: false)) {
@@ -10460,7 +10574,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final length = await f.length();
       final r = await _templateLocked(binder, snap, 'assetDelete', () async {
         if (_templateSurvivorNow(dir, id, known)) return null;
-        return deleteFileIfMatches(f.path, identity: ContentIdentity(length, hash));
+        return deleteFileIfMatches(f.path, identity: ContentIdentity(length, hash), expect: captureCoordinationCheck([f.path]));
       });
       if (r == null) {
         shared = true;
@@ -10611,6 +10725,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     required bool openCover,
   }) async {
     _assertTested(path);
+    // The folder's registration as it is now: the rollback below removes only
+    // what this check still covers, never under a fresh one (t2c, round 2).
+    final folderCheck = captureCoordinationCheck([path]);
     final dir = Directory(path);
     final binders = BinderStore(dir);
     final raw = template.instantiateBinder();
@@ -10631,6 +10748,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final written = <NotedPage>[];
     final copies = <String, AttachmentCopy>{}; // by new page id: its copy of its template files
     var binderWritten = false;
+    var leftFiles = false; // a rollback kept a page or the binder file
     try {
       final binderIdentity = _identityOf(() => made.binder.write());
       // C: published without replacing, under the folder's lock.
@@ -10639,7 +10757,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           final sw = await binders.sweepLeftovers(restore: false);
           if (sw.copies.any((c) => c.isTemp && c.binder != null)) return null;
         }
-        final r = await binders.create(made.binder);
+        final r = await binders.create(made.binder, expect: folderCheck);
         if (r == BinderCreated.created) {
           _emitPublished(binders.file.path, binderIdentity, () => made.binder.write());
         }
@@ -10663,7 +10781,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final pageIdentity = _identityOf(() => writePage(p));
         // One job per page: the publish and its report, under the folder's lock.
         final published = await folderLocks.run(pages.directory, () async {
-          if (!await pages.saveNew(p)) return false;
+          // Checked again inside the job, and its decision rides with the publish (R-4).
+          _assertTested(dir.path);
+          if (!await pages.saveNew(p, expect: folderCheck)) return false;
           _emitPublished(pages.pathFor(p.id), pageIdentity, () => writePage(p));
           return true;
         });
@@ -10698,6 +10818,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           'the new binder',
           'the template',
           into: c,
+          expect: folderCheck, // the binder's decision, not a fresh one per page (t2c)
+          sourceCheck: captureCoordinationCheck([src.path]), // the template folder's own, as its sweep rides it
         );
         if (c.notDownloaded.isNotEmpty) throw _downloadRefusal(c.notDownloaded);
       }
@@ -10709,16 +10831,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final p in written) {
         try {
           final r = await folderLocks.run(pages.directory, () async {
-            final r = await pages.deleteIfUnchanged(p.id, writePage(p));
+            final r = await pages.deleteIfUnchanged(p.id, writePage(p), expect: folderCheck);
             if (r.deleted) _emitDeleted(pages.pathFor(p.id));
             return r;
           });
           if (!r.deleted && r.outcome != DeleteOutcome.absent) {
+            leftFiles = true;
             debugPrint('Keeping page ${p.id}: it changed');
           } else {
-            await removeCreated(copies[p.id]);
+            await removeCreated(copies[p.id], expect: folderCheck);
           }
         } on Object catch (e2) {
+          leftFiles = true;
           debugPrint('Removing page ${p.id} failed: $e2');
         }
       }
@@ -10726,23 +10850,37 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         try {
           // Under the lock, with its report (C).
           final r = await _lockRunUngated(dir, () async {
-            final r = await deleteFileIfUnchanged(binders.file.path, utf8.encode(made.binder.write()));
+            final r = await deleteFileIfUnchanged(binders.file.path, utf8.encode(made.binder.write()), expect: folderCheck);
             if (r.deleted) _emitDeleted(binders.file.path);
             return r;
           });
           if (!r.deleted && r.outcome != DeleteOutcome.absent) {
+            leftFiles = true;
             debugPrint('Keeping the binder file: it changed');
             // It stays in the folder, so discovery must not list it as new.
             _markRemoved(made.binder.id);
             await _saveSettings();
           }
+        } on StorageBusy catch (e2) {
+          // The folder's coordination changed since the binder was made: the file stays, so
+          // discovery must not list it as new.
+          leftFiles = true;
+          debugPrint('Keeping the binder file: $e2');
+          _markRemoved(made.binder.id);
+          await _saveSettings();
         } on Object catch (e2) {
+          leftFiles = true;
           debugPrint('Removing binder file failed: $e2');
         }
       }
       // Copies kept by the rollback (their original changed, or could not be
       // checked) stay in the new folder: said with their folders.
-      final kept = _retainedNote(copies.values);
+      final kept = [
+        if (leftFiles)
+          'Some files of the new binder were left in its folder. '
+              'Delete them there, or choose another folder.',
+        _retainedNote(copies.values),
+      ].where((s) => s.isNotEmpty).join(' ');
       if (e is NotebookException) {
         if (kept.isEmpty) rethrow;
         throw NotebookException('${e.message} $kept', needsAction: true);
@@ -18919,6 +19057,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // is in the folder (an incomplete temp file, a file that arrived
         // meanwhile) keeps the folder.
         var allGone = true;
+        final landCheck = captureCoordinationCheck([kept.path]); // the decision rides every delete below (t2c)
         // This round's refusals say what is true now, not what an earlier one said.
         _keptProblems.remove(kept.path);
         for (final f in done) {
@@ -18929,6 +19068,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           final r = await deleteFileIfMatches(
             f.source.path,
             identity: f.identity,
+            expect: landCheck,
             beforeFinalCheck: landBeforeSourceDeleteHook,
             stillRedundant: () {
               final h = copyHeldSync(f.target.path, f.identity, isPlaceholder: _isPlaceholder);
@@ -19133,7 +19273,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           try {
             final stale = '${target.path}.landing.tmp';
             if (await FileSystemEntity.type(stale, followLinks: false) == FileSystemEntityType.file) {
-              await deleteFileIfMatches(stale, identity: ContentIdentity(await e.length(), _hashName.firstMatch(name)!.group(1)!));
+              await deleteFileIfMatches(stale, identity: ContentIdentity(await e.length(), _hashName.firstMatch(name)!.group(1)!), expect: captureCoordinationCheck([stale]));
             }
           } on StorageBusy {
             rethrow; // the landing is tried again (C2)
@@ -19206,10 +19346,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [at]: the file the page was registered at (B10): the store is made to map the
   // page to it inside the turn, so a scan that listed another file first since
   // the read cannot redirect the delete to that file.
-  Future<DeleteResult> _deleteIfUnchanged(String loc, String id, String expectedText, {String? at}) async {
+  Future<DeleteResult> _deleteIfUnchanged(String loc, String id, String expectedText, {String? at, CoordinationCheck? expect}) async {
     _assertWritable(loc);
     final st = _storeOf(loc);
     final key = _key(at ?? st.pathFor(id));
+    // The coordination this delete rests on: the caller's operation-wide decision, or one
+    // taken with the gate above, before any await (t2c).
+    final check = expect ?? captureCoordinationCheck([st.directory.path]);
     // One at a time with a scan of the folder, which would put the set-aside
     // file back (see _underFolderLock). The job is the single store call.
     final ticket = _pageWriteTicket();
@@ -19218,8 +19361,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final path = at ?? st.pathFor(id);
       await ticket.enter();
       final r = at == null
-          ? await st.deleteIfUnchanged(id, expectedText)
-          : await _mapped(st, id, at, () => st.deleteIfUnchanged(id, expectedText));
+          ? await st.deleteIfUnchanged(id, expectedText, expect: check)
+          : await _mapped(st, id, at, () => st.deleteIfUnchanged(id, expectedText, expect: check));
       if (r.deleted) _emitDeleted(path);
       return r;
     }).whenComplete(ticket.done);
@@ -19264,6 +19407,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String text, {
     Future<void> Function()? beforePublish,
     String? at,
+    CoordinationCheck? expect,
   }) async {
     await _assertCanWrite(loc);
     final st = _storeOf(loc);
@@ -19276,8 +19420,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     FileStamp? pubStamp;
     final published = await _underFolderLock(st, () async {
       // Checked again inside the lock: the location may have gone while this waited.
+      final check = expect ?? captureCoordinationCheck([st.directory.path]);
       await _assertCanWrite(loc);
-      if (!await st.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at)) return false;
+      if (!await st.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, expect: check)) return false;
       _emitPublished(path, identity, () => text);
       if (at != null) _registerRestored(loc, st, page, key, text, pubStamp);
       return true;
@@ -19442,6 +19587,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Future<void> Function()? beforePublish,
     String? at,
     bool Function()? stillAllowed,
+    CoordinationCheck? expect,
   }) async {
     await _assertCanWrite(loc);
     final st = _storeOf(loc);
@@ -19453,8 +19599,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     FileStamp? pubStamp;
     final published = await _underFolderLock(st, () async {
       // Checked again inside the lock: the location may have gone while this waited.
+      // The coordination this write rests on, taken in the step the job starts (t2c).
+      final check = expect ?? captureCoordinationCheck([st.directory.path]);
       await _assertCanWrite(loc);
-      if (!await st.saveNew(page, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, stillAllowed: stillAllowed)) {
+      if (!await st.saveNew(page, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, stillAllowed: stillAllowed, expect: check)) {
         return false;
       }
       _emitPublished(path, identity, () => writePage(page));
@@ -19607,11 +19755,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (oc != null && of != null && _orphanLoc != null && !registered.containsKey(oc) && _key(File(of).parent.path) == dir) {
         registered[oc] = of;
       }
+      // The coordination check is taken in the step that decides to sweep (t2c):
+      // the arguments below are evaluated with no await between. The scan asks
+      // the check again after each await and before each OS call of the sweep.
       final entries = await st.scan(
         createFolder: createFolder && !_pullOnly(st.directory.path),
         stamps: true,
         sweep: sweep && _sweepOff == 0 && mayWrite && _mayTouch(st.directory.path) && (opening || !_heldAt(s?.path ?? '')),
         registered: registered,
+        expect: captureCoordinationCheck([st.directory.path]),
+        stillAllowed: () => !_disposed,
       );
       // A chosen file that now holds another page: the open or a busy page
       // keeps it (its next save meets that page and is blocked); any other
@@ -19788,6 +19941,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final ticket = _pageWriteTicket();
     await ticket.beforeLock();
     final result = await _underFolderLock(st, () async {
+      // The coordination this write rests on, taken in the step the job starts (t2c).
+      final check = captureCoordinationCheck([st.directory.path]);
       await _assertCanWrite(loc);
       if (authorize != null && (denied = ask()) != null) return null;
       final path = atPath ?? st.pathFor(page.id);
@@ -19819,8 +19974,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // lock was the long one; this is the re-check under it).
       await ticket.enter();
       final r = atPath != null
-          ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest)
-          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest);
+          ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest, expect: check)
+          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest, expect: check);
       if (r.replaced) {
         publishedAt = path;
         // A listener that subscribed after the check above: hashed inside the
@@ -23928,7 +24083,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (binder != null) await _restoreAside(binder);
     final loc = _locationOf('$dir${Platform.pathSeparator}x${PageStore.extension}');
     if (loc == null || !_mayTouch(loc) || _pullOnly(loc)) return const [];
-    return _lockRunUngated(Directory(dir), () => sweepAsideFiles(Directory(dir)));
+    // Taken in the step that decided to sweep: the lock below is awaited, and a
+    // root released meanwhile must stop the sweep (t2c).
+    final check = captureCoordinationCheck([dir]);
+    return _lockRunUngated(
+      Directory(dir),
+      () => sweepAsideFiles(Directory(dir), expect: check, stillAllowed: () => !_disposed),
+    );
   }
 
   /// The rows about iCloud versions Noted can't keep yet, or keeps in iCloud
@@ -25376,7 +25537,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// Retry on a preview: replays the kept changes now.
   Future<void> retryPreview() async {
     final p = _preview;
-    if (p == null || _isBusy(p.id)) return;
+    if (p == null) return;
+    if (_isBusy(p.id)) {
+      // A pass already holds the page. When it fails it schedules nothing, so
+      // the press must: else a preview with no wait running stays as it is.
+      if (!_disposed) _backoff.schedule();
+      return;
+    }
     try {
       _busy[p.id] = _busyReplaying;
       try {
@@ -25585,6 +25752,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Nothing is made in a pull-only folder.
     if (_pullOnly(dir.path)) throw NotebookException(pullOnlyMessageFor(dir.path));
     _assertTested(dir.path);
+    // The destination's registration as it is when the folder is chosen: it rides the folder
+    // create, every attachment publish and the page's publish, never a fresh one (t2c).
+    final saveCheck = captureCoordinationCheck([dir.path]);
     final newPageId = newId();
     final copy = page.withMeta(page.meta.withId(newPageId).withPlacement(parentId: null, order: 0));
     final left = <String>[];
@@ -25593,6 +25763,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (_recovery != null)
         Directory('${_recovery!.directory.path}${Platform.pathSeparator}${assetsFolderName(oldId)}'),
     ];
+    // The sources' registration as it is now: the sweep of a source rides it, so a source released
+    // later is not swept, while the destination's rollback rests on [saveCheck] alone.
+    final sourceCheck = captureCoordinationCheck([for (final s in sources) s.path]);
     final result = AttachmentCopy();
     final targetAssets = Directory('${dir.path}${Platform.pathSeparator}${assetsFolderName(newPageId)}');
     // Into a binder folder: its binder file is checked at the folder's turn
@@ -25607,8 +25780,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // asked for, and nothing is copied.
     final (:held, :unreadable) = _notDownloadedIn(sources);
     if (held.isNotEmpty) throw _downloadRefusal(held, unreadable: unreadable);
+    var pagePublished = false;
+    var unverified = false; // published, but the read-back was refused: the copy was not checked
     try {
-      await createFolderCoordinated(dir);
+      await createFolderCoordinated(dir, expect: saveCheck);
       for (final src in sources) {
         try {
           // A missing folder copies nothing; a pull-only source is not swept,
@@ -25619,7 +25794,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             targetAssets,
             into: result,
             sweepSource: !_pullOnly(src.path) && !(pageSource && _isLocked(loc)),
+            expect: saveCheck,
+            sourceCheck: sourceCheck,
           );
+        } on StorageBusy {
+          rethrow; // a refused call is "busy", not a source that could not be copied
         } on Object catch (e) {
           debugPrint('Copying ${src.path} failed: $e');
           left.add(src.path);
@@ -25631,7 +25810,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final target = PageStore(dir);
       final copyIdentity = _identityOf(() => writePage(copy));
       final copied = await _lockRun(target.directory, () async {
-        if (!await target.saveNew(copy)) return false;
+        _assertTested(dir.path);
+        if (!await target.saveNew(copy, expect: saveCheck)) return false;
         // Reported only if the picked folder is a joined location.
         if (_locationOf(target.pathFor(newPageId)) != null) {
           _emitPublished(target.pathFor(newPageId), copyIdentity, () => writePage(copy));
@@ -25641,6 +25821,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!copied) {
         throw const NotebookException('A file for the copy already exists, so nothing was written.');
       }
+      pagePublished = true;
       if (await target.readText(newPageId) != writePage(copy)) {
         throw const NotebookException('The copy was not written correctly.');
       }
@@ -25649,7 +25830,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final keptNote = _retainedNote([result]);
       if (keptNote.isNotEmpty && !_notices.isClosed) _notices.add(keptNote);
     } on StorageBusy {
-      throw const NotebookException("Couldn't save the copy: the folder is busy. Try again.", needsAction: true);
+      // Before the page was published, what this copy made goes again, under the check it ran
+      // under (kept if that is gone). Once it is published its attachments stay: the page refers to them.
+      if (pagePublished) {
+        // The copy is there but was not read back: what it does not hold is named below, and the
+        // message says it couldn't be checked and may be incomplete.
+        unverified = true;
+      } else {
+        await removeCreated(result);
+        final keptNote = _retainedNote([result]);
+        throw NotebookException(
+          "Couldn't save the copy: the folder is busy. Try again.${keptNote.isEmpty ? '' : ' $keptNote'}",
+          needsAction: true,
+        );
+      }
     } on FileSystemException catch (e) {
       throw NotebookException("Couldn't save the copy: ${describeError(e)}", needsAction: true);
     }
@@ -25683,6 +25877,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         '${n.substring(0, 1).toLowerCase()}${n.substring(1, n.length - 1)}',
     ];
     final problems = <String>[
+      if (unverified)
+        "the folder was busy when the copy was read back, so it couldn't be checked and may be incomplete",
       if (notCopied.isNotEmpty)
         "${notCopied.length == 1 ? 'this attachment file was' : 'these attachment files were'} not copied "
             '(the original is missing or unreadable, or a different file is already under that name): '
@@ -25701,8 +25897,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (left.isNotEmpty) "these attachment folders couldn't be copied: ${left.join(', ')}",
     ];
     if (problems.isEmpty) return 'Saved a copy to ${dir.path}.';
+    final retained = unverified ? _retainedNote([result]) : ''; // a copy kept at the refused read-back
     return 'Saved a copy to ${dir.path}, but ${problems.join('. Also, ')}. '
-        'Nothing in the original was changed.';
+        'Nothing in the original was changed.${retained.isEmpty ? '' : ' $retained'}';
   }
 
   // The attachment files [page] keeps in its folder, as its boxes' modules
@@ -25725,25 +25922,46 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return true;
     }
 
+    // Whether [n]'s module could be asked, and every recorded other version
+    // under it, to any depth. An entry the `conflicts` getter drops (a newer
+    // format's, or a malformed one) counts as not checked. [depth] bounds a
+    // record nested inside itself.
+    bool checkAll(BoxRecord n, int depth) {
+      var asked = check(n);
+      final raw = n.noted['conflicts'];
+      if (raw != null) {
+        var entries = -1;
+        if (raw.isArray) {
+          try {
+            entries = JsonSpanReader.readArray(raw.text).length;
+          } on FormatException {
+            entries = -1;
+          }
+        }
+        final readable = n.conflicts;
+        if (entries != readable.length) asked = false;
+        // A recorded other version keeps its files too (0051, 0138): it is read
+        // only as far as its module may be asked, and one that can't be read
+        // counts as not checked.
+        for (final k in readable) {
+          final node = k.node;
+          if (node == null) continue; // the other side deleted the box
+          BoxRecord? other;
+          try {
+            other = BoxRecord.tryRead(RawObject.parse(node.text), node);
+          } on FormatException {
+            other = null;
+          }
+          if (other == null || depth >= 64 || !checkAll(other, depth + 1)) asked = false;
+        }
+      }
+      return asked;
+    }
+
     for (final n in page.nodes) {
       if (n is! BoxRecord) continue;
       // A box counts once, whichever of its versions couldn't be asked.
-      var asked = check(n);
-      // A recorded other version keeps its files too (0051, 0138): it is read
-      // only as far as its module may be asked, and one that can't be read
-      // counts as not checked.
-      for (final k in n.conflicts) {
-        final node = k.node;
-        if (node == null) continue; // the other side deleted the box
-        BoxRecord? other;
-        try {
-          other = BoxRecord.tryRead(RawObject.parse(node.text), node);
-        } on FormatException {
-          other = null;
-        }
-        if (other == null || !check(other)) asked = false;
-      }
-      if (!asked) unasked++;
+      if (!checkAll(n, 0)) unasked++;
     }
     return (files: files.toList(), unchecked: unchecked.toList(), unasked: unasked);
   }

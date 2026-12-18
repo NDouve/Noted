@@ -40,7 +40,8 @@ class _LossyStore extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
-  }) => super.saveIfUnchanged(NotedPage.create(page.meta), expectedText, onPublishStamp: onPublishStamp);
+    CoordinationCheck? expect,
+  }) => super.saveIfUnchanged(NotedPage.create(page.meta), expectedText, onPublishStamp: onPublishStamp, expect: expect);
 }
 
 /// A store whose read-back throws while [fail] says so.
@@ -131,12 +132,12 @@ class _OverlapStore extends PageStore {
   var scans = 0;
 
   @override
-  Future<List<PageEntry>> scan({bool createFolder = true, bool sweep = true, bool stamps = false, void Function(String path)? afterFileRead, Map<String, String> registered = const {}}) async {
+  Future<List<PageEntry>> scan({bool createFolder = true, bool sweep = true, bool stamps = false, void Function(String path)? afterFileRead, Map<String, String> registered = const {}, CoordinationCheck? expect, bool Function()? stillAllowed,}) async {
     scans++;
     if (_replacing) overlapped = true;
     _scanning = true;
     try {
-      return await super.scan(createFolder: createFolder, sweep: sweep, stamps: stamps, afterFileRead: afterFileRead, registered: registered);
+      return await super.scan(createFolder: createFolder, sweep: sweep, stamps: stamps, afterFileRead: afterFileRead, registered: registered, expect: expect, stillAllowed: stillAllowed);
     } finally {
       _scanning = false;
     }
@@ -155,6 +156,7 @@ class _OverlapStore extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     if (_scanning) overlapped = true;
     _replacing = true;
@@ -163,7 +165,7 @@ class _OverlapStore extends PageStore {
       trigger = null;
       t?.call();
       await Future<void>.delayed(const Duration(milliseconds: 300));
-      return await super.saveIfUnchanged(page, expectedText, onPublishStamp: onPublishStamp);
+      return await super.saveIfUnchanged(page, expectedText, onPublishStamp: onPublishStamp, expect: expect);
     } finally {
       _replacing = false;
     }
@@ -184,9 +186,9 @@ class _RacingStore extends PageStore {
   }
 
   @override
-  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at, bool Function()? stillAllowed}) {
+  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at, bool Function()? stillAllowed, CoordinationCheck? expect,}) {
     onPublish(calls++);
-    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
+    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed, expect: expect);
   }
 
   @override
@@ -202,9 +204,10 @@ class _RacingStore extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) {
     onPublish(calls++);
-    return super.saveIfUnchanged(page, expectedText, onPublishStamp: onPublishStamp);
+    return super.saveIfUnchanged(page, expectedText, onPublishStamp: onPublishStamp, expect: expect);
   }
 }
 
@@ -217,8 +220,8 @@ class _LandingStore extends PageStore {
   final _Landing plan;
 
   @override
-  Future<List<PageEntry>> scan({bool createFolder = true, bool sweep = true, bool stamps = false, void Function(String path)? afterFileRead, Map<String, String> registered = const {}}) async {
-    final entries = await super.scan(createFolder: createFolder, sweep: sweep, stamps: stamps, afterFileRead: afterFileRead, registered: registered);
+  Future<List<PageEntry>> scan({bool createFolder = true, bool sweep = true, bool stamps = false, void Function(String path)? afterFileRead, Map<String, String> registered = const {}, CoordinationCheck? expect, bool Function()? stillAllowed,}) async {
+    final entries = await super.scan(createFolder: createFolder, sweep: sweep, stamps: stamps, afterFileRead: afterFileRead, registered: registered, expect: expect, stillAllowed: stillAllowed);
     final p = plan.path;
     if (p == null) return entries;
     File(p).writeAsStringSync(plan.text!);
@@ -256,6 +259,7 @@ class _ToggleStore extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) {
     if (failWrite) throw const FileSystemException('injected write failure');
     return super.saveIfUnchanged(
@@ -269,6 +273,7 @@ class _ToggleStore extends PageStore {
     beforeAsideDelete: beforeAsideDelete,
     beforeFinalCheck: beforeFinalCheck,
     afterFinalRead: afterFinalRead,
+    expect: expect,
   );
   }
 

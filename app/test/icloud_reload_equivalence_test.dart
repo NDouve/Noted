@@ -138,6 +138,7 @@ class _Store extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) {
     int? attempt;
     var landed = false;
@@ -182,6 +183,7 @@ class _Store extends PageStore {
         await beforeFinalCheck?.call(p);
       },
       afterFinalRead: afterFinalRead,
+      expect: expect,
     );
   }
   // A test's one-shot step before the next read of a page's text (a daemon write
@@ -203,6 +205,7 @@ class _Store extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     String? at,
     bool Function()? stillAllowed,
+    CoordinationCheck? expect,
   }) {
     int? attempt;
     return super.saveNewText(
@@ -219,6 +222,7 @@ class _Store extends PageStore {
       },
       at: at,
       stillAllowed: stillAllowed,
+      expect: expect,
     );
   }
 }
@@ -262,6 +266,15 @@ class _Recorder extends IoTrace {
 
   final _Sim sim;
 
+  // A folder call of a life that has ended: a process that is gone runs nothing.
+  @override
+  void guard(String op, String path) {
+    final tag = Zone.current[#life];
+    if (tag != null && tag != sim.life) {
+      throw FileSystemException('this process is gone', path);
+    }
+  }
+
   @override
   int begin(String op, String path, {String? to}) {
     try {
@@ -279,6 +292,29 @@ class _Recorder extends IoTrace {
   @override
   void failed(int id, String op, String path, Object error, {String? to}) =>
       sim.ended(id, error);
+}
+
+/// A folder whose `exists()` answers only after [_gate]: holds a call of an old
+/// life across the end of that life.
+class _HeldDirectory implements Directory {
+  _HeldDirectory(this._d, this._gate);
+  final Directory _d;
+  final Future<void> _gate;
+
+  @override
+  String get path => _d.path;
+  @override
+  Future<bool> exists() async {
+    await _gate;
+    return _d.exists();
+  }
+
+  @override
+  Stream<FileSystemEntity> list({bool recursive = false, bool followLinks = true}) =>
+      _d.list(recursive: recursive, followLinks: followLinks);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError('${invocation.memberName}');
 }
 
 /// The harness itself failed (not the app): a snapshot that could not be taken.
@@ -992,6 +1028,7 @@ class _Sim {
     checkSegment();
     w.notebooks.remove(nb);
     f.dispose();
+    onEnded?.call();
     await Future<void>.delayed(const Duration(milliseconds: 60));
   }
 
@@ -1141,7 +1178,7 @@ class _Sim {
   /// The durable markers that are not preserved (not found) or whose
   /// preservation is unknown (not found, and a file of the world could not be
   /// read), with why. Both fail the checks; unknown is never proof.
-  Map<String, Held> unpreserved({bool withTemps = false, Set<String> staleTemps = const {}}) {
+  Map<String, Held> unpreserved({bool withTemps = false, Set<String> staleTemps = const {}, bool strictVersions = false}) {
     final texts = <String, String>{};
     final unreadable = <String, String>{};
     for (final e in w.root.listSync(recursive: true, followLinks: false)) {
@@ -1171,7 +1208,8 @@ class _Sim {
       final h = markerIn(e.key, texts, unreadable: unreadable, show: (k) => k.startsWith('evicted:') ? 'evicted ${_base(k)}' : _base(k));
       if (h.isPreserved) continue;
       final v = versionOfMarker[e.key];
-      if (v != null &&
+      if (!strictVersions &&
+          v != null &&
           w.channel
               .versionsOf(v.path)
               .any((x) => x.id == v.id && !x.resolved)) {
@@ -1247,6 +1285,21 @@ class _Sim {
       case 'restart':
         await quit();
         await launch();
+      case 'closeDuringSweep':
+        // The folder is released (a binder closed, a folder
+        // switched, a re-pick) while a scan's sweep is held at its first await.
+        // It is picked again only after the held sweep went on without a root.
+        await duringSweep(
+          () async => unregisterCoordinator(drivePath),
+          after: () async => _wrap(),
+        );
+      case 'quitDuringSweep':
+        // The process ends while a scan's sweep is held; the sweep is released
+        // after the folder access ended and before the new life registers.
+        await duringSweep(() async {
+          await quit();
+          await launch();
+        }, releaseAtEnd: true);
       case 'serverWrite':
         await serverWrite();
       case 'daemonEvictAttachment':
@@ -2347,6 +2400,76 @@ class _Sim {
 
   /// What a crashed replace leaves: the page's earlier bytes under an aside
   /// name, sometimes with a version of its own (R-4).
+  /// Called by [quit] right after the folder access ended (t2c): releases a
+  /// sweep that was held across the end of its life.
+  void Function()? onEnded;
+
+  /// Run 2026-12-15-01, task 2c (diagnose R-1): a leftover of a page with a
+  /// version of its own (a marker only that version holds), a scan's sweep held
+  /// at its first await ([debugSweepExists]), [during] run while it is held,
+  /// then the sweep released: at once, or ([releaseAtEnd]) the moment [quit]
+  /// has ended the folder access, before anything registers again. The verify
+  /// then finds the marker in a saved file only if nothing moved the leftover
+  /// meanwhile and the new life landed the version.
+  Future<void> duringSweep(
+    Future<void> Function() during, {
+    bool releaseAtEnd = false,
+    Future<void> Function()? after,
+  }) async {
+    final file = pick((f) => !evicted.containsKey(f.path));
+    if (file == null) return;
+    final text = readText(file);
+    if (text == null) return;
+    final NotedPage page;
+    try {
+      page = readPage(text);
+    } on Object {
+      return;
+    }
+    final left = File(
+      '${file.path}.${rnd.nextInt(0xffffff).toRadixString(16).padLeft(6, '0')}$asideSuffix',
+    );
+    daemonWrite(left, text);
+    final m = marker();
+    final id = w.channel.addVersion(left.path, utf8.encode(writePage(page.insertNode(box(m)))));
+    versions.add((path: left.path, id: id));
+    claim(m, 'a version of a leftover of ${_base(file.path)}');
+    versionOfMarker[m] = versions.last;
+    final reached = Completer<void>();
+    final release = Completer<void>();
+    debugSweepExists = () async {
+      if (reached.isCompleted) return;
+      reached.complete();
+      await release.future;
+    };
+    void let() {
+      if (!release.isCompleted) release.complete();
+    }
+
+    if (releaseAtEnd) onEnded = let;
+    Future<Object?>? scan;
+    try {
+      scan = nb.scanLocationForTest(''); // the default folder, as verify scans it
+      await reached.future.timeout(const Duration(seconds: 2), onTimeout: () {});
+      if (reached.isCompleted) {
+        await during();
+      } else {
+        // The step would test nothing: the harness, not the app, is wrong.
+        throw _HarnessError('duringSweep: no sweep reached its first await');
+      }
+    } finally {
+      onEnded = null;
+      let();
+      debugSweepExists = null;
+    }
+    try {
+      await scan;
+    } on Object {
+      // A scan of a life that ended fails; what it left is in the files.
+    }
+    await after?.call();
+  }
+
   Future<void> plantLeftover() async {
     final file = pick((f) => !evicted.containsKey(f.path));
     if (file == null) return;
@@ -2415,6 +2538,9 @@ class _Sim {
     final file = pick((f) => !evicted.containsKey(f.path));
     if (file == null) return;
     await quit();
+    // The server is another process: it registers no coordinator and meets no
+    // root that the app's ended (t2c).
+    debugResetCoordination([w.root.path]);
     final text = readText(file);
     if (text != null) {
       final m = marker();
@@ -2794,7 +2920,7 @@ class _Sim {
     await nb.flush();
     // 2. every version is a page or a listed copy: before the reload, in a
     // file or in recovery (what a restart would replay).
-    for (final e in unpreserved().entries) {
+    for (final e in unpreserved(strictVersions: true).entries) {
       problems.add('${e.key} (${durable[e.key]}) is in no file before the reload [${e.value}]');
     }
     for (final v in versions) {
@@ -2904,7 +3030,7 @@ class _Sim {
         );
       }
     }
-    for (final e in unpreserved().entries) {
+    for (final e in unpreserved(strictVersions: true).entries) {
       final m = e.key;
       if (!problems.any((p) => p.startsWith('$m '))) {
         problems.add(
@@ -3379,6 +3505,10 @@ void main() {
     });
 
     for (final entry in <String, List<String>>{
+      // t2c (diagnose R-1): a scan's sweep held while its folder is released, or
+      // its life ends; the leftover's version must still land (verify finds its marker).
+      'a sweep held across the release of its folder': ['appEdit', 'closeDuringSweep', 'appCheck'],
+      'a sweep held across the end of its life': ['appEdit', 'quitDuringSweep', 'appCheck'],
       'a move between the two folders, with files that are present': ['appMove', 'appMove', 'restart'],
       'an eviction, a paste and a move': [
         'daemonEvictAttachment',
@@ -3599,6 +3729,56 @@ void main() {
         }, timeout: const Timeout(Duration(minutes: 4)));
       }
     }
+
+    // Seed 28 on CI (diagnose R-1): an old life's sweep, held at its first
+    // directory call, resumed after the life ended and the coordinator was
+    // unregistered, took the uncoordinated path and moved the aside with the
+    // native move. The fake cloud's version stayed keyed to the vanished aside.
+    // A process that is gone runs nothing, so the sweep must stop at its first
+    // folder call and leave the aside and its version alone.
+    test('a sweep held across the end of its life does not move the aside', () async {
+      final gate = Completer<void>();
+      Object? sweepError;
+      Future<void>? sweep;
+      File? aside;
+      await _sequence(
+        6,
+        setUp: (s) {
+          s.afterStep = (op) async {
+            if (aside != null) return;
+            final page = s.pageFiles().first;
+            final text = s.readText(page)!;
+            final left = File('${page.path}.2b061d$asideSuffix');
+            aside = left;
+            s.daemonWrite(left, text);
+            final m = s.marker();
+            final id = s.w.channel.addVersion(
+              left.path,
+              utf8.encode(writePage(readPage(text).insertNode(s.box(m)))),
+            );
+            s.versions.add((path: left.path, id: id));
+            s.claim(m, 'a version of a leftover of ${page.path.split(RegExp(r"[\\/]")).last}');
+            s.versionOfMarker[m] = s.versions.last;
+            // The sweep of this life, held at its first directory call.
+            sweep = sweepAsideFiles(_HeldDirectory(Directory(s.drivePath), gate.future))
+                .then<void>((_) {}, onError: (Object e) => sweepError = e);
+            // The life ends; the held call goes on while nothing is registered.
+            Timer(const Duration(milliseconds: 10), gate.complete);
+            await s.quit();
+            await sweep;
+            expect(
+              left.existsSync(),
+              isTrue,
+              reason: 'the dead life moved the aside: ${s.pageFiles().map((f) => f.path.split(RegExp(r"[\\/]")).last)}',
+            );
+            await s.launch();
+          };
+        },
+        plan: const ['appEdit', 'appCheck'],
+      );
+      expect(aside, isNotNull);
+      expect(sweepError, isA<FileSystemException>());
+    }, timeout: const Timeout(Duration(minutes: 4)));
 
     // A disposal that hangs fails the seed, naming what is in flight (it used
     // to be cut off after 15 s and the seed passed).

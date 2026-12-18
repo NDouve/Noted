@@ -39,6 +39,10 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   final Map<String, List<int>> stored = {};
   final List<String> copies = [];
   int secureCopyClears = 0;
+
+  /// When set, [secureCopy] waits for it before answering.
+  Completer<void>? secureCopyGate;
+  int secureCopyAsks = 0;
   final List<bool> anyUnlocked = [];
   final List<bool> keysHeld = [];
   int authentications = 0;
@@ -97,6 +101,8 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
 
   @override
   Future<bool> secureCopy(String text) async {
+    secureCopyAsks++;
+    await secureCopyGate?.future;
     if (!copySucceeds) return false;
     copies.add(text);
     return true;
