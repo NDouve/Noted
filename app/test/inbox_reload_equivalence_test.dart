@@ -142,4 +142,85 @@ void main() {
     nb2.dispose();
     service2.dispose();
   });
+
+  test('the same run with box deletion, the Codex R-6 sequence, a same-id binder copy, a kill at the seam and a second notebook\'s write: the page after a restart equals the page before', () async {
+    final (nb, service, path, page) = await open('a');
+    final inbox = File('$path${sep}Inbox.md');
+    final binderFile = File('$path$sep$binderFileName');
+    void append(String t) {
+      final cur = inbox.readAsStringSync();
+      inbox.writeAsStringSync('$cur${cur.endsWith('\n') ? '\n' : '\n\n'}$t');
+    }
+
+    void dropBox(String h) {
+      final f = File('$path$sep$page.canvas');
+      f.writeAsStringSync(writePage(readPage(f.readAsStringSync()).removeNode(inboxFileBoxId(h, page))));
+    }
+
+    final gone = entry('2026-12-10T09:00:00Z', 'G', 'box will be deleted');
+    final r6 = entry('2026-12-11T09:00:00Z', 'R', 'sequence');
+    final copied = entry('2026-12-12T09:00:00Z', 'C', 'dismissed in a copy');
+    final killed = entry('2026-12-13T09:00:00Z', 'K', 'killed at the seam');
+    final other = entry('2026-12-14T09:00:00Z', 'O', 'second notebook');
+    inbox.writeAsStringSync('$inboxHeaderLine\n\n$gone\n$r6\n$copied\n$killed\n$other');
+    await nb.refreshInbox(path);
+
+    // Box deletion: filed, then the box removed from the page.
+    await nb.inboxFileToPage(path, hashOf(gone), page);
+    dropBox(hashOf(gone));
+    // The Codex R-6 sequence.
+    await nb.inboxDismiss(path, hashOf(r6));
+    append(r6);
+    await nb.inboxFileToPage(path, hashOf(r6), page);
+    dropBox(hashOf(r6));
+    // A same-id copy of the binder file holds a dismissal the file lacks.
+    await nb.inboxDismiss(path, hashOf(copied));
+    File('$path${sep}noted-binder (1).json').writeAsBytesSync(binderFile.readAsBytesSync());
+    final b = Binder.parse(binderFile.readAsStringSync());
+    final without = InboxState.empty.copyWith(entries: {for (final e in b.inboxState.entries.entries) if (e.key != hashOf(copied)) e.key: e.value});
+    binderFile.writeAsStringSync(b.withInboxState(without).write());
+    // A kill between the page write and the state write.
+    nb.inboxSeamForTest = (s) {
+      if (s == 'box-written') throw StateError('kill');
+    };
+    await expectLater(nb.inboxFileToPage(path, hashOf(killed), page), throwsStateError);
+    nb.inboxSeamForTest = null;
+    // A second notebook on the same folder writes.
+    final data2 = await Directory('${root.path}/b-data').create();
+    final service2 = AiAccessService(dataFolder: data2);
+    final nb2 = Notebook(
+      PageStore(await Directory('${data2.path}/pages').create()),
+      buildModules(aiAccess: service2),
+      saveDelay: Duration.zero,
+      bindersFile: File('${data2.path}/binders.json'),
+      aiAccess: service2,
+      deviceName: 'b',
+    );
+    await nb2.load();
+    await nb2.addBinder(path);
+    await nb2.refreshInbox(path);
+    await nb2.inboxDismiss(path, hashOf(other));
+    await nb2.flush();
+    nb2.dispose();
+    service2.dispose();
+
+    final before = summary(await nb.refreshInbox(path));
+    final shown = (await nb.refreshInbox(path)).items;
+    expect(shown.where((i) => i.hash == hashOf(r6)).single.openCount, 1, reason: 'R-6: one open occurrence');
+    expect(shown.where((i) => i.hash == hashOf(gone)).single.boxGone, isTrue);
+    expect(shown.where((i) => i.hash == hashOf(copied)), isEmpty, reason: 'the copy\'s dismissal counts while the copy is there');
+    expect(shown.where((i) => i.hash == hashOf(killed)), hasLength(1), reason: 'box, no record: open');
+    expect(shown.where((i) => i.hash == hashOf(other)), isEmpty);
+    await nb.flush();
+    nb.dispose();
+    service.dispose();
+    final inboxHash = sha(inbox);
+    final binderHash = sha(binderFile);
+    final (nb3, service3, path3, _) = await open('a', existing: path);
+    expect(summary(await nb3.refreshInbox(path3)), before);
+    expect(sha(inbox), inboxHash);
+    expect(sha(binderFile), binderHash);
+    nb3.dispose();
+    service3.dispose();
+  });
 }
