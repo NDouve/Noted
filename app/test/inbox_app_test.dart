@@ -911,10 +911,12 @@ void main() {
       expect(File('${other.path}$sep$pageId.canvas').readAsStringSync(), contains(inboxEntryId(h)), reason: 'the box travels with the page');
     });
 
-    test('binder folder renamed at the seam: the box is written, the job ends without an error that loses it', () async {
+    test('binder folder renamed outside Noted at the seam: box, no record at either path (the rehome is the pull-only group)', () async {
       final to = '${root.path}${sep}Work-renamed';
       await fileDuring(() => Directory(binderPath).renameSync(to));
       expect(File('$to$sep$pageId.canvas').existsSync(), isTrue);
+      expect(state(to).record(h), isNull, reason: 'no record at the new path');
+      expect(Directory(binderPath).existsSync(), isFalse, reason: 'and none at the old one');
       expect(readPage(File('$to$sep$pageId.canvas').readAsStringSync()).nodes.whereType<BoxRecord>().where((b) => b.toRaw().text.contains(inboxEntryId(h))), hasLength(1));
     });
 
@@ -1056,6 +1058,36 @@ void main() {
       await nb.checkFolders();
       expect((await item(h)).boxGone, isTrue);
       expect(File('${other.path}$sep$pageId.canvas').readAsStringSync(), contains(inboxEntryId(h)));
+    });
+  });
+
+  group('Noted follows a renamed pull-only binder folder (B3)', () {
+    test('the rehome forgets the old path\'s inbox data; the new path reads it again; nothing is written', () async {
+      final ro = await Directory('${root.path}/onedrive').create();
+      final data2 = await Directory('${root.path}/data-ro').create();
+      final seedNb = await make(data2);
+      await seedNb.load();
+      final old = (await seedNb.addBinder((await Directory('${ro.path}/Work').create()).path)).path;
+      await seedNb.flush();
+      File('$old${sep}Inbox.md').writeAsStringSync('$inboxHeaderLine\n\n${entry('2026-12-15T09:00:00Z', 'A', 'x')}');
+      seedNb.dispose();
+      final nb2 = await make(data2, readOnlyRoots: [ro.path]);
+      try {
+        await nb2.load();
+        await nb2.discoveryIdle;
+        expect((await nb2.refreshInbox(old)).items, hasLength(1));
+        expect(nb2.inboxData(old), isNotNull);
+        final moved = '${ro.path}${sep}Work-renamed';
+        Directory(old).renameSync(moved);
+        await nb2.discoverBinders();
+        await nb2.discoveryIdle;
+        expect(nb2.binders.map((b) => b.path), [moved], reason: 'Noted followed the folder');
+        expect(nb2.inboxData(old), isNull, reason: '_inboxForget at the old path');
+        expect((await nb2.refreshInbox(moved)).items, hasLength(1));
+        await expectLater(nb2.inboxDismiss(old, 'x'), throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'That binder is not available.')));
+      } finally {
+        nb2.dispose();
+      }
     });
   });
 }
