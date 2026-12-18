@@ -1047,6 +1047,77 @@ void main() {
       expect(File('${pages.path}$sep$b.canvas').readAsStringSync(), contains('typed while waiting'));
     });
 
+    test('quitting during the wait puts the edit in recovery within the exit budget (0196)', () async {
+      final rec = Directory('${root.path}/recovery');
+      Notebook mk() {
+        final n = Notebook(
+          PageStore(pages),
+          buildModules(),
+          saveDelay: Duration.zero,
+          bindersFile: File('${root.path}/app/binders.json'),
+          recoveryDirectory: rec,
+          leaveSaveLimit: const Duration(milliseconds: 300),
+        );
+        opened.add(n);
+        return n;
+      }
+
+      final first = mk();
+      await first.load();
+      final a = first.currentId!;
+      final x = await first.createPage(folderPath: extra.path);
+      final b = await first.createPage();
+      await first.flush();
+      first.dispose();
+      opened.remove(first);
+      final nb = mk();
+      await nb.load();
+      put(assetsOf(pages, a), name, good);
+      await nb.open(b);
+      debugRenameDelay = const Duration(seconds: 3);
+      final move = nb.move(a, parentId: x);
+      await Future<void>.delayed(const Duration(milliseconds: 600)); // inside the rename
+      final c = nb.current!;
+      final box = c.createBoxAt(const Bounds(10, 10, 0, 0));
+      c.commit(box.id, c.modules.codecs.codecFor(box.typeId)!.decode({
+        'document': {
+          'type': 'page',
+          'children': [
+            {
+              'type': 'paragraph',
+              'data': {
+                'delta': [
+                  {'insert': 'typed before quitting'},
+                ],
+              },
+            },
+          ],
+        },
+      }, 1));
+      // Quit now: the save is queued behind the rename, which has 2.4 s to go.
+      final quitting = Stopwatch()..start();
+      final accepted = await nb.prepareToExit(limit: const Duration(milliseconds: 300));
+      quitting.stop();
+      expect(accepted, isTrue, reason: 'the quit was accepted');
+      // The waits are 300 ms each; the margin is for a slow machine, far under the 2.4 s left of the rename.
+      expect(quitting.elapsed, lessThan(const Duration(milliseconds: 1500)), reason: 'the quit did not wait for the 3 s rename');
+      // What a crash here would leave: the save is still queued behind the
+      // rename, so the page file lacks the edit and the recovery entry holds it.
+      final saved = File('${pages.path}$sep$b.canvas');
+      final inPage = saved.existsSync() && saved.readAsStringSync().contains('typed before quitting');
+      expect(inPage, isFalse, reason: 'the save is still waiting for the rename');
+      // Read the entry files again through the recovery store, not the index in memory.
+      await nb.refreshRecoveryIndexForTest();
+      final kept = await nb.pendingRecovery();
+      final mine = kept.entries.where((e) => e.pageId == b).toList();
+      expect(mine, hasLength(1), reason: 'the edit is in recovery when the quit returns');
+      expect(mine.single.file.existsSync(), isTrue, reason: 'the entry is persisted');
+      expect(mine.single.pageText, contains('typed before quitting'), reason: 'the entry holds the edit');
+      expect(mine.single.file.readAsStringSync(), contains('typed before quitting'),
+          reason: 'the entry file on disk holds the edit');
+      await move; // let the rename end before the notebook is disposed
+    });
+
     test('a kept file that is not downloaded stays in recovery, asked for, and lands once it is here', () async {
       final rec = Directory('${root.path}/recovery');
       Notebook mk() {

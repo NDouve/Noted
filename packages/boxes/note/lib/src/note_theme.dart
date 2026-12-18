@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart' show DesignMetrics, DesignType;
 
 import 'note_codec.dart';
+import 'private_image.dart';
 
 /// appflowy_editor's colors come from constants inside the package (grey
 /// placeholders, a light-blue link, a red code color, a fixed quote bar, a
@@ -58,11 +59,13 @@ SelectionMenuStyle noteSelectionMenuStyle(ColorScheme scheme) =>
 
 /// appflowy's standard blocks with [placeholders] (node type to text) and
 /// the theme's colors: placeholder text, the quote bar, to-do checkboxes and
-/// checked text, the divider and table borders.
+/// checked text, the divider and table borders. With [privateImages] (an
+/// encrypted box) images are drawn without the shared image cache or network.
 Map<String, BlockComponentBuilder> themedStandardBlocks(
   ColorScheme scheme, {
   required String paragraphPlaceholder,
   TableBlockComponentMenuBuilder? tableMenuBuilder,
+  bool privateImages = false,
 }) {
   BlockComponentConfiguration config(String Function(Node) placeholder) =>
       standardBlockComponentConfiguration.copyWith(
@@ -130,7 +133,9 @@ Map<String, BlockComponentBuilder> themedStandardBlocks(
       ),
       textStyleBuilder: noteHeadingStyle,
     ),
-    ImageBlockKeys.type: ImageBlockComponentBuilder(),
+    ImageBlockKeys.type: ImageBlockComponentBuilder(
+      imageBuilder: privateImages ? privateImageBuilder : null,
+    ),
     DividerBlockKeys.type: DividerBlockComponentBuilder(
       lineColor: scheme.outline,
       configuration: standardBlockComponentConfiguration.copyWith(

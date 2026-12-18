@@ -39,6 +39,7 @@ void main() {
       'state': 'ST',
       'code_challenge': 'CH',
       'code_challenge_method': 'S256',
+      'prompt': 'select_account',
     });
   });
 }

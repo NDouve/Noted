@@ -15,7 +15,8 @@ import 'secure_token_store.dart';
 /// in every binary but identifies a registration in a specific tenant, so it is
 /// never committed: it comes from the build
 /// (`--dart-define=NOTED_MS_CLIENT_ID=...`). A build without it has no
-/// Microsoft sign-in at all.
+/// Microsoft sign-in at all. Registration: don't tick "Consent on behalf of
+/// your organization" (Noted never asks for organization-wide consent).
 const String microsoftClientId = String.fromEnvironment('NOTED_MS_CLIENT_ID');
 
 /// Runs the browser part of a sign-in and returns the code to exchange.
@@ -57,19 +58,8 @@ class MicrosoftAccount extends ChangeNotifier {
   final SignInFlow flow;
   late final StreamSubscription<AuthState> _sub;
 
-  bool _revealed = false;
   bool _busy = false;
   String? _error;
-
-  /// The entry has been uncovered (five taps on the about line) in this run.
-  /// Not saved: it is hidden again at the next start.
-  bool get revealed => _revealed;
-
-  void reveal() {
-    if (_revealed) return;
-    _revealed = true;
-    notifyListeners();
-  }
 
   AuthState get state => session.state;
   String? get displayName => session.displayName;

@@ -394,6 +394,36 @@ void main() {
       c.dispose();
     });
 
+    // A copy waiting its turn behind a slow clipboard operation when the box
+    // locks must not write its text afterwards (invariant 3); the copy already
+    // in its platform call is the one the user asked for.
+    testWidgets('a queued copy is dropped by cancelPendingCopies; the one in its platform call finishes', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows);
+      copyGate = Completer<void>();
+      final first = c.copy('A'); // in its native call
+      await t.pump();
+      final second = c.copy('B'); // queued behind it
+      c.cancelPendingCopies();
+      copyGate!.complete();
+      expect(await first, isTrue);
+      expect(await second, isFalse);
+      expect(native.where((m) => m.method == 'copy'), hasLength(1), reason: 'B never reached the platform');
+      expect(held, 'A');
+      await c.clearIfOurs();
+      c.dispose();
+    });
+
+    testWidgets('a copy made after cancelPendingCopies is not dropped', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows);
+      c.cancelPendingCopies();
+      expect(await c.copy('C'), isTrue);
+      expect(held, 'C');
+      await c.clearIfOurs();
+      c.dispose();
+    });
+
     testWidgets('an older timeout that queued behind a newer copy does not clear it ahead of its countdown', (t) async {
       install(t);
       final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 5));

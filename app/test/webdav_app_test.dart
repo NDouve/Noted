@@ -3,8 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // WebDAV in the app's shell: About and the settings menu offered with a WebDAV
-// controller and no Microsoft account, the section after the reveal when there
-// is one, the whole app's tree, the guard's question in Home, and what starts
+// controller and no Microsoft account, the whole app's tree, the guard's question in Home, and what starts
 // when Noted owns its data.
 
 import 'dart:io';
@@ -59,30 +58,10 @@ void main() {
     (t) async {
       await build(t);
       await t.pumpWidget(
-        scoped(const Scaffold(body: AboutNotedDialog(microsoft: null))),
+        scoped(const Scaffold(body: AboutNotedDialog())),
       );
       expect(find.byKey(const ValueKey('dav-section')), findsOneWidget);
       expect(find.byKey(const ValueKey('ms-section')), findsNothing);
-      await finish(t);
-    },
-  );
-
-  testWidgets(
-    'with a Microsoft account the WebDAV section waits for the same reveal',
-    (t) async {
-      await build(t);
-      final account = await signedInAccount();
-      addTearDown(account.dispose);
-      await t.pumpWidget(
-        scoped(Scaffold(body: AboutNotedDialog(microsoft: account))),
-      );
-      expect(find.byKey(const ValueKey('dav-section')), findsNothing);
-      for (var i = 0; i < aboutTapsToReveal; i++) {
-        await t.tap(find.byKey(const ValueKey('about-line')));
-      }
-      await t.pump();
-      expect(find.byKey(const ValueKey('dav-section')), findsOneWidget);
-      expect(find.byKey(const ValueKey('ms-section')), findsOneWidget);
       await finish(t);
     },
   );

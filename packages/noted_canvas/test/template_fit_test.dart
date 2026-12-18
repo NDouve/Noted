@@ -76,6 +76,8 @@ NotedPage _page(List<BoxRecord> boxes) {
   return p;
 }
 
+NotedPage _managed(NotedPage p) => p.withMeta(p.meta.withManaged(true));
+
 Bounds _at(NotedPage p, String id) => (p.node(id)! as BoxRecord).bounds;
 
 void main() {
@@ -127,7 +129,7 @@ void main() {
 
   test('a box with a layout takes only the height; x, width and layout stay', () {
     final laid = _laid(_box('a', 't.fit', at: const Bounds(0, 0, 760, 100)));
-    final out = fitTemplateBoxes(_page([laid]), registry);
+    final out = fitTemplateBoxes(_managed(_page([laid])), registry);
     final a = out.node('a')! as BoxRecord;
     expect(a.bounds, const Bounds(0, 0, 760, 250));
     expect(a.layout, isNotNull);
@@ -207,10 +209,24 @@ void main() {
       expect(t.bounds, const Bounds(150, 220, 100, 50));
     });
 
-    test('a box with a layout is not moved', () {
+    test('a box with a layout on a managed page is not moved', () {
       final laid = _laid(_box('laid', 't.null', at: const Bounds(150, 220, 100, 50)));
-      final out = fitTemplateBoxes(_page([fit, laid]), registry);
+      final out = fitTemplateBoxes(_managed(_page([fit, laid])), registry);
       expect(_at(out, 'laid'), const Bounds(150, 220, 100, 50));
+    });
+
+    test('a free page whose boxes keep a layout from a managed past is fitted like any other', () {
+      // Switching a page to free leaves the boxes' layout records; reflow does
+      // nothing there, so the boxes must move here.
+      final upper = _laid(_box('upper', 't.fit', at: const Bounds(0, 0, 760, 100)));
+      final lower = _laid(_box('lower', 't.null', at: const Bounds(0, 124, 760, 100)));
+      final managed = _managed(_page([upper, lower]));
+      final free = managed.withMeta(managed.meta.withManaged(false));
+      expect(free.meta.isManaged, isFalse);
+      expect((free.node('lower')! as BoxRecord).layout, isNotNull);
+      final out = fitTemplateBoxes(free, registry);
+      expect(_at(out, 'upper'), const Bounds(0, 0, 500, 250));
+      expect(_at(out, 'lower').y, greaterThanOrEqualTo(250), reason: 'not covered by the grown box');
     });
 
     test('a shrinking frame pulls nothing up or left', () {

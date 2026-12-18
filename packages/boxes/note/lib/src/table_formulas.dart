@@ -97,6 +97,13 @@ final class TableFormulas {
     final tables = <Node>[];
     _findTables(editor.document.root, tables);
     _layouts.removeWhere((t, _) => !tables.contains(t));
+    // The copied cell's table is gone (deleted, or its insertion undone): the
+    // copy is dropped and a paste still waiting for the clipboard is cancelled.
+    final gone = _copied;
+    if (gone != null && !tables.contains(gone.table)) {
+      _copied = null;
+      _copySeq++;
+    }
     final layouts = <Node, _Layout>{};
     final pending = <_Pending>[];
     final rewriting =
@@ -114,7 +121,10 @@ final class TableFormulas {
       if (prev == null) continue;
       final edits = _inferEdits(prev, next);
       // A copied cell's position is meaningless once rows or columns moved.
-      if (edits.isNotEmpty && _copied?.table == table) _copied = null;
+      if (edits.isNotEmpty && _copied?.table == table) {
+        _copied = null;
+        _copySeq++; // a paste still waiting for the clipboard is cancelled
+      }
       // A duplicate already rewrote its formulas in its own transaction.
       if (!rewriting || edits.isEmpty || table == _duplicating) continue;
       for (final cell in prev.positions.keys) {
@@ -275,7 +285,8 @@ final class TableFormulas {
   ({Node table, int row, int col, String text, int seq})? _copied;
 
   /// Numbers each copy, so a paste that waited for the clipboard can tell
-  /// that another copy was made (or this one dropped) meanwhile.
+  /// that another copy was made (or this one dropped: a cut, rows or columns
+  /// moved, or the table gone) meanwhile.
   int _copySeq = 0;
 
   List<CommandShortcutEvent>? _commands;
@@ -304,6 +315,7 @@ final class TableFormulas {
           e.copyWith(
             handler: (s) {
               _copied = null;
+              _copySeq++; // a paste still waiting for the clipboard is cancelled
               return e.handler(s);
             },
           )
@@ -339,6 +351,7 @@ final class TableFormulas {
     CommandShortcutEventHandler original,
   ) => (state) {
     _copied = null;
+    final seq = ++_copySeq;
     final selection = state.selection?.normalized;
     if (selection != null && !selection.isCollapsed) {
       final at = _cellOf(selection);
@@ -348,7 +361,7 @@ final class TableFormulas {
           isFormulaText(text) &&
           selection.start.offset == 0 &&
           selection.end.offset == text.length) {
-        _copied = (table: at.table, row: at.row, col: at.col, text: text, seq: ++_copySeq);
+        _copied = (table: at.table, row: at.row, col: at.col, text: text, seq: seq);
       }
     }
     return original(state);
@@ -413,6 +426,9 @@ final class TableFormulas {
     for (final (para, edits) in pending) {
       final delta = para.delta;
       if (para.parent == null || delta == null) continue;
+      // Its table may have been deleted since the rewrite was queued: a
+      // detached paragraph's path points at whatever live block sits there.
+      if (!identical(editor.getNodeAtPath(para.path), para)) continue;
       final old = delta.toPlainText();
       var text = old;
       for (final e in edits) {
@@ -648,6 +664,10 @@ Future<void> _pasteShifted({
   final live = owner?.editor;
   final at = state.target;
   if (owner == null || live == null || at == null || live.isDisposed) return;
+  // Another copy was made while waiting: this paste is cancelled, not handed
+  // to the ordinary paste (which would read the clipboard again and paste at
+  // whatever is selected now).
+  if (owner._copySeq != copy) return;
   final shifted = text == null ? null : shiftFormula(text, dRow, dCol);
   final cell = para.target;
   final copied = owner._copied;
@@ -655,6 +675,9 @@ Future<void> _pasteShifted({
     original(at);
     return;
   }
+  // The destination must still be in the document: a detached cell's path
+  // points at whatever live block sits there.
+  if (!identical(live.getNodeAtPath(cell.path), cell)) return;
   final tx = live.transaction;
   if (length > 0) tx.deleteText(cell, start, length);
   tx.insertText(cell, start, shifted);

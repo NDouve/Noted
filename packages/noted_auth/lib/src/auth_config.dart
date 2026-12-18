@@ -28,6 +28,12 @@ class AuthConfig {
   final String authority;
   final List<String> scopes;
 
+  /// Sent on every interactive sign-in, so Microsoft shows its account picker
+  /// (with "Use another account") instead of silently reusing the session the
+  /// browser or the phone's account broker holds. Never an organization-wide
+  /// consent prompt.
+  static const Map<String, String> promptParameters = {'prompt': 'select_account'};
+
   Uri get authorizationEndpoint =>
       Uri.parse('$authority/oauth2/v2.0/authorize');
 
@@ -49,6 +55,7 @@ class AuthConfig {
       'state': state,
       'code_challenge': codeChallenge,
       'code_challenge_method': 'S256',
+      ...promptParameters,
     },
   );
 }

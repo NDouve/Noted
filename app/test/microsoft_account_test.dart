@@ -81,15 +81,8 @@ void main() {
   Future<void> openAbout(WidgetTester t) async {
     await t.tap(find.byKey(const ValueKey('settings-menu')));
     await t.pumpAndSettle();
-    await t.tap(find.byKey(const ValueKey('settings-about')));
+    await t.tap(find.byKey(const ValueKey('settings-accounts')));
     await t.pumpAndSettle();
-  }
-
-  Future<void> tapAbout(WidgetTester t, int n) async {
-    for (var i = 0; i < n; i++) {
-      await t.tap(find.byKey(const ValueKey('about-line')));
-      await t.pump();
-    }
   }
 
   test('a build without a client id has no account', () {
@@ -106,31 +99,31 @@ void main() {
     await t.tap(find.byKey(const ValueKey('settings-menu')));
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('settings-about')), findsNothing);
+    expect(find.byKey(const ValueKey('settings-accounts')), findsNothing);
     expect(find.textContaining('Microsoft'), findsNothing);
   });
 
-  testWidgets('the entry is hidden until the fifth tap on the about line', (
+  testWidgets('Settings has an Accounts section with the Microsoft sign-in, no taps and no preview label', (
     t,
   ) async {
     final account = _account(MemoryTokenStore());
     await pumpMenu(t, account);
     await openAbout(t);
-    expect(find.text('About Noted'), findsOneWidget);
-    expect(find.text('Microsoft account (preview)'), findsNothing);
-    await tapAbout(t, 4);
-    expect(find.text('Microsoft account (preview)'), findsNothing);
-    await tapAbout(t, 1);
-    expect(find.text('Microsoft account (preview)'), findsOneWidget);
+    expect(find.text('Accounts'), findsOneWidget);
+    expect(find.text('Microsoft account'), findsOneWidget);
+    expect(find.textContaining('preview'), findsNothing);
     expect(find.text('Signed out'), findsOneWidget);
     expect(find.byKey(const ValueKey('ms-sign-in')), findsOneWidget);
     expect(find.byKey(const ValueKey('ms-sign-out')), findsNothing);
-    // Revealed for the session: it is still there when About is reopened.
-    await t.tap(find.byKey(const ValueKey('about-close')));
+    await t.tap(find.byKey(const ValueKey('accounts-close')));
     await t.pumpAndSettle();
-    await openAbout(t);
-    expect(find.text('Microsoft account (preview)'), findsOneWidget);
-    // A new run (a new account object) hides it again.
-    expect(_account(MemoryTokenStore()).revealed, isFalse);
+    // About no longer carries it.
+    await t.tap(find.byKey(const ValueKey('settings-menu')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('settings-about')));
+    await t.pumpAndSettle();
+    expect(find.text('About Noted'), findsOneWidget);
+    expect(find.byKey(const ValueKey('ms-section')), findsNothing);
   });
 
   testWidgets(
@@ -140,7 +133,6 @@ void main() {
       final account = _account(store);
       await pumpMenu(t, account);
       await openAbout(t);
-      await tapAbout(t, 5);
       await t.tap(find.byKey(const ValueKey('ms-sign-in')));
       await t.pumpAndSettle();
       expect(find.text('Signed in as Ada Test'), findsOneWidget);
@@ -163,7 +155,6 @@ void main() {
     await t.runAsync(account.start);
     await pumpMenu(t, account);
     await openAbout(t);
-    await tapAbout(t, 5);
     expect(find.text('Signed in as Ada Test'), findsOneWidget);
     expect(find.byKey(const ValueKey('ms-sign-out')), findsOneWidget);
   });
@@ -176,7 +167,6 @@ void main() {
     await t.runAsync(account.start);
     await pumpMenu(t, account, brightness: Brightness.dark);
     await openAbout(t);
-    await tapAbout(t, 5);
     expect(account.state, AuthState.signInAgain);
     expect(find.text('Session expired'), findsOneWidget);
     expect(find.text('Sign in again'), findsWidgets);
@@ -196,7 +186,6 @@ void main() {
       );
       await pumpMenu(t, account);
       await openAbout(t);
-      await tapAbout(t, 5);
       await t.tap(find.byKey(const ValueKey('ms-sign-in')));
       await t.pumpAndSettle();
       expect(find.text('The browser could not be opened.'), findsOneWidget);

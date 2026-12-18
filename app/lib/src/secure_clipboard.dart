@@ -28,6 +28,12 @@ ClipboardPlatform clipboardPlatformOf(TargetPlatform platform, {required bool we
 /// The label of Noted's secure copy on Android (`ClipDescription`).
 const String secureClipLabel = 'noted-secure';
 
+/// The text of a copy that waits for its turn; emptied by a lock.
+class _Waiting {
+  _Waiting(this.text);
+  String? text;
+}
+
 /// A copy from an encrypted box (0010): kept out of clipboard history and cloud
 /// sync by the runner (`noted/secure_clipboard`), with a visible countdown, and
 /// cleared after [timeout], on lock and on quit, only while the clipboard still
@@ -104,10 +110,31 @@ class SecureClipboard extends ChangeNotifier {
   /// failed copy throws and leaves an older live copy tracked.
   Future<bool> copy(String text) {
     if (platform == ClipboardPlatform.web || platform == ClipboardPlatform.linux) return Future.value(false);
-    return _exclusive(() => _copy(text));
+    // The queued action holds the text only through this holder, so a lock can
+    // empty it while the copy waits for its turn.
+    final waiting = _Waiting(text);
+    _waiting.add(waiting);
+    return _exclusive(() => _copy(waiting));
   }
 
-  Future<bool> _copy(String text) async {
+  // Copies still waiting behind an earlier clipboard operation.
+  final Set<_Waiting> _waiting = {};
+
+  /// A lock (Lock all, a box's own lock, quit): every copy still waiting for its
+  /// turn answers false without reaching the platform and drops its text
+  /// (invariant 3). A copy already in its platform call is the one the user
+  /// asked for and finishes.
+  void cancelPendingCopies() {
+    for (final w in _waiting) {
+      w.text = null;
+    }
+    _waiting.clear();
+  }
+
+  Future<bool> _copy(_Waiting waiting) async {
+    final text = waiting.text;
+    _waiting.remove(waiting);
+    if (text == null) return false;
     final timeout = _timeout();
     String? digest;
     int? stamp;
@@ -251,6 +278,7 @@ class SecureClipboard extends ChangeNotifier {
 
   @override
   void dispose() {
+    cancelPendingCopies();
     _forget();
     super.dispose();
   }

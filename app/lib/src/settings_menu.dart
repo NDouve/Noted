@@ -28,11 +28,12 @@ class SettingsMenu extends StatelessWidget {
   const SettingsMenu({super.key, required this.settings, this.notebook, this.microsoft});
 
   static const String _aboutId = 'about-noted';
+  static const String _accountsId = 'accounts';
 
   final AppSettings settings;
 
   /// The Microsoft account, in a build that has a client id; null hides every
-  /// trace of Microsoft sign-in. Reached only through About Noted.
+  /// trace of Microsoft sign-in. Reached through Accounts.
   final MicrosoftAccount? microsoft;
 
   /// Needed for the default folders; without it only the theme is offered.
@@ -52,7 +53,11 @@ class SettingsMenu extends StatelessWidget {
           icon: const Icon(Icons.settings_rounded),
           onSelected: (id) {
             if (id == _aboutId) {
-              unawaited(showAboutNoted(context, microsoft));
+              unawaited(showAboutNoted(context));
+              return;
+            }
+            if (id == _accountsId && microsoft != null) {
+              unawaited(showAccounts(context, microsoft!));
               return;
             }
             final theme = themeCommands(settings);
@@ -125,15 +130,21 @@ class SettingsMenu extends StatelessWidget {
                   icon: Icons.folder_open_rounded,
                 ),
               ],
-              if (microsoft != null || WebDavScope.maybeOf(context) != null) ...[
-                const NotedMenuDivider(),
+              if (microsoft != null || WebDavScope.maybeOf(context) != null) const NotedMenuDivider(),
+              if (microsoft != null)
+                const NotedMenuItem<String>(
+                  key: ValueKey('settings-accounts'),
+                  value: _accountsId,
+                  label: 'Accounts',
+                  icon: Icons.account_circle_outlined,
+                ),
+              if (microsoft != null || WebDavScope.maybeOf(context) != null)
                 const NotedMenuItem<String>(
                   key: ValueKey('settings-about'),
                   value: _aboutId,
                   label: 'About Noted',
                   icon: Icons.info_outline_rounded,
                 ),
-              ],
             ];
           },
         ),

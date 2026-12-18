@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -15,7 +16,7 @@ void main() {
     final raw = Uint8List.fromList([0xEF, 0xBB, 0xBF, ...utf8.encode('one\r\ntwo\r\n')]);
     final d = decodeTextFile(raw)!;
     expect(d.text, 'one\ntwo');
-    expect(d.format, const TextFileFormat(bom: true, crlf: true, finalBreak: true));
+    expect(d.format, const TextFileFormat(bom: true, defaultBreak: '\r\n', finalBreak: true));
     expect(encodeTextFile(d.text, d.format), raw);
   });
 
@@ -42,14 +43,123 @@ void main() {
     expect(encodeTextFile(d.text, d.format), b('a\n\n'));
   });
 
-  test('mixed endings come out in the first break\'s style', () {
+  test('each line keeps its own break; the default is the first break\'s', () {
     final crlfFirst = decodeTextFile(b('a\r\nb\nc\rd'))!;
     expect(crlfFirst.text, 'a\nb\nc\nd');
-    expect(utf8.decode(encodeTextFile(crlfFirst.text, crlfFirst.format)), 'a\r\nb\r\nc\r\nd');
-    final lfFirst = decodeTextFile(b('a\nb\r\nc'))!;
-    expect(utf8.decode(encodeTextFile(lfFirst.text, lfFirst.format)), 'a\nb\nc');
+    expect(crlfFirst.lineBreaks, ['\r\n', '\n', '\r', '']);
+    expect(crlfFirst.format.defaultBreak, '\r\n');
+    expect(crlfFirst.hasCrlf, isTrue);
+    expect(decodeTextFile(b('a\nb\r\nc'))!.format.defaultBreak, '\n');
     final crFirst = decodeTextFile(b('a\rb\r\nc'))!;
+    expect(crFirst.format.defaultBreak, '\r');
     expect(crFirst.format.crlf, isFalse);
+    expect(decodeTextFile(b('no break'))!.format.defaultBreak, '\n');
+    expect(decodeTextFile(b('a\r'))!.lineBreaks, ['\r']);
+    expect(decodeTextFile(b('a\n\n'))!.lineBreaks, ['\n', '\n']);
+  });
+
+  group('encodeEditedTextFile', () {
+    String edit(String raw, String text) => utf8.decode(encodeEditedTextFile(decodeTextFile(b(raw))!, text));
+
+    test('an unchanged text writes the original bytes', () {
+      for (final raw in ['a\r\nb\nc\rd', 'a\r\nb\nc\r', 'a\rb\r\n\nc\n', '', '\n', '\r\n\r\n', 'one']) {
+        final d = decodeTextFile(b(raw))!;
+        expect(encodeEditedTextFile(d, d.text), b(raw), reason: raw);
+      }
+      final bom = Uint8List.fromList([0xEF, 0xBB, 0xBF, ...utf8.encode('a\r\nb\nc\r')]);
+      final d = decodeTextFile(bom)!;
+      expect(encodeEditedTextFile(d, d.text), bom);
+    });
+
+    test('editing line 3 of a mixed file changes only that line', () {
+      expect(edit('a\r\nb\nc\rd', 'a\nb\nX\nd'), 'a\r\nb\nX\rd');
+    });
+
+    test('a line added at the end of a file without a final break', () {
+      expect(edit('a\nb', 'a\nb\nc'), 'a\nb\nc');
+      expect(edit('a\r\nb', 'a\nb\nc'), 'a\r\nb\r\nc');
+    });
+
+    test('the final break is kept only if the file had one', () {
+      expect(edit('a\nb\n', 'a\nb\nc'), 'a\nb\nc\n');
+      expect(edit('a\r\nb', 'a'), 'a');
+      expect(edit('a\r\nb\r', 'a'), 'a\r\n');
+      expect(edit('a\r\nb\r', 'a\nb\nc\nd'), 'a\r\nb\rc\r\nd\r\n');
+    });
+
+    test('a lone-CR file stays CR', () {
+      expect(edit('a\rb\rc\r', 'a\nbX\nc\nd'), 'a\rbX\rc\rd\r');
+    });
+
+    test('a file without a break gets LF for new lines; a CRLF one gets CRLF', () {
+      expect(edit('abc', 'abc\ndef\nghi'), 'abc\ndef\nghi');
+      expect(edit('a\r\n', 'a\nb\nc'), 'a\r\nb\r\nc\r\n');
+    });
+
+    test('a changed hunk pairs deleted and inserted lines by position', () {
+      expect(edit('a\r\nb\nc', 'a\nX\nY\nc'), 'a\r\nX\nY\r\nc');
+      expect(edit('a\r\nb\nc\rd\ne', 'a\nX\ne'), 'a\r\nX\ne');
+    });
+
+    test('the BOM is kept', () {
+      final raw = Uint8List.fromList([0xEF, 0xBB, 0xBF, ...utf8.encode('a\r\nb')]);
+      expect(encodeEditedTextFile(decodeTextFile(raw)!, 'a\nbc'), [0xEF, 0xBB, 0xBF, ...utf8.encode('a\r\nbc')]);
+    });
+
+    test('a diff past the cap is one changed hunk, paired by position', () {
+      final old = [for (var i = 0; i < 3000; i++) 'o$i'];
+      final brk = [for (var i = 0; i < 3000; i++) i.isEven ? '\r\n' : '\n'];
+      final raw = [for (var i = 0; i < 3000; i++) '${old[i]}${brk[i]}'].join();
+      final text = [for (var i = 0; i < 3000; i++) 'n$i'].join('\n');
+      final out = utf8.decode(encodeEditedTextFile(decodeTextFile(b(raw))!, text));
+      expect(out, [for (var i = 0; i < 3000; i++) 'n$i${brk[i]}'].join());
+    });
+
+    test('random edits: the text is the new text and untouched lines keep their breaks', () {
+      final rnd = Random(7);
+      for (var round = 0; round < 200; round++) {
+        final n = rnd.nextInt(30);
+        final lines = [for (var i = 0; i < n; i++) 'L$i'];
+        const all = ['\n', '\r\n', '\r'];
+        final breaks = {for (final l in lines) l: all[rnd.nextInt(3)]};
+        final raw = lines.map((l) => '$l${breaks[l]}').join();
+        final next = <String>[];
+        for (final l in lines) {
+          if (rnd.nextInt(4) == 0) continue;
+          if (rnd.nextInt(5) == 0) next.add('N${rnd.nextInt(1 << 20)}-$round');
+          next.add(l);
+        }
+        final out = utf8.decode(encodeEditedTextFile(decodeTextFile(b(raw))!, next.join('\n')));
+        final back = decodeTextFile(b(out))!;
+        expect(back.text, next.join('\n'), reason: raw);
+        final got = back.lineBreaks;
+        for (var j = 0; j < next.length - 1; j++) {
+          if (breaks.containsKey(next[j])) expect(got[j], breaks[next[j]], reason: '$raw -> $out');
+        }
+      }
+    });
+
+    test('a 1 MiB file with one edited line (the time is logged, not asserted)', () {
+      final sb = StringBuffer();
+      var i = 0;
+      while (sb.length < 1024 * 1024 - 64) {
+        sb.write('line number $i of the file${i % 3 == 0 ? '\r\n' : '\n'}');
+        i++;
+      }
+      final raw = sb.toString();
+      final d = decodeTextFile(b(raw))!;
+      final lines = d.text.split('\n');
+      lines[i ~/ 2] = 'edited';
+      final sw = Stopwatch()..start();
+      final out = encodeEditedTextFile(d, lines.join('\n'));
+      sw.stop();
+      // ignore: avoid_print
+      print('1 MiB, one line edited: ${sw.elapsedMilliseconds} ms');
+      final expected = raw.split(RegExp(r'(?<=\n)')).toList();
+      final at = i ~/ 2;
+      expected[at] = 'edited${expected[at].endsWith('\r\n') ? '\r\n' : '\n'}';
+      expect(utf8.decode(out), expected.join());
+    });
   });
 
   test('invalid UTF-8 is refused', () {

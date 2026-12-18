@@ -25826,16 +25826,56 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final files = <String>{};
     final unchecked = <String>{};
     var unasked = 0;
-    for (final n in page.nodes) {
-      if (n is! BoxRecord) continue;
+    // Whether [n]'s module could be asked; the files it names are collected.
+    bool check(BoxRecord n) {
       final r = off.contains(n.typeId) ? null : modules.codecs.resolve(n);
-      if (r is! LiveBox) {
-        unasked++;
-        continue;
-      }
+      if (r is! LiveBox) return false;
       for (final name in r.codec.folderFiles(r.data)) {
         (isAttachmentFileName(name) ? files : unchecked).add(name);
       }
+      return true;
+    }
+
+    // Whether [n]'s module could be asked, and every recorded other version
+    // under it, to any depth. An entry the `conflicts` getter drops (a newer
+    // format's, or a malformed one) counts as not checked. [depth] bounds a
+    // record nested inside itself.
+    bool checkAll(BoxRecord n, int depth) {
+      var asked = check(n);
+      final raw = n.noted['conflicts'];
+      if (raw != null) {
+        var entries = -1;
+        if (raw.isArray) {
+          try {
+            entries = JsonSpanReader.readArray(raw.text).length;
+          } on FormatException {
+            entries = -1;
+          }
+        }
+        final readable = n.conflicts;
+        if (entries != readable.length) asked = false;
+        // A recorded other version keeps its files too (0051, 0138): it is read
+        // only as far as its module may be asked, and one that can't be read
+        // counts as not checked.
+        for (final k in readable) {
+          final node = k.node;
+          if (node == null) continue; // the other side deleted the box
+          BoxRecord? other;
+          try {
+            other = BoxRecord.tryRead(RawObject.parse(node.text), node);
+          } on FormatException {
+            other = null;
+          }
+          if (other == null || depth >= 64 || !checkAll(other, depth + 1)) asked = false;
+        }
+      }
+      return asked;
+    }
+
+    for (final n in page.nodes) {
+      if (n is! BoxRecord) continue;
+      // A box counts once, whichever of its versions couldn't be asked.
+      if (!checkAll(n, 0)) unasked++;
     }
     return (files: files.toList(), unchecked: unchecked.toList(), unasked: unasked);
   }

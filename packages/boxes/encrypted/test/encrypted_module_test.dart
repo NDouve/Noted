@@ -545,12 +545,16 @@ void main() {
       await neverCommits(t, bodyPlaintext('noted.future', 1, '{"x":1}'), k('enc-other-type'));
     });
 
-    testWidgets('a newer inner note version: shown read-only, never committed', (t) async {
+    // A note newer than the installed codec never reaches its decode (0035):
+    // the box is "Editable on other devices", with no plaintext note held.
+    testWidgets('a newer inner note version: Editable on other devices, not decoded, never committed', (t) async {
       await neverCommits(
         t,
         noteInner('newer', dataVersion: const NoteCodec().dataVersion + 1),
-        find.textContaining('newer', findRichText: true),
+        k('enc-other-type'),
       );
+      expect(find.textContaining('newer', findRichText: true), findsNothing);
+      expect(encryptedBoxDebugState('e'), (plain: false, lastJson: false, dataKey: true));
     });
 
     testWidgets('a flipped tag in an outside change locks the box, with nothing committed', (t) async {

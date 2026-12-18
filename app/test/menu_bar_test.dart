@@ -13,6 +13,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/microsoft_account.dart';
+import 'package:noted_auth/noted_auth.dart' show MemoryTokenStore;
 
 import 'support/shell_world.dart';
 
@@ -241,7 +243,7 @@ void main() {
     await w.close(t);
   });
 
-  testWidgets('Help lists Keyboard shortcuts, and About only with a Microsoft client id', (
+  testWidgets('Help lists only Keyboard shortcuts without a Microsoft client id', (
     t,
   ) async {
     final w = await ShellWorld.open(t);
@@ -252,6 +254,26 @@ void main() {
     expect(find.byKey(const ValueKey('shortcuts-list')), findsOneWidget);
     expect(find.text('Undo'), findsOneWidget);
     await t.tap(find.text('Close'));
+    await t.pumpAndSettle();
+    await w.close(t);
+  });
+
+  testWidgets('Help with a Microsoft client id adds Accounts and About; Accounts opens the Accounts dialog', (t) async {
+    final account = MicrosoftAccount.create(clientId: 'test-client', store: MemoryTokenStore())!;
+    addTearDown(account.dispose);
+    final w = await ShellWorld.open(t, microsoft: account);
+    await _open(t, 'Help');
+    expect(_shown(t), ['app.help.shortcuts', 'app.help.accounts', 'app.help.about']);
+    expect(find.text('Accounts…'), findsOneWidget);
+    await _choose(t, 'app.help.accounts');
+    expect(find.byKey(const ValueKey('accounts-dialog')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ms-sign-in')), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('accounts-close')));
+    await t.pumpAndSettle();
+    await _open(t, 'Help');
+    await _choose(t, 'app.help.about');
+    expect(find.byKey(const ValueKey('about-line')), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('about-close')));
     await t.pumpAndSettle();
     await w.close(t);
   });

@@ -19,7 +19,7 @@ const Size templateFitMaxSize = Size(1600, 1000);
 /// registered, doesn't decode or throws keeps its frame. Only geometry
 /// changes: no content or revision.
 ///
-/// A box with a managed layout (`layout` present) takes only the height: its
+/// On a managed page, a box with a layout (`layout` present) takes only the height: its
 /// `x` and width belong to its columns, so it stays in the layout, and the
 /// reflow of the page moves the boxes below it. On any other box the width
 /// and height both change, the position is kept, and the other boxes that
@@ -28,7 +28,8 @@ const Size templateFitMaxSize = Size(1600, 1000);
 /// top is at or below the old bottom edge moves down, else one whose left is at
 /// or right of the old right edge moves right, by the growth; what that pushes
 /// is pushed in turn until nothing moves. A frame that shrinks pulls nothing.
-/// Boxes with a layout are never moved by it.
+/// Boxes with a layout on a managed page are never moved by it; on a free page
+/// a leftover layout record counts for nothing.
 ///
 /// A box whose type is in [disallowed] (the types the page header, its parent
 /// chain, the binder or this device don't allow, 0166) is neither fitted nor
@@ -38,6 +39,10 @@ const Size templateFitMaxSize = Size(1600, 1000);
 /// before it is first saved. It runs on no other page.
 NotedPage fitTemplateBoxes(NotedPage page, ModuleRegistry registry, {Set<String> disallowed = const {}}) {
   final boxes = [for (final n in page.nodes) if (n is BoxRecord) n];
+  // A layout record only counts on a managed page: switching a page to free
+  // leaves the records, but nothing reflows there, so those boxes are fitted
+  // and moved like any other.
+  final managed = page.meta.isManaged;
   final fitted = <String, Bounds>{};
   for (final box in boxes) {
     if (disallowed.contains(box.typeId)) continue;
@@ -59,7 +64,7 @@ NotedPage fitTemplateBoxes(NotedPage page, ModuleRegistry registry, {Set<String>
     }
     if (want == null) continue;
     final h = want.height.clamp(1.0, templateFitMaxSize.height);
-    final w = box.layout != null ? b.width : want.width.clamp(1.0, templateFitMaxSize.width);
+    final w = managed && box.layout != null ? b.width : want.width.clamp(1.0, templateFitMaxSize.width);
     fitted[box.id] = Bounds(b.x, b.y, w, h);
   }
   if (fitted.isEmpty) return page;
@@ -75,7 +80,7 @@ NotedPage fitTemplateBoxes(NotedPage page, ModuleRegistry registry, {Set<String>
     if (n is! BoxRecord) continue;
     cur[n.id] = fitted[n.id] ?? n.bounds;
     first[n.id] = n.bounds;
-    if (n.layout == null && !disallowed.contains(n.typeId)) movable.add(n.id);
+    if ((!managed || n.layout == null) && !disallowed.contains(n.typeId)) movable.add(n.id);
   }
 
   // Push what a changed frame covers, again for what that pushes, until

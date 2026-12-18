@@ -122,3 +122,15 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Why: a paste suspended on a slow clipboard kept the editor state strongly
   reachable after the box locked, and disposal left its document and history in
   it (invariant 3).
+
+## 9. The image block can draw its image with a caller-set builder
+
+- Files: `lib/src/editor/block_component/image_block_component/image_block_component.dart`.
+- What: `ImageBlockComponentBuilder` and `ImageBlockComponentWidget` take an
+  optional `imageBuilder` (`ImageBlockComponentImageBuilder`: context, src,
+  width, height, alignment) that draws the image in place of `ResizableImage`.
+  Null keeps the default.
+- Why: `ResizableImage` decodes through `Image.memory`/`Image.network`, which
+  put the image bytes (as a `MemoryImage` key) in the shared `ImageCache` and
+  fetch a URL on their own. An encrypted box must show an existing image
+  without either (invariant 3, decisions 0009 and 0267).

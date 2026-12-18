@@ -388,6 +388,37 @@ void main() {
     });
   });
 
+  // The same for a secure copy that has not answered yet, from Cut and from
+  // Copy: the waiting frame keeps a weak reference to the editor and no text.
+  for (final key in [LogicalKeyboardKey.keyX, LogicalKeyboardKey.keyC]) {
+    final what = key == LogicalKeyboardKey.keyX ? 'Cut' : 'Copy';
+    ends.forEach((endName, end) {
+      testWidgets('a pending secure $what does not keep the editor after $endName', (t) async {
+        final c = await open(t);
+        final weak = WeakReference<EditorState>(ed(t));
+        final nodes = c.page.nodes.length;
+        ed(t).selection = Selection(start: Position(path: [0]), end: Position(path: [0], offset: 6));
+        await frames(t);
+        final gate = access.secureCopyGate = Completer<void>();
+        await ctrl(t, key);
+        expect(access.secureCopyAsks, 1, reason: 'the $what never asked the secure copy');
+        await end(t, c);
+        await t.pumpAndSettle();
+        await t.pump(const Duration(seconds: 2));
+        await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+        if (weak.target != null && const bool.fromEnvironment('paths')) {
+          HttpOverrides.global = null;
+          debugPrint('Retaining path [$what, $endName]: ${await t.runAsync(() => formattedRetainingPath(weak))}');
+        }
+        expect(weak.target, isNull, reason: 'the pending secure $what still holds the editor state');
+        if (!gate.isCompleted) gate.complete();
+        await frames(t);
+        expect(t.takeException(), isNull);
+        expect(c.page.nodes.length, endName == 'the box deleted' ? nodes - 1 : nodes);
+      });
+    });
+  }
+
   // The post-frame work of a table (its row heights) runs after the editor
   // went in, in the frame that removed it.
   ends.forEach((endName, end) {
