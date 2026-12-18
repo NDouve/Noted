@@ -301,13 +301,16 @@ function Invoke-ScratchScript([string]$Script, [hashtable]$Params = @{}, [string
 # after -File <script>; $Extra are more environment variables for the child
 # (APPDATA, LOCALAPPDATA, USERPROFILE and CLAUDE_CONFIG_DIR only to a scratch
 # path).
-function Invoke-ScratchPowerShell([string]$Script, [string[]]$ArgList = @(), [string]$Scratch, [hashtable]$Extra = @{}, [string]$WorkDir) {
+function Invoke-ScratchPowerShell([string]$Script, [string[]]$ArgList = @(), [string]$Scratch, [hashtable]$Extra = @{}, [string]$WorkDir, [switch]$X86) {
   Assert-ScratchPath $Scratch 'Scratch'
   Assert-ScratchPath $Script 'script'
   foreach ($k in $Extra.Keys) {
     if ($k -in $script:EnvTargets) { Assert-ScratchPath ([string]$Extra[$k]) "-Extra $k" }
   }
-  $ps = (Get-Command powershell).Source
+  # -X86: the 32-bit Windows PowerShell (SysWOW64), a process whose structure
+  # sizes differ from this one's, for the held-file calls with pointer fields.
+  $ps = if ($X86) { Join-Path $env:SystemRoot 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe' } else { (Get-Command powershell).Source }
+  if ($X86 -and -not (Test-Path -LiteralPath $ps)) { throw "scratch guard: no 32-bit Windows PowerShell at $ps" }
   $saved = Set-ScratchEnv $Scratch
   $olds = @{}
   try {
@@ -599,6 +602,9 @@ function New-FakeClaude([string]$Dir) {
 $script:GuardedFunctions = @{
   'install-mcpserver'        = @('Source', 'Root')
   'get-mcpserverversion'     = @('Exe', 'EmptyDir')
+  'get-mcpexpectedversion'   = @('Exe', 'Pubspec')
+  'new-heldfile'             = @('Folder')
+  'holdfolder'               = @('Dir')
   'publish-configbytes'      = @('Tmp', 'Path', 'Displaced')
   'get-desktopconfigtarget'  = @('AppData', 'LocalAppData', 'Override')
   'write-desktopconfig'      = @('Path', 'Name', 'Exe')
@@ -610,6 +616,8 @@ $script:GuardedFunctions = @{
 $script:GuardedOptional = @{
   'install-mcpserver'    = @('ExpectVersion', 'LockWait', 'ProbeRoot', 'ProbeTimeout', 'FindSource', 'Status')
   'get-mcpserverversion' = @('TimeoutSec')
+  'get-mcpexpectedversion' = @('Expect', 'Holds')
+  'new-heldfile'         = @('Name', 'Bytes', 'Exe')
 }
 
 # Finds the ways a suite starts a script, or runs script text, other than

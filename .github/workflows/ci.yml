@@ -237,6 +237,12 @@ jobs:
           $v = (Select-String -Path packages/noted_mcp/pubspec.yaml -Pattern '^version:\s*(\S+)').Matches[0].Groups[1].Value
           ./app/scripts/register-mcp.ps1 -CheckInstalled -Expect $v
 
+      # The held-file primitives (rename and delete through a handle) under
+      # pwsh; the Pester suite runs them under Windows PowerShell 5.1.
+      - name: Held-file smoke test
+        shell: pwsh
+        run: ./app/scripts/test/held-file.smoke.ps1 -Server app/build/package/Noted/noted_mcp.exe
+
       - uses: actions/upload-artifact@v4
         with:
           name: Noted-windows-x64
