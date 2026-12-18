@@ -36,15 +36,16 @@ class FailingStore extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) {
     if (failSaves) throw const FileSystemException('disk full');
-    return super.saveIfUnchanged(page, expectedText, onPublishStamp: onPublishStamp);
+    return super.saveIfUnchanged(page, expectedText, onPublishStamp: onPublishStamp, expect: expect);
   }
 
   @override
-  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at, bool Function()? stillAllowed}) async {
+  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at, bool Function()? stillAllowed, CoordinationCheck? expect,}) async {
     if (saveNewTaken) return false;
-    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
+    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed, expect: expect);
   }
 
   @override
@@ -58,10 +59,11 @@ class FailingStore extends PageStore {
     Future<void> Function(String path)? beforeAsideDelete,
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
+    CoordinationCheck? expect,
   }) {
     if (failDeletes) throw const FileSystemException('delete failed');
     hookBeforeDelete?.call();
-    return super.deleteIfUnchanged(pageId, expectedText);
+    return super.deleteIfUnchanged(pageId, expectedText, expect: expect);
   }
 }
 

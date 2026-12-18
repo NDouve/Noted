@@ -572,7 +572,7 @@ const List<Site> uncoordinatedCallers = [
   ),
   (
     'packages/noted_core/lib/src/storage/exclusive_publish.dart',
-    '() => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforeOsCall),',
+    '() => publishExclusiveUncoordinated(tmp, target, beforeOsCall: _busyUnless(expect, target, beforeOsCall)),',
     1,
     'the body of publishExclusive\'s coordinated call',
   ),
@@ -584,7 +584,7 @@ const List<Site> uncoordinatedCallers = [
   ),
   (
     'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    'if (await publishExclusiveUncoordinated(file, path)) {',
+    'if (await publishExclusiveUncoordinated(file, path, beforeOsCall: _refuseUnless(allowed))) {',
     1,
     '_keepAsConflictCopy: $_inCoordinated',
   ),
@@ -608,7 +608,7 @@ const List<Site> uncoordinatedCallers = [
   ),
   (
     'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    "if (await publishExclusiveUncoordinated(f, '\$dir\$sep\$targetName')) {",
+    "if (await publishExclusiveUncoordinated(f, '\$dir\$sep\$targetName', beforeOsCall: _refuseUnless(allowed))) {",
     1,
     '_sweepNamed: the body of sweepAsideFiles\'s coordinated call, or the direct pass when the folder is under no registered root',
   ),

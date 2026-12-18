@@ -48,6 +48,7 @@ class GateStore extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     replaces++;
     final fail = failReplace;
@@ -68,6 +69,7 @@ class GateStore extends PageStore {
       afterFinalRead: afterFinalRead,
       onPublishStamp: onPublishStamp,
       stillAllowed: stillAllowed, stillRedundant: stillRedundant,
+      expect: expect,
     );
     final hook = beforeReadOnce;
     beforeReadOnce = null;
@@ -89,6 +91,7 @@ class GateStore extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     replaces++;
     final fail = failReplace;
@@ -108,6 +111,7 @@ class GateStore extends PageStore {
       afterFinalRead: afterFinalRead,
       onPublishStamp: onPublishStamp,
       stillAllowed: stillAllowed, stillRedundant: stillRedundant,
+      expect: expect,
     );
     final after = afterSaveOnce;
     afterSaveOnce = null;

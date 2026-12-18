@@ -599,6 +599,7 @@ class _Chaos extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     saves++;
     _fire();
@@ -630,6 +631,7 @@ class _Chaos extends PageStore {
       beforeAsideDelete: asideOnce ?? beforeAsideDelete,
       beforeFinalCheck: finalOnce ?? beforeFinalCheck,
       afterFinalRead: readOnce ?? afterFinalRead,
+      expect: expect,
     );
   }
 
@@ -649,6 +651,7 @@ class _Chaos extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     saves++;
     _fire();
@@ -681,11 +684,12 @@ class _Chaos extends PageStore {
       beforeAsideDelete: asideOnce ?? beforeAsideDelete,
       beforeFinalCheck: finalOnce ?? beforeFinalCheck,
       afterFinalRead: readOnce ?? afterFinalRead,
+      expect: expect,
     );
   }
 
   @override
-  Future<bool> saveNewText(NotedPage page, String text, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at, bool Function()? stillAllowed}) {
+  Future<bool> saveNewText(NotedPage page, String text, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at, bool Function()? stillAllowed, CoordinationCheck? expect,}) {
     if (failNew.contains(page.id)) throw const FileSystemException('destination gone');
     return super.saveNewText(
       page,
@@ -696,6 +700,7 @@ class _Chaos extends PageStore {
       },
       at: at,
       stillAllowed: stillAllowed,
+      expect: expect,
     );
   }
 
@@ -710,6 +715,7 @@ class _Chaos extends PageStore {
     Future<void> Function(String path)? beforeAsideDelete,
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
+    CoordinationCheck? expect,
   }) {
     final f = beforeDeleteOnce;
     beforeDeleteOnce = null;
@@ -729,6 +735,7 @@ class _Chaos extends PageStore {
       beforeAsideDelete: asideOnce ?? beforeAsideDelete,
       beforeFinalCheck: finalOnce ?? beforeFinalCheck,
       afterFinalRead: afterFinalRead,
+      expect: expect,
     );
   }
 }

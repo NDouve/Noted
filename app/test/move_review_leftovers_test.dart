@@ -34,9 +34,10 @@ class _FailStore extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     String? at,
     bool Function()? stillAllowed,
+    CoordinationCheck? expect,
   }) {
     if (failNew.contains(page.id)) throw const FileSystemException('destination gone');
-    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
+    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed, expect: expect);
   }
 
   @override
@@ -50,6 +51,7 @@ class _FailStore extends PageStore {
     Future<void> Function(String path)? beforeAsideDelete,
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
+    CoordinationCheck? expect,
   }) {
     if (failDelete.contains(pageId)) throw const FileSystemException('source gone');
     return super.deleteIfUnchanged(
@@ -62,6 +64,7 @@ class _FailStore extends PageStore {
       beforeAsideDelete: beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
+      expect: expect,
     );
   }
 }

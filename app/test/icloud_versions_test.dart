@@ -7,12 +7,14 @@
 // versions that can't be landed, and the attachment and template rules, against
 // the fake channel (versions are associated with file paths).
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/icloud_folders.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/icloud_world.dart';
@@ -630,6 +632,145 @@ void main() {
     }
   });
 
+  // Run 2026-12-15-01, task 2c (diagnose R-1): the choice between a coordinated
+  // and an uncoordinated sweep was read from the registration after the scan's
+  // first await. A root released meanwhile (a binder closed, a folder switched,
+  // a prune) made the sweep move an aside whose iCloud version was unresolved.
+  group('a sweep held across the release of its root (t2c)', () {
+    test('a late disposal of another world leaves this world\'s registration alone (R-7)', () async {
+      final retiring = IcloudWorld();
+      await retiring.init();
+      final old = await retiring.picked();
+      old.dispose(); // its root is ended; the disposal that cleans up is still to come
+      await w.picked();
+      expect(captureCoordinationCheck([w.drive.path]).coordinated, isTrue);
+      await retiring.dispose();
+      expect(captureCoordinationCheck([w.drive.path]).coordinated, isTrue, reason: 'the late disposal cleared another world');
+      expect(captureCoordinationCheck([retiring.drive.path]).coordinated, isFalse);
+    });
+
+    final releases = <String, Future<void> Function(IcloudFolders f)>{
+      'the folder is released (binder close, folder switch)': (f) => f.released(w.drive.path, () => const []),
+      'the folders are pruned': (f) => f.prune(() => const []),
+      'the folder is released and registered again (another epoch)': (f) async {
+        await f.released(w.drive.path, () => const []);
+        registerCoordinator(w.drive.path, _PassThroughCoordinator());
+      },
+    };
+    for (final r in releases.entries) {
+      test('${r.key}: the aside, its page and its unresolved version stay as they were; the next life lands the version', () async {
+        final f = await w.picked();
+        w.write('p1.canvas', 'A');
+        final left = w.write('p1.canvas.2b061d.cas-old', 'A');
+        final versionId = channel.addVersion(left.path, b('X'));
+        final reached = Completer<void>();
+        final release = Completer<void>();
+        debugSweepExists = () async {
+          if (reached.isCompleted) return;
+          reached.complete();
+          await release.future;
+        };
+        addTearDown(() => debugSweepExists = null);
+        final nb = w.notebook(f);
+        final load = nb.load();
+        await reached.future.timeout(const Duration(seconds: 20));
+        await r.value(f);
+        await nb.cloudAccessIdle;
+        release.complete();
+        await load;
+        debugSweepExists = null;
+        expect(left.existsSync(), isTrue, reason: 'the aside was moved by a sweep that lost its coordination');
+        expect(w.names().where((n) => n.contains('-recovered-') || n.contains('-conflict-')), isEmpty);
+        expect(text('p1.canvas'), 'A');
+        expect(left.readAsStringSync(), 'A');
+        expect([for (final v in channel.unresolvedOf(left.path)) v.id], [versionId], reason: 'the version stays at the aside');
+        // The next life: the version lands as a copy, and then the aside is swept.
+        f.dispose();
+        final g = await w.relaunched();
+        await g.landVersions([left.path]);
+        expect(channel.unresolvedOf(left.path), isEmpty);
+        expect(text('p1-icloud-${h8('X')}.canvas'), 'X');
+        expect(await sweepAsideFiles(w.drive), isNotEmpty);
+        expect(left.existsSync(), isFalse);
+      });
+    }
+
+    test('a save in flight across the release of its root is busy: the edit is kept in recovery and no aside is left', () async {
+      final f = await w.picked();
+      final nb = w.notebook(f);
+      await nb.load();
+      final id = nb.currentId!;
+      await nb.flush();
+      final file = File(w.path('$id.canvas'));
+      final current = file.readAsStringSync();
+      var released = false;
+      debugBeforeCompare = (t) {
+        if (released) return;
+        released = true;
+        unregisterCoordinator(w.drive.path);
+      };
+      addTearDown(() => debugBeforeCompare = null);
+      nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+      await nb.flush();
+      debugBeforeCompare = null;
+      expect(released, isTrue);
+      expect(file.readAsStringSync(), current, reason: 'the save moved a file with no coordination');
+      expect(w.names().where((n) => n.contains('.cas-')), isEmpty);
+      expect((await nb.pendingRecovery()).entries, hasLength(1));
+    });
+
+    test('a delete in flight across the release of its root is busy: the page file stays and nothing is set aside', () async {
+      final f = await w.picked();
+      final nb = w.notebook(f);
+      await nb.load();
+      final id = nb.currentId!;
+      await nb.flush();
+      final file = File(w.path('$id.canvas'));
+      final current = file.readAsStringSync();
+      var released = false;
+      debugBeforeCompare = (t) {
+        if (released) return;
+        released = true;
+        unregisterCoordinator(w.drive.path);
+      };
+      addTearDown(() => debugBeforeCompare = null);
+      try {
+        await nb.delete(id);
+      } on Object {
+        // Busy or refused: what matters is what is on disk.
+      }
+      debugBeforeCompare = null;
+      expect(released, isTrue, reason: 'the delete reached its compare');
+      expect(file.existsSync(), isTrue, reason: 'the delete moved a file with no coordination');
+      expect(file.readAsStringSync(), current);
+      expect(w.names().where((n) => n.contains('.cas-')), isEmpty);
+    });
+
+    test('two leftovers with the root released at the first OS call: the first is consumed, the second untouched', () async {
+      await w.picked();
+      final one = w.write('p1.canvas.1a2b3c.cas-old', 'one');
+      final two = w.write('p2.canvas.4d5e6f.cas-old', 'two');
+      var calls = 0;
+      debugPublishAsAndroid = true;
+      nonLinkPublisher = (from, to, hook) {
+        hook?.call();
+        calls++;
+        if (File(to).existsSync()) return false;
+        File(from).renameSync(to);
+        unregisterCoordinator(w.drive.path); // released right after the first OS call
+        return true;
+      };
+      addTearDown(() {
+        debugPublishAsAndroid = null;
+        nonLinkPublisher = null;
+      });
+      final out = await sweepAsideFiles(w.drive, expect: captureCoordinationCheck([w.drive.path]));
+      expect(out, hasLength(1));
+      expect(calls, 1, reason: 'the second leftover reached no OS call');
+      expect([one, two].where((f) => f.existsSync()), hasLength(1), reason: 'one consumed, one untouched');
+    });
+  });
+
   group('pending: the busy path retries after the landing (R5.4, R5.8)', () {
     test('a delete is refused while a version is unresolved, nothing is lost, and it succeeds after the landing', () async {
       final f = await w.picked();
@@ -906,4 +1047,10 @@ void main() {
     // Only the notebook's look at the new copy can bring the box in.
     await waitFor(() => nb.current!.page.node(box.id) != null, what: 'the copy to be merged');
   });
+}
+
+/// Runs every call's body at once.
+class _PassThroughCoordinator implements StorageCoordinator {
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) => body();
 }

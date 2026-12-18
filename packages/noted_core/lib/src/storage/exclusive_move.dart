@@ -114,7 +114,21 @@ Future<MoveOutcome> moveExclusive(
   List<String> alsoMoved = const [],
   DownloadAsk? ask,
   FolderWalk? walk,
+  CoordinationCheck? expect,
 }) async {
+  // [expect] (the caller's coordination check, t2c) is asked again right
+  // before the OS call: a no is busy, nothing moved. Apple mode asks it just
+  // before it hands the rename to its isolate.
+  final inner = beforeOsCall;
+  final hook = expect == null
+      ? inner
+      : () {
+          inner?.call();
+          if (!expect.holds()) {
+            throw StorageBusy(StorageBusyReason.coordination, [from], 'The folder\'s coordination changed');
+          }
+        };
+  beforeOsCall = hook;
   try {
     return await coordinated(
       CoordinatedWrite([
@@ -138,6 +152,7 @@ Future<MoveOutcome> moveExclusive(
           rethrow;
         }
       },
+      expect: expect,
     );
   } on StorageBusy {
     return MoveOutcome.busy;

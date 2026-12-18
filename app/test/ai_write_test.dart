@@ -190,6 +190,7 @@ class _SyncingStore extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     final f = beforeWrite;
     beforeWrite = null;
@@ -211,6 +212,7 @@ class _SyncingStore extends PageStore {
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
       stillAllowed: stillAllowed, stillRedundant: stillRedundant,
+      expect: expect,
     );
     final after = afterWrite;
     afterWrite = null;
@@ -3928,6 +3930,42 @@ void main() {
       expect(textIn(t.file.readAsBytesSync()), 'old', reason: 'nothing is published');
       await until(() => t.nb.trouble.kind != TroubleKind.preview, what: 'the page to reopen', within: const Duration(seconds: 30) * realIoScale);
       expect(await opensEditable(t.nb, t.a), isTrue);
+    });
+
+    test('22b. Retry pressed while a replay of the page runs still starts the backoff, which ends in the unlandable preview', () async {
+      final t = await kept(backoff: const Duration(milliseconds: 20));
+      t.store.failWrites = const FileSystemException('denied');
+      await folderBack(t.nb, t.file, t.bytes);
+      await t.nb.createPage();
+      await t.nb.open(t.a);
+      expect(t.nb.trouble.kind, TroubleKind.preview);
+      await replayAll(t.nb, retires: false);
+      t.nb.cancelBackoffForTest();
+      expect(t.nb.backoffScheduledForTest, isFalse);
+      // A replay of the page is running (here held open) when Retry is pressed; it fails and schedules nothing.
+      final gate = Completer<void>();
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete();
+      });
+      var reached = false;
+      t.nb.syncHook = (point, path) async {
+        if (point == 'recover-reread' && !reached) {
+          reached = true;
+          await gate.future;
+        }
+      };
+      unawaited(t.nb.recoverNowForTest());
+      await until(() => reached && t.nb.isBusy(t.a), what: 'the replay to start');
+      // Earlier ticks must not have made it discardable already, so the end state below comes from the press's wait.
+      expect(t.nb.trouble.canDiscardKept, isFalse);
+
+      await t.nb.retrySave();
+
+      expect(t.nb.backoffScheduledForTest, isTrue, reason: 'the press leaves a wait running');
+      gate.complete();
+      t.nb.syncHook = null;
+      await until(() => t.nb.trouble.canDiscardKept, what: 'Discard kept changes', within: const Duration(seconds: 30) * realIoScale);
+      t.store.failWrites = null;
     });
 
     test('23. deleting a held entry retries one that waited behind it', () async {
