@@ -864,6 +864,8 @@ foreach ($name in 'mcp-install.ps1') {
         Get-Returned $out | Should Be $script:stable
         "$((Get-FileHash $outside).Hash)|$((Get-Item $outside).LastWriteTimeUtc.Ticks)" | Should Be $before
         Test-Path $outside | Should Be $true
+        # Refused and left alone, not swept.
+        Test-Path (Join-Path $script:mcp "noted_mcp.$kind-$('9' * 32).exe") | Should Be $true
       }
     }
 
@@ -901,6 +903,8 @@ foreach ($name in 'mcp-install.ps1') {
         Get-Returned $out | Should Be $script:stable
         (Get-FileHash $outside).Hash | Should Be $before
         Test-Path $outside | Should Be $true
+        # Refused and left alone, not swept.
+        Test-Path (Join-Path $script:mcp "noted_mcp.$kind-$('8' * 32).exe") | Should Be $true
       }
     }
 
