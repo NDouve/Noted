@@ -660,6 +660,8 @@ class BinderStore {
     // One coordinated write on the folder that holds it (N4): a refusal is a
     // StorageBusy with nothing made, never a failure to fall back from.
     if (!await directory.exists()) {
+      // Never reached with createFolder false: a folder that went in between is missing.
+      if (!createFolder) throw FileSystemException('The folder is missing', directory.path);
       await coordinated(
         CoordinatedWrite([CoordinationIntent(folderOf(directory.path), CoordinationKind.write)]),
         () async {
