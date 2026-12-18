@@ -32,7 +32,15 @@ final class NoteBlockMark {
 
 /// Options for [NoteEditorView]. The defaults are the plain note box.
 final class NoteEditorOptions {
-  const NoteEditorOptions({this.blockMark, this.beforeCommit, this.copyHandler, this.lockSignal, this.privateInput = false});
+  const NoteEditorOptions({
+    this.blockMark,
+    this.beforeCommit,
+    this.copyHandler,
+    this.lockSignal,
+    this.privateInput = false,
+    this.documentCurrent,
+    this.cutRefused,
+  });
 
   /// Marks some top-level blocks, in the editor and in the light view alike.
   /// The mark is drawn beside the block and takes no room.
@@ -56,9 +64,21 @@ final class NoteEditorOptions {
   final FutureOr<bool> Function(String text)? copyHandler;
 
   /// Fires when the auxiliary editors this note opens (the link dialog) must
-  /// close and clear what they hold: the host locked the box. Null: they
-  /// stay until the user closes them.
+  /// close and clear what they hold, a waiting Cut must give up and the
+  /// editor's private images must stop: the host ended this editor's
+  /// generation (it locked the box or replaced the editor). Null: they stay
+  /// until the user closes them.
   final Listenable? lockSignal;
+
+  /// Whether the host's record still holds what this editor shows. A Cut
+  /// deletes only while it returns true (a sync may have replaced the record
+  /// while the Cut waited for its copy). Null: always.
+  final bool Function()? documentCurrent;
+
+  /// Called when a Cut is refused because the selection holds more than text
+  /// (an image, an equation, a table's structure, a link or a mention): nothing
+  /// was copied or deleted.
+  final VoidCallback? cutRefused;
 
   /// Opens the keyboard with learning, suggestions and autocorrect off (an
   /// encrypted box's editor; invariant 3). Default: the platform's own.

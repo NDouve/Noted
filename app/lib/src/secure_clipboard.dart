@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -28,10 +29,14 @@ ClipboardPlatform clipboardPlatformOf(TargetPlatform platform, {required bool we
 /// The label of Noted's secure copy on Android (`ClipDescription`).
 const String secureClipLabel = 'noted-secure';
 
-/// The text of a copy that waits for its turn; emptied by a lock.
+/// The text of a copy that waits for its turn; emptied by a lock, and by the
+/// step that sends it. The editor generation ([origin]) and the box that asked
+/// say which copies a lock cancels.
 class _Waiting {
-  _Waiting(this.text);
+  _Waiting(this.text, this.origin, this.boxId);
   String? text;
+  final Object? origin;
+  final String? boxId;
 }
 
 /// A copy from an encrypted box (0010): kept out of clipboard history and cloud
@@ -90,6 +95,9 @@ class SecureClipboard extends ChangeNotifier {
   // copy from another app between our read and the clear survives (R-3).
   int? _sequence;
 
+  // The box that made the live copy: only that box's own Lock clears it (R5).
+  String? _boxId;
+
   /// Whether a copy is live (its countdown is running).
   bool get live => _left != null;
 
@@ -108,11 +116,15 @@ class SecureClipboard extends ChangeNotifier {
   /// nothing (false) on the web or Linux, where copying is off, or where the
   /// runner has no secure side: there is never a plain copy (review B2). A
   /// failed copy throws and leaves an older live copy tracked.
-  Future<bool> copy(String text) {
+  ///
+  /// [origin] is the editor generation that asks and [boxId] its box: a lock
+  /// cancels the waiting copies by them ([cancelPendingCopies]), and a box's own
+  /// lock clears only a live copy of its box ([clearIfOurs]).
+  Future<bool> copy(String text, {Object? origin, String? boxId}) {
     if (platform == ClipboardPlatform.web || platform == ClipboardPlatform.linux) return Future.value(false);
     // The queued action holds the text only through this holder, so a lock can
     // empty it while the copy waits for its turn.
-    final waiting = _Waiting(text);
+    final waiting = _Waiting(text, origin, boxId);
     _waiting.add(waiting);
     return _exclusive(() => _copy(waiting));
   }
@@ -120,43 +132,82 @@ class SecureClipboard extends ChangeNotifier {
   // Copies still waiting behind an earlier clipboard operation.
   final Set<_Waiting> _waiting = {};
 
-  /// A lock (Lock all, a box's own lock, quit): every copy still waiting for its
-  /// turn answers false without reaching the platform and drops its text
-  /// (invariant 3). A copy already in its platform call is the one the user
-  /// asked for and finishes.
-  void cancelPendingCopies() {
-    for (final w in _waiting) {
-      w.text = null;
-    }
-    _waiting.clear();
+  /// What the waiting copies still hold (tests): a copy that was sent holds
+  /// nothing, and is no longer among them.
+  @visibleForTesting
+  List<String?> get debugHolders => [for (final w in _waiting) w.text];
+
+  /// A lock: every copy still waiting for its turn answers false without
+  /// reaching the platform and drops its text (invariant 3). With [origin], only
+  /// the copies of that editor generation; with [boxId], only those of that box;
+  /// with neither, all of them (Lock all, quit). A copy already in its platform
+  /// call is the one the user asked for and finishes.
+  void cancelPendingCopies({Object? origin, String? boxId}) {
+    final all = origin == null && boxId == null;
+    _waiting.removeWhere((w) {
+      final cancel = all || (origin != null && identical(w.origin, origin)) || (boxId != null && w.boxId == boxId);
+      if (cancel) w.text = null;
+      return cancel;
+    });
   }
 
-  Future<bool> _copy(_Waiting waiting) async {
+  // Not async (R3): the step that has the text in hand takes it out of its
+  // holder, encodes the call and sends it, all in one synchronous run, so no
+  // suspended frame holds it for a lock to find. The encoded bytes are zeroed
+  // after the send (the engine copies them while it sends) and the holder is
+  // emptied. What waits for the reply never sees the text.
+  Future<bool> _copy(_Waiting waiting) {
     final text = waiting.text;
     _waiting.remove(waiting);
-    if (text == null) return false;
+    if (text == null) return Future.value(false);
     final timeout = _timeout();
+    final Map<String, Object?> arguments;
     String? digest;
+    switch (platform) {
+      case ClipboardPlatform.android:
+        arguments = {'text': text, 'label': secureClipLabel};
+      case ClipboardPlatform.ios:
+        arguments = {'text': text, 'seconds': timeout.inSeconds};
+      case ClipboardPlatform.windows || ClipboardPlatform.macos:
+        arguments = {'text': text};
+        digest = textDigest(text);
+      case ClipboardPlatform.linux || ClipboardPlatform.web:
+        waiting.text = null;
+        return Future.value(false);
+    }
+    final ByteData message = _channel.codec.encodeMethodCall(MethodCall('copy', arguments));
+    final Future<ByteData?>? reply;
+    try {
+      reply = _channel.binaryMessenger.send(_channel.name, message);
+    } finally {
+      message.buffer.asUint8List(message.offsetInBytes, message.lengthInBytes).fillRange(0, message.lengthInBytes, 0);
+      waiting.text = null;
+    }
+    return _finishCopy(reply, digest, timeout, waiting.boxId);
+  }
+
+  // Awaits the platform's answer and records the copy. Holds no plaintext (R3).
+  Future<bool> _finishCopy(Future<ByteData?>? reply, String? digest, Duration timeout, String? boxId) async {
+    final ByteData? envelope = await reply;
+    // No runner side answered: nothing copied, and a live copy stays tracked.
+    if (envelope == null) return false;
+    // An error reply throws a PlatformException.
+    final Object? answer = _channel.codec.decodeEnvelope(envelope);
+    final int? value = answer is int ? answer : null;
     int? stamp;
     int? changeCount;
     int? sequence;
-    try {
-      switch (platform) {
-        case ClipboardPlatform.android:
-          stamp = await _channel.invokeMethod<int>('copy', {'text': text, 'label': secureClipLabel});
-        case ClipboardPlatform.ios:
-          changeCount = await _channel.invokeMethod<int>('copy', {'text': text, 'seconds': timeout.inSeconds});
-        case ClipboardPlatform.windows || ClipboardPlatform.macos:
-          // The runner returns the clipboard's sequence number (Windows) or
-          // change count (macOS) right after its own write.
-          sequence = await _channel.invokeMethod<int>('copy', {'text': text});
-          digest = textDigest(text);
-        case ClipboardPlatform.linux || ClipboardPlatform.web:
-          return false;
-      }
-    } on MissingPluginException {
-      // No runner side: nothing copied, and a live copy stays tracked.
-      return false;
+    switch (platform) {
+      case ClipboardPlatform.android:
+        stamp = value;
+      case ClipboardPlatform.ios:
+        changeCount = value;
+      case ClipboardPlatform.windows || ClipboardPlatform.macos:
+        // The runner returns the clipboard's sequence number (Windows) or
+        // change count (macOS) right after its own write.
+        sequence = value;
+      case ClipboardPlatform.linux || ClipboardPlatform.web:
+        return false;
     }
     // Only now is the first copy replaced (a failed copy keeps tracking it).
     _forget();
@@ -165,6 +216,7 @@ class SecureClipboard extends ChangeNotifier {
     _stamp = stamp;
     _changeCount = changeCount;
     _sequence = sequence;
+    _boxId = boxId;
     _left = (timeout.inMilliseconds / 1000).ceil();
     _clearTimer = Timer(timeout, () => unawaited(_cleanup(generation)));
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -181,13 +233,9 @@ class SecureClipboard extends ChangeNotifier {
   }
 
   /// Whether the clipboard still holds the live copy: null when that can't be
-  /// told (Android lets only the focused app read the clipboard).
+  /// told (Android lets only the focused app read the clipboard). Android and
+  /// iOS only; Windows and macOS decide natively in [_clearNative] (R6).
   Future<bool?> _isOurs() async {
-    if (_digest != null) {
-      final data = await Clipboard.getData(Clipboard.kTextPlain);
-      final text = data?.text;
-      return text != null && textDigest(text) == _digest;
-    }
     if (_stamp != null) {
       return await _channel.invokeMethod<bool>('isOurs', {'label': secureClipLabel, 'stamp': _stamp});
     }
@@ -202,22 +250,31 @@ class SecureClipboard extends ChangeNotifier {
   /// tracked and is retried on every tick, up to [_maxFailures] times. When the
   /// clipboard can't be read, or the retries ran out, the copy stays ours but
   /// the retries stop: lock, quit and [retryPending] try again.
-  Future<void> clearIfOurs() => _cleanup(null);
+  ///
+  /// With [boxId] (a box's own Lock) only a live copy of that box is cleared;
+  /// another box's copy, and its countdown, are left (R5). The check is made
+  /// when the clear gets its turn, behind any copy still in its platform call.
+  Future<void> clearIfOurs({String? boxId}) => _cleanup(null, boxId: boxId);
 
   /// Back in the foreground: tries the clear that was left pending, if any.
   Future<void> retryPending() => _pending ? _cleanup(null) : Future<void>.value();
 
   // [generation] is the copy a timer was set for; null acts on the live copy.
-  Future<void> _cleanup(int? generation) => _exclusive(() async {
+  Future<void> _cleanup(int? generation, {String? boxId}) => _exclusive(() async {
     if (!_owned || (generation != null && generation != _generation)) return;
+    if (boxId != null && boxId != _boxId) return;
     var failed = false;
     try {
-      final ours = await _isOurs();
-      if (ours == null) {
-        _suspend();
-        return;
+      if (_digest != null) {
+        await _clearNative();
+      } else {
+        final ours = await _isOurs();
+        if (ours == null) {
+          _suspend();
+          return;
+        }
+        if (ours) await _clear();
       }
-      if (ours) await _clear();
     } on Object {
       failed = true;
     }
@@ -244,19 +301,31 @@ class SecureClipboard extends ChangeNotifier {
     notifyListeners();
   }
 
+  // Windows and macOS (R6): one native call checks and clears, and answers a
+  // result code (0 cleared, 1 not ours), never text. The runner compares the
+  // clipboard's sequence number or change count (0: none was recorded, and
+  // ownership alone stands in for it on Windows) and the SHA-256 of its text
+  // with what is passed here, so a copy from another app since survives and
+  // Dart never reads the clipboard. Either code ends the countdown. The native
+  // "not ours" is not retried: an app that writes the same text back after
+  // every change leaves Noted's copy uncleared (known limit).
+  Future<void> _clearNative() async {
+    try {
+      // (The digest as the 32 bytes it is: base64url without padding is how the
+      // module writes it.)
+      final digest = base64Url.decode(base64Url.normalize(_digest!));
+      await _channel.invokeMethod<int>('clearIfOurs', {'digest': digest, 'sequence': _sequence ?? 0});
+    } on MissingPluginException {
+      // No runner side: nothing was copied through it, so nothing here is ours.
+    }
+  }
+
+  // Android and iOS check just before (their own read), so on those the check
+  // and the clear are not one step: a copy landing in that gap can still be
+  // erased (known limit).
   Future<void> _clear() async {
     try {
-      // Windows and macOS check inside the native clear and report whether they
-      // cleared: Windows needs Noted to still own the clipboard and the
-      // sequence number to match (ownership alone if none was recorded, 0);
-      // macOS needs the change count to match. False means another app copied
-      // since, so nothing is erased. Android and iOS check just before (their own read), and Linux
-      // and the web never copy, so on those the check and the clear are not one
-      // step: a copy landing in that gap can still be erased (known limit).
-      // The native false ("not ours") is not retried either: an app that
-      // writes the same text back after every change (the number moves, the
-      // text is identical) leaves Noted's copy uncleared (known limit).
-      await _channel.invokeMethod<Object?>('clear', _sequence == null ? null : {'sequence': _sequence});
+      await _channel.invokeMethod<Object?>('clear');
     } on MissingPluginException {
       await Clipboard.setData(const ClipboardData(text: ''));
     }
@@ -272,6 +341,7 @@ class SecureClipboard extends ChangeNotifier {
     _stamp = null;
     _changeCount = null;
     _sequence = null;
+    _boxId = null;
     _failures = 0;
     _pending = false;
   }

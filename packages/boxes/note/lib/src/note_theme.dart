@@ -60,12 +60,15 @@ SelectionMenuStyle noteSelectionMenuStyle(ColorScheme scheme) =>
 /// appflowy's standard blocks with [placeholders] (node type to text) and
 /// the theme's colors: placeholder text, the quote bar, to-do checkboxes and
 /// checked text, the divider and table borders. With [privateImages] (an
-/// encrypted box) images are drawn without the shared image cache or network.
+/// encrypted box) images are drawn without the shared image cache or network,
+/// and stop on [imageStop], the end signal of the editor these builders are for
+/// (never a shared set of builders).
 Map<String, BlockComponentBuilder> themedStandardBlocks(
   ColorScheme scheme, {
   required String paragraphPlaceholder,
   TableBlockComponentMenuBuilder? tableMenuBuilder,
   bool privateImages = false,
+  Listenable? imageStop,
 }) {
   BlockComponentConfiguration config(String Function(Node) placeholder) =>
       standardBlockComponentConfiguration.copyWith(
@@ -134,7 +137,7 @@ Map<String, BlockComponentBuilder> themedStandardBlocks(
       textStyleBuilder: noteHeadingStyle,
     ),
     ImageBlockKeys.type: ImageBlockComponentBuilder(
-      imageBuilder: privateImages ? privateImageBuilder : null,
+      imageBuilder: privateImages ? privateImageBuilder(imageStop) : null,
     ),
     DividerBlockKeys.type: DividerBlockComponentBuilder(
       lineColor: scheme.outline,

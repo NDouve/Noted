@@ -265,10 +265,10 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   @override
   // Not async, and the wait is static: a frame that waits holding [text] keeps
   // it reachable after a lock (invariant 3), whatever the clipboard queue does.
-  Future<bool> secureCopy(String text) {
+  Future<bool> secureCopy(String text, {required Object origin, required String boxId}) {
     if (!canCopy) return Future.value(false);
     try {
-      return _copied(clipboard.copy(text));
+      return _copied(clipboard.copy(text, origin: origin, boxId: boxId));
     } on Object {
       return Future.value(false);
     }
@@ -285,9 +285,14 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   }
 
   @override
-  void clearSecureCopy() {
-    clipboard.cancelPendingCopies();
-    unawaited(clipboard.clearIfOurs());
+  void cancelCopies({Object? origin}) => clipboard.cancelPendingCopies(origin: origin);
+
+  // A box's own Lock (R5): that box's waiting copies are cancelled and its live
+  // copy cleared, whichever editor generation made them; another box's are left.
+  @override
+  void clearSecureCopy({String? boxId}) {
+    clipboard.cancelPendingCopies(boxId: boxId);
+    unawaited(clipboard.clearIfOurs(boxId: boxId));
   }
 
   // Locking ----------------------------------------------------------------

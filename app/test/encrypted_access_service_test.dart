@@ -186,9 +186,9 @@ void main() {
       addTearDown(() => m.setMockMethodCallHandler(channel, null));
       final clip = SecureClipboard(platform: ClipboardPlatform.windows);
       final s = service(platform: TargetPlatform.windows, clipboard: clip);
-      expect(await s.secureCopy('first'), isTrue);
+      expect(await s.secureCopy('first', origin: Object(), boxId: 'b'), isTrue);
       fail = true;
-      expect(await s.secureCopy('second'), isFalse);
+      expect(await s.secureCopy('second', origin: Object(), boxId: 'b'), isFalse);
       expect(clip.live, isTrue, reason: 'the first copy is still tracked');
       clip.dispose();
     });
@@ -197,13 +197,14 @@ void main() {
     // box locks, by any way it locks (invariant 3).
     final lockWays = <String, Future<void> Function(EncryptedAccessService s)>{
       'Lock all': (s) async => s.lockAllNow(),
-      'the box\'s own lock': (s) async => s.clearSecureCopy(),
+      'the box\'s own lock': (s) async => s.clearSecureCopy(boxId: 'b'),
       'quit': (s) => s.quit(),
     };
     lockWays.forEach((name, lock) {
-      testWidgets('a copy queued behind a slow one is dropped by $name', (t) async {
+      testWidgets('a copy queued behind a slow one is dropped by $name, and the live copy is cleared', (t) async {
         const channel = MethodChannel('noted/secure_clipboard');
         final copies = <String>[];
+        final clears = <Map<Object?, Object?>>[];
         final gate = Completer<void>();
         final m = t.binding.defaultBinaryMessenger;
         m.setMockMethodCallHandler(channel, (call) async {
@@ -211,6 +212,10 @@ void main() {
             copies.add((call.arguments as Map)['text'] as String);
             await gate.future;
             return 1;
+          }
+          if (call.method == 'clearIfOurs') {
+            clears.add(call.arguments as Map<Object?, Object?>);
+            return 0;
           }
           return null;
         });
@@ -221,9 +226,9 @@ void main() {
         });
         final clip = SecureClipboard(platform: ClipboardPlatform.windows);
         final s = service(platform: TargetPlatform.windows, clipboard: clip);
-        final first = s.secureCopy('first');
+        final first = s.secureCopy('first', origin: Object(), boxId: 'b');
         await t.pump();
-        final second = s.secureCopy('SECRET-CUT');
+        final second = s.secureCopy('SECRET-CUT', origin: Object(), boxId: 'b');
         // (Quit waits for the clear, which waits behind the held copy.)
         final locking = lock(s);
         gate.complete();
@@ -231,8 +236,91 @@ void main() {
         await first;
         expect(await second, isFalse);
         expect(copies, ['first'], reason: 'the queued copy never reached the platform');
+        await t.pump();
+        expect(clears, hasLength(1), reason: 'the copy that was sent is cleared');
+        expect(clip.live, isFalse);
         clip.dispose();
       });
+    });
+
+    testWidgets('another box\'s own lock cancels nothing of this box\'s and leaves its live copy', (t) async {
+      const channel = MethodChannel('noted/secure_clipboard');
+      final copies = <String>[];
+      var clears = 0;
+      final gate = Completer<void>();
+      final m = t.binding.defaultBinaryMessenger;
+      m.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'copy') {
+          copies.add((call.arguments as Map)['text'] as String);
+          if (copies.length == 1) return 1;
+          await gate.future;
+          return 2;
+        }
+        if (call.method == 'clearIfOurs') clears++;
+        return 0;
+      });
+      addTearDown(() => m.setMockMethodCallHandler(channel, null));
+      final clip = SecureClipboard(platform: ClipboardPlatform.windows);
+      final s = service(platform: TargetPlatform.windows, clipboard: clip);
+      expect(await s.secureCopy('of b', origin: Object(), boxId: 'b'), isTrue);
+      final waiting = s.secureCopy('of b again', origin: Object(), boxId: 'b');
+      await t.pump();
+      final queued = s.secureCopy('of b queued', origin: Object(), boxId: 'b');
+      s.clearSecureCopy(boxId: 'a');
+      gate.complete();
+      expect(await waiting, isTrue);
+      expect(await queued, isTrue, reason: 'box A\'s lock did not cancel box B\'s waiting copy');
+      await t.pump();
+      expect(clears, 0, reason: 'nor clear box B\'s copy');
+      expect(clip.live, isTrue);
+      clip.dispose();
+    });
+
+    testWidgets('an error reply makes secureCopy answer false', (t) async {
+      const channel = MethodChannel('noted/secure_clipboard');
+      final m = t.binding.defaultBinaryMessenger;
+      m.setMockMethodCallHandler(channel, (call) async => throw PlatformException(code: 'clipboard_busy'));
+      addTearDown(() => m.setMockMethodCallHandler(channel, null));
+      final clip = SecureClipboard(platform: ClipboardPlatform.windows);
+      final s = service(platform: TargetPlatform.windows, clipboard: clip);
+      expect(await s.secureCopy('x', origin: Object(), boxId: 'b'), isFalse);
+      clip.dispose();
+    });
+
+    testWidgets('cancelCopies(origin:) drops one origin\'s waiting copies, the null origin all of them', (t) async {
+      const channel = MethodChannel('noted/secure_clipboard');
+      final copies = <String>[];
+      final gate = Completer<void>();
+      final m = t.binding.defaultBinaryMessenger;
+      m.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'copy') {
+          copies.add((call.arguments as Map)['text'] as String);
+          await gate.future;
+          return 1;
+        }
+        return 0;
+      });
+      addTearDown(() => m.setMockMethodCallHandler(channel, null));
+      final clip = SecureClipboard(platform: ClipboardPlatform.windows);
+      final s = service(platform: TargetPlatform.windows, clipboard: clip);
+      final one = Object();
+      final two = Object();
+      final inCall = s.secureCopy('in call', origin: one, boxId: 'a');
+      await t.pump();
+      final a = s.secureCopy('one', origin: one, boxId: 'a');
+      final b = s.secureCopy('two', origin: two, boxId: 'b');
+      final c = s.secureCopy('three', origin: two, boxId: 'b');
+      s.cancelCopies(origin: one);
+      s.cancelCopies();
+      gate.complete();
+      await inCall;
+      expect(await a, isFalse);
+      expect(await b, isFalse);
+      expect(await c, isFalse);
+      expect(copies, ['in call']);
+      s.clearSecureCopy();
+      await t.pump();
+      clip.dispose();
     });
 
     testWidgets('a biometric prompt (inactive) locks nothing; paused still locks (N2)', (t) async {
@@ -361,5 +449,5 @@ class _HungClipboard extends SecureClipboard {
   _HungClipboard() : super(platform: ClipboardPlatform.windows);
 
   @override
-  Future<void> clearIfOurs() => Completer<void>().future;
+  Future<void> clearIfOurs({String? boxId}) => Completer<void>().future;
 }

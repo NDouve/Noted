@@ -1,4 +1,5 @@
 import Cocoa
+import CommonCrypto
 import FlutterMacOS
 
 class MainFlutterWindow: NSWindow {
@@ -56,9 +57,18 @@ class MainFlutterWindow: NSWindow {
     return channel
   }
 
+  /// The SHA-256 of [text] as UTF-8 (the digest Dart keeps of its own copy).
+  private static func sha256(_ text: String) -> Data {
+    var hash = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+    let bytes = Array(text.utf8)
+    CC_SHA256(bytes, CC_LONG(bytes.count), &hash)
+    return Data(hash)
+  }
+
   /// `noted/secure_clipboard` (0010): a copy from an encrypted box is marked
   /// concealed and transient (nspasteboard.org), so clipboard managers and
-  /// history leave it out. Dart recognizes its own copy by a hash.
+  /// history leave it out. The pasteboard's change count and a hash of its text
+  /// recognize the copy, natively: Dart never reads the pasteboard.
   private static func makeSecureClipboardChannel(_ messenger: FlutterBinaryMessenger)
     -> FlutterMethodChannel
   {
@@ -75,25 +85,40 @@ class MainFlutterWindow: NSWindow {
         let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
         board.clearContents()
         board.declareTypes([.string, concealed, transient], owner: nil)
-        board.setString(text, forType: .string)
+        let declared = board.changeCount
+        guard board.setString(text, forType: .string) else {
+          // The write failed: the copy is refused, and what is ours of it goes
+          // (only while nothing else has written since).
+          if board.changeCount == declared { board.clearContents() }
+          result(FlutterError(code: "clipboard_busy", message: "The pasteboard refused the text.", details: nil))
+          return
+        }
         board.setString("", forType: concealed)
         board.setString("", forType: transient)
         // The change count right after our own write.
         result(board.changeCount)
-      case "clear":
-        // {sequence: Int}, the count returned by "copy": clears only while the
-        // pasteboard is unchanged since, and returns whether it did. The
-        // changeCount check and clearContents are two steps, not atomic (a
-        // known limit, with a much smaller window than the Dart-side read).
-        guard let args = call.arguments as? [String: Any], let sequence = args["sequence"] as? Int else {
-          result(FlutterError(code: "bad_args", message: "Expected {sequence}.", details: nil))
+      case "clearIfOurs":
+        // {digest: bytes (SHA-256 of the copied text), sequence: Int}, the count
+        // returned by "copy": clears only while the pasteboard is unchanged since
+        // and its text still has the digest, and answers a code, never text: 0
+        // cleared, 1 not ours. The checks and clearContents are steps, not one
+        // atomic action (a known limit, with a much smaller window than a
+        // Dart-side read).
+        guard let args = call.arguments as? [String: Any],
+          let sequence = args["sequence"] as? Int,
+          let digest = args["digest"] as? FlutterStandardTypedData
+        else {
+          result(FlutterError(code: "bad_args", message: "Expected {digest, sequence}.", details: nil))
           return
         }
-        if board.changeCount == sequence {
+        if board.changeCount == sequence,
+          let held = board.string(forType: .string),
+          MainFlutterWindow.sha256(held) == digest.data
+        {
           board.clearContents()
-          result(true)
+          result(0)
         } else {
-          result(false)
+          result(1)
         }
       default:
         result(FlutterMethodNotImplemented)

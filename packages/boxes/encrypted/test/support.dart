@@ -99,17 +99,50 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
     return authResult;
   }
 
+  /// What reached the platform, with the origin and box id each came with.
+  final List<Object?> copyOrigins = [];
+  final List<String?> copyBoxIds = [];
+
+  /// The origin of each [cancelCopies] call (null: all) and the box id of each
+  /// [clearSecureCopy] call (null: all).
+  final List<Object?> cancelCalls = [];
+  final List<String?> clearBoxIds = [];
+
+  final Set<_FakeWaiting> _waiting = {};
+
+  /// A copy that waits behind [secureCopyGate] is cancelled, as the app's
+  /// clipboard queue does, by [cancelCopies] and [clearSecureCopy]: it then
+  /// answers false and never reaches [copies].
   @override
-  Future<bool> secureCopy(String text) async {
+  Future<bool> secureCopy(String text, {Object? origin, String? boxId}) async {
     secureCopyAsks++;
+    final waiting = _FakeWaiting(origin, boxId);
+    _waiting.add(waiting);
     await secureCopyGate?.future;
-    if (!copySucceeds) return false;
+    _waiting.remove(waiting);
+    if (waiting.cancelled || !copySucceeds) return false;
     copies.add(text);
+    copyOrigins.add(origin);
+    copyBoxIds.add(boxId);
     return true;
   }
 
   @override
-  void clearSecureCopy() => secureCopyClears++;
+  void cancelCopies({Object? origin}) {
+    cancelCalls.add(origin);
+    for (final w in _waiting) {
+      if (origin == null || identical(w.origin, origin)) w.cancelled = true;
+    }
+  }
+
+  @override
+  void clearSecureCopy({String? boxId}) {
+    secureCopyClears++;
+    clearBoxIds.add(boxId);
+    for (final w in _waiting) {
+      if (boxId == null || w.boxId == boxId) w.cancelled = true;
+    }
+  }
 
   @override
   Listenable get lockAll => pulse;
@@ -125,6 +158,13 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
 
   @override
   BuildContext? get dialogContext => context?.call();
+}
+
+class _FakeWaiting {
+  _FakeWaiting(this.origin, this.boxId);
+  final Object? origin;
+  final String? boxId;
+  bool cancelled = false;
 }
 
 /// The checked-in sealed fixture shared with noted_mcp's tests:
@@ -187,7 +227,7 @@ Map<String, Object?> noteDoc(String text) => {
 };
 
 /// A record of [data] at [x], [y].
-BoxRecord encryptedRecord(String id, EncryptedBoxData data, {double x = 100, double y = 100}) {
+BoxRecord encryptedRecord(String id, EncryptedBoxData data, {double x = 100, double y = 100, String? rev}) {
   const codec = EncryptedCodec();
   return BoxRecord.create(
     id: id,
@@ -196,7 +236,7 @@ BoxRecord encryptedRecord(String id, EncryptedBoxData data, {double x = 100, dou
     bounds: Bounds(x, y, 360, 120),
     data: RawJson.encode(codec.encode(data)),
     snapshotText: codec.snapshotText(data),
-    rev: 'r-$id',
+    rev: rev ?? 'r-$id',
   );
 }
 

@@ -70,11 +70,21 @@ abstract class EncryptedBoxAccess {
   /// clipboard history and cloud sync, cleared after the timeout, on lock and
   /// on quit. True once the text is copied; false when copying is
   /// unavailable or failed (Cut then keeps the text).
-  Future<bool> secureCopy(String text);
+  ///
+  /// [origin] is the editor generation that asks (an opaque object that
+  /// reaches nothing), [boxId] the box. A copy still waiting for its turn when
+  /// its generation ends ([cancelCopies]) answers false and sends nothing.
+  Future<bool> secureCopy(String text, {required Object origin, required String boxId});
 
-  /// Clears the clipboard if it still holds the live secure copy (a box's own
-  /// Lock, 0010). Does nothing when there is none.
-  void clearSecureCopy();
+  /// Cancels the copies of [origin] that still wait for their turn (an editor
+  /// generation ended); null cancels every waiting copy (Lock all, quit). A
+  /// copy already sent finishes.
+  void cancelCopies({Object? origin});
+
+  /// A box's own Lock (0010): cancels that box's waiting copies and clears the
+  /// clipboard if it still holds the live secure copy of [boxId], whichever
+  /// editor generation made it; another box's copy is left. Null [boxId]: any.
+  void clearSecureCopy({String? boxId});
 
   /// Notifies when every box must lock: the timeout, the app going to the
   /// background, quit, or [lockAllNow].
@@ -147,10 +157,13 @@ class NoEncryptedBoxAccess implements EncryptedBoxAccess {
   Future<bool> authenticate(String reason) async => false;
 
   @override
-  Future<bool> secureCopy(String text) async => false;
+  Future<bool> secureCopy(String text, {required Object origin, required String boxId}) async => false;
 
   @override
-  void clearSecureCopy() {}
+  void cancelCopies({Object? origin}) {}
+
+  @override
+  void clearSecureCopy({String? boxId}) {}
 
   @override
   Listenable get lockAll => _lockAll;

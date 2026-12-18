@@ -655,9 +655,19 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// Bumped on every change from outside, so the inner editor starts afresh.
   int _generation = 0;
 
-  /// Tells the inner editor's auxiliary editors (the link dialog) to close:
-  /// the box locked or went away.
+  /// Tells the inner editor's auxiliary editors (the link dialog) to close and
+  /// the editor's Cuts and images to stop: the editor generation ended (the box
+  /// locked, went away or had its editor replaced).
   final LockPulse _auxiliaryLock = LockPulse();
+
+  /// The editor generation that is live: an opaque object that reaches nothing,
+  /// handed to every copy this generation asks for. Null while locked, and
+  /// after the generation ended; a copy of a closed origin is refused.
+  Object? _origin;
+
+  /// The `rev` of this box's record when the editor last built from it or
+  /// committed to it. A Cut deletes only while the live record still has it.
+  String? _builtRev;
 
   FocusNode _editorArea = FocusNode(canRequestFocus: false, skipTraversal: true);
 
@@ -676,10 +686,43 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   EncryptedBoxAccess get _access => widget.module.access;
   bool get _unlocked => _dataKey != null;
 
+  /// The `rev` of this box's record on the canvas now (a sync or a commit
+  /// changes it at once, before any frame), or null when there is none.
+  String? _liveRev() {
+    if (!mounted) return null;
+    final node = context.findAncestorStateOfType<PageCanvasState>()?.controller.page.node(widget.box.boxId);
+    return node is BoxRecord ? node.rev : null;
+  }
+
+  /// Whether the record still holds what the editor was built from or last
+  /// committed: a Cut deletes only then (R1).
+  bool _documentCurrent() {
+    final built = _builtRev;
+    return _origin != null && built != null && _liveRev() == built;
+  }
+
+  /// A new editor generation begins: its copies carry a fresh origin.
+  void _beginGeneration() {
+    _origin = Object();
+    _builtRev = _liveRev();
+  }
+
+  /// The editor generation ends, at once: its waiting copies are cancelled, its
+  /// origin is closed, and its end signal fires (dialogs close and clear their
+  /// fields, Cuts are revoked, images stop). A copy already sent finishes.
+  void _endGeneration() {
+    final origin = _origin;
+    if (origin == null) return;
+    _origin = null;
+    _access.cancelCopies(origin: origin);
+    _auxiliaryLock.fire();
+  }
+
   @override
   void initState() {
     super.initState();
     _current = widget.box.data;
+    _builtRev = _liveRev();
     (_live[widget.box.boxId] ??= []).add(this);
     _m.references.feed(_current, pageId: _pageId);
     _access.lockAll.addListener(_onLockAll);
@@ -754,6 +797,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _dataKey = key;
     _kid = _current.kid;
     _error = null;
+    _beginGeneration();
     _m._setUnlocked(this, true);
     return true;
   }
@@ -794,10 +838,10 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _dataKey = null;
     _kid = null;
     _inner = _Inner.note;
-    if (wasUnlocked) {
-      _auxiliaryLock.fire();
-      _m._setUnlocked(this, false);
-    }
+    // At once, before anything else can run: no copy of this generation is
+    // sent after this, whatever the editor still in the tree is asked to do.
+    _endGeneration();
+    if (wasUnlocked) _m._setUnlocked(this, false);
   }
 
   /// Locks this box only: the inner editor (and its undo) goes away, and the
@@ -807,11 +851,12 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     if (mounted) setState(() {});
   }
 
-  // The box's own Lock button: the box locks and a live secure copy is cleared
-  // with it (0010; review R-4).
+  // The box's own Lock button: the box locks and this box's live secure copy is
+  // cleared with it, whichever editor generation made it (0010; review R-4).
+  // Another box's copy stays (R5).
   void _lockByUser() {
     _lock();
-    _access.clearSecureCopy();
+    _access.clearSecureCopy(boxId: widget.box.boxId);
   }
 
   // [_lock] without asking for a build, for didUpdateWidget (a build follows).
@@ -854,7 +899,15 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       return;
     }
     final body = d.body;
-    if (body == before.body) return; // a rewrap, or the same content again
+    if (body == before.body) {
+      // A rewrap, or the same content again: the editor already shows it, and
+      // keeps its generation (waiting copies, a Cut, images, dialogs).
+      _builtRev = _liveRev();
+      return;
+    }
+    // A new body: the editor is replaced, so its generation ends before the
+    // new body is read (R2).
+    _endGeneration();
     if (body == null) {
       const codec = NoteCodec();
       _plain = codec.create();
@@ -870,6 +923,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
         return;
       }
     }
+    _beginGeneration();
     _generation++;
     _refocus = _editorArea.hasFocus;
     if (_refocus) {
@@ -895,6 +949,8 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _lastJson = json;
     _current = _current.withBody(body);
     widget.box.commit(_current);
+    // The record now holds what the editor committed (a new `rev`).
+    _builtRev = _liveRev();
   }
 
   /// Whether this build may derive or open this box: not on a build that
@@ -1000,6 +1056,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final wrap = wrapDataKey(kek, key.bytes, scope: ref.scope, kid: kid, kdf: ref.kdf);
     setState(() => _current = _current.withWrap(scope: ref.scope, kdf: ref.kdf, wrap: wrap));
     widget.box.commit(_current);
+    _builtRev = _liveRev();
     _m.references.replace(_current, pageId: _pageId);
   }
 
@@ -1009,14 +1066,17 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// Whether the text went to the secure copy; Cut deletes only when it did.
   // Not async, and the wait is static: a wait that holds this state keeps it
   // (and what it reaches) through a lock or removal (invariant 3).
-  Future<bool> _copy(String text) {
+  Future<bool> _copy(String text, Object origin) {
+    // A generation that ended (a lock, a replaced editor) copies nothing, even
+    // when the editor it built is still in the tree until the next frame (R2).
+    if (!identical(origin, _origin) || !_unlocked) return Future.value(false);
     if (!_access.canCopy) {
       _say('Copying from an encrypted box isn’t available on this device');
       return Future.value(false);
     }
     Future<bool> copying;
     try {
-      copying = _access.secureCopy(text);
+      copying = _access.secureCopy(text, origin: origin, boxId: widget.box.boxId);
     } on Object {
       return Future.value(false);
     }
@@ -1057,13 +1117,23 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
         ),
       );
     }
+    // (Never null while unlocked; a closed origin is refused by [_copy].)
+    final origin = _origin ?? Object();
     return Focus(
       focusNode: _editorArea,
       child: NoteEditorView(
         key: ValueKey(_generation),
         box: _PlainBox(this, plain),
         editable: widget.editable && _inner == _Inner.note,
-        options: NoteEditorOptions(copyHandler: _copy, lockSignal: _auxiliaryLock, privateInput: true),
+        // The copy handler is bound to this generation's origin: once the
+        // generation ends, whatever still calls it is refused (R2).
+        options: NoteEditorOptions(
+          copyHandler: (text) => _copy(text, origin),
+          lockSignal: _auxiliaryLock,
+          privateInput: true,
+          documentCurrent: _documentCurrent,
+          cutRefused: () => _say('Only text can be cut from an encrypted box'),
+        ),
       ),
     );
   }
