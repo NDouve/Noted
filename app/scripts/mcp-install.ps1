@@ -562,10 +562,10 @@ public static class NotedHeldFile {
 # Add-Type is not allowed, as in Constrained Language Mode: the installer never
 # falls back to acting by path.
 function Initialize-NotedHeldFile {
-  if ('NotedHeldFile' -as [type]) { return }
   if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
     throw "this PowerShell session is in $($ExecutionContext.SessionState.LanguageMode) mode, which does not allow the file handles the installer works through"
   }
+  if ('NotedHeldFile' -as [type]) { return }
   Add-Type -TypeDefinition (Get-NotedHeldFileSource)
 }
 
@@ -630,6 +630,10 @@ function Request-McpHold($Folder, [string]$Name, [bool]$Exe = $false, [int]$Trie
 # Renames the held file through its hold (never replacing). Returns 0, or the
 # error (183: the target exists).
 function Rename-McpHold($Hold, [string]$NewName, [string]$Pattern) {
+  # Tests only: $script:RenameHook, when set, is called with the hold and the new
+  # name, and returns an error code (not 0) to make the rename fail.
+  $hook = $script:RenameHook
+  if ($hook) { $fail = & $hook $Hold $NewName; if ($fail) { return [int]$fail } }
   try { [NotedHeldFile]::Rename($Hold, $NewName, $Pattern); 0 } catch {
     $c = Get-HoldErrorCode $_.Exception
     if ($c -eq 0) { -2 } else { $c }
@@ -801,6 +805,12 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     }
     if (-not $ctx.G.LastHash) { try { [void]$ctx.G.Hash() } catch { $ctx.G.Dispose(); $ctx.G = $null; return $null } }
     if (-not $ctx.Verified) {
+      # The probe starts the file, which needs the hold without DELETE access.
+      try { [NotedHeldFile]::ReleaseDelete($ctx.G) } catch {
+        Write-Host "The existing copy at $stable could not be held again to check it ($(Get-HoldErrorText $_.Exception)), so it is not used."
+        if ($ctx.G.IsDisposed) { $ctx.G = $null }
+        return $null
+      }
       $u = Probe $stable
       if (-not ($u.Ok -and $u.Name -ceq 'noted')) {
         $ctx.G.Dispose(); $ctx.G = $null
@@ -900,6 +910,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         $hash = $null
         try { $hash = $h.Hash() } catch { $h.Dispose(); continue }
         $p = Probe $a.FullName
+        Step 'restore-probed'
         if (-not ($p.Ok -and $p.Name -ceq 'noted')) { $h.Dispose(); continue }
         $c = Rename-McpHold $h 'noted_mcp.exe' $reOwn
         if ($c -ne 0) { $h.Dispose(); if ($c -eq 183) { break }; continue }

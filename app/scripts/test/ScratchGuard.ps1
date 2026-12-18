@@ -614,7 +614,7 @@ $script:GuardedFunctions = @{
 # Further named parameters of a guarded function that name no real target (a
 # version, a wait, the folder the probe makes its empty folder in), allowed.
 $script:GuardedOptional = @{
-  'install-mcpserver'    = @('ExpectVersion', 'LockWait', 'ProbeRoot', 'ProbeTimeout', 'FindSource', 'Status')
+  'install-mcpserver'    = @('ExpectVersion', 'LockWait', 'ProbeRoot', 'ProbeTimeout', 'FindSource', 'Status', 'SourceHold', 'SourceError')
   'get-mcpserverversion' = @('TimeoutSec')
   'get-mcpexpectedversion' = @('Expect', 'Holds')
   'new-heldfile'         = @('Name', 'Bytes', 'Exe')
