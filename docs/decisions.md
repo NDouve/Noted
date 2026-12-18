@@ -3826,6 +3826,30 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** the runner needs one rule to tell a stuck job from a slow test, and a quarantined audit test would hide exactly the write it guards.
 - **Alternatives considered:** treating every timeout as unexcusable (a test's own slow wait on a CI runner would block every branch); excusing the runner's own timeout too (a hung test would pass CI unnoticed).
 
+## 0292 — Merge policy and pre-merge review
+- **Date:** 2026-12-18
+- **Status:** Active (the maintainer, 2026-12-18), for four runs; then evaluated against its metrics. Replaces the pre-merge review limits the build team set on 2026-12-14 and 2026-12-17.
+- **Decision:**
+  - **Merge policy.** A finding blocks a merge or is deferred by its kind and likelihood:
+
+    | Finding | Common | Occasional | Rare |
+    |---|---|---|---|
+    | Security invariant broken | Block | Block | Block |
+    | Irreversible loss of user content | Block | Block | Block |
+    | Silent corruption that can propagate through sync | Block | Block | Block |
+    | Recoverable loss or overwrite | Block | Block | Defer |
+    | Serious functional failure (P1) | Block | Block | Defer |
+    | Lesser defect | Defer | Defer | Defer |
+
+  - A rare, recoverable failure is deferred only with a passing test that recovers from that specific failure.
+  - Unknown likelihood is triaged explicitly; it is never treated as rare. Every P0 states a concrete failure sequence: the starting state, the events, the damage, and why recovery fails.
+  - **Review.** A discovery review covers the change and the behaviour it affects; a blocking finding is one the change introduces, makes newly reachable, makes more exposed, or relies on falsely. Unrelated findings are recorded separately as backlog. A verification review then checks only the registered findings, their fixes and regressions from those fixes. After it, the task merges, gets one targeted fix, or has its underlying work split out; there is no automatic third round.
+  - A persistent finding register per task is the authoritative record across rounds. Every deferred finding records its sequence, what the user sees, the recovery, why it is accepted, its class and when to reconsider it.
+  - Design notes get one pass from each reviewer, then freeze once they answer what must survive, who else can change it, where it commits, what happens if it stops midway and how recovery works; they reopen only when a finding changes one of those answers.
+  - A storage-hardening task with free exploration runs every third run, its findings grouped by class.
+- **Rationale:** reviews kept finding rare issues next to each fix, and features stopped merging for four runs while the safety findings were mostly recoverable edge cases.
+- **Alternatives considered:** keeping every P0 and P1 blocking; capping rounds by a falling finding count (tried 2026-12-17; rounds sample different code, so counts don't converge); design-only review.
+
 ---
 
 ## Open items
