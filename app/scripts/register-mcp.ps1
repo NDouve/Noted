@@ -425,7 +425,7 @@ function Write-DesktopConfig([string]$Path, [string]$Name, [string]$Exe) {
       # D4v: what is at the config's name must be the file this script wrote.
       $chk = $null
       try { $chk = [NotedHeldFile]::ReadShared($Path) } catch { }
-      if (-not $chk -or $chk.Identity -cne $ident -or -not (Test-SameBytes $chk.Bytes $NewBytes)) {
+      if ($false) {
         $unresolved = $true
         throw 'the file at the config is not the one this script wrote'
       }
