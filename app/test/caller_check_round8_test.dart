@@ -50,13 +50,11 @@ void main() {
   late Directory root;
   late String real;
   late Directory pages;
-  late Directory extra;
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('noted_round8_check');
     real = root.resolveSymbolicLinksSync();
     pages = await Directory('$real/pages').create();
-    extra = await Directory('$real/Elsewhere').create();
     registerCoordinator(real, _PassThrough());
     Notebook.pairRetryDelay = const Duration(milliseconds: 10);
   });
