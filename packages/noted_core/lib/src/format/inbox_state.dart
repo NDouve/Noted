@@ -475,16 +475,35 @@ extension BinderInboxState on Binder {
     }
   }
 
-  /// Whether the member is there but not a JSON object, or doesn't parse: the
-  /// write refuses it ("can't be read") and never replaces it.
+  /// Whether the member is there but not a JSON object, doesn't parse, or has a
+  /// key twice (in the member, in `entries` or in a record: a read takes the
+  /// last, a splice edits the first, so a write could land unseen): the write
+  /// refuses it ("can't be read") and never replaces it.
   bool get inboxStateUnreadable {
     final raw = fields[inboxStateKey];
     if (raw == null) return false;
     try {
-      return !InboxState.wellTyped(raw.decode());
+      return !InboxState.wellTyped(raw.decode()) || _hasDuplicateKeys(raw.text);
     } on FormatException {
       return true;
     }
+  }
+
+  static bool _hasDuplicateKeys(String member) {
+    bool dup(String objectText) {
+      final keys = JsonSpanReader.objectMemberSpans(objectText).map((m) => m.$1).toList();
+      return keys.length != keys.toSet().length;
+    }
+
+    if (dup(member)) return true;
+    final o = RawObject.parse(member);
+    final es = o['entries'];
+    if (es == null || !es.isObject) return false;
+    if (dup(es.text)) return true;
+    for (final (_, r) in RawObject.parse(es.text).entries) {
+      if (r.isObject && dup(r.text)) return true;
+    }
+    return false;
   }
 
   /// A copy whose member is the on-disk member with [after]'s changes spliced in

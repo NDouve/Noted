@@ -330,6 +330,19 @@ void main() {
       }
     });
 
+    for (final dupShape in [
+      '{"format":1,"entries":{"HASH":{"dismissedN":1},"HASH":{"dismissedN":1}}}',
+      '{"format":1,"entries":{"HASH":{"dismissedN":1,"dismissedN":1}}}',
+    ]) {
+      test('a duplicate key in the member refuses Dismiss and writes nothing: '"$dupShape", () async {
+        final m = dupShape.replaceAll('HASH', h);
+        setMember(m);
+        final before = binderFile().readAsStringSync();
+        await expectLater(nb.inboxDismiss(binderPath, h), throwsA(isA<NotebookException>().having((e) => e.message, 'message', inboxStateUnreadableText)));
+        expect(binderFile().readAsStringSync(), before);
+      });
+    }
+
     test('R-1/R-2: an unrelated Dismiss leaves an unknown field, an unreadable record and a malformed target byte for byte', () async {
       const keep = r'"weight":1.50,"label":"\u0061"';
       const bad = '"zz":{"filed":[{"page":"p","box":{"id":"b"}}],"x":1.0}';

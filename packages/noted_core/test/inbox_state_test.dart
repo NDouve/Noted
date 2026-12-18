@@ -287,4 +287,22 @@ void main() {
       expect(ident('header', 'b').merge(ident('header', 'a')).identifiedAt, 'a');
     });
   });
+
+  group('duplicate keys make the member unreadable (a splice and a read would disagree)', () {
+    Binder withMember(String m) => Binder.parse('{"format":1,"binderId":"0123456789abcdef","title":"T","ai":"open","inboxState":$m}');
+
+    test('in the member, in entries, and in a record', () {
+      for (final m in [
+        '{"format":1,"entries":{},"entries":{}}',
+        '{"format":1,"entries":{"h":{"dismissedN":1},"h":{"dismissedN":1}}}',
+        '{"format":1,"entries":{"h":{"dismissedN":1,"dismissedN":2}}}',
+      ]) {
+        expect(withMember(m).inboxStateUnreadable, isTrue, reason: m);
+      }
+    });
+
+    test('distinct keys are fine', () {
+      expect(withMember('{"format":1,"entries":{"h":{"dismissedN":1},"g":{"dismissedN":1}}}').inboxStateUnreadable, isFalse);
+    });
+  });
 }
