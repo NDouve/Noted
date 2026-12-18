@@ -570,7 +570,7 @@ function Find-McpExe([string]$Given, [string]$Root = $PSScriptRoot) {
     }
     if (-not $found) { throw "noted_mcp.exe not found. Pass -Exe <path>, or build the release first (app\scripts\package-windows.ps1)." }
   }
-  (Resolve-Path $found).Path
+  $found
 }
 
 # The candidates' existence and times, as one text: a choice is still the same
