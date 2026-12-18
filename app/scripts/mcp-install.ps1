@@ -119,8 +119,24 @@ function Get-McpServerVersion([string]$Exe, [string]$EmptyDir, [int]$TimeoutSec 
       try { if (-not $p.WaitForExit(2000)) { $p.Kill(); [void]$p.WaitForExit(2000) } } catch { }
       try { $p.Dispose() } catch { }
     }
-    Remove-Item -LiteralPath $EmptyDir -Recurse -Force -ErrorAction SilentlyContinue
+    try { Remove-ProbeFolder $EmptyDir } catch { }
   }
+}
+
+# Deletes what a probed server left in its own folder, without following a link
+# (a link is removed, never what it points to), then the folder itself, only if
+# nothing else is in it. Never throws.
+function Remove-ProbeFolder([string]$Dir) {
+  try {
+    if (-not [IO.Directory]::Exists($Dir)) { return }
+    foreach ($e in @((New-Object IO.DirectoryInfo $Dir).GetFileSystemInfos())) {
+      $link = ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0
+      if ($e -is [IO.DirectoryInfo]) {
+        if ($link) { [IO.Directory]::Delete($e.FullName) } else { Remove-ProbeFolder $e.FullName }
+      } else { [IO.File]::Delete($e.FullName) }
+    }
+    [IO.Directory]::Delete($Dir)
+  } catch { }
 }
 
 # --- Held files ---------------------------------------------------------

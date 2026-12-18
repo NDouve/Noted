@@ -70,7 +70,8 @@ foreach ($name in 'mcp-install.ps1') {
   Describe "Install-McpServer in $name" {
     BeforeEach {
       $ErrorActionPreference = 'Stop'  # as the scripts run
-      Import-ScriptFunction (Join-Path $scripts $name)      $script:InstallHook = $null
+      Import-ScriptFunction (Join-Path $scripts $name)
+      $script:InstallHook = $null
       $global:TestHeld = @()
       $script:procs = @()
       $script:root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -734,7 +735,8 @@ Describe 'Install-McpServer killed between steps' {
 param([string]$Guard, [string]$Script, [string]$Source, [string]$Local, [string]$Probe, [string]$Version, [string]$Marker)
 $ErrorActionPreference = 'Stop'
 . $Guard
-Import-ScriptFunction $Script$global:InstallHook = { param($s) if ($s -eq $env:NOTED_TEST_KILL_AT) { Stop-Process -Id $PID -Force } }
+Import-ScriptFunction $Script
+$global:InstallHook = { param($s) if ($s -eq $env:NOTED_TEST_KILL_AT) { Stop-Process -Id $PID -Force } }
 Install-McpServer $Source $Local -ExpectVersion $Version -LockWait 0 -ProbeRoot $Probe -ProbeTimeout 5 | Out-Null
 # Only reached when the install was not killed.
 Set-Content -LiteralPath $Marker 'returned'
@@ -742,7 +744,8 @@ Set-Content -LiteralPath $Marker 'returned'
 
   BeforeEach {
     $ErrorActionPreference = 'Stop'
-    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')    $script:root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')
+    $script:root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $script:local = Join-Path $script:root 'local'
     $script:mcp = Join-Path $script:local 'Noted\mcp'
     $script:stable = Join-Path $script:mcp 'noted_mcp.exe'
@@ -839,7 +842,8 @@ Describe 'the probe isolates the server from everything real (R-7)' {
     }
   }
   It 'answers when the probe is whole' {
-    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')    (Get-McpServerVersion $fake (Join-Path $TestDrive "e$([guid]::NewGuid().ToString('N'))") 5).Ok | Should Be $true
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')
+    (Get-McpServerVersion $fake (Join-Path $TestDrive "e$([guid]::NewGuid().ToString('N'))") 5).Ok | Should Be $true
   }
 }
 
@@ -1757,7 +1761,8 @@ Describe 'package-windows.ps1' {
     $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
     $built = Join-Path $script:app 'build\package\Noted\noted_mcp.exe'
     (Get-FileHash $dest).Hash | Should Be (Get-FileHash $built).Hash
-    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')    $r = Get-McpServerVersion $dest (Join-Path $script:app 'probe') 5
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')
+    $r = Get-McpServerVersion $dest (Join-Path $script:app 'probe') 5
     $r.Ok | Should Be $true
     $r.Version | Should Be '0.7.0'
   }
@@ -1899,7 +1904,8 @@ Describe 'package-windows.ps1' {
     $exe = Join-Path $script:release 'noted.exe'
     $h = Hold $exe
     try { Run-Pkg | Out-Null } finally { $h.Dispose() }
-    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')    (Get-McpServerVersion (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') (Join-Path $script:app 'probe') 5).Version | Should Be '0.8.0'
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')
+    (Get-McpServerVersion (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') (Join-Path $script:app 'probe') 5).Version | Should Be '0.8.0'
     $adds = @($global:GitCalls | Where-Object { $_ -match ' worktree add --detach ' })
     $adds.Count | Should Be 1
     @($global:GitCalls | Where-Object { $_ -match ' worktree remove --force ' }).Count | Should Be 1
@@ -2244,7 +2250,8 @@ Describe 'a file that is not a program image is never started' {
   # kept as images with one header field wrong, or as text, and are only read.
   BeforeEach {
     $ErrorActionPreference = 'Stop'
-    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')    $script:dir =Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    Import-ScriptFunction (Join-Path $scripts 'mcp-install.ps1')
+    $script:dir =Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $script:good = Join-Path $script:dir 'good\noted_mcp.exe'
     New-FakeMcpServer $script:good '0.1' 'guard'
   }
