@@ -4844,6 +4844,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String? sourceLoc,
     AttachmentCopy? into,
     CoordinationCheck? expect,
+    CoordinationCheck? sourceCheck,
   }) async {
     final copy = into ?? AttachmentCopy();
     try {
@@ -4851,7 +4852,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Nor is a page folder [sourceLoc] that can't be written now (a held
       // binder folder).
       final sweep = sweepSource && !_pullOnly(from.path) && (sourceLoc == null || !_isLocked(sourceLoc));
-      await _copyDir(from, to, into: copy, sweepSource: sweep, expect: expect);
+      await _copyDir(from, to, into: copy, sweepSource: sweep, expect: expect, sourceCheck: sourceCheck);
     } finally {
       _postCopyNotices(copy, targetPlace, sourcePlace);
     }
@@ -6035,11 +6036,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               '${directHeld.isEmpty ? '' : ' A newer file is in the place of ${titles(directHeld)} and a copy could not be saved beside it.'}';
         }
       }
-      // A set-aside folder whose page is still there and that was not put back (the
-      // restoration was refused): owed for the session, as an Undo's folder is (0217).
+      // A set-aside folder that was not put back or handed to recovery (the restoration or the
+      // hand-off was refused): owed for the session, as an Undo's folder is (0217), whether or not
+      // its page is listed now. The retry skips an id with no page and takes it up once a replay
+      // has written the page back. An owed entry never causes a delete.
       final owedIds = [
         for (final id in stash.keys)
-          if (_loc.containsKey(id) && !(held?._assets.containsKey(id) ?? false)) id,
+          if (!(held?._assets.containsKey(id) ?? false)) id,
       ];
       if (owedIds.isNotEmpty) {
         final owed = DeletedPages._(
@@ -10794,6 +10797,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           'the template',
           into: c,
           expect: folderCheck, // the binder's decision, not a fresh one per page (t2c)
+          sourceCheck: captureCoordinationCheck([src.path]), // the template folder's own, as its sweep rides it
         );
         if (c.notDownloaded.isNotEmpty) throw _downloadRefusal(c.notDownloaded);
       }
@@ -25782,8 +25786,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Before the page was published, what this copy made goes again, under the check it ran
       // under (kept if that is gone). Once it is published its attachments stay: the page refers to them.
       if (pagePublished) {
-        throw const NotebookException(
-          "The copy was saved, but the folder is busy, so it couldn't be checked. Open the copy to see it.",
+        final keptNote = _retainedNote([result]);
+        throw NotebookException(
+          "The copy was saved, but the folder is busy, so it couldn't be checked. Open the copy to see it."
+          '${keptNote.isEmpty ? '' : ' $keptNote'}',
           needsAction: true,
         );
       }

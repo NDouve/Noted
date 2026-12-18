@@ -80,7 +80,7 @@ void main() {
     opened.clear();
   });
 
-  Future<Notebook> make({Future<String?> Function()? pick}) async {
+  Future<Notebook> make({Future<String?> Function()? pick, Duration? backoff}) async {
     final nb = Notebook(
       PageStore(pages),
       buildModules(),
@@ -88,6 +88,7 @@ void main() {
       bindersFile: File('$real/app/binders.json'),
       templatesDirectory: Directory('$real/app/templates'),
       pickFolder: pick,
+      backoffFirst: backoff ?? const Duration(seconds: 2),
     );
     opened.add(nb);
     await nb.load();
@@ -166,5 +167,63 @@ void main() {
     await nb.checkFolders();
     expect(File('${pages.path}/$a.assets/x.txt').existsSync(), isTrue, reason: 'put back once the root is registered again');
     expect(nb.assetsOwedAtExit, isEmpty);
+  });
+
+  test('R-2: a refused put-back from deleted-attachments of a page still listed is owed and returns', () async {
+    final nb = await make();
+    final a = nb.currentId!;
+    final other = await nb.createPage();
+    await nb.open(other);
+    await nb.flush();
+    Directory('${pages.path}/$a.assets').createSync();
+    File('${pages.path}/$a.assets/x.txt').writeAsStringSync('attachment');
+    nb.syncHook = (point, path) async {
+      if (point == 'delete-before-unlink') unregisterCoordinator(real);
+    };
+    try {
+      await nb.delete(a);
+    } on Object {
+      // Refused: what matters is what the notebook owes.
+    }
+    nb.syncHook = null;
+    expect(File('${pages.path}/$a.assets/x.txt').existsSync(), isFalse);
+    expect(nb.assetsOwedAtExit, hasLength(1), reason: 'the refused put-back is not recorded');
+    registerCoordinator(real, _PassThrough());
+    await nb.checkFolders();
+    expect(File('${pages.path}/$a.assets/x.txt').existsSync(), isTrue, reason: 'put back once the root is registered again');
+    expect(nb.assetsOwedAtExit, isEmpty);
+  });
+
+  test('R-2: a parent deleted, the root released at the child: the hand-off of the parent\'s attachments is owed and returns after the replay', () async {
+    final nb = await make(backoff: const Duration(milliseconds: 50));
+    final a = nb.currentId!;
+    await nb.createPage(parentId: a);
+    final other = await nb.createPage();
+    await nb.open(other);
+    await nb.flush();
+    Directory('${pages.path}/$a.assets').createSync();
+    File('${pages.path}/$a.assets/x.txt').writeAsStringSync('attachment');
+    Notebook.forceCopyMoveForTest = true;
+    var unlinks = 0;
+    nb.syncHook = (point, path) async {
+      if (point == 'delete-before-unlink' && ++unlinks == 2) unregisterCoordinator(real);
+    };
+    try {
+      await nb.delete(a);
+    } on Object {
+      // Refused: what matters is what is owed and what comes back.
+    }
+    nb.syncHook = null;
+    Notebook.forceCopyMoveForTest = false;
+    expect(File('${pages.path}/$a.canvas').existsSync(), isFalse, reason: 'the parent was deleted before the release');
+    expect(nb.assetsOwedAtExit, isNotEmpty, reason: 'the refused hand-off is not recorded');
+    registerCoordinator(real, _PassThrough());
+    final back = File('${pages.path}/$a.assets/x.txt');
+    for (var i = 0; i < 100 && !back.existsSync(); i++) {
+      await nb.checkFolders();
+      // no-fixed-wait: a bounded poll (5 s) for the replay to write the page back, not a pause before an assertion
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(back.existsSync(), isTrue, reason: 'the attachments never returned after the replay');
   });
 }
