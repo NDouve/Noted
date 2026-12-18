@@ -413,7 +413,9 @@ class BinderStore {
       // U3. Reapply.
       final next = _reapply(d, parsed);
       final written = next.write();
-      if (written == text) {
+      // A change that hands back the object it was given is no change, whatever the
+      // file's own spelling (an indented file is not rewritten compactly for it).
+      if (identical(next, parsed) || written == text) {
         return BinderUpdated(next, text, wrote: false, kept: kept);
       }
       // U4. Temporary file.

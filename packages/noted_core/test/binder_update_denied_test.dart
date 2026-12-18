@@ -165,4 +165,15 @@ void main() {
       expect(store.fileHoldsTrackerRecordsSync(original.id, p, now: 1), isFalse);
     });
   });
+
+  group('a change that returns the binder it was given', () {
+    test('is no change: an indented file is not rewritten', () async {
+      final indented = const JsonEncoder.withIndent('  ').convert(jsonDecode(binderFile().readAsStringSync()));
+      binderFile().writeAsStringSync(indented);
+      final r = await store.update(BinderDelta(binderId: original.id, kind: BinderDeltaKind.setting, apply: (b) => b));
+      expect(r, isA<BinderUpdated>());
+      expect((r as BinderUpdated).wrote, isFalse);
+      expect(binderFile().readAsStringSync(), indented);
+    });
+  });
 }

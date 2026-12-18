@@ -369,6 +369,18 @@ void main() {
       expect(state().record(hashOf(y))!.dismissedN, 1);
     });
 
+    test('R-4 (round 2): a refusal inside the change writes nothing even when the binder file is not in compact form', () async {
+      final indented = const JsonEncoder.withIndent('  ').convert({
+        ...(jsonDecode(binderFile().readAsStringSync()) as Map<String, Object?>),
+        inboxStateKey: {'format': 2, 'entries': {}},
+      });
+      nb.inboxSeamForTest = (s) {
+        if (s == 'box-written') binderFile().writeAsStringSync(indented);
+      };
+      await expectLater(nb.inboxFileToPage(binderPath, h, pageId), throwsA(isA<NotebookException>().having((e) => e.message, 'message', inboxStateNewerText)));
+      expect(binderFile().readAsStringSync(), indented, reason: 'the refused change published nothing');
+    });
+
     test('a write racing in a newer member between the check and the publish is refused inside the change, not replaced', () async {
       // The pre-check passes; the member turns newer before the state write.
       nb.inboxSeamForTest = (s) {
