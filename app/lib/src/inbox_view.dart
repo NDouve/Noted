@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async' show unawaited;
+
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart' show NotedMetrics;
 import 'package:noted_core/noted_core.dart';
@@ -84,11 +86,27 @@ class _InboxPageState extends State<InboxPage> {
   @override
   void initState() {
     super.initState();
+    final nb = widget.notebook;
+    final path = widget.binderPath;
+    // The steward inbox box's entries are loaded here when nothing has loaded
+    // them yet (a binder added after startup), best effort: a binder that can't
+    // give one shows the Inbox.md side only.
     _run(() async {}, quiet: true);
+    // Not part of the page's own job, so the Inbox.md side never waits for it.
+    if (nb.stewardViewOf(path) == null) {
+      unawaited(
+        nb
+            .stewardView(path, settle: false)
+            .then<void>((_) {}, onError: (Object _) {}),
+      );
+    }
   }
 
   Future<void> _run(Future<void> Function() job, {bool quiet = false}) async {
     if (_busy) return;
+    // Everything after an await uses these, never the State (it may be gone).
+    final nb = widget.notebook;
+    final path = widget.binderPath;
     setState(() {
       _busy = true;
       if (!quiet) {
@@ -98,17 +116,15 @@ class _InboxPageState extends State<InboxPage> {
     });
     try {
       await job();
-      await _nb.refreshInbox(widget.binderPath);
+      await nb.refreshInbox(path);
     } on NotebookException catch (e) {
       if (mounted) setState(() => _error = e.message);
-      await _nb.refreshInbox(widget.binderPath);
+      await nb.refreshInbox(path);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  // The steward cards' own jobs: not held back by this page's reads, and their
-  // refusals shown here as in Binder settings.
   Future<void> _runCard(Future<void> Function() job) async {
     try {
       await job();
@@ -433,7 +449,7 @@ class _InboxPageState extends State<InboxPage> {
                             ? null
                             : () async {
                                 final page = await _pickPage(context);
-                                if (page == null) return;
+                                if (page == null || !mounted) return;
                                 await _run(() async {
                                   final note = await _nb.inboxFileToPage(
                                     widget.binderPath,

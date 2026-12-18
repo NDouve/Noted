@@ -27,12 +27,13 @@ void main() {
 
   late Directory data;
 
-  Future<Notebook> build({List<String> readOnlyRoots = const []}) async {
+  Future<Notebook> build({List<String> readOnlyRoots = const [], Directory? dir}) async {
+    final d = dir ?? data;
     final n = Notebook(
-      PageStore(await Directory('${data.path}/pages').create()),
+      PageStore(await Directory('${d.path}/pages').create()),
       buildModules(aiAccess: service),
       saveDelay: Duration.zero,
-      bindersFile: File('${data.path}/binders.json'),
+      bindersFile: File('${d.path}/binders.json'),
       aiAccess: service,
       readOnlyRoots: readOnlyRoots,
     );
@@ -306,5 +307,22 @@ void main() {
     await io(t, () => nb.refreshInbox(binderPath));
     await show(t);
     expect(t.widget<Text>(find.byKey(const ValueKey('inbox-notice'))).style?.color, scheme.onSurfaceVariant);
+  });
+
+  testWidgets('R-6: opening the Inbox right after adding an existing binder shows its steward entries without any other action', (t) async {
+    await stewardEntry(t);
+    final other = Directory('${root.path}/data-other')..createSync();
+    final first = nb;
+    await io(t, () => first.flush());
+    addTearDown(first.dispose);
+    nb = await io(t, () async {
+      final n = await build(dir: other);
+      await n.addBinder(binderPath);
+      return n;
+    });
+    expect(nb.stewardViewOf(binderPath), isNull, reason: 'nothing has loaded the steward yet');
+    await show(t);
+    final id = nb.stewardViewOf(binderPath)!.inbox!.data.entries.single.id;
+    expect(find.byKey(ValueKey('steward-entry-$id')), findsOneWidget);
   });
 }
