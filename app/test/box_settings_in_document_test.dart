@@ -15,6 +15,7 @@ import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_box_note/noted_box_note.dart' show NoteModule;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 
 import 'support/notebook_folder.dart';
 
@@ -124,11 +125,11 @@ class _Machine {
       nb.handleAiLink(AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: mode, content: content));
 }
 
-BoxRecord _aiBox({Object? settings}) {
+BoxRecord _aiBox({Object? settings, String id = 'aibox'}) {
   final data = _codec.create();
   final d = settings == null ? data : _codec.withBoxSettings(data, settings)!;
   return BoxRecord.create(
-    id: 'aibox',
+    id: id,
     typeId: aiBoxTypeId,
     dataVersion: _codec.dataVersion,
     bounds: const Bounds(40, 40, 400, 120),
@@ -786,6 +787,44 @@ void main() {
     expect((r as AiLinkError).code, AiLinkCode.notWritable, reason: r.message);
     expect(a.decodes, 0, reason: 'the disallowed AI box was decoded');
     expect(file.readAsBytesSync(), bytes);
+  });
+
+  // Codex 2026-12-17 R-4: the search for a code (no page hint on this machine)
+  // meets another page's AI box first, whose saved parent can't be read now. That
+  // page's box is never decoded, and the search goes on to the page that holds
+  // the code.
+  test('a code is found past an unrelated page whose saved parent can not be read: the conditional write lands', () async {
+    final a = await machine('a');
+    // Two pages: the one whose id sorts first is the unrelated page (the search
+    // goes through the pages by file name); its saved parent is a third page that
+    // is not downloaded.
+    final x = a.nb.currentId!;
+    final y = await a.nb.createPage();
+    final unrelated = x.compareTo(y) < 0 ? x : y;
+    final target = unrelated == x ? y : x;
+    await a.nb.open(unrelated);
+    a.nb.current!.insertBox(_aiBox(id: 'other'));
+    await a.nb.flush();
+    await a.nb.open(target);
+    a.nb.current!.insertBox(_aiBox());
+    await a.nb.flush();
+    final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+    final parent = await a.nb.createPage();
+    await a.nb.flush();
+    final u = File('${pages.path}/$unrelated.canvas');
+    final disk = readPage(u.readAsStringSync());
+    u.writeAsStringSync(writePage(disk.withMeta(disk.meta.withParent(parent))));
+    final read = boxContentRevision((readPage(File('${pages.path}/$target.canvas').readAsStringSync()).node('aibox')! as BoxRecord).data!.decode());
+    final path = '${pages.path}${Platform.pathSeparator}$parent.canvas';
+    debugMarkDataless(path);
+    addTearDown(() => debugUnmarkDataless(path));
+    // A second computer: no local row, so no hint where the code is.
+    final b = await machine('b');
+    final r = await b.nb.handleAiLink(
+      AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: ' found', expectRevision: read),
+    );
+    expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+    expect(' found'.allMatches((readPage(File('${pages.path}/$target.canvas').readAsStringSync()).node('aibox')! as BoxRecord).snapshotText), hasLength(1));
   });
 
   // Test 1a: the saved file says Ask and the screen does not (another computer

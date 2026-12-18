@@ -15491,6 +15491,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     final order = [?hint, for (final id in _loc.keys) if (id != hint) id];
+    var unreadable = false; // a candidate's ancestry could not be read
     for (final id in order) {
       if (id == c?.page.id) continue;
       final loc = _loc[id];
@@ -15511,13 +15512,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       // A saved page's AI boxes are decoded under the saved ancestry and binder
       // too (0166): the page tree may not have heard of a synced move.
-      final snap = persisted ? await _aiSavedGate(loc, page) : null;
+      // A candidate whose ancestry can't be read now is never decoded; the search
+      // goes on among the readable ones, and is busy only if the code isn't found.
+      _AiSnap? snap;
+      if (persisted) {
+        try {
+          snap = await _aiSavedGate(loc, page);
+        } on AiLookupBusy {
+          if (id == hint) rethrow; // last known to hold the code
+          unreadable = true;
+          continue;
+        }
+      }
       final h = bound(page, snap);
       if (h != null) {
         _aiCodePages[codeId] = id;
         return h;
       }
     }
+    if (unreadable) throw const AiLookupBusy();
     _aiCodePages.remove(codeId);
     return null;
   }
