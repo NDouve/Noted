@@ -315,7 +315,7 @@ void main() {
       expect(binderFolderName(r'a:b/c\d*e?f"g<h>i|j'), 'a_b_c_d_e_f_g_h_i_j');
       expect(binderFolderName('  Plans...  '), 'Plans');
       expect(binderFolderName('con'), 'con_');
-      expect(binderFolderName('Lpt1.txt'), 'Lpt1.txt_');
+      expect(binderFolderName('Lpt1.txt'), 'Lpt1_.txt');
       expect(binderFolderName('   '), 'New binder');
       expect(binderFolderName('...'), 'New binder');
     });

@@ -288,6 +288,76 @@ void main() {
   });
 
   group('the rename', () {
+    test('DR R-3: an entry kept under an absent folder reserves its name: the open lands in " (2)", and a restart replays nothing into it', () async {
+      final nb = await started();
+      final absent = '${parent.path}${sep}Shared';
+      final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Waits', order: 0));
+      await nb.recoveryStoreForTest!.write(folder: absent, page: stray, baseText: null, time: DateTime.now());
+      await nb.recoverNowForTest();
+      final r = await opener(nb, standardZip()).run();
+      expect(r.path, '${parent.path}${sep}Shared (2)');
+      expect(Directory(absent).existsSync(), isFalse, reason: 'the reserved name is not made');
+      await nb.flush();
+      nb.dispose();
+      opened.remove(nb);
+      final again = await started();
+      await again.recoverNowForTest();
+      expect(Directory(absent).existsSync(), isFalse, reason: 'nothing replays into the absent folder');
+      expect(again.binders.map((b) => b.path), contains('${parent.path}${sep}Shared (2)'));
+    });
+
+    test('R-8: an entry that is damaged for the moment, under an absent folder, reserves its name by its file name', () async {
+      final nb = await started();
+      final absent = '${parent.path}${sep}Shared';
+      final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Waits', order: 0));
+      final rec = nb.recoveryStoreForTest!;
+      final e = await rec.write(folder: absent, page: stray, baseText: null, time: DateTime.now());
+      final good = e.file.readAsStringSync();
+      e.file.writeAsStringSync('{ not an entry');
+      final r = await opener(nb, standardZip()).run();
+      expect(r.path, '${parent.path}${sep}Shared (2)');
+      e.file.writeAsStringSync(good);
+      await nb.recoverNowForTest();
+      expect(Directory(absent).existsSync(), isFalse, reason: 'nothing lands in the absent folder');
+      expect(e.file.existsSync(), isTrue, reason: 'the kept entry stays');
+    });
+
+    test('R-11: a name reserved inside the native move (after the first check) is skipped: the open lands in " (2)"', () async {
+      final nb = await started();
+      final first = '${parent.path}${sep}Shared';
+      var done = false;
+      final r = await opener(
+        nb,
+        standardZip(),
+        mover: (from, to, {beforeOsCall}) async {
+          if (!done) {
+            done = true;
+            // Reserved after the opener's own check: an entry kept under the absent folder.
+            final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Waits', order: 0));
+            await nb.recoveryStoreForTest!.write(folder: first, page: stray, baseText: null, time: DateTime.now());
+            await nb.recoverNowForTest();
+          }
+          return moveExclusive(from, to, beforeOsCall: beforeOsCall);
+        },
+      ).run();
+      expect(r.path, '$first (2)');
+      expect(Directory(first).existsSync(), isFalse);
+    });
+
+    test('a title with a device name, _vti_ or .assets (the zip\'s own name is dotted, so skipped) is made usable by the name rules', () async {
+      final nb = await started();
+      var n = 0;
+      for (final (title, want) in [('CON', 'CON_'), ('a_vti_b', 'a_vti-b'), ('x.assets', 'x_assets')]) {
+        final id = (++n).toRadixString(16).padLeft(16, '0');
+        final zip = zipOf([
+          CraftedEntry('noted-binder.json', binderJson(id: id, title: title)),
+          CraftedEntry('$_pageA.canvas', pageText(_pageA, title: 'First', ai: AiAccess.open)),
+        ], name: '.skipped$n.zip');
+        final r = await opener(nb, zip).run();
+        expect(r.path, '${parent.path}$sep$want', reason: title);
+      }
+    });
+
     test('taken names give " (2)", then " (3)"', () async {
       final nb = await started();
       Directory('${parent.path}${sep}Shared').createSync();

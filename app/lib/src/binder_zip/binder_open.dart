@@ -16,6 +16,7 @@ import 'package:flutter/foundation.dart';
 import 'package:noted_core/noted_core.dart';
 
 import '../attachment_copy.dart' show removeFolderCoordinated;
+import '../binder_folder_name.dart';
 import '../export/export_targets.dart';
 import '../notebook.dart';
 import 'binder_set.dart';
@@ -33,6 +34,12 @@ Future<MoveOutcome> _move(String from, String to, {void Function()? beforeOsCall
 
 class _ReadBackFailed implements Exception {
   const _ReadBackFailed();
+}
+
+// The name became reserved (S8) between the check and the OS call: the
+// attempt is refused as a taken name.
+class _NameReserved implements Exception {
+  const _NameReserved();
 }
 
 /// How an open ended: the notice, and the binder's folder when it was added.
@@ -148,7 +155,12 @@ class BinderZipOpen {
     bytes = binderBytesWithoutProposals(bytes) ?? (throw zipRefused("its binder file can't be read"));
 
     final zipStem = _stem(zip);
-    final name = binderZipFolderName([?plan.top, zipStem, binderFolderName(plan.title)]);
+    // Each candidate goes through the folder-name rules, with room for ` (99)`
+    // under the 64 characters; a dotted candidate is still skipped.
+    final name = binderZipFolderName([
+      for (final c in [?plan.top, zipStem, plan.title])
+        if (!c.trim().startsWith('.')) ?binderFolderNameForTitle(c, maxUnits: 64 - 5),
+    ]);
     final parentPath = Directory(parent).absolute.path;
     final stagingPrefix = '.$name.noted-open-';
     final estimate = '$parentPath$_sep$stagingPrefix${'x' * createTempSuffixLength}';
@@ -235,22 +247,49 @@ class BinderZipOpen {
   // free; a busy rename is tried again for [busyFor]. Just before the OS call
   // the binder file is read back once more (Z1; on Apple after the move's walk).
   Future<String> _rename(String staging, String parent, String name, ContentIdentity written, String id) async {
-    void check() {
-      if (!_readBackSync(staging, written, id)) throw const _ReadBackFailed();
-    }
-
     for (var n = 1; n <= 99; n++) {
       final to = '$parent$_sep${n == 1 ? name : '$name ($n)'}';
+      // S8: a name another folder is named for, or an entry is kept under, is
+      // skipped; the same test runs again beside the read-back.
+      final bool reserved;
+      try {
+        reserved = await notebook.folderNameReserved(to);
+      } on NotebookException catch (e) {
+        throw folderNotMade(e.message.replaceAll(RegExp(r'\.$'), ''));
+      }
+      if (reserved) continue;
+      // The move may wrap what the check throws (a native move turns it into a
+      // FileSystemException): the flags say which refusal it was (R-11).
+      var readBackFailed = false;
+      var nameReserved = false;
+      void check() {
+        if (!_readBackSync(staging, written, id)) {
+          readBackFailed = true;
+          throw const _ReadBackFailed();
+        }
+        if (notebook.folderNameReservedNow(to)) {
+          nameReserved = true;
+          throw const _NameReserved();
+        }
+      }
+
       final clock = Stopwatch()..start();
       while (true) {
-        final MoveOutcome r;
+        MoveOutcome r;
         try {
           r = await mover(staging, to, beforeOsCall: check);
+        } on _NameReserved {
+          r = MoveOutcome.targetExists;
         } on _ReadBackFailed {
           throw zipRefused('its binder file changed while it was opened');
         } on FileSystemException catch (e) {
-          debugPrint('Renaming the staging folder failed: $e');
-          throw folderNotMade("it couldn't be renamed");
+          if (readBackFailed) throw zipRefused('its binder file changed while it was opened');
+          if (nameReserved) {
+            r = MoveOutcome.targetExists;
+          } else {
+            debugPrint('Renaming the staging folder failed: $e');
+            throw folderNotMade("it couldn't be renamed");
+          }
         }
         switch (r) {
           case MoveOutcome.moved:
