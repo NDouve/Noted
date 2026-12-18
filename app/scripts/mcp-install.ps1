@@ -163,6 +163,11 @@ public sealed class NotedHold : IDisposable {
   public string Name;
   public string Identity;
   public bool CanAct;
+  // True while the handle has DELETE access (a rename or delete goes through
+  // it). A hold of an executable starts without it: a program that opens its
+  // own file (a Dart executable reads its snapshot from itself) shares READ and
+  // WRITE only, and a handle with DELETE access makes that open fail.
+  public bool Acting;
   public bool IsFolder;
   public bool IsDisposed;
   public string LastHash;
@@ -285,14 +290,68 @@ public static class NotedHeldFile {
   }
 
   // The kind and boundary checks of every hold-to-act (H4).
-  static void CheckAct(SafeFileHandle h, ByHandleInfo info, NotedHold folder, string name, out string finalPath) {
+  static void CheckAct(SafeFileHandle h, ByHandleInfo info, string folderPath, string name, out string finalPath) {
     if ((info.Attributes & ATTR_REPARSE) != 0) throw new NotedRefusedException(name + " is a link (reparse point)");
     if ((info.Attributes & ATTR_DIR) != 0) throw new NotedRefusedException(name + " is a directory");
     if (info.Links != 1) throw new NotedRefusedException(name + " has " + info.Links + " links");
     finalPath = FinalPath(h);
     string parent = System.IO.Path.GetDirectoryName(finalPath);
-    if (!string.Equals(parent, folder.Path, StringComparison.OrdinalIgnoreCase))
-      throw new NotedRefusedException(name + " is not directly inside " + folder.Path + " (it resolves to " + finalPath + ")");
+    if (!string.Equals(parent, folderPath, StringComparison.OrdinalIgnoreCase))
+      throw new NotedRefusedException(name + " is not directly inside " + folderPath + " (it resolves to " + finalPath + ")");
+  }
+
+  // Reopens the held file by name with $access (share READ), after closing the
+  // current handle, and requires the same file (identity) with the same bytes
+  // (the hash this hold took). Nothing can write to it meanwhile (the old handle
+  // shared READ only); the identity and hash close the gap in which another
+  // program could rename it away or put other bytes in its place. On a failure
+  // to open, the file is reopened as it was held, if it can be, and the error is
+  // thrown; a hold that cannot be recovered is closed (IsDisposed).
+  static void Reopen(NotedHold h, bool acting) {
+    string want = h.LastHash != null ? h.LastHash : h.Hash();
+    string path = h.Folder + "\\" + h.Name;
+    h.Stream.Dispose();
+    h.Stream = null;
+    h.Handle = null;
+    SafeFileHandle n = CreateFileW(path, acting ? (GENERIC_READ | DELETE) : GENERIC_READ, SHARE_READ, IntPtr.Zero, OPEN_EXISTING, FLAG_REPARSE, IntPtr.Zero);
+    int err = 0;
+    bool fell = false;
+    if (n.IsInvalid) {
+      // Not opened with DELETE access (another program has the file open
+      // meanwhile): hold it as it was held, and report the error.
+      err = Marshal.GetLastWin32Error();
+      n = CreateFileW(path, GENERIC_READ, SHARE_READ, IntPtr.Zero, OPEN_EXISTING, FLAG_REPARSE, IntPtr.Zero);
+      fell = true;
+    }
+    bool ok = false;
+    try {
+      if (n.IsInvalid) throw new NotedRefusedException(h.Name + " could not be held again after it was released");
+      h.Handle = n;
+      ByHandleInfo info = Info(n);
+      string fp;
+      CheckAct(n, info, h.Folder, h.Name, out fp);
+      if (Id(info) != h.Identity) throw new NotedRefusedException(h.Name + " is no longer the file that was held");
+      h.Stream = new FileStream(n, FileAccess.Read, 4096, false);
+      string got = h.Hash();
+      if (got != want) throw new NotedRefusedException(h.Name + " has other bytes than the ones that were checked");
+      h.Acting = acting && !fell;
+      ok = true;
+    } finally {
+      if (!ok) h.Dispose();
+    }
+    if (fell) throw new Win32Exception(err);
+  }
+
+  // Gives the hold DELETE access (a rename or delete goes through it).
+  static void EnsureActing(NotedHold h) {
+    if (!h.CanAct) throw new NotedRefusedException("not held to act");
+    if (!h.Acting) Reopen(h, true);
+  }
+
+  // Takes DELETE access away again (the hold keeps the file from being
+  // renamed, deleted or written, and the file can be started).
+  public static void ReleaseDelete(NotedHold h) {
+    if (h.Acting) Reopen(h, false);
   }
 
   // The folder, held so it cannot be renamed or removed; its final path is the
@@ -321,13 +380,19 @@ public static class NotedHeldFile {
   public static NotedHold HoldToAct(NotedHold folder, string name, bool exe) {
     CheckName(name);
     string path = folder.Path + "\\" + name;
-    SafeFileHandle h = CreateFileW(path, GENERIC_READ | DELETE, exe ? SHARE_READ : 0, IntPtr.Zero, OPEN_EXISTING, FLAG_REPARSE, IntPtr.Zero);
+    // An executable is held without DELETE access (share READ), so it can be
+    // started while held; the first rename or delete through the hold gives it
+    // DELETE access (EnsureActing), checked to be the same file with the same
+    // bytes. Any other file is held with DELETE access at once, sharing nothing.
+    SafeFileHandle h = CreateFileW(path, exe ? GENERIC_READ : (GENERIC_READ | DELETE), exe ? SHARE_READ : 0, IntPtr.Zero, OPEN_EXISTING, FLAG_REPARSE, IntPtr.Zero);
     if (h.IsInvalid) throw Last();
     try {
       ByHandleInfo info = Info(h);
       string fp;
-      CheckAct(h, info, folder, name, out fp);
-      return Wrap(h, folder.Path, name, fp, true, info);
+      CheckAct(h, info, folder.Path, name, out fp);
+      NotedHold r = Wrap(h, folder.Path, name, fp, true, info);
+      r.Acting = !exe;
+      return r;
     } catch {
       h.Dispose();
       throw;
@@ -356,8 +421,9 @@ public static class NotedHeldFile {
     try {
       ByHandleInfo info = Info(h);
       string fp;
-      CheckAct(h, info, folder, name, out fp);
+      CheckAct(h, info, folder.Path, name, out fp);
       NotedHold r = Wrap(h, folder.Path, name, fp, true, info);
+      r.Acting = true;
       if (r.Stream.Length != 0) throw new NotedRefusedException(name + " is not empty");
       return r;
     } catch {
@@ -429,6 +495,7 @@ public static class NotedHeldFile {
     string target = h.Folder + "\\" + newName;
     if (!string.Equals(System.IO.Path.GetDirectoryName(target), h.Folder, StringComparison.OrdinalIgnoreCase))
       throw new NotedRefusedException(target + " is not directly inside " + h.Folder);
+    EnsureActing(h);
     int nameBytes = target.Length * 2;
     int offset = 2 * IntPtr.Size + 4;
     int size = offset + nameBytes + 2;
@@ -450,7 +517,7 @@ public static class NotedHeldFile {
   // Deletes the held file through its handle (POSIX semantics, so the name goes
   // at once; the classic delete when that is not supported), then closes it.
   public static void Delete(NotedHold h) {
-    if (!h.CanAct) throw new NotedRefusedException("not held to act");
+    EnsureActing(h);
     int err = 0;
     bool ok = false;
     IntPtr buf = Marshal.AllocHGlobal(4);
@@ -698,6 +765,8 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
   # name whose hash this run took and whose probe, while held, answered as the
   # Noted server with exactly $ExpectVersion.
   function Get-Kept {
+    # A hold that was closed (a failed reopen found other bytes) is no hold.
+    if ($ctx.G -and $ctx.G.IsDisposed) { $ctx.G = $null }
     if (-not $ctx.G) {
       $r = Request-McpHold $folder 'noted_mcp.exe' $true
       if ($r.Hold) {
@@ -733,10 +802,18 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
   # The caller registers the path, so the copy stays held until it says so.
   function Hand-Over {
     if ($Status -and $Status.Hold) {
+      # The copy is held without DELETE access while the clients register, so a
+      # session can start it (a Dart server opens its own file) and nobody can
+      # rename, replace or delete it. Returns $false when it cannot be held so.
+      try { [NotedHeldFile]::ReleaseDelete($ctx.G) } catch {
+        Write-Host "The MCP copy at $stable could not be held again to register it ($(Get-HoldErrorText $_.Exception)); nothing is registered. Run this again."
+        return $false
+      }
       if ($Status.Guard) { $Status.Guard.Dispose() }
       $Status.Guard = $ctx.G
       $ctx.G = $null
     }
+    $true
   }
   # I6: under G, the installer's own old files go: a file is deleted through
   # its hold when its bytes equal the checked source's or G's, or when it
@@ -873,7 +950,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         $kept = Get-Kept
         if ($kept) {
           Write-Host "The MCP copy was NOT refreshed ($problem); the existing copy is untouched: $stable"
-          Hand-Over
+          if (-not (Hand-Over)) { return $null }
           return $kept
         }
         Write-Host "The MCP copy was NOT refreshed ($problem), and the existing copy at $stable is not used."
@@ -974,7 +1051,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     Invoke-Sweep $hSrc
     if ($state -eq 'unchanged') { Write-Host "MCP server $version is up to date: $stable" }
     else { Write-Host "Installed MCP server ${version}: $stable" }
-    Hand-Over
+    if (-not (Hand-Over)) { return $null }
     return $kept
   } catch {
     Write-Host "The MCP server was NOT installed: $($_.Exception.Message)"
