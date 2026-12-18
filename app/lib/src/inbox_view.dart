@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:noted_canvas/noted_canvas.dart' show NotedMetrics;
 import 'package:noted_core/noted_core.dart';
 
 import 'notebook.dart';
@@ -23,7 +24,10 @@ enum InboxEntryAction { fileToPage, dismiss }
 /// The actions of an open entry. One place for both kinds of entry's actions: in
 /// part 1 it gives File to page… and Dismiss for an `Inbox.md` entry; Route and
 /// Defer (task 4) are added here.
-List<InboxEntryAction> inboxEntryActions(InboxItem item) => const [InboxEntryAction.fileToPage, InboxEntryAction.dismiss];
+List<InboxEntryAction> inboxEntryActions(InboxItem item) => const [
+  InboxEntryAction.fileToPage,
+  InboxEntryAction.dismiss,
+];
 
 /// The total line under the open entries: "n filed · m dismissed", or null when
 /// neither is more than zero.
@@ -36,20 +40,32 @@ String? inboxTotalText(InboxPageData data) {
 }
 
 /// Opens the Inbox page of binder [binderPath].
-Future<void> showInboxPage(BuildContext context, Notebook notebook, String binderPath) => showDialog<void>(
+Future<void> showInboxPage(
+  BuildContext context,
+  Notebook notebook,
+  String binderPath,
+) => showDialog<void>(
   context: context,
   builder: (context) => Dialog(
     insetPadding: const EdgeInsets.all(24),
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 720, maxHeight: 720),
-      child: InboxPage(key: ValueKey('inbox-page-$binderPath'), notebook: notebook, binderPath: binderPath),
+      child: InboxPage(
+        key: ValueKey('inbox-page-$binderPath'),
+        notebook: notebook,
+        binderPath: binderPath,
+      ),
     ),
   ),
 );
 
 /// The Inbox page's content.
 class InboxPage extends StatefulWidget {
-  const InboxPage({super.key, required this.notebook, required this.binderPath});
+  const InboxPage({
+    super.key,
+    required this.notebook,
+    required this.binderPath,
+  });
 
   final Notebook notebook;
   final String binderPath;
@@ -124,28 +140,42 @@ class _InboxPageState extends State<InboxPage> {
     }
     final ok = [
       for (final r in rows)
-        if (!_nb.isReadOnlyPage(r.$1.id) && _nb.boxTypeAvailabilityFor(r.$1.id, 'noted.note').allowed) r,
+        if (!_nb.isReadOnlyPage(r.$1.id) &&
+            _nb.boxTypeAvailabilityFor(r.$1.id, 'noted.note').allowed)
+          r,
     ];
     return showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
         title: const Text('File to page'),
         children: [
-          if (ok.isEmpty) const Padding(padding: EdgeInsets.all(16), child: Text('No page here allows note boxes.')),
+          if (ok.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('No page here allows note boxes.'),
+            ),
           for (final r in ok)
             SimpleDialogOption(
               key: ValueKey('inbox-page-pick-${r.$1.id}'),
               onPressed: () => Navigator.pop(context, r.$1.id),
               child: Padding(
                 padding: EdgeInsets.only(left: 16.0 * r.$2),
-                child: Text(_nb.pageTitleOf(r.$1.id) ?? 'Untitled page', maxLines: 1, overflow: TextOverflow.ellipsis),
+                child: Text(
+                  _nb.pageTitleOf(r.$1.id) ?? 'Untitled page',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ),
           Align(
             alignment: Alignment.centerRight,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: TextButton(key: const ValueKey('inbox-page-pick-cancel'), onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+              child: TextButton(
+                key: const ValueKey('inbox-page-pick-cancel'),
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              ),
             ),
           ),
         ],
@@ -172,9 +202,23 @@ class _InboxPageState extends State<InboxPage> {
         final warn = text.bodySmall?.copyWith(color: scheme.error);
         final children = <Widget>[];
         if (data == null) {
-          children.add(const Padding(padding: EdgeInsets.all(16), child: Text('Reading the inbox…')));
+          children.add(
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('Reading the inbox…'),
+            ),
+          );
         } else if (data.busy != null) {
-          children.add(Padding(padding: const EdgeInsets.all(16), child: Text(data.busy!, key: const ValueKey('inbox-busy'), style: warn)));
+          children.add(
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                data.busy!,
+                key: const ValueKey('inbox-busy'),
+                style: warn,
+              ),
+            ),
+          );
         } else {
           children.addAll(_inboxMd(context, data, muted, warn));
         }
@@ -206,15 +250,27 @@ class _InboxPageState extends State<InboxPage> {
             if (_error != null)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text(_error!, key: const ValueKey('inbox-error'), style: warn),
+                child: Text(
+                  _error!,
+                  key: const ValueKey('inbox-error'),
+                  style: warn,
+                ),
               ),
             if (_note != null)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text(_note!, key: const ValueKey('inbox-note'), style: muted),
+                child: Text(
+                  _note!,
+                  key: const ValueKey('inbox-note'),
+                  style: muted,
+                ),
               ),
             Flexible(
-              child: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 16), shrinkWrap: true, children: children),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                shrinkWrap: true,
+                children: children,
+              ),
             ),
           ],
         );
@@ -222,17 +278,26 @@ class _InboxPageState extends State<InboxPage> {
     );
   }
 
-  List<Widget> _inboxMd(BuildContext context, InboxPageData data, TextStyle? muted, TextStyle? warn) {
+  List<Widget> _inboxMd(
+    BuildContext context,
+    InboxPageData data,
+    TextStyle? muted,
+    TextStyle? warn,
+  ) {
     final out = <Widget>[];
     if (data.notice != null) {
-      out.add(Text(data.notice!, key: const ValueKey('inbox-notice'), style: data.headerless ? warn : muted));
+      out.add(
+        Text(data.notice!, key: const ValueKey('inbox-notice'), style: muted),
+      );
       if (data.canAdopt) {
         out.add(
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton(
               key: const ValueKey('inbox-adopt'),
-              onPressed: _busy ? null : () => _run(() => _nb.inboxAdopt(widget.binderPath)),
+              onPressed: _busy
+                  ? null
+                  : () => _run(() => _nb.inboxAdopt(widget.binderPath)),
               child: const Text('Use Inbox.md as the inbox'),
             ),
           ),
@@ -244,26 +309,49 @@ class _InboxPageState extends State<InboxPage> {
             alignment: Alignment.centerLeft,
             child: TextButton(
               key: const ValueKey('inbox-create'),
-              onPressed: _busy ? null : () => _run(() => _nb.inboxCreateFile(widget.binderPath)),
+              onPressed: _busy
+                  ? null
+                  : () => _run(() => _nb.inboxCreateFile(widget.binderPath)),
               child: const Text('Create Inbox.md'),
             ),
           ),
         );
       }
     }
-    if (data.refusal != null) out.add(Text(data.refusal!, key: const ValueKey('inbox-refusal'), style: warn));
+    if (data.refusal != null) {
+      out.add(
+        Text(data.refusal!, key: const ValueKey('inbox-refusal'), style: warn),
+      );
+    }
     if (data.newerFormat && data.refusal == null) {
-      out.add(Text('Inbox.md is from a newer Noted. Update Noted.', key: const ValueKey('inbox-newer'), style: warn));
+      out.add(
+        Text(
+          'Inbox.md is from a newer Noted. Update Noted.',
+          key: const ValueKey('inbox-newer'),
+          style: warn,
+        ),
+      );
     }
     if (data.notice == null && data.items.isEmpty) {
-      out.add(Text('Nothing waiting.', key: const ValueKey('inbox-empty'), style: muted));
+      out.add(
+        Text(
+          'Nothing waiting.',
+          key: const ValueKey('inbox-empty'),
+          style: muted,
+        ),
+      );
     }
     for (final i in data.items) {
       out.add(_item(context, i, data, muted, warn));
     }
     final total = inboxTotalText(data);
     if (total != null) {
-      out.add(Padding(padding: const EdgeInsets.only(top: 8), child: Text(total, key: const ValueKey('inbox-total'), style: muted)));
+      out.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(total, key: const ValueKey('inbox-total'), style: muted),
+        ),
+      );
     }
     for (final p in data.problems) {
       out.add(Text(p, key: ValueKey('inbox-problem-$p'), style: warn));
@@ -271,65 +359,107 @@ class _InboxPageState extends State<InboxPage> {
     return out;
   }
 
-  Widget _item(BuildContext context, InboxItem i, InboxPageData data, TextStyle? muted, TextStyle? warn) {
+  Widget _item(
+    BuildContext context,
+    InboxItem i,
+    InboxPageData data,
+    TextStyle? muted,
+    TextStyle? warn,
+  ) {
     final text = Theme.of(context).textTheme;
     final actions = inboxEntryActions(i);
-    return Card(
+    final m = NotedMetrics.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    // The steward card's own border, so both kinds of entry look alike.
+    return Padding(
       key: ValueKey('inbox-entry-${i.id}'),
-      margin: const EdgeInsets.only(top: 8),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // The label is as claimed, shown as text.
-            Text(
-              [if (i.entry.writer != null) i.entry.writer!, _when(i.entry.time)].where((s) => s.isNotEmpty).join(' · '),
-              key: ValueKey('inbox-entry-${i.id}-who'),
-              style: text.labelMedium,
-            ),
-            const SizedBox(height: 4),
-            // An oversized or malformed entry is plain text, as written (never rendered).
-            if (i.entry.plain)
-              SelectableText(i.entry.body, key: ValueKey('inbox-entry-${i.id}-body'), style: text.bodyMedium)
-            else
-              StewardEntryBody(key: ValueKey('inbox-entry-${i.id}-body'), text: inboxBodyWithoutImages(i.entry.body), bodyId: i.id),
-            const SizedBox(height: 4),
-            if (i.boxGone) Text('Its filed box is gone', key: ValueKey('inbox-entry-${i.id}-gone'), style: warn),
-            if (i.covered > 0)
+      padding: EdgeInsets.only(top: m.space2),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border.all(color: scheme.outlineVariant),
+          borderRadius: BorderRadius.circular(m.radiusSm),
+        ),
+        child: Padding(
+          padding: EdgeInsets.all(m.space2),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // The label is as claimed, shown as text.
               Text(
-                i.openCount == 1 ? '1 more occurrence' : '${i.openCount} more occurrences',
-                key: ValueKey('inbox-entry-${i.id}-more'),
-                style: muted,
+                [
+                  if (i.entry.writer != null) i.entry.writer!,
+                  _when(i.entry.time),
+                ].where((s) => s.isNotEmpty).join(' · '),
+                key: ValueKey('inbox-entry-${i.id}-who'),
+                style: text.labelMedium,
               ),
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final a in actions)
-                  switch (a) {
-                    InboxEntryAction.fileToPage => TextButton(
-                      key: ValueKey('inbox-file-${i.id}'),
-                      onPressed: _busy || !data.writable
-                          ? null
-                          : () async {
-                              final page = await _pickPage(context);
-                              if (page == null) return;
-                              await _run(() async {
-                                final note = await _nb.inboxFileToPage(widget.binderPath, i.hash, page);
-                                if (mounted) setState(() => _note = note);
-                              });
-                            },
-                      child: const Text('File to page…'),
-                    ),
-                    InboxEntryAction.dismiss => TextButton(
-                      key: ValueKey('inbox-dismiss-${i.id}'),
-                      onPressed: _busy || !data.writable ? null : () => _run(() => _nb.inboxDismiss(widget.binderPath, i.hash)),
-                      child: const Text('Dismiss'),
-                    ),
-                  },
-              ],
-            ),
-          ],
+              const SizedBox(height: 4),
+              // An oversized or malformed entry is plain text, as written (never rendered).
+              if (i.entry.plain)
+                SelectableText(
+                  i.entry.body,
+                  key: ValueKey('inbox-entry-${i.id}-body'),
+                  style: text.bodyMedium,
+                )
+              else
+                StewardEntryBody(
+                  key: ValueKey('inbox-entry-${i.id}-body'),
+                  text: inboxBodyWithoutImages(i.entry.body),
+                  bodyId: i.id,
+                ),
+              const SizedBox(height: 4),
+              if (i.boxGone)
+                Text(
+                  'Its filed box is gone',
+                  key: ValueKey('inbox-entry-${i.id}-gone'),
+                  style: warn,
+                ),
+              if (i.covered > 0)
+                Text(
+                  i.openCount == 1
+                      ? '1 more occurrence'
+                      : '${i.openCount} more occurrences',
+                  key: ValueKey('inbox-entry-${i.id}-more'),
+                  style: muted,
+                ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final a in actions)
+                    switch (a) {
+                      InboxEntryAction.fileToPage => TextButton(
+                        key: ValueKey('inbox-file-${i.id}'),
+                        onPressed: _busy || !data.writable
+                            ? null
+                            : () async {
+                                final page = await _pickPage(context);
+                                if (page == null) return;
+                                await _run(() async {
+                                  final note = await _nb.inboxFileToPage(
+                                    widget.binderPath,
+                                    i.hash,
+                                    page,
+                                  );
+                                  if (mounted) setState(() => _note = note);
+                                });
+                              },
+                        child: const Text('File to page…'),
+                      ),
+                      InboxEntryAction.dismiss => TextButton(
+                        key: ValueKey('inbox-dismiss-${i.id}'),
+                        onPressed: _busy || !data.writable
+                            ? null
+                            : () => _run(
+                                () =>
+                                    _nb.inboxDismiss(widget.binderPath, i.hash),
+                              ),
+                        child: const Text('Dismiss'),
+                      ),
+                    },
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -348,7 +478,11 @@ class _InboxPageState extends State<InboxPage> {
     if (open.isEmpty) return const [];
     return [
       const SizedBox(height: 16),
-      Text('Steward inbox', key: const ValueKey('inbox-steward'), style: Theme.of(context).textTheme.labelMedium),
+      Text(
+        'Steward inbox',
+        key: const ValueKey('inbox-steward'),
+        style: Theme.of(context).textTheme.labelMedium,
+      ),
       for (final x in open)
         StewardEntryCard(
           key: ValueKey('steward-entry-${x.id}'),

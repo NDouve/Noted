@@ -11,7 +11,6 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/inbox_view.dart';
 import 'package:noted/src/notebook.dart';
-import 'package:noted/src/steward_settings_section.dart' show StewardEntryBody;
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
@@ -294,5 +293,18 @@ void main() {
     expect(find.byKey(ValueKey('steward-entry-$id')), findsNothing);
     expect(find.byKey(const ValueKey('inbox-steward')), findsNothing);
     expect(nb.stewardBadgeOf(binderPath).count, 0);
+  });
+
+  testWidgets('an Inbox.md entry card has the steward card\'s border role, and the headerless notice is muted like the other notices', (t) async {
+    final a = entry('2026-12-15T09:00:00Z', 'A', 'x');
+    writeInbox([a]);
+    await show(t);
+    final scheme = Theme.of(t.element(find.byType(InboxPage))).colorScheme;
+    final box = t.widget<DecoratedBox>(find.descendant(of: find.byKey(ValueKey('inbox-entry-${idOf(a)}')), matching: find.byType(DecoratedBox)).first);
+    expect((box.decoration as BoxDecoration).border!.top.color, scheme.outlineVariant);
+    File('$binderPath${sep}Inbox.md').writeAsStringSync('no header\n');
+    await io(t, () => nb.refreshInbox(binderPath));
+    await show(t);
+    expect(t.widget<Text>(find.byKey(const ValueKey('inbox-notice'))).style?.color, scheme.onSurfaceVariant);
   });
 }
