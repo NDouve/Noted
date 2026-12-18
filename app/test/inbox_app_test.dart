@@ -215,14 +215,36 @@ void main() {
       }
     });
 
-    test('a leftover temp that holds exactly the header is removed by the next Create, and only by it', () async {
+    test('an old leftover temp that holds exactly the header is removed by the next Create, and only by it', () async {
       final left = File('$binderPath${sep}Inbox.md.0123456789abcdef.noted-tmp')..writeAsBytesSync(inboxNewFileBytes());
+      left.setLastModifiedSync(DateTime.now().subtract(inboxLiveTempAge + const Duration(minutes: 1)));
       await refresh();
       await nb.inboxTickForTest();
       expect(left.existsSync(), isTrue, reason: 'reading, a tick and a refresh leave it');
       await nb.inboxCreateFile(binderPath);
       expect(left.existsSync(), isFalse);
       expect(inboxFile().existsSync(), isTrue);
+    });
+
+    test('a recent header-only temp (another Create may be using it) is left by Create step 1', () async {
+      final live = File('$binderPath${sep}Inbox.md.fedcba9876543210.noted-tmp')..writeAsBytesSync(inboxNewFileBytes());
+      await nb.inboxCreateFile(binderPath);
+      expect(live.existsSync(), isTrue);
+      expect(inboxFile().readAsBytesSync(), inboxNewFileBytes());
+    });
+
+    test('a temp removed under a Create before its publish is a lost publish: no raw error, no state write, the page just refreshes', () async {
+      nb.inboxSeamForTest = (s) {
+        if (s == 'create-temp-written') {
+          for (final e in Directory(binderPath).listSync().whereType<File>().where((e) => e.path.endsWith('.noted-tmp'))) {
+            e.deleteSync();
+          }
+        }
+      };
+      await nb.inboxCreateFile(binderPath);
+      expect(inboxFile().existsSync(), isFalse);
+      expect(state().created, isNull);
+      expect((await refresh()).canCreate, isTrue);
     });
   });
 

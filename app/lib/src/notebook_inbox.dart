@@ -15,6 +15,10 @@ part of 'notebook.dart';
 // through the page's normal publish, never an undo step. No `inboxState` record
 // is the only copy of anything: losing one can only reopen an entry.
 
+/// A header-only temp younger than this belongs to a Create that may still be
+/// running (here or on another device sharing the folder): step 1 leaves it.
+const Duration inboxLiveTempAge = Duration(minutes: 10);
+
 /// What Dismiss and File say when the binder file's `inboxState` is from a
 /// newer Noted.
 const String inboxStateNewerText = 'The inbox state is from a newer Noted. Update Noted.';
@@ -581,8 +585,15 @@ extension NotebookInbox on Notebook {
     final published = await _lockRun(Directory(binderPath), () async {
       // 1. This binder's leftovers that hold exactly the header go; any other
       // bytes are kept (and listed on the page).
+      // A recent one may be a live Create's (another Notebook has its own folder
+      // lock), so it is left: only an old header-only temp goes.
       for (final e in Directory(binderPath).listSync(followLinks: false)) {
         if (e is File && _inboxLeftoverName.hasMatch(e.path.split(RegExp(r'[\\/]')).last)) {
+          try {
+            if (DateTime.now().difference(e.lastModifiedSync()) < inboxLiveTempAge) continue;
+          } on FileSystemException {
+            continue;
+          }
           await deleteFileIfMatches(e.path, bytes: bytes);
         }
       }
@@ -601,8 +612,17 @@ extension NotebookInbox on Notebook {
       }
       if (tmp == null) throw const NotebookException("The inbox can't be written now.");
       await tmp.writeAsBytes(bytes, flush: true);
-      // 3. Published only when nothing is at the name; the result is checked.
-      final won = await publishExclusive(tmp, path);
+      _inboxSeam('create-temp-written');
+      // 3. Published only when nothing is at the name; the result is checked. A
+      // temp that is gone is a lost publish (another writer removed it), not a
+      // crash; any other failure says why.
+      bool won;
+      try {
+        won = await publishExclusive(tmp, path);
+      } on FileSystemException catch (e) {
+        if (!tmp.existsSync()) return false;
+        throw NotebookException("Inbox.md couldn't be created: ${e.osError?.message ?? e.message}");
+      }
       // 4. The temp goes (after a publish it is already gone).
       try {
         await deleteFileIfMatches(tmp.path, bytes: bytes);
