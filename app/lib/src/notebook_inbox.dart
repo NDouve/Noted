@@ -37,7 +37,8 @@ const String inboxBoxGoneText = 'The box is gone; nothing was filed.';
 
 /// What File says when the page can't be read right after the box was written.
 const String inboxFiledUnconfirmedText =
-    'Filed; Noted will confirm it when the page can be read';
+    'The box is on the page, but the page could not be read to confirm it. '
+    'File it to the same page again when the page can be read.';
 
 /// One open entry of the Inbox page, by hash.
 final class InboxItem {

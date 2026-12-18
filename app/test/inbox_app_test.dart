@@ -480,7 +480,7 @@ void main() {
       }
     });
 
-    test('File step 3 finding the page locked writes no record and says it will confirm later', skip: Platform.isWindows ? null : 'a sharing violation is a Windows error', () async {
+    test('File step 3 finding the page locked writes no record and says to file again', skip: Platform.isWindows ? null : 'a sharing violation is a Windows error', () async {
       nb.inboxSeamForTest = (s) {
         if (s == 'box-written') {
           NotebookSteward.stewardPageReadHookForTest = (phase) {
@@ -492,10 +492,16 @@ void main() {
       try {
         final note = await nb.inboxFileToPage(binderPath, h, pageId);
         expect(note, inboxFiledUnconfirmedText);
+        expect(note, isNot(contains('will confirm')), reason: 'nothing retries it');
+        expect(note, contains('File it to the same page again'));
         expect(state().record(h), isNull);
       } finally {
         NotebookSteward.stewardPageReadHookForTest = null;
+        nb.inboxSeamForTest = null;
       }
+      // The promised second step: filing again to the same page completes it.
+      expect(await nb.inboxFileToPage(binderPath, h, pageId), isNull);
+      expect(state().record(h)!.filedN, 1);
       expect(boxesOf(h), 1);
     });
 
