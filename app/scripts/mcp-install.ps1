@@ -1077,7 +1077,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         Step '5c'
         # The old copy's hold is released; the new one, never released since it
         # was hashed and probed, is the copy at the name.
-        $script:leakedOld = $ctx.G
+        $oldG = $ctx.G
         $ctx.G = $n
         $n = $null
         $ctx.Verified = $true
@@ -1118,6 +1118,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     # I7. The lock is deleted through its handle; every hold the caller does
     # not keep is released.
     if ($n) { $n.Dispose() }
+    if ($oldG) { $oldG.Dispose() }
     if ($ctx.G) { $ctx.G.Dispose() }
     if ($ownSource) { $ownSource.Dispose() }
     if ($lock) { if ((Remove-McpHold $lock) -ne 0) { $lock.Dispose() } }
