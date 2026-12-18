@@ -1517,6 +1517,55 @@ void main() {
       expect(said, contains('1 box is'));
     });
 
+    test('a recorded version that itself records a version with a missing file names that file', () async {
+      final nb = make(pick: () async => dest.path);
+      await nb.load();
+      final a = nb.currentId!;
+      await attach(nb);
+      final id = nb.current!.page.nodes.whereType<BoxRecord>().single.id;
+      // The inner version's file never arrived: made through the store, then gone.
+      final innerBytes = Uint8List.fromList(utf8.encode('the inner version\'s file'));
+      final innerHash = contentHash(innerBytes);
+      final (data, size) = (await const FileModule().createFromFile(
+        IncomingFile('c.txt', innerBytes),
+        nb.attachments!,
+      ))!;
+      const codec = FileCodec();
+      final inner = commitBox(createBox(codec, Bounds(10, 10, size.width, size.height)), codec, data).withId(id);
+      File('${assets(pages, a).path}/$innerHash.txt').deleteSync();
+      // The outer version's own file is present; it records the inner one.
+      final outer = BoxRecord.tryRead(RawObject.parse((await otherFileVersion(nb, id)).text), await otherFileVersion(nb, id))!
+          .withConflict(BoxConflict.other(node: inner.toRaw(), at: 6));
+      recordVersion(nb, outer.toRaw());
+      await nb.flush();
+      final said = await nb.saveCopyElsewhere();
+      expect(said, startsWith('Saved a copy to ${dest.path}, but '));
+      expect(said, contains('$innerHash.txt'));
+      expect(said, contains('not copied'));
+    });
+
+    test('a box with an unreadable recorded conflict entry is counted as not checked', () async {
+      final nb = make(pick: () async => dest.path);
+      await nb.load();
+      await nb.addStandaloneFolder(extra.path);
+      final a = await nb.createPage(folderPath: extra.path);
+      await nb.open(a);
+      await attach(nb);
+      // An entry a newer format wrote: the `conflicts` getter does not return it.
+      final c = nb.current!;
+      final mine = c.page.nodes.whereType<BoxRecord>().single;
+      final text = mine.toRaw().text.replaceFirst('"noted":{', '"noted":{"conflicts":[{"future":true}],');
+      final box = BoxRecord.tryRead(RawObject.parse(text), RawJson.trusted(text))!;
+      expect(box.hasRecordedConflicts, isTrue);
+      c.applyExternal(c.page.replaceNode(box));
+      await nb.flush();
+      extra.deleteSync(recursive: true);
+      await nb.checkFolders();
+      final said = await nb.saveCopyElsewhere();
+      expect(said, contains("attachments folder wasn't available"));
+      expect(said, contains('1 box is'));
+    });
+
     test('a switched-off box type with no attachments folder at all is not a warning', () async {
       final nb = make(pick: () async => dest.path);
       await nb.load();
