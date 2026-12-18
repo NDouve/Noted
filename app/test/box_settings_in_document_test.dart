@@ -78,18 +78,45 @@ class _CountingAiModule extends BoxModule<AiBoxData> {
   Widget buildView(BuildContext context, BoxContext<AiBoxData> box) => const SizedBox();
 }
 
+// A page store whose next read (a load or a text read) waits for [hold].
+class _HoldStore extends PageStore {
+  _HoldStore(super.directory);
+
+  Completer<void>? hold;
+
+  Future<void> _gate() async {
+    final h = hold;
+    if (h == null) return;
+    hold = null;
+    await h.future;
+  }
+
+  @override
+  Future<NotedPage> load(String pageId) async {
+    await _gate();
+    return super.load(pageId);
+  }
+
+  @override
+  Future<String> readText(String pageId) async {
+    await _gate();
+    return super.readText(pageId);
+  }
+}
+
 class _Machine {
-  _Machine(this.data, this.pages, {this.countDecodes = false});
+  _Machine(this.data, this.pages, {this.countDecodes = false, this.store});
 
   final Directory data;
   final Directory pages;
+  final PageStore? store;
 
   /// With [countDecodes], the AI box's codec counts its decodes in [decodes].
   final bool countDecodes;
   int decodes = 0;
   late final AiAccessService service = AiAccessService(dataFolder: data);
   late final Notebook nb = Notebook(
-    PageStore(pages),
+    store ?? PageStore(pages),
     countDecodes
         ? (ModuleRegistry()
             ..register(const NoteModule(), alwaysOn: true, isDefault: true)
@@ -825,6 +852,39 @@ void main() {
     );
     expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
     expect(' found'.allMatches((readPage(File('${pages.path}/$target.canvas').readAsStringSync()).node('aibox')! as BoxRecord).snapshotText), hasLength(1));
+  });
+
+  // Codex 2026-12-17 R-3: a conditional write's saved-page verification of its
+  // code is slow; an unconditional write with the same code arrives meanwhile.
+  // The earlier write takes its place in line first, so it is not stale.
+  test('a conditional write whose saved-page verification is slow is applied before the later write with the same code', () async {
+    final store = _HoldStore(pages);
+    final a = _Machine(await Directory('${root.path}/a').create(), pages, store: store);
+    machines.add(a);
+    await a.start();
+    final id = await withBox(a);
+    final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+    expect((await a.write(code, content: 'warm up')).ok, isTrue, reason: 'the connection is approved once');
+    await a.nb.flush();
+    final file = File('${pages.path}/$id.canvas');
+    final read = boxContentRevision((readPage(file.readAsStringSync()).node('aibox')! as BoxRecord).data!.decode());
+    final hold = Completer<void>();
+    store.hold = hold;
+    final first = a.nb.handleAiLink(
+      AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: ' first', expectRevision: read),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(store.hold, isNull, reason: 'the verification is reading the saved page');
+    final second = a.write(code, content: ' second');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    hold.complete();
+    final r1 = await first;
+    final r2 = await second;
+    expect(r1.ok, isTrue, reason: r1 is AiLinkError ? r1.message : '');
+    expect(r2.ok, isTrue, reason: r2 is AiLinkError ? r2.message : '');
+    final text = (readPage(file.readAsStringSync()).node('aibox')! as BoxRecord).snapshotText;
+    expect(text.indexOf(' first'), greaterThanOrEqualTo(0), reason: text);
+    expect(text.indexOf(' first'), lessThan(text.indexOf(' second')), reason: text);
   });
 
   // Test 1a: the saved file says Ask and the screen does not (another computer

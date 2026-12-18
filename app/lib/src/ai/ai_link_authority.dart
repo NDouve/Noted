@@ -567,6 +567,12 @@ class _BoxTicket {
   bool asking = false;
 }
 
+// The place a conditional write reserved on arrival, until the write uses or
+// gives it back.
+class _Reserved {
+  _BoxTicket? ticket;
+}
+
 // A write of a code that isn't approved yet, in the order it arrived. Its
 // ticket is given when the code is allowed.
 class _Waiting {
@@ -705,6 +711,25 @@ class AiLinkAuthority {
   /// Answers [request]. [clientOpen] says whether the client is still
   /// connected; a write is not applied once it isn't.
   Future<AiLinkResponse> handle(AiLinkRequest request, {bool Function()? clientOpen}) async {
+    // A write that names `expect_revision` has its code verified on the saved
+    // pages, which is slow: its place in line for its box is reserved on arrival,
+    // before that read, so a later write with the same code does not pass it. A
+    // reservation not used (the code is refused, or isn't approved yet) is given
+    // back; the places behind it still wait for the ones ahead.
+    final reserved = _Reserved();
+    if (request is AiLinkWriteBox && request.expectRevision != null) {
+      final id = parseAiToken(request.code)?.id;
+      if (id != null) reserved.ticket = _take(request.box, id);
+    }
+    try {
+      return await _handle(request, clientOpen, reserved);
+    } finally {
+      final t = reserved.ticket;
+      if (t != null && request is AiLinkWriteBox) _release(request.box, t);
+    }
+  }
+
+  Future<AiLinkResponse> _handle(AiLinkRequest request, bool Function()? clientOpen, _Reserved reserved) async {
     if (request is AiLinkMalformed) {
       return AiLinkResponse.error(AiLinkCode.badRequest, request.message);
     }
@@ -742,9 +767,14 @@ class AiLinkAuthority {
     _BoxTicket? ticket;
     _Waiting? waiting;
     if (request is AiLinkWriteBox) {
+      final early = reserved.ticket;
+      reserved.ticket = null;
       if (code.isApproved) {
-        ticket = _take(request.box, code.id);
+        ticket = early ?? _take(request.box, code.id);
       } else {
+        // Not approved: it takes its places when it is allowed (the reservation
+        // would hold the writes behind it while the question is open).
+        if (early != null) _release(request.box, early);
         waiting = _Waiting(request.box);
         (_approvalOrder[code.id] ??= []).add(waiting);
       }
