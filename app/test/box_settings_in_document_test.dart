@@ -18,6 +18,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 // Box codes and Writer settings in the AI box's own record (0239; design
 // 2026-11-09-settings-in-document, revision 2): issuing, revoking and changing
@@ -873,9 +874,10 @@ void main() {
     final first = a.nb.handleAiLink(
       AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: AiLinkMode.append, content: ' first', expectRevision: read),
     );
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await realIoUntil(() => store.hold == null, 'the verification to read the saved page');
     expect(store.hold, isNull, reason: 'the verification is reading the saved page');
     final second = a.write(code, content: ' second');
+    // no-fixed-wait: the second write takes its place in line unseen; the test fails if it were first
     await Future<void>.delayed(const Duration(milliseconds: 50));
     hold.complete();
     final r1 = await first;
