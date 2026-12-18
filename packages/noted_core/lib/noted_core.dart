@@ -41,6 +41,8 @@ export 'src/format/flow/flow_text.dart';
 export 'src/format/flow/flow_tracker.dart';
 export 'src/format/flow/flow_tree.dart';
 export 'src/format/export_links.dart';
+export 'src/format/inbox_file.dart';
+export 'src/format/inbox_state.dart';
 export 'src/format/noted_link.dart';
 export 'src/format/note_blocks_build.dart';
 export 'src/format/note_html.dart';
