@@ -972,7 +972,6 @@ class StewardEntryCard extends StatelessWidget {
         ?.toLocal();
     final source = '${entry.json['source'] ?? ''}';
     final commitment = '${entry.json['commitment'] ?? ''}';
-    final deferred = !entry.isOpenAt(DateTime.now());
     final route = entry.route;
     final isDelete = entry.type == 'delete_request';
     return Padding(
@@ -998,11 +997,6 @@ class StewardEntryCard extends StatelessWidget {
                   if (commitment.isNotEmpty)
                     Chip(
                       label: Text(commitment),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  if (deferred)
-                    Chip(
-                      label: const Text('Deferred'),
                       visualDensity: VisualDensity.compact,
                     ),
                 ],
