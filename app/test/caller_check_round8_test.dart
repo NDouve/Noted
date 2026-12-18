@@ -275,6 +275,9 @@ void main() {
     Notebook.forceCopyMoveForTest = false;
     expect(File('${pages.path}/$a.canvas').existsSync(), isFalse, reason: 'the parent was deleted');
     expect(deleted, isNotNull, reason: 'the delete left before the parent had an Undo record');
+    final owed = nb.assetsOwedAtExit.where((o) => o.path.startsWith(extra.path)).toList();
+    expect(owed, hasLength(1), reason: 'the child\'s refused folder is owed and named at quit');
+    expect(File('${owed.single.path}/c.txt').existsSync(), isTrue, reason: 'the owed folder is never deleted');
     registerCoordinator(real, _PassThrough());
     await nb.undoDelete(deleted!);
     expect(File('${pages.path}/$a.canvas').existsSync(), isTrue, reason: 'the parent is back');
@@ -296,6 +299,9 @@ void main() {
     }
     debugSweepExists = null;
     expect(File('${pages.path}/$a.canvas').existsSync(), isTrue, reason: 'Undo aborted before the parent was written back');
+    expect(nb.isHeldDelete(deleted), isTrue, reason: 'the child is not restored, so the delete stays held');
+    final kept = extra.listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('c.txt'));
+    expect(kept, isNotEmpty, reason: 'the child\'s set-aside attachments still exist');
   });
 
   test('V-1: a busy Save a copy before the page is published names the copy it kept', () async {
