@@ -690,8 +690,96 @@ void main() {
       expect(survives(disk, bV), isFalse, reason: 'B was settled');
     });
 
+    // B1c: the placed copy is saved, then the process restarts: the page state
+    // (carriers, madeHere) is gone, but C was already required by the save before it.
+    test('B1c: Place both C, edit twice, save, restart, Keep B: carriers are gone, C stays required', () async {
+      await start();
+      final cV = noteBox('theirs C', at: const Bounds(10, 900, 200, 40));
+      final bV = noteBox('theirs B', at: const Bounds(10, 1000, 200, 40));
+      final preMerge = await mergedWith([
+        BoxConflict.other(node: cV.toRaw(), at: 1),
+        BoxConflict.other(node: bV.toRaw(), at: 2),
+      ]);
+      var c = nb.current!;
+      c.resolveKeepBoth(baseBox.id, conflict: recorded(c, cV));
+      final x = c.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != baseBox.id);
+      final codec = modules.codecs.codecFor('noted.note')!;
+      c.commit(x.id, codec.decode(doc('X edit 1'), 1));
+      c.commit(x.id, codec.decode(doc('X edit 2'), 1));
+      await nb.flush();
+      nb.dispose(); // the restart
+      nb = make(PageStore(dir));
+      await nb.load();
+      if (nb.currentId != id) await nb.open(id);
+      c = nb.current!;
+      expect(c.carriers, isEmpty, reason: 'the page state is not kept over a restart (register T3-1)');
+      expect(c.madeHere, isEmpty);
+      c.resolveKeepMine(baseBox.id, conflict: recorded(c, bV));
+      await nb.flush();
+      await nb.createPage();
+      File(originalPath()).writeAsStringSync(preMerge);
+      await nb.recheckConsumedCopiesForTest();
+      await nb.recheckConsumedCopiesForTest();
+      final disk = read(originalPath());
+      expect((await entries()).isNotEmpty || survives(disk, cV), isTrue, reason: 'C is required: the placed copy is gone with the revert');
+      expect(survives(disk, bV), isFalse, reason: 'B was settled');
+    });
+
+    // Rule 9 (DR3 R-1): a placed version is a requirement of its own, also when the
+    // original box it was placed from is deleted; the revert takes the placed box away.
+    test('rule 9: Place both B, delete the original, sync restores it: B is recorded again', () async {
+      await start();
+      final bV = noteBox('theirs B', at: const Bounds(10, 900, 200, 40));
+      final preMerge = await mergedWith([BoxConflict.other(node: bV.toRaw(), at: 1)]);
+      final c = nb.current!;
+      c.resolveKeepBoth(baseBox.id, conflict: recorded(c, bV));
+      c.delete(baseBox.id);
+      await nb.flush();
+      await nb.createPage();
+      File(originalPath()).writeAsStringSync(preMerge);
+      await nb.recheckConsumedCopiesForTest();
+      await nb.recheckConsumedCopiesForTest();
+      expect(survives(read(originalPath()), bV), isTrue, reason: 'the placed B is on the page or recorded');
+    });
+
+    // DR2 R-2: A records D, and B and C; C records D. Place both D, Keep A against
+    // C and then against B, saving each; the placed D is gone with the revert.
+    test('DR2 R-2: B and C are settled as versions; D, nested in C, stays required and is recorded on A', () async {
+      await start();
+      final dV = noteBox('theirs D', at: const Bounds(10, 900, 200, 40));
+      final cV = noteBox('theirs C', at: const Bounds(10, 950, 200, 40)).withConflicts([BoxConflict.other(node: dV.toRaw(), at: 1)]);
+      final bV = noteBox('theirs B', at: const Bounds(10, 1000, 200, 40));
+      final preMerge = await mergedWith([
+        BoxConflict.other(node: dV.toRaw(), at: 1),
+        BoxConflict.other(node: cV.toRaw(), at: 2),
+        BoxConflict.other(node: bV.toRaw(), at: 3),
+      ]);
+      final c = nb.current!;
+      c.resolveKeepBoth(baseBox.id, conflict: recorded(c, dV)); // the placed D is a box of its own
+      await nb.flush();
+      c.resolveKeepMine(baseBox.id, conflict: recorded(c, cV)); // C is settled; D nested in it is not
+      await nb.flush();
+      c.resolveKeepMine(baseBox.id, conflict: recorded(c, bV));
+      await nb.flush();
+      await nb.createPage();
+      File(originalPath()).writeAsStringSync(preMerge); // sync restores the bare A: the placed D is gone
+      await nb.recheckConsumedCopiesForTest();
+      await nb.recheckConsumedCopiesForTest();
+      final disk = read(originalPath());
+      expect((await entries()).isNotEmpty || survives(disk, dV), isTrue, reason: 'D is on the page or recorded: it stays required');
+      expect(survives(disk, bV), isFalse, reason: 'B was settled');
+      expect(
+        conflictEntries(disk.node(baseBox.id)! as BoxRecord).any((e) => e.text.contains(cV.toRaw().text)),
+        isFalse,
+        reason: 'C was settled as a version, only its descendant D comes back',
+      );
+    });
+
     // R-1: the merged box records C and B, and B records C; Place both C, Keep B.
-    test('R-1 (run-diff-7): a settled parent keeps its nested alternative across a revert and a re-check', () async {
+    // guard: no mutation of heldVersion turns this red, because the redo merges the
+    // whole copy again and C comes back with it; the red is carried by the core
+    // tests `heldVersion over a page` R-1 and `conflict_copy_test` R-1 (redo).
+    test('guard: R-1 (run-diff-7): a settled parent keeps its nested alternative across a revert and a re-check', () async {
       // The page opens from the copy, whose box is B, recording C; the original's is A
       // (another box's version at B's id, not edited from B), so A is shown and B recorded.
       late BoxRecord cV;
@@ -726,7 +814,8 @@ void main() {
     });
 
     // N3: the same with an element that doesn't read, and no revert.
-    test('N3: an unreadable nested alternative held on disk: the entry retires, nothing is said to be older', () async {
+    // guard: the red is carried by the core test `heldVersion over a page` N3.
+    test('guard: N3: an unreadable nested alternative held on disk: the entry retires, nothing is said to be older', () async {
       await start();
       const future = '{"future":true}';
       final bNode = withConflictEntries(noteBox('theirs B').withId(baseBox.id), [RawJson.trusted(future)]);

@@ -18270,6 +18270,32 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final carriedBack = <String, List<BoxConflict>>{};
     final cleared = <String>{};
     final mineBoxes = [for (final n in mine.nodes) if (n is BoxRecord) n];
+    // Whether a box of mine other than [selfId]'s own carries the recorded version
+    // [k]: heldVersion with use carry (a Place-both copy however often edited, a
+    // box of the record's version, a box of unknown origin of its type; never a box
+    // made this session that is none of these). The user's own box counts only as
+    // the exact version.
+    bool carriedByMine(String selfId, BoxConflict k) {
+      final x = readRecorded(k);
+      if (x == null) return false;
+      for (final box in mineBoxes) {
+        if (box.id == selfId) {
+          if (versionOf(box, x) == Held.same) return true;
+          continue;
+        }
+        final h = heldVersion(
+          [Want(x)],
+          [box],
+          use: HeldUse.carry,
+          carriers: carry.carriers,
+          madeHere: carry.madeHere,
+          fileIds: fileIds,
+        );
+        if (h.single.held != Held.none) return true;
+      }
+      return false;
+    }
+
     for (final n in mineBoxes) {
       final b = baseBoxes[n.id];
       if (b == null) continue;
@@ -18286,39 +18312,37 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // however often edited, a box of the record's version, a box of unknown
       // origin of its type; never a box made this session that is none of these).
       final mineEntries = conflictEntries(n);
-      bool carried(BoxConflict k) {
-        final x = readRecorded(k);
-        if (x == null) return false;
-        for (final box in mineBoxes) {
-          if (box.id == n.id) {
-            if (versionOf(box, x) == Held.same) return true;
-            continue;
-          }
-          final h = heldVersion(
-            [Want(x)],
-            [box],
-            use: HeldUse.carry,
-            carriers: carry.carriers,
-            madeHere: carry.madeHere,
-            fileIds: fileIds,
-          );
-          if (h.single.held != Held.none) return true;
-        }
-        return false;
-      }
-
       settled[n.id] = [];
       carriedBack[n.id] = [];
       for (final e in conflictEntries(b)) {
         final k = BoxConflict.tryRead(e);
         if (k == null || mineEntries.contains(e)) continue;
-        (carried(k) ? carriedBack : settled)[n.id]!.add(k);
+        (carriedByMine(n.id, k) ? carriedBack : settled)[n.id]!.add(k);
       }
+    }
+    // A box the user deleted whose recorded versions a box of mine carries (Place
+    // both, then the original deleted): the placed version is a requirement of its
+    // own (design rule 9), so the box is not "touched" (its alternatives would drop
+    // out with it) but settled as a version, with every record it doesn't carry.
+    final placed = <String, List<BoxConflict>>{};
+    for (final id in ids) {
+      final b = baseBoxes[id];
+      if (b == null) continue;
+      final records = [
+        for (final e in conflictEntries(b)) ?BoxConflict.tryRead(e),
+      ];
+      if (!records.any((k) => carriedByMine(id, k))) continue;
+      placed[id] = [
+        BoxConflict.other(node: b.toRaw(), at: 0),
+        for (final k in records)
+          if (!carriedByMine(id, k)) k,
+      ];
     }
     final ai = mine.meta.rawAiAccess;
     return (
       kept: kept,
-      deleted: ids,
+      deleted: ids.difference(placed.keys.toSet()),
+      placed: placed,
       settled: settled,
       carriedBack: carriedBack,
       cleared: cleared,
@@ -18332,6 +18356,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     m.touched
       ..removeAll(o.kept)
       ..addAll(o.deleted);
+    for (final p in o.placed.entries) {
+      m.touched.remove(p.key);
+      (m.resolved[p.key] ??= {}).addAll(p.value);
+    }
     for (final n in o.mineBoxes) {
       final r = m.resolved[n.id];
       if (r != null) {
@@ -26267,6 +26295,7 @@ class _OwnCopyRun {
 typedef _OwnEdits = ({
   Set<String> kept,
   Set<String> deleted,
+  Map<String, List<BoxConflict>> placed,
   Map<String, List<BoxConflict>> settled,
   Map<String, List<BoxConflict>> carriedBack,
   Set<String> cleared,

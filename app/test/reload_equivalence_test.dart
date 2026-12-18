@@ -803,6 +803,15 @@ class _MPage {
   /// record must hold. The box's own text is the model's, this device's.
   final Map<String, String> conflicts = {};
 
+  /// Raw expectations of boxes whose `conflicts` field holds several records, or
+  /// one that doesn't read, or that carry a seal (design t3-held-version, the
+  /// `conflict:nestedRevert` steps): the box id to the records its raw field must
+  /// hold in order and its raw seal text. Wins over [conflicts] for the box.
+  final Map<String, _RawWant> raw = {};
+
+  /// Nodes that are not boxes and stay on the page byte for byte: id to raw text.
+  final Map<String, String> foreign = {};
+
   /// The ids of boxes in their expected relative order (bottom first), set by
   /// a layer step. Empty until one runs. A box that is gone is skipped and a
   /// box that isn't listed (one added since) has no expected place.
@@ -845,6 +854,19 @@ String _textOf(BoxRecord b) {
 /// What the model keeps of a note box: its text and its bounds.
 typedef _BoxVal = ({String text, Bounds bounds});
 
+/// What a raw check expects of a box: its `conflicts` elements in order (see
+/// [_recordKey]) and its raw `seal` text, or null for none.
+typedef _RawWant = ({List<String> records, String? seal});
+
+/// An element of a box's raw `conflicts` as the model keeps it: the text of the
+/// recorded note when it reads, else the element's own bytes.
+String _recordKey(RawJson e) {
+  final k = BoxConflict.tryRead(e);
+  final node = k?.node;
+  final rec = node == null ? null : BoxRecord.tryRead(RawObject.parse(node.text), node);
+  return rec == null ? e.text : _textOf(rec);
+}
+
 _BoxVal _val(BoxRecord b) => (text: _textOf(b), bounds: b.bounds);
 
 /// Every page also holds one box of a type no module registers (invariant 2).
@@ -868,12 +890,27 @@ BoxRecord _opaqueBox() => BoxRecord.create(
 /// The note boxes of [page] as id to text and bounds. Fails on anything that
 /// is not a note box, on a conflicted box, and unless the page holds exactly
 /// one unregistered box with its data and bounds as they were made.
-Map<String, _BoxVal> _boxesOf(NotedPage page, String where, {Map<String, String> conflicts = const {}}) {
+Map<String, _BoxVal> _boxesOf(
+  NotedPage page,
+  String where, {
+  Map<String, String> conflicts = const {},
+  Map<String, _RawWant> raw = const {},
+  Map<String, String> foreign = const {},
+}) {
   final out = <String, _BoxVal>{};
   var opaque = 0;
   for (final n in page.nodes) {
-    if (n is! BoxRecord) fail('$where: a node that is not a box: ${n.id}');
-    if (n.isConflicted) {
+    if (n is! BoxRecord) {
+      final want = foreign[n.id];
+      if (want == null) fail('$where: a node that is not a box: ${n.id}');
+      expect(n.toRaw().text, want, reason: '$where: the foreign node ${n.id} is byte for byte as it was');
+      continue;
+    }
+    final rw = raw[n.id];
+    if (rw != null) {
+      expect([for (final e in conflictEntries(n)) _recordKey(e)], rw.records, reason: '$where: the raw conflicts of ${n.id}, in order');
+      expect(n.noted['seal']?.text, rw.seal, reason: '$where: the raw seal of ${n.id}');
+    } else if (n.isConflicted) {
       final want = conflicts[n.id];
       if (want == null) fail('$where: box ${n.id} is conflicted (${_textOf(n)})');
       expect(n.conflicts, hasLength(1), reason: '$where: exactly one record in ${n.id}');
@@ -1281,6 +1318,9 @@ class _Run {
     // A merged copy's page gets back a version the held rule must tell from the
     // copy's (own generator, after the others).
     if (_jrng.nextInt(100) < 15) await _heldVersionStep(n);
+    // A merged copy's page gets back a version with less than the copy had, with
+    // alternatives that nest or don't read (own generator, after the others).
+    if (_qrng.nextInt(100) < 15) await _nestedRevertStep(n);
   }
 
   /// The step `merge:originalHoldsOtherPage` after step [n] (run 2026-12-04-01,
@@ -4774,6 +4814,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
   late final Random _xrng = Random(seed * 53 + 29); // the scripted move and delete kinds (_xStep)
   late final Random _wrng = Random(seed * 79 + 31); // which copies meet an original that holds another page (_swappedOriginalStep)
   late final Random _mrng = Random(seed * 67 + 43); // which merged copies are followed by a delete and the end of the app (_deletedCopyStep)
+  late final Random _qrng = Random(seed * 89 + 53); // which merged copies meet a page that holds less than they did (_nestedRevertStep)
   late final Random _jrng = Random(seed * 83 + 47); // which merged copies get a version back that the held rule must tell apart (_heldVersionStep)
   final Set<(String, String)> _extra = {}; // other names the scripted kinds leave in a place (place, name)
   int _xCounter = 0;
@@ -5664,7 +5705,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
         _expectFolderFiles('$where: the attachments of ${_short(id)} left in ${l.key}', _assetsPath(id, l.key), l.value);
       }
       expect(
-        _boxesOf(page, '$where: ${_short(id)} on disk', conflicts: m.conflicts),
+        _boxesOf(page, '$where: ${_short(id)} on disk', conflicts: m.conflicts, raw: m.raw, foreign: m.foreign),
         m.boxes,
         reason: '$where: boxes of page ${_short(id)} in ${m.loc}',
       );
@@ -5701,7 +5742,11 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     final c = nb.current;
     if (c != null && model.containsKey(c.page.id)) {
       final m = model[c.page.id]!;
-      expect(_boxesOf(c.page, '$where: the open page', conflicts: m.conflicts), m.boxes, reason: '$where: the open page');
+      expect(
+        _boxesOf(c.page, '$where: the open page', conflicts: m.conflicts, raw: m.raw, foreign: m.foreign),
+        m.boxes,
+        reason: '$where: the open page',
+      );
       _expectBoxTypes(c.page, m, '$where: the open page');
       expect(m.orderIn(c.page), m.wantOrder, reason: '$where: stacking order of the open page');
     }
@@ -5740,10 +5785,17 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
         await other.open(e.key);
         // A page kept in both places is the one of the two files a scan lists first:
         // a fresh notebook may show the kept original instead of the copy.
-        final shown = _boxesOf(other.current!.page, '$where: fresh ${_short(e.key)}', conflicts: e.value.conflicts);
+        final shown = _boxesOf(
+          other.current!.page,
+          '$where: fresh ${_short(e.key)}',
+          conflicts: e.value.conflicts,
+          raw: e.value.raw,
+          foreign: e.value.foreign,
+        );
         final kept = [
           for (final d in _dups)
-            if (d.id == e.key) _boxesOf(readPage(d.text), '$where: the kept original of ${_short(e.key)}', conflicts: e.value.conflicts),
+            if (d.id == e.key)
+              _boxesOf(readPage(d.text), '$where: the kept original of ${_short(e.key)}', conflicts: e.value.conflicts, raw: e.value.raw, foreign: e.value.foreign),
         ];
         expect(
           shown,
@@ -7634,6 +7686,417 @@ extension _PreviewReturnSteps on _Run {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The nested revert steps (run 2026-12-18-01, task 3; design t3-held-version §6)
+//
+// `conflict:nestedRevert/*` (drawn by `_qrng`, after the other steps). A merged
+// copy's page gets back a version that holds less than the copy did, and the
+// held rule has to tell what the user settled from what is still required, with
+// alternatives that nest and one that does not read. Each variant raises a page
+// with the boxes it needs, checks the raw `seal` and the raw `conflicts` of the
+// affected boxes while the page is open (`_MPage.raw`, `_MPage.foreign`), runs
+// `verify(fresh: true)`, and drops its boxes again, so later steps see the model
+// they expect. The re-check that retires the entry is asserted by itself
+// (`_expectRetired`), apart from the live and fresh comparison.
+//
+// Mutation rows (made one at a time, run over the 48 seeds; the seeds that fail are
+// the seeds that draw the variants named, so the counts are above zero and equal):
+//
+// N1. "R7 drops resolved alternatives" (`held_version.dart`: a want with `resolved`
+//     returns `same` whatever its unheld alternatives are): the 24 seeds that draw
+//     `a`, `reRecordKeep` or `placeDeleteRevert` fail, and only those.
+// N2. "R5 reads the getter" (`conflict_copy.dart`: the box-to-box union reads the
+//     filtering `conflicts` getter, so an element that doesn't read is lost): the 14
+//     seeds that draw `b` fail, and only those.
+// N3. "R8 claims before completeness" (`held_version.dart`: a candidate is claimed
+//     before it is tested whole): the 19 seeds that draw `compete` or `deepSettled`
+//     fail, and only those.
+// N4. The three-way choice of `page_merge.dart` always unions the conflicts of the
+//     two sides (the settlement of the side that changed it no longer wins): the 9
+//     seeds that draw `keepThenMove` fail, and only those.
+// N5. Rule 9 off (`notebook.dart`: a deleted box whose record a placed box carries is
+//     "touched" again, not settled as a version): `placeDeleteRevert` fails (measured
+//     with `RELOAD_NR=4` on seed 2: "the placed B is on the page or recorded on a box").
+//
+// A variant's seeds: `RELOAD_NR=<n>` forces variant n (see [_nestedKinds]).
+
+const int _nestedForce = int.fromEnvironment('RELOAD_NR', defaultValue: -1);
+
+const _nestedKinds = [
+  'conflict:nestedRevert/a',
+  'conflict:nestedRevert/b',
+  'conflict:nestedRevert/compete',
+  'conflict:nestedRevert/deepSettled',
+  'conflict:nestedRevert/placeDeleteRevert',
+  'conflict:nestedRevert/keepThenMove',
+  'conflict:nestedRevert/reRecordKeep',
+];
+
+extension _NestedRevertSteps on _Run {
+  Future<void> _nestedRevertStep(int n) async {
+    if (model.length < 2) return;
+    final variant = _nestedForce >= 0 ? _nestedForce : _qrng.nextInt(_nestedKinds.length);
+    final ids = model.keys.toList();
+    final id = ids[_qrng.nextInt(ids.length)];
+    final kind = _nestedKinds[variant];
+    final m = model[id]!;
+    trace.add('$kind on ${_short(id)} in ${m.loc}');
+    _kind = kind;
+    if (const bool.fromEnvironment('RELOAD_NR_TRACE')) debugPrint('nestedRevert: seed $seed draws $kind');
+    final away = ids.firstWhere((i) => i != id);
+    await nb.open(away);
+    await nb.flush();
+    final mine = <String>[]; // the nodes this step put on page [id]: dropped at the end
+    String copyName() => '${dirs[m.loc]!.path}$sep$id-DESKTOP-${++_copyCounter}.canvas';
+
+    BoxConflict recOf(BoxRecord b, String text) => b.conflicts.firstWhere((k) {
+      final node = k.node;
+      final r = node == null ? null : BoxRecord.tryRead(RawObject.parse(node.text), node);
+      return r != null && _textOf(r) == text;
+    }, orElse: () => fail('seed $seed: $kind: the box ${b.id} records no version "$text" (${b.conflicts.map((k) => k.node?.text.length)})'));
+
+    BoxConflict recFor(BoxRecord v, int at) => BoxConflict.other(node: v.toRaw(), at: at);
+
+    // The page takes [b] in, as a sync client would deliver it.
+    Future<void> addBox(BoxRecord b) async {
+      await _externalWrite(id, _disk(id).insertNode(b));
+      await nb.checkFile(_pathOf(id));
+      m.boxes[b.id] = _val(b);
+      mine.add(b.id);
+    }
+
+    // A conflict copy of page [id] holding [copy] is merged and deleted.
+    Future<void> mergeCopy(NotedPage copy) async {
+      final path = copyName();
+      File(path).writeAsStringSync(writePage(copy));
+      await nb.checkFile(path);
+      expect(File(path).existsSync(), isFalse, reason: 'seed $seed: $kind: the copy is merged and deleted');
+    }
+
+    // The pages of merged copies still waiting for their re-check.
+    List<RecoveryEntry> waiting() => [
+      for (final e in nb.recoveryStoreForTest?.indexEntries ?? const <RecoveryEntry>[])
+        if (e.pageId == id && e.consumed != null) e,
+    ];
+
+    // Retirement on the first re-check, asserted apart from the comparisons.
+    // A revert makes the first re-check merge the copy again: [again] is then true
+    // and the next re-check retires it (no later than that).
+    Future<void> expectRetired(String what, {bool again = false}) async {
+      await _recheckConsumed();
+      if (again && waiting().isNotEmpty) await _recheckConsumed();
+      expect(waiting(), isEmpty, reason: 'seed $seed: $kind: $what: the entry is retired by the ${again ? 'second' : 'first'} re-check at the latest');
+    }
+
+    Future<CanvasController> openPage() async {
+      await nb.open(id);
+      return nb.current!;
+    }
+
+    Future<void> leave() async {
+      await nb.flush();
+      await nb.open(away);
+    }
+
+    // Raw bytes of the file, read apart from the live controller.
+    List<String> onDiskKeys(String boxId) => [for (final e in conflictEntries(_disk(id).node(boxId)! as BoxRecord)) _recordKey(e)];
+
+    BoxRecord sealed(BoxRecord b, int at) => b.withSeal(BoxSeal(rev: b.rev, at: at, by: 'steward'));
+
+    switch (variant) {
+      case 0:
+        {
+          // (a) R-1 with a seal: the merged box records C and B[C]; Place both C, Keep B,
+          // sync restores the page from before the merge; a restart before the first re-check.
+          final cV = _newBox(_text('C'));
+          final a = sealed(_newBox(_text('A')), 5);
+          final cAt = cV.withId(a.id);
+          final bV = _newBox(_text('B')).withId(a.id).withConflicts([recFor(cAt, 1)]);
+          await addBox(a);
+          final before = _disk(id);
+          await mergeCopy(before.replaceNode(bV));
+          final c = await openPage();
+          final shown = c.page.node(a.id)! as BoxRecord;
+          final recC = recOf(shown, _textOf(cAt));
+          final recB = recOf(shown, _textOf(bV));
+          c.resolveKeepBoth(a.id, conflict: recC);
+          await nb.flush();
+          c.resolveKeepMine(a.id, conflict: recB);
+          await leave();
+          _externalWriteSync(id, before);
+          final now = _kind;
+          await _opRestart();
+          _kind = now;
+          if (nb.currentId == id) await nb.open(away);
+          await expectRetired('R-1', again: true);
+          // The settled parent B stays settled; C, nested in it, comes back.
+          final sealText = a.noted['seal']?.text;
+          m.raw[a.id] = (records: [_textOf(cAt)], seal: sealText);
+          expect(onDiskKeys(a.id), [_textOf(cAt)], reason: 'seed $seed: $kind: B stays settled while C comes back');
+        }
+      case 1:
+        {
+          // (b) an entry of a box's `conflicts` that doesn't read, with a version merged
+          // in beside it; kept by its bytes over a restart, apart from the live controller.
+          const future = '{"future":true}';
+          final b0 = _newBox(_text('B0'));
+          final box = withConflictEntries(b0, [RawJson.trusted(future)]);
+          await addBox(box);
+          m.raw[box.id] = (records: [future], seal: null);
+          final other = _newBox(_text('B1')).withId(box.id);
+          await mergeCopy(_disk(id).replaceNode(other));
+          final recKey = _textOf(other);
+          expect(onDiskKeys(box.id), [future, recKey], reason: 'seed $seed: $kind: the unreadable entry stays first, the version is added');
+          m.raw[box.id] = (records: [future, recKey], seal: null);
+          await _opRestart();
+          _kind = kind;
+          expect(onDiskKeys(box.id), [future, recKey], reason: 'seed $seed: $kind: the bytes after a restart');
+          final c = await openPage();
+          c.resolveKeepMine(box.id, conflict: recOf(c.page.node(box.id)! as BoxRecord, recKey));
+          await leave();
+          expect(onDiskKeys(box.id), [future], reason: 'seed $seed: $kind: resolving the readable record keeps the unreadable one');
+          m.raw[box.id] = (records: [future], seal: null);
+          await _opRestart();
+          _kind = kind;
+          expect(onDiskKeys(box.id), [future], reason: 'seed $seed: $kind: and after another restart');
+        }
+      case 2:
+        {
+          // R-5 reversed: the original [Y, foreign X] and a copy's X[B]; Y lacks B, so only
+          // the placed Z holds it. One restart before the first re-check; it retires there.
+          final x = _newBox(_text('X'));
+          final bV = _newBox(_text('B')).withId(x.id);
+          final y = x.withId(_newBox(_text('tmp')).id);
+          final foreign = readNode(
+            RawJson.trusted('{"id":"${x.id}","type":"x-future","x":600,"y":600,"width":20,"height":20,"payload":[1,2]}'),
+            fallbackId: x.id,
+          );
+          await _externalWrite(id, _disk(id).insertNode(y).insertNode(foreign));
+          await nb.checkFile(_pathOf(id));
+          m.boxes[y.id] = _val(y);
+          m.foreign[x.id] = foreign.toRaw().text;
+          mine.addAll([y.id, x.id]);
+          final xRec = x.withConflicts([recFor(bV, 1)]);
+          await mergeCopy(_disk(id).removeNode(y.id).replaceNode(xRec)); // the copy has no Y
+          final z = [
+            for (final b in _disk(id).nodes.whereType<BoxRecord>())
+              if (b.id != y.id && b.id != _opaqueId && !m.boxes.containsKey(b.id)) b,
+          ];
+          expect(z, hasLength(1), reason: 'seed $seed: $kind: the copy\'s X is placed beside the foreign node');
+          m.boxes[z.single.id] = _val(z.single);
+          m.raw[z.single.id] = (records: [_textOf(bV)], seal: null);
+          mine.add(z.single.id);
+          // The first re-check retires the entry (no restart first: after one, the first
+          // re-check may still wait); the restart follows, and the comparison is fresh.
+          await expectRetired('R-5 reversed');
+          final now = _kind;
+          await _opRestart();
+          _kind = now;
+          expect(_disk(id).node(y.id), isNotNull, reason: 'seed $seed: $kind: Y is still there, not claimed');
+          expect((_disk(id).node(y.id)! as BoxRecord).isConflicted, isFalse, reason: 'seed $seed: $kind: Y records nothing');
+          // And once more with the revert (R-2): sync puts the original back after the
+          // merge, so the placed box is gone. Y2 lacks B2, so it must not hold it: B2 is
+          // recorded again on a box of its own.
+          final x2 = _newBox(_text('X2'));
+          final b2 = _newBox(_text('B2')).withId(x2.id);
+          final y2 = x2.withId(_newBox(_text('tmp')).id);
+          final foreign2 = readNode(
+            RawJson.trusted('{"id":"${x2.id}","type":"x-future","x":620,"y":620,"width":20,"height":20,"payload":[3]}'),
+            fallbackId: x2.id,
+          );
+          await _externalWrite(id, _disk(id).insertNode(y2).insertNode(foreign2));
+          await nb.checkFile(_pathOf(id));
+          m.boxes[y2.id] = _val(y2);
+          m.foreign[x2.id] = foreign2.toRaw().text;
+          mine.addAll([y2.id, x2.id]);
+          final before2 = _disk(id);
+          await mergeCopy(before2.removeNode(y2.id).replaceNode(x2.withConflicts([recFor(b2, 1)])));
+          _externalWriteSync(id, before2);
+          final now2 = _kind;
+          await _opRestart();
+          _kind = now2;
+          if (nb.currentId == id) await nb.open(away);
+          await expectRetired('R-2', again: true);
+          final z2 = [
+            for (final b in _disk(id).nodes.whereType<BoxRecord>())
+              if (b.id != _opaqueId && !m.boxes.containsKey(b.id)) b,
+          ];
+          expect(z2, hasLength(1), reason: 'seed $seed: $kind: B2 is placed again beside the foreign node, Y2 did not hold it');
+          expect(_textOf(z2.single), _textOf(x2), reason: 'seed $seed: $kind: the placed box is X2 with B2 recorded');
+          expect([for (final e in conflictEntries(z2.single)) _recordKey(e)], [_textOf(b2)], reason: 'seed $seed: $kind: B2 is recorded on it');
+          m.boxes[z2.single.id] = _val(z2.single);
+          m.raw[z2.single.id] = (records: [_textOf(b2)], seal: null);
+          mine.add(z2.single.id);
+        }
+      case 3:
+        {
+          // DR2 R-2 and "the original C kept": box a records D, C[D] and B; box a2 records C2
+          // and B2. Place both D, Keep a against C and then against B; Keep a2 against B2 only.
+          // Sync restores the page from before the merge: B and C stay settled as versions, D
+          // (nested in C, placed and gone with the revert) comes back on a; C2 comes back on a2.
+          final a = _newBox(_text('A'));
+          final dAt = _newBox(_text('D')).withId(a.id);
+          final cAt = _newBox(_text('C')).withId(a.id).withConflicts([recFor(dAt, 1)]);
+          final bAt = _newBox(_text('B')).withId(a.id);
+          final a2 = _newBox(_text('A2'));
+          final c2 = _newBox(_text('C2')).withId(a2.id);
+          final b2 = _newBox(_text('B2')).withId(a2.id);
+          await addBox(a);
+          await addBox(a2);
+          final before = _disk(id);
+          await mergeCopy(
+            before
+                .replaceNode(a.withConflicts([recFor(dAt, 1), recFor(cAt, 2), recFor(bAt, 3)]))
+                .replaceNode(a2.withConflicts([recFor(c2, 1), recFor(b2, 2)])),
+          );
+          final c = await openPage();
+          BoxRecord box(String boxId) => c.page.node(boxId)! as BoxRecord;
+          c.resolveKeepBoth(a.id, conflict: recOf(box(a.id), _textOf(dAt)));
+          await nb.flush();
+          c.resolveKeepMine(a.id, conflict: recOf(box(a.id), _textOf(cAt)));
+          await nb.flush();
+          c.resolveKeepMine(a.id, conflict: recOf(box(a.id), _textOf(bAt)));
+          c.resolveKeepMine(a2.id, conflict: recOf(box(a2.id), _textOf(b2)));
+          await leave();
+          _externalWriteSync(id, before);
+          final now = _kind;
+          await _opRestart();
+          _kind = now;
+          if (nb.currentId == id) await nb.open(away);
+          await expectRetired('DR2 R-2', again: true);
+          expect(onDiskKeys(a.id), [_textOf(dAt)], reason: 'seed $seed: $kind: B and C stay settled, D comes back');
+          expect(onDiskKeys(a2.id), [_textOf(c2)], reason: 'seed $seed: $kind: the original C2 is kept, B2 stays settled');
+          m.raw[a.id] = (records: [_textOf(dAt)], seal: null);
+          m.raw[a2.id] = (records: [_textOf(c2)], seal: null);
+        }
+      case 4:
+        {
+          // DR3 R-1: Place both B, delete the original, sync restores the original: the
+          // placed B is held or recorded, never lost.
+          final a = _newBox(_text('A'));
+          final bAt = _newBox(_text('B')).withId(a.id);
+          await addBox(a);
+          final before = _disk(id);
+          await mergeCopy(before.replaceNode(a.withConflicts([recFor(bAt, 1)])));
+          final c = await openPage();
+          c.resolveKeepBoth(a.id, conflict: recOf(c.page.node(a.id)! as BoxRecord, _textOf(bAt)));
+          c.delete(a.id);
+          await leave();
+          _externalWriteSync(id, before);
+          final now = _kind;
+          await _opRestart();
+          _kind = now;
+          if (nb.currentId == id) await nb.open(away);
+          await expectRetired('DR3 R-1', again: true);
+          final d = _disk(id);
+          expect(
+            d.nodes.whereType<BoxRecord>().any((b) => _textOf(b) == _textOf(bAt) || conflictEntries(b).any((e) => _recordKey(e) == _textOf(bAt))),
+            isTrue,
+            reason: 'seed $seed: $kind: the placed B is on the page or recorded on a box',
+          );
+          // The model follows what is on the page: B as a box of its own or as a record.
+          for (final nn in d.nodes.whereType<BoxRecord>()) {
+            if (nn.typeId == _opaqueType || (m.boxes.containsKey(nn.id) && !mine.contains(nn.id))) continue;
+            m.boxes[nn.id] = _val(nn);
+            if (!mine.contains(nn.id)) mine.add(nn.id);
+            final keys = [for (final e in conflictEntries(nn)) _recordKey(e)];
+            if (keys.isEmpty) {
+              m.raw.remove(nn.id);
+            } else {
+              m.raw[nn.id] = (records: keys, seal: nn.noted['seal']?.text);
+            }
+          }
+          for (final i in [...mine]) {
+            if (d.node(i) == null) {
+              m.boxes.remove(i);
+              m.raw.remove(i);
+              mine.remove(i);
+            }
+          }
+        }
+      case 5:
+        {
+          // DR3 R-4: Keep this version of A against B, then the other device moves A (its
+          // file still records B): the three-way merge keeps the settlement and takes the move.
+          final a = _newBox(_text('A'));
+          final bAt = _newBox(_text('B')).withId(a.id);
+          await addBox(a);
+          final before = _disk(id);
+          await mergeCopy(before.replaceNode(a.withConflicts([recFor(bAt, 1)])));
+          final withB = _disk(id);
+          final c = await openPage();
+          c.resolveKeepMine(a.id, conflict: recOf(c.page.node(a.id)! as BoxRecord, _textOf(bAt)));
+          // Not saved yet: the file still records B, so the settlement is a change of this side.
+          final moved =Bounds(a.bounds.x + 40, a.bounds.y + 40, a.bounds.width, a.bounds.height);
+          await _externalWrite(id, withB.replaceNode((withB.node(a.id)! as BoxRecord).withBounds(moved)));
+          await nb.checkFile(_pathOf(id));
+          expect(c.page.node(a.id)!.bounds, moved, reason: 'seed $seed: $kind: the other device\'s move is taken');
+          expect(conflictEntries(c.page.node(a.id)! as BoxRecord), isEmpty, reason: 'seed $seed: $kind: the settlement stays');
+          await leave();
+          await expectRetired('DR3 R-4', again: true);
+          expect(onDiskKeys(a.id), isEmpty, reason: 'seed $seed: $kind: B stays settled on disk');
+          m.boxes[a.id] = (text: _textOf(a), bounds: moved);
+          m.raw[a.id] = (records: const [], seal: null);
+        }
+      case 6:
+        {
+          // DR3 R-5 and N5: the redo of variant 0 records C again; the user Keeps it
+          // before the entry retires: it settles at once, no second redo records it again.
+          final cV = _newBox(_text('C'));
+          final a = sealed(_newBox(_text('A')), 5);
+          final cAt = cV.withId(a.id);
+          final bV = _newBox(_text('B')).withId(a.id).withConflicts([recFor(cAt, 1)]);
+          await addBox(a);
+          final before = _disk(id);
+          await mergeCopy(before.replaceNode(bV));
+          var c = await openPage();
+          final shown = c.page.node(a.id)! as BoxRecord;
+          final recC = recOf(shown, _textOf(cAt));
+          final recB = recOf(shown, _textOf(bV));
+          c.resolveKeepBoth(a.id, conflict: recC);
+          await nb.flush();
+          c.resolveKeepMine(a.id, conflict: recB);
+          await leave();
+          _externalWriteSync(id, before);
+          await _recheckConsumed(); // the redo records C again
+          expect(onDiskKeys(a.id), [_textOf(cAt)], reason: 'seed $seed: $kind: C comes back, B stays settled');
+          c = await openPage();
+          c.resolveKeepMine(a.id, conflict: recOf(c.page.node(a.id)! as BoxRecord, _textOf(cAt)));
+          await leave();
+          await expectRetired('N5', again: true);
+          expect(onDiskKeys(a.id), isEmpty, reason: 'seed $seed: $kind: the Keep settled C: nothing is recorded again');
+          m.raw[a.id] = (records: const [], seal: a.noted['seal']?.text);
+        }
+      default:
+        fail('seed $seed: the variant $variant is not built');
+    }
+    trace.add('  ($kind done)');
+    await _settle();
+    await verify('step $n ($kind)', fresh: true);
+    // The boxes this step made are dropped, so the next step finds the model it expects.
+    await nb.open(id);
+    for (final nodeId in mine) {
+      if (!m.foreign.containsKey(nodeId)) nb.current!.delete(nodeId);
+    }
+    await nb.flush();
+    await nb.open(away);
+    // A node that is not a box is taken out the way a sync client would.
+    for (final nodeId in mine) {
+      if (m.foreign.containsKey(nodeId)) {
+        await _externalWrite(id, _disk(id).removeNode(nodeId));
+        await nb.checkFile(_pathOf(id));
+      }
+      m.boxes.remove(nodeId);
+      m.raw.remove(nodeId);
+      m.foreign.remove(nodeId);
+    }
+    await _settle();
+    await verify('step $n ($kind), dropped', fresh: true);
+    kinds.add(kind);
+    _kind = null;
+  }
+}
+
 /// Every kind of step and variant the seeds must reach between them, so a
 /// change to the generator can't quietly stop exercising one.
 const _expectedKinds = {
@@ -7655,6 +8118,9 @@ const _expectedKinds = {
   'conflict:revertedSameRev', 'conflict:revertedSameRevRestart', //
   'conflict:deletedHeldQuit', 'conflict:deletedCrash', //
   'conflict:sealNoRev', 'conflict:revlessSuccessor', 'conflict:placeBothSealedRevert', //
+  'conflict:nestedRevert/a', 'conflict:nestedRevert/b', 'conflict:nestedRevert/compete', //
+  'conflict:nestedRevert/deepSettled', 'conflict:nestedRevert/placeDeleteRevert', //
+  'conflict:nestedRevert/keepThenMove', 'conflict:nestedRevert/reRecordKeep', //
   'merge:foreignSameRev', //
   'move:plain', 'move:pendingEdit', 'move:failDestination',
   'move:syncAtSource', //
