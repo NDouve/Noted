@@ -609,5 +609,35 @@ void main() {
       expect(Directory(absent).existsSync(), isFalse);
       expect([for (final f in files(Directory('${nb.defaultBinderFolderPath}/Work 2'))) last(f.path)], [binderFileName]);
     });
+
+    test('R-5. a folder swapped for a link to another empty folder is refused: nothing is written through the link', () async {
+      final nb = make();
+      await nb.load();
+      final target = Directory('${root.path}/Target')..createSync();
+      var linked = true;
+      nb.binderHook = (point, path) async {
+        if (point != 'made') return;
+        Directory(path).deleteSync();
+        try {
+          Link(path).createSync(target.path);
+        } on FileSystemException {
+          linked = false; // no right to make a link on this machine
+          Directory(path).createSync();
+        }
+      };
+      Object? error;
+      try {
+        await nb.createBinder();
+      } on Object catch (e) {
+        error = e;
+      }
+      if (!linked) {
+        markTestSkipped('links can not be made here');
+        return;
+      }
+      expect(error, isA<NotebookException>());
+      expect(target.listSync(), isEmpty, reason: 'nothing was written through the link');
+      expect(nb.binders, isEmpty);
+    });
   });
 }

@@ -9301,13 +9301,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _removeEmptyNewFolder(String path) async {
     try {
       final dir = Directory(path);
-      if (await dir.exists() && await dir.list(followLinks: false).isEmpty) await removeFolderCoordinated(dir);
+      if (await _isPlainFolder(dir.path) && await dir.list(followLinks: false).isEmpty) await removeFolderCoordinated(dir);
     } on StorageBusy catch (e) {
       debugPrint('The folder is busy; not removing the empty binder folder: ${e.message}');
     } on FileSystemException catch (e) {
       debugPrint('Removing the empty binder folder failed: ${e.message}');
     }
   }
+
+  // Whether [path] is itself a folder, not a link or junction to one: what the
+  // exclusive make (C3) created. A link put there since would send the first
+  // write elsewhere (R-5). Only the type is compared: neither platform gives a
+  // directory identity through dart:io (no inode on Windows, none in FileStat).
+  Future<bool> _isPlainFolder(String path) async =>
+      await FileSystemEntity.type(path, followLinks: false) == FileSystemEntityType.directory;
 
   // C5: publishes the first binder file into the folder [path] this call made
   // (C3), under the folder's lock and outside the check queue. The folder must
@@ -9326,7 +9333,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     );
     final r = await _lockRunUngated(dir, () async {
       try {
-        if (!await dir.exists() || !await dir.list(followLinks: false).isEmpty) return null;
+        if (!await _isPlainFolder(dir.path) || !await dir.list(followLinks: false).isEmpty) return null;
       } on FileSystemException {
         return null;
       }
@@ -10929,7 +10936,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           // C5: the folder this call made must still be there and empty.
           bool empty;
           try {
-            empty = await dir.exists() && await dir.list(followLinks: false).isEmpty;
+            empty = await _isPlainFolder(dir.path) && await dir.list(followLinks: false).isEmpty;
           } on FileSystemException {
             empty = false;
           }
