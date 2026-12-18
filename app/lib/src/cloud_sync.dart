@@ -434,6 +434,10 @@ abstract class CloudSync extends ChangeNotifier with WidgetsBindingObserver {
     } on Object catch (e) {
       debugPrint('$providerName: binder discovery failed: ${e.runtimeType}');
     }
+    if (_disposed) return;
+    // What the round pulled may be inbox entries: each readable binder's inbox
+    // (a pull-only one too) is read again. Read only.
+    await notebook.refreshInboxes();
   }
 
   /// Answers the guard's question: remove the listed pages here too, or keep

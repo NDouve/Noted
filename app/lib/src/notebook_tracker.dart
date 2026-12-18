@@ -383,7 +383,7 @@ extension NotebookTracker on Notebook {
     final at = now().millisecondsSinceEpoch;
     final applied = state?.appliedAt ?? const <String, int>{};
     var hit = false;
-    final res = await _trackerUpdate(s, (onDisk) {
+    final res = await _binderMemberUpdate(s, (onDisk) {
       hit = false;
       final entries = onDisk.trackerProposalEntries;
       if (entries == null) return onDisk;
@@ -656,7 +656,7 @@ extension NotebookTracker on Notebook {
           if (e.record != null) e.record!.id,
     };
     try {
-      final res = await _trackerUpdate(s, (onDisk) {
+      final res = await _binderMemberUpdate(s, (onDisk) {
         final entries = onDisk.trackerProposalEntries;
         if (entries == null) return onDisk;
         final m = mergeTrackerProposals(entries, copies);
@@ -781,7 +781,7 @@ extension NotebookTracker on Notebook {
   /// store's: [BinderUpdated], or [BinderRefused] with its reason (a refusal by
   /// [stillAllowed] is [BinderRefusal.denied], never tried again). The temp
   /// files of the change are removed whatever the result.
-  Future<BinderUpdate> _trackerUpdate(
+  Future<BinderUpdate> _binderMemberUpdate(
     BinderSection s,
     Binder Function(Binder onDisk) apply, {
     bool Function()? stillAllowed,
@@ -935,7 +935,7 @@ extension NotebookTracker on Notebook {
     }
 
     AiLinkCode? denied;
-    final res = await _trackerUpdate(
+    final res = await _binderMemberUpdate(
       section,
       apply,
       filed: delta,
@@ -1010,7 +1010,7 @@ extension NotebookTracker on Notebook {
       for (final e in entries)
         if (e.record != null) e.record!.id,
     };
-    final res = await _trackerUpdate(s, (onDisk) {
+    final res = await _binderMemberUpdate(s, (onDisk) {
       final mine = onDisk.trackerProposalEntries;
       if (mine == null) return onDisk;
       final m = mergeTrackerProposals(mine, [entries]);

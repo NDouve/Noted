@@ -12,6 +12,7 @@ import 'app_commands.dart';
 import 'binder_colors.dart';
 import 'binder_zip/binder_zip_flow.dart';
 import 'icloud_folders.dart' show keepInICloudText;
+import 'inbox_view.dart';
 import 'notebook.dart';
 import 'settings_panel.dart';
 import 'sidebar_geometry.dart';
@@ -269,6 +270,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       firstBinder = false;
       rows.add(_binderHeader(context, b, headerOf[b.path], look));
       if (b.other != null) rows.add(_otherBinderRow(context, b));
+      if (b.available && !b.missing && b.other == null) rows.add(_inboxRow(context, b));
       // A held folder's unsaved edits are kept in recovery: said under its reason.
       final kept = b.hold == null ? 0 : _nb.heldPagesFor(b.path);
       if (kept > 0) rows.add(_keptRow(context, b, kept));
@@ -771,6 +773,26 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
                 child: const Text('Use this binder'),
               ),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // The binder's Inbox row, apart from its page tree.
+  Widget _inboxRow(BuildContext context, BinderSection b) {
+    final m = NotedMetrics.of(context);
+    final count = _nb.inboxCount(b.path);
+    return InkWell(
+      key: ValueKey('binder-inbox-${b.path}'),
+      onTap: () => showInboxPage(context, _nb, b.path),
+      child: Padding(
+        padding: EdgeInsets.only(left: 36, right: m.space3, top: m.space1, bottom: m.space1),
+        child: Row(
+          children: [
+            Icon(Icons.inbox_outlined, size: m.icon, color: Theme.of(context).colorScheme.onSurfaceVariant),
+            SizedBox(width: m.space2),
+            Text(inboxRowLabel(count), style: Theme.of(context).textTheme.bodyMedium),
           ],
         ),
       ),
