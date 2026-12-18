@@ -552,7 +552,8 @@ function Write-DesktopConfig([string]$Path, [string]$Name, [string]$Exe) {
 # the repository's release build. Returns its full path; throws when there is
 # none. $Root is the folder the candidates are relative to (this script's).
 function Find-McpExe([string]$Given, [string]$Root = $PSScriptRoot) {
-  $found = $Given
+  # A relative or bare name is relative to PowerShell's location, not the process's.
+  $found = if ($Given) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Given) } else { $Given }
   if (-not $found) {
     $candidates = @(
       (Join-Path $Root 'noted_mcp.exe'),
@@ -638,6 +639,7 @@ if ($CheckInstalled) {
   $stable = Join-Path $LocalAppData 'Noted\mcp\noted_mcp.exe'
   $beside = Join-Path $PSScriptRoot 'noted_mcp.exe'
   $buildPkg = Join-Path $PSScriptRoot '..\build\package\Noted\noted_mcp.exe'
+  if ($Package) { $Package = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Package) }
   $pkg = if ($Package) { $Package } elseif (Test-Path -LiteralPath $beside) { $beside } else { $buildPkg }
   $bad = @()
   $checkHolds = New-Object Collections.ArrayList

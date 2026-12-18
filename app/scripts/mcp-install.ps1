@@ -45,9 +45,24 @@ function Test-RunnableImage([string]$Path) {
     if ($ok -notcontains [int]$machine) { return @{ Ok = $false; Error = ('the image is for machine 0x{0:X4}, not this OS ({1})' -f $machine, $os) } }
     if ($magic -ne 0x20B) { return @{ Ok = $false; Error = 'not a 64-bit (PE32+) image' } }
     if (($characteristics -band 0x0002) -eq 0 -or ($characteristics -band 0x2000) -ne 0) { return @{ Ok = $false; Error = 'not an executable image' } }
+    # The optional header and the section table lie inside the file, and every
+    # section's raw data too: a copy cut short is refused, not started.
+    $nSections = [BitConverter]::ToUInt16($pe, 6)
+    $optSize = [BitConverter]::ToUInt16($pe, 20)
+    $tableAt = [long]$lfanew + 24 + $optSize
+    if ($optSize -lt 112 -or $nSections -lt 1 -or $nSections -gt 96) { return @{ Ok = $false; Error = 'the PE header is not valid (optional header or section count)' } }
+    if ($tableAt + 40L * $nSections -gt $len) { return @{ Ok = $false; Error = 'the optional header or section table is cut short' } }
+    [void]$fs.Seek($tableAt, 'Begin')
+    $table = New-Object byte[] (40 * $nSections)
+    if ($fs.Read($table, 0, $table.Length) -ne $table.Length) { return @{ Ok = $false; Error = 'the section table is cut short' } }
+    for ($i = 0; $i -lt $nSections; $i++) {
+      $rawSize = [long][BitConverter]::ToUInt32($table, 40 * $i + 16)
+      $rawPtr = [long][BitConverter]::ToUInt32($table, 40 * $i + 20)
+      if ($rawSize -gt 0 -and $rawPtr + $rawSize -gt $len) { return @{ Ok = $false; Error = "section $i is cut short (its data ends beyond the end of the file)" } }
+    }
     return @{ Ok = $true; Error = $null }
   } catch {
-    return @{ Ok = $false; Error = "cannot read it: $($_.Exception.Message)" }
+    return @{ Ok = $false; Error = "cannot read it:$($_.Exception.Message)" }
   } finally {
     if ($fs) { $fs.Dispose() }
   }
@@ -587,25 +602,6 @@ function Get-HoldErrorText($Exception) {
   $e.Message
 }
 
-# The folder, held (refuses a link).
-function HoldFolder([string]$Dir) {
-  Initialize-NotedHeldFile
-  [NotedHeldFile]::HoldFolder($Dir)
-}
-
-# A new file in the held folder, created and then held to act, with the same
-# identity and bytes as were written. Returns the hold.
-function New-HeldFile([string]$Folder, [string]$Name, [byte[]]$Bytes, [bool]$Exe = $false) {
-  Initialize-NotedHeldFile
-  $f = [NotedHeldFile]::HoldFolder($Folder)
-  try {
-    $id = [NotedHeldFile]::CreateBytes($f, $Name, $Bytes)
-    $h = [NotedHeldFile]::HoldToAct($f, $Name, $Exe)
-    if ($h.Identity -ne $id) { $h.Dispose(); throw "$Name is not the file that was written" }
-    $h
-  } finally { $f.Dispose() }
-}
-
 # Holds a file in the held folder to act, trying again (five times, 200 ms
 # apart) while another program has it open (an antivirus scan, an indexer).
 # Returns @{ Hold; Code; Message }: Code is 0 (held), 2 (no such file), -1
@@ -760,14 +756,37 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
   function Get-Entries([string]$Pattern) {
     @((New-Object IO.DirectoryInfo $folder.Path).GetFiles('noted_mcp.*') | Where-Object { $_.Name -cmatch $Pattern })
   }
+  # G is the installed copy now: sessions may start it, so it is held without
+  # DELETE access from here on. When that fails the copy is checked again.
+  function Release-G {
+    try { [NotedHeldFile]::ReleaseDelete($ctx.G) } catch {
+      $ctx.Verified = $false
+      if ($ctx.G.IsDisposed) { $ctx.G = $null }
+    }
+  }
+  # An aside is suggested only after it was held and answered as the Noted
+  # server.
+  function Find-VerifiedAside {
+    foreach ($e in @(Get-Entries $reOld | Sort-Object LastWriteTimeUtc -Descending)) {
+      $r = Request-McpHold $folder $e.Name $true 1
+      if (-not $r.Hold) { continue }
+      try {
+        [void]$r.Hold.Hash()
+        [NotedHeldFile]::ReleaseDelete($r.Hold)
+        $p = Probe $e.FullName
+        if ($p.Ok -and $p.Name -ceq 'noted') { return $e }
+      } catch { } finally { $r.Hold.Dispose() }
+    }
+    $null
+  }
   function Write-NoCopy {
-    $a = @(Get-Entries $reOld | Sort-Object LastWriteTimeUtc -Descending) | Select-Object -First 1
+    $a = Find-VerifiedAside
     if ($a) {
       Write-Host "There is no MCP copy at $stable. The previous copy is kept; put it back with:"
       Write-Host "  Move-Item -LiteralPath '$(Quote $a.FullName)' -Destination '$(Quote $stable)'"
       Write-Host 'or run package-windows.ps1 or register-mcp.ps1 again.'
     } else {
-      Write-Host "There is no MCP copy at $stable and no previous copy to restore. Run package-windows.ps1 or register-mcp.ps1 again with a built noted_mcp.exe."
+      Write-Host "There is no MCP copy at $stable and no previous copy that answers as the server to restore. Run package-windows.ps1 or register-mcp.ps1 again with a built noted_mcp.exe."
     }
   }
   # Deletes the staged copy through its hold, only if its bytes equal the held
@@ -841,6 +860,13 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     }
     $true
   }
+  # The kept copy for an early return: handed over like any other.
+  function Get-KeptHanded {
+    $k = Get-Kept
+    if (-not $k) { return $null }
+    if (-not (Hand-Over)) { return $null }
+    $k
+  }
   # I6: under G, the installer's own old files go: a file is deleted through
   # its hold when its bytes equal the checked source's or G's, or when it
   # answers as the Noted server while held (an older build, which can be
@@ -896,7 +922,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     }
     if (-not $lock) {
       Write-Host "Another install of the MCP server is running; this one was skipped (the MCP copy was not changed): $stable"
-      return (Get-Kept)
+      return (Get-KeptHanded)
     }
     Step '0'
 
@@ -916,6 +942,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         if ($c -ne 0) { $h.Dispose(); if ($c -eq 183) { break }; continue }
         $ctx.G = $h
         $ctx.HOld = $hash
+        Release-G
         Step 'restored'
         Write-Host "Restored the previous MCP copy: $stable"
         break
@@ -923,10 +950,12 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     }
     if ($SourceError) {
       Write-Host "The MCP server was NOT installed ($SourceError)."
+      if (-not [IO.File]::Exists($stable)) { Write-NoCopy }
       return $null
     }
     if (-not $eOk) {
       Write-Host "The MCP server was NOT installed: no expected server version is known ('$ExpectVersion' is not a version), so nothing can be checked. Nothing was changed except what is printed above."
+      if (-not [IO.File]::Exists($stable)) { Write-NoCopy }
       return $null
     }
 
@@ -1018,7 +1047,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
           Remove-Staged $n $hSrc
           $n = $null
           Write-Host "The MCP copy was NOT refreshed (the old copy cannot be renamed: error $c); it is kept: $stable"
-          return (Get-Kept)
+          return (Get-KeptHanded)
         }
         Step '5b'
         # I5b. The new copy takes the name, through its hold.
@@ -1043,7 +1072,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
             Write-Host "  Move-Item -LiteralPath '$(Quote (Join-Path $dir $aside))' -Destination '$(Quote $stable)'"
             Write-Host 'or run package-windows.ps1 or register-mcp.ps1 again.'
           }
-          return (Get-Kept)
+          return (Get-KeptHanded)
         }
         Step '5c'
         # The old copy's hold is released; the new one, never released since it
@@ -1052,6 +1081,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         $ctx.G = $n
         $n = $null
         $ctx.Verified = $true
+        Release-G
         Step '5d'
       }
     } else {
@@ -1068,6 +1098,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       $ctx.G = $n
       $n = $null
       $ctx.Verified = $true
+      Release-G
       Step '5c'
     }
 
