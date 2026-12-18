@@ -25745,6 +25745,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final (:held, :unreadable) = _notDownloadedIn(sources);
     if (held.isNotEmpty) throw _downloadRefusal(held, unreadable: unreadable);
     var pagePublished = false;
+    var unverified = false; // published, but the read-back was refused: the copy was not checked
     try {
       await createFolderCoordinated(dir, expect: saveCheck);
       for (final src in sources) {
@@ -25796,19 +25797,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Before the page was published, what this copy made goes again, under the check it ran
       // under (kept if that is gone). Once it is published its attachments stay: the page refers to them.
       if (pagePublished) {
+        // The copy is there but was not read back: what it does not hold is named below, and the
+        // message says it couldn't be checked and may be incomplete.
+        unverified = true;
+      } else {
+        await removeCreated(result);
         final keptNote = _retainedNote([result]);
         throw NotebookException(
-          "The copy was saved, but the folder is busy, so it couldn't be checked. Open the copy to see it."
-          '${keptNote.isEmpty ? '' : ' $keptNote'}',
+          "Couldn't save the copy: the folder is busy. Try again.${keptNote.isEmpty ? '' : ' $keptNote'}",
           needsAction: true,
         );
       }
-      await removeCreated(result);
-      final keptNote = _retainedNote([result]);
-      throw NotebookException(
-        "Couldn't save the copy: the folder is busy. Try again.${keptNote.isEmpty ? '' : ' $keptNote'}",
-        needsAction: true,
-      );
     } on FileSystemException catch (e) {
       throw NotebookException("Couldn't save the copy: ${describeError(e)}", needsAction: true);
     }
@@ -25842,6 +25841,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         '${n.substring(0, 1).toLowerCase()}${n.substring(1, n.length - 1)}',
     ];
     final problems = <String>[
+      if (unverified)
+        "the folder was busy when the copy was read back, so it couldn't be checked and may be incomplete",
       if (notCopied.isNotEmpty)
         "${notCopied.length == 1 ? 'this attachment file was' : 'these attachment files were'} not copied "
             '(the original is missing or unreadable, or a different file is already under that name): '
@@ -25860,8 +25861,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (left.isNotEmpty) "these attachment folders couldn't be copied: ${left.join(', ')}",
     ];
     if (problems.isEmpty) return 'Saved a copy to ${dir.path}.';
+    final retained = unverified ? _retainedNote([result]) : ''; // a copy kept at the refused read-back
     return 'Saved a copy to ${dir.path}, but ${problems.join('. Also, ')}. '
-        'Nothing in the original was changed.';
+        'Nothing in the original was changed.${retained.isEmpty ? '' : ' $retained'}';
   }
 
   // The attachment files [page] keeps in its folder, as its boxes' modules

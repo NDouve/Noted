@@ -9,12 +9,15 @@
 // and checks what is on disk.
 
 import 'dart:io';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/attachment_copy.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted_box_attachments/noted_box_attachments.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 
@@ -125,6 +128,7 @@ void main() {
       templatesDirectory: Directory('$real/app/templates'),
       pickFolder: pick,
       backoffFirst: backoff ?? const Duration(seconds: 2),
+      cacheDirectory: Directory('$real/cache'),
     );
     opened.add(nb);
     await nb.load();
@@ -176,6 +180,53 @@ void main() {
     debugSweepExists = null;
     expect(File('${pages.path}/$a.assets/$name').existsSync(), isFalse, reason: 'the source was swept with no coordination');
     expect(left.existsSync(), isTrue);
+  });
+
+  test('R-3 (discovery): a published copy that can not be read back names the attachment that did not arrive', () async {
+    final dest = await Directory('$real/dest').create();
+    final nb = await make(pick: () async => dest.path);
+    final a = nb.currentId!;
+    final bytes = Uint8List.fromList(utf8.encode('a file to attach'));
+    final made = await const FileModule().createFromFile(IncomingFile('a.txt', bytes), nb.attachments!);
+    final (data, size) = made!;
+    const codec = FileCodec();
+    nb.current!.insertBox(commitBox(createBox(codec, Bounds(10, 10, size.width, size.height)), codec, data));
+    await nb.flush();
+    final name = '${contentHash(bytes)}.txt';
+    Directory('${pages.path}/$a.assets').deleteSync(recursive: true); // the original's file is gone
+    unregisterCoordinator(real);
+    registerCoordinator(real, _DatalessAfter('.canvas'));
+    String said = '';
+    try {
+      said = await nb.saveCopyElsewhere();
+    } on NotebookException catch (e) {
+      said = e.message;
+    }
+    expect(said, contains(name), reason: 'the missing attachment is not named');
+    expect(said, contains("couldn't be checked"), reason: 'the busy read-back is not said');
+  });
+
+
+  test('V-1: a busy Save a copy before the page is published names the copy it kept', () async {
+    final dest = await Directory('$real/dest').create();
+    final nb = await make(pick: () async => dest.path);
+    final a = nb.currentId!;
+    await nb.flush();
+    Directory('${pages.path}/$a.assets').createSync();
+    File('${pages.path}/$a.assets/f.bin').writeAsBytesSync([1, 2, 3]);
+    attachmentAfterPublishHook = (src, target) async {
+      attachmentAfterPublishHook = null;
+      unregisterCoordinator(real); // after the copy was made: the page's publish is refused
+    };
+    Object? error;
+    try {
+      await nb.saveCopyElsewhere();
+    } on NotebookException catch (e) {
+      error = e;
+      expect(e.message, contains('the folder is busy'));
+      expect(e.message, contains('"f.bin"'), reason: 'the kept copy is not named');
+    }
+    expect(error, isNotNull);
   });
 
   test('R-2: a delete rollback that is refused its restore owes the in-place attachments for the session', () async {
