@@ -194,11 +194,17 @@ extension NotebookInbox on Notebook {
   // What the page data depends on, by file stamps (no reads): `Inbox.md`, its
   // stub, the binder file and its copies, and the pages of every target of every
   // record in the merged state.
+  static int _inboxNonce = 0;
+
   String _inboxSignature(String binderPath, Set<String> targetPages) {
     final parts = <String>[];
     String stamp(String path) {
       final s = fileStamp(path);
-      return s == null ? '-' : '${s.size}:${s.modifiedNs}:${s.fileId}';
+      if (s != null) return '${s.size}:${s.modifiedNs}:${s.fileId}';
+      // A null stamp means "missing" or "can't be stamped": for a file that is
+      // there, only a read can say, so this signature never equals another.
+      if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) return '-';
+      return 'unstamped:${_inboxNonce++}';
     }
 
     try {

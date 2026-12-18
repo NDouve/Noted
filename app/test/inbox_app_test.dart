@@ -333,7 +333,7 @@ void main() {
     test('R-1/R-2: an unrelated Dismiss leaves an unknown field, an unreadable record and a malformed target byte for byte', () async {
       const keep = r'"weight":1.50,"label":"\u0061"';
       const bad = '"zz":{"filed":[{"page":"p","box":{"id":"b"}}],"x":1.0}';
-      setMember('{"format":1,' + keep + ',"entries":{' + bad + '}}');
+      setMember('{"format":1,$keep,"entries":{$bad}}');
       await nb.inboxDismiss(binderPath, h);
       final text = binderFile().readAsStringSync();
       expect(text, contains(keep));
@@ -1206,6 +1206,22 @@ void main() {
       await pending;
       final again = nb3.inboxCreateFile(path3).then<Object?>((_) => null, onError: (Object e) => e);
       expect(await again, isA<NotebookException>());
+    });
+  });
+
+  group('automatic reads (Codex R-3, R-4)', () {
+    test('R-3: when stamps are unavailable, a tick still reads: an outside append shows', () async {
+      outsideAppend(entry('2026-12-15T09:00:00Z', 'A', 'one'));
+      await refresh();
+      expect(nb.inboxData(binderPath)!.items, hasLength(1));
+      outsideAppend(entry('2026-12-15T10:00:00Z', 'B', 'two'));
+      noFileStampsForTest = true;
+      try {
+        await nb.inboxTickForTest();
+        expect(nb.inboxData(binderPath)!.items, hasLength(2));
+      } finally {
+        noFileStampsForTest = false;
+      }
     });
   });
 }
