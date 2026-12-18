@@ -385,6 +385,28 @@ void main() {
       expect(File('$folder$sep$binderFileName').existsSync(), isFalse, reason: 'no new binder file');
     });
 
+    test('R-3. a different binder that discovery lists while the move is still returning is not taken for the opened one', () async {
+      final nb = await started();
+      final def = Directory(nb.defaultBinderFolderPath)..createSync(recursive: true);
+      final foreign = binderJson(id: 'ffffffffffffffff', title: 'Foreign');
+      final e = await opener(
+        nb,
+        standardZip(),
+        into: def.path,
+        mover: (from, to, {beforeOsCall}) async {
+          final o = await moveExclusive(from, to, beforeOsCall: beforeOsCall);
+          if (o == MoveOutcome.moved) {
+            File('$to$sep$binderFileName').writeAsStringSync(foreign);
+            await nb.discoverBinders();
+          }
+          return o;
+        },
+      ).run().then<Object>((_) => fail('opened'), onError: (Object e) => e);
+      expect(e, isA<BinderZipException>());
+      expect(nb.binders, isEmpty, reason: 'the replacement was not listed');
+      expect(File('${def.path}${sep}Shared$sep$binderFileName').readAsStringSync(), foreign);
+    });
+
     test('N7. the recovery listing runs once for an open, however many names are taken', () async {
       final nb = await started();
       Directory('${parent.path}${sep}Shared').createSync();

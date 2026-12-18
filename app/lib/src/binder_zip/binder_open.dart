@@ -273,55 +273,71 @@ class BinderZipOpen {
           readBackFailed = true;
           throw const _ReadBackFailed();
         }
-        if (notebook.folderNameReservedNow(to)) {
+        if (notebook.folderNameReservedNow(to, ignoreClaim: true)) {
           nameReserved = true;
           throw const _NameReserved();
         }
       }
 
-      final clock = Stopwatch()..start();
-      while (true) {
-        MoveOutcome r;
-        try {
-          r = await mover(staging, to, beforeOsCall: check);
-        } on _NameReserved {
-          r = MoveOutcome.targetExists;
-        } on _ReadBackFailed {
-          throw zipRefused('its binder file changed while it was opened');
-        } on FileSystemException catch (e) {
-          if (readBackFailed) throw zipRefused('its binder file changed while it was opened');
-          if (nameReserved) {
+      // The destination is claimed before the move, so discovery can't list what
+      // lands there before this open adds it; released unless the move happened.
+      final release = notebook.binderZipClaim(to);
+      var moved = false;
+      try {
+        final clock = Stopwatch()..start();
+        while (true) {
+          MoveOutcome r;
+          try {
+            r = await mover(staging, to, beforeOsCall: check);
+          } on _NameReserved {
             r = MoveOutcome.targetExists;
-          } else {
-            debugPrint('Renaming the staging folder failed: $e');
-            throw folderNotMade("it couldn't be renamed");
-          }
-        }
-        switch (r) {
-          case MoveOutcome.moved:
-            return to;
-          case MoveOutcome.targetExists:
-            break;
-          case MoveOutcome.busy:
-            if (clock.elapsed < busyFor) {
-              await Future<void>.delayed(busyStep);
-              continue;
+          } on _ReadBackFailed {
+            throw zipRefused('its binder file changed while it was opened');
+          } on FileSystemException catch (e) {
+            if (readBackFailed) throw zipRefused('its binder file changed while it was opened');
+            if (nameReserved) {
+              r = MoveOutcome.targetExists;
+            } else {
+              debugPrint('Renaming the staging folder failed: $e');
+              throw folderNotMade("it couldn't be renamed");
             }
-            throw folderNotMade('the folder is busy');
-          case MoveOutcome.cannotRename:
-            throw folderNotMade("the folder can't be renamed there");
+          }
+          switch (r) {
+            case MoveOutcome.moved:
+              moved = true;
+              _claimRelease = release;
+              return to;
+            case MoveOutcome.targetExists:
+              break;
+            case MoveOutcome.busy:
+              if (clock.elapsed < busyFor) {
+                await Future<void>.delayed(busyStep);
+                continue;
+              }
+              throw folderNotMade('the folder is busy');
+            case MoveOutcome.cannotRename:
+              throw folderNotMade("the folder can't be renamed there");
+          }
+          break;
         }
-        break;
+      } finally {
+        if (!moved) release();
       }
     }
     throw folderNotMade('every name for it is taken');
   }
 
-  // Step 7: the add, with the Guarded backstop. The folder is claimed from the
-  // rename to the add, which lists it only while it still holds this binder's id
-  // (J2): a binder file replaced or removed since is refused and left as it is.
+  // The claim on the destination, taken before the move and kept from the
+  // rename to the end of the add.
+  void Function()? _claimRelease;
+
+  // Step 7: the add, with the Guarded backstop. The folder stays claimed from
+  // before the move to the add, which lists it only while it still holds this
+  // binder's id (J2): a binder file replaced or removed since is refused and
+  // left as it is.
   Future<BinderZipOpened> _add(String folder, BinderZipPlan plan, bool patched, List<String> leftOut) async {
-    final release = notebook.binderZipClaim(folder);
+    final release = _claimRelease ?? notebook.binderZipClaim(folder);
+    _claimRelease = null;
     try {
       return await _addClaimed(folder, plan, patched, leftOut);
     } finally {

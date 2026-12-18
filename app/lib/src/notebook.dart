@@ -9531,11 +9531,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// folder, a default folder, a claim, the folder of a recovery entry or one
   /// inside it, or a damaged recovery entry whose file name holds the hash of
   /// the folder and its page id.
-  bool folderNameReservedNow(String path) {
+  bool folderNameReservedNow(String path, {bool ignoreClaim = false}) {
     final k = _key(_normalizePath(path)).toLowerCase();
     bool same(String p) => _key(_normalizePath(p)).toLowerCase() == k;
     if (_binders.keys.any(same) || _folders.keys.any(same)) return true;
-    if (_claims.any((c) => c.toLowerCase() == k)) return true;
+    if (!ignoreClaim && _claims.any((c) => c.toLowerCase() == k)) return true;
     if (same(defaultFolderPath) || same(defaultBinderFolderPath)) return true;
     final dpf = settings?.defaultPageFolder;
     if (dpf != null && same(dpf)) return true;
@@ -9745,7 +9745,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         none(refused: "The new binder's folder changed before it was listed; it is left in $path.");
     // Already there, or a copy of a binder listed from another folder.
     final listedHere = _binders.values.where((b) => _key(b.path) == key).firstOrNull;
-    if (listedHere != null) return (section: listedHere, added: false, wasRemoved: false, refused: null);
+    if (listedHere != null) {
+      // A made folder is taken only if what is listed there is the binder this call published.
+      if (made != null && (!listedHere.available || listedHere.binder?.id != made)) return changed();
+      return (section: listedHere, added: false, wasRemoved: false, refused: null);
+    }
     final BinderRead read;
     try {
       read = await _lockRunUngated(Directory(path), () => _binderStore(Directory(path)).read());
