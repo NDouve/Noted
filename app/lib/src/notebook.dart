@@ -7260,6 +7260,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<_PutBackResult> _putBackHeld(_AsideRecord rec, String target, String sourcePlace, String? entryLoc, bool undo) async {
     final p = rec.pageId;
     const transient = _PutBackResult(_PutBack.transient);
+    // The put-back's one decision, taken before its first await: it rides the sweep and the move,
+    // never a fresh check taken after a release (t2c).
+    final to = _assetsDir(target, p);
+    final check = captureCoordinationCheck([rec.dir.path, to.path]);
     try {
       // A set-aside that is gone is put back (an in-place one only while its
       // folder is there to tell).
@@ -7275,13 +7279,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await sweepAsideFiles(
         rec.dir,
         extension: '',
-        expect: captureCoordinationCheck([rec.dir.path]),
+        expect: check,
         stillAllowed: () => !_disposed,
       );
     } on Object catch (e) {
       debugPrint('Sweeping ${rec.dir.path} failed: $e'); // what it left keeps the folder owed
     }
-    final to = _assetsDir(target, p);
     // A folder whose remaining files are all same-named, same-bytes duplicates of
     // what is in place is done: nothing is moved, noticed or kept.
     final (before, beforeSig) = await _putBackEnd(rec, to);
@@ -7300,7 +7303,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // is where it was (a delete or move of it can't have begun).
     bool stillOurs() => (_busy[p] == _busyRestoring || !_busy.containsKey(p)) && _loc[p] == entryLoc;
     try {
-      final check = captureCoordinationCheck([rec.dir.path, to.path]); // the put-back's decision, taken with its gate (t2c)
       _postCopyNotices(await _moveDir(rec.dir, to, fromTrash: true, stillOurs: stillOurs, expect: check), 'the page', sourcePlace);
       if (!rec.inPlace) await _pruneSetAside(rec);
       _attachments?.filesChanged();

@@ -253,6 +253,31 @@ void main() {
     expect(nb.assetsOwedAtExit, hasLength(1), reason: 'still owed while the page is not back');
   });
 
+  test('R-2 (discovery): an Undo whose root is released during the put-back sweep moves nothing', () async {
+    final nb = await make();
+    final a = nb.currentId!;
+    final other = await nb.createPage();
+    await nb.open(other);
+    await nb.flush();
+    Directory('${pages.path}/$a.assets').createSync();
+    File('${pages.path}/$a.assets/x.txt').writeAsStringSync('attachment');
+    Notebook.forceCopyMoveForTest = true; // set aside in place, beside the page
+    final deleted = await nb.delete(a);
+    Notebook.forceCopyMoveForTest = false;
+    debugSweepExists = () async {
+      debugSweepExists = null;
+      unregisterCoordinator(real); // the registration that stopped the sweep
+    };
+    try {
+      await nb.undoDelete(deleted);
+    } on Object {
+      // Refused or incomplete: what matters is what is on disk.
+    }
+    debugSweepExists = null;
+    expect(File('${pages.path}/$a.assets/x.txt').existsSync(), isFalse, reason: 'the folder was moved with no coordination');
+    expect(nb.assetsOwedAtExit, hasLength(1), reason: 'the refused put-back is owed');
+  });
+
   test('R-2: a parent deleted, the root released at the child: the hand-off of the parent\'s attachments is owed and returns after the replay', () async {
     final nb = await make(backoff: const Duration(milliseconds: 50));
     final a = nb.currentId!;
