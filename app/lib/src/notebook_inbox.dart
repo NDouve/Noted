@@ -322,7 +322,17 @@ extension NotebookInbox on Notebook {
       final main = _inboxPath(binderPath);
       parts.add('dl=${isDataless(main) || hasStub(main)}');
       final store = _storeOf(binderPath);
-      for (final p in targetPages.toList()..sort()) {
+      // The target pages and their ancestors: a restriction on an ancestor
+      // decides whether a filed box can be judged.
+      final pages = <String>{...targetPages};
+      for (final p in targetPages) {
+        final tree = treeOfPage(p);
+        var up = tree.parentIdOf(p);
+        while (up != null && pages.add(up)) {
+          up = tree.parentIdOf(up);
+        }
+      }
+      for (final p in pages.toList()..sort()) {
         parts.add('page $p=${stamp(store.pathFor(p))}');
       }
     } on FileSystemException {
@@ -376,9 +386,11 @@ extension NotebookInbox on Notebook {
 
   // The binder file and its same-id copies (display only: writes go to the main
   // file).
-  Future<({InboxState state, Binder? main, bool ok})> _inboxBinderStates(
-    String binderPath,
-  ) async {
+  // [inconclusive]: a copy could not be read now (not downloaded, locked): the
+  // merged state is shown but not trusted as a verdict, and is read again.
+  Future<({InboxState state, Binder? main, bool ok, bool inconclusive})>
+  _inboxBinderStates(String binderPath) async {
+    var inconclusive = false;
     final id =
         _binderIds[Notebook._key(binderPath)] ??
         _binders[binderPath]?.saved?.id;
@@ -390,7 +402,7 @@ extension NotebookInbox on Notebook {
         if (e is File) names.add(e.path.split(RegExp(r'[\\/]')).last);
       }
     } on FileSystemException {
-      return (state: InboxState.empty, main: null, ok: false);
+      return (state: InboxState.empty, main: null, ok: false, inconclusive: true);
     }
     names.sort();
     final first = [
@@ -400,7 +412,12 @@ extension NotebookInbox on Notebook {
     ];
     for (final n in first) {
       final r = await _read(_inboxPath(binderPath, n));
-      if (r is! StoredBytes) continue;
+      if (r is! StoredBytes) {
+        // A copy that vanished since the listing says nothing; one that can't be
+        // read now (not downloaded, locked) may hold a record: not a verdict.
+        if (r is! StoredMissing) inconclusive = true;
+        continue;
+      }
       try {
         final b = Binder.parse(r.text);
         if (id != null && b.id != id) continue;
@@ -410,7 +427,12 @@ extension NotebookInbox on Notebook {
         // Unreadable: no state from it.
       }
     }
-    return (state: InboxState.union(states), main: main, ok: main != null);
+    return (
+      state: InboxState.union(states),
+      main: main,
+      ok: main != null,
+      inconclusive: inconclusive,
+    );
   }
 
   // The text a write to this binder file's `inboxState` is refused with, or null.
@@ -515,7 +537,8 @@ extension NotebookInbox on Notebook {
     if (at is BoxRecord && (at.typeId == 'noted.note' || isEncryptedBox(at))) {
       if (isEncryptedBox(at)) return _BoxFound.unjudged;
       final fresh = _inboxFreshChain(binderPath, page);
-      if (fresh.refusal != null) return _BoxFound.unjudged;
+      // The restrictions couldn't be read now: held, and asked again.
+      if (fresh.refusal != null) return _BoxFound.busy;
       if (!effectiveBoxTypeAllowed(
             'noted.note',
             fresh.chain,
@@ -559,7 +582,7 @@ extension NotebookInbox on Notebook {
         for (final t in r.filed) t.page,
     };
     final problems = <String>[...await _inboxLeftoverProblems(binderPath)];
-    var inconclusive = false;
+    var inconclusive = bs.inconclusive;
 
     // `Inbox.md`, read only as a regular file (nothing follows a symlink), and
     // downloaded first when it isn't here.

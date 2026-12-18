@@ -1411,6 +1411,80 @@ void main() {
     });
   });
 
+  group('inconclusive reads are retried (review RV-2)', () {
+    tearDown(() => inboxNowForTest = DateTime.now);
+
+    test('a same-id binder copy that is not downloaded makes the read inconclusive; once it is here the next due tick counts its dismissal', () async {
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'to handle');
+      outsideAppend(text);
+      final h = hashOf(text);
+      await refresh();
+      await nb.inboxDismiss(binderPath, h);
+      final dismissed = binderFile().readAsBytesSync();
+      binderFile().writeAsStringSync(Binder.parse(binderFile().readAsStringSync()).withoutInboxState().write());
+      final copy = File('$binderPath${sep}noted-binder (1).json')..writeAsBytesSync(dismissed);
+      nb.askDownload = (p) async => null;
+      debugMarkDataless(copy.path);
+      try {
+        await nb.inboxTickForTest();
+        expect(nb.inboxData(binderPath)!.inconclusive, isTrue, reason: 'the copy could not be read: nothing is judged from the rest');
+      } finally {
+        debugUnmarkDataless(copy.path);
+        nb.askDownload = null;
+      }
+      final later = DateTime.now().add(const Duration(seconds: 31));
+      inboxNowForTest = () => later;
+      await nb.inboxTickForTest();
+      expect(nb.inboxData(binderPath)!.inconclusive, isFalse);
+      expect(nb.inboxData(binderPath)!.items, isEmpty, reason: 'the copy\'s dismissal counts again');
+    });
+
+    // A filed entry whose target page sits under [parent].
+    Future<({String h, String parent, List<int> parentBytes})> filedUnderParent() async {
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+      outsideAppend(text);
+      final h = hashOf(text);
+      final parent = await nb.createPage(binderPath: binderPath);
+      await nb.flush();
+      expect(await nb.move(pageId, parentId: parent), isTrue);
+      await nb.flush();
+      await refresh();
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      await nb.flush();
+      return (h: h, parent: parent, parentBytes: pageFile(parent).readAsBytesSync());
+    }
+
+    test('a filed box whose ancestor can\'t be read is not judged and not cached: the next due tick decides', () async {
+      final f = await filedUnderParent();
+      expect((await refresh()).items, isEmpty);
+      pageFile(f.parent).writeAsStringSync('{ not a page');
+      final later = DateTime.now().add(const Duration(seconds: 31));
+      inboxNowForTest = () => later;
+      await refresh();
+      await nb.inboxTickForTest();
+      expect(nb.inboxData(binderPath)!.inconclusive, isTrue, reason: 'the restrictions could not be read');
+      expect(nb.inboxData(binderPath)!.items, isEmpty, reason: 'held while it can\'t be judged');
+      pageFile(f.parent).writeAsBytesSync(f.parentBytes);
+      final again = later.add(const Duration(minutes: 2));
+      inboxNowForTest = () => again;
+      await nb.inboxTickForTest();
+      expect(nb.inboxData(binderPath)!.inconclusive, isFalse);
+      expect(nb.inboxData(binderPath)!.items, isEmpty);
+    });
+
+    test('a change to the ancestor of a target page is seen by an on-change refresh', () async {
+      final f = await filedUnderParent();
+      await refresh();
+      inboxReadCountForTest = 0;
+      await nb.refreshInbox(binderPath, onlyIfChanged: true);
+      expect(inboxReadCountForTest, 0, reason: 'nothing changed');
+      final p = readPage(pageFile(f.parent).readAsStringSync());
+      pageFile(f.parent).writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Renamed outside'))));
+      await nb.refreshInbox(binderPath, onlyIfChanged: true);
+      expect(inboxReadCountForTest, 1, reason: 'the ancestor is part of what the data depends on');
+    });
+  });
+
   group('File to page… at the boundary (Codex R-5)', () {
     late String h;
     late String second;
