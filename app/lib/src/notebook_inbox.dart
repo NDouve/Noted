@@ -655,7 +655,7 @@ extension NotebookInbox on Notebook {
         refusal = inboxStateUnreadableText;
       }
       if (refusal != null) return onDisk;
-      return onDisk.withInboxState(change(onDisk.inboxState));
+      return onDisk.withInboxStateChange(change(onDisk.inboxState));
     });
     if (refusal != null) throw NotebookException(refusal!);
     if (r is BinderRefused) throw NotebookException(r.reason);

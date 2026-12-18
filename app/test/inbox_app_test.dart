@@ -330,6 +330,17 @@ void main() {
       }
     });
 
+    test('R-1/R-2: an unrelated Dismiss leaves an unknown field, an unreadable record and a malformed target byte for byte', () async {
+      const keep = r'"weight":1.50,"label":"\u0061"';
+      const bad = '"zz":{"filed":[{"page":"p","box":{"id":"b"}}],"x":1.0}';
+      setMember('{"format":1,' + keep + ',"entries":{' + bad + '}}');
+      await nb.inboxDismiss(binderPath, h);
+      final text = binderFile().readAsStringSync();
+      expect(text, contains(keep));
+      expect(text, contains(bad));
+      expect(state().record(h)!.dismissedN, 1);
+    });
+
     test('a wrong-typed record for one entry refuses only a write to that entry; its bytes are written back as they were', () async {
       final y = entry('2026-12-16T09:00:00Z', 'B', 'another');
       outsideAppend(y);

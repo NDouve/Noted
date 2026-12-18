@@ -221,4 +221,51 @@ void main() {
     expect(withState.inboxStateUnreadable, isFalse);
     expect(binder.inboxStateUnreadable, isFalse);
   });
+
+  group('a write changes only the touched entry; every other value keeps its bytes (0050)', () {
+    const member =
+        '{"format":1,"weight":1.50,"label":"\\u0061","entries":{'
+        '"a":{"filed":[{"page":"p","box":{"id":"b"}}],"x":1.0},'
+        '"c":{"dismissedN":1,"future":2.50,"filed":[{"page":"q","box":"k","note":3.0}]}}}';
+    Binder binderWith(String m) => Binder.parse('{"format":1,"binderId":"0123456789abcdef","title":"T","ai":"open","inboxState":$m}');
+    String raw(Binder b) => b.fields[inboxStateKey]!.text;
+
+    test('R-1: a target with a wrongly typed box makes its record unreadable; an unrelated dismissal leaves it exactly', () {
+      final b = binderWith(member);
+      expect(b.inboxState.entries.keys, ['c'], reason: 'a is unreadable');
+      expect(b.inboxState.unreadable.keys, ['a']);
+      final after = b.inboxState.copyWith(entries: {...b.inboxState.entries, 'z': const InboxRecord(dismissedN: 1, dismissedAt: 't')});
+      final text = raw(b.withInboxStateChange(after));
+      expect(text, contains('"a":{"filed":[{"page":"p","box":{"id":"b"}}],"x":1.0}'));
+      expect(text, contains('"z":{"dismissedN":1,"dismissedAt":"t"}'));
+    });
+
+    test('R-2: unknown top-level values and untouched records keep their spelling', () {
+      final b = binderWith(member);
+      final c = b.inboxState.entries['c']!;
+      final after = b.inboxState.copyWith(entries: {...b.inboxState.entries, 'c': c.withDismissed(2, 't')});
+      final text = raw(b.withInboxStateChange(after));
+      expect(text, contains('"weight":1.50'));
+      expect(text, contains(r'"label":"\u0061"'));
+      expect(text, contains('"a":{"filed":[{"page":"p","box":{"id":"b"}}],"x":1.0}'));
+      expect(text, contains('"future":2.50'), reason: 'an unknown field of the touched record too');
+      expect(text, contains('{"page":"q","box":"k","note":3.0}'), reason: 'an existing filed target keeps its bytes');
+      expect(text, contains('"dismissedN":2'));
+    });
+
+    test('a new filed target is appended beside the existing raw ones', () {
+      final b = binderWith(member);
+      final c = b.inboxState.entries['c']!;
+      final after = b.inboxState.copyWith(entries: {...b.inboxState.entries, 'c': c.withFiled(1, 't', const InboxTarget('r', 'm'))});
+      final text = raw(b.withInboxStateChange(after));
+      expect(text, contains('{"page":"q","box":"k","note":3.0},{"page":"r","box":"m"}'));
+    });
+
+    test('a member that is absent gets format, created and identified', () {
+      final b = Binder.parse('{"format":1,"binderId":"0123456789abcdef","title":"T","ai":"open"}');
+      final after = InboxState.empty.copyWith(created: 'c', identifiedAt: 'i', identifiedBy: 'header');
+      final decoded = jsonDecode(raw(b.withInboxStateChange(after))) as Map;
+      expect(decoded, {'format': 1, 'created': 'c', 'identified': {'at': 'i', 'by': 'header'}, 'entries': {}});
+    });
+  });
 }

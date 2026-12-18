@@ -74,6 +74,9 @@ final class InboxTarget {
 
   static InboxTarget? tryRead(Object? v) {
     if (v is! Map || v['page'] is! String) return null;
+    // A present, wrongly typed box makes the target unreadable: it is kept as
+    // written, never rewritten from a guess.
+    if (v['box'] != null && v['box'] is! String) return null;
     final m = _map(v);
     return InboxTarget(
       m['page']! as String,
@@ -179,6 +182,34 @@ final class InboxRecord {
       dismissedAt: _str(m['dismissedAt']),
       extra: {for (final e in m.entries) if (!_known.contains(e.key)) e.key: e.value},
     );
+  }
+
+  /// This record as raw text, over [existing] (the record's raw text on disk, if
+  /// any): only the fields that differ from [was] are set, every other field and
+  /// every filed target already there keeps its bytes.
+  RawJson _spliceInto(RawJson? existing, InboxRecord? was) {
+    var obj = existing != null && existing.isObject ? RawObject.parse(existing.text) : RawObject.empty;
+    if (filedN != (was?.filedN ?? 0)) obj = obj.set('filedN', RawJson.encode(filedN));
+    if (filedAt != was?.filedAt && filedAt != null) obj = obj.set('filedAt', RawJson.encode(filedAt));
+    if (dismissedN != (was?.dismissedN ?? 0)) obj = obj.set('dismissedN', RawJson.encode(dismissedN));
+    if (dismissedAt != was?.dismissedAt && dismissedAt != null) obj = obj.set('dismissedAt', RawJson.encode(dismissedAt));
+    if (_canonical([for (final t in filed) t.toJson()]) != _canonical([for (final t in was?.filed ?? const <InboxTarget>[]) t.toJson()])) {
+      final old = obj['filed'];
+      final oldRaw = <(InboxTarget, RawJson)>[];
+      if (old != null && old.isArray) {
+        for (final r in JsonSpanReader.readArray(old.text)) {
+          final t = InboxTarget.tryRead(r.decode());
+          if (t != null) oldRaw.add((t, r));
+        }
+      }
+      final parts = <String>[];
+      for (final t in filed) {
+        final hit = oldRaw.where((o) => o.$1 == t && _canonical(o.$1.toJson()) == _canonical(t.toJson())).firstOrNull;
+        parts.add(hit != null ? hit.$2.text : jsonEncode(t.toJson()));
+      }
+      obj = obj.set('filed', RawJson.trusted('[${parts.join(',')}]'));
+    }
+    return obj.toRaw();
   }
 
   Map<String, Object?> toJson() => {
@@ -287,10 +318,11 @@ final class InboxState {
 
   static const _known = {'format', 'created', 'identified', 'entries'};
 
-  /// Whether the top-level parts of the decoded member have the type they are read as. A
-  /// member that isn't (a wrong-typed `entries`, `identified`, `created`,
-  /// `format` or record) is kept as written and refuses a write, like a member
-  /// that isn't an object: reading it into the model would drop what it holds.
+  /// Whether the top-level parts of the decoded member have the type they are
+  /// read as. A member that isn't (a wrong-typed `entries`, `identified`,
+  /// `created` or `format`) is kept as written and refuses every write, like a
+  /// member that isn't an object. A wrong-typed record is not checked here: it
+  /// sits in [unreadable] and only a write to its own key refuses.
   static bool wellTyped(Object? json) {
     if (json is! Map) return false;
     final m = _map(json);
@@ -359,6 +391,34 @@ final class InboxState {
     },
   };
 
+  /// The member's raw text with this state's changes against [before] applied
+  /// and nothing else: every value this write doesn't touch (unknown keys,
+  /// unreadable records, other entries, the spelling of numbers and escapes)
+  /// keeps its exact bytes (0050). [member] is the member as on disk, or null.
+  RawJson spliceInto(RawJson? member, InboxState before) {
+    var obj = member == null ? RawObject.empty : RawObject.parse(member.text);
+    if (!obj.containsKey('format')) obj = obj.set('format', RawJson.encode(format));
+    if (created != null && created != before.created) obj = obj.set('created', RawJson.encode(created));
+    if (identifiedAt != before.identifiedAt || identifiedBy != before.identifiedBy) {
+      final cur = obj['identified'];
+      var id = cur != null && cur.isObject ? RawObject.parse(cur.text) : RawObject.empty;
+      if (identifiedAt != null) id = id.set('at', RawJson.encode(identifiedAt));
+      if (identifiedBy != null) id = id.set('by', RawJson.encode(identifiedBy));
+      obj = obj.set('identified', id.toRaw());
+    }
+    final curEntries = obj['entries'];
+    var entriesRaw = curEntries != null && curEntries.isObject ? RawObject.parse(curEntries.text) : RawObject.empty;
+    var changed = curEntries == null;
+    for (final e in entries.entries) {
+      final was = before.entries[e.key];
+      if (was != null && _canonical(was.toJson()) == _canonical(e.value.toJson())) continue;
+      entriesRaw = entriesRaw.set(e.key, e.value._spliceInto(entriesRaw[e.key], was));
+      changed = true;
+    }
+    if (changed) obj = obj.set('entries', entriesRaw.toRaw());
+    return obj.toRaw();
+  }
+
   /// The union of two states (a binder file and a copy of it), for display.
   InboxState merge(InboxState o) {
     final entries = <String, InboxRecord>{...this.entries};
@@ -424,6 +484,12 @@ extension BinderInboxState on Binder {
   }
 
   /// A copy whose member is [state]; the file's other members keep their bytes.
+  /// A copy whose member is the on-disk member with [after]'s changes spliced in
+  /// ([InboxState.spliceInto]): untouched values keep their bytes.
+  Binder withInboxStateChange(InboxState after) =>
+      Binder.tryRead(fields.set(inboxStateKey, after.spliceInto(fields[inboxStateKey], inboxState)))!;
+
+  /// A copy whose member is [state] re-encoded whole (tests, a new member).
   Binder withInboxState(InboxState state) =>
       Binder.tryRead(fields.set(inboxStateKey, RawJson.encode(state.toJson())))!;
 
