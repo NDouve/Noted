@@ -610,6 +610,23 @@ void main() {
       expect([for (final f in files(Directory('${nb.defaultBinderFolderPath}/Work 2'))) last(f.path)], [binderFileName]);
     });
 
+    test('R-2. a binder file replaced after it was written: no page and no file is written beside the other binder', () async {
+      final nb = make();
+      await nb.load();
+      final t = await templateWithAsset(nb);
+      final foreign = Binder.create(title: 'Foreign', color: binderPalette[0]);
+      late String made;
+      nb.binderHook = (point, path) async {
+        if (point != 'claimed') return;
+        made = path;
+        File('$path/$binderFileName').writeAsStringSync(foreign.write());
+      };
+      await expectLater(nb.createBinderFromTemplateInDefault(t), throwsA(isA<NotebookException>()));
+      expect(File('$made/$binderFileName').readAsStringSync(), foreign.write(), reason: 'the other binder file is left');
+      expect([for (final e in Directory(made).listSync()) last(e.path)], [binderFileName], reason: 'no page, no files');
+      expect(nb.binders, isEmpty);
+    });
+
     test('R-5. a folder swapped for a link to another empty folder is refused: nothing is written through the link', () async {
       final nb = make();
       await nb.load();

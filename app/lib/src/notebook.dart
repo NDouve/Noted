@@ -10905,6 +10905,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  // A template creation writes only beside the binder file it published: the
+  // folder must still hold the binder [id], else it is refused and left as it is.
+  Future<void> _requireOwnBinder(Directory dir, String id, String path) async {
+    final BinderRead read;
+    try {
+      read = await _binderStore(dir).read();
+    } on FileSystemException {
+      throw NotebookException("The new binder's folder changed before it was filled; it is left in $path.");
+    }
+    if (read is! BinderFound || read.binder.id != id) {
+      throw NotebookException("The new binder's folder changed before it was filled; it is left in $path.");
+    }
+  }
+
   Future<BinderSection> _instantiateBinder(
     NotedTemplate template,
     String path, {
@@ -10976,6 +10990,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final pageIdentity = _identityOf(() => writePage(p));
         // One job per page: the publish and its report, under the folder's lock.
         final published = await folderLocks.run(pages.directory, () async {
+          await _requireOwnBinder(dir, made.binder.id, path);
           if (!await pages.saveNew(p)) return false;
           _emitPublished(pages.pathFor(p.id), pageIdentity, () => writePage(p));
           return true;
@@ -11004,6 +11019,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (var i = 0; templates != null && i < made.pages.length; i++) {
         final src = _safeTemplateAssets(templates, template.id, template.pages[i].id);
         if (src == null) continue;
+        await _requireOwnBinder(dir, made.binder.id, path);
         final c = AttachmentCopy();
         copies[made.pages[i].id] = c;
         await _copyDirNotify(
