@@ -56,6 +56,45 @@ void main() {
       expect(f.entries.last.body, contains('## 2026-02-31 · bad date'));
     });
 
+    test('out-of-range clock and offset components are not headings (R-5)', () {
+      const lines = [
+        '## 2026-12-15T24:00:00Z · hour',
+        '## 2026-12-15T10:60:00Z · minute',
+        '## 2026-12-15T10:00:60Z · second',
+        '## 2026-12-15T10:00:00+24 · offset',
+        '## 2026-12-15T10:00:00-2400 · offset',
+        '## 2026-12-15T10:00:00+01:60 · offset',
+        '## 2026-12-15T25:90:00Z · draft',
+        '## 2026-12-15 10:60 · short',
+      ];
+      for (final l in lines) {
+        expect(isInboxHeading(l), isFalse, reason: l);
+        final text = file('## 2026-12-15T10:00:00Z · A\n\nbody\n$l\nmore\n');
+        final f = InboxFile.parse(b(text));
+        expect(f.entries, hasLength(1), reason: l);
+        expect(f.entries.single.body, contains(l));
+        final bytes = b('## 2026-12-15T10:00:00Z · A\n\nbody\n$l\nmore\n');
+        expect(f.entries.single.hash, inboxEntryHash(bytes), reason: l);
+      }
+    });
+
+    test('valid boundary clock times and offsets are headings; UTC is converted', () {
+      expect(isInboxHeading('## 2026-12-15T23:59:59Z'), isTrue);
+      expect(isInboxHeading('## 2026-12-15T00:00'), isTrue);
+      expect(isInboxHeading('## 2026-12-15T23:59:59.999+23:59 · x'), isTrue);
+      expect(isInboxHeading('## 2026-12-15 10:00:00-2359'), isTrue);
+      final f = InboxFile.parse(b(file('## 2026-12-15T23:30:00-02:00 · late\n\nx\n')));
+      expect(f.entries.single.time, DateTime.utc(2026, 12, 16, 1, 30));
+    });
+
+    test('an entry hashed before the heading fix keeps its hash after it (R-5)', () {
+      const bytes = '## 2026-12-15T10:00:00+02:00 · A\n\nhi\n';
+      final f = InboxFile.parse(b(file('$bytes\n')));
+      expect(f.entries.single.hash, inboxEntryHash(b(bytes)));
+      // The value computed (sha256sum of the normalized bytes) before the change.
+      expect(f.entries.single.hash, '4c4446c1e7341fb460404598381d4eef');
+    });
+
     test('text before the first entry is one pseudo-entry', () {
       final f = InboxFile.parse(b('$inboxHeaderLine\n\nsomething\n\n## 2026-12-15T10:00:00Z · A\n\nhi\n'));
       expect(f.entries, hasLength(2));
@@ -87,21 +126,42 @@ void main() {
       expect(utf8.decode(bytes.sublist(f.entries.single.start, f.entries.single.end)), startsWith('## 2026'));
     });
 
-    test('oversized, NUL and invalid UTF-8 entries are plain, never dropped', () {
+    test('oversized and NUL entries are plain, never dropped', () {
       final big = 'x' * (inboxEntryMaxBytes + 1);
       final f = InboxFile.parse([
         ...b(file('## 2026-12-15T10:00:00Z · big\n\n$big\n\n')),
         ...b('## 2026-12-15T11:00:00Z · nul\n\na'),
         0,
-        ...b('b\n\n## 2026-12-15T12:00:00Z · bad\n\n'),
-        0xFF,
-        0xFE,
-        ...b('\n\n## 2026-12-15T13:00:00Z · ok\n\nfine\n'),
+        ...b('b\n\n## 2026-12-15T13:00:00Z · ok\n\nfine\n'),
       ]);
       expect(f.problem, isNull);
-      expect(f.entries.map((e) => e.plain), [true, true, true, false]);
+      expect(f.entries.map((e) => e.plain), [true, true, false]);
       expect(f.entries[1].body, isNot(contains('\u0000')));
-      expect(f.entries[2].validUtf8, isFalse);
+      expect(f.entries.every((e) => e.validUtf8), isTrue);
+    });
+
+    test('invalid UTF-8 anywhere is the file-level refusal: no entries (0294)', () {
+      final head = b('$inboxHeaderLine\n\n');
+      final entry = b('## 2026-12-15T10:00:00Z · A\n\nhi\n\n');
+      final cases = <String, List<int>>{
+        'header': [...b('<!-- noted-inbox 1: x'), 0xFF, ...b(' -->\n\n'), ...entry],
+        'preamble': [...head, ...b('junk '), 0xFF, ...b('\n\n'), ...entry],
+        'heading': [...head, ...b('## 2026-12-15T10:00:00Z · A'), 0xFF, ...b('\n\nhi\n')],
+        'body': [...head, ...b('## 2026-12-15T10:00:00Z · A\n\nh'), 0xFF, 0xFE, ...b('i\n')],
+        'trailing': [...head, ...entry, ...b('## 2026-12-15T11:00:00Z · B\n\nok\n\n'), 0xC3],
+      };
+      for (final e in cases.entries) {
+        for (final adopted in [false, true]) {
+          final f = InboxFile.parse(e.value, adopted: adopted);
+          expect(f.problem, InboxFileProblem.notUtf8, reason: '${e.key} adopted=$adopted');
+          expect(f.problemText, "Inbox.md isn't UTF-8");
+          expect(f.entries, isEmpty, reason: e.key);
+        }
+      }
+      // An adopted headerless file is refused the same way.
+      final adopted = InboxFile.parse([...entry, 0xFF], adopted: true);
+      expect(adopted.problem, InboxFileProblem.notUtf8);
+      expect(adopted.entries, isEmpty);
     });
 
     test('bytes outside entries that are not UTF-8: no entries, the reader says so', () {

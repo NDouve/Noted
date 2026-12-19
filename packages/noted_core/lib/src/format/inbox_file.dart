@@ -40,7 +40,7 @@ const int inboxEntryMaxBytes = 32 * 1024;
 /// A file over this is not parsed.
 const int inboxFileMaxBytes = 16 * 1024 * 1024;
 
-/// What a reader says when the file has bytes outside entries that aren't UTF-8.
+/// What a reader says when the file has bytes that aren't UTF-8.
 const String inboxNotUtf8Text = "Inbox.md isn't UTF-8";
 
 /// What a reader says for a file over [inboxFileMaxBytes] of [megabytes] MB.
@@ -72,6 +72,20 @@ bool isInboxHeading(String line) => _headingMatch(line) != null;
     t = '${t}T00:00:00Z';
   } else if (!RegExp(r'(?:[Zz]|[+-]\d{2}(?::?\d{2})?)$').hasMatch(t)) {
     t = '${t}Z';
+  }
+  // Dart carries an hour 24 or a minute 60 into the next day, so the clock and
+  // offset components are range-checked first (a line that fails stays body).
+  final clock = RegExp(r'T(\d{2}):(\d{2})(?::(\d{2}))?').firstMatch(t);
+  if (clock != null) {
+    if (int.parse(clock.group(1)!) > 23 || int.parse(clock.group(2)!) > 59) return null;
+    final sec = clock.group(3);
+    if (sec != null && int.parse(sec) > 59) return null;
+  }
+  final offset = RegExp(r'[+-](\d{2})(?::?(\d{2}))?$').firstMatch(t);
+  if (offset != null) {
+    if (int.parse(offset.group(1)!) > 23) return null;
+    final om = offset.group(2);
+    if (om != null && int.parse(om) > 59) return null;
   }
   final parsed = DateTime.tryParse(t);
   if (parsed == null) return null;
@@ -119,10 +133,10 @@ final class InboxEntry {
   /// The heading line as written, or [inboxNoHeadingTitle].
   final String heading;
 
-  /// The text after the heading line, as text (invalid bytes replaced).
+  /// The text after the heading line (a NUL is shown as a replacement character).
   final String body;
 
-  /// Shown as plain text: over [inboxEntryMaxBytes], with a NUL or not UTF-8.
+  /// Shown as plain text: over [inboxEntryMaxBytes] or with a NUL.
   final bool plain;
 
   /// The entry's bytes are valid UTF-8.
@@ -138,7 +152,7 @@ enum InboxFileProblem {
   /// Line 1 has no header prefix and the file wasn't adopted: not the inbox.
   notIdentified,
 
-  /// Bytes outside entries aren't UTF-8.
+  /// The file has bytes that aren't UTF-8 (0294).
   notUtf8,
 
   /// Over [inboxFileMaxBytes].
@@ -174,6 +188,24 @@ final class InboxFile {
     final bom = data.length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF ? 3 : 0;
     final first = _lineEnd(data, bom);
     final hasHeader = _startsWith(data, bom, inboxHeaderPrefix);
+    // The file-level rule (0294): one invalid byte anywhere, in the header, an
+    // entry or after the last one, and Noted shows a notice and no entries.
+    var utf8Ok = true;
+    try {
+      _strict.convert(data, bom);
+    } on FormatException {
+      utf8Ok = false;
+    }
+    if (!utf8Ok && (hasHeader || adopted)) {
+      return InboxFile._(
+        problem: InboxFileProblem.notUtf8,
+        entries: const [],
+        hasHeader: hasHeader,
+        version: null,
+        megabytes: 0,
+        headerEnd: hasHeader ? first.next : bom,
+      );
+    }
     if (!hasHeader && !adopted) {
       return const InboxFile._(
         problem: InboxFileProblem.notIdentified,
@@ -186,37 +218,13 @@ final class InboxFile {
     }
     int? version;
     if (hasHeader) {
-      // The whole header line is outside entries: it must be UTF-8.
-      try {
-        _strict.convert(data, bom, first.text);
-      } on FormatException {
-        return InboxFile._(
-          problem: InboxFileProblem.notUtf8,
-          entries: const [],
-          hasHeader: true,
-          version: null,
-          megabytes: 0,
-          headerEnd: first.next,
-        );
-      }
-      final digits = RegExp(r'^\d+').firstMatch(_lossy.convert(data, bom + inboxHeaderPrefix.length, first.text));
+      final digits = RegExp(r'^\d+').firstMatch(_strict.convert(data, bom + inboxHeaderPrefix.length, first.text));
       version = digits == null ? null : int.tryParse(digits.group(0)!);
     }
     final headerEnd = hasHeader ? first.next : bom;
-    final parsed = _parseEntries(data, headerEnd);
-    if (parsed == null) {
-      return InboxFile._(
-        problem: InboxFileProblem.notUtf8,
-        entries: const [],
-        hasHeader: hasHeader,
-        version: version,
-        megabytes: 0,
-        headerEnd: headerEnd,
-      );
-    }
     return InboxFile._(
       problem: null,
-      entries: parsed,
+      entries: _parseEntries(data, headerEnd),
       hasHeader: hasHeader,
       version: version,
       megabytes: 0,
@@ -283,7 +291,6 @@ bool _startsWith(Uint8List d, int at, String ascii) {
 }
 
 const _strict = Utf8Decoder(allowMalformed: false);
-const _lossy = Utf8Decoder(allowMalformed: true);
 
 bool _blank(Uint8List d, int from, int to) {
   for (var i = from; i < to; i++) {
@@ -293,19 +300,14 @@ bool _blank(Uint8List d, int from, int to) {
   return true;
 }
 
-List<InboxEntry>? _parseEntries(Uint8List d, int from) {
+// [d] is valid UTF-8 (checked by the caller).
+List<InboxEntry> _parseEntries(Uint8List d, int from) {
   final starts = <int>[];
   var pos = from;
   while (pos < d.length) {
     final line = _lineEnd(d, pos);
     if (line.text - pos >= 3 && d[pos] == 0x23 && d[pos + 1] == 0x23 && d[pos + 2] == 0x20) {
-      String? text;
-      try {
-        text = _strict.convert(d, pos, line.text);
-      } on FormatException {
-        text = null;
-      }
-      if (text != null && _headingMatch(text) != null) starts.add(pos);
+      if (_headingMatch(_strict.convert(d, pos, line.text)) != null) starts.add(pos);
     }
     if (line.next == pos) break;
     pos = line.next;
@@ -321,14 +323,7 @@ List<InboxEntry>? _parseEntries(Uint8List d, int from) {
       if (!_blank(d, s, l.text) || l.next >= firstStart) break;
       s = l.next;
     }
-    try {
-      _strict.convert(d, s, firstStart);
-    } on FormatException {
-      return null;
-    }
     out.add(_make(d, s, firstStart, pseudo: true));
-  } else if (starts.isNotEmpty) {
-    // Blank text before the first entry: nothing, but it must be UTF-8.
   }
   for (var i = 0; i < starts.length; i++) {
     out.add(_make(d, starts[i], i + 1 < starts.length ? starts[i + 1] : d.length, pseudo: false));
@@ -338,19 +333,13 @@ List<InboxEntry>? _parseEntries(Uint8List d, int from) {
 
 InboxEntry _make(Uint8List d, int start, int end, {required bool pseudo}) {
   final view = Uint8List.sublistView(d, start, end);
-  var valid = true;
-  var text = '';
-  try {
-    text = _strict.convert(view);
-  } on FormatException {
-    valid = false;
-    text = _lossy.convert(view);
-  }
+  // The whole file is valid UTF-8 (checked in parse), so every entry is.
+  final text = _strict.convert(view);
   final hasNul = view.contains(0);
   final line = _lineEnd(view, 0);
-  final headingText = pseudo ? inboxNoHeadingTitle : _lossy.convert(view, 0, line.text);
+  final headingText = pseudo ? inboxNoHeadingTitle : _strict.convert(view, 0, line.text);
   final parsed = pseudo ? null : _headingMatch(headingText);
-  var body = pseudo ? text : _lossy.convert(view, line.next);
+  var body = pseudo ? text : _strict.convert(view, line.next);
   if (hasNul) body = body.replaceAll('\u0000', '�');
   return InboxEntry(
     hash: inboxEntryHash(view),
@@ -361,8 +350,8 @@ InboxEntry _make(Uint8List d, int start, int end, {required bool pseudo}) {
     writer: parsed?.label,
     heading: hasNul ? headingText.replaceAll('\u0000', '�') : headingText,
     body: body,
-    plain: view.length > inboxEntryMaxBytes || hasNul || !valid,
-    validUtf8: valid,
+    plain: view.length > inboxEntryMaxBytes || hasNul,
+    validUtf8: true,
   );
 }
 
