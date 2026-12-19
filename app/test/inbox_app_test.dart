@@ -2033,6 +2033,9 @@ void main() {
       final first = await n.refreshInbox(binderPath);
       expect(first.problems.where((p) => p.contains('downloading')), isNotEmpty);
       expect(first.inconclusive, isTrue);
+      // Settle: the scan now knows its target set, so its signature covers the target.
+      final settled = await n.refreshInbox(binderPath, onlyIfChanged: true);
+      expect(settled.problems.where((p) => p.contains('downloading')), isNotEmpty);
       // The download finishes: nothing about the files changes but their status.
       debugUnmarkDataless(pagePath);
       final held = await n.refreshInbox(binderPath, onlyIfChanged: true);
