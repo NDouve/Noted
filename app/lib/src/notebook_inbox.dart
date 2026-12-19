@@ -519,13 +519,6 @@ extension NotebookInbox on Notebook {
     }
   }
 
-  // The filed box of [hash] on page [pageId] of this binder, read from the saved
-  // page through the steward read gate (the filed-box check). Present: a marked
-  // note box is there. Unjudged: the page is busy or not downloaded, or the box
-  // at the derived id is in a type now disallowed or switched off, encrypted or
-  // undecodable: held, and said nothing about. Absent: the page was deleted or
-  // moved out of the binder, its file is unreadable or malformed, or it reads
-  // without any box at the derived id and without a marked note box.
   // A target page that is not registered at this binder (0190). Its file is
   // never read while it is not downloaded: a download is asked for (once per
   // scan, by [asked]) and the box is "downloading", not gone. A downloaded page
@@ -570,6 +563,13 @@ extension NotebookInbox on Notebook {
     }
   }
 
+  // The filed box of [hash] on page [pageId] of this binder, read from the saved
+  // page through the steward read gate (the filed-box check). Present: a marked
+  // note box is there. Unjudged: the page is busy or not downloaded, or the box
+  // at the derived id is in a type now disallowed or switched off, encrypted or
+  // undecodable: held, and said nothing about. Absent: the page was deleted or
+  // moved out of the binder, its file is unreadable or malformed, or it reads
+  // without any box at the derived id and without a marked note box.
   Future<_BoxFound> _inboxBoxState(
     String binderPath,
     String pageId,

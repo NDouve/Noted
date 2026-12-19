@@ -2112,6 +2112,120 @@ void main() {
       expect((await refresh()).items.single.entry.body.trim(), 'their own entry');
     });
 
+    List<File> temps([String? folder]) => Directory(folder ?? binderPath).listSync().whereType<File>().where((e) => e.path.endsWith('.noted-tmp')).toList();
+
+    test('recovery (1): the cleanup of a lost Create\'s temp finds it changed: the temp is kept with its bytes, no state is written', () async {
+      final before = binderFile().readAsBytesSync();
+      final theirs = entry('2026-12-15T09:00:00Z', 'tool', 'their own entry');
+      var armed = false;
+      final hooked = _Hooked();
+      unregisterCoordinator(real);
+      registerCoordinator(real, hooked);
+      nb.inboxSeamForTest = (s) {
+        if (s != 'create-temp-written') return;
+        inboxFile().writeAsStringSync('$inboxHeaderLine\n\n$theirs');
+        armed = true;
+        hooked.calls = 0;
+        // The publish is the first call after this; the temp's cleanup is the second.
+        hooked.onCall = (n) {
+          if (armed && n == 2) {
+            for (final t in temps()) {
+              t.writeAsStringSync('changed by someone else');
+            }
+          }
+        };
+      };
+      await nb.inboxCreateFile(binderPath);
+      expect(temps().single.readAsStringSync(), 'changed by someone else', reason: 'delete-if-unchanged saw other bytes: kept');
+      expect(inboxFile().readAsStringSync(), '$inboxHeaderLine\n\n$theirs');
+      expect(binderFile().readAsBytesSync(), before, reason: 'no false inboxState');
+    });
+
+    test('recovery (2): the temp is changed before the publish: nothing is published over it, nothing is deleted, no state', () async {
+      final before = binderFile().readAsBytesSync();
+      nb.inboxSeamForTest = (s) {
+        if (s == 'create-temp-written') {
+          for (final t in temps()) {
+            t.writeAsStringSync('changed by someone else');
+          }
+        }
+      };
+      expect(await ending(nb.inboxCreateFile(binderPath)), isA<NotebookException>());
+      expect(inboxFile().existsSync(), isFalse);
+      expect(temps().single.readAsStringSync(), 'changed by someone else');
+      expect(binderFile().readAsBytesSync(), before);
+    });
+
+    test('recovery (3): a headerless Inbox.md created by another tool during Create keeps its bytes and is listed as headerless', () async {
+      final before = binderFile().readAsBytesSync();
+      final theirs = entry('2026-12-15T09:00:00Z', 'tool', 'their own entry');
+      nb.inboxSeamForTest = (s) {
+        if (s == 'create-temp-written') inboxFile().writeAsStringSync(theirs);
+      };
+      await nb.inboxCreateFile(binderPath);
+      expect(inboxFile().readAsStringSync(), theirs);
+      expect(binderFile().readAsBytesSync(), before);
+      expect(temps(), isEmpty, reason: 'our temp holds only the header and goes');
+      final d = await refresh();
+      expect(d.headerless, isTrue);
+      expect(d.canCreate, isFalse);
+    });
+
+    // The folder as it is on disk: names and bytes.
+    Map<String, List<int>> folderBytes(String folder) => {
+      for (final f in Directory(folder).listSync().whereType<File>()) f.path: f.readAsBytesSync(),
+    };
+
+    test('recovery (4a): revoked at create-published, then a fresh notebook: the published Inbox.md survives, the state is unchanged, every file stays', () async {
+      final nb7 = await make(await Directory('${root.path}/data_r2f').create());
+      await nb7.load();
+      final path7 = (await nb7.addBinder((await Directory('${root.path}/Work_r2f').create()).path)).path;
+      final before = binderFile(path7).readAsBytesSync();
+      nb7.inboxSeamForTest = (s) {
+        if (s == 'create-published') nb7.dispose();
+      };
+      expect(await ending(nb7.inboxCreateFile(path7)), isA<NotebookException>());
+      final after = folderBytes(path7);
+      final fresh = await make(await Directory('${root.path}/data_r2c').create());
+      try {
+        await fresh.load();
+        await fresh.addBinder(path7);
+        expect(folderBytes(path7).keys.toSet(), after.keys.toSet(), reason: 'nothing is removed or added by the restart');
+        expect(inboxFile(path7).readAsBytesSync(), inboxNewFileBytes());
+        expect(binderFile(path7).readAsBytesSync(), before);
+        expect((await fresh.refreshInbox(path7)).exists, isTrue);
+        expect(binderFile(path7).readAsBytesSync(), before, reason: 'a read writes nothing');
+      } finally {
+        await fresh.flush();
+        fresh.dispose();
+      }
+    });
+
+    test('recovery (4b): revoked right before the binder update publishes, then a fresh notebook: the published Inbox.md survives, the state is unchanged', () async {
+      final seams = Seams();
+      final nb6 = await make(await Directory('${root.path}/data_r2d').create(), binderStoreFactory: (d) => SeamStore(d, seams));
+      await nb6.load();
+      final path6 = (await nb6.addBinder((await Directory('${root.path}/Work_r2d').create()).path)).path;
+      final before = binderFile(path6).readAsBytesSync();
+      seams.beforePublish = nb6.dispose;
+      expect(await ending(nb6.inboxCreateFile(path6)), isA<NotebookException>());
+      expect(inboxFile(path6).readAsBytesSync(), inboxNewFileBytes());
+      expect(binderFile(path6).readAsBytesSync(), before, reason: 'the state record was not published');
+      final after = folderBytes(path6);
+      final fresh = await make(await Directory('${root.path}/data_r2e').create());
+      try {
+        await fresh.load();
+        await fresh.addBinder(path6);
+        expect(folderBytes(path6).keys.toSet(), after.keys.toSet());
+        expect(inboxFile(path6).readAsBytesSync(), inboxNewFileBytes());
+        expect(binderFile(path6).readAsBytesSync(), before);
+        expect((await fresh.refreshInbox(path6)).exists, isTrue);
+      } finally {
+        await fresh.flush();
+        fresh.dispose();
+      }
+    });
+
     test('the binder is removed after the publish and before the state write: the published file stays, the binder file is unchanged', () async {
       final before = binderFile().readAsBytesSync();
       Future<void>? removing;
@@ -2127,6 +2241,18 @@ void main() {
       expect(binderFile().readAsBytesSync(), before);
     });
   });
+}
+
+/// Runs every call's body at once, after telling [onCall] its number.
+class _Hooked implements StorageCoordinator {
+  int calls = 0;
+  void Function(int n)? onCall;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) {
+    onCall?.call(++calls);
+    return body();
+  }
 }
 
 /// Runs every call's body at once.
