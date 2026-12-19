@@ -3,8 +3,15 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'note_options.dart';
+
+/// A Cut's claim on the document it started on: revoked by any transaction and
+/// by the end of the editor's generation.
+final class CutToken {
+  bool revoked = false;
+}
 
 /// The note box's editor state: appflowy's, with table layout kept out of
 /// the undo history.
@@ -42,6 +49,38 @@ import 'note_options.dart';
 class NoteEditorState extends EditorState {
   NoteEditorState({required super.document, this.options}) {
     _remember();
+    // Any transaction on the document revokes the Cuts that wait for their copy
+    // (the stream is synchronous): typing, formatting, another Cut's deletion.
+    transactionStream.listen((_) => revokeCuts());
+  }
+
+  /// The Cuts that wait for their copy. A Cut takes a token when it starts and
+  /// deletes only while it is not revoked (R1): what it waited through may have
+  /// changed what its selection means.
+  final Set<CutToken> _cuts = {};
+
+  /// A token for a Cut that starts now.
+  CutToken takeCutToken() {
+    final token = CutToken();
+    _cuts.add(token);
+    return token;
+  }
+
+  /// Retires a Cut whose copy has answered, whatever the answer: it no longer
+  /// waits, so it is not kept until the next transaction or lock.
+  void retireCut(CutToken token) => _cuts.remove(token);
+
+  /// How many Cuts wait for their copy (tests).
+  @visibleForTesting
+  int get debugWaitingCuts => _cuts.length;
+
+  /// Revokes every waiting Cut: a transaction, or the end of the editor's
+  /// generation.
+  void revokeCuts() {
+    for (final token in _cuts) {
+      token.revoked = true;
+    }
+    _cuts.clear();
   }
 
   /// The options of the note view this editor belongs to: the dialogs it
@@ -62,6 +101,7 @@ class NoteEditorState extends EditorState {
   /// editor is disposed, so nothing reads the document after that.
   @override
   void dispose() {
+    revokeCuts();
     _widths.clear();
     super.dispose();
   }

@@ -58,9 +58,10 @@ class FlakyStore extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     if (dropSaves) return const ReplaceResult(ReplaceOutcome.replaced); // says so, keeps nothing
-    return super.saveIfUnchanged(page, expectedText, onPublishStamp: onPublishStamp);
+    return super.saveIfUnchanged(page, expectedText, onPublishStamp: onPublishStamp, expect: expect);
   }
 
   @override
@@ -87,6 +88,7 @@ class FlakyStore extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     if (dropSaves) return const ReplaceResult(ReplaceOutcome.replaced);
     final r = await super.publishAtIfUnchanged(
@@ -101,6 +103,7 @@ class FlakyStore extends PageStore {
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
       onPublishStamp: onPublishStamp,
+      expect: expect,
     );
     if (failReads) File(path).deleteSync();
     afterPublish?.call();

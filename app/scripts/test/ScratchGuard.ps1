@@ -56,6 +56,7 @@ if (-not $global:NotedImported) { $global:NotedImported = New-Object Collections
 $script:ScriptTargets = @{
   'register-mcp.ps1'          = @('AppData', 'LocalAppData', 'ClaudeCommand', 'ClaudeConfigDir')
   'package-windows.ps1'       = @('LocalAppData')
+  'mcp-install.ps1'           = @()
   'install-shortcuts.ps1'     = @('LocalAppData', 'StartMenu', 'Desktop', 'RegistryRoot')
   'run-integration-tests.ps1' = @()
 }
@@ -274,6 +275,8 @@ function Assert-ScriptArguments([string]$Script, [hashtable]$Params, [string[]]$
   }
   foreach ($k in $Params.Keys) {
     if ($k -eq 'RegistryRoot') { Assert-ScratchRegistryRoot ([string]$Params[$k]) }
+    # An empty -LocalAppData means none: nothing to point at, so nothing real.
+    elseif ($k -eq 'LocalAppData' -and -not [string]$Params[$k]) { }
     elseif ($k -in 'AppData', 'LocalAppData', 'ClaudeCommand', 'ClaudeConfigDir', 'DesktopConfig', 'StartMenu', 'Desktop') { Assert-ScratchPath ([string]$Params[$k]) "-$k" }
   }
 }
@@ -298,13 +301,16 @@ function Invoke-ScratchScript([string]$Script, [hashtable]$Params = @{}, [string
 # after -File <script>; $Extra are more environment variables for the child
 # (APPDATA, LOCALAPPDATA, USERPROFILE and CLAUDE_CONFIG_DIR only to a scratch
 # path).
-function Invoke-ScratchPowerShell([string]$Script, [string[]]$ArgList = @(), [string]$Scratch, [hashtable]$Extra = @{}, [string]$WorkDir) {
+function Invoke-ScratchPowerShell([string]$Script, [string[]]$ArgList = @(), [string]$Scratch, [hashtable]$Extra = @{}, [string]$WorkDir, [switch]$X86) {
   Assert-ScratchPath $Scratch 'Scratch'
   Assert-ScratchPath $Script 'script'
   foreach ($k in $Extra.Keys) {
     if ($k -in $script:EnvTargets) { Assert-ScratchPath ([string]$Extra[$k]) "-Extra $k" }
   }
-  $ps = (Get-Command powershell).Source
+  # -X86: the 32-bit Windows PowerShell (SysWOW64), a process whose structure
+  # sizes differ from this one's, for the held-file calls with pointer fields.
+  $ps = if ($X86) { Join-Path $env:SystemRoot 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe' } else { (Get-Command powershell).Source }
+  if ($X86 -and -not (Test-Path -LiteralPath $ps)) { throw "scratch guard: no 32-bit Windows PowerShell at $ps" }
   $saved = Set-ScratchEnv $Scratch
   $olds = @{}
   try {
@@ -361,7 +367,7 @@ function Import-ScriptFunction([string]$Path, [string[]]$Name) {
 
 # Removes the functions Import-ScriptFunction defined (all, or those named), so
 # a later call in the same shell cannot reach a script's defaults, such as the
-# real LOCALAPPDATA of Update-McpCopy.
+# real LOCALAPPDATA of Install-McpServer.
 function Remove-ImportedScriptFunction([string[]]$Name) {
   foreach ($n in @($global:NotedImported)) {
     if ($Name -and $Name -notcontains $n) { continue }
@@ -393,6 +399,194 @@ function Get-ShortcutTarget([string]$Lnk) {
   $shell.CreateShortcut($Lnk).TargetPath
 }
 
+# A fake Noted MCP server: a real console exe (so Windows holds its image
+# while it runs, as it does the real server), built here, outside the suites,
+# from source this file owns, and cached per argument set. It answers
+# `initialize` with serverInfo { name, version }, then waits on stdin until
+# EOF. -Payload is a string compiled in, so two fakes of one version can have
+# different bytes. -Mode: answer (default), silent (never answers) or
+# wrongName (answers as another server).
+function New-FakeMcpServer([string]$Path, [string]$Version, [string]$Payload = '', [ValidateSet('answer', 'silent', 'wrongName')][string]$Mode = 'answer') {
+  Assert-ScratchPath $Path 'fake server exe'
+  $template = @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+public static class FakeServer {
+  [DllImport("kernel32.dll")] static extern uint SetErrorMode(uint mode);
+  static readonly string Payload = "@PAYLOAD@";
+  static readonly string Mode = "@MODE@";
+  static bool Same(string a, string b) {
+    return a != null && b != null && string.Equals(Path.GetFullPath(a).TrimEnd('\\'), Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+  }
+  public static int Main(string[] args) {
+    if (args.Length > 0 && args[0] == "--payload") Console.Out.WriteLine(Payload);
+    // The error mode this process inherited (a test asserts the launcher set it).
+    if (args.Length > 0 && args[0] == "--error-mode") { Console.Out.WriteLine(SetErrorMode(0)); return 0; }
+    // The probe must point every place the real server reads or writes
+    // (--data-dir, --alias-dir, APPDATA, LOCALAPPDATA) at one empty folder.
+    // A fake started for another purpose says so with --no-isolation-check.
+    bool check = true; string dd = null, ad = null;
+    for (int i = 0; i < args.Length; i++) {
+      if (args[i] == "--no-isolation-check") check = false;
+      if (args[i] == "--data-dir" && i + 1 < args.Length) dd = args[i + 1];
+      if (args[i] == "--alias-dir" && i + 1 < args.Length) ad = args[i + 1];
+    }
+    if (check) {
+      string app = Environment.GetEnvironmentVariable("APPDATA"), loc = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+      if (!Same(dd, ad) || !Same(dd, app) || !Same(dd, loc) || !Directory.Exists(dd) || Directory.GetFileSystemEntries(dd).Length != 0) {
+        Console.Error.WriteLine("isolation broken");
+        return 3;
+      }
+    }
+    string line;
+    while ((line = Console.In.ReadLine()) != null) {
+      if (Mode != "silent" && line.Contains("\"initialize\"")) {
+        Console.Out.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"serverInfo\":{\"name\":\"" + (Mode == "wrongName" ? "other" : "noted") + "\",\"version\":\"@VERSION@\"}}}");
+        Console.Out.Flush();
+      }
+    }
+    return 0;
+  }
+}
+'@
+  $safe = { param($s) ($s -replace '[^A-Za-z0-9 ._-]', '_') }
+  $src = $template.Replace('@PAYLOAD@', (& $safe $Payload)).Replace('@MODE@', $Mode).Replace('@VERSION@', (& $safe $Version))
+  $key = Get-TextHash ($src + '/platform:x64')
+  $cache = Join-Path $global:NotedRealEnv.TempPath 'noted-fake-mcp-cache'
+  Assert-ScratchPath $cache 'fake server cache'
+  New-Item -ItemType Directory -Force $cache | Out-Null
+  $built = Join-Path $cache "$($key.Replace('-', '').Substring(0, 24)).exe"
+  if (-not (Test-Path -LiteralPath $built)) {
+    # Add-Type -OutputType ConsoleApplication writes a DLL in Windows
+    # PowerShell 5.1, so the .NET Framework's own compiler is run.
+    $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+    $id = [guid]::NewGuid().ToString('N')
+    $part = Join-Path $cache "$id.exe"
+    $cs = Join-Path $cache "$id.cs"
+    [IO.File]::WriteAllText($cs, $src)
+    # x64: an AnyCPU .NET Framework exe is a 32-bit (I386) image, which the
+    # runnable-image check refuses on a 64-bit OS, as it must.
+    $log = & $csc /nologo /target:exe /platform:x64 "/out:$part" $cs 2>&1
+    Remove-Item -LiteralPath $cs -Force
+    if (-not (Test-Path -LiteralPath $part)) { throw "the fake server did not compile: $($log -join ' ')" }
+    # Another run may have built the same file meanwhile: keep that one.
+    try { Move-Item -LiteralPath $part $built -ErrorAction Stop } catch {
+      if (-not (Test-Path -LiteralPath $built)) { throw }
+    }
+    Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+  }
+  New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
+  Copy-Item -LiteralPath $built $Path -Force
+}
+
+# The Windows events a "this application could not be started" dialog leaves:
+# Application log, provider 'Wow64 Emulation Layer', id 1109, and System log,
+# provider 'Application Popup'. Returns those since $Since whose text names a
+# path under $Roots (the 8.3 form of a root counts too). $Query, for tests,
+# replaces the log read: a scriptblock taking ($Since) that returns events.
+function Get-DialogEvent([datetime]$Since, [string[]]$Roots, [scriptblock]$Query) {
+  $needles = @()
+  foreach ($r in $Roots) {
+    if (-not $r) { continue }
+    $full = [IO.Path]::GetFullPath($r).TrimEnd('\')
+    $needles += $full
+    try { $needles += (New-Object -ComObject Scripting.FileSystemObject).GetFolder($full).ShortPath } catch { }
+  }
+  $events = if ($Query) { & $Query $Since } else {
+    @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Wow64 Emulation Layer'; Id = 1109; StartTime = $Since } -ErrorAction SilentlyContinue) +
+    @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Application Popup'; StartTime = $Since } -ErrorAction SilentlyContinue)
+  }
+  @($events | Where-Object {
+      $m = [string]$_.Message
+      $hit = $false
+      foreach ($n in $needles) { if ($n -and $m.IndexOf($n, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $hit = $true } }
+      $hit
+    })
+}
+
+# The launcher the tests start every exe through is the production one
+# (mcp-install.ps1: Test-RunnableImage and Start-CheckedProcess), so a test
+# runs exactly the check and the error mode the installer does. Loaded on
+# demand, because Remove-ImportedScriptFunction removes imported functions.
+function Initialize-Launcher {
+  if (-not (Get-Command Start-CheckedProcess -ErrorAction SilentlyContinue) -or -not (Get-Command Test-RunnableImage -ErrorAction SilentlyContinue)) {
+    Import-ScriptFunction (Join-Path (Split-Path -Parent $PSScriptRoot) 'mcp-install.ps1') 'Test-RunnableImage', 'Start-CheckedProcess'
+  }
+}
+
+# Throws, starting nothing, unless $Path is a program image this machine runs
+# (and is under the temp folder). Every exe a test may start passes this first.
+function Assert-RunnableImage([string]$Path) {
+  Assert-ScratchPath $Path 'exe'
+  Initialize-Launcher
+  $r = Test-RunnableImage $Path
+  if (-not $r.Ok) { throw "scratch guard: refusing to start '$Path': $($r.Error)" }
+}
+
+# Hands a scratch file straight to the launcher, with no check of its own, to
+# test the launcher's refusal: a text file must throw from Start-CheckedProcess
+# itself. Returns the process when it started (a test must not call it on a
+# file it expects to run).
+function Invoke-CheckedStart([string]$Path) {
+  Assert-ScratchPath $Path 'exe'
+  Initialize-Launcher
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = $Path
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  Start-CheckedProcess $psi
+}
+
+# Starts a fake server (checked, through Start-CheckedProcess) with
+# --error-mode and returns what it reports as its inherited error mode, with
+# this process's error mode before and after: @{ Child; Before; After }.
+function Get-LaunchedErrorMode([string]$Path) {
+  Assert-RunnableImage $Path
+  if (-not ('NotedErrorModeProbe' -as [type])) {
+    Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class NotedErrorModeProbe { [DllImport("kernel32.dll")] static extern uint SetErrorMode(uint mode); public static uint Get() { uint m = SetErrorMode(0); SetErrorMode(m); return m; } }'
+  }
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = $Path
+  $psi.Arguments = '--error-mode'
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $before = [NotedErrorModeProbe]::Get()
+  $p = Start-CheckedProcess $psi
+  try {
+    $said = $p.StandardOutput.ReadToEnd()
+    [void]$p.WaitForExit(5000)
+  } finally { $p.Dispose() }
+  @{ Child = [uint32]$said.Trim(); Before = $before; After = [NotedErrorModeProbe]::Get() }
+}
+
+# Starts a scratch exe (a fake server) with stdin held open, and waits until
+# it has answered `initialize` (so its image is loaded). Returns the process.
+function Start-ScratchExe([string]$Path, [string[]]$ArgList = @()) {
+  Assert-ScratchPath $Path 'exe'
+  Assert-RunnableImage $Path
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = $Path
+  $psi.Arguments = (@('--no-isolation-check') + $ArgList) -join ' '
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $p = Start-CheckedProcess $psi
+  $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize"}')
+  $p.StandardInput.Flush()
+  [void]$p.StandardOutput.ReadLineAsync().Wait(5000)
+  $p
+}
+
+# Ends a process Start-ScratchExe started: stdin closed, then waited for.
+function Stop-ScratchExe($Process) {
+  try { $Process.StandardInput.Close() } catch { }
+  if (-not $Process.WaitForExit(5000)) { $Process.Kill(); [void]$Process.WaitForExit(5000) }
+  $Process.Dispose()
+}
+
 # A fake `claude` command: appends "<CLAUDE_CONFIG_DIR>|<arguments>" to
 # <dir>\claude.log and exits 0. Returns its path.
 function New-FakeClaude([string]$Dir) {
@@ -406,11 +600,21 @@ function New-FakeClaude([string]$Dir) {
 # The guarded in-process functions: parameter names in order. A call must give
 # every one, by name or position (a named argument counts once).
 $script:GuardedFunctions = @{
-  'update-mcpcopy'           = @('Source', 'Root')
+  'install-mcpserver'        = @('Source', 'Root')
+  'get-mcpserverversion'     = @('Exe', 'EmptyDir')
+  'get-mcpexpectedversion'   = @('Exe', 'Pubspec')
+  'publish-configbytes'      = @('Tmp', 'Path', 'Displaced')
   'get-desktopconfigtarget'  = @('AppData', 'LocalAppData', 'Override')
   'write-desktopconfig'      = @('Path', 'Name', 'Exe')
   'test-mcpentry'            = @('Path', 'Name')
   'read-configbytes'         = @('Path')
+}
+# Further named parameters of a guarded function that name no real target (a
+# version, a wait, the folder the probe makes its empty folder in), allowed.
+$script:GuardedOptional = @{
+  'install-mcpserver'    = @('ExpectVersion', 'LockWait', 'ProbeRoot', 'ProbeTimeout', 'Status', 'SourceHold', 'SourceError')
+  'get-mcpserverversion' = @('TimeoutSec')
+  'get-mcpexpectedversion' = @('Expect', 'Holds')
 }
 
 # Finds the ways a suite starts a script, or runs script text, other than
@@ -471,7 +675,12 @@ function Get-UnsafeLaunches([string]$Path) {
         $e = $els[$i]
         if ($e -is [Management.Automation.Language.CommandParameterAst]) {
           $m = @($params | Where-Object { $_ -like "$($e.ParameterName)*" })
-          if ($m.Count -ne 1) { $bad = $true } else { $named += $m[0] }
+          $o = @(@($script:GuardedOptional[$lower]) | Where-Object { $_ -and $_ -like "$($e.ParameterName)*" })
+          $exact = @($params | Where-Object { $_ -eq $e.ParameterName })
+          if ($exact.Count -eq 1) { $named += $exact[0] }
+          elseif ($m.Count -eq 1 -and $o.Count -eq 0) { $named += $m[0] }
+          elseif ($m.Count -eq 0 -and $o.Count -eq 1) { }
+          else { $bad = $true }
           if (-not $e.Argument) { $i++ }
         } elseif ($e -is [Management.Automation.Language.VariableExpressionAst] -and $e.Splatted) { $bad = $true }
         else { $pos++ }

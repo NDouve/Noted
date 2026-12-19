@@ -46,9 +46,10 @@ class _Store extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     String? at,
     bool Function()? stillAllowed,
+    CoordinationCheck? expect,
   }) async {
     if (failNew) throw const FileSystemException('injected');
-    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
+    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed, expect: expect);
   }
 }
 

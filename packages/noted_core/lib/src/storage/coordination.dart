@@ -94,6 +94,114 @@ const Duration coordinationStartTimeout = Duration(seconds: 60);
 StorageCoordinator? _coordinator;
 final List<String> _roots = [];
 
+// The epoch of each registered root: a fresh number at every registration.
+final Map<String, int> _epochs = {};
+int _lastEpoch = 0;
+
+// Roots whose process (a simulated one, in a test) ended: they stay busy until
+// a registration at, above or below them clears them.
+final Set<String> _ended = {};
+
+// Counts every register, unregister and end, so a check that nothing changed
+// since it was taken is one comparison.
+int _changes = 0;
+
+/// What a caller's decision to use, or not use, the coordinator rested on when
+/// it decided: the roots its paths were under and their epochs. [holds] asks,
+/// synchronously and with no system call, whether that is still so.
+///
+/// The decision is made once, by the caller, after its last `await`; every
+/// destructive step (the entry of [coordinated] and the OS call of each
+/// primitive) asks [holds] again, because a root released or registered in
+/// between (a binder closed, a folder switched) would otherwise send the call
+/// down the other path. Host-only: the MCP server takes the check with nothing registered, which makes no system call.
+final class CoordinationCheck {
+  CoordinationCheck._(this._paths, this._key, this._seen);
+
+  final List<String> _paths;
+
+  // Null for a check taken with nothing registered: its paths are still as
+  // given and are resolved only if a root is registered later.
+  final String? _key;
+  int _seen;
+
+  /// Whether the call is under a registered coordinator (or a root that ended).
+  bool get coordinated => _key != null && _key.isNotEmpty;
+
+  /// True while the roots the paths are under, and their epochs, are the ones
+  /// recorded. A check taken with nothing registered holds while no registered
+  /// or ended root is over its paths; it resolves them (a system call) only
+  /// when some root exists.
+  bool holds() {
+    if (_seen == _changes) return true;
+    if (_key == null) {
+      if (_roots.isEmpty && _ended.isEmpty) return true;
+      if (_keyOf(_resolve(_paths)).isNotEmpty) return false;
+    } else if (_keyOf(_paths) != _key) {
+      return false;
+    }
+    _seen = _changes;
+    return true;
+  }
+
+  @override
+  String toString() => 'CoordinationCheck(${_key ?? 'none'})';
+}
+
+List<String> _resolve(Iterable<String> paths) => [for (final p in paths) _trim(_real(_absolute(p)))];
+
+/// Takes the check for a call on [paths], synchronously. With no root
+/// registered and none ended it resolves nothing.
+CoordinationCheck captureCoordinationCheck(Iterable<String> paths) {
+  if (_roots.isEmpty && _ended.isEmpty) return CoordinationCheck._(List.of(paths), null, _changes);
+  final resolved = _resolve(paths);
+  return CoordinationCheck._(resolved, _keyOf(resolved), _changes);
+}
+
+String _keyOf(List<String> resolved) {
+  final parts = <String>[];
+  for (final r in [..._roots]..sort()) {
+    if (resolved.any((p) => _under(p, r))) parts.add('$r#${_epochs[r]}');
+  }
+  for (final e in [..._ended]..sort()) {
+    if (resolved.any((p) => _under(p, e))) parts.add('$e#ended');
+  }
+  return parts.join('|');
+}
+
+/// Ends the process of the folder tree at [realRoot] (host-only): its
+/// coordination is gone and nothing may be written under it until a root is
+/// registered at, above or below it. What a gone process still had running
+/// then gets [StorageBusy] from [coordinated] instead of writing uncoordinated.
+void endCoordinator(String realRoot) {
+  final root = _trim(_real(realRoot));
+  _roots.remove(root);
+  _epochs.remove(root);
+  _ended.add(root);
+  if (_roots.isEmpty) _coordinator = null;
+  _changes++;
+}
+
+/// Forgets every registration and ended root (for tests' tear-down). With
+/// [roots], only those at or under them: another test's registrations stay.
+void debugResetCoordination([Iterable<String>? roots]) {
+  if (roots == null) {
+    _roots.clear();
+    _epochs.clear();
+    _ended.clear();
+  } else {
+    final scope = [for (final r in roots) _trim(_real(_absolute(r)))];
+    bool mine(String p) => scope.any((r) => _under(p, r));
+    for (final r in _roots.where(mine).toList()) {
+      _roots.remove(r);
+      _epochs.remove(r);
+    }
+    _ended.removeWhere(mine);
+  }
+  if (_roots.isEmpty) _coordinator = null;
+  _changes++;
+}
+
 /// Registers [coordinator] for the folder tree at [realRoot] (a real path;
 /// resolved here too when it exists). There is one coordinator per process:
 /// registering a different one while any root is registered is a
@@ -106,12 +214,19 @@ void registerCoordinator(String realRoot, StorageCoordinator coordinator) {
   _coordinator = coordinator;
   final root = _trim(_real(realRoot));
   if (!_roots.contains(root)) _roots.add(root);
+  _epochs[root] = ++_lastEpoch;
+  // A root at, above or below an ended one starts it again.
+  _ended.removeWhere((e) => _under(e, root) || _under(root, e));
+  _changes++;
 }
 
 /// Removes [realRoot]; with no root left, the coordinator is forgotten.
 void unregisterCoordinator(String realRoot) {
-  _roots.remove(_trim(_real(realRoot)));
+  final root = _trim(_real(realRoot));
+  _roots.remove(root);
+  _epochs.remove(root);
   if (_roots.isEmpty) _coordinator = null;
+  _changes++;
 }
 
 /// Runs [body] under the coordinator when any path of [write] is under a
@@ -121,14 +236,35 @@ void unregisterCoordinator(String realRoot) {
 /// Throws [StorageBusy] (reason `coordination`) without running [body] when a
 /// coordinator is needed and doesn't start it: it throws, or doesn't answer
 /// within [coordinationStartTimeout]. An error from [body] is the body's.
+///
+/// [expect], when given, is the caller's [CoordinationCheck]: when it no longer
+/// holds, or the call is under a root that ended, [StorageBusy] is thrown
+/// without running [body], before the fast path, and again right before the
+/// body starts (after a grant wait of up to [coordinationStartTimeout]).
+///
+/// For a call that goes to a coordinator, the registration it started under is
+/// always captured (the caller's [expect], or one taken at the start), so a root
+/// that ended, was released or was registered again while the grant was pending
+/// also ends the call, whether or not [expect] was given.
 Future<T> coordinated<T>(
   CoordinatedWrite write,
-  Future<T> Function() body,
-) async {
+  Future<T> Function() body, {
+  CoordinationCheck? expect,
+}) async {
+  final paths = [for (final i in write.intents) i.path];
+  if (expect != null && !expect.holds()) {
+    throw StorageBusy(StorageBusyReason.coordination, paths, 'The folder\'s coordination changed');
+  }
+  if (_ended.isNotEmpty && _anyUnder(paths, _ended)) {
+    throw StorageBusy(StorageBusyReason.coordination, paths, 'The folder\'s process has ended');
+  }
   final c = _coordinator;
   if (c == null || _roots.isEmpty) return body();
-  if (!_anyUnderRoot([for (final i in write.intents) i.path])) return body();
-  final paths = [for (final i in write.intents) i.path];
+  if (!_anyUnderRoot(paths)) return body();
+  // The registration this call starts under: the caller's check, or one taken
+  // now. A grant that arrives after the root ended (even if it was registered
+  // again, a new epoch) or was released does not run the body.
+  final grantCheck = expect ?? captureCoordinationCheck(paths);
   var started = false;
   var abandoned = false;
   Object? bodyError;
@@ -141,6 +277,14 @@ Future<T> coordinated<T>(
   Future<T> guarded() async {
     if (abandoned) {
       throw StorageBusy(StorageBusyReason.coordination, paths);
+    }
+    if (!grantCheck.holds()) {
+      throw StorageBusy(StorageBusyReason.coordination, paths, 'The folder\'s coordination changed');
+    }
+    // A root that ended while the grant was pending ends the call too, with
+    // or without a caller's check.
+    if (_ended.isNotEmpty && _anyUnder(paths, _ended)) {
+      throw StorageBusy(StorageBusyReason.coordination, paths, 'The folder\'s process has ended');
     }
     started = true;
     timer.cancel();
@@ -188,14 +332,17 @@ Future<T> coordinated<T>(
 /// registered and a path is under a registered root. With nothing registered
 /// it makes no system call.
 bool underCoordination(Iterable<String> paths) {
+  if (_ended.isNotEmpty && _anyUnder(paths, _ended)) return true;
   if (_coordinator == null || _roots.isEmpty) return false;
   return _anyUnderRoot(paths);
 }
 
-bool _anyUnderRoot(Iterable<String> paths) {
+bool _anyUnderRoot(Iterable<String> paths) => _anyUnder(paths, _roots);
+
+bool _anyUnder(Iterable<String> paths, Iterable<String> roots) {
   for (final path in paths) {
     final p = _trim(_real(_absolute(path)));
-    for (final r in _roots) {
+    for (final r in roots) {
       if (_under(p, r)) return true;
     }
   }

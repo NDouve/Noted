@@ -93,9 +93,9 @@ class CountingStore extends PageStore {
   }
 
   @override
-  Future<bool> saveNewText(NotedPage page, String text, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at, bool Function()? stillAllowed}) async {
+  Future<bool> saveNewText(NotedPage page, String text, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at, bool Function()? stillAllowed, CoordinationCheck? expect,}) async {
     if (failNew.contains(page.id)) throw const FileSystemException('destination gone');
-    final done = await super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
+    final done = await super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed, expect: expect);
     if (done) {
       final f = afterNewText;
       afterNewText = null;
@@ -115,6 +115,7 @@ class CountingStore extends PageStore {
     Future<void> Function(String path)? beforeAsideDelete,
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
+    CoordinationCheck? expect,
   }) {
     final f = beforeDeleteOnce;
     beforeDeleteOnce = null;
@@ -133,6 +134,7 @@ class CountingStore extends PageStore {
       beforeAsideDelete: beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
+      expect: expect,
     );
   }
 
@@ -164,6 +166,7 @@ class CountingStore extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     saves++;
     _fire();
@@ -184,6 +187,7 @@ class CountingStore extends PageStore {
       beforeAsideDelete: beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
+      expect: expect,
     );
   }
 
@@ -200,6 +204,7 @@ class CountingStore extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     saves++;
     _fire();
@@ -219,6 +224,7 @@ class CountingStore extends PageStore {
       beforeAsideDelete: beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
+      expect: expect,
     );
   }
 }
@@ -239,6 +245,7 @@ class _GoneStore extends CountingStore {
     Future<void> Function()? beforeDelete,
     void Function()? beforeRestore, void Function(FileStamp?)? onPublishStamp,
     Future<void> Function(String path)? beforeAsideDelete,
+    CoordinationCheck? expect,
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
   }) async {
@@ -256,6 +263,7 @@ class _GoneStore extends CountingStore {
       beforeAsideDelete: beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
+      expect: expect,
     );
   }
 }

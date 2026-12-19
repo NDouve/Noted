@@ -42,6 +42,14 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
 
   /// When set, [secureCopy] waits for it before answering.
   Completer<void>? secureCopyGate;
+
+  /// Holds a copy that is already sent to the platform (it is no longer
+  /// queued: a lock can not cancel it) until completed. [secureCopyGate] holds
+  /// a copy still queued behind an earlier operation.
+  Completer<void>? sentGate;
+
+  /// What each secure copy answered, in the order they answered.
+  final List<bool> answers = [];
   int secureCopyAsks = 0;
   final List<bool> anyUnlocked = [];
   final List<bool> keysHeld = [];
@@ -99,17 +107,71 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
     return authResult;
   }
 
+  /// What reached the platform, with the origin and box id each came with.
+  final List<Object?> copyOrigins = [];
+  final List<Object?> askOrigins = [];
+  final List<String?> copyBoxIds = [];
+  final List<String?> copyPageIds = [];
+
+  /// The origin of each [cancelCopies] call (null: all) and the box id of each
+  /// [clearBoxCopy] call (null: [clearSecureCopy], all).
+  final List<Object?> cancelCalls = [];
+  final List<String?> clearBoxIds = [];
+  final List<String?> clearPageIds = [];
+
+  final Set<_FakeWaiting> _waiting = {};
+
+  /// A copy that waits behind [secureCopyGate] is cancelled, as the app's
+  /// clipboard queue does, by [cancelCopies] and [clearSecureCopy]: it then
+  /// answers false and never reaches [copies].
   @override
-  Future<bool> secureCopy(String text) async {
+  Future<bool> secureCopy(String text, {Object? origin, String? boxId, String? pageId}) async {
     secureCopyAsks++;
-    await secureCopyGate?.future;
-    if (!copySucceeds) return false;
+    askOrigins.add(origin);
+    final waiting = _FakeWaiting(origin, boxId, pageId);
+    _waiting.add(waiting);
+    if (secureCopyGate != null) await secureCopyGate!.future;
+    _waiting.remove(waiting);
+    if (waiting.cancelled || !copySucceeds) {
+      answers.add(false);
+      return false;
+    }
     copies.add(text);
+    copyOrigins.add(origin);
+    copyBoxIds.add(boxId);
+    copyPageIds.add(pageId);
+    await sentGate?.future;
+    answers.add(true);
     return true;
   }
 
   @override
-  void clearSecureCopy() => secureCopyClears++;
+  void cancelCopies({Object? origin}) {
+    cancelCalls.add(origin);
+    for (final w in _waiting) {
+      if (origin == null || identical(w.origin, origin)) w.cancelled = true;
+    }
+  }
+
+  @override
+  void clearBoxCopy({required String boxId, required String pageId}) {
+    secureCopyClears++;
+    clearBoxIds.add(boxId);
+    clearPageIds.add(pageId);
+    for (final w in _waiting) {
+      if (w.boxId == boxId && w.pageId == pageId) w.cancelled = true;
+    }
+  }
+
+  @override
+  void clearSecureCopy() {
+    secureCopyClears++;
+    clearBoxIds.add(null);
+    clearPageIds.add(null);
+    for (final w in _waiting) {
+      w.cancelled = true;
+    }
+  }
 
   @override
   Listenable get lockAll => pulse;
@@ -125,6 +187,14 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
 
   @override
   BuildContext? get dialogContext => context?.call();
+}
+
+class _FakeWaiting {
+  _FakeWaiting(this.origin, this.boxId, this.pageId);
+  final Object? origin;
+  final String? boxId;
+  final String? pageId;
+  bool cancelled = false;
 }
 
 /// The checked-in sealed fixture shared with noted_mcp's tests:
@@ -187,7 +257,7 @@ Map<String, Object?> noteDoc(String text) => {
 };
 
 /// A record of [data] at [x], [y].
-BoxRecord encryptedRecord(String id, EncryptedBoxData data, {double x = 100, double y = 100}) {
+BoxRecord encryptedRecord(String id, EncryptedBoxData data, {double x = 100, double y = 100, String? rev}) {
   const codec = EncryptedCodec();
   return BoxRecord.create(
     id: id,
@@ -196,7 +266,7 @@ BoxRecord encryptedRecord(String id, EncryptedBoxData data, {double x = 100, dou
     bounds: Bounds(x, y, 360, 120),
     data: RawJson.encode(codec.encode(data)),
     snapshotText: codec.snapshotText(data),
-    rev: 'r-$id',
+    rev: rev ?? 'r-$id',
   );
 }
 

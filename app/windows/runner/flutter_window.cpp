@@ -5,13 +5,20 @@
 #include "flutter_window.h"
 
 #include <commctrl.h>
+// For the SHA-256 of the clipboard's text (the secure clipboard's native check).
+#include <bcrypt.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "utils.h"
+
+#pragma comment(lib, "bcrypt.lib")
 
 namespace {
 
@@ -92,6 +99,11 @@ bool WriteSecureClipboard(HWND owner, const std::string& text,
     if (history != 0) SetClipboardBytes(history, &zero, sizeof(zero));
     if (cloud != 0) SetClipboardBytes(cloud, &zero, sizeof(zero));
   }
+  if (!ok) {
+    // A failed write leaves nothing of ours behind: the clipboard is still
+    // open and ours, so what was put on it before the failure is emptied.
+    EmptyClipboard();
+  }
   CloseClipboard();
   *sequence = 0;
   for (int attempt = 0; ok && attempt < 5; ++attempt) {
@@ -109,20 +121,88 @@ bool WriteSecureClipboard(HWND owner, const std::string& text,
 
 enum class ClearResult { kBusy, kNotOurs, kCleared };
 
-// Empties the clipboard only while |owner| still owns it and its sequence
-// number is still |expected| (Noted's own write), checked and cleared under the
-// same clipboard lock. With |expected| 0, ownership alone decides; an app that
-// writes without EmptyClipboard (so Noted stays the owner) is then a known limit.
-ClearResult ClearClipboardIfSequence(HWND owner, DWORD expected) {
+// SHA-256 of |data|; false when the hash can't be made.
+bool Sha256(const std::string& data, std::vector<uint8_t>* out) {
+  BCRYPT_ALG_HANDLE algorithm = nullptr;
+  if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(
+          &algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) {
+    return false;
+  }
+  out->assign(32, 0);
+  const NTSTATUS status = BCryptHash(
+      algorithm, nullptr, 0,
+      reinterpret_cast<PUCHAR>(const_cast<char*>(data.data())),
+      static_cast<ULONG>(data.size()), out->data(),
+      static_cast<ULONG>(out->size()));
+  BCryptCloseAlgorithmProvider(algorithm, 0);
+  return BCRYPT_SUCCESS(status);
+}
+
+enum class ReadResult { kRead, kNoText, kFailed };
+
+// The text on the open clipboard (CF_UNICODETEXT) as UTF-8. kNoText: the
+// clipboard holds no such format (evidence that it was replaced). kFailed: the
+// text is there but couldn't be read (the answer can't be told).
+ReadResult ReadClipboardText(std::string* out) {
+  if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+    return ReadResult::kNoText;
+  }
+  HANDLE handle = GetClipboardData(CF_UNICODETEXT);
+  if (handle == nullptr) {
+    return ReadResult::kFailed;
+  }
+  const wchar_t* wide = static_cast<const wchar_t*>(GlobalLock(handle));
+  if (wide == nullptr) {
+    return ReadResult::kFailed;
+  }
+  const int length =
+      WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+  bool ok = length > 0;
+  if (ok) {
+    std::string buffer(static_cast<size_t>(length), '\0');
+    ok = WideCharToMultiByte(CP_UTF8, 0, wide, -1, buffer.data(), length,
+                             nullptr, nullptr) > 0;
+    if (ok) {
+      buffer.resize(static_cast<size_t>(length) - 1);
+      *out = std::move(buffer);
+    }
+  }
+  GlobalUnlock(handle);
+  return ok ? ReadResult::kRead : ReadResult::kFailed;
+}
+
+// Empties the clipboard only while |owner| still owns it, its sequence number
+// is still |expected| (Noted's own write) and the SHA-256 of its text is
+// |digest| (R6), all checked and cleared under the same clipboard lock. The
+// text never leaves this function. With |expected| 0, ownership and the digest
+// decide; an app that writes the same text without EmptyClipboard is then a
+// known limit. kNotOurs only on evidence of replacement (another owner, another
+// sequence number, no text, another digest); a check that can't be made
+// (a failed read, lock or hash) is kBusy, an error that Dart retries (R-4).
+ClearResult ClearClipboardIfOurs(HWND owner, DWORD expected,
+                                 const std::vector<uint8_t>& digest) {
   if (!OpenClipboard(owner)) {
     return ClearResult::kBusy;
   }
   ClearResult result = ClearResult::kNotOurs;
-  // 0: the copy couldn't record its number (a busy reopen); ownership alone
-  // decides then, as any other app's copy changes the owner.
+  // 0: the copy couldn't record its number (a busy reopen); ownership and the
+  // digest decide then, as any other app's copy changes the owner.
   if (GetClipboardOwner() == owner &&
       (expected == 0 || GetClipboardSequenceNumber() == expected)) {
-    result = EmptyClipboard() != 0 ? ClearResult::kCleared : ClearResult::kBusy;
+    std::string text;
+    std::vector<uint8_t> actual;
+    const ReadResult read = ReadClipboardText(&text);
+    if (read == ReadResult::kFailed) {
+      result = ClearResult::kBusy;
+    } else if (read == ReadResult::kRead) {
+      if (!Sha256(text, &actual)) {
+        result = ClearResult::kBusy;
+      } else if (actual == digest) {
+        result =
+            EmptyClipboard() != 0 ? ClearResult::kCleared : ClearResult::kBusy;
+      }
+    }
+    std::fill(text.begin(), text.end(), '\0');
   }
   CloseClipboard();
   return result;
@@ -418,29 +498,34 @@ void FlutterWindow::HandleSecureClipboardCall(
     } else {
       result->Error("clipboard_busy", "The clipboard could not be opened.");
     }
-  } else if (method == "clear") {
-    // {sequence: int}, the number returned by "copy". Returns whether it cleared.
+  } else if (method == "clearIfOurs") {
+    // {digest: bytes (SHA-256 of the copied text), sequence: int}, the number
+    // returned by "copy" (0: none). Answers a code, never text: 0 cleared, 1
+    // not ours.
     const auto* args = std::get_if<EncodableMap>(call.arguments());
     double sequence = 0;
     bool has_sequence = false;
+    const std::vector<uint8_t>* digest = nullptr;
     if (args != nullptr) {
       auto it = args->find(EncodableValue("sequence"));
       // The codec sends a value as int32 when it fits, else int64.
       if (it != args->end()) has_sequence = ToDouble(it->second, &sequence);
+      auto d = args->find(EncodableValue("digest"));
+      if (d != args->end()) digest = std::get_if<std::vector<uint8_t>>(&d->second);
     }
-    if (!has_sequence) {
-      result->Error("bad_args", "Expected {sequence}.");
+    if (!has_sequence || digest == nullptr || digest->size() != 32) {
+      result->Error("bad_args", "Expected {digest, sequence}.");
       return;
     }
-    switch (ClearClipboardIfSequence(hwnd, static_cast<DWORD>(sequence))) {
+    switch (ClearClipboardIfOurs(hwnd, static_cast<DWORD>(sequence), *digest)) {
       case ClearResult::kCleared:
-        result->Success(EncodableValue(true));
+        result->Success(EncodableValue(0));
         break;
       case ClearResult::kNotOurs:
-        result->Success(EncodableValue(false));
+        result->Success(EncodableValue(1));
         break;
       default:
-        result->Error("clipboard_busy", "The clipboard could not be opened.");
+        result->Error("clipboard_busy", "The clipboard could not be opened or read.");
     }
   } else {
     result->NotImplemented();

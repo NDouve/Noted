@@ -67,8 +67,12 @@ class IoTrace {
   /// Where a report goes: the test's own output.
   void Function(String line) sink = (line) => debugPrint(line);
 
+  /// Called before a folder's `exists()` or `list()` (metadata calls that are
+  /// not traced); a subclass throws to refuse the call. Does nothing here.
+  void guard(String op, String path) {}
+
   int begin(String op, String path, {String? to}) {
-    final e = _Event(_next++, op, _norm(path), to == null ? null : _norm(to), _clock.elapsedMicroseconds, _caller());
+    final e =_Event(_next++, op, _norm(path), to == null ? null : _norm(to), _clock.elapsedMicroseconds, _caller());
     _events.add(e);
     while (_events.length > keep) {
       _events.removeFirst();
@@ -442,6 +446,11 @@ class TracingDirectory implements Directory {
 
   @override
   Stream<FileSystemEntity> list({bool recursive = false, bool followLinks = true}) async* {
+    try {
+      _t.guard('list', _d.path);
+    } on FileSystemException {
+      return; // a listing no one awaits for an error: a process that is gone lists nothing
+    }
     final all = await _d.list(recursive: recursive, followLinks: followLinks).toList();
     for (final e in listingOrder(all)) {
       yield _wrap(e);
@@ -487,7 +496,11 @@ class TracingDirectory implements Directory {
   @override
   Uri get uri => _d.uri;
   @override
-  Future<bool> exists() => _d.exists();
+  Future<bool> exists() async {
+    _t.guard('exists', _d.path);
+    return _d.exists();
+  }
+
   @override
   bool existsSync() => _d.existsSync();
   @override

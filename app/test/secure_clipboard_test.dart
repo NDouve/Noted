@@ -3,10 +3,15 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/secure_clipboard.dart';
+import 'package:noted_box_encrypted/noted_box_encrypted.dart' show textDigest;
+
+// Base64url without padding, as the module writes a digest.
+String b64(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
 
 void main() {
   const channel = MethodChannel('noted/secure_clipboard');
@@ -19,6 +24,7 @@ void main() {
   late int changeCount;
   // How many native clears fail as a busy clipboard, and whether a copy fails.
   late int failClears;
+  late String clearErrorCode;
   late bool failCopy;
   // The desktop copy reports sequence 0 (the runner couldn't record one).
   late bool recordZero;
@@ -28,8 +34,11 @@ void main() {
   Completer<void>? readGate;
   // Holds the native copy call open.
   Completer<void>? copyGate;
+  // The runner's clear matched and emptied the clipboard.
+  late bool clearedNatively;
 
   setUp(() {
+    clearedNatively = false;
     cantTell = false;
     readGate = null;
     copyGate = null;
@@ -39,6 +48,7 @@ void main() {
     stamp = 1700000000000;
     changeCount = 7;
     failClears = 0;
+    clearErrorCode = 'clipboard_busy';
     failCopy = false;
     recordZero = false;
   });
@@ -65,20 +75,30 @@ void main() {
           return (call.arguments as Map)['stamp'] == stamp && (call.arguments as Map)['label'] == secureClipLabel;
         case 'changeCount':
           return changeCount;
+        case 'clearIfOurs':
+          // Desktop (R6): the runner compares the clipboard's sequence number
+          // and the digest of its text with what Dart passes, clears only on a
+          // match and answers a result code, never text: 0 cleared, 1 not ours.
+          if (failClears > 0) {
+            failClears--;
+            throw PlatformException(code: clearErrorCode);
+          }
+          await readGate?.future;
+          final args = call.arguments as Map;
+          final text = held;
+          if (text == null) return 1;
+          // 0: not recorded; the runner then relies on ownership alone.
+          if (args['sequence'] != 0 && args['sequence'] != changeCount) return 1;
+          if (b64(args['digest'] as List<int>) != textDigest(text)) return 1;
+          held = null;
+          changeCount++;
+          clearedNatively = true;
+          return 0;
         case 'clear':
+          // Android and iOS (their own check just before).
           if (failClears > 0) {
             failClears--;
             throw PlatformException(code: 'clipboard_busy');
-          }
-          // Desktop: clears only while the sequence is still the copy's, and
-          // says whether it did (the check and the clear are one native call).
-          final args = call.arguments;
-          if (args is Map && args['sequence'] != null) {
-            // 0: not recorded; the runner then relies on ownership alone.
-            if (args['sequence'] != 0 && args['sequence'] != changeCount) return false;
-            held = null;
-            changeCount++;
-            return true;
           }
           held = null;
           return null;
@@ -101,7 +121,10 @@ void main() {
     });
   }
 
-  bool cleared() => native.any((c) => c.method == 'clear');
+  bool cleared() => clearedNatively || native.any((c) => c.method == 'clear');
+
+  // Native clear calls of either kind.
+  int clearCalls() => native.where((c) => c.method == 'clear' || c.method == 'clearIfOurs').length;
 
   group('desktop (the hash)', () {
     testWidgets('the copy goes through the runner and is cleared at the timeout while still ours', (t) async {
@@ -177,6 +200,43 @@ void main() {
       await c.clearIfOurs();
       expect(cleared(), isTrue);
       expect(c.secondsLeft, isNull);
+      c.dispose();
+    });
+
+    // R6: ownership is checked natively. Expiry, a retry after a busy clipboard
+    // and a lock each send the digest of the copy and its sequence number to the
+    // runner and get a result code back; Dart never reads the clipboard's text.
+    testWidgets('expiry, retry and lock send clearIfOurs(digest, sequence) and read no text', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 5));
+      await c.copy('secret');
+      final recorded = changeCount;
+      failClears = 1;
+      await t.pump(const Duration(seconds: 5)); // expiry: busy
+      await t.pump();
+      await t.pump(const Duration(seconds: 2)); // the retry
+      await t.pump();
+      expect(held, isNull);
+      await c.copy('second');
+      await c.clearIfOurs(); // lock
+      final asked = native.where((m) => m.method == 'clearIfOurs').toList();
+      expect(asked.length, greaterThanOrEqualTo(3));
+      expect((asked.first.arguments as Map)['sequence'], recorded);
+      expect(b64((asked.first.arguments as Map)['digest'] as List<int>), textDigest('secret'));
+      expect(b64((asked.last.arguments as Map)['digest'] as List<int>), textDigest('second'));
+      expect(native.where((m) => m.method == 'clear'), isEmpty);
+      expect(platform.where((m) => m.method == 'Clipboard.getData'), isEmpty, reason: 'Dart never reads the clipboard text');
+      c.dispose();
+    });
+
+    testWidgets('a clipboard that holds the same sequence but other text is not cleared', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.macos);
+      await c.copy('secret');
+      held = 'another app, same count';
+      await c.clearIfOurs();
+      expect(held, 'another app, same count');
+      expect(c.live, isFalse);
       c.dispose();
     });
 
@@ -263,6 +323,24 @@ void main() {
       c.dispose();
     });
 
+    // R-4 of the discovery review: a runner that can't read or hash the
+    // clipboard text answers an error, never "not ours" (1). The copy stays
+    // tracked and the next try, a lock or the quit, clears it.
+    testWidgets('guard: an unreadable clipboard answers an error: the copy stays tracked, and a later try clears it', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 30));
+      await c.copy('secret');
+      clearErrorCode = 'clipboard_unreadable';
+      failClears = 1;
+      await c.clearIfOurs();
+      expect(held, 'secret', reason: 'not cleared, and not given up on');
+      expect(c.live, isTrue, reason: 'the copy is still tracked');
+      await c.clearIfOurs();
+      expect(held, isNull);
+      expect(c.live, isFalse);
+      c.dispose();
+    });
+
     testWidgets('a failed replacement copy keeps tracking the first copy', (t) async {
       install(t);
       final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 30));
@@ -301,9 +379,9 @@ void main() {
       }
       // The periodic retries and the countdown ended ...
       expect(c.live, isFalse);
-      final attempts = native.where((m) => m.method == 'clear').length;
+      final attempts = clearCalls();
       await t.pump(const Duration(seconds: 5));
-      expect(native.where((m) => m.method == 'clear').length, attempts);
+      expect(clearCalls(), attempts);
       // ... but ownership was kept, so a later lock or quit still clears.
       expect(held, 'secret');
       failClears = 0;
@@ -457,6 +535,123 @@ void main() {
       expect(held, 'B');
       await c.clearIfOurs(); // lock
       expect(held, isNull);
+      c.dispose();
+    });
+  });
+
+  group('origin and box id (R2, R5)', () {
+    testWidgets('cancelPendingCopies(origin:) drops the waiting copies of that origin only', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows);
+      final first = Object();
+      final second = Object();
+      copyGate = Completer<void>();
+      final inCall = c.copy('A', origin: first, boxId: 'a'); // in its native call
+      await t.pump();
+      final sameOrigin = c.copy('B', origin: first, boxId: 'a');
+      final other = c.copy('C', origin: second, boxId: 'b');
+      c.cancelPendingCopies(origin: first);
+      copyGate!.complete();
+      expect(await inCall, isTrue, reason: 'the copy already in its platform call finishes');
+      expect(await sameOrigin, isFalse);
+      expect(await other, isTrue);
+      expect(native.where((m) => m.method == 'copy').map((m) => (m.arguments as Map)['text']), ['A', 'C']);
+      await c.clearIfOurs();
+      c.dispose();
+    });
+
+    testWidgets('cancelPendingCopies(boxId:) drops the waiting copies of that box, whichever origin', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows);
+      copyGate = Completer<void>();
+      final inCall = c.copy('A', origin: Object(), boxId: 'a');
+      await t.pump();
+      final aLater = c.copy('B', origin: Object(), boxId: 'a');
+      final bCopy = c.copy('C', origin: Object(), boxId: 'b');
+      c.cancelPendingCopies(boxId: 'a');
+      copyGate!.complete();
+      await inCall;
+      expect(await aLater, isFalse);
+      expect(await bCopy, isTrue);
+      await c.clearIfOurs();
+      c.dispose();
+    });
+
+    testWidgets('clearIfOurs(boxId:) clears only the live copy of that box', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows);
+      await c.copy('secret', origin: Object(), boxId: 'a');
+      await c.clearIfOurs(boxId: 'b');
+      expect(held, 'secret', reason: 'another box\'s lock leaves the copy');
+      expect(c.live, isTrue);
+      expect(native.where((m) => m.method == 'clearIfOurs'), isEmpty);
+      await c.clearIfOurs(boxId: 'a');
+      expect(held, isNull);
+      expect(c.live, isFalse);
+      c.dispose();
+    });
+
+    testWidgets('a clear for box A behind box B\'s copy leaves B\'s copy on the clipboard', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows);
+      copyGate = Completer<void>();
+      final a = c.copy('A-text', origin: Object(), boxId: 'a'); // in its call
+      await t.pump();
+      final b = c.copy('B-text', origin: Object(), boxId: 'b'); // queued
+      c.cancelPendingCopies(boxId: 'a');
+      final clearing = c.clearIfOurs(boxId: 'a'); // A's own Lock, queued after B's copy
+      copyGate!.complete();
+      await a;
+      expect(await b, isTrue);
+      await clearing;
+      expect(held, 'B-text');
+      expect(c.live, isTrue);
+      await c.clearIfOurs();
+      c.dispose();
+    });
+  });
+
+  group('the text never rides an async frame (R3)', () {
+    testWidgets('a copy the platform never answers is sent at once, and its holder is empty', (t) async {
+      final m = t.binding.defaultBinaryMessenger;
+      ByteData? sent;
+      m.setMockMessageHandler(channel.name, (message) {
+        sent = message;
+        return Completer<ByteData?>().future;
+      });
+      addTearDown(() => m.setMockMessageHandler(channel.name, null));
+      final c = SecureClipboard(platform: ClipboardPlatform.windows);
+      final copying = c.copy('secret', origin: Object(), boxId: 'a');
+      await t.pump();
+      expect(sent, isNotNull, reason: 'the call was sent before any await');
+      c.cancelPendingCopies();
+      // The holder of the sent copy is still there while the reply is pending,
+      // and empty (R-7: the check no longer passes when the holder is not
+      // looked at).
+      expect(c.debugHolders, hasLength(1), reason: 'the sent holder is observed');
+      expect(c.debugHolders.whereType<String>(), isEmpty, reason: 'no holder keeps the text');
+      expect(sent!.buffer.asUint8List(sent!.offsetInBytes, sent!.lengthInBytes).every((b) => b == 0), isTrue,
+          reason: 'the encoded call is zeroed after the send');
+      unawaited(copying);
+    });
+
+    for (final (what, bad) in [('a U+0000', 'first\u0000second'), ('a lone surrogate', 'first\ud800second')]) {
+    testWidgets('text with $what is never sent: the channel would lose or change part of it (R-2)', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows);
+      expect(await c.copy(bad, origin: Object(), boxId: 'a', pageId: 'p'), isFalse);
+      expect(native.where((m) => m.method == 'copy'), isEmpty);
+      expect(c.live, isFalse);
+      c.dispose();
+    });
+    }
+
+    testWidgets('guard: an error reply is an error, so a Cut deletes nothing', (t) async {
+      install(t);
+      failCopy = true;
+      final c = SecureClipboard(platform: ClipboardPlatform.windows);
+      await expectLater(c.copy('secret', origin: Object(), boxId: 'a'), throwsA(isA<PlatformException>()));
+      expect(c.live, isFalse);
       c.dispose();
     });
   });

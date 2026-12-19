@@ -52,14 +52,31 @@ import 'dataless.dart' show hasStub;
 /// Under a registered coordinator (`coordination.dart`) the call runs inside
 /// it, naming the folders as writes and [tmp] as a move; a [StorageBusy] means
 /// nothing was written. With none registered it runs directly.
+///
+/// [expect], when given, is the caller's [CoordinationCheck]: it is asked at the
+/// entry and again, synchronously, right before the OS call. A no is a
+/// [StorageBusy] and nothing was written.
 Future<bool> publishExclusive(
   File tmp,
   String target, {
   void Function()? beforeOsCall,
+  CoordinationCheck? expect,
 }) => coordinated(
   _publishIntents(tmp, target),
-  () => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforeOsCall),
+  () => publishExclusiveUncoordinated(tmp, target, beforeOsCall: _busyUnless(expect, target, beforeOsCall)),
+  expect: expect,
 );
+
+// [hook], then a [StorageBusy] when [expect] no longer holds.
+void Function()? _busyUnless(CoordinationCheck? expect, String target, void Function()? hook) {
+  if (expect == null) return hook;
+  return () {
+    hook?.call();
+    if (!expect.holds()) {
+      throw StorageBusy(StorageBusyReason.coordination, [target], 'The folder\'s coordination changed');
+    }
+  };
+}
 
 // What a publish of [tmp] at [target] tells the coordinator.
 CoordinatedWrite _publishIntents(File tmp, String target) {
@@ -101,20 +118,21 @@ Future<ExclusivePublish> publishExclusiveIf(
   File tmp,
   String target, {
   required bool Function() stillAllowed,
+  CoordinationCheck? expect,
 }) => coordinated(_publishIntents(tmp, target), () async {
   try {
     final ok = await publishExclusiveUncoordinated(
       tmp,
       target,
-      beforeOsCall: () {
+      beforeOsCall: _busyUnless(expect, target, () {
         if (!stillAllowed()) throw const PublishRefused();
-      },
+      }),
     );
     return ok ? ExclusivePublish.published : ExclusivePublish.exists;
   } on PublishRefused {
     return ExclusivePublish.refused;
   }
-});
+}, expect: expect);
 
 /// Android's publisher, registered once at start by `useRenamePublishOnAndroid`
 /// (`exclusive_move.dart`, which is outside the MCP server's import graph).

@@ -42,9 +42,10 @@ class _NoNewStore extends PageStore {
     String text, {
     Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at,
     bool Function()? stillAllowed,
+    CoordinationCheck? expect,
   }) {
     if (refuse()) throw const FileSystemException('injected write failure');
-    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
+    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed, expect: expect);
   }
 }
 
