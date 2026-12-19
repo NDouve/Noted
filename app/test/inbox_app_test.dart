@@ -2026,6 +2026,37 @@ void main() {
       expect(d.items, isEmpty, reason: 'a readable page that is not registered yet is held, never absent');
     });
 
+    test('D-5: the download finishing, and then the registration, are seen by an automatic refresh with the file stamps unchanged and before the retry deadline', () async {
+      debugMarkDataless(pagePath);
+      final n = await startFresh([]);
+      final first = await n.refreshInbox(binderPath);
+      expect(first.problems.where((p) => p.contains('downloading')), isNotEmpty);
+      expect(first.inconclusive, isTrue);
+      // The download finishes: nothing about the files changes but their status.
+      debugUnmarkDataless(pagePath);
+      final held = await n.refreshInbox(binderPath, onlyIfChanged: true);
+      expect(held.problems.where((p) => p.contains('downloading')), isEmpty, reason: 'seen at once, not at the retry deadline');
+      expect(held.items, isEmpty);
+      expect(held.inconclusive, isTrue, reason: 'readable but not registered yet: held, asked again');
+      // The page is registered (a folder check): again nothing but its registration changed.
+      await n.checkFolders();
+      final done = await n.refreshInbox(binderPath, onlyIfChanged: true);
+      expect(done.inconclusive, isFalse, reason: 'the registration was seen at once');
+      expect(done.items, isEmpty, reason: 'the filed box is there: the entry stays filed');
+    });
+
+    test('D-5: the same entry is not filed onto another available page while its target is still downloading', () async {
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.flush();
+      debugMarkDataless(pagePath);
+      final n = await startFresh([]);
+      final d = await n.refreshInbox(binderPath);
+      expect(d.items, isEmpty);
+      await expectLater(n.inboxFileToPage(binderPath, h, other), throwsA(isA<NotebookException>()));
+      expect(boxesOf(h, page: other), 0, reason: 'nothing was written to the other page');
+      expect(state().record(h)!.filedN, 1);
+    });
+
     test('controls: a deleted target, and a target that is not a page, still show the entry open with its box gone', () async {
       File(pagePath).deleteSync();
       var n = await startFresh([]);
