@@ -2360,6 +2360,22 @@ void main() {
       }
     });
 
+    test('R-2: an iCloud stub of Inbox.md arrives during the guard\'s reads: nothing is published, the stub stays, the binder file is unchanged', () async {
+      final before = binderFile().readAsBytesSync();
+      final stub = File('$binderPath$sep.Inbox.md.icloud');
+      nb.inboxSeamForTest = (s) {
+        if (s != 'create-temp-written') return;
+        storedReadObserver = (p) {
+          if (p.endsWith('.noted-tmp') && !stub.existsSync()) stub.writeAsBytesSync([0]);
+        };
+      };
+      expect(await ending(nb.inboxCreateFile(binderPath)), isA<NotebookException>());
+      storedReadObserver = null;
+      expect(stub.existsSync(), isTrue, reason: 'the stub is intact');
+      expect(inboxFile().existsSync(), isFalse, reason: 'no Inbox.md beside the placeholder');
+      expect(binderFile().readAsBytesSync(), before);
+    });
+
     test('R-1: the notebook is disposed at the move-aside seam while the coordinator stays registered: the binder file is never moved aside', () async {
       final s = await seamed('r1a');
       final before = binderFile(s.path).readAsBytesSync();

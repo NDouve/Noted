@@ -1110,7 +1110,10 @@ extension NotebookInbox on Notebook {
                   hasStub(tmp.path) ||
                   tmp.lengthSync() != bytes.length ||
                   !BinderStore(Directory(binderPath)).fileHoldsBinderSync(id) ||
-                  !_headerStillThere(tmp.path, bytes)) {
+                  !_headerStillThere(tmp.path, bytes) ||
+                  // Last: a stub of Inbox.md that arrived during the reads above.
+                  !allowed() ||
+                  hasStub(path)) {
                 throw StorageBusy(StorageBusyReason.coordination, [path], 'Create is no longer allowed');
               }
             },
