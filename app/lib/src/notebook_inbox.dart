@@ -29,8 +29,10 @@ const Duration inboxRetryLongest = Duration(minutes: 5);
 DateTime Function() inboxNowForTest = DateTime.now;
 int inboxReadCountForTest = 0;
 
-/// Test seam: how many times the inbox listed a binder folder.
+/// Test seam: how many times the inbox listed a binder folder (every listing
+/// goes through one helper), and a switch that makes each listing fail.
 int inboxListCountForTest = 0;
+bool inboxListFailsForTest = false;
 
 /// Test seam: how many note-box data values the inbox decoded (a note box of a
 /// type the page doesn't allow is never decoded, 0166).
@@ -435,7 +437,10 @@ extension NotebookInbox on Notebook {
   // [inconclusive]: a copy could not be read now (not downloaded, locked): the
   // merged state is shown but not trusted as a verdict, and is read again.
   Future<({InboxState state, Binder? main, bool ok, bool inconclusive})>
-  _inboxBinderStates(String binderPath) async {
+  _inboxBinderStates(
+    String binderPath, {
+    List<FileSystemEntity>? files,
+  }) async {
     var inconclusive = false;
     final id =
         _binderIds[Notebook._key(binderPath)] ??
@@ -444,7 +449,7 @@ extension NotebookInbox on Notebook {
     Binder? main;
     final names = <String>[];
     try {
-      for (final e in Directory(binderPath).listSync(followLinks: false)) {
+      for (final e in files ?? _inboxFolderFiles(binderPath)) {
         if (e is File) names.add(e.path.split(RegExp(r'[\\/]')).last);
       }
     } on FileSystemException {
@@ -661,6 +666,9 @@ extension NotebookInbox on Notebook {
   // The binder folder's entries: one nonrecursive listing, no links followed.
   List<FileSystemEntity> _inboxFolderFiles(String binderPath) {
     inboxListCountForTest++;
+    if (inboxListFailsForTest) {
+      throw FileSystemException('listing failed', binderPath);
+    }
     return Directory(binderPath).listSync(followLinks: false);
   }
 
@@ -824,7 +832,15 @@ extension NotebookInbox on Notebook {
     }
     final locked = _isLocked(binderPath);
     final pullOnly = _pullOnly(binderPath);
-    final bs = await _inboxBinderStates(binderPath);
+    // The scan's one listing: the binder states, the leftovers and the copy index
+    // all read it. One that fails holds the whole read as busy, to be retried.
+    final List<FileSystemEntity> files;
+    try {
+      files = _inboxFolderFiles(binderPath);
+    } on FileSystemException {
+      return const InboxPageData(busy: "The binder file can't be read now");
+    }
+    final bs = await _inboxBinderStates(binderPath, files: files);
     if (!bs.ok) {
       return const InboxPageData(busy: "The binder file can't be read now");
     }
@@ -836,7 +852,7 @@ extension NotebookInbox on Notebook {
       for (final r in state.entries.values)
         for (final t in r.filed) t.page,
     };
-    final problems = <String>[...await _inboxLeftoverProblems(binderPath)];
+    final problems = <String>[...await _inboxLeftoverProblems(binderPath, files)];
     var inconclusive = bs.inconclusive;
 
     // `Inbox.md`, read only as a regular file (nothing follows a symlink), and
@@ -921,11 +937,7 @@ extension NotebookInbox on Notebook {
           if (RegExp(r'^[0-9a-f]{16}$').hasMatch(p) && _loc[p] != binderPath) p,
       };
       if (unregistered.isNotEmpty) {
-        try {
-          copies = _inboxCopies(binderPath, unregistered);
-        } on FileSystemException {
-          // Each unregistered page then asks again, and is busy if it still fails.
-        }
+        copies = _inboxCopiesIn(binderPath, files, unregistered);
       }
       final first = <String, InboxEntry>{};
       for (final e in file.entries) {
@@ -1015,11 +1027,14 @@ extension NotebookInbox on Notebook {
   }
 
   // Create's leftovers that hold other bytes than the header: kept, and listed.
-  Future<List<String>> _inboxLeftoverProblems(String binderPath) async {
+  Future<List<String>> _inboxLeftoverProblems(
+    String binderPath,
+    List<FileSystemEntity> files,
+  ) async {
     final out = <String>[];
     final header = inboxNewFileBytes();
     try {
-      for (final e in Directory(binderPath).listSync(followLinks: false)) {
+      for (final e in files) {
         if (e is! File) continue;
         final name = e.path.split(RegExp(r'[\\/]')).last;
         if (!_inboxLeftoverName.hasMatch(name)) continue;
@@ -1205,7 +1220,7 @@ extension NotebookInbox on Notebook {
         // bytes are kept (and listed on the page).
         // A recent one may be a live Create's (another Notebook has its own folder
         // lock), so it is left: only an old header-only temp goes.
-        for (final e in Directory(binderPath).listSync(followLinks: false)) {
+        for (final e in _inboxFolderFiles(binderPath)) {
           if (e is File &&
               _inboxLeftoverName.hasMatch(
                 e.path.split(RegExp(r'[\\/]')).last,
@@ -1420,6 +1435,18 @@ extension NotebookInbox on Notebook {
       throw const NotebookException("The inbox can't be written now.");
     }
     final item = _inboxItemOrThrow(data, hash);
+    // The scan's copy index was made before its target reads were awaited: an
+    // earlier target judged absent is looked at again, with a fresh listing,
+    // before the entry may go onto another page (0215, 0294).
+    for (final t in item.filed) {
+      if (_loc[t.page] == binderPath) continue;
+      if (await _inboxUnregisteredTarget(binderPath, t.page, null) !=
+          _BoxFound.absent) {
+        throw const NotebookException(
+          "A page this entry was filed onto can't be checked now, so nothing was filed.",
+        );
+      }
+    }
     final c = item.count;
     final box = inboxFileBoxId(hash, pageId);
     // 2. Publish the page with the box, checking the restrictions inside.

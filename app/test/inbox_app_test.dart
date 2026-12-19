@@ -2156,6 +2156,63 @@ void main() {
       expect(inboxListCountForTest - before, lessThanOrEqualTo(2), reason: 'the signature lists once and the scan once');
     });
 
+    test('VR-2: five distinct missing pages: every listing of the scan counted, bounded, one per the signature and one per the read', () async {
+      for (var i = 0; i < 4; i++) {
+        final p = await nb.createPage(binderPath: binderPath);
+        final t = entry('2026-12-15T1$i:00:00Z', 'C$i', 'again $i');
+        outsideAppend(t);
+        await refresh();
+        await nb.inboxFileToPage(binderPath, hashOf(t), p);
+        await nb.flush();
+        File(pageFile(p).path).deleteSync();
+      }
+      File(pagePath).deleteSync();
+      final n = await startFresh([]);
+      await n.refreshInbox(binderPath);
+      final before = inboxListCountForTest;
+      final d = await n.refreshInbox(binderPath);
+      expect(d.items, hasLength(5));
+      expect(inboxListCountForTest - before, lessThanOrEqualTo(2));
+    });
+
+    test('VR-2: a failed listing holds the read as busy, with no further listings', () async {
+      final bytes = File(pagePath).readAsBytesSync();
+      File(pagePath).deleteSync();
+      final n = await startFresh([]);
+      await n.refreshInbox(binderPath);
+      File(pagePath).writeAsBytesSync(bytes);
+      addTearDown(() => inboxListFailsForTest = false);
+      inboxListFailsForTest = true;
+      final before = inboxListCountForTest;
+      final d = await n.refreshInbox(binderPath);
+      inboxListFailsForTest = false;
+      expect(d.busy, isNotNull, reason: 'held busy, retried');
+      expect(d.items, isEmpty);
+      expect(inboxListCountForTest - before, lessThanOrEqualTo(2), reason: 'the signature once and the read once: no per-target listings');
+    });
+
+    test('VR-1: the original renamed to a copy-shaped name while File waits for its read: File onto another page is refused', () async {
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.flush();
+      final bytes = File(pagePath).readAsBytesSync();
+      File(pagePath).deleteSync();
+      final n = await startFresh([]);
+      File(pagePath).writeAsBytesSync(bytes);
+      var renamed = false;
+      NotebookSteward.stewardPageReadHookForTest = (phase) {
+        if (phase == 'reading' && !renamed) {
+          renamed = true;
+          File(pagePath).renameSync(copyPath());
+        }
+        return null;
+      };
+      addTearDown(() => NotebookSteward.stewardPageReadHookForTest = null);
+      await expectLater(n.inboxFileToPage(binderPath, h, other), throwsA(isA<NotebookException>()));
+      expect(renamed, isTrue);
+      expect(boxesOf(h, page: other), 0, reason: 'nothing was written to the other page');
+      expect(state().record(h)!.filedN, 1);
+    });
+
     test('D-4 (R-4): two entries filed onto a page whose copy is evicted while it is read: the download is asked once', () async {
       final t = entry('2026-12-15T11:00:00Z', 'B', 'second');
       outsideAppend(t);
