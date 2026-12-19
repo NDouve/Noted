@@ -3909,6 +3909,16 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** design reviews of hand-written notes took two or more passes per task; a single independent draft checked against the decisions keeps the independent eye at a fraction of the rounds.
 - **Alternatives considered:** keeping 0292's design passes; the run lead drafting designs itself.
 
+## 0297 — CI runs the app tests in shards on both operating systems
+- **Date:** 2026-12-19
+- **Status:** Active (the build team, run 2026-12-19-02)
+- **Decision:**
+  - On Windows and on Ubuntu, CI splits the app's tests across a fixed number of shard jobs, plus one job for the packages. A single value, `APP_SHARDS`, sets the number of shards. Today it is 6.
+  - CI checks that the job matrix matches `APP_SHARDS`. It also checks that every app test file runs in exactly one shard. A shard whose file list fails to build, or comes out empty, fails its job.
+  - Nothing is dropped or skipped. Every shard keeps `NOTED_IO_TRACE` on Windows. Both operating systems still block a push. 0261 (a branch is tested merged with `main`) is unchanged.
+- **Rationale:** the Windows test job took about an hour (58 minutes in CI run 50461196703), which held up every merge gate and every Finish. Sharding brings it to 18–20 minutes (runs 50511467120 and 50515245954), and Ubuntu from 43 to 13, with the same tests.
+- **Alternatives considered:** dropping or skipping slow tests on Windows (rejected: it removes coverage); sharding Windows only (rejected: two code paths for one job).
+
 ## Open items
 - **Apple build path:** resolved: CI builds the macOS app and an unsigned `.ipa` on GitHub's macOS runners (0093, 0134).
 - **Equation block sourcing:** resolved (0048).
