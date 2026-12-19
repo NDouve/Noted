@@ -2216,7 +2216,7 @@ void main() {
       nb7.inboxSeamForTest = (s) {
         if (s == 'create-published') nb7.dispose();
       };
-      expect(await ending(nb7.inboxCreateFile(path7)), isNull, reason: "a loss of access after the publish says nothing");
+      expect(await ending(nb7.inboxCreateFile(path7)), isNull, reason: 'a loss of access after the publish says nothing');
       final after = folderBytes(path7);
       final fresh = await make(await Directory('${root.path}/data_r2c').create());
       try {
@@ -2366,7 +2366,7 @@ void main() {
           removing = nb.removeBinder(binderPath);
         }
       };
-      expect(await ending(nb.inboxCreateFile(binderPath)), isNull, reason: "a loss of access after the publish says nothing");
+      expect(await ending(nb.inboxCreateFile(binderPath)), isNull, reason: 'a loss of access after the publish says nothing');
       await removing;
       expect(inboxFile().readAsBytesSync(), inboxNewFileBytes(), reason: 'a published file is never removed');
       expect(binderFile().readAsBytesSync(), before);
