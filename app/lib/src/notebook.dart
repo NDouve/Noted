@@ -22,6 +22,7 @@ import 'ai/ai_merge_service.dart';
 import 'ai/approval_attention.dart';
 import 'app_settings.dart';
 import 'attachment_copy.dart';
+import 'binder_folder_name.dart';
 import 'device_storage.dart';
 import 'icloud_folders.dart';
 import 'page_attachments.dart';
@@ -60,17 +61,9 @@ Directory defaultBindersDirectory() {
   return Directory('${pages.parent.path}${Platform.pathSeparator}binders');
 }
 
-/// A folder name for a binder called [name]: characters that are invalid in
-/// Windows file names become `_`, trailing dots and spaces go, and reserved
-/// device names get a `_` appended. An empty result is "New binder".
-String binderFolderName(String name) {
-  var n = name.replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_').trim();
-  n = n.replaceAll(RegExp(r'[. ]+$'), '');
-  if (n.isEmpty) return 'New binder';
-  final stem = n.split('.').first.trim().toUpperCase();
-  if (RegExp(r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$').hasMatch(stem)) n = '${n}_';
-  return n;
-}
+/// A folder name for a binder called [name], by the rules of
+/// [binderFolderNameForTitle]. An empty result is "New binder".
+String binderFolderName(String name) => binderFolderNameForTitle(name) ?? 'New binder';
 
 /// The file listing the binder folders the app knows (0026): `binders.json`
 /// next to the default pages folder.
@@ -2517,6 +2510,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   ];
 
   List<UnreadablePage> _recoveryDamaged = const [];
+  // Recovery files under a set-aside name at the last name check (R-1).
+  List<UnreadablePage> _recoveryAsides = const [];
 
   /// [recoveryProblems] as sidebar entries (path and reason). They stay
   /// until fixed or removed outside the app.
@@ -2809,7 +2804,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// its copies merged and its recovery replayed; `adopted`
   /// after the binder file of a listed folder was taken over; `root-list` before
   /// a root is listed (throw to make that fail); `claimed`
-  /// in a template's creation after its binder file was written; `settings-read`
+  /// in a template's creation after its binder file was written; `made` after
+  /// New binder (and New binder from template) has made its folder, before
+  /// anything is written in it; `pages-written` in a template's creation after
+  /// its pages were written, before its files are copied; `settings-read`
   /// before every read of `binders.json`: throw a [FileSystemException] to make
   /// it fail as a lock; `load-open` before each listed binder is opened by load;
   /// `settings-loaded` once the load has succeeded and settled the hold, before
@@ -4827,7 +4825,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool sweepSource = true,
     CoordinationCheck? expect,
     CoordinationCheck? sourceCheck,
-  }) => copyAttachmentTree(from, to, into ?? AttachmentCopy(), sweepSource: sweepSource, expect: expect, sourceCheck: sourceCheck);
+    bool createParents = true,
+  }) => copyAttachmentTree(
+    from,
+    to,
+    into ?? AttachmentCopy(),
+    sweepSource: sweepSource,
+    expect: expect,
+    sourceCheck: sourceCheck,
+    createParents: createParents,
+  );
 
   /// [_copyDir] for a copy that has no rollback of its own (templates): what it
   /// kept aside or left alone is posted to [attachmentNotices], also when it
@@ -4842,6 +4849,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String targetPlace,
     String sourcePlace, {
     bool sweepSource = true,
+    bool createParents = true,
     String? sourceLoc,
     AttachmentCopy? into,
     CoordinationCheck? expect,
@@ -4853,7 +4861,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Nor is a page folder [sourceLoc] that can't be written now (a held
       // binder folder).
       final sweep = sweepSource && !_pullOnly(from.path) && (sourceLoc == null || !_isLocked(sourceLoc));
-      await _copyDir(from, to, into: copy, sweepSource: sweep, expect: expect, sourceCheck: sourceCheck);
+      await _copyDir(
+        from,
+        to,
+        into: copy,
+        sweepSource: sweep,
+        expect: expect,
+        sourceCheck: sourceCheck,
+        createParents: createParents,
+      );
     } finally {
       _postCopyNotices(copy, targetPlace, sourcePlace);
     }
@@ -9370,22 +9386,91 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// Creates a binder at once in a new subfolder of the default binder
   /// folder ([defaultBinderFolderPath]) named after [name] (see
-  /// [binderFolderName]; a number is added if the folder exists), shows its
+  /// [binderFolderName]; a number is added if the name is taken), shows its
   /// cover and asks for its title field to take focus.
+  ///
+  /// The folder is made only by [createFolderExclusive], and the binder file
+  /// is published only into it while it is empty; nothing found there is
+  /// adopted, and a folder that vanished is not made again (task 6a).
   ///
   /// The built-in default folder is created if it is missing. A default
   /// folder the user chose is never created: a missing one throws a
   /// [NotebookException].
   Future<BinderSection> createBinder({String name = 'New binder'}) async {
     _refuseWhileHeld();
-    final path = await _newBinderFolder(name);
+    final path = await _newBinderFolder(name, inside: binderFileName.length);
+    var published = false;
     try {
-      return _showNewBinder(await addBinder(path));
-    } on StorageBusy {
-      throw const NotebookException('Could not create the binder: the folder is busy. Try again.');
-    } on FileSystemException catch (e) {
-      throw NotebookException('Could not create the binder: ${e.message}');
+      await _binderSeam('made', path);
+      final id = await _publishFirstBinderFile(path);
+      published = true;
+      return _showNewBinder(await _addBinderBody(path, made: id));
+    } on Object catch (e) {
+      await _removeEmptyNewFolder(path);
+      throw _creationFailure(e, left: published ? path : null);
+    } finally {
+      _claims.remove(_key(path));
     }
+  }
+
+  // The failure of a creation as the exception the caller sees. [left] is the
+  // folder that holds the published binder file, when the failure came after it.
+  Object _creationFailure(Object e, {String? left}) {
+    if (e is NotebookException) return e;
+    if (e is StorageBusy) {
+      return NotebookException('Could not create the binder: the folder is busy.${left == null ? ' Try again.' : ' It is left in $left.'}');
+    }
+    if (e is FileSystemException) return NotebookException('Could not create the binder: ${e.message}${left == null ? '' : '. It is left in $left.'}');
+    return e;
+  }
+
+  // Removes the folder [path] a creation made, only while it is empty and
+  // without removing anything inside it. Never after the binder was listed.
+  Future<void> _removeEmptyNewFolder(String path) async {
+    try {
+      final dir = Directory(path);
+      if (await _isPlainFolder(dir.path) && await dir.list(followLinks: false).isEmpty) await removeFolderCoordinated(dir);
+    } on StorageBusy catch (e) {
+      debugPrint('The folder is busy; not removing the empty binder folder: ${e.message}');
+    } on FileSystemException catch (e) {
+      debugPrint('Removing the empty binder folder failed: ${e.message}');
+    }
+  }
+
+  // Whether [path] is itself a folder, not a link or junction to one: what the
+  // exclusive make (C3) created. A link put there since would send the first
+  // write elsewhere (R-5). Only the type is compared: neither platform gives a
+  // directory identity through dart:io (no inode on Windows, none in FileStat).
+  Future<bool> _isPlainFolder(String path) async =>
+      await FileSystemEntity.type(path, followLinks: false) == FileSystemEntityType.directory;
+
+  // C5: publishes the first binder file into the folder [path] this call made
+  // (C3), under the folder's lock and outside the check queue. The folder must
+  // still exist and be empty, and the file must be published by this call:
+  // anything else refuses, and what is there is left as it is. Never makes the
+  // folder. Returns the new binder's id.
+  Future<String> _publishFirstBinderFile(String path) async {
+    final dir = Directory(path);
+    final store = _binderStore(dir);
+    final fresh = Binder.create(
+      title: _folderName(path),
+      color: binderPalette[_binders.length % binderPalette.length],
+    );
+    final NotebookException changed = NotebookException(
+      "The new binder's folder changed before it was filled; it is left in $path.",
+    );
+    final r = await _lockRunUngated(dir, () async {
+      try {
+        if (!await _isPlainFolder(dir.path) || !await dir.list(followLinks: false).isEmpty) return null;
+      } on FileSystemException {
+        return null;
+      }
+      final made = await store.create(fresh, createFolder: false);
+      if (made == BinderCreated.created) _emitPublished(store.file.path, null, () => fresh.write());
+      return made;
+    });
+    if (r != BinderCreated.created) throw changed;
+    return fresh.id;
   }
 
   /// Creates a binder at once from the binder template [template], like
@@ -9395,20 +9480,42 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// written, the new folder is removed again.
   Future<BinderSection> createBinderFromTemplateInDefault(NotedTemplate template) async {
     _refuseWhileHeld();
-    final path = await _newBinderFolder(template.name);
+    final path = await _newBinderFolder(template.name, inside: _templateInside(template));
     try {
-      return _showNewBinder(await createBinderFromTemplate(template, path, openCover: false));
+      await _binderSeam('made', path);
+      return _showNewBinder(await _createBinderFromTemplate(template, path, openCover: false, inNewFolder: true));
     } on Object {
-      try {
-        final dir = Directory(path);
-        if (await dir.exists() && await dir.list().isEmpty) await removeFolderCoordinated(dir);
-      } on StorageBusy catch (e) {
-        debugPrint('The folder is busy; not removing the empty binder folder: ${e.message}');
-      } on FileSystemException catch (e) {
-        debugPrint('Removing the empty binder folder failed: ${e.message}');
-      }
+      await _removeEmptyNewFolder(path);
       rethrow;
+    } finally {
+      _claims.remove(_key(path));
     }
+  }
+
+  // The longest path, relative to its folder, that a binder made from
+  // [template] writes (N9): the binder file, a page's file, and each file of a
+  // page's copied assets under the new page's assets folder.
+  int _templateInside(NotedTemplate template) {
+    final idLength = newId().length;
+    var longest = binderFileName.length;
+    final page = '${'x' * idLength}${PageStore.extension}'.length;
+    if (page > longest) longest = page;
+    final templates = appTemplatesDirectory;
+    if (templates == null || isBundledTemplate(template)) return longest;
+    final assets = assetsFolderName('x' * idLength).length;
+    for (final p in template.pages) {
+      final src = _safeTemplateAssets(templates, template.id, p.id);
+      if (src == null || !src.existsSync()) continue;
+      try {
+        for (final e in src.listSync(recursive: true, followLinks: false)) {
+          final rel = assets + 1 + (e.path.length - src.path.length - 1);
+          if (rel > longest) longest = rel;
+        }
+      } on FileSystemException {
+        // What can't be listed can't be measured: the name keeps its 80 units.
+      }
+    }
+    return longest;
   }
 
   /// Shows a binder just created by the user: its cover, with the title field
@@ -9421,14 +9528,64 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return section;
   }
 
-  /// Creates and returns a new, empty subfolder of the default binder folder
-  /// named after [name] (see [binderFolderName]): "Name", or "Name 2",
-  /// "Name 3" … if that is taken by a listed binder or anything on disk.
+  /// Makes and returns a new, empty subfolder of the default binder folder
+  /// named after [name] (see [binderFolderNameForTitle]): "Name", or "Name 2",
+  /// "Name 3" … (up to 999) if the name is taken. [inside] is the longest path
+  /// the binder will write inside its folder (the Windows path budget).
+  ///
+  /// C1 to C3 of the creation (task 6a): a fresh listing of the recovery
+  /// folder (C2a, outside the queue) and then one queued job that picks the
+  /// first free number and makes the folder with [createFolderExclusive]. The
+  /// folder is claimed from the end of that job; the caller releases the claim.
   ///
   /// The built-in default folder is created if it is missing. A default
   /// folder the user chose is never created: a missing one throws a
   /// [NotebookException].
-  Future<String> _newBinderFolder(String name) async {
+  Future<String> _newBinderFolder(String name, {required int inside}) async {
+    await _recoveryReadyForNames();
+    final path = await _queued(() => _newBinderFolderInTurn(name, inside));
+    if (path == null) throw const NotebookException('Noted is closing.');
+    return path;
+  }
+
+  static const String _keptEditsRefusal =
+      "Kept edits can't be checked right now, so Noted can't pick a folder name. Try again, or close the other Noted window.";
+  static const String _damagedEditsRefusal = "A kept-edits file can't be read right now; try again in a moment.";
+
+  // C2a: a fresh listing of the recovery folder, so an entry kept for a folder
+  // that is absent reserves its name (0124). Refuses when the recovery lock is
+  // not held or the listing fails, and when a damaged entry's folder can't be
+  // told from its name. Runs outside the queue; no session flag is kept.
+  Future<void> _recoveryReadyForNames() async {
+    final rec = _recovery;
+    if (rec == null) return;
+    if (_lockProblem() != null) throw const NotebookException(_keptEditsRefusal);
+    final RecoveryListing listing;
+    final List<UnreadablePage> asides;
+    try {
+      listing = await rec.transaction((tx) async {
+        if (_relist) _relist = false;
+        return tx.list();
+      });
+      asides = await rec.asideLeftovers();
+    } on Object catch (e) {
+      debugPrint('Listing recovery for a folder name failed: $e');
+      throw const NotebookException(_keptEditsRefusal);
+    }
+    _takeRecoveryListing(listing);
+    _recoveryAsides = asides;
+    if (rec.damagedNamesUnknown([..._recoveryDamaged, ..._recoveryAsides])) throw const NotebookException(_damagedEditsRefusal);
+  }
+
+  // What the notebook keeps of a recovery listing (shared with the replay).
+  void _takeRecoveryListing(RecoveryListing listing) {
+    _recoveryProblems = listing.problems;
+    _recoveryDamaged = listing.damaged;
+  }
+
+  // J1: C2b and C3. Nothing else makes a folder after this.
+  Future<String> _newBinderFolderInTurn(String name, int inside) async {
+    _refuseWhileHeld();
     final root = defaultBinderFolderPath;
     if (_pullOnly(root)) throw NotebookException(pullOnlyMessageFor(root));
     _assertTested(root);
@@ -9441,24 +9598,114 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           'The default binder folder was not found. Choose another one in Settings.',
         );
       }
-      final base = binderFolderName(name);
-      for (var n = 1;; n++) {
-        final path = _normalizePath(
-          '$root${Platform.pathSeparator}${n == 1 ? base : '$base $n'}',
-        );
-        if (_binders.keys.any((b) => _key(b) == _key(path)) ||
-            await FileSystemEntity.type(path) != FileSystemEntityType.notFound) {
-          continue;
+      final room = _pathBudget(root, inside);
+      // The empty-title fallback keeps to the same room; with none left, creation is refused (R-12).
+      String? nameFor(int n) =>
+          binderFolderNameForTitle(name, number: n, maxUnits: room) ?? binderFolderNameForTitle('New binder', number: n, maxUnits: room);
+      for (var n = 1; n <= 999; n++) {
+        final fit = nameFor(n);
+        if (fit == null) {
+          throw const NotebookException('Could not create the binder: the folder path is too long for a name. Choose a shorter folder.');
         }
-        await createFolderCoordinated(Directory(path), recursive: false);
-        // A bookmark of its own, on record before binders.json lists the binder (R5.3).
-        await icloud?.bookmarkCreated(path);
+        final path = _normalizePath('$root${Platform.pathSeparator}$fit');
+        if (await _folderNameReserved(path)) continue;
+        await beforeCreateFolder?.call(path);
+        // Exclusive: a name taken since the check above is the next number.
+        final made = await createFolderExclusive(path);
+        if (made == CreateOutcome.exists) continue;
+        if (made == CreateOutcome.busy) {
+          throw const NotebookException('Could not create the binder: the folder is busy. Try again.');
+        }
+        final claim = _key(path);
+        _claims.add(claim);
+        try {
+          // A bookmark of its own, on record before binders.json lists the binder (R5.3).
+          await icloud?.bookmarkCreated(path);
+        } on Object {
+          _claims.remove(claim);
+          await _removeEmptyNewFolder(path);
+          rethrow;
+        }
         return path;
       }
+      throw const NotebookException('Could not create the binder: no free name was found in that folder.');
     } on StorageBusy {
       throw const NotebookException('Could not create the binder: the folder is busy. Try again.');
     } on FileSystemException catch (e) {
       throw NotebookException('Could not create the binder: ${e.message}');
+    }
+  }
+
+  /// Test seam: called with the folder path just before a new binder's folder
+  /// is made, after its name was found free.
+  @visibleForTesting
+  Future<void> Function(String path)? beforeCreateFolder;
+
+  /// Test seam: apply the long-path budget on every platform.
+  @visibleForTesting
+  bool budgetOnAnyPlatformForTest = false;
+
+  // The room for a folder name in [parent] that keeps [inside] (the longest
+  // relative path in it) under 260 characters, on Windows; null elsewhere.
+  int? _pathBudget(String parent, int inside) {
+    if (!(Platform.isWindows || budgetOnAnyPlatformForTest)) return null;
+    return 259 - parent.length - 1 - (inside > 0 ? inside + 1 : 0);
+  }
+
+  /// The in-memory part of the reservation test, with no file system call: used
+  /// by the `.zip` open in `beforeOsCall`, where nothing can be awaited.
+  ///
+  /// A name is reserved by (equal, ignoring case) a listed binder or standalone
+  /// folder, a default folder, a claim, the folder of a recovery entry or one
+  /// inside it, or a damaged recovery entry whose file name holds the hash of
+  /// the folder and its page id.
+  bool folderNameReservedNow(String path, {bool ignoreClaim = false}) {
+    final k = _key(_normalizePath(path)).toLowerCase();
+    bool same(String p) => _key(_normalizePath(p)).toLowerCase() == k;
+    if (_binders.keys.any(same) || _folders.keys.any(same)) return true;
+    if (!ignoreClaim && _claims.any((c) => c.toLowerCase() == k)) return true;
+    if (same(defaultFolderPath) || same(defaultBinderFolderPath)) return true;
+    final dpf = settings?.defaultPageFolder;
+    if (dpf != null && same(dpf)) return true;
+    final rec = _recovery;
+    if (rec != null) {
+      for (final e in rec.indexEntries) {
+        final f = _key(_normalizePath(e.folder)).toLowerCase();
+        if (f == k || f.startsWith('$k/')) return true;
+      }
+      if (rec.damagedMayHold(_normalizePath(path), [..._recoveryDamaged, ..._recoveryAsides])) return true;
+    }
+    return false;
+  }
+
+  /// Test seam: how the reservation test lists the parent folder.
+  @visibleForTesting
+  Stream<FileSystemEntity> Function(Directory dir)? listFolderForTest;
+
+  /// The whole reservation test for a folder the `.zip` open is about to name.
+  /// The recovery check (C2a) is [prepareFolderNames], made once before the names are tried.
+  /// Throws a [NotebookException] when the parent can't be listed.
+  Future<bool> folderNameReserved(String path) async {
+    return _folderNameReserved(path, listFailure: "Noted can't list the folder the binder is opened in.");
+  }
+
+  // Whether [path] (a folder Noted is about to name) is reserved: by
+  // [folderNameReservedNow], or by anything on disk (lstat, and a listing of
+  // the parent compared ignoring case, also on a case-sensitive file system). A
+  // parent that can't be listed throws a [NotebookException] with [listFailure].
+  Future<bool> _folderNameReserved(String path, {String listFailure = "Noted can't list the default binder folder."}) async {
+    if (folderNameReservedNow(path)) return true;
+    try {
+      if (await FileSystemEntity.type(path, followLinks: false) != FileSystemEntityType.notFound) return true;
+      final dir = File(path).parent;
+      if (await FileSystemEntity.type(dir.path, followLinks: false) == FileSystemEntityType.notFound) return false;
+      final want = _folderName(path).toLowerCase();
+      await for (final e in (listFolderForTest ?? (d) => d.list(followLinks: false))(dir)) {
+        if (_folderName(e.path).toLowerCase() == want) return true;
+      }
+      return false;
+    } on FileSystemException {
+      throw NotebookException(listFailure);
     }
   }
 
@@ -9553,6 +9800,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final known = _binders[path];
     if (known != null) return (section: known, added: false, wasRemoved: false);
     _refuseWhileHeld();
+    // A folder being made into a binder by this notebook is not added by hand.
+    if (_claims.contains(_key(path))) {
+      throw const NotebookException('That folder is being made into a binder. Try again.');
+    }
+    return _addBinderBodyChecked(path);
+  }
+
+  Future<BinderSection> _addBinderBody(String path, {String? made}) async => (await _addBinderBodyChecked(path, made: made)).section;
+
+  // The add itself. With [made], the folder is one this notebook made and
+  // filled with the binder [made] (J2): it is listed only if it still holds
+  // that binder, and nothing is made or swept.
+  Future<({BinderSection section, bool added, bool wasRemoved})> _addBinderBodyChecked(String path, {String? made}) async {
     if (path == defaultFolderPath || _folders.containsKey(path)) {
       throw const NotebookException('That folder holds the standalone pages.');
     }
@@ -9565,7 +9825,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw NotebookException(_untestedMessage(path));
     }
     await flush();
-    final r = await _queued(() => _listBinder(path, found: false));
+    final r = await _queued(() => _listBinder(path, found: false, made: made));
     if (r == null) throw const NotebookException('Noted is closing.');
     final refused = r.refused;
     if (refused != null) throw NotebookException(refused);
@@ -9602,15 +9862,31 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String path, {
     required bool found,
     String? expectId,
+    String? made,
   }) async {
     final key = _key(path);
     ({BinderSection? section, bool added, bool wasRemoved, String? refused}) none({String? refused}) =>
         (section: null, added: false, wasRemoved: false, refused: refused);
+    // A folder this notebook made and filled (J2): it is listed only while it
+    // holds that binder, and is left as it is otherwise.
+    ({BinderSection? section, bool added, bool wasRemoved, String? refused}) changed() =>
+        none(refused: "The new binder's folder changed before it was listed; it is left in $path.");
     // Already there, or a copy of a binder listed from another folder.
     final listedHere = _binders.values.where((b) => _key(b.path) == key).firstOrNull;
-    if (listedHere != null) return (section: listedHere, added: false, wasRemoved: false, refused: null);
-    final read = await _lockRunUngated(Directory(path), () => _binderStore(Directory(path)).read());
+    if (listedHere != null) {
+      // A made folder is taken only if what is listed there is the binder this call published.
+      if (made != null && (!listedHere.available || listedHere.binder?.id != made)) return changed();
+      return (section: listedHere, added: false, wasRemoved: false, refused: null);
+    }
+    final BinderRead read;
+    try {
+      read = await _lockRunUngated(Directory(path), () => _binderStore(Directory(path)).read());
+    } on FileSystemException {
+      if (made != null) return changed();
+      rethrow;
+    }
     if (found && (read is! BinderFound || read.binder.id != expectId)) return none();
+    if (made != null && (read is! BinderFound || read.binder.id != made)) return changed();
     if (read is BinderFound) {
       final id = read.binder.id;
       final holder = _binders.values.where((b) => _binderIds[_key(b.path)] == id).firstOrNull;
@@ -9629,11 +9905,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _sweepOff++;
     }
     try {
-      final section = await _openBinder(path, create: !found, createFolder: !found, sweep: !found, expectId: expectId);
+      final own = made == null; // not a made folder: the add may make and sweep
+      final section = await _openBinder(
+        path,
+        create: !found && own,
+        createFolder: !found && own,
+        sweep: !found && own,
+        expectId: expectId ?? made,
+      );
       final id = section.binder?.id;
       if (found && (!section.available || id != expectId)) {
         _undoOpen(path);
         return none();
+      }
+      if (!own && (!section.available || id != made)) {
+        _undoOpen(path);
+        return changed();
       }
       await _binderSeam('opened', path);
       _binders[path] = section;
@@ -9843,6 +10130,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> binderZipFolderMade(String path) async {
     await icloud?.bookmarkCreated(path);
   }
+
+  /// Claims [path], a folder the `.zip` open has just renamed into place, until
+  /// the returned function is called: discovery and the hand adds leave it alone.
+  void Function() binderZipClaim(String path) {
+    final k = _key(_normalizePath(path));
+    _claims.add(k);
+    return () => _claims.remove(k);
+  }
+
+  /// Adds the folder [path] the `.zip` open made, listing it only while it
+  /// still holds the binder [binderId] (J2): nothing is made or swept, and a
+  /// binder file that was replaced or removed is refused with a
+  /// [NotebookException] and left as it is. The caller holds the claim.
+  Future<({BinderSection section, bool added, bool wasRemoved})> binderZipAdd(String path, String binderId) {
+    _refuseWhileHeld();
+    return _addBinderBodyChecked(_normalizePath(path), made: binderId);
+  }
+
+  /// The recovery check of a name given to a new folder (C2a), once before a
+  /// `.zip` open tries its names. Throws a [NotebookException] when it refuses.
+  Future<void> prepareFolderNames() => _recoveryReadyForNames();
 
   // Standalone folders ---------------------------------------------------------
 
@@ -10687,10 +10995,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// [template]: its settings (with a new binder id) and page tree (with new
   /// ids), then adds it like [addBinder] and shows its cover (unless
   /// [openCover] is false). A folder that has a binder is refused.
-  Future<BinderSection> createBinderFromTemplate(
+  Future<BinderSection> createBinderFromTemplate(NotedTemplate template, String path, {bool openCover = true}) =>
+      _createBinderFromTemplate(template, path, openCover: openCover);
+
+  // With [inNewFolder] (the folder was just made by [createBinderFromTemplateInDefault],
+  // which holds its claim) the folder must still exist and be empty when the
+  // binder file is published, and nothing in this call makes a folder.
+  Future<BinderSection> _createBinderFromTemplate(
     NotedTemplate template,
     String path, {
     bool openCover = true,
+    bool inNewFolder = false,
   }) async {
     _refuseWhileHeld();
     if (template.kind != TemplateKind.binder) {
@@ -10712,6 +11027,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // The folder is claimed from before the binder file exists until the binder
     // is listed (or the creation is undone): discovery leaves it alone.
     final claim = _key(path);
+    if (inNewFolder) return _instantiateBinder(template, path, openCover: openCover, inNewFolder: true);
     _claims.add(claim);
     try {
       return await _instantiateBinder(template, path, openCover: openCover);
@@ -10720,10 +11036,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  // A template creation writes only beside the binder file it published: the
+  // folder must still hold the binder [id], else it is refused and left as it is.
+  Future<void> _requireOwnBinder(Directory dir, String id, String path) async {
+    final BinderRead read;
+    try {
+      read = await _binderStore(dir).read();
+    } on FileSystemException {
+      throw NotebookException("The new binder's folder changed before it was filled; it is left in $path.");
+    }
+    if (read is! BinderFound || read.binder.id != id) {
+      throw NotebookException("The new binder's folder changed before it was filled; it is left in $path.");
+    }
+  }
+
   Future<BinderSection> _instantiateBinder(
     NotedTemplate template,
     String path, {
     required bool openCover,
+    bool inNewFolder = false,
   }) async {
     _assertTested(path);
     // The folder's registration as it is now: the rollback below removes only
@@ -10750,15 +11081,28 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final copies = <String, AttachmentCopy>{}; // by new page id: its copy of its template files
     var binderWritten = false;
     var leftFiles = false; // a rollback kept a page or the binder file
+    BinderSection? listed;
     try {
       final binderIdentity = _identityOf(() => made.binder.write());
       // C: published without replacing, under the folder's lock.
       final created = await _lockRunUngated(dir, () async {
+        if (inNewFolder) {
+          // C5: the folder this call made must still be there and empty.
+          bool empty;
+          try {
+            empty = await _isPlainFolder(dir.path) && await dir.list(followLinks: false).isEmpty;
+          } on FileSystemException {
+            empty = false;
+          }
+          if (!empty) {
+            throw NotebookException("The new binder's folder changed before it was filled; it is left in $path.");
+          }
+        }
         if (!await binders.file.exists()) {
           final sw = await binders.sweepLeftovers(restore: false);
           if (sw.copies.any((c) => c.isTemp && c.binder != null)) return null;
         }
-        final r = await binders.create(made.binder, expect: folderCheck);
+        final r = await binders.create(made.binder, expect: folderCheck, createFolder: !inNewFolder);
         if (r == BinderCreated.created) {
           _emitPublished(binders.file.path, binderIdentity, () => made.binder.write());
         }
@@ -10784,6 +11128,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final published = await folderLocks.run(pages.directory, () async {
           // Checked again inside the job, and its decision rides with the publish (R-4).
           _assertTested(dir.path);
+          await _requireOwnBinder(dir, made.binder.id, path);
           if (!await pages.saveNew(p, expect: folderCheck)) return false;
           _emitPublished(pages.pathFor(p.id), pageIdentity, () => writePage(p));
           return true;
@@ -10796,6 +11141,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         written.add(p);
       }
+      await _binderSeam('pages-written', path);
       // Binder templates are app-wide; their pages' images and files follow
       // the new page ids.
       final templates = appTemplatesDirectory;
@@ -10811,6 +11157,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (var i = 0; templates != null && i < made.pages.length; i++) {
         final src = _safeTemplateAssets(templates, template.id, template.pages[i].id);
         if (src == null) continue;
+        await _requireOwnBinder(dir, made.binder.id, path);
         final c = AttachmentCopy();
         copies[made.pages[i].id] = c;
         await _copyDirNotify(
@@ -10821,9 +11168,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           into: c,
           expect: folderCheck, // the binder's decision, not a fresh one per page (t2c)
           sourceCheck: captureCoordinationCheck([src.path]), // the template folder's own, as its sweep rides it
+          createParents: !inNewFolder,
         );
         if (c.notDownloaded.isNotEmpty) throw _downloadRefusal(c.notDownloaded);
       }
+      // The listing of a folder this call made is inside the rollback: a refusal removes what was written here, by content.
+      if (inNewFolder) listed = await _addBinderBody(path, made: made.binder.id);
     } on Object catch (e) {
       // Only what was published here goes, and only while it still holds what
       // was written; anything that changed since is kept. A page's copied files go
@@ -10889,7 +11239,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       debugPrint('Creating the binder failed: $e');
       throw NotebookException('Could not create the binder.${_osReason(e)}${kept.isEmpty ? '' : ' $kept'}', needsAction: kept.isNotEmpty);
     }
-    final section = await addBinder(path);
+    final section = listed ?? await _addBinderBody(path);
     if (openCover && section.available) showCover(section.path);
     return section;
   }
@@ -17436,8 +17786,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       debugPrint('Listing recovery failed: $e');
       return;
     }
-    _recoveryProblems = listing.problems;
-    _recoveryDamaged = listing.damaged;
+    _takeRecoveryListing(listing);
     // A failure stays listed only while its entry does.
     final live = {for (final e in listing.entries) _entryKey(e)};
     _replayProblems.removeWhere((k, _) => !live.contains(k));

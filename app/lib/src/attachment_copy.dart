@@ -752,6 +752,10 @@ Future<PutBackEnd> putBackEnd(Directory from, Directory to, {bool Function(Strin
 ///
 /// [sourceCheck] is the caller's own decision about the source folder, when [expect] (the
 /// destination's) does not cover it: the source sweep rides it, never [expect] alone.
+///
+/// With [createParents] false (host only) every folder it makes is made without
+/// its parents, so a missing parent (a binder folder that vanished) throws and
+/// is not re-made.
 Future<void> copyAttachmentTree(
   Directory from,
   Directory to,
@@ -759,6 +763,7 @@ Future<void> copyAttachmentTree(
   bool sweepSource = true,
   CoordinationCheck? expect,
   CoordinationCheck? sourceCheck,
+  bool createParents = true,
 }) async {
   // The sweep's decision, taken before the source's existence is awaited (t2c).
   // It covers the destination too, and rides every destination write below (t2c, round 2).
@@ -770,14 +775,22 @@ Future<void> copyAttachmentTree(
   r.sourceExisted = true;
   if (sweepSource) await sweepAttachmentLeftovers(from, r, expect: sourceCheck ?? check);
   if (!await to.exists()) {
-    await createFolderCoordinated(to, expect: check);
+    await createFolderCoordinated(to, recursive: createParents, expect: check);
     r.created.add(to.path);
   }
   final sep = Platform.pathSeparator;
   await for (final e in from.list()) {
     final raw = _baseName(e.path);
     if (e is Directory) {
-      await copyAttachmentTree(e, Directory('${to.path}$sep$raw'), r, sweepSource: sweepSource, expect: check, sourceCheck: sourceCheck);
+      await copyAttachmentTree(
+        e,
+        Directory('${to.path}$sep$raw'),
+        r,
+        sweepSource: sweepSource,
+        expect: check,
+        sourceCheck: sourceCheck,
+        createParents: createParents,
+      );
       continue;
     }
     if (e is! File) continue;
