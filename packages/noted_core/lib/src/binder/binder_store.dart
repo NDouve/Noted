@@ -69,6 +69,12 @@ enum BinderRefusal {
 
 /// A temporary file [BinderStore.update] wrote beside the binder file. It is
 /// removed only by [BinderStore.removeTemps], or by the user.
+// Thrown by [BinderStore.update]'s move-aside check when the caller's
+// `stillAllowed` says no before the rename: nothing has moved.
+final class _BinderMoveDenied implements Exception {
+  const _BinderMoveDenied();
+}
+
 final class BinderTemp {
   const BinderTemp(this.path, this.bytes, this.binderId);
 
@@ -338,6 +344,10 @@ class BinderStore {
   /// [BinderDelta.temps]) until [removeTemps] runs for it. It is for a write made on someone's authority (a steward's)
   /// that may have been withdrawn while the write waited.
   ///
+  /// When both [stillAllowed] and [BinderDelta.expect] are given, [stillAllowed]
+  /// is also asked synchronously before every rename (after [beforeMoveAside]):
+  /// a no is [BinderRefusal.denied] with the file not moved.
+  ///
   /// [beforeMoveAside], [afterRead], [beforePublish] and [beforeRestore] are
   /// the seams of [replaceIfUnchanged], run on every try.
   Future<BinderUpdate> update(
@@ -458,7 +468,14 @@ class BinderStore {
           tmp,
           f.path,
           bytes,
-          beforeMoveAside: beforeMoveAside,
+          // With a coordination check and an authority both given, the authority
+          // is asked again right before every rename, after the caller's seam.
+          beforeMoveAside: d.expect != null && stillAllowed != null
+              ? () {
+                  beforeMoveAside?.call();
+                  if (!stillAllowed()) throw const _BinderMoveDenied();
+                }
+              : beforeMoveAside,
           afterRead: afterRead,
           beforePublish: beforePublish,
           beforeRestore: beforeRestore,
@@ -467,6 +484,9 @@ class BinderStore {
           stillAllowed: stillAllowed,
           expect: d.expect,
         );
+      } on _BinderMoveDenied {
+        // Refused before the rename: the file was never moved, no retry.
+        return BinderRefused(BinderRefusal.denied, 'This change is no longer allowed', kept: kept);
       } on StorageBusy {
         // The folder's coordination refused: nothing was written. Not "in use
         // by another program", and not tried again here (C2).

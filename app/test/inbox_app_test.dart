@@ -2360,6 +2360,49 @@ void main() {
       }
     });
 
+    test('R-1: the notebook is disposed at the move-aside seam while the coordinator stays registered: the binder file is never moved aside', () async {
+      final s = await seamed('r1a');
+      final before = binderFile(s.path).readAsBytesSync();
+      final names = Directory(s.path).listSync().map((e) => e.path.split(RegExp(r'[\\/]')).last).toSet();
+      var reads = 0;
+      s.seams.beforeMoveAside = s.n.dispose;
+      s.seams.afterRead = () => reads++;
+      expect(await ending(s.n.inboxCreateFile(s.path)), isA<NotebookException>());
+      expect(reads, 0, reason: 'the aside file was never read: the binder file was not renamed');
+      expect(binderFile(s.path).readAsBytesSync(), before);
+      expect(inboxFile(s.path).readAsBytesSync(), inboxNewFileBytes(), reason: 'the published header survives');
+      expect(state(s.path).created, isNull, reason: 'no creation record');
+      final now = Directory(s.path).listSync().map((e) => e.path.split(RegExp(r'[\\/]')).last).toSet();
+      expect(now.difference(names), {'Inbox.md'}, reason: 'no aside or temp file is left beside the binder file');
+    });
+
+    test('R-1 remainder: authority lost and the coordinator released after the move-aside: the binder file is kept under its aside name, nothing is deleted, the next open restores it', () async {
+      final s = await seamed('r1b');
+      final before = binderFile(s.path).readAsBytesSync();
+      final names = Directory(s.path).listSync().map((e) => e.path.split(RegExp(r'[\\/]')).last).toSet();
+      s.seams.afterRead = () {
+        s.n.dispose();
+        unregisterCoordinator(real);
+      };
+      expect(await ending(s.n.inboxCreateFile(s.path)), isA<NotebookException>());
+      final aside = Directory(s.path).listSync().whereType<File>().where((f) => f.path != binderFile(s.path).path && _sameList(f.readAsBytesSync(), before)).toList();
+      expect(aside, isNotEmpty, reason: 'the original bytes are kept beside the binder file');
+      registerCoordinator(real, _PassThrough());
+      final fresh = await make(await Directory('${root.path}/data_r1b2').create());
+      try {
+        await fresh.load();
+        await fresh.addBinder(s.path);
+        expect(binderFile(s.path).readAsBytesSync(), before, reason: 'the sweep restored the binder file');
+        expect(inboxFile(s.path).readAsBytesSync(), inboxNewFileBytes());
+        expect(state(s.path).created, isNull);
+        final now = Directory(s.path).listSync().map((e) => e.path.split(RegExp(r'[\\/]')).last).toSet();
+        expect(now.containsAll(names), isTrue, reason: 'nothing that was there is lost');
+      } finally {
+        await fresh.flush();
+        fresh.dispose();
+      }
+    });
+
     test('the binder is removed after the publish and before the state write: the published file stays, the binder file is unchanged', () async {
       final before = binderFile().readAsBytesSync();
       Future<void>? removing;
