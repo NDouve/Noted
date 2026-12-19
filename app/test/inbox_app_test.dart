@@ -2061,6 +2061,75 @@ void main() {
       expect(state().record(h)!.filedN, 1);
     });
 
+    // The target page's file is moved to a copy-shaped name (0215): only that is in the folder.
+    String copyName() => '$pageId-HOST (1).canvas';
+    String copyPath() => '$binderPath$sep${copyName()}';
+
+    for (final mode in ['dataless', 'stub']) {
+      test('R-1 remainder, $mode: the target page exists only under a copy-shaped name: held, the download asked once, the copy not read, File to another page refused', () async {
+        final other = await nb.createPage(binderPath: binderPath);
+        await nb.flush();
+        File(pagePath).renameSync(copyPath());
+        if (mode == 'dataless') {
+          debugMarkDataless(copyPath());
+        } else {
+          File(copyPath()).renameSync('$binderPath$sep.${copyName()}.icloud');
+        }
+        final asked = <String>[];
+        final n = await startFresh(asked);
+        asked.clear();
+        final seen = <String>[];
+        storedReadObserver = seen.add;
+        final d = await n.refreshInbox(binderPath);
+        addTearDown(() => debugUnmarkDataless(copyPath()));
+        expect(d.items, isEmpty, reason: 'held: the page is here under another name, not downloaded');
+        expect(d.filedTotal, 1);
+        expect(d.problems, contains('A filed page is still downloading'));
+        expect(d.inconclusive, isTrue);
+        expect(asked.where((p) => p.endsWith(copyName())), hasLength(1), reason: 'asked once per scan');
+        expect(seen.where((p) => p.contains('HOST')), isEmpty, reason: 'the copy is not read');
+        await expectLater(n.inboxFileToPage(binderPath, h, other), throwsA(isA<NotebookException>()));
+        expect(state().record(h)!.filedN, 1);
+      });
+    }
+
+    test('R-1 remainder: a copy-shaped file of the page that is not a page (unreadable) holds the entry, never absent', () async {
+      File(pagePath).deleteSync();
+      File(copyPath()).writeAsStringSync('this is not a page');
+      final n = await startFresh([]);
+      final d = await n.refreshInbox(binderPath);
+      expect(d.items, isEmpty, reason: 'an unverifiable copy holds the entry (0124)');
+      expect(d.inconclusive, isTrue);
+    });
+
+    test('R-1 remainder: a copy-shaped file whose page id is readable and different is ignored: the entry reopens', () async {
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.flush();
+      final otherBytes = pageFile(other).readAsBytesSync();
+      File(pagePath).deleteSync();
+      File(copyPath()).writeAsBytesSync(otherBytes);
+      final n = await startFresh([]);
+      final i = (await n.refreshInbox(binderPath)).items.single;
+      expect((i.boxGone, i.openCount), (true, 1));
+    });
+
+    test('R-1 remainder: the signature covers the copy: its download is seen by an automatic refresh with nothing else changed', () async {
+      File(pagePath).renameSync(copyPath());
+      debugMarkDataless(copyPath());
+      addTearDown(() => debugUnmarkDataless(copyPath()));
+      final n = await startFresh([]);
+      expect((await n.refreshInbox(binderPath)).problems.where((p) => p.contains('downloading')), isNotEmpty);
+      await n.refreshInbox(binderPath, onlyIfChanged: true);
+      final seen = <String>[];
+      storedReadObserver = seen.add;
+      final again = await n.refreshInbox(binderPath, onlyIfChanged: true);
+      expect(again.problems.where((p) => p.contains('downloading')), isNotEmpty);
+      expect(seen, isEmpty, reason: 'an unchanged tick reads nothing');
+      debugUnmarkDataless(copyPath());
+      final done = await n.refreshInbox(binderPath, onlyIfChanged: true);
+      expect(done.problems.where((p) => p.contains('downloading')), isEmpty, reason: 'seen at once, not at the retry deadline');
+    });
+
     test('controls: a deleted target, and a target that is not a page, still show the entry open with its box gone', () async {
       File(pagePath).deleteSync();
       var n = await startFresh([]);

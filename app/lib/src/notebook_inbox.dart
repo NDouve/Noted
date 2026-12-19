@@ -352,6 +352,23 @@ extension NotebookInbox on Notebook {
         final dl = path != null && (isDataless(path) || hasStub(path));
         parts.add('target $p=reg:${_loc[p] == binderPath}|dl:$dl');
       }
+      // The copy-shaped files of an unregistered target (0215): their stamps and
+      // download state, so a copy that arrives or finishes downloading is read.
+      final unregistered = {
+        for (final p in targetPages)
+          if (RegExp(r'^[0-9a-f]{16}$').hasMatch(p) && _loc[p] != binderPath) p,
+      };
+      if (unregistered.isNotEmpty) {
+        final copies = _inboxCopies(binderPath, unregistered);
+        for (final p in unregistered.toList()..sort()) {
+          for (final c in (copies[p] ?? const <String>{}).toList()..sort()) {
+            final name = c.split(RegExp(r'[\\/]')).last;
+            parts.add(
+              'copy $name=${stamp(c)}|${stamp(_inboxPath(binderPath, stubNameOf(name)))}|dl:${isDataless(c) || hasStub(c)}',
+            );
+          }
+        }
+      }
     } on FileSystemException {
       parts.add('gone');
     }
@@ -544,6 +561,78 @@ extension NotebookInbox on Notebook {
       return _BoxFound.downloading;
     }
     if (_loc[pageId] != null) return _BoxFound.absent;
+    final canonical = await _inboxCanonicalTarget(store, pageId, path, scanAsks);
+    if (canonical != _BoxFound.absent) return canonical;
+    // Absent under its own name: its copy-shaped files count as the page's
+    // (0215). One that is not downloaded is asked for and never read (0190); one
+    // that can't be verified holds the entry (0124); only a readable page with
+    // another id is ignored.
+    final List<String> copies;
+    try {
+      copies = (_inboxCopies(binderPath, {pageId})[pageId] ?? const <String>{}).toList()..sort();
+    } on FileSystemException {
+      return _BoxFound.busy;
+    }
+    var unavailable = false;
+    for (final c in copies) {
+      if (isDataless(c) || hasStub(c)) {
+        unavailable = true;
+        if (scanAsks == null || scanAsks.add(c)) askSafely(c, askDownload);
+      }
+    }
+    if (unavailable) return _BoxFound.downloading;
+    for (final c in copies) {
+      try {
+        final r = await _stewardPageRead(() => _read(c));
+        if (r is StoredMissing) continue;
+        if (r is StoredNotDownloaded) return _BoxFound.downloading;
+        if (r is! StoredBytes) return _BoxFound.busy;
+        try {
+          if (readPage(r.text).id != pageId) continue;
+        } on Object {
+          return _BoxFound.busy;
+        }
+        return _BoxFound.busy;
+      } on NotebookException {
+        return _BoxFound.busy;
+      } on Object {
+        return _BoxFound.busy;
+      }
+    }
+    return _BoxFound.absent;
+  }
+
+  // The real paths of the copy-shaped files (0215) of the pages [ids] in the
+  // binder folder, by page id: `<id>-<anything>.canvas` shapes the sync clients
+  // make, a stub counting as its file. One listing, no links followed. Throws the
+  // listing's [FileSystemException].
+  Map<String, Set<String>> _inboxCopies(String binderPath, Set<String> ids) {
+    final out = <String, Set<String>>{};
+    String fold(String s) => Platform.isWindows ? s.toLowerCase() : s;
+    final want = {for (final id in ids) fold('$id.canvas'): id};
+    for (final e in Directory(binderPath).listSync(followLinks: false)) {
+      if (e is! File) continue;
+      final name = e.path.split(RegExp(r'[\\/]')).last;
+      final real = stubTargetName(name) ?? name;
+      for (final cand in conflictCopyOriginalNames(real)) {
+        final id = want[fold(cand)];
+        if (id != null) {
+          (out[id] ??= <String>{}).add(_inboxPath(binderPath, real));
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  // The target's own file, as [_inboxUnregisteredTarget] judged it before the
+  // copies were looked at.
+  Future<_BoxFound> _inboxCanonicalTarget(
+    PageStore store,
+    String pageId,
+    String path,
+    Set<String>? scanAsks,
+  ) async {
     try {
       await _stewardPageRead(() => store.load(pageId));
       return _BoxFound.busy;
