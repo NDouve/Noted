@@ -298,3 +298,4 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0294 Active: The binder inbox, part 1: the Inbox page, File to page… and Dismiss
 - 0295 Active: Secure copy: nothing of it outlives the editor
 - 0296 Active: Build runs: Codex drafts designs, one pass, then frozen; token-efficient runs
+- 0297 Active: CI runs the app tests in shards on both operating systems
