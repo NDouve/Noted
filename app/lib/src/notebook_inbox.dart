@@ -29,6 +29,9 @@ const Duration inboxRetryLongest = Duration(minutes: 5);
 DateTime Function() inboxNowForTest = DateTime.now;
 int inboxReadCountForTest = 0;
 
+/// Test seam: how many times the inbox listed a binder folder.
+int inboxListCountForTest = 0;
+
 /// Test seam: how many note-box data values the inbox decoded (a note box of a
 /// type the page doesn't allow is never decoded, 0166).
 int inboxDecodeCountForTest = 0;
@@ -308,11 +311,13 @@ extension NotebookInbox on Notebook {
     }
 
     try {
+      // One listing, used for the names and for the copy index below.
+      final files = _inboxFolderFiles(binderPath);
       final names = <String>{
         inboxFileName,
         stubNameOf(inboxFileName),
         binderFileName,
-        for (final e in Directory(binderPath).listSync(followLinks: false))
+        for (final e in files)
           if (e is File) ...[
             if (isStewardCopyName(e.path.split(RegExp(r'[\\/]')).last))
               e.path.split(RegExp(r'[\\/]')).last,
@@ -359,8 +364,15 @@ extension NotebookInbox on Notebook {
           if (RegExp(r'^[0-9a-f]{16}$').hasMatch(p) && _loc[p] != binderPath) p,
       };
       if (unregistered.isNotEmpty) {
-        final copies = _inboxCopies(binderPath, unregistered);
+        final copies = _inboxCopiesIn(binderPath, files, unregistered);
         for (final p in unregistered.toList()..sort()) {
+          // The literal `<id>.canvas`, whatever the store remembers for the id
+          // (a stale path to a vanished copy hides it): its stamp, its stub's and
+          // its download state.
+          final literal = _inboxPath(binderPath, '$p.canvas');
+          parts.add(
+            'literal $p=${stamp(literal)}|${stamp(_inboxPath(binderPath, stubNameOf('$p.canvas')))}|dl:${isDataless(literal) || hasStub(literal)}',
+          );
           for (final c in (copies[p] ?? const <String>{}).toList()..sort()) {
             final name = c.split(RegExp(r'[\\/]')).last;
             parts.add(
@@ -542,10 +554,34 @@ extension NotebookInbox on Notebook {
   // that is merely not registered yet is busy (asked again when it is); a page
   // registered elsewhere, deleted or not a page is absent. Only a page file's
   // structure is read, with no side effects: its boxes are never decoded.
+  //
+  // [copies] is the scan's one index of the copy-shaped files (see
+  // [_inboxCopies]); [verdicts] holds this scan's verdict for each page, so
+  // entries filed onto one page are judged once.
   Future<_BoxFound> _inboxUnregisteredTarget(
     String binderPath,
     String pageId,
+    Set<String>? scanAsks, {
+    Map<String, Set<String>>? copies,
+    Map<String, _BoxFound>? verdicts,
+  }) async {
+    final cached = verdicts?[pageId];
+    if (cached != null) return cached;
+    final v = await _inboxUnregisteredVerdict(binderPath, pageId, scanAsks, copies);
+    verdicts?[pageId] = v;
+    return v;
+  }
+
+  static String _foldPath(String s) {
+    final n = s.replaceAll('\\', '/');
+    return Platform.isWindows ? n.toLowerCase() : n;
+  }
+
+  Future<_BoxFound> _inboxUnregisteredVerdict(
+    String binderPath,
+    String pageId,
     Set<String>? scanAsks,
+    Map<String, Set<String>>? index,
   ) async {
     if (!RegExp(r'^[0-9a-f]{16}$').hasMatch(pageId)) return _BoxFound.absent;
     final PageStore store;
@@ -556,10 +592,18 @@ extension NotebookInbox on Notebook {
     } on NotebookException {
       return _BoxFound.busy;
     }
-    if (isDataless(path) || hasStub(path)) {
-      if (scanAsks == null || scanAsks.add(path)) askSafely(path, askDownload);
-      return _BoxFound.downloading;
+    // The literal `<id>.canvas` is looked at whatever the store remembers for the
+    // id: a path to a copy that has vanished must not hide the original's stub.
+    final literal = _inboxPath(binderPath, '$pageId.canvas');
+    final stale = _foldPath(literal) != _foldPath(path);
+    var coming = false;
+    for (final p in [path, if (stale) literal]) {
+      if (isDataless(p) || hasStub(p)) {
+        coming = true;
+        if (scanAsks == null || scanAsks.add(p)) askSafely(p, askDownload);
+      }
     }
+    if (coming) return _BoxFound.downloading;
     if (_loc[pageId] != null) return _BoxFound.absent;
     final canonical = await _inboxCanonicalTarget(store, pageId, path, scanAsks);
     if (canonical != _BoxFound.absent) return canonical;
@@ -569,7 +613,8 @@ extension NotebookInbox on Notebook {
     // another id is ignored.
     final List<String> copies;
     try {
-      copies = (_inboxCopies(binderPath, {pageId})[pageId] ?? const <String>{}).toList()..sort();
+      final found = (index ?? _inboxCopies(binderPath, {pageId}))[pageId] ?? const <String>{};
+      copies = [if (stale) literal, ...found.toList()..sort()];
     } on FileSystemException {
       return _BoxFound.busy;
     }
@@ -583,9 +628,13 @@ extension NotebookInbox on Notebook {
     if (unavailable) return _BoxFound.downloading;
     for (final c in copies) {
       try {
-        final r = await _stewardPageRead(() => _read(c));
+        // Read without asking: the request goes through [scanAsks], once.
+        final r = await _stewardPageRead(() => readStored(c));
         if (r is StoredMissing) continue;
-        if (r is StoredNotDownloaded) return _BoxFound.downloading;
+        if (r is StoredNotDownloaded) {
+          if (scanAsks == null || scanAsks.add(c)) askSafely(c, askDownload);
+          return _BoxFound.downloading;
+        }
         if (r is! StoredBytes) return _BoxFound.busy;
         try {
           if (readPage(r.text).id != pageId) continue;
@@ -606,11 +655,25 @@ extension NotebookInbox on Notebook {
   // binder folder, by page id: `<id>-<anything>.canvas` shapes the sync clients
   // make, a stub counting as its file. One listing, no links followed. Throws the
   // listing's [FileSystemException].
-  Map<String, Set<String>> _inboxCopies(String binderPath, Set<String> ids) {
+  Map<String, Set<String>> _inboxCopies(String binderPath, Set<String> ids) =>
+      _inboxCopiesIn(binderPath, _inboxFolderFiles(binderPath), ids);
+
+  // The binder folder's entries: one nonrecursive listing, no links followed.
+  List<FileSystemEntity> _inboxFolderFiles(String binderPath) {
+    inboxListCountForTest++;
+    return Directory(binderPath).listSync(followLinks: false);
+  }
+
+  // [_inboxCopies] over a listing already made.
+  Map<String, Set<String>> _inboxCopiesIn(
+    String binderPath,
+    Iterable<FileSystemEntity> files,
+    Set<String> ids,
+  ) {
     final out = <String, Set<String>>{};
     String fold(String s) => Platform.isWindows ? s.toLowerCase() : s;
     final want = {for (final id in ids) fold('$id.canvas'): id};
-    for (final e in Directory(binderPath).listSync(followLinks: false)) {
+    for (final e in files) {
       if (e is! File) continue;
       final name = e.path.split(RegExp(r'[\\/]')).last;
       final real = stubTargetName(name) ?? name;
@@ -664,9 +727,17 @@ extension NotebookInbox on Notebook {
     String pageId,
     String hash, {
     Set<String>? scanAsks,
+    Map<String, Set<String>>? copies,
+    Map<String, _BoxFound>? verdicts,
   }) async {
     if (_loc[pageId] != binderPath) {
-      return _inboxUnregisteredTarget(binderPath, pageId, scanAsks);
+      return _inboxUnregisteredTarget(
+        binderPath,
+        pageId,
+        scanAsks,
+        copies: copies,
+        verdicts: verdicts,
+      );
     }
     final store = _storeOf(binderPath);
     final NotedPage page;
@@ -840,8 +911,22 @@ extension NotebookInbox on Notebook {
     final items = <InboxItem>[];
     // The download asks of this scan: one per target page.
     final askedDownloads = <String>{};
+    // One copy index and one verdict per unregistered page for the whole scan.
+    final verdicts = <String, _BoxFound>{};
+    Map<String, Set<String>>? copies;
     var filedTotal = 0, dismissedTotal = 0;
     if (file != null) {
+      final unregistered = {
+        for (final p in targets)
+          if (RegExp(r'^[0-9a-f]{16}$').hasMatch(p) && _loc[p] != binderPath) p,
+      };
+      if (unregistered.isNotEmpty) {
+        try {
+          copies = _inboxCopies(binderPath, unregistered);
+        } on FileSystemException {
+          // Each unregistered page then asks again, and is busy if it still fails.
+        }
+      }
       final first = <String, InboxEntry>{};
       for (final e in file.entries) {
         first.putIfAbsent(e.hash, () => e);
@@ -864,6 +949,8 @@ extension NotebookInbox on Notebook {
               t.page,
               h,
               scanAsks: askedDownloads,
+              copies: copies,
+              verdicts: verdicts,
             );
             if (st == _BoxFound.busy || st == _BoxFound.downloading) {
               inconclusive = true;

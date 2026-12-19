@@ -2128,6 +2128,95 @@ void main() {
       debugUnmarkDataless(copyPath());
       final done = await n.refreshInbox(binderPath, onlyIfChanged: true);
       expect(done.problems.where((p) => p.contains('downloading')), isEmpty, reason: 'seen at once, not at the retry deadline');
+      // D-5 (R-5): the readable same-id copy is not the page's absence.
+      expect(done.items, isEmpty, reason: 'the filing stays hidden');
+      expect(done.filedTotal, 1, reason: 'one filed occurrence');
+      expect(done.inconclusive, isTrue, reason: 'a readable copy that is not registered yet is held, asked again');
+      await n.checkFolders();
+      final registered = await n.refreshInbox(binderPath, onlyIfChanged: true);
+      expect(registered.items, isEmpty);
+      expect(registered.filedTotal, 1);
+      expect(registered.inconclusive, isFalse, reason: 'the registration was seen: a conclusive verdict');
+    });
+
+    test('D-3 (R-3): five entries filed onto one deleted page: one copy index and one verdict per scan, not one listing per entry', () async {
+      for (var i = 0; i < 4; i++) {
+        final t = entry('2026-12-15T1$i:00:00Z', 'B$i', 'more $i');
+        outsideAppend(t);
+        await refresh();
+        await nb.inboxFileToPage(binderPath, hashOf(t), pageId);
+      }
+      await nb.flush();
+      File(pagePath).deleteSync();
+      final n = await startFresh([]);
+      await n.refreshInbox(binderPath);
+      final before = inboxListCountForTest;
+      final d = await n.refreshInbox(binderPath);
+      expect(d.items, hasLength(5), reason: 'the page is gone: every entry is open');
+      expect(inboxListCountForTest - before, lessThanOrEqualTo(2), reason: 'the signature lists once and the scan once');
+    });
+
+    test('D-4 (R-4): two entries filed onto a page whose copy is evicted while it is read: the download is asked once', () async {
+      final t = entry('2026-12-15T11:00:00Z', 'B', 'second');
+      outsideAppend(t);
+      await refresh();
+      await nb.inboxFileToPage(binderPath, hashOf(t), pageId);
+      await nb.flush();
+      // The page is not registered when the notebook starts; its copy arrives readable afterwards.
+      final bytes = File(pagePath).readAsBytesSync();
+      File(pagePath).deleteSync();
+      final asked = <String>[];
+      final n = await startFresh(asked);
+      File(copyPath()).writeAsBytesSync(bytes);
+      asked.clear();
+      var reads = 0;
+      NotebookSteward.stewardPageReadHookForTest = (phase) {
+        // The first steward read of the scan is the page's own file; the second is the copy's.
+        if (phase == 'reading' && ++reads == 2) debugMarkDataless(copyPath());
+        return null;
+      };
+      addTearDown(() {
+        NotebookSteward.stewardPageReadHookForTest = null;
+        debugUnmarkDataless(copyPath());
+      });
+      final d = await n.refreshInbox(binderPath);
+      expect(reads, greaterThanOrEqualTo(2), reason: 'the copy was read, and evicted at that read');
+      expect(d.items, isEmpty);
+      expect(d.problems, contains('A filed page is still downloading'));
+      expect(asked.where((p) => p.endsWith(copyName())), hasLength(1), reason: 'asked once per scan');
+    });
+
+    test('D-1 (R-1): the page opened under a copy-shaped name, the copy then replaced by the original\'s stub: held, the original\'s download asked, File to another page refused', () async {
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.flush();
+      File(pagePath).renameSync(copyPath());
+      final asked = <String>[];
+      final n = await startFresh(asked);
+      // Sync removes the copy and supplies the original's stub; the removal is processed.
+      File(copyPath()).renameSync('$binderPath$sep.$pageId.canvas.icloud');
+      await n.checkFile(copyPath());
+      asked.clear();
+      final d = await n.refreshInbox(binderPath);
+      expect(d.items, isEmpty, reason: 'held: the original is coming back');
+      expect(d.problems, contains('A filed page is still downloading'));
+      expect(d.inconclusive, isTrue);
+      expect(asked.where((p) => p.toLowerCase().endsWith('$pageId.canvas')), hasLength(1), reason: 'the original asked once');
+      await expectLater(n.inboxFileToPage(binderPath, h, other), throwsA(isA<NotebookException>()));
+      expect(state().record(h)!.filedN, 1);
+    });
+
+    test('D-1 (R-1): the original\'s stub arriving is seen by an automatic refresh with the other files unchanged', () async {
+      File(pagePath).renameSync(copyPath());
+      final n = await startFresh([]);
+      File(copyPath()).deleteSync();
+      await n.checkFile(copyPath());
+      final first = await n.refreshInbox(binderPath);
+      expect(first.items, hasLength(1), reason: 'nothing there: open');
+      await n.refreshInbox(binderPath, onlyIfChanged: true);
+      File('$binderPath$sep.$pageId.canvas.icloud').writeAsStringSync('');
+      final again = await n.refreshInbox(binderPath, onlyIfChanged: true);
+      expect(again.items, isEmpty, reason: 'the stub was seen at once');
+      expect(again.problems, contains('A filed page is still downloading'));
     });
 
     test('controls: a deleted target, and a target that is not a page, still show the entry open with its box gone', () async {
