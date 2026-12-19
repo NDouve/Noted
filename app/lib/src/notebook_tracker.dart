@@ -777,7 +777,8 @@ extension NotebookTracker on Notebook {
   // Writing the binder file ---------------------------------------------------
 
   /// One change of binder [s]'s file under the folder lock, published if
-  /// unchanged. [stillAllowed] is asked again at the publish. The result is the
+  /// unchanged. [expect] is the caller's coordination check, carried through the
+  /// replace and the temp deletes. [stillAllowed] is asked again at the publish. The result is the
   /// store's: [BinderUpdated], or [BinderRefused] with its reason (a refusal by
   /// [stillAllowed] is [BinderRefusal.denied], never tried again). The temp
   /// files of the change are removed whatever the result.
@@ -786,13 +787,14 @@ extension NotebookTracker on Notebook {
     Binder Function(Binder onDisk) apply, {
     bool Function()? stillAllowed,
     Set<String>? filed,
+    CoordinationCheck? expect,
   }) async {
     final path = s.path;
     final id = _binderIds[Notebook._key(path)] ?? s.saved?.id;
     if (id == null || !s.available || _isLocked(path) || _pullOnly(path)) {
       return const BinderRefused(BinderRefusal.inUse, "The binder file can't be written now.");
     }
-    final delta = BinderDelta(binderId: id, apply: apply, kind: BinderDeltaKind.setting);
+    final delta = BinderDelta(binderId: id, apply: apply, kind: BinderDeltaKind.setting, expect: expect);
     late BinderUpdate result;
     var changed = false;
     final binderFile = '$path${Platform.pathSeparator}$binderFileName';

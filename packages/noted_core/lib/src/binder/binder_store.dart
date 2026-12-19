@@ -124,7 +124,13 @@ final class BinderDelta {
     required this.kind,
     this.field,
     List<BinderTemp>? temps,
+    this.expect,
   }) : temps = temps ?? <BinderTemp>[];
+
+  /// The coordination check the caller decided on (0189). When given,
+  /// [BinderStore.update]'s replace and [BinderStore.removeTemps]'s deletes ask
+  /// it, and a no is a [StorageBusy] with nothing written.
+  final CoordinationCheck? expect;
 
   /// The id of the binder the change is for, or null while none is known (a
   /// delta recorded where no id was recorded). [BinderStore.update] needs one.
@@ -459,6 +465,7 @@ class BinderStore {
           beforeFinalCheck: beforeFinalCheck,
           afterFinalRead: afterFinalRead,
           stillAllowed: stillAllowed,
+          expect: d.expect,
         );
       } on StorageBusy {
         // The folder's coordination refused: nothing was written. Not "in use
@@ -548,6 +555,7 @@ class BinderStore {
           },
           beforeFinalCheck: beforeFinalCheck,
           afterFinalRead: afterFinalRead,
+          expect: d.expect,
         );
         if (r.outcome == DeleteOutcome.deleted || r.outcome == DeleteOutcome.absent) {
           d.temps.remove(t);
