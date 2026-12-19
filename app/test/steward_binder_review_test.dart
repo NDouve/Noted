@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/inbox_view.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/settings_panel.dart';
 import 'package:noted_core/noted_core.dart';
@@ -693,7 +694,7 @@ void main() {
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       final code = await io(t, () => nb.connectBinderSteward(binderPath, 'Mine'));
-      await t.pumpWidget(MaterialApp(home: Scaffold(body: SettingsPanel.binder(notebook: nb, binderPath: binderPath))));
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: InboxPage(notebook: nb, binderPath: binderPath))));
       await t.pump();
       await io(t, () => nb.stewardView(binderPath));
       await t.pump();
@@ -720,7 +721,7 @@ void main() {
       await io(t, () => tool(code, 'request_delete', {'page_id': home, 'box_id': note.id, 'reason': 'old'}));
       final view = (await io(t, () => nb.stewardView(binderPath, settle: false)))!;
       final entry = view.inbox!.data.entries.single.id;
-      await t.pumpWidget(MaterialApp(home: Scaffold(body: SettingsPanel.binder(notebook: nb, binderPath: binderPath))));
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: InboxPage(notebook: nb, binderPath: binderPath))));
       await t.pump();
       await t.runAsync(() async {
         await t.tap(find.byKey(ValueKey('steward-entry-$entry-delete')));

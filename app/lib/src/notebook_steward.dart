@@ -112,6 +112,11 @@ extension NotebookSteward on Notebook {
 
   BinderSection? _stewardSection(String binderPath) => _binders[binderPath];
 
+  /// Test seam: [view] is what [binderPath]'s steward reading holds now.
+  @visibleForTesting
+  void putStewardViewForTest(String binderPath, StewardView view) =>
+      _stewardViews[binderPath] = view;
+
   // The sections listed with binder id [binderId], the first one first.
   List<BinderSection> _stewardSectionsOf(String binderId) => [
     for (final s in _binders.values)
@@ -521,6 +526,10 @@ extension NotebookSteward on Notebook {
       guardedPages: guarded,
     );
     if (_disposed) return null;
+    // The binder listed at this path now is the one that was read: a binder
+    // replaced while the files were read (removed, another added at the same
+    // path) never has the old one's view stored under it.
+    if (_inboxBinderId(binderPath) != inputs.binder.id) return null;
     _stewardViews[binderPath] = view;
     _stewardBadges[binderPath] = (
       count: inbox?.data.openCountAt(DateTime.now()) ?? 0,
@@ -1489,14 +1498,16 @@ extension NotebookSteward on Notebook {
   Future<NotedPage?> _stewardPublishPage(
     String loc,
     String pageId,
-    NotedPage? Function(NotedPage p) change,
-  ) async {
+    NotedPage? Function(NotedPage p) change, {
+    AiLinkCode? Function()? authorize,
+  }) async {
     if (_current?.page.id == pageId) await flush();
     final published = await _updateClosedPage(
       loc,
       pageId,
       change,
       adoptMeta: false,
+      authorize: authorize,
     );
     if (published == null) return null;
     final c = _current;

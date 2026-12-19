@@ -15,6 +15,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'ai/ai_access_service.dart' show AiAccessException;
+import 'inbox_view.dart';
 import 'notebook.dart';
 
 /// What the Steward section says while the binder's AI access is Guarded.
@@ -666,6 +667,14 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
       SizedBox(height: m.space3),
       Text('Inbox', key: const ValueKey('steward-inbox'), style: sub),
       SizedBox(height: m.space1),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          key: const ValueKey('open-inbox'),
+          onPressed: () => showInboxPage(context, nb, path),
+          child: Text('Open the Inbox (${nb.inboxCount(path)})'),
+        ),
+      ),
     ]);
     if (view.inboxes.length > 1) {
       children.add(
@@ -693,7 +702,7 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
     } else if (view.inboxes.isEmpty) {
       children.add(
         Text(
-          'No inbox.',
+          'No steward inbox.',
           key: const ValueKey('steward-no-inbox'),
           style: muted,
         ),
@@ -706,39 +715,14 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
             onPressed: ro
                 ? null
                 : () => widget.run(() => nb.createStewardInbox(path)),
-            child: const Text('Create the inbox'),
+            child: const Text('Create the steward inbox'),
           ),
         ),
       );
     } else if (view.inbox == null) {
       children.add(Text("The inbox can't be read now.", style: warn));
-    } else {
-      final open = [
-        for (final x in view.inbox!.data.entries)
-          if (x.status == 'open') x,
-      ];
-      if (open.isEmpty) {
-        children.add(
-          Text(
-            'Nothing waiting.',
-            key: const ValueKey('steward-inbox-empty'),
-            style: muted,
-          ),
-        );
-      }
-      for (final x in open) {
-        children.add(
-          _EntryCard(
-            key: ValueKey('steward-entry-${x.id}'),
-            entry: x,
-            notebook: nb,
-            binderPath: path,
-            readOnly: ro,
-            run: widget.run,
-          ),
-        );
-      }
     }
+    // The inbox box's entries are listed on the Inbox page (Open the Inbox).
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: children,
@@ -854,8 +838,8 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
 
 /// One open inbox entry: tags, title, the body as a read-only note, source,
 /// who and when, and File, Route, Defer, Mark handled.
-class _EntryCard extends StatelessWidget {
-  const _EntryCard({
+class StewardEntryCard extends StatelessWidget {
+  const StewardEntryCard({
     super.key,
     required this.entry,
     required this.notebook,
@@ -988,7 +972,6 @@ class _EntryCard extends StatelessWidget {
         ?.toLocal();
     final source = '${entry.json['source'] ?? ''}';
     final commitment = '${entry.json['commitment'] ?? ''}';
-    final deferred = !entry.isOpenAt(DateTime.now());
     final route = entry.route;
     final isDelete = entry.type == 'delete_request';
     return Padding(
@@ -1014,11 +997,6 @@ class _EntryCard extends StatelessWidget {
                   if (commitment.isNotEmpty)
                     Chip(
                       label: Text(commitment),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  if (deferred)
-                    Chip(
-                      label: const Text('Deferred'),
                       visualDensity: VisualDensity.compact,
                     ),
                 ],
@@ -1106,9 +1084,13 @@ class _EntryCard extends StatelessWidget {
 /// An inbox entry's body: its markdown through [markdownToNoteBlocks], shown
 /// by the note box's read-only view (never as raw markdown).
 class StewardEntryBody extends StatefulWidget {
-  const StewardEntryBody({super.key, required this.entry});
+  const StewardEntryBody({super.key, this.entry, this.text, this.bodyId}) : assert(entry != null || (text != null && bodyId != null));
 
-  final StewardEntry entry;
+  final StewardEntry? entry;
+
+  /// A markdown text and its id, for an entry that is not a box entry (Inbox.md).
+  final String? text;
+  final String? bodyId;
 
   @override
   State<StewardEntryBody> createState() => _StewardEntryBodyState();
@@ -1119,7 +1101,7 @@ class _StewardEntryBodyState extends State<StewardEntryBody> {
 
   @override
   Widget build(BuildContext context) {
-    final blocks = markdownToNoteBlocks(widget.entry.text);
+    final blocks = markdownToNoteBlocks(widget.text ?? widget.entry!.text);
     final data = NoteData({
       'document': {'type': 'page', 'children': blocks},
     });
@@ -1131,7 +1113,7 @@ class _StewardEntryBodyState extends State<StewardEntryBody> {
           child: NoteEditorView(
             editable: false,
             box: _ReadOnlyNote(
-              boxId: 'steward-entry-${widget.entry.id}',
+              boxId: 'steward-entry-${widget.bodyId ?? widget.entry!.id}',
               data: data,
               bounds: Rect.fromLTWH(0, 0, width, _height),
               onBounds: (r) {

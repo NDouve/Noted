@@ -1,0 +1,1237 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+part of 'notebook.dart';
+
+// The binder inbox in the app, part 1 (design 2026-12-17-01-t4-inbox-part1):
+// the read for the Inbox page, Create Inbox.md, Use Inbox.md as the inbox,
+// File to page… and Dismiss.
+//
+// After its one exclusive create, Noted never writes, rewrites, appends to or
+// deletes `Inbox.md`. Part 1 writes only on the user's click: opening a binder,
+// a timer, a sync round or a crash resume never writes. The binder file's
+// `inboxState` goes through [_binderMemberUpdate] (0165); a filed entry's box
+// through the page's normal publish, never an undo step. No `inboxState` record
+// is the only copy of anything: losing one can only reopen an entry.
+
+/// A header-only temp younger than this belongs to a Create that may still be
+/// running (here or on another device sharing the folder): step 1 leaves it.
+const Duration inboxLiveTempAge = Duration(minutes: 10);
+
+/// The first and the longest wait before an inconclusive or unstamped inbox read
+/// is tried again by a tick (doubling); a changed file or a user open reads at
+/// once.
+const Duration inboxRetryFirst = Duration(seconds: 30);
+const Duration inboxRetryLongest = Duration(minutes: 5);
+
+/// Test seams: the clock the retry schedule uses, and the count of reads.
+DateTime Function() inboxNowForTest = DateTime.now;
+int inboxReadCountForTest = 0;
+
+/// Test seam: how many note-box data values the inbox decoded (a note box of a
+/// type the page doesn't allow is never decoded, 0166).
+int inboxDecodeCountForTest = 0;
+
+/// What Dismiss and File say when the binder file's `inboxState` is from a
+/// newer Noted.
+const String inboxStateNewerText =
+    'The inbox state is from a newer Noted. Update Noted.';
+
+/// What Dismiss and File say when the `inboxState` member can't be used.
+const String inboxStateUnreadableText =
+    "The binder's inbox state can't be read, so Noted leaves it as it is.";
+
+/// What a job says when its binder is gone or the notebook was disposed.
+const String inboxUnavailableText = 'That binder is not available.';
+
+/// What a refused page write says when the page's settings can't be read.
+const String inboxSettingsUnreadableText =
+    "The page's settings can't be read now. Try again.";
+
+/// What the page says when File's box was not found again.
+const String inboxBoxGoneText = 'The box is gone; nothing was filed.';
+
+/// What File says when the page can't be read right after the box was written.
+const String inboxFiledUnconfirmedText =
+    'The box is on the page, but the page could not be read to confirm it. '
+    'File it to the same page again when the page can be read.';
+
+/// One open entry of the Inbox page, by hash.
+final class InboxItem {
+  const InboxItem({
+    required this.hash,
+    required this.entry,
+    required this.count,
+    required this.covered,
+    required this.filed,
+    required this.boxGone,
+  });
+
+  final String hash;
+  final InboxEntry entry;
+
+  /// Its occurrences in `Inbox.md`.
+  final int count;
+
+  /// The occurrences filed (box held) or dismissed: [inboxCovered].
+  final int covered;
+
+  /// Where it was filed, from the binder's records.
+  final List<InboxTarget> filed;
+
+  /// Every filed box it points at is gone: the entry shows open again ("Its
+  /// filed box is gone") and keeps its targets.
+  final bool boxGone;
+
+  /// The occurrences still open.
+  int get openCount => count - covered;
+
+  String get id => inboxEntryId(hash);
+}
+
+/// What the Inbox page shows for one binder.
+final class InboxPageData {
+  const InboxPageData({
+    this.items = const [],
+    this.filedTotal = 0,
+    this.dismissedTotal = 0,
+    this.notice,
+    this.problems = const [],
+    this.exists = false,
+    this.headerless = false,
+    this.newerFormat = false,
+    this.refusal,
+    this.busy,
+    this.writable = false,
+    this.canCreate = false,
+    this.canAdopt = false,
+    this.targetPages = const {},
+    this.inconclusive = false,
+  });
+
+  /// The open entries, newest first.
+  final List<InboxItem> items;
+
+  /// The occurrences hidden as filed (box held) and as dismissed.
+  final int filedTotal, dismissedTotal;
+
+  /// Why the entries of `Inbox.md` aren't shown (no file, not downloaded, not a
+  /// regular file, headerless, too large, not UTF-8), or null.
+  final String? notice;
+
+  /// Lines about files Noted keeps (a leftover temp with other bytes).
+  final List<String> problems;
+
+  /// An `Inbox.md`, its stub or something by that name is in the folder.
+  final bool exists;
+
+  /// Some read was inconclusive (a lock, a busy or not downloaded file): this
+  /// data is shown but never trusted as a cache hit.
+  final bool inconclusive;
+
+  /// Whether the next automatic read must read again whatever the stamps say.
+  bool get retry => inconclusive || busy != null;
+
+  /// Whether [other] shows what this shows (and retries as this does): a read
+  /// that finds the same is not announced again.
+  bool sameShownAs(InboxPageData other) =>
+      _shownKey() == other._shownKey();
+
+  String _shownKey() => jsonEncode([
+    [
+      for (final i in items)
+        [
+          i.hash,
+          // What the card renders: the hash ignores trailing whitespace and
+          // line-ending spelling; the rendering mode depends on the raw length.
+          i.entry.plain,
+          i.entry.validUtf8,
+          i.entry.heading,
+          i.entry.body.length,
+          i.entry.body.hashCode,
+          i.count,
+          i.covered,
+          i.boxGone,
+          [for (final t in i.filed) t.toJson()],
+        ],
+    ],
+    filedTotal,
+    dismissedTotal,
+    notice,
+    problems,
+    exists,
+    headerless,
+    newerFormat,
+    refusal,
+    busy,
+    writable,
+    canCreate,
+    canAdopt,
+    inconclusive,
+    targetPages.toList()..sort(),
+  ]);
+
+  /// It has no header and isn't adopted: the page offers "Use Inbox.md as the
+  /// inbox".
+  final bool headerless;
+
+  /// `Inbox.md` or the state is from a newer Noted: File and Dismiss are off.
+  final bool newerFormat;
+
+  /// The binder file's `inboxState` can't take a write (newer, or not an
+  /// object): File and Dismiss are off, and this says why.
+  final String? refusal;
+
+  /// Why nothing can be shown now ("The binder file can't be read now").
+  final String? busy;
+
+  /// File and Dismiss are on.
+  final bool writable;
+
+  /// "Create Inbox.md" is offered.
+  final bool canCreate;
+
+  /// "Use Inbox.md as the inbox" is offered.
+  final bool canAdopt;
+
+  /// The pages every record of the merged state points at (the signature).
+  final Set<String> targetPages;
+
+  /// The entries with an open occurrence.
+  int get openCount => items.length;
+}
+
+// [busy] is unjudged because the read was inconclusive (a lock, a busy or
+// not downloaded file): the verdict must not be cached, the next tick asks again.
+enum _BoxFound { present, unjudged, busy, absent }
+
+extension NotebookInbox on Notebook {
+  // Reading -------------------------------------------------------------------
+
+  /// The Inbox page's data for binder [binderPath] as last read (null: not read
+  /// yet).
+  InboxPageData? inboxData(String binderPath) => _inboxData[binderPath];
+
+  /// The count the sidebar shows beside "Inbox": the open entries of `Inbox.md`
+  /// plus the steward inbox box's (0 when not read yet).
+  int inboxCount(String binderPath) =>
+      (_inboxData[binderPath]?.openCount ?? 0) +
+      stewardBadgeOf(binderPath).count;
+
+  /// Reads the binder's inbox now: `Inbox.md`, the binder file's state and the
+  /// filed-box check. Read only. [onlyIfChanged]: nothing is read when the files
+  /// it depends on are as at the last read.
+  Future<InboxPageData> refreshInbox(
+    String binderPath, {
+    bool onlyIfChanged = false,
+  }) async {
+    try {
+      return await _inboxSerial(binderPath, (id) async {
+        final before = _inboxData[binderPath];
+        final seen = _inboxSignature(
+          binderPath,
+          before?.targetPages ?? const {},
+        );
+        final now = inboxNowForTest();
+        final unstamped = seen.contains('=unstamped');
+        if (onlyIfChanged &&
+            before != null &&
+            seen == _inboxSeen[binderPath]) {
+          // Nothing changed. A read that was inconclusive (or can't be judged
+          // by stamps) is tried again only on its schedule.
+          final wait = _inboxRetry[binderPath];
+          if (!before.retry && !unstamped) return before;
+          if (wait != null && now.isBefore(wait.at)) return before;
+        }
+        final changed = seen != _inboxSeen[binderPath];
+        final data = await _inboxReadNow(binderPath);
+        final same = before != null && before.sameShownAs(data);
+        if (_inboxBinderId(binderPath) == id && !_disposed) {
+          if (data.retry || unstamped) {
+            final last = _inboxRetry[binderPath]?.delay;
+            final delay = (onlyIfChanged && !changed && last != null)
+                ? (last * 2 > inboxRetryLongest ? inboxRetryLongest : last * 2)
+                : inboxRetryFirst;
+            _inboxRetry[binderPath] = (at: now.add(delay), delay: delay);
+          } else {
+            _inboxRetry.remove(binderPath);
+          }
+          if (!same) _inboxData[binderPath] = data;
+          _inboxSeen[binderPath] = seen;
+          if (!same) notifyListeners();
+        }
+        return same ? before : data;
+      });
+    } on NotebookException catch (e) {
+      return InboxPageData(busy: e.message);
+    }
+  }
+
+  /// A binder was removed from the list, or its folder renamed or moved: what
+  /// was read for the old path goes, and a job still queued under it ends at its
+  /// re-resolve step.
+  void _inboxForget(String path) {
+    _inboxData.remove(path);
+    _inboxSeen.remove(path);
+    _inboxRetry.remove(path);
+    _inboxQueue.remove(path);
+    // The steward's reading of that path goes too, so a binder added at the same
+    // path never shows (or counts) the old one's entries.
+    _stewardViews.remove(path);
+    _stewardBadges.remove(path);
+    _stewardSkipped.remove(path);
+    _stewardRefreshTimers.remove(path)?.cancel();
+    _stewardRefreshTimers.remove('defer:$path')?.cancel();
+  }
+
+  // What the page data depends on, by file stamps (no reads): `Inbox.md`, its
+  // stub, the binder file and its copies, and the pages of every target of every
+  // record in the merged state.
+  String _inboxSignature(String binderPath, Set<String> targetPages) {
+    final parts = <String>[];
+    String stamp(String path) {
+      final s = fileStamp(path);
+      if (s != null) return '${s.size}:${s.modifiedNs}:${s.fileId}';
+      // No stamp (a file system that gives no file id, a missing file): size and
+      // modified time stand in for it; a file that can't even be stat'ed is
+      // "unstamped" (only a read can say, on the retry schedule).
+      try {
+        final st = File(path).statSync();
+        if (st.type == FileSystemEntityType.notFound) return '-';
+        return 'stat:${st.size}:${st.modified.microsecondsSinceEpoch}';
+      } on FileSystemException {
+        return '=unstamped';
+      }
+    }
+
+    try {
+      final names = <String>{
+        inboxFileName,
+        stubNameOf(inboxFileName),
+        binderFileName,
+        for (final e in Directory(binderPath).listSync(followLinks: false))
+          if (e is File) ...[
+            if (isStewardCopyName(e.path.split(RegExp(r'[\\/]')).last))
+              e.path.split(RegExp(r'[\\/]')).last,
+            if (_inboxLeftoverName.hasMatch(
+              e.path.split(RegExp(r'[\\/]')).last,
+            ))
+              e.path.split(RegExp(r'[\\/]')).last,
+          ],
+      }.toList()..sort();
+      for (final n in names) {
+        parts.add('$n=${stamp(_inboxPath(binderPath, n))}');
+      }
+      // Whether note boxes can be decoded at all: a held entry is read again when
+      // the module is switched back on.
+      parts.add('note=${modules.codecs.isEnabled('noted.note')}');
+      final main = _inboxPath(binderPath);
+      parts.add('dl=${isDataless(main) || hasStub(main)}');
+      final store = _storeOf(binderPath);
+      // The target pages and their ancestors: a restriction on an ancestor
+      // decides whether a filed box can be judged.
+      final pages = <String>{...targetPages};
+      for (final p in targetPages) {
+        final tree = treeOfPage(p);
+        var up = tree.parentIdOf(p);
+        while (up != null && pages.add(up)) {
+          up = tree.parentIdOf(up);
+        }
+      }
+      for (final p in pages.toList()..sort()) {
+        parts.add('page $p=${stamp(store.pathFor(p))}');
+      }
+    } on FileSystemException {
+      parts.add('gone');
+    }
+    return parts.join('|');
+  }
+
+  static final RegExp _inboxLeftoverName = RegExp(
+    r'^Inbox\.md\.[0-9a-f]{16}\.noted-tmp$',
+  );
+
+  // The id of the binder listed at [binderPath], or null.
+  String? _inboxBinderId(String binderPath) =>
+      _binderIds[Notebook._key(binderPath)] ??
+      _binders[binderPath]?.saved?.id ??
+      _binders[binderPath]?.binder?.id;
+
+  // One inbox job of a binder at a time. Every job re-resolves its binder at its
+  // start (B3): if [binderPath] no longer lists the binder it was queued for (it
+  // was removed, or its folder was renamed or moved), the job ends with "That
+  // binder is not available." and writes nothing.
+  Future<T> _inboxSerial<T>(
+    String binderPath,
+    Future<T> Function(String binderId) job,
+  ) {
+    final id = _inboxBinderId(binderPath);
+    final prev = _inboxQueue[binderPath] ?? Future<void>.value();
+    final run = prev.then((_) {
+      final now = _inboxBinderId(binderPath);
+      if (_disposed ||
+          id == null ||
+          now != id ||
+          _binders[binderPath] == null ||
+          _removedBinders.contains(id)) {
+        throw const NotebookException('That binder is not available.');
+      }
+      return job(id);
+    });
+    _inboxQueue[binderPath] = run.then<void>((_) {}, onError: (Object _) {});
+    return run;
+  }
+
+  // Before each write of a job: a notebook that was disposed writes nothing more.
+  void _inboxAlive() {
+    if (_disposed) throw const NotebookException('That binder is not available.');
+  }
+
+  String _inboxPath(String binderPath, [String name = inboxFileName]) =>
+      '$binderPath${Platform.pathSeparator}$name';
+
+  // The binder file and its same-id copies (display only: writes go to the main
+  // file).
+  // [inconclusive]: a copy could not be read now (not downloaded, locked): the
+  // merged state is shown but not trusted as a verdict, and is read again.
+  Future<({InboxState state, Binder? main, bool ok, bool inconclusive})>
+  _inboxBinderStates(String binderPath) async {
+    var inconclusive = false;
+    final id =
+        _binderIds[Notebook._key(binderPath)] ??
+        _binders[binderPath]?.saved?.id;
+    final states = <InboxState>[];
+    Binder? main;
+    final names = <String>[];
+    try {
+      for (final e in Directory(binderPath).listSync(followLinks: false)) {
+        if (e is File) names.add(e.path.split(RegExp(r'[\\/]')).last);
+      }
+    } on FileSystemException {
+      return (state: InboxState.empty, main: null, ok: false, inconclusive: true);
+    }
+    names.sort();
+    final first = [
+      binderFileName,
+      for (final n in names)
+        if (n != binderFileName && isStewardCopyName(n)) n,
+    ];
+    for (final n in first) {
+      final r = await _read(_inboxPath(binderPath, n));
+      if (r is! StoredBytes) {
+        // A copy that vanished since the listing says nothing; one that can't be
+        // read now (not downloaded, locked) may hold a record: not a verdict.
+        if (r is! StoredMissing) inconclusive = true;
+        continue;
+      }
+      try {
+        final b = Binder.parse(r.text);
+        if (id != null && b.id != id) continue;
+        states.add(b.inboxState);
+        if (n == binderFileName) main = b;
+      } on Object {
+        // Unreadable: no state from it.
+      }
+    }
+    return (
+      state: InboxState.union(states),
+      main: main,
+      ok: main != null,
+      inconclusive: inconclusive,
+    );
+  }
+
+  // The text a write to this binder file's `inboxState` is refused with, or null.
+  String? _inboxStateRefusal(Binder b) {
+    if (b.inboxStateUnreadable) return inboxStateUnreadableText;
+    if (b.inboxState.newerFormat) return inboxStateNewerText;
+    return null;
+  }
+
+  // The marked note box of [hash] in [n]: a readable note box carrying the entry's
+  // marker. Anything else (another type, encrypted, unreadable) isn't.
+  bool _inboxMarked(BoxRecord n, String hash) {
+    if (n.typeId != 'noted.note' || n.dataVersion != 1 || isEncryptedBox(n)) {
+      return false;
+    }
+    try {
+      inboxDecodeCountForTest++;
+      final d = n.data?.decode();
+      return d is Map &&
+          noteDocumentHasEntry(d['document'], inboxEntryId(hash));
+    } on Object {
+      return false;
+    }
+  }
+
+  // The restrictions of page [p] (the bytes being replaced, or just read) from
+  // fresh reads, never `_metaChain` or the cached binder (B2): each ancestor's
+  // header from a fresh read of its page file, following the parent each freshly
+  // read file records (0025), and the binder's settings from a fresh read of the
+  // binder file. [refusal] is the text to refuse with.
+  ({List<PageMeta> chain, Binder? binder, String? refusal}) _inboxFreshChain(
+    String binderPath,
+    NotedPage p,
+  ) {
+    const noChain = <PageMeta>[];
+    ({List<PageMeta> chain, Binder? binder, String? refusal}) refuse(
+      String why,
+    ) => (chain: noChain, binder: null, refusal: why);
+    final unreadable = refuse(inboxSettingsUnreadableText);
+    final outside = refuse("That page isn't in this binder.");
+    final store = _storeOf(binderPath);
+    final chain = <PageMeta>[p.meta];
+    final seen = <String>{p.id};
+    var parent = p.meta.parentId;
+    while (parent != null) {
+      if (!seen.add(parent) || _loc[parent] != binderPath) return outside;
+      final r = _readSync(store.pathFor(parent));
+      if (r is StoredMissing) return outside;
+      if (r is! StoredBytes) return unreadable;
+      try {
+        final page = readPage(r.text);
+        if (page.id != parent) return unreadable;
+        chain.add(page.meta);
+        parent = page.meta.parentId;
+      } on Object {
+        return unreadable;
+      }
+    }
+    final f = _readSync(_inboxPath(binderPath, binderFileName));
+    if (f is! StoredBytes) return unreadable;
+    try {
+      final b = Binder.parse(f.text);
+      if (b.id != _inboxBinderId(binderPath)) return unreadable;
+      return (chain: chain, binder: b, refusal: null);
+    } on Object {
+      return unreadable;
+    }
+  }
+
+  // The filed box of [hash] on page [pageId] of this binder, read from the saved
+  // page through the steward read gate (the filed-box check). Present: a marked
+  // note box is there. Unjudged: the page is busy or not downloaded, or the box
+  // at the derived id is in a type now disallowed or switched off, encrypted or
+  // undecodable: held, and said nothing about. Absent: the page was deleted or
+  // moved out of the binder, its file is unreadable or malformed, or it reads
+  // without any box at the derived id and without a marked note box.
+  Future<_BoxFound> _inboxBoxState(
+    String binderPath,
+    String pageId,
+    String hash,
+  ) async {
+    if (_loc[pageId] != binderPath) return _BoxFound.absent;
+    final store = _storeOf(binderPath);
+    final NotedPage page;
+    try {
+      page = await _stewardPageRead(() => _loadPage(store, pageId));
+    } on StorageBusy {
+      askSafely(store.pathFor(pageId), askDownload);
+      return _BoxFound.busy;
+    } on NotebookException {
+      return _BoxFound.busy;
+    } on PathNotFoundException {
+      return _BoxFound.absent;
+    } on FileSystemException catch (e) {
+      // Locked by another process: the file may be fine, so nothing is judged
+      // from it. Any other failure (access denied, an I/O error) is an
+      // unreadable file: absent.
+      return isSharingViolation(e) ? _BoxFound.busy : _BoxFound.absent;
+    } on Object {
+      return _BoxFound.absent;
+    }
+    final at = page.node(inboxFileBoxId(hash, pageId));
+    if (at is BoxRecord && isEncryptedBox(at)) return _BoxFound.unjudged;
+    // A note box is decoded only where the page allows its type and the module
+    // is on (0166): asked once, at the first note box, from fresh reads. Not
+    // allowed: held and said nothing about. The restrictions couldn't be read
+    // now: held, and asked again.
+    _BoxFound? held;
+    var asked = false;
+    _BoxFound? cannotDecode() {
+      if (!asked) {
+        asked = true;
+        final fresh = _inboxFreshChain(binderPath, page);
+        if (fresh.refusal == inboxSettingsUnreadableText) {
+          // Could not be read now: asked again. The other refusals (a parent
+          // loop, a parent in another binder or missing) are permanent until a
+          // file changes: held, and read again when one does.
+          held = _BoxFound.busy;
+        } else if (fresh.refusal != null) {
+          held = _BoxFound.unjudged;
+        } else if (!effectiveBoxTypeAllowed(
+              'noted.note',
+              fresh.chain,
+              binder: fresh.binder,
+            ).allowed ||
+            modules.codecs.codecFor('noted.note') == null) {
+          held = _BoxFound.unjudged;
+        }
+      }
+      return held;
+    }
+
+    if (at is BoxRecord && at.typeId == 'noted.note') {
+      final why = cannotDecode();
+      if (why != null) return why;
+      try {
+        if (at.dataVersion != 1) return _BoxFound.unjudged;
+        inboxDecodeCountForTest++;
+        if (at.data?.decode() is! Map) {
+          return _BoxFound.unjudged;
+        }
+      } on Object {
+        return _BoxFound.unjudged;
+      }
+    }
+    for (final n in page.nodes) {
+      if (n is! BoxRecord ||
+          n.typeId != 'noted.note' ||
+          n.dataVersion != 1 ||
+          isEncryptedBox(n)) {
+        continue;
+      }
+      final why = cannotDecode();
+      if (why != null) return why;
+      if (_inboxMarked(n, hash)) return _BoxFound.present;
+    }
+    return _BoxFound.absent;
+  }
+
+  Future<InboxPageData> _inboxReadNow(String binderPath) async {
+    inboxReadCountForTest++;
+    final s = _binders[binderPath];
+    if (s == null || !s.available) {
+      return const InboxPageData(busy: 'That binder is not available.');
+    }
+    final locked = _isLocked(binderPath);
+    final pullOnly = _pullOnly(binderPath);
+    final bs = await _inboxBinderStates(binderPath);
+    if (!bs.ok) {
+      return const InboxPageData(busy: "The binder file can't be read now");
+    }
+    final state = bs.state;
+    final refusal =
+        _inboxStateRefusal(bs.main!) ??
+        (state.newerFormat ? inboxStateNewerText : null);
+    final targets = {
+      for (final r in state.entries.values)
+        for (final t in r.filed) t.page,
+    };
+    final problems = <String>[...await _inboxLeftoverProblems(binderPath)];
+    var inconclusive = bs.inconclusive;
+
+    // `Inbox.md`, read only as a regular file (nothing follows a symlink), and
+    // downloaded first when it isn't here.
+    final path = _inboxPath(binderPath);
+    String? notice;
+    var exists = false,
+        headerless = false,
+        newerFile = false,
+        canCreate = false;
+    InboxFile? file;
+    if (isDataless(path) || hasStub(path)) {
+      askSafely(path, askDownload);
+      exists = true;
+      notice = 'Inbox.md is still downloading';
+      inconclusive = true;
+    } else {
+      final type = FileSystemEntity.typeSync(path, followLinks: false);
+      if (type == FileSystemEntityType.notFound) {
+        if (pullOnly) {
+          notice = "Inbox.md isn't synced to this device yet.";
+        } else {
+          notice = 'This binder has no Inbox.md.';
+          canCreate = !locked;
+        }
+      } else if (type != FileSystemEntityType.file) {
+        exists = true;
+        notice = "Inbox.md isn't a regular file, so Noted doesn't read it.";
+      } else {
+        exists = true;
+        var big = -1;
+        try {
+          if (File(path).lengthSync() > inboxFileMaxBytes) {
+            big = (File(path).lengthSync() / (1024 * 1024)).ceil();
+          }
+        } on FileSystemException {
+          // Read below.
+        }
+        if (big >= 0) {
+          notice = inboxTooLargeText(big);
+        } else {
+          final r = await _read(path);
+          if (r is StoredBytes) {
+            file = InboxFile.parse(r.bytes, adopted: state.adopted);
+            if (file.problem == InboxFileProblem.notIdentified) {
+              headerless = true;
+              notice = "Inbox.md isn't a Noted inbox: it has no header line.";
+              file = null;
+            } else if (file.problemText != null) {
+              notice = file.problemText;
+              file = null;
+            } else if (file.newerVersion) {
+              newerFile = true;
+            }
+          } else if (r is StoredNotDownloaded) {
+            notice = 'Inbox.md is still downloading';
+            inconclusive = true;
+          } else if (r is StoredMissing) {
+            exists = false;
+            notice = pullOnly
+                ? "Inbox.md isn't synced to this device yet."
+                : 'This binder has no Inbox.md.';
+            canCreate = !pullOnly && !locked;
+          } else {
+            notice = "Inbox.md can't be read now.";
+            inconclusive = true;
+          }
+        }
+      }
+    }
+
+    final items = <InboxItem>[];
+    var filedTotal = 0, dismissedTotal = 0;
+    if (file != null) {
+      final first = <String, InboxEntry>{};
+      for (final e in file.entries) {
+        first.putIfAbsent(e.hash, () => e);
+      }
+      final counts = file.counts;
+      for (final e in first.entries) {
+        final h = e.key;
+        final count = counts[h]!;
+        final rec = state.record(h);
+        var held = false;
+        var gone = false;
+        if (rec != null &&
+            rec.filedN > rec.dismissedN &&
+            count > rec.dismissedN) {
+          // Held when any target is (a box that can't be judged now is held);
+          // gone when every target is absent.
+          for (final t in rec.filed) {
+            final st = await _inboxBoxState(binderPath, t.page, h);
+            if (st == _BoxFound.busy) inconclusive = true;
+            if (st != _BoxFound.absent) {
+              held = true;
+              break;
+            }
+          }
+          gone = !held && rec.filed.isNotEmpty;
+        }
+        final covered = inboxCovered(rec, count, held);
+        final dismissed = rec == null
+            ? 0
+            : (rec.dismissedN > count ? count : rec.dismissedN);
+        dismissedTotal += dismissed;
+        filedTotal += covered > dismissed ? covered - dismissed : 0;
+        if (count - covered > 0) {
+          items.add(
+            InboxItem(
+              hash: h,
+              entry: e.value,
+              count: count,
+              covered: covered,
+              filed: rec?.filed ?? const [],
+              boxGone: gone,
+            ),
+          );
+        }
+      }
+      items.sort((a, b) {
+        final at = a.entry.time, bt = b.entry.time;
+        if (at == null || bt == null) {
+          if (at == null && bt == null) return a.hash.compareTo(b.hash);
+          return at == null ? 1 : -1;
+        }
+        final c = bt.compareTo(at);
+        return c != 0 ? c : a.hash.compareTo(b.hash);
+      });
+    }
+    final identified = file != null;
+    return InboxPageData(
+      items: items,
+      filedTotal: filedTotal,
+      dismissedTotal: dismissedTotal,
+      notice: notice,
+      problems: problems,
+      exists: exists,
+      headerless: headerless,
+      newerFormat: newerFile || state.newerFormat,
+      refusal: refusal,
+      writable: !locked && identified && !newerFile && refusal == null,
+      canCreate: canCreate && refusal == null,
+      canAdopt: headerless && !locked && refusal == null,
+      targetPages: targets,
+      inconclusive: inconclusive,
+    );
+  }
+
+  // Create's leftovers that hold other bytes than the header: kept, and listed.
+  Future<List<String>> _inboxLeftoverProblems(String binderPath) async {
+    final out = <String>[];
+    final header = inboxNewFileBytes();
+    try {
+      for (final e in Directory(binderPath).listSync(followLinks: false)) {
+        if (e is! File) continue;
+        final name = e.path.split(RegExp(r'[\\/]')).last;
+        if (!_inboxLeftoverName.hasMatch(name)) continue;
+        var same = false;
+        if (e.lengthSync() == header.length) {
+          final r = await _read(e.path);
+          same =
+              r is StoredBytes &&
+              r.bytes.length == header.length &&
+              _sameBytes(r.bytes, header);
+        }
+        if (!same) {
+          out.add(
+            '$name: a leftover of Create with other content; Noted keeps it',
+          );
+        }
+      }
+    } on FileSystemException {
+      // The folder vanished: nothing to list.
+    }
+    out.sort();
+    return out;
+  }
+
+  bool _sameBytes(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  // Writing the state ----------------------------------------------------------
+
+  // The binder file's `inboxState` changed by [change], per key on the file as it
+  // is on disk (0165). A member this build can't use refuses the write with its
+  // message (never a silent no-op, never replaced).
+  Future<void> _inboxStateWrite(
+    String binderPath,
+    InboxState Function(InboxState onDisk) change, {
+    String? hash,
+  }) async {
+    _inboxAlive();
+    final s = _binders[binderPath];
+    if (s == null) {
+      throw const NotebookException("The binder file can't be written now.");
+    }
+    String? refusal;
+    final r = await _binderMemberUpdate(s, (onDisk) {
+      // Asked again inside the folder lock, after any wait: a notebook disposed
+      // meanwhile writes nothing.
+      refusal = _disposed ? inboxUnavailableText : _inboxStateRefusal(onDisk);
+      if (refusal == null &&
+          hash != null &&
+          onDisk.inboxState.unreadable.containsKey(hash)) {
+        refusal = inboxStateUnreadableText;
+      }
+      if (refusal != null) return onDisk;
+      return onDisk.withInboxStateChange(change(onDisk.inboxState));
+    }, stillAllowed: () => !_disposed);
+    if (refusal != null) throw NotebookException(refusal!);
+    if (r is BinderRefused) throw NotebookException(r.reason);
+  }
+
+  String _inboxNowIso() => now().toUtc().toIso8601String();
+
+  Future<void> _inboxSeam(String step) async => await inboxSeamForTest?.call(step);
+
+  // Refuses before anything is written when the binder file's state can't take a
+  // write (a box with no record is avoided by asking first).
+  Future<void> _inboxRequireWritable(String binderPath, {String? hash}) async {
+    _stewardWritable(binderPath);
+    final bs = await _inboxBinderStates(binderPath);
+    if (!bs.ok) {
+      throw const NotebookException("The binder file can't be read now.");
+    }
+    final why =
+        _inboxStateRefusal(bs.main!) ??
+        (bs.state.newerFormat ? inboxStateNewerText : null);
+    if (why != null) throw NotebookException(why);
+    // A record of this entry that could not be read is kept as written: a write
+    // to its key refuses, every other key is written as usual.
+    if (hash != null && bs.main!.inboxState.unreadable.containsKey(hash)) {
+      throw const NotebookException(inboxStateUnreadableText);
+    }
+  }
+
+  // Create Inbox.md -------------------------------------------------------------
+
+  /// "Create Inbox.md" (the page's offer when there is no file): the one write of
+  /// `Inbox.md` Noted ever makes. A temp with a random name is made with an
+  /// exclusive create and holds the header; it is published only if no file is at
+  /// `Inbox.md` (or its stub), and the result is checked: when another writer's
+  /// file won, nothing is written to the binder file.
+  Future<void> inboxCreateFile(String binderPath) => _inboxSerial(binderPath, (
+    id,
+  ) async {
+    await _inboxRequireWritable(binderPath);
+    final path = _inboxPath(binderPath);
+    if (File(path).existsSync() || isDataless(path) || hasStub(path)) {
+      throw const NotebookException('Inbox.md already exists.');
+    }
+    final bytes = inboxNewFileBytes();
+    final bool published;
+    try {
+      published = await _lockRun(Directory(binderPath), () async {
+        // 1. This binder's leftovers that hold exactly the header go; any other
+        // bytes are kept (and listed on the page).
+        // A recent one may be a live Create's (another Notebook has its own folder
+        // lock), so it is left: only an old header-only temp goes.
+        for (final e in Directory(binderPath).listSync(followLinks: false)) {
+          if (e is File &&
+              _inboxLeftoverName.hasMatch(
+                e.path.split(RegExp(r'[\\/]')).last,
+              )) {
+            try {
+              if (DateTime.now().difference(e.lastModifiedSync()) <
+                  inboxLiveTempAge) {
+                continue;
+              }
+            } on FileSystemException {
+              continue;
+            }
+            await deleteFileIfMatches(e.path, bytes: bytes);
+          }
+        }
+        _inboxAlive();
+        // 2. An exclusive temp under a name drawn at random; a taken name draws
+        // another, up to five times. No existing file is ever opened for writing.
+        File? tmp;
+        for (var i = 0; i < 5 && tmp == null; i++) {
+          final hex = [
+            for (var k = 0; k < 8; k++)
+              inboxRandom.nextInt(256).toRadixString(16).padLeft(2, '0'),
+          ].join();
+          final candidate = File('$path.$hex.noted-tmp');
+          try {
+            candidate.createSync(exclusive: true);
+            tmp = candidate;
+          } on FileSystemException {
+            if (FileSystemEntity.typeSync(candidate.path, followLinks: false) ==
+                FileSystemEntityType.notFound) {
+              rethrow;
+            }
+          }
+        }
+        if (tmp == null) {
+          throw const NotebookException("The inbox can't be written now.");
+        }
+        _inboxAlive();
+        await tmp.writeAsBytes(bytes, flush: true);
+        await _inboxSeam('create-temp-written');
+        // 3. Published only when nothing is at the name; the result is checked. A
+        // temp that is gone is a lost publish (another writer removed it), not a
+        // crash; any other failure says why.
+        bool won;
+        try {
+          _inboxAlive();
+          won = await publishExclusive(tmp, path);
+        } on FileSystemException catch (e) {
+          if (!tmp.existsSync()) return false;
+          throw NotebookException(
+            "Inbox.md couldn't be created: ${e.osError?.message ?? e.message}",
+          );
+        }
+        // 4. The temp goes (after a publish it is already gone).
+        try {
+          await deleteFileIfMatches(tmp.path, bytes: bytes);
+        } on Object {
+          // Published (gone), or kept for the user.
+        }
+        return won;
+      });
+    } on FileSystemException catch (e) {
+      throw NotebookException(
+        "Inbox.md couldn't be created: ${e.osError?.message ?? e.message}",
+      );
+    }
+    await _inboxSeam('create-published');
+    // 5. The state write follows a published file only: another writer's file
+    // that won, headed or not, is shown as it is.
+    if (published) {
+      await _inboxStateWrite(
+        binderPath,
+        (st) => st.copyWith(
+          created: st.created ?? _inboxNowIso(),
+          identifiedAt: st.identifiedAt ?? _inboxNowIso(),
+          identifiedBy: st.identifiedBy ?? 'header',
+        ),
+      );
+    }
+    await _inboxRefreshJob(binderPath, id);
+  });
+
+  /// "Use Inbox.md as the inbox": the user adopts a headerless file. One state
+  /// write.
+  Future<void> inboxAdopt(String binderPath) => _inboxSerial(binderPath, (
+    id,
+  ) async {
+    await _inboxRequireWritable(binderPath);
+    await _inboxStateWrite(
+      binderPath,
+      (st) =>
+          st.copyWith(identifiedAt: _inboxNowIso(), identifiedBy: 'adopted'),
+    );
+    await _inboxRefreshJob(binderPath, id);
+  });
+
+  // The read that ends a job, inside it.
+  Future<void> _inboxRefreshJob(String binderPath, String id) async {
+    final seen = _inboxSignature(
+      binderPath,
+      _inboxData[binderPath]?.targetPages ?? const {},
+    );
+    final data = await _inboxReadNow(binderPath);
+    if (_inboxBinderId(binderPath) != id || _disposed) return;
+    _inboxData[binderPath] = data;
+    _inboxSeen[binderPath] = seen;
+    // A user action restarts the retry schedule (30 s), as an open does.
+    if (data.retry || seen.contains('=unstamped')) {
+      _inboxRetry[binderPath] = (
+        at: inboxNowForTest().add(inboxRetryFirst),
+        delay: inboxRetryFirst,
+      );
+    } else {
+      _inboxRetry.remove(binderPath);
+    }
+    notifyListeners();
+  }
+
+  // File and Dismiss --------------------------------------------------------------
+
+  InboxItem _inboxItemOrThrow(InboxPageData data, String hash) {
+    for (final i in data.items) {
+      if (i.hash == hash) return i;
+    }
+    throw const NotebookException('That entry is no longer in the inbox.');
+  }
+
+  /// File to page…: the entry [hash] becomes a note box on page [pageId] of this
+  /// binder. Returns a note for the user when the box was written but couldn't be
+  /// confirmed ([inboxFiledUnconfirmedText]); throws when it can't be done.
+  Future<String?> inboxFileToPage(
+    String binderPath,
+    String hash,
+    String pageId,
+  ) => _inboxSerial(binderPath, (id) async {
+    await _inboxRequireWritable(binderPath, hash: hash);
+    if (_loc[pageId] != binderPath) {
+      throw const NotebookException("That page isn't in this binder.");
+    }
+    // 1. Read the inbox now and take c.
+    final data = await _inboxReadNow(binderPath);
+    if (!data.writable) {
+      throw const NotebookException("The inbox can't be written now.");
+    }
+    final item = _inboxItemOrThrow(data, hash);
+    final c = item.count;
+    final box = inboxFileBoxId(hash, pageId);
+    // 2. Publish the page with the box, checking the restrictions inside.
+    await _inboxSeam('before-publish');
+    try {
+      await _inboxPublishBox(binderPath, hash, item.entry, pageId, box);
+    } on NotebookException {
+      rethrow;
+    } on PageFormatException {
+      await _inboxRefreshJob(binderPath, id);
+      throw const NotebookException(
+        "That page's file can't be read as a page, so nothing was filed.",
+      );
+    } on FileSystemException catch (e) {
+      await _inboxRefreshJob(binderPath, id);
+      throw NotebookException(
+        "That page can't be read now, so nothing was filed: ${e is StorageBusy ? 'it is busy or not downloaded' : (e.osError?.message ?? e.message)}",
+      );
+    }
+    await _inboxSeam('box-written');
+    // 3. Re-read the page.
+    final there = await _inboxBoxState(binderPath, pageId, hash);
+    // 4. Box present: the state write. Absent or busy: nothing.
+    String? note;
+    if (there == _BoxFound.present) {
+      await _inboxStateWrite(binderPath, hash: hash, (st) {
+        final rec = st.entries[hash] ?? const InboxRecord();
+        return st.copyWith(
+          entries: {
+            ...st.entries,
+            hash: rec.withFiled(c, _inboxNowIso(), InboxTarget(pageId, box)),
+          },
+        );
+      });
+    } else if (there == _BoxFound.absent) {
+      await _inboxRefreshJob(binderPath, id);
+      throw const NotebookException(inboxBoxGoneText);
+    } else {
+      note = inboxFiledUnconfirmedText;
+    }
+    await _inboxRefreshJob(binderPath, id);
+    return note;
+  });
+
+  // File's step 2: the page changed by one note box through the publish-first
+  // page write (0249), checked and built on the bytes being replaced.
+  Future<void> _inboxPublishBox(
+    String binderPath,
+    String hash,
+    InboxEntry entry,
+    String pageId,
+    String box,
+  ) async {
+    _inboxAlive();
+    String? refusal;
+    // The page whose bytes the last try built on, and why a write was denied.
+    NotedPage? lastTry;
+    String? denial;
+    // [authorize] is asked inside the folder lock after any wait, and again right
+    // before the replace: a notebook disposed meanwhile writes nothing, and an
+    // ancestor's or the binder's restriction that arrived during the wait (the
+    // page's own file is unchanged, so the publish would land) is checked again
+    // from fresh reads.
+    AiLinkCode? authorize() {
+      if (_disposed) {
+        denial = inboxUnavailableText;
+        return AiLinkCode.busy;
+      }
+      final p = lastTry;
+      final why = p == null ? null : _inboxWriteRefusal(binderPath, p);
+      if (why == null) return null;
+      denial = why;
+      return AiLinkCode.notWritable;
+    }
+
+    await _stewardPublishPage(binderPath, pageId, authorize: authorize, (p) {
+      refusal = null;
+      lastTry = p;
+      // This closure runs on every try, before the write waits for the folder
+      // lock; what is asked again inside the lock, after the wait, and right
+      // before the replace, is [authorize] above.
+      if (_disposed) {
+        refusal = inboxUnavailableText;
+        return null;
+      }
+      final existing = p.node(box);
+      if (existing != null) {
+        // Accepted only as a note box carrying the marker, and only where the
+        // page allows note boxes (it isn't decoded otherwise, 0166); any other
+        // box refuses and nothing is written.
+        if (existing is BoxRecord && existing.typeId == 'noted.note') {
+          final why = _inboxWriteRefusal(binderPath, p);
+          if (why != null) {
+            refusal = why;
+            return null;
+          }
+          if (_inboxMarked(existing, hash)) return null;
+        }
+        refusal = 'A box with this id already exists on this page.';
+        return null;
+      }
+      // The restrictions from fresh reads, on every try (B2): the target's own
+      // header from these bytes, each ancestor and the binder from the files.
+      final why = _inboxWriteRefusal(binderPath, p);
+      if (why != null) {
+        refusal = why;
+        return null;
+      }
+      final codec = modules.codecs.codecFor('noted.note')!;
+      var blocks = markdownToNoteBlocks(inboxBodyWithoutImages(entry.body));
+      if (blocks.isEmpty) {
+        blocks = [
+          {
+            'type': 'paragraph',
+            'data': {'delta': <Object?>[]},
+          },
+        ];
+      }
+      final first = blocks.first;
+      final fd = first['data'] is Map
+          ? Map<String, Object?>.from(first['data']! as Map)
+          : <String, Object?>{};
+      fd[stewardEntryAttribute] = inboxEntryId(hash);
+      blocks[0] = {...first, 'data': fd};
+      final data = codec.decode({
+        'document': {'type': 'page', 'children': blocks},
+      }, 1);
+      var bottom = 0.0;
+      for (final b in p.nodes.whereType<BoxRecord>()) {
+        if (b.bounds.bottom > bottom) bottom = b.bounds.bottom;
+      }
+      final stamp = now().millisecondsSinceEpoch;
+      final seed = createBox(
+        codec,
+        Bounds(40, bottom + 24, 360, 200),
+        device: deviceName,
+        at: stamp,
+      );
+      // The id and rev derive from (H, page) so a second device makes the same box.
+      var record = BoxRecord.create(
+        id: box,
+        typeId: seed.typeId,
+        dataVersion: seed.dataVersion,
+        bounds: seed.bounds,
+        data: RawJson.encode(codec.encode(data)),
+        snapshotText: codec.snapshotText(data),
+        rev: inboxFileBoxId(hash, '$pageId:rev'),
+        device: deviceName,
+        at: stamp,
+      );
+      record = _stewardPlaced(
+        p,
+        const {},
+        record,
+        noteMarkdown: entry.body,
+        estimated: true,
+      );
+      return p.insertNode(record);
+    }).onError<_StewardDenied>(
+      (e, _) => throw NotebookException(denial ?? inboxUnavailableText),
+    );
+    if (refusal != null) throw NotebookException(refusal!);
+  }
+
+  // Why a note box can't be written to [p] now, or null: the restrictions from
+  // fresh reads (the page's own header from [p], each ancestor and the binder
+  // from the files), the binder file's lock, the type's availability.
+  String? _inboxWriteRefusal(String binderPath, NotedPage p) {
+    final fresh = _inboxFreshChain(binderPath, p);
+    if (fresh.refusal != null) return fresh.refusal;
+    if (_isLocked(binderPath)) return "The binder file can't be written now.";
+    if (!effectiveBoxTypeAllowed(
+          'noted.note',
+          fresh.chain,
+          binder: fresh.binder,
+        ).allowed ||
+        modules.codecs.codecFor('noted.note') == null) {
+      return "That page doesn't allow note boxes.";
+    }
+    return null;
+  }
+
+  /// Dismiss: the entry [hash] is handled. One state write.
+  Future<void> inboxDismiss(String binderPath, String hash) => _inboxSerial(
+    binderPath,
+    (id) async {
+      await _inboxRequireWritable(binderPath, hash: hash);
+      // 1. Read now and take c.
+      final data = await _inboxReadNow(binderPath);
+      if (!data.writable) {
+        throw const NotebookException("The inbox can't be written now.");
+      }
+      final c = _inboxItemOrThrow(data, hash).count;
+      // 2. One state write.
+      await _inboxStateWrite(binderPath, hash: hash, (st) {
+        final rec = st.entries[hash] ?? const InboxRecord();
+        return st.copyWith(
+          entries: {...st.entries, hash: rec.withDismissed(c, _inboxNowIso())},
+        );
+      });
+      await _inboxRefreshJob(binderPath, id);
+    },
+  );
+}

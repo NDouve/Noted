@@ -99,6 +99,18 @@ const List<Site> writeSites = [
     _ownTemp,
   ),
   (
+    'app/lib/src/notebook_inbox.dart',
+    'candidate.createSync(exclusive: true);',
+    1,
+    _ownTemp,
+  ),
+  (
+    'app/lib/src/notebook_inbox.dart',
+    'await tmp.writeAsBytes(bytes, flush: true);',
+    1,
+    _ownTemp,
+  ),
+  (
     'app/lib/src/attachment_copy.dart',
     'final out = await dst.open(mode: FileMode.write);',
     1,

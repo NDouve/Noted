@@ -31,6 +31,7 @@ import 'save_trouble.dart';
 import 'search_scope.dart';
 import 'storage_check.dart';
 
+part 'notebook_inbox.dart';
 part 'notebook_steward.dart';
 part 'notebook_tracker.dart';
 
@@ -10963,6 +10964,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     _binders.remove(path);
     _trackerForget(path); // its proposals are not shown any more
+    _inboxForget(path);
     _coverPending.remove(_key(path));
     _coverHalted.remove(_key(path));
     _coverTimers.remove(_key(path))?.cancel();
@@ -12516,6 +12518,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // of their coming reading.
   final Map<String, TrackerBinderState> _trackerBinders = {};
   final Map<String, Timer> _trackerRefreshTimers = {};
+
+  // The binder inbox (notebook_inbox.dart), per binder path and dropped together
+  // by `_inboxForget`: what the Inbox page shows, what it was last read from (file
+  // stamps), and the running job's tail.
+  final Map<String, InboxPageData> _inboxData = {};
+  final Map<String, String> _inboxSeen = {};
+  final Map<String, ({DateTime at, Duration delay})> _inboxRetry = {};
+  final Map<String, Future<void>> _inboxQueue = {};
+
+  /// A seam for tests: called with a step's name between two writes of a filing
+  /// or a create; it may throw to stop there, or be async (the step waits for it).
+  @visibleForTesting
+  FutureOr<void> Function(String step)? inboxSeamForTest;
+
+  /// Where Create Inbox.md draws its temp's random name from (a test seeds it).
+  @visibleForTesting
+  Random inboxRandom = Random.secure();
   // The holders of each flow box's records that its view listens to, by box id.
   final Map<String, TrackerRecords> _trackerHolders = {};
   // The number each reading of a binder takes (issued), and the newest one that
@@ -23714,6 +23733,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     _binderIds.remove(_key(from));
+    _inboxForget(from);
     _binderText.remove(_key(from));
     _alsoIn = {..._alsoIn}..remove(_key(from));
     _movedTo = {..._movedTo}..remove(_key(from));
@@ -24104,7 +24124,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // On a device with no folder watching (iOS), the 0064 check still runs for
     // the chosen folders when iCloud folder access is on (M8).
     final cloudChecks = icloud?.active ?? false;
-    if (!(watchFiles || cloudChecks) || _disposed || folderCheckInterval <= Duration.zero) return;
+    if (_disposed || folderCheckInterval <= Duration.zero) return;
+    if (!(watchFiles || cloudChecks)) {
+      // No folder watching (a phone with no iCloud access): the inbox is still read
+      // again on the tick, so pulled entries show without opening it by hand.
+      if (isMobilePlatform) _folderTimer = Timer.periodic(folderCheckInterval, (_) => _spawnOutside(_inboxTick));
+      return;
+    }
     _folderTimer = Timer.periodic(folderCheckInterval, (_) => _spawnOutside(_folderTick));
   }
 
@@ -24119,6 +24145,33 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       unawaited(cloud.scanForVersions());
     }
     await checkFolders();
+    unawaited(_inboxTick());
+  }
+
+  // The inbox read again when the files it depends on moved on (a tick on
+  // `Inbox.md`, its stub, the binder file or its copies, or a target page). Read
+  // only: no tick or pass ever writes.
+  Future<void> _inboxTick() => Future.wait([
+    for (final b in binders)
+      if (b.available && !b.missing && b.other == null)
+        refreshInbox(b.path, onlyIfChanged: true).then<void>((_) {}, onError: (Object e) => debugPrint('The inbox read failed: $e')),
+  ]);
+
+  /// One inbox tick, as a test runs it: awaited.
+  @visibleForTesting
+  Future<void> inboxTickForTest() => _inboxTick();
+
+  /// After a sync round: every readable binder's inbox (a pull-only one too) is
+  /// read again when the files it depends on changed, awaited. Read only.
+  Future<void> refreshInboxes() async {
+    for (final b in binders.toList()) {
+      if (!b.available || b.missing || b.other != null || _disposed) continue;
+      try {
+        await refreshInbox(b.path, onlyIfChanged: true);
+      } on Object catch (e) {
+        debugPrint('The inbox refresh failed: $e');
+      }
+    }
   }
 
   /// One tick of the folder timer, as a test runs it: the scan for iCloud

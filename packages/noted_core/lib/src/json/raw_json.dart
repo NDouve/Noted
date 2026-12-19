@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 /// A single JSON value held as the exact text it was read from or written as.
 ///
@@ -185,6 +186,38 @@ final class JsonSpanReader {
         if (!r._take(0x3A)) r._fail("Expected ':'");
         r._ws();
         final start = r._i;
+        r._skipValue(1);
+        spans.add((key, start, r._i));
+        r._ws();
+        if (r._take(0x2C)) continue;
+        if (r._take(0x7D)) break;
+        r._fail("Expected ',' or '}'");
+      }
+    }
+    r._end();
+    return spans;
+  }
+
+  /// The top-level members of the JSON object [source] as `(key, start,
+  /// end)`: the range from the key's opening quote to the end of its value,
+  /// end exclusive, with the key decoded. Throws [FormatException] if
+  /// [source] isn't one JSON object.
+  static List<(String, int, int)> objectMemberSpans(String source) {
+    final r = JsonSpanReader._(source);
+    r._ws();
+    if (r._peek() != 0x7B) r._fail('Expected an object');
+    r._i++;
+    final spans = <(String, int, int)>[];
+    r._ws();
+    if (!r._take(0x7D)) {
+      while (true) {
+        r._ws();
+        if (r._peek() != 0x22) r._fail('Expected a string key');
+        final start = r._i;
+        final key = r._string();
+        r._ws();
+        if (!r._take(0x3A)) r._fail("Expected ':'");
+        r._ws();
         r._skipValue(1);
         spans.add((key, start, r._i));
         r._ws();
@@ -411,4 +444,54 @@ final class JsonSpanReader {
   }
 
   Never _fail(String message) => throw FormatException(message, _s, _i);
+}
+
+/// The JSON object [bytes] without its top-level members named in [keys], and
+/// no other byte changed: BOM, indentation, line endings and the final newline
+/// stay (design R-6).
+///
+/// Keys are matched decoded, so an escaped spelling counts, and every
+/// duplicate goes. Removed members that are consecutive in source order form
+/// one run. A run cuts its members' spans (key, colon, value and what lies
+/// between them) plus one separating comma: the one before the run, or the
+/// one after it when the run starts the object. When every member goes, no
+/// comma is cut. [bytes] themselves come back when no member is named.
+///
+/// Throws [FormatException] when [bytes] aren't one UTF-8 JSON object.
+Uint8List removeTopLevelMembers(List<int> bytes, Iterable<String> keys) {
+  final bom = bytes.length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+  final text = utf8.decode(bom ? bytes.sublist(3) : bytes);
+  final members = JsonSpanReader.objectMemberSpans(text);
+  final names = keys.toSet();
+  final gone = [for (final m in members) names.contains(m.$1)];
+  if (!gone.contains(true)) return Uint8List.fromList(bytes);
+  final cuts = <(int, int)>[];
+  var i = 0;
+  while (i < members.length) {
+    if (!gone[i]) {
+      i++;
+      continue;
+    }
+    var j = i;
+    while (j + 1 < members.length && gone[j + 1]) {
+      j++;
+    }
+    final all = i == 0 && j == members.length - 1;
+    if (all) {
+      cuts.add((members[i].$2, members[j].$3));
+    } else if (i > 0) {
+      cuts.add((members[i - 1].$3, members[j].$3));
+    } else {
+      cuts.add((members[i].$2, members[j + 1].$2));
+    }
+    i = j + 1;
+  }
+  final out = StringBuffer();
+  var at = 0;
+  for (final (from, to) in cuts) {
+    out.write(text.substring(at, from));
+    at = to;
+  }
+  out.write(text.substring(at));
+  return Uint8List.fromList([if (bom) ...[0xEF, 0xBB, 0xBF], ...utf8.encode(out.toString())]);
 }

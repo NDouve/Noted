@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/inbox_view.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/settings_panel.dart';
 import 'package:noted/src/sidebar_palette.dart';
@@ -916,7 +917,7 @@ void main() {
     );
 
     testWidgets(
-      'an inbox entry shows its title and body as a note, never raw markdown, with its actions',
+      'Binder settings has no entry list: it links to the Inbox page with the count (inbox part 1)',
       (t) async {
         final code = await io(
           t,
@@ -940,6 +941,43 @@ void main() {
           SettingsPanel.binder(notebook: nb, binderPath: binderPath),
         );
         await t.pump(const Duration(milliseconds: 100));
+        expect(find.byKey(ValueKey('steward-entry-$entry')), findsNothing);
+        expect(find.text('Open the Inbox (1)'), findsOneWidget);
+        expect(find.byKey(const ValueKey('open-inbox')), findsOneWidget);
+        expect(
+          find.byKey(ValueKey('steward-code-${parseAiToken(code)!.id}')),
+          findsOneWidget,
+        );
+        await t.pumpWidget(const SizedBox());
+        for (var i = 0; i < 8; i++) {
+          await t.runAsync(() => realIoPause(50));
+          await t.pump(const Duration(milliseconds: 50));
+        }
+      },
+    );
+
+    testWidgets(
+      'an inbox entry shows its title and body as a note, never raw markdown, with its actions (on the Inbox page)',
+      (t) async {
+        final code = await io(
+          t,
+          () => nb.connectBinderSteward(binderPath, 'Mine'),
+        );
+        final r = await io(
+          t,
+          () => tool(code, 'add_inbox_entry', {
+            'text': '# Decision\nShip on **Friday**.',
+            'type': 'decision',
+          }),
+        );
+        expect(r.ok, isTrue);
+        final view = (await io(
+          t,
+          () => nb.stewardView(binderPath, settle: false),
+        ))!;
+        final entry = view.inbox!.data.entries.single.id;
+        await pump(t, InboxPage(notebook: nb, binderPath: binderPath));
+        await t.pump(const Duration(milliseconds: 100));
         expect(find.byKey(ValueKey('steward-entry-$entry')), findsOneWidget);
         expect(
           find.byKey(ValueKey('steward-entry-$entry-title')),
@@ -957,11 +995,8 @@ void main() {
             findsOneWidget,
           );
         }
-        expect(
-          find.byKey(ValueKey('steward-code-${parseAiToken(code)!.id}')),
-          findsOneWidget,
-        );
-        // The panel's scan of the binder's boxes (orphans) runs on real IO between frames.
+        expect(code, isNotEmpty);
+        // The page's reads run on real IO between frames.
         await t.pumpWidget(const SizedBox());
         for (var i = 0; i < 8; i++) {
           await t.runAsync(() => realIoPause(50));
