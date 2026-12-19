@@ -1282,7 +1282,7 @@ Describe 'register-mcp.ps1' {
     Invoke-RegisterScript $p $script:reg $script:app
   }
 
-  # In place is for a machine with no %LOCALAPPDATA% (0133, 0285), and the exe
+  # In place is for -NoCopy or a machine with no %LOCALAPPDATA% (0133, 0293), and the exe
   # is still checked (R-4).
   function Run-RegisterInPlace([hashtable]$More = @{}) { Run-Register ($More + @{ NoCopy = $true; LocalAppData = '' }) }
 

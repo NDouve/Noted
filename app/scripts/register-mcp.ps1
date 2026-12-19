@@ -617,7 +617,7 @@ function Get-McpExeVersion([string]$Path, [bool]$Found, [string]$Expect, $Holds,
 }
 
 # -NoCopy (0133) registers the exe in place, but only after it is checked: it
-# must answer as the Noted server, with the expected version (0285), and the
+# must answer as the Noted server, with the expected version (0293), and the
 # check runs while the caller holds it ($Hold), so it cannot change between the
 # check and the registration.
 function Assert-InPlaceServer([string]$Path, $Hold, [string]$Expect) {
