@@ -1,0 +1,300 @@
+# Decisions index
+
+One line per entry of `decisions.md`: number, status, title. Generated from `decisions.md`; never edited by hand. Grep here for an ID, then read only that entry (`grep -n '^## NNNN' docs/decisions.md`).
+
+- 0001 Active: Framework: Flutter (Dart)
+- 0002 Active: Pages are freeform canvases
+- 0003 Active: Canvas implementation
+- 0004 Active: One text editor component: appflowy_editor
+- 0005 Active: Special boxes
+- 0006 Active: Page file format
+- 0007 Active: Local-first storage, no developer backend
+- 0008 Active: AI connects through MCP
+- 0009 Active: Encrypted boxes
+- 0010 Active: Copying from encrypted boxes
+- 0011 Active: AI content is untrusted
+- 0012 Active: Integration security
+- 0013 Active: Link boxes are generic
+- 0014 Superseded by 0025: Notebook → section → page hierarchy
+- 0015 Active: Plain note boxes grow with content
+- 0016 Active: Ink anywhere on the page
+- 0017 Active: Tables and equations
+- 0018 Active: Platforms and reference test devices
+- 0019 Active: Encryption scope
+- 0020 Active: Sync conflict handling, per box
+- 0021 Active: Open source under MPL-2.0
+- 0022 Superseded by 0048: Equation block sourcing
+- 0023 Active: Meeting box
+- 0024 Active: Overlapping boxes; ink over encrypted boxes
+- 0025 Active: Page tree with elevation
+- 0026 Active: Optional binders
+- 0027 Active: Configuration inheritance and exemptions
+- 0028 Active: AI read scope per page
+- 0029 Active: Envelope encryption and passphrase scope
+- 0030 Deferred: reMarkable integration
+- 0031 Active: Name and description
+- 0032 Active: macOS reference device
+- 0033 Active: Tool-based input rules
+- 0034 Active: Boxes as modules (two stages)
+- 0035 Active: Box snapshots and untouched pass-through
+- 0036 Active: Prototype sequence and development setup
+- 0037 Active: appflowy_editor pinned to an upstream commit
+- 0038 Active: Page storage location for Prototype 1
+- 0039 Active: Box resizing and auto height
+- 0040 Active: Box API 0.2: canvas tools and content diffs
+- 0041 Active: Drawing box data format
+- 0042 Active: Adding strokes to drawing boxes
+- 0043 Active: Auto-scroll while using a canvas tool
+- 0044 Active: Caret handling in the plain note box
+- 0045 Active: Two-finger touchpad scrolling over boxes
+- 0046 Active: Page tree management in the sidebar
+- 0047 Active: Tables in note boxes
+- 0048 Active: Equations in note boxes
+- 0049 Active: Optional binders, without passwords
+- 0050 Active: Binder file and binders.json
+- 0051 Active: External file changes and per-box merging
+- 0052 Active: Device and time stamps on box content
+- 0053 Active: Cloud conflict-copy files (OneDrive)
+- 0054 Active: Desktop and Start menu shortcuts
+- 0055 Active: Formulas and equations in table cells
+- 0056 Active: Storage choice for standalone pages
+- 0057 Active: Templates, first level
+- 0058 Active: Dark mode
+- 0059 Active: Moving pages across standalone folders
+- 0060 Active: Damaged binder file display
+- 0061 Active: Copying formulas in tables
+- 0062 Active: Box API 0.3
+- 0063 Active: Second-machine package and shortcut script
+- 0064 Active: Live checks for storage folders
+- 0065 Active: Duplicating table rows and columns
+- 0066 Active: Undo for table changes
+- 0067 Active: Command registry and Box API 0.4
+- 0068 Active: Default toolbar
+- 0069 Active: Table background colors as theme roles
+- 0070 Active: Recovery store for edits that can't be saved
+- 0071 Active: Design system and theme from tokens
+- 0072 Active: Bundled Inter font
+- 0073 Active: Components restyled to the design guidelines
+- 0074 Active: Page backgrounds
+- 0075 Active: Choosing an ink selects the pen
+- 0076 Active: Escape leaves a note editor
+- 0077 Active: Damaged recovery entries in the sidebar
+- 0078 Active: Scope of the current phase
+- 0079 Active: Box API 0.5: box frame style
+- 0080 Active: Conflict view header and box headings
+- 0081 Active: Swatch inks lifted on the dark canvas
+- 0082 Superseded by 0096: App icon
+- 0083 Active: Zoom anchored to the pointer
+- 0084 Active: Instant new pages and binders
+- 0085 Active: Search and Box API 0.6
+- 0086 Active: Refreshing Windows' icon cache
+- 0087 Active: New binder from template creates at once
+- 0088 Active: Automated hands-on checklist
+- 0089 Active: Search includes page titles
+- 0090 Active: Integration suite: accessibility semantics and table handles
+- 0091 Active: Canvas performance on large pages
+- 0092 Active: Lazy note editors
+- 0093 Active: Continuous integration (GitHub Actions)
+- 0094 Active: Box module template and author guide
+- 0095 Active: A growing note rebuilds only itself
+- 0096 Active: App icon: N with a superscript d
+- 0097 Active: Two built-in toolbar layouts: Tabs and Contextual
+- 0098 Active: Image and file boxes, and where their files are stored
+- 0099 Active: Links in notes
+- 0100 Superseded by 0109: The page AI setting
+- 0101 Active: Read-only MCP server
+- 0102 Active: Image and file boxes: Delete, and the alt text below the picture
+- 0103 Superseded by 0114: Invariant 4: the MCP server writes only through the running app
+- 0104 Active: The AI box
+- 0105 Superseded by 0108: AI connections and tokens
+- 0106 Active: The AI write path
+- 0107 Active: Box API 0.9: AI writes and the view's centre
+- 0108 Active: Per-box AI codes and their safeguards
+- 0109 Active: Page and binder AI access: Open, Privileged, Guarded
+- 0110 Active: How code checks work: ai-link/2 and MCP server 0.3.0
+- 0111 Active: Box types allowed per page and binder
+- 0112 Active: The Page and Binder settings panel
+- 0113 Active: Follow-ups to run 2026-11-01-01
+- 0114 Active: Invariant 4: code checks, an access log and closed-app writes in the MCP server
+- 0115 Active: Approval per code
+- 0116 Active: Reading while Noted is closed, and the server's access log
+- 0117 Active: Writer permissions and writes while Noted is closed
+- 0118 Active: Pure-Dart markdown import
+- 0119 Active: Follow-ups to run 2026-11-01-02
+- 0120 Active: Sync issues: how they are shown and settled
+- 0121 Active: Additions on both sides merge automatically
+- 0122 Active: Asking the page AI to merge a conflict
+- 0123 Active: Revoked codes keep their history; CI on Linux; follow-ups
+- 0124 Active: Saves, moves and recovery never overwrite or delete what they can't verify
+- 0125 Active: Automatic cleanup after runs; review cadence
+- 0126 Active: Linux CI blocks; formula depth; pruning revoked codes; settling saves in tests
+- 0127 Active: Build tooling outside this repository; exclusive publishing; recovery, AI-code and formula fixes
+- 0128 Active: Mixed foreign and Noted nodes in merges; closed-app write eligibility; compare-and-swap replace
+- 0129 Active: iPad and Android test builds
+- 0130 Active: Mobile storage, pen and touch, compact toolbar; replay, moves and attachment copies that verify before they act
+- 0131 Active: One safe write path; collisions keep a conflict copy; the MCP server's replacement
+- 0132 Active: Damaged attachments are kept; node order in merges; conflict-copy verification; deletes that fail part way; file format document
+- 0133 Active: Attachment names are checked before use; the MCP server runs from a copy
+- 0134 Active: Merge order on top; conversion that verifies in the page folder; asking before running a file; CI for macOS
+- 0135 Active: Opening the verified attachment; other link schemes ask; local link targets; the quit check times out
+- 0136 Active: Settings in row menus and a Location section; the Deleted bar times out; opening page and binder files; resolved names with bad escapes; Link needs a caret
+- 0137 Active: Failed saves never lose edits; opening a same-id file in a joined folder; links when the note changes under the dialog
+- 0138 Active: Leaving a page freezes it; kept edits open as a preview when the file can't be read; the chosen copy survives read failures; Save a copy names what it left out
+- 0139 Active: Attachment copies keep a damaged destination file; incomplete moves keep their sources
+- 0140 Active: Binders found by id; removed binders remembered
+- 0141 Active: A failed delete says only what is kept; pages recovery didn't take are held with Undo
+- 0142 Active: Mobile folders are stored relative to the documents folder; recovery entries are re-keyed without dropping any
+- 0143 Active: Deleted pages stay held until they are written back or let go, even when Undo or the rollback's navigation fails
+- 0144 Active: A closed-app MCP write holds Noted's running lock until it publishes; Noted owns the lock before its link or any page
+- 0145 Active: Microsoft sign-in (OneDrive sync stage 2)
+- 0146 Active: An unreadable or damaged binders.json is held: binder changes are refused until it can be read, and the file is never rewritten or renamed
+- 0147 Active: iOS keychain clean-up deletes first and blocks sign-in until it is recorded; a failed token rotation means Sign in again
+- 0148 Active: OneDrive sync stage 1: one folder lock, a feed of local writes and a remote merge; closed merges run on the save queue
+- 0149 Active: A chosen same-id file keeps its page through rescans, damage and replacement
+- 0150 Active: The MCP server serves a page with more than one copy as Guarded
+- 0151 Active: Notes are visible in the Files app on iPad
+- 0152 Active: New pages, restores, template pages and copies are published under the folder lock
+- 0153 Active: An unusable binder file of a folder listed both ways makes its pages Guarded and locked; the MCP server's stricter rules reach every entry of a page
+- 0154 Active: OneDrive sync stage 3: a read-only pull on iPad and Android
+- 0155 Active: A delete rollback records its pages in recovery before it restores them
+- 0156 Active: Recovered edits overwritten right after landing become a version conflict
+- 0157 Active: Watcher reads take the folder lock; a stalled folder shows a note; a second New page joins the first
+- 0158 Active: Landed text belongs to one recovery generation
+- 0159 Active: The folder-wait note covers every user move and template pages
+- 0160 Active: Picking a box under others; layering commands
+- 0161 Active: Baseline scope, 2026-11-14
+- 0162 Active: A first load that fails or hangs shows an error screen; system insets on devices
+- 0163 Active: Every in-scope cloud works fully, conflict copies included
+- 0164 Active: The start-up settings hold lasts until the load succeeds
+- 0165 Active: Binder files are written from the file on disk; another binder's file is never adopted
+- 0166 Active: Box types a page disallows are never decoded in merges, edits or undo
+- 0167 Active: Desktop shell: Light for new profiles, Precision, the menu bar and the contextual panel
+- 0168 Active: Canvas context menus; a touch hold on empty canvas opens the canvas menu
+- 0169 Active: The radial context-menu choice is saved in settings.json
+- 0170 Active: UI spec follow-up, step 1: tokens, sizes, menu order, box outlines, touch hold, profile check
+- 0171 Active: Conflict-copy names for every in-scope cloud
+- 0172 Active: Kept files land and templates are deleted only through the checked primitives
+- 0173 Active: UI spec follow-up, step 3: canvas and box menus
+- 0174 Active: UI spec follow-up, step 2: the Details panel
+- 0175 Active: UI spec follow-up, step 4: the radial ring
+- 0176 Active: UI spec follow-up, step 5: toolbar, title and status strip
+- 0177 Active: WebDAV pull on iPad and Android
+- 0178 Active: UI spec follow-up, step 6: the 900 px layout
+- 0179 Active: Insert at the pointer (Box API 0.16)
+- 0180 Active: UI spec follow-up, step 8: multi-select
+- 0181 Active: UI spec follow-up, step 9: the custom title bar
+- 0182 Active: The maintainer's answers for the cloud drivers and the rename-based move
+- 0183 Active: A consumed conflict copy is retired only after a re-check; a merge keeps the stricter AI access
+- 0184 Active: Held edits: a binder folder that stops holding this binder is read-only before anything is written
+- 0185 Active: The MCP server re-checks its aside before removing it
+- 0186 Active: A move renames the one copy; a deleted page's attachments are set aside and expire file by file
+- 0187 Active: A parked conflict-copy retirement is unparked by a change to the page's own stored file
+- 0188 Active: Held edits: the kept notice ends when the edit lands, and says what the banner says
+- 0189 Active: iCloud Drive groundwork: the coordination hook on every write site, and the Apple folder channel
+- 0190 Active: iCloud Drive: files not downloaded yet, folder access on Apple devices, and iCloud versions
+- 0191 Active: Document import
+- 0192 Active: A test's notebooks are settled before its folder is deleted; the iCloud reload test's crash snapshot
+- 0193 Active: Exclusive publishing on Android, where apps can't make hard links
+- 0194 Active: Reading a stored file that may not be downloaded; iCloud version temps; new iCloud versions; conflict-copy retries
+- 0195 Active: AI writes to one box are applied in the order they arrive
+- 0196 Active: Attachments that are not downloaded
+- 0197 Active: Export one box (desktop)
+- 0198 Active: A binder whose file comes back; tests: a watchdog and the Android emulator job
+- 0199 Active: A revision match is the same version only with the same content
+- 0200 Active: An open page saved to its own conflict-copy file: no merge inside a save, the original merged from outside
+- 0201 Active: Share and open a binder as a `.zip` (desktop)
+- 0202 Active: A folder that can't be listed is never treated as empty
+- 0203 Active: The three-way merge compares content under an equal revision
+- 0204 Active: Undo and redo never revert over a change made elsewhere
+- 0205 Active: A binder `.zip` share refuses what the open would refuse
+- 0206 Active: A kept file leaves recovery only while its copy in the page folder still holds it
+- 0207 Active: A save never puts a page over a file newer than the page
+- 0208 Active: A conflict copy that couldn't be merged keeps a typed pending state with a retry trigger
+- 0209 Active: A page with no base merges an arriving file as replay does
+- 0210 Active: A delete justified by another copy re-checks that copy, and an uncertain copy is kept
+- 0211 Active: The MCP server reads and writes only box data versions it supports
+- 0212 Active: Markdown tables are split by the per-note table limit
+- 0213 Active: MCP merge requests never decode a box type the page disallows
+- 0214 Active: A superseded recovery entry follows its page across reopenings while the file holds what was published
+- 0215 Active: An original that arrives behind its copies takes its page back
+- 0216 Active: A pending or held delete keeps its page's id from other files
+- 0217 Active: Attachments an Undo couldn't put back are put back later, also after quit and restart
+- 0218 Active: A closed-page conflict merge checks that the original still holds the copy's page
+- 0219 Active: Legacy recovery migration deletes old files only while they hold what it converted
+- 0220 Active: A conflict-copy publication re-checks the delete hold up to the moment it replaces the file
+- 0221 Active: Attachment expiry re-checks for a later duplicate before each file
+- 0222 Active: Attachment conversion checks the page's disallowed types before each box
+- 0223 Active: Which same-id file in a folder is the page: the session's file, then `<id>.canvas`
+- 0224 Active: Fit all fits all content, below the manual zoom minimum
+- 0225 Active: The AI link proves the app before any code is sent: `ai-link/3`
+- 0226 Active: A recovery entry records that it landed, so a restart neither merges it again nor brings back an old twin
+- 0227 Active: A re-keyed recovery entry carries its settle mark in its own write, or waits
+- 0228 Active: A conflict copy whose first check ends early keeps a retry
+- 0229 Active: An AI write is authorized again at the moment it publishes
+- 0230 Active: Legacy recovery migration keeps a page it can't prove an entry holds
+- 0231 Active: A preview whose page file is busy when its changes have landed stays shown, read-only
+- 0232 Active: A conflict copy whose original can't be told is kept pending, never merged as the page
+- 0233 Active: An AI merge proposal is used only while both versions it was made from are unchanged
+- 0234 Active: A recovery delete stops if its transaction timed out during the legacy scan
+- 0235 Active: An AI write kept in recovery is authorized again when it is replayed
+- 0236 Active: A project glossary; build-process guardrails
+- 0237 Active: An AI merge is asked only while the open page's file holds what the screen shows
+- 0238 Active: A block type applied to a block that already has it keeps the block's attributes
+- 0239 Active: The steward
+- 0240 Active: The steward and encrypted boxes join this phase
+- 0241 Active: Invariant 4: the steward writes while Noted is closed
+- 0242 Active: The encryption library
+- 0243 Active: The flow box's Roadmap view and steward writes to flow boxes
+- 0244 Active: What the steward can do in a box: Read, Write, Organize
+- 0245 Active: The flow box
+- 0246 Active: Steward levels: how they merge, and when ownership counts
+- 0247 Active: Secure copy and locking, as built
+- 0248 Active: The steward creates AI boxes and asks for their Writer codes
+- 0249 Active: How a steward's Writer codes are issued, and the steward levels on AI boxes
+- 0250 Active: Locks, drafts, copies, the clipboard, a page opened mid-replace, scope discovery: as built
+- 0251 Active: The encrypted editor opens its input without keyboard learning
+- 0252 Active: Keeping a version of an encrypted box asks to unlock it
+- 0253 Active: Page and box links open in Noted
+- 0254 Active: Desktop redesign pass 1: the sidebar
+- 0255 Active: Curator stage 1
+- 0256 Active: Boxes belong to the steward, not to the code that made them
+- 0257 Active: Steward reads wait for page saves; sealed boxes take no layout change
+- 0258 Active: The slash menu lets go of a locked box's editor state
+- 0259 Active: A save retries a Windows sharing violation within a bound
+- 0260 Active: Unanswered approval questions flash the taskbar and are kept as missed
+- 0261 Active: CI tests a run branch merged with main
+- 0262 Active: The development tracker in the flow box
+- 0263 Active: The Development tracker template and its steward rules
+- 0264 Active: AI writes can name a revision and an entry
+- 0265 Active: Flow boxes lay out a Flowchart by themselves
+- 0266 Active: Page reads for an AI link wait for page saves too
+- 0267 Active: Nothing keeps a locked encrypted editor
+- 0268 Active: At most two Codex rounds on a run's diff
+- 0269 Active: Workspace modules: Noted is the workspace
+- 0270 Active: The Map box starts as a 2D map
+- 0271 Active: Collection, capture and windows onto data
+- 0272 Active: Code aliases for the MCP connector
+- 0273 Active: The template catalog
+- 0274 Active: Curator stage 2
+- 0275 Active: How the workspace modules are built
+- 0276 Active: Steward pages use managed layout
+- 0277 Active: A merged conflict copy's recovery entry carries its mark, so a restart neither replays it nor retires it early
+- 0278 Active: Remote AI access is in scope: one connector core, queued remote writes
+- 0279 Active: The binder inbox: one `Inbox.md` per binder
+- 0280 Active: Binder folders take the binder's name and follow renames
+- 0281 Active: Boxes made from a template take their module's size; an empty drawing box shows where to draw
+- 0282 Active: The code block and the text file box
+- 0283 Active: Invariant 4: the connector may append change requests to a binder's queue file
+- 0284 Active: `re_highlight` 0.0.3 for syntax highlighting in the code block
+- 0285 Active: Text file box: checked writes, per-line breaks, and a per-install draft owner
+- 0286 Active: A box with recorded conflicts is never removed automatically; Save a copy checks recorded versions' attachments
+- 0287 Active: Microsoft sign-in always shows the account picker; Accounts in Settings and Help
+- 0288 Active: Flaky tests can be quarantined in CI for at most three days
+- 0289 Active: The encrypted editor: pending copies dropped on lock, private image decoding, newer inner notes left alone; conversions skip newer data
+- 0290 Active: Save a copy checks recorded versions to a depth of 64
+- 0291 Active: Quarantine: what a timeout is, and more tests that are never covered
+- 0292 Active: Merge policy and pre-merge review
+- 0293 Active: The MCP server copy is replaced while sessions run it
+- 0294 Active: The binder inbox, part 1: the Inbox page, File to page… and Dismiss
+- 0295 Active: Secure copy: nothing of it outlives the editor
+- 0296 Active: Build runs: Codex drafts designs, one pass, then frozen; token-efficient runs

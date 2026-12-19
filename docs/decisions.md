@@ -3828,7 +3828,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0292 — Merge policy and pre-merge review
 - **Date:** 2026-12-18
-- **Status:** Active (the maintainer, 2026-12-18), for four runs; then evaluated against its metrics. Replaces the pre-merge review limits the build team set on 2026-12-14 and 2026-12-17.
+- **Status:** Active (the maintainer, 2026-12-18), for four runs; then evaluated against its metrics. Its design-note passes are amended by 0296. Replaces the pre-merge review limits the build team set on 2026-12-14 and 2026-12-17.
 - **Decision:**
   - **Merge policy.** A finding blocks a merge or is deferred by its kind and likelihood:
 
@@ -3896,6 +3896,18 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Alternatives considered:** checking ownership by reading the clipboard from Dart (brings the plaintext back into Dart); refusing Copy as well as Cut for mixed selections.
 
 ---
+
+## 0296 — Build runs: Codex drafts designs, one pass, then frozen; token-efficient runs
+- **Date:** 2026-12-19
+- **Status:** Active (the maintainer, 2026-12-18). Amends 0292 (design notes)
+- **Decision:**
+  - A build task tagged hard, or one that adds or changes an interface, a storage format, a protocol or a security boundary, gets one design draft by Codex, read-only, before its builder starts. The run lead writes the brief (goal, constraints, binding decision IDs, what must not change, the task's context pack); the draft goes to the build repository's `runs/designs/<task>.md`.
+  - A reviewer checks the draft against the binding decisions and invariants; its result is recorded in the file as "PM check". Nobody rewrites the draft. A design never overrides a binding decision: where they disagree, the decision is built and the check names the gap.
+  - One draft per task, then frozen; reopened only on a blocker, with the reason in the run report. Designs the maintainer supplies with a spec are used as given.
+  - This replaces 0292's design-note passes (a reviewer pass and a Codex review per note). 0292's merge policy, its discovery and verification reviews and its registers are unchanged.
+  - Runs: at most three tasks; each spec carries a context pack and a complexity tag (routine builders, all reviewers on Sonnet; hard builders on Opus); review findings are fixed in one batched pass per round, and only blocking findings gate a merge; no reviewer re-check after Codex has verified a fix; a third Codex round only with a stated reason.
+- **Rationale:** design reviews of hand-written notes took two or more passes per task; a single independent draft checked against the decisions keeps the independent eye at a fraction of the rounds.
+- **Alternatives considered:** keeping 0292's design passes; the run lead drafting designs itself.
 
 ## Open items
 - **Apple build path:** resolved: CI builds the macOS app and an unsigned `.ipa` on GitHub's macOS runners (0093, 0134).
