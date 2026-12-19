@@ -24,6 +24,9 @@ concurrency:
 
 env:
   FLUTTER_VERSION: 3.47.8
+  # How many slices the app's test files are split into; the matrix below
+  # lists app-1 .. app-<APP_SHARDS> (checked by the shard check step).
+  APP_SHARDS: 6
 
 jobs:
   checks:
@@ -32,7 +35,7 @@ jobs:
     # per-process file locks, stop it too.
     #
     # Shards, on both OSes: the app's test files in six slices (app-1 .. app-6
-    # of 6, .github/scripts/shard_tests.dart) and every other package in one
+    # of APP_SHARDS, .github/scripts/shard_tests.dart) and every other package in one
     # job (packages). The app took about 40 of the 54 test minutes. The packages
     # job also runs analyze and the script tests, which need running once.
     strategy:
@@ -90,8 +93,16 @@ jobs:
         run: |
           find app/test -name '*_test.dart' | sort > "$RUNNER_TEMP/all-tests.txt"
           : > "$RUNNER_TEMP/sharded-tests.txt"
-          for i in 1 2 3 4 5 6; do
-            dart .github/scripts/shard_tests.dart app "$i" 6 | sed 's|^|app/|' >> "$RUNNER_TEMP/sharded-tests.txt"
+          # The matrix must list exactly app-1 .. app-$APP_SHARDS.
+          listed=$(grep -E '^\s+shard: \[' .github/workflows/ci.yml | grep -oE 'app-[0-9]+' | tr '\n' ' ')
+          expected=$(for i in $(seq 1 "$APP_SHARDS"); do printf 'app-%s ' "$i"; done)
+          if [ "$listed" != "$expected" ]; then
+            echo "::error title=Matrix and APP_SHARDS disagree::The matrix lists '$listed' but APP_SHARDS=$APP_SHARDS expects '$expected'."
+            exit 1
+          fi
+          for i in $(seq 1 "$APP_SHARDS"); do
+            dart .github/scripts/shard_tests.dart app "$i" "$APP_SHARDS" > "$RUNNER_TEMP/shard-$i.txt"
+            sed 's|^|app/|' "$RUNNER_TEMP/shard-$i.txt" >> "$RUNNER_TEMP/sharded-tests.txt"
           done
           sort "$RUNNER_TEMP/sharded-tests.txt" > "$RUNNER_TEMP/sharded-sorted.txt"
           if ! diff "$RUNNER_TEMP/all-tests.txt" "$RUNNER_TEMP/sharded-sorted.txt"; then
@@ -176,7 +187,16 @@ jobs:
           for dir in $dirs; do
             if [ -d "$dir/test" ]; then
               files=""
-              if [ -n "${shard_no:-}" ]; then files=$(dart "$GITHUB_WORKSPACE/.github/scripts/shard_tests.dart" "$dir" "$shard_no" 6 | tr '\n' ' '); fi
+              if [ -n "${shard_no:-}" ]; then
+                # Into a file, not a pipe, so a failing script stops the job
+                # instead of leaving an empty list (which would run every
+                # test of the package).
+                if ! dart "$GITHUB_WORKSPACE/.github/scripts/shard_tests.dart" "$dir" "$shard_no" "$APP_SHARDS" > "$RUNNER_TEMP/shard-files.txt" || [ ! -s "$RUNNER_TEMP/shard-files.txt" ]; then
+                  echo "::error title=Shard list failed::shard_tests.dart gave no files for $dir shard $shard_no of $APP_SHARDS."
+                  exit 1
+                fi
+                files=$(tr '\n' ' ' < "$RUNNER_TEMP/shard-files.txt")
+              fi
               echo "::group::flutter test $dir"
               log="$RUNNER_TEMP/test-$(echo "$dir" | tr '/' '-').log"
               # Into a file, not a pipe: a test process left behind by the
