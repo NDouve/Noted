@@ -688,11 +688,17 @@ class BinderStore {
   ///
   /// With [createFolder] false (host only) a missing folder is never made: it
   /// throws a [FileSystemException], so a folder that vanished is not re-made.
+  ///
+  /// [stillAllowed] (host only) runs synchronously immediately before the OS
+  /// call that publishes, with the temporary file this call wrote: false
+  /// publishes nothing, deletes that temporary file by its bytes and throws a
+  /// [FileSystemException] ("The folder changed").
   Future<BinderCreated> create(
     Binder binder, {
     void Function()? beforePublish,
     CoordinationCheck? expect,
     bool createFolder = true,
+    bool Function(File tmp)? stillAllowed,
   }) async {
     if (await file.exists() || isDataless(file.path)) return BinderCreated.exists;
     if (!createFolder && !await directory.exists()) {
@@ -717,12 +723,27 @@ class BinderStore {
       await writeTemp(tmp, bytes);
       beforePublish?.call();
       final bool published;
+      // Set when [stillAllowed] refused: the native move may wrap what the hook throws.
+      var refused = false;
+      void allowedNow() {
+        if (stillAllowed != null && !stillAllowed(tmp)) {
+          refused = true;
+          throw FileSystemException('The folder changed', directory.path);
+        }
+      }
+
       try {
-        published = await publishExclusive(tmp, file.path, expect: expect);
-      } on StorageBusy {
-        // A refusal is not a drive that can't publish safely (C2).
-        rethrow;
-      } on FileSystemException catch (e) {
+        published = await publishExclusive(
+          tmp,
+          file.path,
+          expect: expect,
+          beforeOsCall: stillAllowed == null ? null : allowedNow,
+        );
+      } on Object catch (e) {
+        // Nothing was published: the temp goes by its bytes below.
+        if (refused) throw FileSystemException('The folder changed', directory.path);
+        if (e is StorageBusy) rethrow; // a refusal is not a drive that can't publish safely (C2)
+        if (e is! FileSystemException) rethrow;
         throw FileSystemException(
           "This folder's drive can't create a binder safely",
           file.path,

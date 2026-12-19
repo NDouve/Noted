@@ -704,22 +704,52 @@ class RecoveryStore {
   /// The recovery files that stand under a set-aside name (an interrupted
   /// replace or delete whose sweep could not put them back yet), host only. A
   /// later sweep restores them, so each still names a folder (R-1).
+  ///
+  /// Also reads the folder stored in each set-aside file and in each kept
+  /// conflict or recovered copy (`-conflict-` / `-recovered-`), resolved as a
+  /// replay would resolve it (an old app container's path is the current
+  /// container's): [damagedMayHold] reserves those folders (R-1, R-2). A file
+  /// that can't be read can't be replayed either, and reserves only by name.
   Future<List<UnreadablePage>> asideLeftovers() async {
     final out = <UnreadablePage>[];
-    if (!await directory.exists()) return out;
+    final held = <String>{};
+    if (!await directory.exists()) {
+      _keptLocations = held;
+      return out;
+    }
     await for (final f in directory.list(followLinks: false)) {
-      if (f is File && (f.path.endsWith(asideSuffix) || f.path.endsWith(verifiedSuffix))) {
-        out.add(UnreadablePage(f.path, 'Recovery file set aside'));
+      if (f is! File) continue;
+      final aside = f.path.endsWith(asideSuffix) || f.path.endsWith(verifiedSuffix);
+      if (aside) out.add(UnreadablePage(f.path, 'Recovery file set aside'));
+      final copy = RegExp(r'-(conflict|recovered)-[0-9a-f]{8}$').hasMatch(_nameOf(f.path));
+      if (!aside && !copy) continue;
+      try {
+        held.add(_locKey(_parse(await f.readAsString()).folder));
+      } on Object {
+        // Unreadable: never offered or replayed; its name still reserves (see damagedMayHold).
       }
     }
+    _keptLocations = held;
     return out;
   }
 
+  // The location keys of the folders stored in set-aside files and kept
+  // copies, from the last [asideLeftovers].
+  Set<String> _keptLocations = {};
+
   /// Whether a damaged entry of [damaged] may be one kept for a page in
   /// [folder] (host only): its file name is `<id>-<hash of folder and id>`,
-  /// in the current or the legacy form. An entry whose name can't be decoded
-  /// matches nothing here; see [damagedNamesUnknown].
+  /// in the current or the legacy form, or a set-aside file or kept copy
+  /// stores [folder] or a folder inside it (see [asideLeftovers]). An entry
+  /// whose name can't be decoded and whose content can't be read matches
+  /// nothing here: it is never offered, so it can't reach a new folder.
   bool damagedMayHold(String folder, List<UnreadablePage> damaged) {
+    // Case folded, as the other reservations are (a case-insensitive volume).
+    final k = _locKey(folder).toLowerCase();
+    for (final held in _keptLocations) {
+      final h = held.toLowerCase();
+      if (h == k || h.startsWith(k.endsWith('/') ? k : '$k/')) return true;
+    }
     for (final d in damaged) {
       final n = _decodeStem(_nameOf(d.path));
       if (n == null) continue;
@@ -727,13 +757,6 @@ class RecoveryStore {
     }
     return false;
   }
-
-  /// Whether the folder of some damaged entry of [damaged] can't be matched by
-  /// name (host only): its name doesn't decode, or on a phone a file the
-  /// re-key pass couldn't read is still there. A new folder name is not given
-  /// while this holds.
-  bool damagedNamesUnknown(List<UnreadablePage> damaged) =>
-      (isMobilePlatform && _unreadStems.isNotEmpty) || damaged.any((d) => _decodeStem(_nameOf(d.path)) == null);
 
   String _path(String stem, String ext) => '${directory.path}${Platform.pathSeparator}$stem.$ext';
 

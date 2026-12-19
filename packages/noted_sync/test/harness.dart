@@ -96,6 +96,7 @@ class Harness {
     void Function(String step)? onStep,
     String? root,
     RemoteDriver? driver,
+    Future<BinderFolderClaim?> Function(String path)? claimBinderFolder,
   }) =>
       PullEngine(
         workingCopy: work,
@@ -112,6 +113,7 @@ class Harness {
                 : newDavDriver()),
         clock: clock,
         onStep: onStep,
+        claimBinderFolder: claimBinderFolder,
       );
 
   /// An engine that throws [Killed] at [step] (the [nth] time it is reached).

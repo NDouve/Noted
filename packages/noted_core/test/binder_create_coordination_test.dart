@@ -96,4 +96,32 @@ void vanishing() {
     );
     expect(real.existsSync(), isFalse);
   });
+
+  test('stillAllowed is asked with the temporary file right before the publish: a no publishes nothing and deletes the temporary', () async {
+    final dir = Directory('${root.path}/B')..createSync();
+    final store = BinderStore(dir);
+    final asked = <String>[];
+    await expectLater(
+      store.create(
+        Binder.create(title: 'x', color: binderPalette.first),
+        createFolder: false,
+        stillAllowed: (tmp) {
+          asked.add(tmp.path);
+          expect(tmp.existsSync(), isTrue, reason: 'the temporary is written before the question');
+          return false;
+        },
+      ),
+      throwsA(isA<FileSystemException>().having((e) => e.message, 'message', 'The folder changed')),
+    );
+    expect(asked, hasLength(1));
+    expect(dir.listSync(), isEmpty, reason: 'no binder file, and the temporary is gone');
+  });
+
+  test('stillAllowed saying yes publishes the binder file', () async {
+    final dir = Directory('${root.path}/B')..createSync();
+    final store = BinderStore(dir);
+    final made = await store.create(Binder.create(title: 'x', color: binderPalette.first), createFolder: false, stillAllowed: (_) => true);
+    expect(made, BinderCreated.created);
+    expect([for (final e in dir.listSync()) e.path.split(RegExp(r'[\\/]')).last], [binderFileName]);
+  });
 }

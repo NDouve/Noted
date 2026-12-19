@@ -16,6 +16,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_lock.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/exclusive_move.dart' show debugNoFolderIdentity;
 import 'support/notebook_folder.dart';
 
 // Task 6a, Part A: a binder folder Noted names at creation is made only by
@@ -172,7 +173,7 @@ void main() {
       expect([for (final f in files(Directory(s.path))) last(f.path)], [binderFileName]);
     });
 
-    test('6. an entry unreadable for the moment reserves its name by its file name; an undecodable name refuses', () async {
+    test('6. an entry unreadable for the moment reserves its name by its file name; an undecodable name reserves nothing (0280)', () async {
       final nb = make();
       await nb.load();
       final absent = '${nb.defaultBinderFolderPath}${Platform.pathSeparator}Work';
@@ -185,15 +186,11 @@ void main() {
       await nb.recoverNowForTest();
       expect(Directory(absent).existsSync(), isFalse);
       expect([for (final f in files(Directory(s.path))) last(f.path)], [binderFileName], reason: 'nothing landed in the new binder');
-      // A damaged file whose name says nothing about its folder: no name is given.
+      // A damaged file whose name says nothing about its folder can't be replayed
+      // anywhere, so it reserves no name and refuses nothing.
       final junk = File('${nb.recoveryStoreForTest!.directory.path}/zzz.entry')..writeAsStringSync('{ not an entry');
-      await expectLater(
-        nb.createBinder(name: 'Other'),
-        throwsA(isA<NotebookException>().having((x) => x.message, 'message', contains("kept-edits file can't be read"))),
-      );
-      expect(Directory('${nb.defaultBinderFolderPath}${Platform.pathSeparator}Other').existsSync(), isFalse);
-      junk.deleteSync();
       expect(last((await nb.createBinder(name: 'Other')).path), 'Other');
+      expect(junk.readAsStringSync(), '{ not an entry', reason: 'left as it is');
     });
 
     test('7a. a failed first listing is not what creation relies on: its own listing reserves the entry', () async {
@@ -215,12 +212,10 @@ void main() {
     });
 
     test('7b. with the recovery lock unavailable creation is refused with its message; with it back, the next number', () async {
-      final lockFile = File('${root.path}/recovery.lock');
-      final other = RecoveryLock(lockFile);
-      expect(other.acquireSync(), RecoveryLockResult.acquired);
-      final mine = RecoveryLock(lockFile);
+      // Held by another process, as the lock reports it. Two locks in one process
+      // don't conflict on POSIX (CI 7b), so the other holder is stood in for here.
+      final mine = _HeldElsewhere(File('${root.path}/recovery.lock'));
       addTearDown(mine.releaseForTest);
-      addTearDown(other.releaseForTest);
       final nb = make(lock: mine);
       await nb.load();
       final absent = '${nb.defaultBinderFolderPath}${Platform.pathSeparator}Work';
@@ -231,7 +226,7 @@ void main() {
       );
       expect(Directory(absent).existsSync(), isFalse);
       expect(nb.binders, isEmpty);
-      other.releaseForTest();
+      mine.elsewhere = false;
       final s = await nb.createBinder(name: 'Work');
       expect(last(s.path), 'Work 2');
     });
@@ -641,20 +636,48 @@ void main() {
       expect(nb.binders, isEmpty);
     });
 
-    test('a binder file replaced after the last copy, before the listing: refused, the template\'s pages and files go, the other binder file stays', () async {
+    test('a binder file replaced after the last copy, before the listing: refused, the template\'s pages go, its files stay beside the other binder file (R-3)', () async {
       final nb = make();
       await nb.load();
       final t = await templateWithAsset(nb);
       final foreign = Binder.create(title: 'Foreign', color: binderPalette[0]);
       late String made;
+      late String pageId;
       nb.binderHook = (point, path) async {
         if (point != 'recheck') return;
         made = path;
+        pageId = _newPageId(path);
         File('$path/$binderFileName').writeAsStringSync(foreign.write());
       };
       await expectLater(nb.createBinderFromTemplateInDefault(t), throwsA(isA<NotebookException>()));
       expect(File('$made/$binderFileName').readAsStringSync(), foreign.write());
-      expect([for (final e in Directory(made).listSync()) last(e.path)], [binderFileName], reason: 'the pages and files it wrote are gone');
+      expect(
+        [for (final e in Directory(made).listSync()) last(e.path)]..sort(),
+        ['$pageId.assets', binderFileName],
+        reason: 'the page it wrote is gone; its files are kept, since the binder file is no longer the one written',
+      );
+      expect(File('$made/$pageId.assets/a.bin').readAsBytesSync(), [1, 2, 3]);
+      expect(nb.binders, isEmpty);
+    });
+
+    test('R-3. a page renamed away before the rollback keeps its files: no attachment folder is removed while a page holds its id', () async {
+      final nb = make();
+      await nb.load();
+      final t = await templateWithAsset(nb);
+      late String made;
+      late String pageId;
+      nb.binderHook = (point, path) async {
+        if (point != 'recheck') return;
+        made = path;
+        pageId = _newPageId(path);
+        // Another writer keeps the page under another name (the binder file stays as
+        // written), then the listing fails, so the rollback runs.
+        File('$path/$pageId.canvas').renameSync('$path/kept.canvas');
+        throw const FileSystemException('listing failed');
+      };
+      await expectLater(nb.createBinderFromTemplateInDefault(t), throwsA(anything));
+      expect(File('$made/kept.canvas').existsSync(), isTrue, reason: 'never deleted: it is not the file written');
+      expect(File('$made/$pageId.assets/a.bin').readAsBytesSync(), [1, 2, 3], reason: 'a surviving page holds the id, so its files stay');
       expect(nb.binders, isEmpty);
     });
 
@@ -688,4 +711,140 @@ void main() {
       expect(nb.binders, isEmpty);
     });
   });
+
+  // Run 2026-12-19-02, task 1: the claim API (run-diff-11 review).
+  group('claims (run-diff-11)', () {
+    test('R-4a. a folder being made into a binder is not made standalone, nor the default page folder', () async {
+      final nb = make();
+      await nb.load();
+      final thrown = <String, Object?>{};
+      nb.binderHook = (point, path) async {
+        if (point != 'made') return;
+        for (final (k, f) in [('add', nb.addStandaloneFolder), ('default', nb.setDefaultPageFolder)]) {
+          try {
+            await f(path);
+          } on Object catch (e) {
+            thrown[k] = e;
+          }
+        }
+      };
+      final s = await nb.createBinder();
+      for (final k in ['add', 'default']) {
+        expect(thrown[k], isA<NotebookException>().having((e) => e.message, 'message', contains('being made into a binder')), reason: k);
+      }
+      expect(nb.binders.map((b) => b.path), [s.path]);
+      expect(nb.settings!.defaultPageFolder, isNull);
+    });
+
+    test('R-4b. a claim taken after the first check is refused right before the folder is recorded', () async {
+      final nb = make();
+      await nb.load();
+      final dir = Directory('${root.path}/Loose')..createSync();
+      // Runs up to its first await: the first check has passed.
+      final adding = nb.addStandaloneFolder(dir.path);
+      final claim = nb.binderZipClaim(dir.path);
+      expect(claim, isNotNull);
+      await expectLater(adding, throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('being made into a binder'))));
+      claim!.release();
+      expect(last(await nb.addStandaloneFolder(dir.path)), 'Loose');
+    });
+
+    test('R-5. a claim is taken only when free and released only by its owner', () async {
+      final nb = make();
+      await nb.load();
+      final path = '${nb.defaultBinderFolderPath}${Platform.pathSeparator}Shared';
+      final first = nb.binderZipClaim(path)!;
+      expect(nb.binderZipClaim(path.toUpperCase()), isNull, reason: 'a name differing in case is the same claim');
+      expect(nb.claimFolderForPull(path), isNull);
+      expect(nb.folderNameReservedNow(path), isTrue);
+      expect(nb.folderNameReservedNow(path, owner: first.owner), isFalse, reason: 'not against its own owner');
+      first.release();
+      final pull = nb.claimFolderForPull(path)!;
+      expect(pull.valid(), isTrue);
+      first.release(); // a second release by the old owner drops nothing
+      expect(pull.valid(), isTrue);
+      expect(nb.binderZipClaim(path), isNull);
+      pull.release();
+      expect(pull.valid(), isFalse);
+      expect(nb.binderZipClaim(path), isNotNull);
+    });
+
+    test('R-5b. a .zip open or a sync pull asking for the name New binder holds gets nothing, and New binder keeps its claim', () async {
+      final nb = make();
+      await nb.load();
+      final seen = <String, Object?>{};
+      nb.binderHook = (point, path) async {
+        if (point != 'made') return;
+        seen['zip'] = nb.binderZipClaim(path);
+        seen['pull'] = nb.claimFolderForPull(path);
+        seen['held'] = nb.folderNameReservedNow(path);
+        try {
+          await nb.addBinder(path);
+        } on Object catch (e) {
+          seen['add'] = e;
+        }
+      };
+      final s = await nb.createBinder();
+      expect(seen['zip'], isNull);
+      expect(seen['pull'], isNull);
+      expect(seen['held'], isTrue);
+      expect(seen['add'], isA<NotebookException>(), reason: 'the failed claims did not drop New binder\'s');
+      expect(nb.binders.map((b) => b.path), [s.path]);
+      expect(nb.claimFolderForPull(s.path), isNotNull, reason: 'released once created');
+    });
+
+    test('listed rollback: a step failing after the new binder was listed keeps it, its pages and its files', () async {
+      final nb = make();
+      await nb.load();
+      final t = await templateWithAsset(nb);
+      late String made;
+      nb.binderHook = (point, path) async {
+        if (point != 'listed') return;
+        made = path;
+        throw const FileSystemException('a later step failed');
+      };
+      await expectLater(
+        nb.createBinderFromTemplateInDefault(t),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', startsWith('The binder was created, but a later step failed.'))),
+      );
+      final pageId = nb.binders.single.tree.roots.single.id;
+      expect(nb.binders.single.path, made, reason: 'still listed');
+      expect(File('$made/$binderFileName').existsSync(), isTrue);
+      expect(File('$made/$pageId.canvas').existsSync(), isTrue);
+      expect(File('$made/$pageId.assets/a.bin').readAsBytesSync(), [1, 2, 3]);
+    });
+
+    test('a file system with no folder identity: a plain empty folder is still used', () async {
+      debugNoFolderIdentity = true;
+      addTearDown(() => debugNoFolderIdentity = false);
+      final nb = make();
+      await nb.load();
+      final s = await nb.createBinder();
+      expect(last(s.path), 'New binder');
+      expect(File('${s.path}/$binderFileName').existsSync(), isTrue);
+      final t = await templateWithAsset(nb);
+      final fromTemplate = await nb.createBinderFromTemplateInDefault(t);
+      expect(File('${fromTemplate.path}/$binderFileName').existsSync(), isTrue);
+    });
+  });
+}
+
+// The id of the one page a template creation wrote in [folder].
+String _newPageId(String folder) {
+  final page = Directory(folder).listSync().whereType<File>().map((f) => f.path.split(RegExp(r'[\\/]')).last).singleWhere((n) => n.endsWith('.canvas'));
+  return page.substring(0, page.length - '.canvas'.length);
+}
+
+// A recovery lock another process holds while [elsewhere] is true, as the lock
+// reports it (two locks in one process don't conflict on POSIX).
+class _HeldElsewhere extends RecoveryLock {
+  _HeldElsewhere(super.file);
+
+  bool elsewhere = true;
+
+  @override
+  bool check() => !elsewhere && super.check();
+
+  @override
+  RecoveryLockResult tryOnce() => elsewhere ? RecoveryLockResult.heldByOther : super.tryOnce();
 }

@@ -54,6 +54,7 @@ class PullEngine {
     required this.driver,
     Clock? clock,
     this.onStep,
+    this.claimBinderFolder,
   }) : _clock = clock ?? const SystemClock(),
        _store = JournalStore(stateDir),
        _blobs = BlobStore(
@@ -86,6 +87,15 @@ class PullEngine {
   /// `downloaded`, `blobWritten`, `published`, `journalSaved`, `deleted`,
   /// `repathCopied`, `movingWritten`, `oldDeleted`.
   final void Function(String step)? onStep;
+
+  /// When given (by a host), a binder's folder that a pull would make is first
+  /// claimed through it with its absolute path, and only a folder this pull
+  /// makes with [createFolderExclusive] is used: an existing, untracked folder
+  /// of that name is refused with an issue naming it (move or rename it to
+  /// sync this binder), and nothing in it is touched. A null claim (the host
+  /// holds the name) waits for a later round. When null, an existing folder
+  /// is adopted, as before.
+  final Future<BinderFolderClaim?> Function(String path)? claimBinderFolder;
 
   /// How long a planned delete must keep being planned before it applies.
   static const Duration deleteDelay = Duration(seconds: 30);
@@ -1380,7 +1390,13 @@ class PullEngine {
       }
       local = local.isEmpty ? segs[i] : '$local$_sep${segs[i]}';
       final dir = Directory(_abs(local));
-      if (!dir.existsSync()) {
+      final claimer = claimBinderFolder;
+      if (claimer != null && i == 0 && _binderKeys.contains(key)) {
+        if (!await _makeBinderFolder(claimer, dir, segs[i], issuePath)) {
+          if (changed) await _save();
+          return false;
+        }
+      } else if (!dir.existsSync()) {
         try {
           dir.createSync();
         } on FileSystemException catch (e) {
@@ -1394,6 +1410,63 @@ class PullEngine {
     }
     if (changed) await _save();
     return true;
+  }
+
+  /// Makes the untracked binder folder [dir] under the host's claim: only a
+  /// folder this call makes is used. Something already there, or put there
+  /// before the make, is refused with an issue naming the folder and left as
+  /// it is; a name the host holds waits. False with an issue when not made.
+  Future<bool> _makeBinderFolder(
+    Future<BinderFolderClaim?> Function(String path) claimer,
+    Directory dir,
+    String name,
+    String issuePath,
+  ) async {
+    final taken =
+        'A folder named "$name" is already on this device; '
+        'move or rename it to sync this binder';
+    if (FileSystemEntity.typeSync(dir.path, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      _issue(issuePath, taken);
+      return false;
+    }
+    final waiting = 'The folder "$name" is being made into a binder here; waiting';
+    final BinderFolderClaim? claim;
+    try {
+      claim = await claimer(dir.path);
+    } on Object catch (e) {
+      _issue(issuePath, 'Can\'t make the folder: $e');
+      return false;
+    }
+    if (claim == null) {
+      _issue(issuePath, waiting);
+      return false;
+    }
+    try {
+      if (!claim.valid()) {
+        _issue(issuePath, waiting);
+        return false;
+      }
+      final CreateOutcome made;
+      try {
+        made = await createFolderExclusive(dir.path);
+      } on FileSystemException catch (e) {
+        _issue(issuePath, 'Can\'t make the folder: ${e.message}');
+        return false;
+      }
+      switch (made) {
+        case CreateOutcome.created:
+          return true;
+        case CreateOutcome.exists:
+          _issue(issuePath, taken);
+          return false;
+        case CreateOutcome.busy:
+          _issue(issuePath, 'Can\'t make the folder: it is busy');
+          return false;
+      }
+    } finally {
+      claim.release();
+    }
   }
 
   Future<void> _publishNew(

@@ -282,6 +282,8 @@ class WebDavSync extends CloudSync {
                   rootId: connection.rootId,
                 ),
                 clock: clock,
+                // Only a binder folder the pull makes, under the notebook's claim; a same-named folder is refused.
+                claimBinderFolder: (path) async => notebook.claimFolderForPull(path),
               ),
               client,
             );

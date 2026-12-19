@@ -663,4 +663,75 @@ void _cases(RemoteKind kind) {
       },
     );
   });
+
+  group('a host claim on binder folders (claimBinderFolder)', () {
+    late List<String> asked;
+    late List<String> released;
+    late bool hostHolds;
+
+    void withClaims() {
+      asked = [];
+      released = [];
+      hostHolds = false;
+      h.engine = h.newEngine(
+        claimBinderFolder: (path) async {
+          asked.add(path);
+          if (hostHolds) return null;
+          return (valid: () => true, release: () => released.add(path));
+        },
+      );
+    }
+
+    void seedBinder() {
+      h.remote.addFile('Noted/B1/noted-binder.json', Harness.b('{}'));
+      h.remote.addFile('Noted/B1/b.canvas', Harness.b('B'));
+    }
+
+    String leaf(String p) => p.split(RegExp(r'[\\/]')).last;
+
+    test('a binder folder missing here is made under the claim, which is released', () async {
+      withClaims();
+      seedBinder();
+      final r = await h.round();
+      expect(r.error, isNull);
+      expect(h.tree(), ['B1/b.canvas', 'B1/noted-binder.json']);
+      expect(asked.map(leaf), ['B1'], reason: 'claimed once, for the one folder made');
+      expect(released.map(leaf), ['B1']);
+    });
+
+    for (final empty in [false, true]) {
+      test('an existing untracked ${empty ? 'empty ' : ''}folder of the same name is refused with an issue naming it, and left as it is', () async {
+        withClaims();
+        seedBinder();
+        Directory('${h.work.path}/B1').createSync();
+        if (!empty) h.write('B1/mine.txt', 'mine');
+        final r = await h.round();
+        expect(r.error, isNull);
+        expect(h.tree(), empty ? isEmpty : ['B1/mine.txt'], reason: 'nothing pulled into it');
+        if (!empty) expect(h.read('B1/mine.txt'), 'mine');
+        expect(h.issueText().join('\n'), allOf(contains('"B1"'), contains('move or rename it to sync this binder')));
+        expect(released, asked, reason: 'every claim taken is released');
+      });
+    }
+
+    test('a name the host holds waits, makes nothing, and is made on a later round', () async {
+      withClaims();
+      seedBinder();
+      hostHolds = true;
+      await h.round();
+      expect(Directory('${h.work.path}/B1').existsSync(), isFalse);
+      expect(h.issueText().join('\n'), contains('being made into a binder'));
+      hostHolds = false;
+      await h.round();
+      expect(h.tree(), ['B1/b.canvas', 'B1/noted-binder.json']);
+    });
+
+    test('without the callback an existing folder is adopted, as before', () async {
+      seedBinder();
+      h.write('B1/mine.txt', 'mine');
+      final r = await h.round();
+      expect(r.error, isNull);
+      expect(h.tree(), ['B1/b.canvas', 'B1/mine.txt', 'B1/noted-binder.json']);
+    });
+  });
 }

@@ -90,6 +90,7 @@ export 'src/storage/dataless.dart'
 export 'src/storage/exclusive_move.dart'
     hide
         createFolderExclusiveUncoordinated,
+        debugNoFolderIdentity,
         debugCreateFolderErrno,
         debugMoveStrategy,
         debugMoveVolumeOf,

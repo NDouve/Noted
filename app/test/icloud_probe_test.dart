@@ -296,6 +296,31 @@ void main() {
       });
     }
 
+    // Folder names Part A, R-6: a root that becomes untested after New binder
+    // made its folder gets no binder file, and the folder isn't swept either.
+    test('R-6. a root untested after the folder was made: no binder file is published and the folder is left', () async {
+      binders.parent.createSync(recursive: true);
+      recordEntry();
+      final f = make();
+      final settings = AppSettings(File('${root.path}/app/settings.json'))..defaultBinderFolder = drive.path;
+      final nb = Notebook(PageStore(pages), buildModules(), bindersFile: binders, settings: settings, icloud: f);
+      notebooks.add(nb);
+      await nb.loadChecked();
+      expect(f.checkOf(drive.path), CloudRootCheck.passed);
+      String? made;
+      nb.binderHook = (point, path) async {
+        if (point != 'made') return;
+        made = path;
+        // A re-test of the root fails now (the platform's answer, as IcloudFolders reports it).
+        f.onRootWritable!(drive.resolveSymbolicLinksSync(), false);
+      };
+      await expectLater(nb.createBinder(), throwsA(isA<NotebookException>()));
+      expect(made, isNotNull);
+      expect(File('$made/$binderFileName').existsSync(), isFalse, reason: 'nothing published in an untested root');
+      expect(Directory(made!).existsSync(), isTrue, reason: 'not swept while untested');
+      expect(nb.binders, isEmpty);
+    });
+
     test('the iOS configuration (no folder watching): a busy root is retried by its own timer and becomes writable', () async {
       final bdir = Directory('${drive.path}/Work')..createSync();
       binders.parent.createSync(recursive: true);

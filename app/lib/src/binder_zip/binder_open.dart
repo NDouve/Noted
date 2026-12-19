@@ -264,6 +264,11 @@ class BinderZipOpen {
         throw folderNotMade(e.message.replaceAll(RegExp(r'\.$'), ''));
       }
       if (reserved) continue;
+      // The destination is claimed before the move, so discovery can't list what
+      // lands there before this open adds it; released unless the move happened.
+      // A name another owner holds is taken (R-5).
+      final claim = notebook.binderZipClaim(to);
+      if (claim == null) continue;
       // The move may wrap what the check throws (a native move turns it into a
       // FileSystemException): the flags say which refusal it was (R-11).
       var readBackFailed = false;
@@ -273,15 +278,13 @@ class BinderZipOpen {
           readBackFailed = true;
           throw const _ReadBackFailed();
         }
-        if (notebook.folderNameReservedNow(to, ignoreClaim: true)) {
+        // Only this open's own claim is ignored (R-5).
+        if (notebook.folderNameReservedNow(to, owner: claim.owner)) {
           nameReserved = true;
           throw const _NameReserved();
         }
       }
 
-      // The destination is claimed before the move, so discovery can't list what
-      // lands there before this open adds it; released unless the move happened.
-      final release = notebook.binderZipClaim(to);
       var moved = false;
       try {
         final clock = Stopwatch()..start();
@@ -305,7 +308,7 @@ class BinderZipOpen {
           switch (r) {
             case MoveOutcome.moved:
               moved = true;
-              _claimRelease = release;
+              _claim = claim;
               return to;
             case MoveOutcome.targetExists:
               break;
@@ -321,7 +324,7 @@ class BinderZipOpen {
           break;
         }
       } finally {
-        if (!moved) release();
+        if (!moved) claim.release();
       }
     }
     throw folderNotMade('every name for it is taken');
@@ -329,19 +332,19 @@ class BinderZipOpen {
 
   // The claim on the destination, taken before the move and kept from the
   // rename to the end of the add.
-  void Function()? _claimRelease;
+  FolderNameClaim? _claim;
 
   // Step 7: the add, with the Guarded backstop. The folder stays claimed from
   // before the move to the add, which lists it only while it still holds this
   // binder's id (J2): a binder file replaced or removed since is refused and
   // left as it is.
   Future<BinderZipOpened> _add(String folder, BinderZipPlan plan, bool patched, List<String> leftOut) async {
-    final release = _claimRelease ?? notebook.binderZipClaim(folder);
-    _claimRelease = null;
+    final claim = _claim ?? notebook.binderZipClaim(folder);
+    _claim = null;
     try {
       return await _addClaimed(folder, plan, patched, leftOut);
     } finally {
-      release();
+      claim?.release();
     }
   }
 

@@ -2080,6 +2080,69 @@ void main() {
       expect(File(files('.entry').single).readAsStringSync(), allOf(contains('@documents/'), contains('"consumed"')), reason: 're-keyed, key kept in the bytes');
     });
   });
+
+  // Folder names Part A (run 2026-12-19-02, R-1 and R-2 of the run-diff-11
+  // review): a set-aside file or a kept copy reserves the folder it stores, as
+  // a replay would resolve it.
+  group('damagedMayHold: the folders stored in set-aside files and kept copies', () {
+    late Directory docs;
+    late String oldWork; // the folder under an old app container, as stored
+    late String newWork; // the same folder in the current container
+
+    Future<void> mobile() async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        resetDeviceStorage();
+      });
+      resetDeviceStorage();
+      docs = Directory('${root.path}/Containers/NEW/Documents')..createSync(recursive: true);
+      await initDeviceStorage(documents: () async => docs, cache: () async => docs, support: () async => docs);
+      oldWork = '${root.path}/Containers/OLD/Documents/Noted/binders/Work';
+      newWork = '${docs.path}/Noted/binders/Work';
+    }
+
+    // An entry for [folder], written as the old app wrote it, then renamed by [rename].
+    Future<void> kept(String folder, String Function(File entry) rename) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      final e = await store().write(folder: folder, page: _page('p1', 'kept'), baseText: null, time: t);
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      e.file.renameSync(rename(e.file));
+    }
+
+    String stem(File f) => f.path.split(RegExp(r'[\\/]')).last.split('.').first;
+
+    test('R-1. an entry set aside under an old app container reserves the folder in the current one', () async {
+      await mobile();
+      await kept(oldWork, (f) => '${f.path}.1a2b3c.cas-old');
+      final s = store();
+      final asides = await s.asideLeftovers();
+      expect(asides, hasLength(1));
+      expect(s.damagedMayHold(newWork, asides), isTrue);
+      expect(s.damagedMayHold('${docs.path}/Noted/binders', asides), isTrue, reason: 'a folder that holds it');
+      expect(s.damagedMayHold('${docs.path}/Noted/binders/Other', asides), isFalse);
+    });
+
+    test('R-2. a readable kept copy reserves only the folder it stores, in its resolved form', () async {
+      await mobile();
+      await kept(oldWork, (f) => '${dir.path}/${stem(f)}-conflict-abcdef12.entry');
+      final s = store();
+      final asides = await s.asideLeftovers();
+      expect(asides, isEmpty, reason: 'a kept copy is not set aside');
+      expect(s.damagedMayHold(newWork, asides), isTrue);
+      expect(s.damagedMayHold('${docs.path}/Noted/binders/Other', asides), isFalse, reason: 'another folder is not blocked');
+    });
+
+    test('an unreadable set-aside file reserves nothing by content', () async {
+      await mobile();
+      await kept(oldWork, (f) => '${f.path}.1a2b3c.cas-old');
+      final aside = dir.listSync().whereType<File>().single..writeAsStringSync('{ torn');
+      final s = store();
+      final asides = await s.asideLeftovers();
+      expect(asides.single.path, aside.path);
+      expect(s.damagedMayHold('${docs.path}/Noted/binders/Other', asides), isFalse);
+    });
+  });
 }
 
 class _Busy implements StorageCoordinator {

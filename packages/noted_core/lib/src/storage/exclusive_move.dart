@@ -761,6 +761,70 @@ int _mkdirOs(String path) {
   }
 }
 
+// --- The folder a creation made ----------------------------------------------
+
+/// A test seam: true makes [madeFolder] record no identity, as on a file
+/// system that gives none (FAT, exFAT). Not exported by `noted_core.dart`.
+bool debugNoFolderIdentity = false;
+
+/// A folder [createFolderExclusive] made, with the identity (volume and file
+/// id) it had right after, when the platform and file system give one.
+final class MadeFolder {
+  const MadeFolder._(this.path, this.volume, this.fileId);
+
+  final String path;
+
+  /// Null when no identity could be read (FAT, exFAT, some network shares).
+  final int? volume;
+  final String? fileId;
+
+  /// Whether the identity was read: without it, [madeFolderIntact] can only
+  /// check that a plain, empty folder is there (a same-named empty folder put
+  /// in its place goes unnoticed).
+  bool get hasIdentity => fileId != null;
+}
+
+/// The folder at [path] as [createFolderExclusive] just made it: called right
+/// after [CreateOutcome.created]. Never throws.
+MadeFolder madeFolder(String path) {
+  if (debugNoFolderIdentity) return MadeFolder._(path, null, null);
+  try {
+    final s = rawFileInfo(path)?.stamp;
+    return MadeFolder._(path, s?.volume, s?.fileId);
+  } catch (_) {
+    return MadeFolder._(path, null, null);
+  }
+}
+
+/// Whether [made] is still the folder the creation made, checked synchronously
+/// so a caller can run it immediately before its first publication (in a
+/// `beforeOsCall`): a plain folder (not a link, junction, reparse point,
+/// placeholder or stubbed name), with the identity it had when that was read,
+/// and empty except for the files named in [allow] (a temporary file the
+/// caller wrote there), each of which must be a plain file. Never throws: any
+/// error is false.
+bool madeFolderIntact(MadeFolder made, {Set<String> allow = const {}}) {
+  try {
+    final info = rawFileInfo(made.path);
+    if (info == null || !info.isDirectory || info.isLink || info.reparse || info.placeholder) return false;
+    if (hasStub(made.path)) return false;
+    if (made.hasIdentity) {
+      final s = info.stamp;
+      if (s == null || s.volume != made.volume || s.fileId != made.fileId) return false;
+    }
+    final allowed = {for (final a in allow) _leaf(a).toLowerCase()};
+    for (final e in Directory(made.path).listSync(followLinks: false)) {
+      if (!allowed.contains(_leaf(e.path).toLowerCase())) return false;
+      if (FileSystemEntity.typeSync(e.path, followLinks: false) != FileSystemEntityType.file) return false;
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+String _leaf(String p) => p.split(RegExp(r'[\\/]')).last;
+
 // --- Placeholders and sync roots (H) ----------------------------------------
 
 /// Whether a file's data is on this device.

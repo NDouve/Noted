@@ -13,7 +13,7 @@ import 'package:noted_core/src/storage/file_stamp.dart' show allocWide, freeNati
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugResetDataless;
 import 'support/coordination_support.dart';
 import 'package:noted_core/src/storage/exclusive_move.dart'
-    show MoveStrategy, debugCreateFolderErrno, debugMoveStrategy, debugNoReplaceErrno, moveExclusiveUncoordinated;
+    show MoveStrategy, debugCreateFolderErrno, debugMoveStrategy, debugNoFolderIdentity, debugNoReplaceErrno, moveExclusiveUncoordinated;
 
 void suite() {
   late Directory dir;
@@ -590,6 +590,77 @@ void suite() {
         );
         expect(Directory(p('y')).existsSync(), isFalse);
       }
+    });
+  });
+
+  group('madeFolder and madeFolderIntact', () {
+    tearDown(() => debugNoFolderIdentity = false);
+
+    Future<MadeFolder> make(String name) async {
+      expect(await createFolderExclusive(p(name)), CreateOutcome.created);
+      return madeFolder(p(name));
+    }
+
+    // Makes [path] a link to [target]; false where links can't be made here.
+    bool linkTo(String path, String target) {
+      try {
+        Link(path).createSync(target);
+        return true;
+      } on FileSystemException {
+        return false;
+      }
+    }
+
+    test('the folder just made, still empty, is intact; its identity was read', () async {
+      final made = await make('a');
+      expect(made.hasIdentity, isTrue, reason: 'the test volume gives a folder identity');
+      expect(madeFolderIntact(made), isTrue);
+    });
+
+    test('a folder removed and made again under the same name is refused: its identity changed', () async {
+      final made = await make('a');
+      Directory(p('a')).deleteSync();
+      Directory(p('a')).createSync();
+      expect(madeFolderIntact(made), isFalse);
+    });
+
+    test('anything inside refuses, except an allowed plain file; an allowed name that is a folder refuses', () async {
+      final made = await make('a');
+      final tmp = File(p('a${sep}x.tmp'))..writeAsStringSync('t');
+      expect(madeFolderIntact(made), isFalse);
+      expect(madeFolderIntact(made, allow: {tmp.path}), isTrue);
+      tmp.deleteSync();
+      Directory(tmp.path).createSync();
+      expect(madeFolderIntact(made, allow: {tmp.path}), isFalse);
+    });
+
+    test('a missing folder, and a link put in its place, refuse', () async {
+      final made = await make('a');
+      Directory(p('a')).deleteSync();
+      expect(madeFolderIntact(made), isFalse);
+      Directory(p('target')).createSync();
+      if (!linkTo(p('a'), p('target'))) {
+        markTestSkipped('links can not be made here');
+        return;
+      }
+      expect(madeFolderIntact(made), isFalse);
+    });
+
+    test('without an identity: a plain empty folder is accepted; anything inside or a link refuses', () async {
+      debugNoFolderIdentity = true;
+      final made = await make('a');
+      expect(made.hasIdentity, isFalse);
+      expect(madeFolderIntact(made), isTrue);
+      final f = File(p('a${sep}keep.txt'))..writeAsStringSync('k');
+      expect(madeFolderIntact(made), isFalse);
+      f.deleteSync();
+      Directory(p('a')).deleteSync();
+      Directory(p('target')).createSync();
+      if (!linkTo(p('a'), p('target'))) {
+        markTestSkipped('links can not be made here');
+        return;
+      }
+      expect(madeFolderIntact(made), isFalse);
     });
   });
 }
