@@ -1954,4 +1954,184 @@ void main() {
       }
     }, skip: Platform.isWindows ? null : 'a sharing violation is a Windows error');
   });
+
+  // Run 2026-12-19-01, task 3: Codex run-diff-4 R-1.
+  group('a filed target page that is not downloaded when the notebook starts (R-1)', () {
+    late String text, h, pagePath;
+    final opened = <Notebook>[];
+
+    setUp(() async {
+      text = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+      outsideAppend(text);
+      h = hashOf(text);
+      await refresh();
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      await nb.flush();
+      pagePath = pageFile(pageId).path;
+    });
+    tearDown(() async {
+      debugUnmarkDataless(pagePath);
+      for (final n in opened) {
+        await n.flush();
+        n.dispose();
+      }
+      opened.clear();
+      storedReadObserver = null;
+    });
+
+    // A notebook started now: the target page is not in its maps.
+    Future<Notebook> startFresh(List<String> asked) async {
+      final n = await make(await Directory('${root.path}/data_r1_${opened.length}').create());
+      opened.add(n);
+      n.askDownload = (p) async {
+        asked.add(p);
+        return null;
+      };
+      await n.load();
+      await n.addBinder(binderPath);
+      return n;
+    }
+
+    for (final mode in ['dataless', 'stub']) {
+      test('$mode: the entry stays filed, the download is asked, the page is not read, a notice says why, File is refused', () async {
+        if (mode == 'dataless') {
+          debugMarkDataless(pagePath);
+        } else {
+          File(pagePath).renameSync('$binderPath$sep.$pageId.canvas.icloud');
+        }
+        final asked = <String>[];
+        final n = await startFresh(asked);
+        asked.clear();
+        final seen = <String>[];
+        storedReadObserver = seen.add;
+        final d = await n.refreshInbox(binderPath);
+        expect(d.items, isEmpty, reason: 'held: a page that is not here says nothing about the box');
+        expect(d.filedTotal, 1);
+        expect(d.problems, contains('Filed page $pageId.canvas is still downloading.'));
+        expect(d.inconclusive, isTrue);
+        expect(asked.where((p) => p.endsWith('$pageId.canvas')), hasLength(1), reason: 'asked once per target per scan');
+        expect(seen.where((p) => p.toLowerCase().endsWith('$pageId.canvas')), isEmpty, reason: 'nothing read from it');
+        await expectLater(n.inboxFileToPage(binderPath, h, pageId), throwsA(isA<NotebookException>()));
+        expect(state().record(h)!.filedN, 1);
+      });
+    }
+
+    test('the page downloaded before it is registered: the notice clears and the entry stays hidden', () async {
+      debugMarkDataless(pagePath);
+      final n = await startFresh([]);
+      expect((await n.refreshInbox(binderPath)).problems, isNotEmpty);
+      debugUnmarkDataless(pagePath);
+      final d = await n.refreshInbox(binderPath);
+      expect(d.problems.where((p) => p.contains('downloading')), isEmpty);
+      expect(d.items, isEmpty, reason: 'a readable page that is not registered yet is held, never absent');
+    });
+
+    test('controls: a deleted target, and a target that is not a page, still show the entry open with its box gone', () async {
+      File(pagePath).deleteSync();
+      var n = await startFresh([]);
+      var i = (await n.refreshInbox(binderPath)).items.single;
+      expect((i.boxGone, i.openCount), (true, 1));
+      File(pagePath).writeAsStringSync('this is not a page');
+      n = await startFresh([]);
+      i = (await n.refreshInbox(binderPath)).items.single;
+      expect((i.boxGone, i.openCount), (true, 1));
+    });
+  });
+
+  // Run 2026-12-19-01, task 3: Codex run-diff-4 R-2.
+  group('Create Inbox.md keeps its coordination and binder checks to the end (R-2)', () {
+    late String real;
+
+    setUp(() {
+      real = root.resolveSymbolicLinksSync();
+      registerCoordinator(real, _PassThrough());
+    });
+    tearDown(() => debugResetCoordination([real]));
+
+    Future<Object?> ending(Future<Object?> job) => job.then<Object?>((_) => null, onError: (Object e) => e);
+
+    test('(a) the binder is removed and its coordinator unregistered at create-temp-written: no Inbox.md, the binder file unchanged', () async {
+      final before = binderFile().readAsBytesSync();
+      Future<void>? removing;
+      nb.inboxSeamForTest = (s) {
+        if (s == 'create-temp-written') {
+          unregisterCoordinator(real);
+          removing = nb.removeBinder(binderPath);
+        }
+      };
+      expect(await ending(nb.inboxCreateFile(binderPath)), isA<NotebookException>());
+      await removing;
+      expect(inboxFile().existsSync(), isFalse, reason: 'nothing is published into a folder the binder lost');
+      expect(binderFile().readAsBytesSync(), before);
+    });
+
+    test('the binder is removed alone (the coordinator stays): no Inbox.md, the binder file unchanged', () async {
+      final before = binderFile().readAsBytesSync();
+      Future<void>? removing;
+      nb.inboxSeamForTest = (s) {
+        if (s == 'create-temp-written') removing = nb.removeBinder(binderPath);
+      };
+      expect(await ending(nb.inboxCreateFile(binderPath)), isA<NotebookException>());
+      await removing;
+      expect(inboxFile().existsSync(), isFalse);
+      expect(binderFile().readAsBytesSync(), before);
+    });
+
+    test('the coordinator is unregistered alone: the publish is refused as busy, no Inbox.md, no state', () async {
+      final before = binderFile().readAsBytesSync();
+      nb.inboxSeamForTest = (s) {
+        if (s == 'create-temp-written') unregisterCoordinator(real);
+      };
+      expect(await ending(nb.inboxCreateFile(binderPath)), isA<NotebookException>().having((e) => e.message, 'message', contains('busy')));
+      expect(inboxFile().existsSync(), isFalse);
+      expect(binderFile().readAsBytesSync(), before);
+    });
+
+    test('(b) the notebook is disposed at create-temp-written, a coordinator registered: no Inbox.md, the binder file unchanged', () async {
+      final nb5 = await make(await Directory('${root.path}/data_r2b').create());
+      await nb5.load();
+      final path5 = (await nb5.addBinder((await Directory('${root.path}/Work_r2b').create()).path)).path;
+      final before = binderFile(path5).readAsBytesSync();
+      nb5.inboxSeamForTest = (s) {
+        if (s == 'create-temp-written') nb5.dispose();
+      };
+      expect(await ending(nb5.inboxCreateFile(path5)), isA<NotebookException>());
+      await realIoPause(50);
+      expect(inboxFile(path5).existsSync(), isFalse);
+      expect(binderFile(path5).readAsBytesSync(), before);
+    });
+
+    test('(c) another tool creates Inbox.md between the temp and the publish: nothing is overwritten, no state is written, the page lists the tool\'s file', () async {
+      final before = binderFile().readAsBytesSync();
+      final theirs = entry('2026-12-15T09:00:00Z', 'tool', 'their own entry');
+      nb.inboxSeamForTest = (s) {
+        if (s == 'create-temp-written') inboxFile().writeAsStringSync('$inboxHeaderLine\n\n$theirs');
+      };
+      await nb.inboxCreateFile(binderPath);
+      expect(inboxFile().readAsStringSync(), '$inboxHeaderLine\n\n$theirs');
+      expect(binderFile().readAsBytesSync(), before);
+      expect((await refresh()).items.single.entry.body.trim(), 'their own entry');
+    });
+
+    test('the binder is removed after the publish and before the state write: the published file stays, the binder file is unchanged', () async {
+      final before = binderFile().readAsBytesSync();
+      Future<void>? removing;
+      nb.inboxSeamForTest = (s) {
+        if (s == 'create-published') {
+          unregisterCoordinator(real);
+          removing = nb.removeBinder(binderPath);
+        }
+      };
+      expect(await ending(nb.inboxCreateFile(binderPath)), isA<NotebookException>());
+      await removing;
+      expect(inboxFile().readAsBytesSync(), inboxNewFileBytes(), reason: 'a published file is never removed');
+      expect(binderFile().readAsBytesSync(), before);
+    });
+  });
+}
+
+/// Runs every call's body at once.
+class _PassThrough implements StorageCoordinator {
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) => body();
 }

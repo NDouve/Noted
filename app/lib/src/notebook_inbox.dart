@@ -204,7 +204,9 @@ final class InboxPageData {
 
 // [busy] is unjudged because the read was inconclusive (a lock, a busy or
 // not downloaded file): the verdict must not be cached, the next tick asks again.
-enum _BoxFound { present, unjudged, busy, absent }
+// [downloading] is the same for a target page whose file is not downloaded (0190):
+// it is never read, and a download is asked for once per scan.
+enum _BoxFound { present, unjudged, busy, downloading, absent }
 
 extension NotebookInbox on Notebook {
   // Reading -------------------------------------------------------------------
@@ -341,6 +343,14 @@ extension NotebookInbox on Notebook {
       }
       for (final p in pages.toList()..sort()) {
         parts.add('page $p=${stamp(store.pathFor(p))}');
+      }
+      // A target's registration and download state: a page that finishes
+      // downloading or is registered later is read again (0190).
+      for (final p in targetPages.toList()..sort()) {
+        final safe = RegExp(r'^[0-9a-f]{16}$').hasMatch(p);
+        final path = safe ? store.pathFor(p) : null;
+        final dl = path != null && (isDataless(path) || hasStub(path));
+        parts.add('target $p=reg:${_loc[p] == binderPath}|dl:$dl');
       }
     } on FileSystemException {
       parts.add('gone');
@@ -516,12 +526,59 @@ extension NotebookInbox on Notebook {
   // undecodable: held, and said nothing about. Absent: the page was deleted or
   // moved out of the binder, its file is unreadable or malformed, or it reads
   // without any box at the derived id and without a marked note box.
+  // A target page that is not registered at this binder (0190). Its file is
+  // never read while it is not downloaded: a download is asked for (once per
+  // scan, by [asked]) and the box is "downloading", not gone. A downloaded page
+  // that is merely not registered yet is busy (asked again when it is); a page
+  // registered elsewhere, deleted or not a page is absent. Only a page file's
+  // structure is read, with no side effects: its boxes are never decoded.
+  Future<_BoxFound> _inboxUnregisteredTarget(
+    String binderPath,
+    String pageId,
+    Set<String>? scanAsks,
+  ) async {
+    if (!RegExp(r'^[0-9a-f]{16}$').hasMatch(pageId)) return _BoxFound.absent;
+    final PageStore store;
+    final String path;
+    try {
+      store = _storeOf(binderPath);
+      path = store.pathFor(pageId);
+    } on NotebookException {
+      return _BoxFound.busy;
+    }
+    if (isDataless(path) || hasStub(path)) {
+      if (scanAsks == null || scanAsks.add(path)) askSafely(path, askDownload);
+      return _BoxFound.downloading;
+    }
+    if (_loc[pageId] != null) return _BoxFound.absent;
+    try {
+      await _stewardPageRead(() => store.load(pageId));
+      return _BoxFound.busy;
+    } on StorageBusy catch (e) {
+      if (e.reason == StorageBusyReason.dataless) {
+        if (scanAsks == null || scanAsks.add(path)) askSafely(path, askDownload);
+        return _BoxFound.downloading;
+      }
+      return _BoxFound.busy;
+    } on NotebookException {
+      return _BoxFound.busy;
+    } on FileSystemException catch (e) {
+      if (e is PathNotFoundException) return _BoxFound.absent;
+      return isSharingViolation(e) ? _BoxFound.busy : _BoxFound.absent;
+    } on Object {
+      return _BoxFound.absent;
+    }
+  }
+
   Future<_BoxFound> _inboxBoxState(
     String binderPath,
     String pageId,
-    String hash,
-  ) async {
-    if (_loc[pageId] != binderPath) return _BoxFound.absent;
+    String hash, {
+    Set<String>? scanAsks,
+  }) async {
+    if (_loc[pageId] != binderPath) {
+      return _inboxUnregisteredTarget(binderPath, pageId, scanAsks);
+    }
     final store = _storeOf(binderPath);
     final NotedPage page;
     try {
@@ -692,6 +749,8 @@ extension NotebookInbox on Notebook {
     }
 
     final items = <InboxItem>[];
+    // The download asks of this scan: one per target page.
+    final askedDownloads = <String>{};
     var filedTotal = 0, dismissedTotal = 0;
     if (file != null) {
       final first = <String, InboxEntry>{};
@@ -711,8 +770,19 @@ extension NotebookInbox on Notebook {
           // Held when any target is (a box that can't be judged now is held);
           // gone when every target is absent.
           for (final t in rec.filed) {
-            final st = await _inboxBoxState(binderPath, t.page, h);
-            if (st == _BoxFound.busy) inconclusive = true;
+            final st = await _inboxBoxState(
+              binderPath,
+              t.page,
+              h,
+              scanAsks: askedDownloads,
+            );
+            if (st == _BoxFound.busy || st == _BoxFound.downloading) {
+              inconclusive = true;
+            }
+            if (st == _BoxFound.downloading) {
+              final line = 'Filed page ${t.page}.canvas is still downloading.';
+              if (!problems.contains(line)) problems.add(line);
+            }
             if (st != _BoxFound.absent) {
               held = true;
               break;
@@ -815,6 +885,8 @@ extension NotebookInbox on Notebook {
     String binderPath,
     InboxState Function(InboxState onDisk) change, {
     String? hash,
+    CoordinationCheck? expect,
+    bool Function()? stillAllowed,
   }) async {
     _inboxAlive();
     final s = _binders[binderPath];
@@ -825,7 +897,9 @@ extension NotebookInbox on Notebook {
     final r = await _binderMemberUpdate(s, (onDisk) {
       // Asked again inside the folder lock, after any wait: a notebook disposed
       // meanwhile writes nothing.
-      refusal = _disposed ? inboxUnavailableText : _inboxStateRefusal(onDisk);
+      refusal = _disposed || !(stillAllowed?.call() ?? true)
+          ? inboxUnavailableText
+          : _inboxStateRefusal(onDisk);
       if (refusal == null &&
           hash != null &&
           onDisk.inboxState.unreadable.containsKey(hash)) {
@@ -833,7 +907,7 @@ extension NotebookInbox on Notebook {
       }
       if (refusal != null) return onDisk;
       return onDisk.withInboxStateChange(change(onDisk.inboxState));
-    }, stillAllowed: () => !_disposed);
+    }, stillAllowed: () => !_disposed && (stillAllowed?.call() ?? true), expect: expect);
     if (refusal != null) throw NotebookException(refusal!);
     if (r is BinderRefused) throw NotebookException(r.reason);
   }
@@ -868,10 +942,70 @@ extension NotebookInbox on Notebook {
   /// exclusive create and holds the header; it is published only if no file is at
   /// `Inbox.md` (or its stub), and the result is checked: when another writer's
   /// file won, nothing is written to the binder file.
-  Future<void> inboxCreateFile(String binderPath) => _inboxSerial(binderPath, (
-    id,
+  ///
+  /// The click's coordination check and binder section are taken before the job
+  /// is queued and kept to its end (0189): every mutation, the publish and the
+  /// state write that follows ask [allowed] again, so a binder removed, a
+  /// notebook disposed, a root lost or a coordinator released meanwhile writes
+  /// nothing more.
+  Future<void> inboxCreateFile(String binderPath) {
+    final check = captureCoordinationCheck([binderPath]);
+    final section = _binders[binderPath];
+    return _inboxSerial(binderPath, (id) => _inboxCreateJob(binderPath, id, check, section));
+  }
+
+  Future<void> _inboxCreateJob(
+    String binderPath,
+    String id,
+    CoordinationCheck check,
+    BinderSection? section,
   ) async {
+    // Synchronous and nonthrowing: the click's binder is still listed and
+    // available, nothing locked it or made it pull-only, and the coordination it
+    // decided under still holds.
+    bool allowed() {
+      try {
+        return !_disposed &&
+            section != null &&
+            identical(_binders[binderPath], section) &&
+            section.available &&
+            _inboxBinderId(binderPath) == id &&
+            !_removedBinders.contains(id) &&
+            !_isLocked(binderPath) &&
+            !_pullOnly(binderPath) &&
+            check.holds();
+      } on Object {
+        return false;
+      }
+    }
+
+    // What [allowed] refused for.
+    NotebookException whyNot() {
+      if (_disposed ||
+          section == null ||
+          !identical(_binders[binderPath], section) ||
+          !section.available ||
+          _inboxBinderId(binderPath) != id ||
+          _removedBinders.contains(id)) {
+        return const NotebookException(inboxUnavailableText);
+      }
+      if (!check.holds()) {
+        return const NotebookException('The folder is busy. Try again.');
+      }
+      try {
+        _stewardWritable(binderPath);
+      } on NotebookException catch (e) {
+        return e;
+      }
+      return const NotebookException(inboxUnavailableText);
+    }
+
+    void requireAllowed() {
+      if (!allowed()) throw whyNot();
+    }
+
     await _inboxRequireWritable(binderPath);
+    requireAllowed();
     final path = _inboxPath(binderPath);
     if (File(path).existsSync() || isDataless(path) || hasStub(path)) {
       throw const NotebookException('Inbox.md already exists.');
@@ -880,6 +1014,7 @@ extension NotebookInbox on Notebook {
     final bool published;
     try {
       published = await _lockRun(Directory(binderPath), () async {
+        requireAllowed();
         // 1. This binder's leftovers that hold exactly the header go; any other
         // bytes are kept (and listed on the page).
         // A recent one may be a live Create's (another Notebook has its own folder
@@ -897,10 +1032,21 @@ extension NotebookInbox on Notebook {
             } on FileSystemException {
               continue;
             }
-            await deleteFileIfMatches(e.path, bytes: bytes);
+            requireAllowed();
+            await deleteFileIfMatches(
+              e.path,
+              bytes: bytes,
+              expect: check,
+              beforeMoveAside: () {
+                if (!allowed()) {
+                  throw StorageBusy(StorageBusyReason.coordination, [e.path], 'Create is no longer allowed');
+                }
+              },
+              stillRedundant: allowed,
+            );
           }
         }
-        _inboxAlive();
+        requireAllowed();
         // 2. An exclusive temp under a name drawn at random; a taken name draws
         // another, up to five times. No existing file is ever opened for writing.
         File? tmp;
@@ -923,30 +1069,67 @@ extension NotebookInbox on Notebook {
         if (tmp == null) {
           throw const NotebookException("The inbox can't be written now.");
         }
-        _inboxAlive();
-        await tmp.writeAsBytes(bytes, flush: true);
+        final made = tmp;
+        requireAllowed();
+        await made.writeAsBytes(bytes, flush: true);
         await _inboxSeam('create-temp-written');
         // 3. Published only when nothing is at the name; the result is checked. A
         // temp that is gone is a lost publish (another writer removed it), not a
-        // crash; any other failure says why.
+        // crash; any other failure says why. The click's coordination check rides
+        // the publish, and right before the OS call the binder's authority, its
+        // file and the temp's exact header bytes are checked again, with nothing
+        // awaited in between.
         bool won;
         try {
-          _inboxAlive();
-          won = await publishExclusive(tmp, path);
+          requireAllowed();
+          won = await publishExclusive(
+            made,
+            path,
+            expect: check,
+            beforeOsCall: () {
+              if (FileSystemEntity.typeSync(made.path, followLinks: false) ==
+                  FileSystemEntityType.notFound) {
+                throw FileSystemException('The temp is gone', made.path);
+              }
+              final r = _readSync(made.path);
+              if (!allowed() ||
+                  !BinderStore(Directory(binderPath)).fileHoldsBinderSync(id) ||
+                  FileSystemEntity.typeSync(made.path, followLinks: false) !=
+                      FileSystemEntityType.file ||
+                  r is! StoredBytes ||
+                  !_sameBytes(r.bytes, bytes)) {
+                throw StorageBusy(StorageBusyReason.coordination, [path], 'Create is no longer allowed');
+              }
+            },
+          );
+        } on StorageBusy {
+          throw whyNot();
         } on FileSystemException catch (e) {
-          if (!tmp.existsSync()) return false;
+          if (!made.existsSync()) return false;
           throw NotebookException(
             "Inbox.md couldn't be created: ${e.osError?.message ?? e.message}",
           );
         }
         // 4. The temp goes (after a publish it is already gone).
         try {
-          await deleteFileIfMatches(tmp.path, bytes: bytes);
+          await deleteFileIfMatches(
+            made.path,
+            bytes: bytes,
+            expect: check,
+            beforeMoveAside: () {
+              if (!allowed()) {
+                throw StorageBusy(StorageBusyReason.coordination, [made.path], 'Create is no longer allowed');
+              }
+            },
+            stillRedundant: allowed,
+          );
         } on Object {
           // Published (gone), or kept for the user.
         }
         return won;
       });
+    } on StorageBusy {
+      throw whyNot();
     } on FileSystemException catch (e) {
       throw NotebookException(
         "Inbox.md couldn't be created: ${e.osError?.message ?? e.message}",
@@ -956,6 +1139,7 @@ extension NotebookInbox on Notebook {
     // 5. The state write follows a published file only: another writer's file
     // that won, headed or not, is shown as it is.
     if (published) {
+      requireAllowed();
       await _inboxStateWrite(
         binderPath,
         (st) => st.copyWith(
@@ -963,10 +1147,12 @@ extension NotebookInbox on Notebook {
           identifiedAt: st.identifiedAt ?? _inboxNowIso(),
           identifiedBy: st.identifiedBy ?? 'header',
         ),
+        expect: check,
+        stillAllowed: allowed,
       );
     }
     await _inboxRefreshJob(binderPath, id);
-  });
+  }
 
   /// "Use Inbox.md as the inbox": the user adopts a headerless file. One state
   /// write.
