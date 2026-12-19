@@ -834,6 +834,7 @@ class BinderStore {
         stillRedundant: () => fileHoldsBinderSync(binderId),
         beforeFinalCheck: beforeFinalCheck,
         afterFinalRead: afterFinalRead,
+        expect: d.expect,
       );
       if (r.outcome != DeleteOutcome.deleted && r.outcome != DeleteOutcome.absent) {
         // The copy is at its own path, or (a newer file took the path) at the

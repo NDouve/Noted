@@ -2226,6 +2226,28 @@ void main() {
       }
     });
 
+    // A notebook whose binder store has the shared seams, over a new binder folder.
+    Future<({Notebook n, String path, Seams seams})> seamed(String tag) async {
+      final seams = Seams();
+      final n = await make(await Directory('${root.path}/data_$tag').create(), binderStoreFactory: (d) => SeamStore(d, seams));
+      await n.load();
+      final path = (await n.addBinder((await Directory('${root.path}/Work_$tag').create()).path)).path;
+      return (n: n, path: path, seams: seams);
+    }
+
+    List<File> binderTemps(String folder) => Directory(folder).listSync().whereType<File>().where((f) => f.path.contains('$binderFileName.') && f.path.endsWith('.tmp')).toList();
+
+    test('D-1: the state write\'s temp is part-written and coordination is released before it fails: the part-written temp is kept, not deleted uncoordinated', () async {
+      final s = await seamed('d1');
+      final before = binderFile(s.path).readAsBytesSync();
+      s.seams.partialTempWrite = true;
+      s.seams.afterPartialTemp = (_) => unregisterCoordinator(real);
+      expect(await ending(s.n.inboxCreateFile(s.path)), isA<NotebookException>());
+      expect(binderFile(s.path).readAsBytesSync(), before);
+      expect(inboxFile(s.path).readAsBytesSync(), inboxNewFileBytes(), reason: 'the published file stays');
+      expect(binderTemps(s.path), hasLength(1), reason: 'a delete under a released coordination is refused: the part-written temp is kept');
+    });
+
     test('the binder is removed after the publish and before the state write: the published file stays, the binder file is unchanged', () async {
       final before = binderFile().readAsBytesSync();
       Future<void>? removing;
