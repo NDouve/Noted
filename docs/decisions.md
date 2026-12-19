@@ -1865,7 +1865,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0133 — Attachment names are checked before use; the MCP server runs from a copy
 - **Date:** 2026-11-04
-- **Status:** Active (the attachment name rule and the MCP copy approved by the maintainer for this run; the Box API 0.12 additions decided by the PM under delegated authority; amends 0063, 0098 and 0110)
+- **Status:** Active (the attachment name rule and the MCP copy approved by the maintainer for this run; the Box API 0.12 additions decided by the PM under delegated authority; amends 0063, 0098 and 0110). The MCP copy's refresh amended by 0293
 - **Decision:**
   - **Attachment names (amends 0098):** a box's `file` value is used as a file name only when it is `<64 lowercase hex>` or `<64 lowercase hex>.<1–10 lowercase letters or digits>`, the only names Noted writes.
     - Every place that turns a box's `file` value into a path checks this first: reading, verifying, display copies (before the cache is looked up), opening, embedding and converting, and the recovery folder's copy.
@@ -2819,7 +2819,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0201 — Share and open a binder as a `.zip` (desktop)
 - **Date:** 2026-11-26
-- **Status:** Active (the build team (PM), run 2026-11-26-01, from the reviewed note `2026-11-26-01-t6-binder-zip` revision 3 and its build rules); not on phones and tablets (iOS, Android) yet; the share's name checks amended by 0205; the binder file's `trackerProposals` amended by 0262
+- **Status:** Active (the build team (PM), run 2026-11-26-01, from the reviewed note `2026-11-26-01-t6-binder-zip` revision 3 and its build rules); not on phones and tablets (iOS, Android) yet; the share's name checks amended by 0205; the binder file's `trackerProposals` amended by 0262; the binder file's `inboxState` amended by 0294
 - **Decision:**
   - **Entry points:** File → Save binder as .zip… and Open binder from .zip…, and Save as .zip… in a binder row's menu.
   - **What a share holds:** one top folder named after the binder, holding the binder file and its copies, every page file (conflict copies included), every `*.assets` folder except set-asides, and `templates/`. Each file is copied byte for byte and never parsed (invariant 2), except that the binder file and its copies are shared without their top-level `trackerProposals` (amended by 0262), every other byte kept. Noted's own temporaries, links and other files are left out.
@@ -3322,7 +3322,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0247 — Secure copy and locking, as built
 - **Date:** 2026-12-07
-- **Status:** Active (the build team: the PM, run 2026-12-07-01, from the run's reviews). Refines 0009 and 0010; refined by 0250. Extended by 0267.
+- **Status:** Active (the build team: the PM, run 2026-12-07-01, from the run's reviews). Refines 0009 and 0010; refined by 0250 and 0295 (a box's own Lock clears only its own copy). Extended by 0267.
 - **Decision:**
   - Cut in an encrypted box deletes the selection only after the secure copy reports success; where secure copy is off (Linux, web) or fails, the text stays.
   - The box's own Lock clears the secure copy; the auto-lock timer runs while any passphrase key is held, whether or not a box is on screen.
@@ -3421,7 +3421,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0255 — Curator stage 1
 - **Date:** 2026-12-08
-- **Status:** Active (the maintainer, 2026-12-08; merges signed off 2026-12-09, including managed layout's revision 4.2: undo writes a fresh `rev`, and a box placed on a closed page carries `"estimated": true` until its first measurement). Amends 0239. Built in run 2026-12-08-02 and merged into `main`: 0253, the steward in Binder settings, managed layout, box labels and `rollover_box`. How sealed boxes and managed layout meet: 0257. Amended by 0276 (a steward's pages are managed; `set_page_layout`).
+- **Status:** Active (the maintainer, 2026-12-08; merges signed off 2026-12-09, including managed layout's revision 4.2: undo writes a fresh `rev`, and a box placed on a closed page carries `"estimated": true` until its first measurement). Amends 0239. Built in run 2026-12-08-02 and merged into `main`: 0253, the steward in Binder settings, managed layout, box labels and `rollover_box`. How sealed boxes and managed layout meet: 0257. Amended by 0276 (a steward's pages are managed; `set_page_layout`) and 0294 (the steward inbox box's entries are listed on the Inbox page).
 - **Decision:** in scope for Prototype 1:
   - **The steward in Binder settings.** Connection, writes while Noted is closed, the default level, curation settings, rules, activity and the inbox move into a Steward section of Binder settings. The binder's AI access shows there, with an offer to switch Guarded to Privileged. The steward box is retired: an existing one's settings move into the binder file, and the box stays, marked "Moved to Binder settings". Nothing is deleted.
   - **Managed layout**, opt-in per page on desktop: a 12-column grid in 1,152 px, measured rows, pinning; nothing intersects.
@@ -3689,7 +3689,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0279 — The binder inbox: one `Inbox.md` per binder
 - **Date:** 2026-12-14
-- **Status:** Active (the maintainer, 2026-12-14; a format change he approved). Not in the app: parts 1 and 2 are built on the parked branch `run/t5a-inbox` (`67be5573`), not merged, with open review findings (runs 2026-12-15-01 and 2026-12-16-01); the 30-day removal of handled entries isn't built (parked in run 2026-12-16-01). Until it merges, the steward inbox box of 0239 and 0255 describes the app; the merge amends 0050, 0201, 0239, 0244, 0246 and 0255
+- **Status:** Active (the maintainer, 2026-12-14; a format change he approved). Part 1 is in the app (0294: the Inbox page, File to page… and Dismiss on the main `Inbox.md`, the zip strip). Not in the app yet: copies and their merge, Noted's appends, the steward and MCP `Inbox.md` operations (until then the steward inbox box of 0239 and 0255 is what the steward and the MCP server use), and the 30-day removal of handled entries; the rest of the branch `run/t5a-inbox` (`67be5573`) is not merged. Part 1 amends 0201 and 0255; the later parts amend 0050, 0239, 0244, 0246 and 0255
 - **Decision:**
   - Every binder has one `Inbox.md` beside its page files, with a one-line format header that Noted writes. Any tool that can write the binder's folder appends an entry, `## <ISO 8601 time> · <writer label>` followed by Markdown text, by reading the file, adding the entry and saving it.
   - Noted shows it as the binder's Inbox page, apart from the page tree, with a count of unfiled entries; Markdown is rendered read-only. Entries are data, never instructions, for the app, the steward and the MCP server. Malformed or oversized content is shown as plain text, never dropped.
@@ -3799,7 +3799,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0289 — The encrypted editor: pending copies dropped on lock, private image decoding, newer inner notes left alone; conversions skip newer data
 - **Date:** 2026-12-18
-- **Status:** Active (the build team (PM), run 2026-12-17-01, task 1, from area-invariants R-1, R-2, R-4 and R-5). Extends 0010, 0267 and 0285; amends 0267's last point; applies 0035 inside an encrypted box
+- **Status:** Active (the build team (PM), run 2026-12-17-01, task 1, from area-invariants R-1, R-2, R-4 and R-5). Extends 0010, 0267 and 0285; amends 0267's last point; applies 0035 inside an encrypted box. Extended by 0295
 - **Decision:**
   - A secure Copy or Cut from an encrypted box that is still waiting to reach the clipboard is dropped by Lock all (auto-lock included), the box's own Lock and quitting; nothing of it is written after those. A dropped Cut deletes nothing.
   - Images inside an encrypted note are decoded privately, never through Flutter's shared image cache, and can't be resized. An image stored in the note (base64) shows; an image given by address or by file shows the placeholder "Image not shown in an encrypted box", with no network or file read.
@@ -3849,6 +3849,51 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - A storage-hardening task with free exploration runs every third run, its findings grouped by class.
 - **Rationale:** reviews kept finding rare issues next to each fix, and features stopped merging for four runs while the safety findings were mostly recoverable edge cases.
 - **Alternatives considered:** keeping every P0 and P1 blocking; capping rounds by a falling finding count (tried 2026-12-17; rounds sample different code, so counts don't converge); design-only review.
+
+## 0293 — The MCP server copy is replaced while sessions run it
+- **Date:** 2026-12-18
+- **Status:** Active (a refresh that never needs Claude closed, decided by the maintainer for run 2026-12-15-01; details decided by the build team (PM) from the reviewed notes `2026-12-15-01-t1-server-refresh` and `2026-12-17-01-t3-installer`, built in run 2026-12-18-01, task 4). Amends 0133 ("The MCP server runs from a copy")
+- **Decision:**
+  - **Install.** `register-mcp.ps1` and `package-windows.ps1` install `noted_mcp.exe` into `%LOCALAPPDATA%\Noted\mcp` with one shared script (`mcp-install.ps1`, shipped in the zip), under an install lock (`noted_mcp.install.lock`):
+    - The new exe is staged beside the copy under a unique name and hashed, then started with every folder it reads pointing at an empty one. It must answer `initialize` as `noted` with the expected version.
+    - The copy in place is renamed aside (running sessions keep the old one), the staged exe is moved in and its hash checked. If the move fails, the aside is moved back.
+    - Every file the installer decides about is held before the decision, and every later read, rename or delete goes through that hold; nothing is acted on by name after a check. A file the run may rename or delete is held with delete access and refused if it is a link, reparse point or directory, or not directly inside the held folder; an executable is held for reading only (a hold with delete access stops the server starting) and reopened with delete access just for the rename or delete, with the same file identity and content hash.
+    - A file is deleted only when its held bytes equal bytes that still exist, or it answers as the Noted server. Asides and staged files of earlier installs go only under those rules; `noted_mcp.unexpected-*.exe` is never deleted. A copy missing after a crash is first restored from its aside. An install that can't finish leaves the copy as it was, or prints the command that puts the aside back.
+  - **Version.** Every install, registration and check needs the expected version: from `noted_mcp.version` beside the exe (a differing `-Expect` refuses), else `-Expect`, else the server's pubspec for an exe from this repository's build. `package-windows.ps1` takes it from the pubspec. Without one, nothing is installed, registered or reported current, and `package-windows.ps1` builds no zip.
+  - **Starting the server.** A server executable is started (probed) only after checking from its bytes that it is a program image for this machine (PE32+, AMD64 or ARM64, not a DLL), and only through one launcher that sets the error mode so Windows shows no dialog.
+  - **Registration** never points at an exe that failed its probe or hash check, or at a file another program put at the copy's name. The exe is registered in place only with `-NoCopy` (after the same probe) or when there is no `%LOCALAPPDATA%`.
+  - **Claude desktop's config** is published over the bytes it read, and checked after publication for the new file's identity and bytes. The replaced bytes are kept as a `.displaced` file, deleted only when they equal the config as read just before the replace; otherwise a competing save is merged in a second round, unless it changed the `noted` entry, which is reported as a conflict and never merged over. A linked config is not replaced; the entry is printed.
+  - **Check.** `register-mcp.ps1 -CheckInstalled` says whether the installed copy answers with the expected version and, when a package copy is found, has its bytes.
+  - This replaces 0133's "refreshed only when no process holds it … a held copy is kept". The only working copy is still never deleted.
+- **Rationale:** Claude sessions keep the server running, so a held copy was never refreshed and a release needed every session closed.
+- **Alternatives considered:** versioned folders behind a stable launcher (a new executable that proxies every message); a hash-named copy per build, re-registered each time (rewrites both clients' configs on every build); waiting for sessions to end (the problem this solves).
+
+## 0294 — The binder inbox, part 1: the Inbox page, File to page… and Dismiss
+- **Date:** 2026-12-18
+- **Status:** Active (the build team (PM), from the reviewed note `2026-12-17-01-t4-inbox-part1`, built in run 2026-12-18-01, task 5). Builds part of 0279; amends 0201 and 0255 (the steward inbox box's entries are listed on the Inbox page; Binder settings keeps the setup and Open the Inbox)
+- **Decision:**
+  - **Built:** the read-only Inbox page with its sidebar row and count; Create Inbox.md, and "Use Inbox.md as the inbox", which adopts a file without the header line, records that in `inboxState` and leaves the file unchanged; File to page… and Dismiss for entries of the binder's main `Inbox.md`; the steward inbox box's open entries listed on the Inbox page.
+  - An `Inbox.md` over 16 MB, or not UTF-8, shows a notice and no entries; an oversized or malformed entry shows as plain text.
+  - **Not built yet:** `Inbox.md` copies and their merge, Noted's own appends, every steward and MCP `Inbox.md` operation (`read_inbox` stays box-only), and 0279's 30-day removal: `Inbox.md` keeps every entry. Pull-only devices have no `Inbox.md`.
+  - After its one exclusive create, Noted never writes, appends to or deletes `Inbox.md`. Filed and dismissed state is the binder file's `inboxState`, written only on the user's click, through publish-if-unchanged, and never after the notebook is closed. No record is the only copy of anything: losing one only reopens an entry.
+  - Filed and dismissed entries are hidden, with an "n filed · m dismissed" total. An entry whose filed box can't be judged now (busy, not downloaded, or a box type its page, an ancestor or the binder disallows) counts as filed; a box of a disallowed type is never decoded. A read that can't finish is retried, never cached as a verdict.
+  - A restriction that arrives while File waits for the folder lock is honoured: the page's, its ancestors' and the binder's allowed types are checked again inside the lock, immediately before the write.
+  - **Zip (amends 0201):** the binder file and its copies are shared and opened without their top-level `inboxState`, every other byte kept. `Inbox.md` is not in a share (0201's "other files").
+- **Rationale:** the inbox lands without the copy and cleanup machinery whose races kept the full design from merging; showing an entry when unsure means a lost record never hides one.
+- **Alternatives considered:** merging the full branch `run/t5a-inbox` (open review findings over three runs); keeping the steward inbox box as the only inbox.
+
+## 0295 — Secure copy: nothing of it outlives the editor
+- **Date:** 2026-12-18
+- **Status:** Active (the build team (PM), from the reviewed note `2026-12-18-01-t2-secure-copy-lifetime`, run 2026-12-18-01, task 2). Refines 0247; extends 0289
+- **Decision:**
+  - Each unlocked editor of an encrypted box is one generation, ended by its lock, Lock all, auto-lock, quit, the app going to the background, dispose, or its body being replaced by sync or reload. Ending it cancels its waiting copies, revokes its Cuts, closes its dialogs and stops its private images; nothing of its plaintext is held by pending work afterwards.
+  - A copy's text is sent to the platform in one synchronous step and its encoded bytes zeroed. Whether the clipboard still holds Noted's copy is checked natively (Windows and macOS: sequence number or change count and a digest of the text; iOS: change count; Android: the clip's label and time); Dart never reads the clipboard's text back. A check that can't read the clipboard is retried, never taken as "not ours".
+  - A box's own Lock clears that box's copy, matched by page and box id, never another box's.
+  - **Cut** deletes only what the copy holds, on the current document: it is refused for a selection holding an image or other node without text, an equation, a mention or a link ("Only text can be cut from an encrypted box"; a Copy of such a selection copies its text only), and deletes nothing if the editor changed, the box's data was replaced or the copy failed.
+  - Copy and Cut of text holding U+0000 or a lone surrogate are refused ("This text can’t be copied from an encrypted box"), on every platform.
+  - A private image is decoded step by step, checking ownership after each step, and is cleared before the next frame on lock.
+- **Rationale:** the clipboard queue, platform calls, ownership checks, image decodes and dialogs could hold plaintext, or act on a replaced document, after the box locked.
+- **Alternatives considered:** checking ownership by reading the clipboard from Dart (brings the plaintext back into Dart); refusing Copy as well as Cut for mixed selections.
 
 ---
 
