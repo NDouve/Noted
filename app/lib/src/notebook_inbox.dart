@@ -1150,21 +1150,32 @@ extension NotebookInbox on Notebook {
     }
     await _inboxSeam('create-published');
     // 5. The state write follows a published file only: another writer's file
-    // that won, headed or not, is shown as it is.
-    if (published) {
-      requireAllowed();
-      await _inboxStateWrite(
-        binderPath,
-        (st) => st.copyWith(
-          created: st.created ?? _inboxNowIso(),
-          identifiedAt: st.identifiedAt ?? _inboxNowIso(),
-          identifiedBy: st.identifiedBy ?? 'header',
-        ),
-        expect: check,
-        stillAllowed: allowed,
-      );
+    // that won, headed or not, is shown as it is. Access lost after the publish
+    // (the binder removed, the notebook disposed, the folder released) skips the
+    // write and says nothing: the file is published, its header identifies it
+    // (0294), and the next read shows it.
+    if (published && allowed()) {
+      try {
+        await _inboxStateWrite(
+          binderPath,
+          (st) => st.copyWith(
+            created: st.created ?? _inboxNowIso(),
+            identifiedAt: st.identifiedAt ?? _inboxNowIso(),
+            identifiedBy: st.identifiedBy ?? 'header',
+          ),
+          expect: check,
+          stillAllowed: allowed,
+        );
+      } on NotebookException catch (e) {
+        if (e.message != inboxUnavailableText || allowed()) rethrow;
+      }
     }
-    await _inboxRefreshJob(binderPath, id);
+    // The refresh that ends the job is quiet too when access was lost.
+    try {
+      await _inboxRefreshJob(binderPath, id);
+    } on NotebookException {
+      if (allowed()) rethrow;
+    }
   }
 
   /// "Use Inbox.md as the inbox": the user adopts a headerless file. One state
