@@ -70,6 +70,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/recovery_store.dart::RecoveryStore._listOnce::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._migrate::readAsBytes': (count: 4, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._peek::readAsString': (count: 1, reason: _appState),
+  'app/lib/src/recovery_store.dart::RecoveryStore.asideLeftovers::readAsString': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._rekeyPass::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._rekeyPass::readAsString': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._removeLeftovers::readAsBytes': (count: 1, reason: _appState),

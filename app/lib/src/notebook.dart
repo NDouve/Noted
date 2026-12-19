@@ -11149,19 +11149,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Whether a page file in [dir] may still be the page [id] under another name
   // (a sync rename or a copy-shaped name, 0215): any `.canvas` file holding the
-  // id, or one that can't be read, counts, as does a folder that can't be
-  // listed. Synchronous: asked just before an unlink.
+  // id, or one that can't be read or isn't downloaded (0190), counts, as does
+  // a folder that can't be listed. Synchronous: asked just before an unlink.
   static bool _pageSurvivesSync(Directory dir, String id) {
     try {
       for (final f in dir.listSync(followLinks: false)) {
         final name = f.path.substring(f.path.lastIndexOf(Platform.pathSeparator) + 1);
         if (!name.contains('.canvas')) continue;
         if (f is! File) return true;
-        try {
-          if (f.readAsStringSync().contains(id)) return true;
-        } on Object {
-          return true;
-        }
+        final r = readStoredSync(f.path);
+        if (r is! StoredBytes || utf8.decode(r.bytes, allowMalformed: true).contains(id)) return true;
       }
       return false;
     } on Object {
@@ -11169,11 +11166,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // Whether [file] holds exactly [bytes] now. Synchronous; an unreadable or
-  // missing file is not the same.
+  // Whether [file] holds exactly [bytes] now. Synchronous; an unreadable,
+  // missing or not downloaded file (0190) is not the same.
   static bool _sameBytesSync(File file, List<int> bytes) {
     try {
-      final now = file.readAsBytesSync();
+      final r = readStoredSync(file.path);
+      if (r is! StoredBytes) return false;
+      final now = r.bytes;
       if (now.length != bytes.length) return false;
       for (var i = 0; i < now.length; i++) {
         if (now[i] != bytes[i]) return false;

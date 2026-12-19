@@ -367,6 +367,40 @@ void main() {
       expect(Directory(first).existsSync(), isFalse);
     });
 
+    // Run 2026-12-19-02, task 1 (run-diff-11 R-5): claims have owners.
+    test('R-5: a name another owner claims is taken: the open lands in " (2)", and the other claim outlives it', () async {
+      final nb = await started();
+      final first = '${parent.path}${sep}Shared';
+      final other = nb.binderZipClaim(first)!; // New binder, or another open, holds it
+      final r = await opener(nb, standardZip()).run();
+      expect(r.path, '$first (2)');
+      expect(Directory(first).existsSync(), isFalse, reason: 'nothing moved into the claimed name');
+      expect(nb.binderZipClaim(first), isNull, reason: 'the other owner still holds it');
+      final own = nb.claimFolderForPull(r.path!);
+      expect(own, isNotNull, reason: 'the open released its own claim');
+      own!.release();
+      other.release();
+      final after = nb.claimFolderForPull(first);
+      expect(after, isNotNull);
+      after!.release();
+    });
+
+    test('R-5: a rename that fails releases only the open\'s own claim', () async {
+      final nb = await started();
+      final first = '${parent.path}${sep}Shared';
+      final second = '$first (2)';
+      final other = nb.binderZipClaim(first)!;
+      await expectLater(
+        opener(nb, standardZip(), mover: (from, to, {beforeOsCall}) async => throw const FileSystemException('rename failed')).run(),
+        throwsA(anything),
+      );
+      expect(nb.binderZipClaim(first), isNull, reason: 'the other owner still holds it');
+      final own = nb.claimFolderForPull(second);
+      expect(own, isNotNull, reason: 'the open\'s claim on " (2)" was released');
+      own!.release();
+      other.release();
+    });
+
     test('a title with a device name, _vti_ or .assets (the zip\'s own name is dotted, so skipped) is made usable by the name rules', () async {
       final nb = await started();
       var n = 0;
