@@ -954,6 +954,14 @@ extension NotebookInbox on Notebook {
     return _inboxSerial(binderPath, (id) => _inboxCreateJob(binderPath, id, check, section));
   }
 
+  // Whether the file at [path] holds exactly [want], by the routed read. Called
+  // only after the caller found a downloaded regular file of exactly that length
+  // (the routed read has no length bound).
+  bool _headerStillThere(String path, List<int> want) {
+    final r = _readSync(path);
+    return r is StoredBytes && _sameBytes(r.bytes, want);
+  }
+
   Future<void> _inboxCreateJob(
     String binderPath,
     String id,
@@ -1089,17 +1097,20 @@ extension NotebookInbox on Notebook {
             path,
             expect: check,
             beforeOsCall: () {
-              if (FileSystemEntity.typeSync(tmp.path, followLinks: false) ==
-                  FileSystemEntityType.notFound) {
+              final type = FileSystemEntity.typeSync(tmp.path, followLinks: false);
+              if (type == FileSystemEntityType.notFound) {
                 throw FileSystemException('The temp is gone', tmp.path);
               }
-              final r = _readSync(tmp.path);
+              // Nothing is read unless the temp is still a regular file (a link
+              // or a directory is never followed or opened), downloaded and of
+              // exactly the header's length; at most that many bytes are read.
               if (!allowed() ||
+                  type != FileSystemEntityType.file ||
+                  isDataless(tmp.path) ||
+                  hasStub(tmp.path) ||
+                  tmp.lengthSync() != bytes.length ||
                   !BinderStore(Directory(binderPath)).fileHoldsBinderSync(id) ||
-                  FileSystemEntity.typeSync(tmp.path, followLinks: false) !=
-                      FileSystemEntityType.file ||
-                  r is! StoredBytes ||
-                  !_sameBytes(r.bytes, bytes)) {
+                  !_headerStillThere(tmp.path, bytes)) {
                 throw StorageBusy(StorageBusyReason.coordination, [path], 'Create is no longer allowed');
               }
             },

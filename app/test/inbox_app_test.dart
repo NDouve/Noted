@@ -2266,6 +2266,38 @@ void main() {
       expect((await refresh()).canCreate, isTrue, reason: 'the binder is still available: retrying works');
     });
 
+    for (final kind in ['link', 'directory', 'long file']) {
+      test('D-3: the temp is replaced by a $kind before the publish: it is never read, nothing is published', () async {
+        final before = binderFile().readAsBytesSync();
+        final decoy = File('${root.path}${sep}decoy.md')..writeAsBytesSync(inboxNewFileBytes());
+        final seen = <String>[];
+        var made = kind;
+        nb.inboxSeamForTest = (s) {
+          if (s != 'create-temp-written') return;
+          final t = temps().single.path;
+          temps().single.deleteSync();
+          if (kind == 'link') {
+            try {
+              Link(t).createSync(decoy.path);
+            } on FileSystemException {
+              made = 'directory (a link could not be made here)';
+              Directory(t).createSync();
+            }
+          } else if (kind == 'directory') {
+            Directory(t).createSync();
+          } else {
+            File(t).writeAsBytesSync([...inboxNewFileBytes(), ...List.filled(4096, 65)]);
+          }
+          storedReadObserver = seen.add;
+        };
+        expect(await ending(nb.inboxCreateFile(binderPath)), isA<NotebookException>(), reason: made);
+        storedReadObserver = null;
+        expect(seen.where((p) => p.endsWith('.noted-tmp')), isEmpty, reason: 'a nonregular or longer replacement is never read ($made)');
+        expect(inboxFile().existsSync(), isFalse);
+        expect(binderFile().readAsBytesSync(), before);
+      });
+    }
+
     test('the binder is removed after the publish and before the state write: the published file stays, the binder file is unchanged', () async {
       final before = binderFile().readAsBytesSync();
       Future<void>? removing;
