@@ -682,6 +682,59 @@ class RecoveryStore {
   static String _legacyName(String folder, String pageId) =>
       '${_safe(pageId)}-${_fnv('${folder.replaceAll(r'\', '/').toLowerCase()}|$pageId').toRadixString(16)}';
 
+  // The name part of a recovery file: the file name up to its first `.`. Every
+  // form starts with the entry's name (`<name>.entry`, a torn
+  // `<name>.entry.<micros>-<n>.tmp`, a legacy `<name>.canvas.tmp` or `.json.tmp`),
+  // and a page id has no `.` (see [_safe]).
+  static String _nameOf(String path) => path.split(RegExp(r'[\\/]')).last.split('.').first;
+
+  // The page id and entry name of a damaged entry's file stem, `<id>-<hex>` or
+  // `<id>-<hex>_dupN`; null when the stem is not of that form, or the id part
+  // may have been changed by [_safe] (it holds `_`, or has the cut length of 40).
+  static ({String id, String name})? _decodeStem(String stem) {
+    // A kept conflict or recovered copy is its entry's name plus `-conflict-<8 hex>` or `-recovered-<8 hex>`.
+    stem = stem.replaceFirst(RegExp(r'-(conflict|recovered)-[0-9a-f]{8}$'), '');
+    final m = RegExp(r'^(.+)-([0-9a-f]+)(?:_dup\d+)?$').firstMatch(stem);
+    if (m == null) return null;
+    final id = m.group(1)!;
+    if (id.contains('_') || id.length >= 40) return null;
+    return (id: id, name: '$id-${m.group(2)}');
+  }
+
+  /// The recovery files that stand under a set-aside name (an interrupted
+  /// replace or delete whose sweep could not put them back yet), host only. A
+  /// later sweep restores them, so each still names a folder (R-1).
+  Future<List<UnreadablePage>> asideLeftovers() async {
+    final out = <UnreadablePage>[];
+    if (!await directory.exists()) return out;
+    await for (final f in directory.list(followLinks: false)) {
+      if (f is File && (f.path.endsWith(asideSuffix) || f.path.endsWith(verifiedSuffix))) {
+        out.add(UnreadablePage(f.path, 'Recovery file set aside'));
+      }
+    }
+    return out;
+  }
+
+  /// Whether a damaged entry of [damaged] may be one kept for a page in
+  /// [folder] (host only): its file name is `<id>-<hash of folder and id>`,
+  /// in the current or the legacy form. An entry whose name can't be decoded
+  /// matches nothing here; see [damagedNamesUnknown].
+  bool damagedMayHold(String folder, List<UnreadablePage> damaged) {
+    for (final d in damaged) {
+      final n = _decodeStem(_nameOf(d.path));
+      if (n == null) continue;
+      if (n.name == _name(folder, n.id) || n.name == _legacyName(folder, n.id)) return true;
+    }
+    return false;
+  }
+
+  /// Whether the folder of some damaged entry of [damaged] can't be matched by
+  /// name (host only): its name doesn't decode, or on a phone a file the
+  /// re-key pass couldn't read is still there. A new folder name is not given
+  /// while this holds.
+  bool damagedNamesUnknown(List<UnreadablePage> damaged) =>
+      (isMobilePlatform && _unreadStems.isNotEmpty) || damaged.any((d) => _decodeStem(_nameOf(d.path)) == null);
+
   String _path(String stem, String ext) => '${directory.path}${Platform.pathSeparator}$stem.$ext';
 
   // The k-th file an entry of [folder] and [id] may have: the name, then

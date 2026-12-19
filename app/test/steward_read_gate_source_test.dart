@@ -48,6 +48,7 @@ const Map<String, (int, String)> _userPaths = {
   '_savePageAsTemplateNow|_loadPage': (1, 'user saves a template'),
   'saveBinderAsTemplate|_loadPage': (1, 'user saves a template'),
   '_instantiateBinder|sweepLeftovers': (1, 'user creates a binder'),
+  '_requireOwnBinder|_binderStore.read': (1, 'user creates a binder from a template'),
   '_openBinder|sweepLeftovers': (2, 'user opens a binder'),
   '_listCopiesLockedInner|sweepLeftovers': (1, 'user lists binder copies'),
   'putBackBinderCopy|readAsBytes': (1, 'user restores a binder copy'),

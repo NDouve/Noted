@@ -311,6 +311,144 @@ void main() {
   });
 
   group('the rename', () {
+    test('DR R-3: an entry kept under an absent folder reserves its name: the open lands in " (2)", and a restart replays nothing into it', () async {
+      final nb = await started();
+      final absent = '${parent.path}${sep}Shared';
+      final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Waits', order: 0));
+      await nb.recoveryStoreForTest!.write(folder: absent, page: stray, baseText: null, time: DateTime.now());
+      await nb.recoverNowForTest();
+      final r = await opener(nb, standardZip()).run();
+      expect(r.path, '${parent.path}${sep}Shared (2)');
+      expect(Directory(absent).existsSync(), isFalse, reason: 'the reserved name is not made');
+      await nb.flush();
+      nb.dispose();
+      opened.remove(nb);
+      final again = await started();
+      await again.recoverNowForTest();
+      expect(Directory(absent).existsSync(), isFalse, reason: 'nothing replays into the absent folder');
+      expect(again.binders.map((b) => b.path), contains('${parent.path}${sep}Shared (2)'));
+    });
+
+    test('R-8: an entry that is damaged for the moment, under an absent folder, reserves its name by its file name', () async {
+      final nb = await started();
+      final absent = '${parent.path}${sep}Shared';
+      final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Waits', order: 0));
+      final rec = nb.recoveryStoreForTest!;
+      final e = await rec.write(folder: absent, page: stray, baseText: null, time: DateTime.now());
+      final good = e.file.readAsStringSync();
+      e.file.writeAsStringSync('{ not an entry');
+      final r = await opener(nb, standardZip()).run();
+      expect(r.path, '${parent.path}${sep}Shared (2)');
+      e.file.writeAsStringSync(good);
+      await nb.recoverNowForTest();
+      expect(Directory(absent).existsSync(), isFalse, reason: 'nothing lands in the absent folder');
+      expect(e.file.existsSync(), isTrue, reason: 'the kept entry stays');
+    });
+
+    test('R-11: a name reserved inside the native move (after the first check) is skipped: the open lands in " (2)"', () async {
+      final nb = await started();
+      final first = '${parent.path}${sep}Shared';
+      var done = false;
+      final r = await opener(
+        nb,
+        standardZip(),
+        mover: (from, to, {beforeOsCall}) async {
+          if (!done) {
+            done = true;
+            // Reserved after the opener's own check: an entry kept under the absent folder.
+            final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Waits', order: 0));
+            await nb.recoveryStoreForTest!.write(folder: first, page: stray, baseText: null, time: DateTime.now());
+            await nb.recoverNowForTest();
+          }
+          return moveExclusive(from, to, beforeOsCall: beforeOsCall);
+        },
+      ).run();
+      expect(r.path, '$first (2)');
+      expect(Directory(first).existsSync(), isFalse);
+    });
+
+    test('a title with a device name, _vti_ or .assets (the zip\'s own name is dotted, so skipped) is made usable by the name rules', () async {
+      final nb = await started();
+      var n = 0;
+      for (final (title, want) in [('CON', 'CON_'), ('a_vti_b', 'a_vti-b'), ('x.assets', 'x_assets')]) {
+        final id = (++n).toRadixString(16).padLeft(16, '0');
+        final zip = zipOf([
+          CraftedEntry('noted-binder.json', binderJson(id: id, title: title)),
+          CraftedEntry('$_pageA.canvas', pageText(_pageA, title: 'First', ai: AiAccess.open)),
+        ], name: '.skipped$n.zip');
+        final r = await opener(nb, zip).run();
+        expect(r.path, '${parent.path}$sep$want', reason: title);
+      }
+    });
+
+    test('B2a. a binder file of another id put in place between the rename and the add is refused, and nothing is listed', () async {
+      final nb = await started();
+      final folder = '${parent.path}${sep}Shared';
+      final foreign = binderJson(id: 'ffffffffffffffff', title: 'Foreign');
+      final e = await opener(
+        nb,
+        standardZip(),
+        afterRename: (f) async => File('$f$sep$binderFileName').writeAsStringSync(foreign),
+      ).run().then<Object>((_) => fail('opened'), onError: (Object e) => e);
+      expect((e as BinderZipException).message, contains('left in'));
+      expect(nb.binders, isEmpty);
+      expect(File('$folder$sep$binderFileName').readAsStringSync(), foreign, reason: 'the foreign file is left');
+    });
+
+    test('B2b. a binder file deleted between the rename and the add is not made again with a new id', () async {
+      final nb = await started();
+      final folder = '${parent.path}${sep}Shared';
+      final e = await opener(
+        nb,
+        standardZip(),
+        afterRename: (f) async => File('$f$sep$binderFileName').deleteSync(),
+      ).run().then<Object>((_) => fail('opened'), onError: (Object e) => e);
+      expect(e, isA<BinderZipException>());
+      expect(nb.binders, isEmpty);
+      expect(File('$folder$sep$binderFileName').existsSync(), isFalse, reason: 'no new binder file');
+    });
+
+    test('R-3. a different binder that discovery lists while the move is still returning is not taken for the opened one', () async {
+      final nb = await started();
+      final def = Directory(nb.defaultBinderFolderPath)..createSync(recursive: true);
+      final foreign = binderJson(id: 'ffffffffffffffff', title: 'Foreign');
+      final e = await opener(
+        nb,
+        standardZip(),
+        into: def.path,
+        mover: (from, to, {beforeOsCall}) async {
+          final o = await moveExclusive(from, to, beforeOsCall: beforeOsCall);
+          if (o == MoveOutcome.moved) {
+            File('$to$sep$binderFileName').writeAsStringSync(foreign);
+            await nb.discoverBinders();
+          }
+          return o;
+        },
+      ).run().then<Object>((_) => fail('opened'), onError: (Object e) => e);
+      expect(e, isA<BinderZipException>());
+      expect(nb.binders, isEmpty, reason: 'the replacement was not listed');
+      expect(File('${def.path}${sep}Shared$sep$binderFileName').readAsStringSync(), foreign);
+    });
+
+    test('N7. the recovery listing runs once for an open, however many names are taken', () async {
+      final nb = await started();
+      Directory('${parent.path}${sep}Shared').createSync();
+      Directory('${parent.path}${sep}Shared (2)').createSync();
+      var lists = 0;
+      nb.recoveryStoreForTest!.hook = (point) async {
+        if (point == 'list') lists++;
+      };
+      var atRename = -1;
+      final r = await opener(
+        nb,
+        standardZip(),
+        afterExtract: (_) async => lists = 0,
+        afterRename: (_) async => atRename = lists,
+      ).run();
+      expect(r.path, '${parent.path}${sep}Shared (3)');
+      expect(atRename, 1);
+    });
+
     test('taken names give " (2)", then " (3)"', () async {
       final nb = await started();
       Directory('${parent.path}${sep}Shared').createSync();

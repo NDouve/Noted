@@ -16,6 +16,7 @@ import 'package:flutter/foundation.dart';
 import 'package:noted_core/noted_core.dart';
 
 import '../attachment_copy.dart' show removeFolderCoordinated;
+import '../binder_folder_name.dart';
 import '../export/export_targets.dart';
 import '../notebook.dart';
 import 'binder_set.dart';
@@ -33,6 +34,12 @@ Future<MoveOutcome> _move(String from, String to, {void Function()? beforeOsCall
 
 class _ReadBackFailed implements Exception {
   const _ReadBackFailed();
+}
+
+// The name became reserved (S8) between the check and the OS call: the
+// attempt is refused as a taken name.
+class _NameReserved implements Exception {
+  const _NameReserved();
 }
 
 /// How an open ended: the notice, and the binder's folder when it was added.
@@ -148,7 +155,12 @@ class BinderZipOpen {
     bytes = binderBytesWithoutProposals(bytes) ?? (throw zipRefused("its binder file can't be read"));
 
     final zipStem = _stem(zip);
-    final name = binderZipFolderName([?plan.top, zipStem, binderFolderName(plan.title)]);
+    // Each candidate goes through the folder-name rules, with room for ` (99)`
+    // under the 64 characters; a dotted candidate is still skipped.
+    final name = binderZipFolderName([
+      for (final c in [?plan.top, zipStem, plan.title])
+        if (!c.trim().startsWith('.')) ?binderFolderNameForTitle(c, maxUnits: 64 - 5),
+    ]);
     final parentPath = Directory(parent).absolute.path;
     final stagingPrefix = '.$name.noted-open-';
     final estimate = '$parentPath$_sep$stagingPrefix${'x' * createTempSuffixLength}';
@@ -235,52 +247,112 @@ class BinderZipOpen {
   // free; a busy rename is tried again for [busyFor]. Just before the OS call
   // the binder file is read back once more (Z1; on Apple after the move's walk).
   Future<String> _rename(String staging, String parent, String name, ContentIdentity written, String id) async {
-    void check() {
-      if (!_readBackSync(staging, written, id)) throw const _ReadBackFailed();
+    // C2a, once: the recovery folder is listed fresh; each name is then tested in memory and on disk.
+    try {
+      await notebook.prepareFolderNames();
+    } on NotebookException catch (e) {
+      throw folderNotMade(e.message.replaceAll(RegExp(r'\.$'), ''));
     }
-
     for (var n = 1; n <= 99; n++) {
       final to = '$parent$_sep${n == 1 ? name : '$name ($n)'}';
-      final clock = Stopwatch()..start();
-      while (true) {
-        final MoveOutcome r;
-        try {
-          r = await mover(staging, to, beforeOsCall: check);
-        } on _ReadBackFailed {
-          throw zipRefused('its binder file changed while it was opened');
-        } on FileSystemException catch (e) {
-          debugPrint('Renaming the staging folder failed: $e');
-          throw folderNotMade("it couldn't be renamed");
+      // S8: a name another folder is named for, or an entry is kept under, is
+      // skipped; the same test runs again beside the read-back.
+      final bool reserved;
+      try {
+        reserved = await notebook.folderNameReserved(to);
+      } on NotebookException catch (e) {
+        throw folderNotMade(e.message.replaceAll(RegExp(r'\.$'), ''));
+      }
+      if (reserved) continue;
+      // The move may wrap what the check throws (a native move turns it into a
+      // FileSystemException): the flags say which refusal it was (R-11).
+      var readBackFailed = false;
+      var nameReserved = false;
+      void check() {
+        if (!_readBackSync(staging, written, id)) {
+          readBackFailed = true;
+          throw const _ReadBackFailed();
         }
-        switch (r) {
-          case MoveOutcome.moved:
-            return to;
-          case MoveOutcome.targetExists:
-            break;
-          case MoveOutcome.busy:
-            if (clock.elapsed < busyFor) {
-              await Future<void>.delayed(busyStep);
-              continue;
+        if (notebook.folderNameReservedNow(to, ignoreClaim: true)) {
+          nameReserved = true;
+          throw const _NameReserved();
+        }
+      }
+
+      // The destination is claimed before the move, so discovery can't list what
+      // lands there before this open adds it; released unless the move happened.
+      final release = notebook.binderZipClaim(to);
+      var moved = false;
+      try {
+        final clock = Stopwatch()..start();
+        while (true) {
+          MoveOutcome r;
+          try {
+            r = await mover(staging, to, beforeOsCall: check);
+          } on _NameReserved {
+            r = MoveOutcome.targetExists;
+          } on _ReadBackFailed {
+            throw zipRefused('its binder file changed while it was opened');
+          } on FileSystemException catch (e) {
+            if (readBackFailed) throw zipRefused('its binder file changed while it was opened');
+            if (nameReserved) {
+              r = MoveOutcome.targetExists;
+            } else {
+              debugPrint('Renaming the staging folder failed: $e');
+              throw folderNotMade("it couldn't be renamed");
             }
-            throw folderNotMade('the folder is busy');
-          case MoveOutcome.cannotRename:
-            throw folderNotMade("the folder can't be renamed there");
+          }
+          switch (r) {
+            case MoveOutcome.moved:
+              moved = true;
+              _claimRelease = release;
+              return to;
+            case MoveOutcome.targetExists:
+              break;
+            case MoveOutcome.busy:
+              if (clock.elapsed < busyFor) {
+                await Future<void>.delayed(busyStep);
+                continue;
+              }
+              throw folderNotMade('the folder is busy');
+            case MoveOutcome.cannotRename:
+              throw folderNotMade("the folder can't be renamed there");
+          }
+          break;
         }
-        break;
+      } finally {
+        if (!moved) release();
       }
     }
     throw folderNotMade('every name for it is taken');
   }
 
-  // Step 7: the add, with the Guarded backstop.
+  // The claim on the destination, taken before the move and kept from the
+  // rename to the end of the add.
+  void Function()? _claimRelease;
+
+  // Step 7: the add, with the Guarded backstop. The folder stays claimed from
+  // before the move to the add, which lists it only while it still holds this
+  // binder's id (J2): a binder file replaced or removed since is refused and
+  // left as it is.
   Future<BinderZipOpened> _add(String folder, BinderZipPlan plan, bool patched, List<String> leftOut) async {
+    final release = _claimRelease ?? notebook.binderZipClaim(folder);
+    _claimRelease = null;
+    try {
+      return await _addClaimed(folder, plan, patched, leftOut);
+    } finally {
+      release();
+    }
+  }
+
+  Future<BinderZipOpened> _addClaimed(String folder, BinderZipPlan plan, bool patched, List<String> leftOut) async {
     await afterRename?.call(folder);
     await notebook.binderZipFolderMade(folder);
     await beforeAdd?.call(folder);
     final BinderSection section;
     final bool added;
     try {
-      final r = await notebook.addBinderChecked(folder);
+      final r = await notebook.binderZipAdd(folder, plan.binderId);
       section = r.section;
       added = r.added;
     } on NotebookException catch (e) {

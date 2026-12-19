@@ -685,11 +685,24 @@ class BinderStore {
   /// [beforePublish] is a test seam, run after the temporary file is written.
   /// [expect] is the caller's coordination check (t2c): a no is a [StorageBusy]
   /// with nothing published.
-  Future<BinderCreated> create(Binder binder, {void Function()? beforePublish, CoordinationCheck? expect}) async {
+  ///
+  /// With [createFolder] false (host only) a missing folder is never made: it
+  /// throws a [FileSystemException], so a folder that vanished is not re-made.
+  Future<BinderCreated> create(
+    Binder binder, {
+    void Function()? beforePublish,
+    CoordinationCheck? expect,
+    bool createFolder = true,
+  }) async {
     if (await file.exists() || isDataless(file.path)) return BinderCreated.exists;
+    if (!createFolder && !await directory.exists()) {
+      throw FileSystemException('The folder is missing', directory.path);
+    }
     // One coordinated write on the folder that holds it (N4): a refusal is a
     // StorageBusy with nothing made, never a failure to fall back from.
     if (!await directory.exists()) {
+      // Never reached with createFolder false: a folder that went in between is missing.
+      if (!createFolder) throw FileSystemException('The folder is missing', directory.path);
       await coordinated(
         CoordinatedWrite([CoordinationIntent(folderOf(directory.path), CoordinationKind.write)]),
         () async {
