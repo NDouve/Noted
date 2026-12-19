@@ -689,15 +689,19 @@ class RecoveryStore {
   static String _nameOf(String path) => path.split(RegExp(r'[\\/]')).last.split('.').first;
 
   // The page id and entry name of a damaged entry's file stem, `<id>-<hex>` or
-  // `<id>-<hex>_dupN`; null when the stem is not of that form, or the id part
-  // may have been changed by [_safe] (it holds `_`, or has the cut length of 40).
+  // `<id>-<hex>_dupN`; null when the stem is not of that form. The id part is
+  // taken as written (0124: an entry that can't be verified holds), `_` and
+  // a length of 40 included. A stem not of this form is never the name
+  // [_checkIdentity] wants, so that entry is never replayed. When [_safe]
+  // changed the id (a character outside `[A-Za-z0-9_-]`, or longer than 40;
+  // never an id Noted makes), the real id is unknown and no folder's hash
+  // can be checked.
   static ({String id, String name})? _decodeStem(String stem) {
     // A kept conflict or recovered copy is its entry's name plus `-conflict-<8 hex>` or `-recovered-<8 hex>`.
     stem = stem.replaceFirst(RegExp(r'-(conflict|recovered)-[0-9a-f]{8}$'), '');
     final m = RegExp(r'^(.+)-([0-9a-f]+)(?:_dup\d+)?$').firstMatch(stem);
     if (m == null) return null;
     final id = m.group(1)!;
-    if (id.contains('_') || id.length >= 40) return null;
     return (id: id, name: '$id-${m.group(2)}');
   }
 
@@ -741,8 +745,8 @@ class RecoveryStore {
   /// [folder] (host only): its file name is `<id>-<hash of folder and id>`,
   /// in the current or the legacy form, or a set-aside file or kept copy
   /// stores [folder] or a folder inside it (see [asideLeftovers]). An entry
-  /// whose name can't be decoded and whose content can't be read matches
-  /// nothing here: it is never offered, so it can't reach a new folder.
+  /// whose name is not an entry name and whose content can't be read matches
+  /// nothing here: it is never replayed, so it can't reach a new folder.
   bool damagedMayHold(String folder, List<UnreadablePage> damaged) {
     // Case folded, as the other reservations are (a case-insensitive volume).
     final k = _locKey(folder).toLowerCase();

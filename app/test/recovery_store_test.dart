@@ -2143,6 +2143,36 @@ void main() {
       expect(s.damagedMayHold('${docs.path}/Noted/binders/Other', asides), isFalse);
     });
   });
+
+  // Folder names Part A (0124): a damaged entry whose page id holds `_` or is
+  // 40 characters long still reserves the folder its name hashes.
+  group('damagedMayHold: an id with `_` or of 40 characters', () {
+    for (final id in ['p_1', 'a' * 40]) {
+      test('a torn entry of page "${id.length > 8 ? '${id.substring(0, 4)}... (${id.length})' : id}" reserves its folder, and only it', () async {
+        final work = '${root.path}/Work';
+        final e = await store().write(folder: work, page: _page(id, 'kept'), baseText: null, time: t);
+        e.file.writeAsStringSync('{ torn');
+        final s = store();
+        final l = await s.list();
+        expect(l.damaged, hasLength(1));
+        expect(s.damagedMayHold(work, l.damaged), isTrue);
+        expect(s.damagedMayHold('${root.path}/Other', l.damaged), isFalse);
+      });
+    }
+
+    // Control: a readable entry under a name that is not its entry name is
+    // never offered or replayed, so it reserves nothing and lands nowhere.
+    test('a readable entry under a name that is not an entry name is damaged, never offered', () async {
+      final work = '${root.path}/Work';
+      final e = await store().write(folder: work, page: _page('p1', 'kept'), baseText: null, time: t);
+      e.file.renameSync('${dir.path}/notanentry.entry');
+      final s = store();
+      final l = await s.list();
+      expect(l.entries, isEmpty);
+      expect(l.damaged, hasLength(1));
+      expect(s.damagedMayHold('${root.path}/Other', l.damaged), isFalse);
+    });
+  });
 }
 
 class _Busy implements StorageCoordinator {

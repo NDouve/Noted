@@ -1263,6 +1263,51 @@ class _Run {
     // A merged copy's page is deleted inside the window and the app ends (own
     // generator, after the others).
     if (_mrng.nextInt(100) < 20) await _deletedCopyStep(n);
+    // A New binder fails after its folder was made, its first name sometimes
+    // taken by a folder that appears first (own generator, after the others).
+    if (_clrng.nextInt(100) < 15) await _failedCreateStep(n);
+  }
+
+  /// The step `create:failedAfterMade` after step [n] (folder names Part A): New
+  /// binder makes its folder in the built-in binder folder and fails right
+  /// after. Its claim is held while it runs and released after; the empty
+  /// folder it made is removed; a folder that took the first name first is
+  /// left (and removed by the step). Nothing is listed or written.
+  Future<void> _failedCreateStep(int n) async {
+    if (pullOnly) return; // nothing is made in a read-only root
+    final taken = _clrng.nextBool();
+    Directory? first;
+    final made = <String>[];
+    trace.add('  (step $n: a New binder fails after its folder is made${taken ? ', its first name taken' : ''})');
+    if (taken) {
+      nb.beforeCreateFolder = (p) async {
+        first ??= Directory(p)..createSync();
+      };
+    }
+    nb.binderHook = (point, p) async {
+      if (point != 'made') return;
+      made.add(p);
+      expect(nb.liveClaimsForTest, 1, reason: 'seed $seed, step $n: the creation holds its claim');
+      throw FileSystemException('injected after the folder was made', p);
+    };
+    Object? failed;
+    try {
+      await nb.createBinder();
+    } on Object catch (e) {
+      failed = e;
+    } finally {
+      nb.binderHook = null;
+      nb.beforeCreateFolder = null;
+    }
+    expect(failed, isNotNull, reason: 'seed $seed, step $n: the creation failed');
+    expect(made, hasLength(1), reason: 'seed $seed, step $n');
+    expect(Directory(made.single).existsSync(), isFalse, reason: 'seed $seed, step $n: the empty folder it made is removed');
+    expect(nb.liveClaimsForTest, 0, reason: 'seed $seed, step $n: the claim is released');
+    if (first != null) {
+      expect(_norm(made.single), isNot(_norm(first!.path)), reason: 'seed $seed, step $n: a taken name is the next number');
+      first!.deleteSync();
+    }
+    kinds.add(taken ? 'create:failedAfterMadeNameTaken' : 'create:failedAfterMade');    await verify('step $n (failed New binder)');
   }
 
   /// The step `merge:originalHoldsOtherPage` after step [n] (run 2026-12-04-01,
@@ -4577,6 +4622,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
   late final Random _xrng = Random(seed * 53 + 29); // the scripted move and delete kinds (_xStep)
   late final Random _wrng = Random(seed * 79 + 31); // which copies meet an original that holds another page (_swappedOriginalStep)
   late final Random _mrng = Random(seed * 67 + 43); // which merged copies are followed by a delete and the end of the app (_deletedCopyStep)
+  late final Random _clrng = Random(seed * 83 + 37); // when New binder fails after its folder was made (_failedCreateStep)
   final Set<(String, String)> _extra = {}; // other names the scripted kinds leave in a place (place, name)
   int _xCounter = 0;
   int _binderStepCount = 0;
@@ -5373,6 +5419,8 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
       await _verifyDisk(where);
       await _verifyLive(where);
       await _verifyBinders(where, nb);
+      // Folder names Part A: no claim outlives the step that took it.
+      expect(nb.liveClaimsForTest, 0, reason: '$where: a folder-name claim is still held');
       if (fresh) await _verifyFresh(where);
     } on TestFailure catch (e) {
       throw TestFailure('${e.message}${describe()}');
@@ -5527,6 +5575,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     _gone.add(other);
     await other.load();
     await _verifyBinders(where, other);
+    expect(other.liveClaimsForTest, 0, reason: '$where: a fresh notebook holds a folder-name claim');
     try {
       for (final e in model.entries) {
         expect(
@@ -7488,6 +7537,7 @@ const _expectedKinds = {
   'ai:replaceExpectRevisionDuringPublish', 'ai:replaceExpectRevisionWithEdits', 'ai:appendRetriedAfterSaveFail', //
   'drop:sameLengthRewrite', //
   'merge:originalHoldsOtherPage', //
+  'create:failedAfterMade', 'create:failedAfterMadeNameTaken', //
 };
 
 final Set<String> _seen = {};

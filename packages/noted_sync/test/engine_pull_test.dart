@@ -726,6 +726,72 @@ void _cases(RemoteKind kind) {
       expect(h.tree(), ['B1/b.canvas', 'B1/noted-binder.json']);
     });
 
+    // A claiming engine that throws at [step] (the first time), as a kill there.
+    void withClaimsKilledAt(String step) {
+      withClaims();
+      var seen = false;
+      h.engine = h.newEngine(
+        onStep: (s) {
+          if (s == step && !seen) {
+            seen = true;
+            throw Killed(step);
+          }
+        },
+        claimBinderFolder: (path) async {
+          asked.add(path);
+          return (valid: () => true, release: () => released.add(path));
+        },
+      );
+    }
+
+    for (final step in ['repathCopied', 'movingWritten']) {
+      renameTest('a binder renamed on the remote, its repath killed at $step: the claim is released and the next round finishes it, nothing lost', () async {
+        withClaims();
+        seedBinder();
+        await h.round();
+        expect(asked.map(leaf), ['B1']);
+        h.remote.rename('Noted/B1', 'B2');
+        withClaimsKilledAt(step);
+        final r = await h.round();
+        expect(r.error, isA<Killed>());
+        expect(asked.map(leaf), ['B2'], reason: 'the new folder was made under a claim');
+        expect(released, asked, reason: 'released although the round was killed');
+        expect(h.read('B1/b.canvas'), 'B', reason: 'the old copy is still there');
+        withClaims();
+        final again = await h.round();
+        expect(again.error, isNull);
+        expect(asked, isEmpty, reason: 'the folder is tracked now: nothing is claimed or made again');
+        expect(h.tree(), ['B2/b.canvas', 'B2/noted-binder.json']);
+        expect(h.read('B2/b.canvas'), 'B');
+      });
+    }
+
+    test('a journal write that fails after the folder is made: the claim is released, nothing is pulled into it, and the folder is not adopted later', () async {
+      withClaims();
+      seedBinder();
+      final blocker = Directory('${syncJournalFile(h.state).path}.tmp');
+      h.engine = h.newEngine(
+        claimBinderFolder: (path) async {
+          asked.add(path);
+          // Every journal write from here on fails.
+          blocker.createSync(recursive: true);
+          return (valid: () => true, release: () => released.add(path));
+        },
+      );
+      final r = await h.round();
+      expect(r.error, isA<FileSystemException>());
+      expect(released, asked, reason: 'the claim is released');
+      expect(asked.map(leaf), ['B1']);
+      expect(h.tree(), isEmpty, reason: 'nothing pulled into the untracked folder');
+      expect(Directory('${h.work.path}/B1').existsSync(), isTrue, reason: 'the empty folder it made stays');
+      blocker.deleteSync();
+      withClaims();
+      await h.round();
+      expect(h.tree(), isEmpty, reason: 'not adopted: it is not tracked as made by the pull');
+      expect(h.issueText().join('\n'), allOf(contains('"B1"'), contains('move or rename it to sync this binder')));
+      expect(released, asked);
+    });
+
     test('without the callback an existing folder is adopted, as before', () async {
       seedBinder();
       h.write('B1/mine.txt', 'mine');

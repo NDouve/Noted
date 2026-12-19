@@ -5,6 +5,7 @@
 // Opening a binder from a .zip (design t6 §4, §9 "Open", build rules Z1 and
 // Z2), on the real file system and with no injected opener.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -399,6 +400,77 @@ void main() {
       expect(own, isNotNull, reason: 'the open\'s claim on " (2)" was released');
       own!.release();
       other.release();
+    });
+
+    // R-5 with overlapping owners: a failure at extraction, at the rename or at
+    // the registration releases only the open's own claim, and a file a rollback
+    // keeps (another writer changed it) keeps its bytes.
+    test('R-5 overlap: an extraction failure beside another owner\'s claim keeps the changed file and the other claim', () async {
+      final nb = await started();
+      final first = '${parent.path}${sep}Shared';
+      final other = nb.binderZipClaim(first)!;
+      String? staged;
+      await expectLater(
+        opener(nb, standardZip(), afterExtract: (s) async {
+          staged = s;
+          File('$s$sep$_pageA.assets${sep}abc.bin').writeAsStringSync('theirs');
+          throw const FileSystemException('injected extraction failure');
+        }).run(),
+        throwsA(isA<BinderZipException>().having((e) => e.message, 'message', contains('Part of it is left'))),
+      );
+      expect(File('$staged$sep$_pageA.assets${sep}abc.bin').readAsStringSync(), 'theirs', reason: 'the changed file is kept');
+      expect(nb.liveClaimsForTest, 1, reason: 'only the other owner\'s claim is held');
+      expect(nb.binderZipClaim(first), isNull, reason: 'the other owner still holds it');
+      other.release();
+      expect(nb.liveClaimsForTest, 0);
+    });
+
+    test('R-5 overlap: a rename failure releases only its own claim and the rollback keeps the changed file', () async {
+      final nb = await started();
+      final first = '${parent.path}${sep}Shared';
+      final other = nb.binderZipClaim(first)!;
+      String? kept;
+      await expectLater(
+        opener(
+          nb,
+          standardZip(),
+          mover: (from, to, {beforeOsCall}) async => throw const FileSystemException('rename failed'),
+          beforeRollback: (made) async {
+            kept = made.files.firstWhere((f) => f.path.endsWith('abc.bin')).path;
+            File(kept!).writeAsStringSync('theirs');
+          },
+        ).run(),
+        throwsA(isA<BinderZipException>().having((e) => e.message, 'message', contains('Part of it is left'))),
+      );
+      expect(File(kept!).readAsStringSync(), 'theirs', reason: 'the changed file is kept');
+      expect(nb.liveClaimsForTest, 1, reason: 'the open\'s claim on " (2)" is released, the other\'s is not');
+      other.release();
+      expect(nb.liveClaimsForTest, 0);
+    });
+
+    test('R-5 overlap: two opens at once take two names; a registration failure of one leaves its folder and releases only its claim', () async {
+      final nb = await started();
+      final first = '${parent.path}${sep}Shared';
+      final paused = Completer<void>();
+      final resume = Completer<void>();
+      final a = opener(nb, standardZip(), afterRename: (folder) async {
+        expect(folder, first);
+        paused.complete();
+        await resume.future;
+        // Another writer replaces the binder file: the add refuses it.
+        File('$folder$sep$binderFileName').writeAsStringSync(binderJson(id: 'fedcba9876543210', title: 'Theirs'));
+      }).run();
+      await paused.future;
+      expect(nb.liveClaimsForTest, 1, reason: 'open A holds its name through the add');
+      final b = await opener(nb, standardZip()).run();
+      expect(b.path, '$first (2)', reason: 'A\'s claim makes the first name taken');
+      expect(nb.liveClaimsForTest, 1, reason: 'B released its own claim; A\'s is held');
+      resume.complete();
+      await expectLater(a, throwsA(isA<BinderZipException>().having((e) => e.message, 'message', contains("couldn't open it"))));
+      expect(nb.liveClaimsForTest, 0, reason: 'A released its own claim');
+      expect(File('$first$sep$binderFileName').readAsStringSync(), contains('fedcba9876543210'), reason: 'the other writer\'s bytes are kept');
+      expect(File('$first$sep$_pageA.canvas').existsSync(), isTrue, reason: 'A\'s folder is left as it is');
+      expect(nb.binders.map((s) => s.path), ['$first (2)'], reason: 'only B is listed');
     });
 
     test('a title with a device name, _vti_ or .assets (the zip\'s own name is dotted, so skipped) is made usable by the name rules', () async {

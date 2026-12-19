@@ -2763,6 +2763,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // them alone, and only the owner releases one.
   final Map<String, Object> _claims = {};
 
+  /// Test seam: how many folder-name claims are held now.
+  @visibleForTesting
+  int get liveClaimsForTest => _claims.length;
+
   // The claim key of [path]: its [_key], folded to lower case on every
   // platform (a case-insensitive volume can hold only one of two such names).
   static String _claimKey(String path) => _key(_normalizePath(path)).toLowerCase();
