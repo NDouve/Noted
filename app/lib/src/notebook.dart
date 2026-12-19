@@ -9465,7 +9465,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Object _creationFailure(Object e, {String? left}) {
     if (e is NotebookException) return e;
     if (e is StorageBusy) {
-      return NotebookException('Could not create the binder: the folder is busy.${left == null ? ' Try again.' : ' It is left in $left.'}');
+      return NotebookException('Could not create the binder: the folder is busy.${left == null ? '' : ' It is left in $left.'} Try again.');
     }
     if (e is FileSystemException) return NotebookException('Could not create the binder: ${e.message}${left == null ? '' : '. It is left in $left.'}');
     return e;
@@ -9476,10 +9476,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // the place may still be written, without removing anything inside it. A
   // folder whose identity can't be read stays: it may be another actor's
   // empty folder put in its place. Never after the binder file was published.
+  // The checks run inside the removal's grant, immediately before the OS call
+  // (D-5).
   Future<void> _removeEmptyNewFolder(MadeFolder made) async {
     try {
-      if (!made.hasIdentity || !_mayTouch(made.path) || !madeFolderIntact(made)) return;
-      await removeFolderCoordinated(Directory(made.path));
+      await removeMadeFolderIfIntact(made, stillAllowed: () => _mayTouch(made.path));
     } on StorageBusy catch (e) {
       debugPrint('The folder is busy; not removing the empty binder folder: ${e.message}');
     } on FileSystemException catch (e) {
@@ -9614,11 +9615,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // C2a: a fresh listing of the recovery folder, so an entry kept for a folder
   // that is absent reserves its name (0124), as do the folders stored in
-  // set-aside files and kept copies (R-1, R-2). Refuses only when the recovery
-  // lock is not held or the listing fails (an I/O error, 0280): a damaged
-  // entry whose folder can't be told from its name or content can't be
-  // replayed, so it doesn't block New binder. Runs outside the queue; no
-  // session flag is kept.
+  // set-aside files and kept copies (R-1, R-2). Refuses when the recovery
+  // lock is not held, the listing fails (an I/O error, 0280), or, on mobile,
+  // a recovery file can't be read right now (D-8): a malformed entry whose
+  // folder can't be told from its name or content can't be replayed, so it
+  // doesn't block New binder. Runs outside the queue; no session flag is
+  // kept.
   Future<void> _recoveryReadyForNames() async {
     final rec = _recovery;
     if (rec == null) return;
@@ -9637,6 +9639,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     _takeRecoveryListing(listing);
     _recoveryAsides = asides;
+    // A recovery file that can't be read right now may be an old app
+    // container's entry for any folder (mobile, D-8): no name is picked until
+    // it reads. A malformed one is never replayed and doesn't block.
+    if (isMobilePlatform && rec.hasUnavailableFiles) {
+      debugPrint('A recovery file could not be read now; no folder name is picked.');
+      throw const NotebookException(_keptEditsRefusal);
+    }
   }
 
   // What the notebook keeps of a recovery listing (shared with the replay).
@@ -9679,16 +9688,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         try {
           await beforeCreateFolder?.call(path);
           // Exclusive: a name taken since the check above is the next number.
-          final made = await createFolderExclusive(path);
-          if (made == CreateOutcome.exists) {
+          // Its identity is read inside the same coordinated body, right
+          // after the make (D-5), when the file system gives one.
+          final made = await createFolderExclusiveMade(path);
+          if (made.outcome == CreateOutcome.exists) {
             _releaseClaim(path, owner);
             continue;
           }
-          if (made == CreateOutcome.busy) {
+          if (made.outcome == CreateOutcome.busy) {
             throw const NotebookException('Could not create the binder: the folder is busy. Try again.');
           }
-          // Its identity right after the make, when the file system gives one.
-          folder = madeFolder(path);
+          folder = made.folder!;
           // A bookmark of its own, on record before binders.json lists the binder (R5.3).
           await icloud?.bookmarkCreated(path);
         } on Object {
@@ -9994,6 +10004,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return changed();
       }
       await _binderSeam('opened', path);
+      // The binder file again, after the scan and before anything is recorded
+      // (D-6): a file replaced meanwhile is not listed under the old id. A
+      // found add keeps its reconcile below (a damaged file is listed read-only).
+      final expected = expectId ?? made;
+      if (made != null) {
+        BinderRead? again;
+        try {
+          again = await _lockRunUngated(Directory(path), () => _binderStore(Directory(path)).read());
+        } on FileSystemException {
+          again = null;
+        }
+        if (again is! BinderFound || again.binder.id != expected) {
+          _undoOpen(path);
+          return own ? none() : changed();
+        }
+      }
       _binders[path] = section;
       _stewardCopiesListed(section); // rule 2: a counting copy is merged
       _recordBinderId(path, section.binder);
@@ -10001,8 +10027,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _syncWatchers();
       await _saveSettings();
       await _binderSeam('listed', path);
-      if (!await _reconcileAdded(path, found: found, expectId: expectId)) {
-        return none();
+      if (!await _reconcileAdded(path, found: found || !own, expectId: expected)) {
+        return own ? none() : changed();
       }
       final now = _binders[path];
       if (now != null && now.available && !_isLocked(path)) {
@@ -10213,10 +10239,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   /// Claims [path], a binder folder a sync pull is about to make, for the
-  /// pull (`PullEngine.claimBinderFolder`): null when someone else holds it.
-  /// `valid` says whether the claim is still this one; `release` drops it
-  /// only then.
+  /// pull (`PullEngine.claimBinderFolder`): null when someone else holds it
+  /// or the name is reserved ([folderNameReservedNow]: a listed binder, a
+  /// default folder, a recovery entry's folder). `valid` says whether the
+  /// claim is still this one; `release` drops it only then.
   ({bool Function() valid, void Function() release})? claimFolderForPull(String path) {
+    if (folderNameReservedNow(path)) return null;
     final owner = _claim(path);
     if (owner == null) return null;
     return (valid: () => identical(_claims[_claimKey(path)], owner), release: () => _releaseClaim(path, owner));
@@ -11198,6 +11226,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // The folder's registration as it is now: the rollback below removes only
     // what this check still covers, never under a fresh one (t2c, round 2).
     final folderCheck = captureCoordinationCheck([path]);
+    // With the live check that the place may still be written (D-7): it rides
+    // every page and attachment publication and every rollback mutation below,
+    // so a root that became untested refuses them, and the rollback keeps
+    // what it can't delete and says so.
+    final liveCheck = folderCheck.also(() => _mayTouch(path));
     final dir = Directory(path);
     final binders = BinderStore(dir);
     final raw = template.instantiateBinder();
@@ -11284,7 +11317,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           // Checked again inside the job, and its decision rides with the publish (R-4).
           _assertTested(dir.path);
           await _requireOwnBinder(dir, made.binder.id, path);
-          if (!await pages.saveNew(p, expect: folderCheck)) return false;
+          if (!await pages.saveNew(p, expect: liveCheck)) return false;
           _emitPublished(pages.pathFor(p.id), pageIdentity, () => writePage(p));
           return true;
         });
@@ -11321,7 +11354,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           'the new binder',
           'the template',
           into: c,
-          expect: folderCheck, // the binder's decision, not a fresh one per page (t2c)
+          expect: liveCheck, // the binder's decision, not a fresh one per page (t2c)
           sourceCheck: captureCoordinationCheck([src.path]), // the template folder's own, as its sweep rides it
           createParents: !inNewFolder,
         );
@@ -11346,7 +11379,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final p in written) {
         try {
           final r = await folderLocks.run(pages.directory, () async {
-            final r = await pages.deleteIfUnchanged(p.id, writePage(p), expect: folderCheck);
+            final r = await pages.deleteIfUnchanged(p.id, writePage(p), expect: liveCheck);
             if (r.deleted) _emitDeleted(pages.pathFor(p.id));
             return r;
           });
@@ -11356,7 +11389,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           } else {
             await removeCreated(
               copies[p.id],
-              expect: folderCheck,
+              expect: liveCheck,
               allow: () => !_pageSurvivesSync(dir, p.id) && _sameBytesSync(binders.file, binderBytes),
             );
           }
@@ -11369,7 +11402,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         try {
           // Under the lock, with its report (C).
           final r = await _lockRunUngated(dir, () async {
-            final r = await deleteFileIfUnchanged(binders.file.path, binderBytes, expect: folderCheck);
+            final r = await deleteFileIfUnchanged(binders.file.path, binderBytes, expect: liveCheck);
             if (r.deleted) _emitDeleted(binders.file.path);
             return r;
           });

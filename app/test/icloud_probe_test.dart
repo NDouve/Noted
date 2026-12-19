@@ -337,6 +337,40 @@ void main() {
       });
     }
 
+    // Codex discovery 3 (D-7): a root untested after the template's pages were
+    // written: no template file is copied, and the rollback deletes nothing.
+    test('D-7. a root untested after the pages were written: no attachment is made, the rollback keeps every file and says so', () async {
+      binders.parent.createSync(recursive: true);
+      recordEntry();
+      final f = make();
+      final settings = AppSettings(File('${root.path}/app/settings.json'))..defaultBinderFolder = drive.path;
+      final nb = Notebook(PageStore(pages), buildModules(), bindersFile: binders, settings: settings, icloud: f);
+      notebooks.add(nb);
+      await nb.loadChecked();
+      final src = await nb.addBinder((await Directory('${root.path}/Src').create()).path);
+      await nb.createPage(binderPath: src.path);
+      final template = await nb.saveBinderAsTemplate(src.path, name: 'Tpl');
+      await nb.removeBinder(src.path);
+      final assets = Directory('${nb.appTemplatesDirectory!.path}/${template.id}.assets/${template.pages.first.id}')..createSync(recursive: true);
+      File('${assets.path}/a.bin').writeAsBytesSync([1, 2, 3]);
+      String? made;
+      nb.binderHook = (point, path) async {
+        if (point != 'pages-written') return;
+        made = path;
+        f.onRootWritable!(drive.resolveSymbolicLinksSync(), false);
+      };
+      await expectLater(
+        nb.createBinderFromTemplateInDefault(template),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('left in its folder'))),
+      );
+      final dir = Directory(made!);
+      final names = [for (final e in dir.listSync(recursive: true)) e.path.substring(dir.path.length + 1).replaceAll('\\', '/')];
+      expect(names.where((n) => n.contains('.assets')), isEmpty, reason: 'no attachment folder or file made');
+      expect(names, contains(binderFileName), reason: 'the rollback deleted nothing in an untested root');
+      expect(names.where((n) => n.endsWith('.canvas')), hasLength(1));
+      expect(nb.binders, isEmpty);
+    });
+
     // R-6 at the publishing OS call itself: the access is lost once the binder
     // file's temp is in the new folder, after every earlier check passed.
     for (final fromTemplate in [false, true]) {

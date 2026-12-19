@@ -792,6 +792,95 @@ void _cases(RemoteKind kind) {
       expect(released, asked);
     });
 
+    test('a claim that throws is an issue with its message, not the raw exception', () async {
+      seedBinder();
+      h.engine = h.newEngine(claimBinderFolder: (path) async => throw const FileSystemException('denied', 'x'));
+      await h.round();
+      expect(h.issueText().join('\n'), allOf(contains('Can\'t make the folder: denied'), isNot(contains('FileSystemException'))));
+      expect(h.tree(), isEmpty);
+    });
+
+    // Codex discovery 3, R-1 (D-1): the refusal covers the whole folder, not
+    // only the rows that publish.
+    test('D-1. an untracked folder holding a matching page is refused as a whole: nothing adopted, and a later remote change does not replace it', () async {
+      withClaims();
+      seedBinder();
+      h.write('B1/b.canvas', 'B');
+      await h.round();
+      expect(h.tree(), ['B1/b.canvas']);
+      expect(h.issueText().join('\n'), allOf(contains('"B1"'), contains('move or rename it to sync this binder')));
+      h.remote.replaceFile('Noted/B1/b.canvas', Harness.b('B v2'));
+      await h.round();
+      expect(h.read('B1/b.canvas'), 'B', reason: 'not replaced: the folder is not the pull\'s');
+      expect(h.tree(), ['B1/b.canvas']);
+      expect(released, asked);
+    });
+
+    // R-2 (D-2): the claim and the folder's identity hold through the round.
+    for (final swap in [true, false]) {
+      test('D-2. the made folder ${swap ? 'replaced by another empty folder' : 'given a file'} during the first download: nothing is published into it, and the claim was held meanwhile', () async {
+        withClaims();
+        seedBinder();
+        final dir = Directory('${h.work.path}/B1');
+        var heldThen = false;
+        var done = false;
+        h.engine = h.newEngine(
+          onStep: (s) {
+            if (s != 'blobWritten' || done) return;
+            done = true;
+            heldThen = asked.isNotEmpty && released.isEmpty;
+            if (swap) {
+              dir.renameSync('${dir.path}.moved');
+              dir.createSync();
+            } else {
+              h.write('B1/theirs.txt', 'theirs');
+            }
+          },
+          claimBinderFolder: (path) async {
+            asked.add(path);
+            return (valid: () => true, release: () => released.add(path));
+          },
+        );
+        await h.round();
+        expect(heldThen, isTrue, reason: 'the claim is held while the download runs');
+        expect(h.tree().where((p) => p.startsWith('B1/')), swap ? isEmpty : ['B1/theirs.txt'], reason: 'nothing published into a folder the pull did not make, or no longer empty');
+        expect(released, asked, reason: 'released at the end of the round');
+      });
+    }
+
+    // R-3 (D-3): a failed journal write leaves no folder tracked in memory.
+    test('D-3. a journal write that fails after the folder is made: a retry on the same engine refuses the folder, and pulls nothing into it', () async {
+      withClaims();
+      seedBinder();
+      final blocker = Directory('${syncJournalFile(h.state).path}.tmp');
+      h.engine = h.newEngine(
+        claimBinderFolder: (path) async {
+          if (asked.isEmpty) blocker.createSync(recursive: true);
+          asked.add(path);
+          return (valid: () => true, release: () => released.add(path));
+        },
+      );
+      final r = await h.round();
+      expect(r.error, isA<FileSystemException>());
+      blocker.deleteSync();
+      h.write('B1/mine.txt', 'mine');
+      await h.round();
+      expect(h.tree(), ['B1/mine.txt'], reason: 'nothing pulled into the folder: it is not tracked');
+      expect(h.issueText().join('\n'), allOf(contains('"B1"'), contains('move or rename it to sync this binder')));
+      expect(released, asked);
+    });
+
+    // R-4 (D-4): the startup sweep leaves folders the journal doesn't own alone.
+    test('D-4. an interrupted replace\'s aside in an untracked folder is left as it is by the startup sweep', () async {
+      withClaims();
+      seedBinder();
+      h.write('B1/p.canvas.77-1-2.cas-old', 'old');
+      await h.round();
+      expect(h.tree(), ['B1/p.canvas.77-1-2.cas-old'], reason: 'not put back as p.canvas');
+      expect(h.read('B1/p.canvas.77-1-2.cas-old'), 'old');
+      expect(h.issueText().join('\n'), contains('move or rename it to sync this binder'));
+    });
+
     test('without the callback an existing folder is adopted, as before', () async {
       seedBinder();
       h.write('B1/mine.txt', 'mine');

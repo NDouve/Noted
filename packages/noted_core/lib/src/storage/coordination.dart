@@ -116,9 +116,21 @@ int _changes = 0;
 /// between (a binder closed, a folder switched) would otherwise send the call
 /// down the other path. Host-only: the MCP server takes the check with nothing registered, which makes no system call.
 final class CoordinationCheck {
-  CoordinationCheck._(this._paths, this._key, this._seen);
+  CoordinationCheck._(this._paths, this._key, this._seen, [this._guard]);
 
   final List<String> _paths;
+
+  // The caller's live check added by [also], asked first on every [holds].
+  final bool Function()? _guard;
+
+  /// This check, also refusing whenever [guard] says no (a live check of the
+  /// caller's, such as whether the place may still be written). [guard] is
+  /// asked on every [holds], so each call that rides the check asks it right
+  /// before its body and its OS call.
+  CoordinationCheck also(bool Function() guard) {
+    final before = _guard;
+    return CoordinationCheck._(_paths, _key, _seen, before == null ? guard : () => before() && guard());
+  }
 
   // Null for a check taken with nothing registered: its paths are still as
   // given and are resolved only if a root is registered later.
@@ -133,6 +145,8 @@ final class CoordinationCheck {
   /// or ended root is over its paths; it resolves them (a system call) only
   /// when some root exists.
   bool holds() {
+    final guard = _guard;
+    if (guard != null && !guard()) return false;
     if (_seen == _changes) return true;
     if (_key == null) {
       if (_roots.isEmpty && _ended.isEmpty) return true;

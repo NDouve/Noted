@@ -717,8 +717,10 @@ class RecoveryStore {
   Future<List<UnreadablePage>> asideLeftovers() async {
     final out = <UnreadablePage>[];
     final held = <String>{};
+    final unavailable = <String>{};
     if (!await directory.exists()) {
       _keptLocations = held;
+      _unavailableAsides = unavailable;
       return out;
     }
     await for (final f in directory.list(followLinks: false)) {
@@ -728,14 +730,33 @@ class RecoveryStore {
       final copy = RegExp(r'-(conflict|recovered)-[0-9a-f]{8}$').hasMatch(_nameOf(f.path));
       if (!aside && !copy) continue;
       try {
+        if (isDataless(f.path)) throw FileSystemException('not downloaded', f.path);
         held.add(_locKey(_parse(await f.readAsString()).folder));
+      } on FileSystemException {
+        // Not read now: the folder it stores is unknown until it reads.
+        unavailable.add(f.path);
       } on Object {
-        // Unreadable: never offered or replayed; its name still reserves (see damagedMayHold).
+        // Malformed: never offered or replayed; its name still reserves (see damagedMayHold).
       }
     }
     _keptLocations = held;
+    _unavailableAsides = unavailable;
     return out;
   }
+
+  // The entry files the last [list], and the set-aside files and kept copies
+  // the last [asideLeftovers], could not read now (an I/O error, or not
+  // downloaded), as opposed to ones whose content is malformed.
+  Set<String> _unavailableEntries = {};
+  Set<String> _unavailableAsides = {};
+
+  /// Whether the last [list] or [asideLeftovers] found a recovery file that
+  /// can't be read right now (an I/O error, or its data not on this device),
+  /// host only. On mobile such a file may hold an old app container's entry,
+  /// whose name hashes the old path, for any folder: New binder waits until
+  /// it reads (0124). A file whose content is malformed doesn't count: it is
+  /// never replayed.
+  bool get hasUnavailableFiles => _unavailableEntries.isNotEmpty || _unavailableAsides.isNotEmpty;
 
   // The location keys of the folders stored in set-aside files and kept
   // copies, from the last [asideLeftovers].
@@ -1606,6 +1627,7 @@ class RecoveryStore {
     final damaged = <UnreadablePage>[];
     if (!await directory.exists()) {
       _setIndex(const []);
+      _unavailableEntries = {};
       return const RecoveryListing([], []);
     }
 
@@ -1630,19 +1652,26 @@ class RecoveryStore {
         names.add(f.path.substring(0, f.path.length - '.entry'.length));
       }
     }
+    final unavailable = <String>{};
     for (final base in names..sort()) {
       final stem = _stemOf(base);
       try {
-        final env = _parse(await File('$base.entry').readAsString());
+        final file = File('$base.entry');
+        if (isDataless(file.path)) throw FileSystemException('not downloaded', file.path);
+        final env = _parse(await file.readAsString());
         final page = readPage(env.text);
         _checkIdentity(stem, _rawName(env.folder, env.id), env.id, page, env.base);
         // A readable entry in a `_dup` slot is an entry like any other (a
         // fresh slot is written on purpose), so it is not reported.
         entries.add(_entryOf(env, page, stem));
       } on Object catch (e) {
+        // Not read now (an I/O error, or not downloaded), as opposed to
+        // content that is malformed: its folder is unknown until it reads.
+        if (e is FileSystemException) unavailable.add(base);
         _report(problems, damaged, base, _why(e));
       }
     }
+    _unavailableEntries = unavailable;
     if (tx.abandoned) throw const RecoveryTimeout();
     await _listOnce(entries, tx);
     for (final e in entries) {

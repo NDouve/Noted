@@ -44,7 +44,7 @@ const Map<String, (int, String)> _userPaths = {
   '_readSettingsBytesInner|readAsBytes': (1, 'settings file'),
   '_hydrate|openRead': (1, 'cloud download of a file the user opened'),
   '_copyAcross|readText': (3, 'copying a binder or page for the user'),
-  '_queued|_binderStore.read': (1, 'binders.json read in a user command'),
+  '_queued|_binderStore.read': (2, 'binders.json read in a user command, and again before it is listed (D-6)'),
   '_savePageAsTemplateNow|_loadPage': (1, 'user saves a template'),
   'saveBinderAsTemplate|_loadPage': (1, 'user saves a template'),
   '_instantiateBinder|sweepLeftovers': (1, 'user creates a binder'),

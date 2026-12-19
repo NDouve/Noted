@@ -9,13 +9,16 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/device_storage.dart' show initDeviceStorage, resetDeviceStorage;
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_lock.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_core/src/storage/exclusive_move.dart' show debugNoFolderIdentity;
 import 'support/notebook_folder.dart';
 
@@ -191,6 +194,74 @@ void main() {
       final junk = File('${nb.recoveryStoreForTest!.directory.path}/zzz.entry')..writeAsStringSync('{ not an entry');
       expect(last((await nb.createBinder(name: 'Other')).path), 'Other');
       expect(junk.readAsStringSync(), '{ not an entry', reason: 'left as it is');
+    });
+
+    // Codex discovery 3, R-8 (D-8): on mobile an entry file that can't be read
+    // right now may be an old app container's entry for any folder.
+    group('on mobile, an entry that can\'t be read right now (D-8)', () {
+      Future<void> mobile() async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        addTearDown(() {
+          debugDefaultTargetPlatformOverride = null;
+          resetDeviceStorage();
+        });
+        resetDeviceStorage();
+        final docs = Directory('${root.path}/Containers/NEW/Documents')..createSync(recursive: true);
+        await initDeviceStorage(documents: () async => docs, cache: () async => docs, support: () async => docs);
+      }
+
+      // Makes [f] unreadable until the returned call: locked (Windows) or mode 000.
+      void Function() unreadable(File f) {
+        if (Platform.isWindows) {
+          final raf = f.openSync(mode: FileMode.append)..lockSync(FileLock.exclusive);
+          return () {
+            raf.unlockSync();
+            raf.closeSync();
+          };
+        }
+        Process.runSync('chmod', ['000', f.path]);
+        return () => Process.runSync('chmod', ['644', f.path]);
+      }
+
+      for (final how in ['held (an I/O error)', 'not downloaded']) {
+        test('$how: New binder is refused with the retryable notice; once it reads, other names are free', () async {
+          final nb = make();
+          await nb.load();
+          // As an old app container's entry: its name hashes a path no folder here has.
+          final old = '${root.path}/Containers/OLD/Documents/Noted/binders/Other';
+          final e = await nb.recoveryStoreForTest!.write(folder: old, page: stray(), baseText: null, time: DateTime.now());
+          await mobile();
+          void Function() restore;
+          if (how.startsWith('held')) {
+            restore = unreadable(e.file);
+          } else {
+            debugMarkDataless(e.file.path);
+            restore = () => debugUnmarkDataless(e.file.path);
+          }
+          try {
+            await expectLater(
+              nb.createBinder(name: 'Other'),
+              throwsA(isA<NotebookException>().having((x) => x.message, 'message', contains("Kept edits can't be checked right now"))),
+            );
+            expect(Directory('${binderRoot().path}/Other').existsSync(), isFalse, reason: 'no folder made');
+          } finally {
+            restore();
+          }
+          expect(e.file.existsSync(), isTrue, reason: 'the entry is left as it is');
+          expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain', reason: 'a readable entry for another folder blocks nothing');
+        });
+      }
+
+      test('malformed content is ignored: New binder goes on', () async {
+        final nb = make();
+        await nb.load();
+        final old = '${root.path}/Containers/OLD/Documents/Noted/binders/Other';
+        final e = await nb.recoveryStoreForTest!.write(folder: old, page: stray(), baseText: null, time: DateTime.now());
+        e.file.writeAsStringSync('{ not an entry');
+        await mobile();
+        expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain');
+        expect(e.file.readAsStringSync(), '{ not an entry', reason: 'left as it is');
+      });
     });
 
     test('7a. a failed first listing is not what creation relies on: its own listing reserves the entry', () async {
@@ -568,7 +639,7 @@ void main() {
       };
       await expectLater(
         nb.createBinder(),
-        throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('busy'), contains('left in')))),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('busy'), contains('left in'), endsWith('Try again.')))),
       );
       expect(File('${binderRoot().path}/New binder/$binderFileName').existsSync(), isTrue, reason: 'the published binder file stays');
     });
@@ -790,7 +861,22 @@ void main() {
       expect(seen['held'], isTrue);
       expect(seen['add'], isA<NotebookException>(), reason: 'the failed claims did not drop New binder\'s');
       expect(nb.binders.map((b) => b.path), [s.path]);
-      expect(nb.claimFolderForPull(s.path), isNotNull, reason: 'released once created');
+      expect(nb.liveClaimsForTest, 0, reason: 'released once created');
+    });
+
+    test('V-1. a sync pull gets no claim on a reserved name: a listed binder or a recovery entry\'s folder', () async {
+      final nb = make();
+      await nb.load();
+      final s = await nb.createBinder();
+      expect(nb.claimFolderForPull(s.path), isNull, reason: 'a listed binder');
+      final absent = '${nb.defaultBinderFolderPath}${Platform.pathSeparator}Work';
+      await nb.recoveryStoreForTest!.write(folder: absent, page: stray(), baseText: null, time: DateTime.now());
+      await nb.load();
+      expect(nb.claimFolderForPull(absent), isNull, reason: 'a recovery entry\'s folder');
+      expect(nb.liveClaimsForTest, 0, reason: 'nothing claimed');
+      final free = nb.claimFolderForPull('${nb.defaultBinderFolderPath}${Platform.pathSeparator}Free');
+      expect(free, isNotNull);
+      free!.release();
     });
 
     test('listed rollback: a step failing after the new binder was listed keeps it, its pages and its files', () async {
@@ -827,6 +913,116 @@ void main() {
       expect(File('${fromTemplate.path}/$binderFileName').existsSync(), isTrue);
     });
   });
+
+  // Codex discovery 3 (D-6): a binder file replaced after the scan is caught
+  // before the registration is committed, or by the reconcile after it.
+  group('a binder file replaced after the scan (D-6)', () {
+    for (final point in ['opened', 'listed']) {
+      test('replaced at $point: the creation fails, nothing stays listed, the other binder\'s file is kept', () async {
+        final nb = make();
+        await nb.load();
+        final theirs = Binder.create(title: 'Theirs', color: binderPalette.first).write();
+        String? made;
+        nb.binderHook = (p, path) async {
+          if (p != point) return;
+          made = path;
+          File('$path/$binderFileName').writeAsStringSync(theirs);
+        };
+        await expectLater(nb.createBinder(), throwsA(isA<NotebookException>()));
+        expect(made, isNotNull);
+        expect(nb.binders, isEmpty);
+        expect(binders.existsSync() ? binders.readAsStringSync() : '', isNot(contains('New binder')), reason: 'not in binders.json');
+        expect(File('$made/$binderFileName').readAsStringSync(), theirs);
+        final again = make();
+        await again.load();
+        expect(again.binders, isEmpty, reason: 'nothing listed after a restart');
+      });
+    }
+  });
+
+  // Codex discovery 3 (D-5): the made folder's identity is read inside the
+  // coordinated creation, and the removal checks it inside its own grant.
+  group('identity across the coordination (D-5)', () {
+    late String real;
+    late _Swapping coordinator;
+
+    Future<Notebook> started() async {
+      final nb = make();
+      await nb.load();
+      await binderRoot().create(recursive: true);
+      real = binderRoot().resolveSymbolicLinksSync();
+      coordinator = _Swapping(real);
+      registerCoordinator(real, coordinator);
+      addTearDown(() => unregisterCoordinator(real));
+      return nb;
+    }
+
+    // Moves the new folder aside and puts an empty folder of the same name in its place.
+    void swap(String path) {
+      Directory(path).renameSync('$path.moved');
+      Directory(path).createSync();
+    }
+
+    test('a folder swapped in after the make, before the coordinator returns, is not filled', () async {
+      final nb = await started();
+      final path = '${binderRoot().path}${Platform.pathSeparator}New binder';
+      coordinator.afterBody = () {
+        if (!Directory(path).existsSync() || Directory('$path.moved').existsSync()) return false;
+        swap(path);
+        return true;
+      };
+      await expectLater(nb.createBinder(), throwsA(isA<NotebookException>()));
+      expect(File('$path/$binderFileName').existsSync(), isFalse, reason: 'nothing published into the swapped-in folder');
+      expect(Directory(path).existsSync(), isTrue, reason: 'the swapped-in folder stays');
+      expect(Directory('$path.moved').listSync(), isEmpty);
+      expect(nb.binders, isEmpty);
+    });
+
+    test('a folder swapped in while the removal waits for its grant is not removed', () async {
+      final nb = await started();
+      String? made;
+      nb.binderHook = (point, path) async {
+        if (point != 'made') return;
+        made = path;
+        coordinator.beforeBody = () {
+          swap(path);
+          return true;
+        };
+        throw const FileSystemException('a later step failed');
+      };
+      await expectLater(nb.createBinder(), throwsA(isA<NotebookException>()));
+      expect(coordinator.beforeBody, isNull, reason: 'the swap ran');
+      expect(Directory(made!).existsSync(), isTrue, reason: 'the swapped-in empty folder is not removed');
+      expect(Directory('$made.moved').existsSync(), isTrue);
+    });
+  });
+}
+
+// Runs every call; [beforeBody] and [afterBody] (once each, when they return
+// true) run around the body of a call that writes in [root].
+class _Swapping implements StorageCoordinator {
+  _Swapping(this.root);
+
+  final String root;
+  bool Function()? beforeBody;
+  bool Function()? afterBody;
+
+  bool _inRoot(CoordinatedWrite write) =>
+      write.intents.any((i) => i.kind == CoordinationKind.write && _same(i.path, root));
+
+  static bool _same(String a, String b) {
+    String n(String p) => p.replaceAll('\\', '/').replaceFirst(RegExp(r'/+$'), '').toLowerCase();
+    return n(a) == n(b);
+  }
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    final inRoot = _inRoot(write);
+    if (inRoot && (beforeBody?.call() ?? false)) beforeBody = null;
+    final r = await body();
+    if (inRoot && (afterBody?.call() ?? false)) afterBody = null;
+    return r;
+  }
 }
 
 // The id of the one page a template creation wrote in [folder].

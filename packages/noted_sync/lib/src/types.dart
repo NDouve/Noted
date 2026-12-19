@@ -67,12 +67,12 @@ class GuardQuestion {
   }
 }
 
-/// Something the pull left alone and tells the user about.
 /// A host's claim on a binder folder a pull is about to make (see
 /// `PullEngine.claimBinderFolder`): `valid` says whether it is still held,
 /// `release` lets it go.
 typedef BinderFolderClaim = ({bool Function() valid, void Function() release});
 
+/// Something the pull left alone and tells the user about.
 class SyncIssue {
   const SyncIssue(this.path, this.reason);
 

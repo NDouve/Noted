@@ -25,6 +25,16 @@ class _Download {
   final ContentIdentity identity;
 }
 
+/// A binder folder a round made: the host's claim on it and its identity.
+class _Made {
+  _Made(this.claim, this.folder);
+  final BinderFolderClaim claim;
+  final MadeFolder folder;
+
+  /// Something was written into it.
+  bool used = false;
+}
+
 enum _Local { absent, aside, same, differs, notFile }
 
 /// What [PullEngine._confirmMoving] found: the path of a file holding the
@@ -93,8 +103,9 @@ class PullEngine {
   /// makes with [createFolderExclusive] is used: an existing, untracked folder
   /// of that name is refused with an issue naming it (move or rename it to
   /// sync this binder), and nothing in it is touched. A null claim (the host
-  /// holds the name) waits for a later round. When null, an existing folder
-  /// is adopted, as before.
+  /// holds the name) waits for a later round. A claim is held, with the made
+  /// folder's identity, until the round ends: each write into the folder
+  /// checks both first. When null, an existing folder is adopted, as before.
   final Future<BinderFolderClaim?> Function(String path)? claimBinderFolder;
 
   /// How long a planned delete must keep being planned before it applies.
@@ -120,6 +131,9 @@ class PullEngine {
   Map<String, String> _guardKeys = {};
   RoundResult _cur = RoundResult();
   Set<String> _binderKeys = {};
+
+  /// The binder folders this round made, by folded name, with their claims.
+  final Map<String, _Made> _made = {};
   int _tmpCounter = 0;
 
   /// Kept copies whose set-aside file was reported (once per run).
@@ -309,6 +323,7 @@ class PullEngine {
       await _completeMoving();
       await _apply(view);
     } finally {
+      _releaseMade();
       _issues = _roundIssues;
       _notify();
     }
@@ -376,8 +391,16 @@ class PullEngine {
 
     await for (final e in workingCopy.list(followLinks: false)) {
       if (e is! Directory) continue;
-      dirs.add(e);
       final name = _basename(e.path);
+      // With a host's claims, a folder the journal doesn't own is left as it
+      // is until its ownership is settled (D-4): an untracked binder folder may
+      // be refused, and nothing in it is touched.
+      if (claimBinderFolder != null &&
+          !_isAssetsOrTemplates(name) &&
+          !_ownsTopFolder(name)) {
+        continue;
+      }
+      dirs.add(e);
       if (_isAssetsOrTemplates(name)) {
         await below(e);
         continue;
@@ -392,6 +415,19 @@ class PullEngine {
     for (final d in dirs) {
       await _sweepFolder(d, check);
     }
+  }
+
+  /// Whether the journal owns the top-level folder [name]: it tracks the
+  /// folder, a record or the pending move lies under it.
+  bool _ownsTopFolder(String name) {
+    final j = _journal!;
+    final k = foldKey(name);
+    bool under(String rel) => foldKey(rel.split(_sep).first) == k;
+    final m = j.moving;
+    return j.folders.containsKey(k) ||
+        j.files.keys.any((f) => f.startsWith('$k/')) ||
+        j.files.values.any((r) => under(r.path)) ||
+        (m != null && (under(m.oldPath) || under(m.newPath)));
   }
 
   Future<void> _sweepFolder(Directory d, [CoordinationCheck? taken]) async {
@@ -793,6 +829,10 @@ class PullEngine {
             e.key.endsWith('/$binderFileName'))
           e.key.split('/').first,
     };
+    // An untracked binder folder already on this device is refused as a whole
+    // before any of its rows (D-1): nothing in it is adopted, replaced, deleted
+    // or moved into this round.
+    final refused = _refusedBinderFolders(view);
     j.kept.removeWhere(
       (k) => view.desired.containsKey(k) || !j.files.containsKey(k),
     );
@@ -847,7 +887,8 @@ class PullEngine {
     }
 
     // A binder folder renamed: moved as a whole, or not at all.
-    final heldPrefixes = <String>{};
+    final heldPrefixes = <String>{...refused};
+    repaths.removeWhere((rp) => refused.contains(foldKey(rp.$2.segs.first)));
     final groups = <String, List<(String, DesiredFile)>>{};
     for (final rp in repaths) {
       final sf = rp.$1.split('/');
@@ -1373,6 +1414,20 @@ class PullEngine {
     final j = _journal!;
     var local = '';
     var changed = false;
+    // A folder is tracked only once that is saved (D-3): a failed save puts
+    // the map back, so a retry on this engine claims the folder again.
+    final before = Map.of(j.folders);
+    Future<void> save() async {
+      try {
+        await _save();
+      } on Object {
+        j.folders
+          ..clear()
+          ..addAll(before);
+        rethrow;
+      }
+    }
+
     for (var i = 0; i < segs.length - 1; i++) {
       final key = segs.take(i + 1).map(foldKey).join('/');
       final tracked = j.folders[key];
@@ -1383,7 +1438,7 @@ class PullEngine {
             issuePath,
             'The folder was removed on this device; not recreated',
           );
-          if (changed) await _save();
+          if (changed) await save();
           return false;
         }
         continue;
@@ -1393,23 +1448,54 @@ class PullEngine {
       final claimer = claimBinderFolder;
       if (claimer != null && i == 0 && _binderKeys.contains(key)) {
         if (!await _makeBinderFolder(claimer, dir, segs[i], issuePath)) {
-          if (changed) await _save();
+          if (changed) await save();
           return false;
         }
       } else if (!dir.existsSync()) {
         try {
+          _checkMade(local);
           dir.createSync();
+          _usedMade(local);
         } on FileSystemException catch (e) {
           _issue(issuePath, 'Can\'t make the folder: ${e.message}');
-          if (changed) await _save();
+          if (changed) await save();
           return false;
         }
       }
       j.folders[key] = local;
       changed = true;
     }
-    if (changed) await _save();
+    if (changed) await save();
     return true;
+  }
+
+  /// With a host's claims, the binder folders of [view] the journal doesn't
+  /// own that are already on this device, each with an issue naming it. A
+  /// folder not there yet is made by [_makeBinderFolder] when a row needs it.
+  Set<String> _refusedBinderFolders(RemoteView view) {
+    if (claimBinderFolder == null) return const {};
+    final spelled = <String, String>{};
+    for (final d in view.desired.values) {
+      if (d.segs.length >= 2) {
+        spelled.putIfAbsent(foldKey(d.segs.first), () => d.segs.first);
+      }
+    }
+    final out = <String>{};
+    for (final b in _binderKeys) {
+      final name = spelled[b];
+      if (name == null || _ownsTopFolder(name)) continue;
+      if (FileSystemEntity.typeSync(_abs(name), followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        continue;
+      }
+      out.add(b);
+      _issue(
+        name,
+        'A folder named "$name" is already on this device; '
+        'move or rename it to sync this binder',
+      );
+    }
+    return out;
   }
 
   /// Makes the untracked binder folder [dir] under the host's claim: only a
@@ -1435,27 +1521,36 @@ class PullEngine {
     try {
       claim = await claimer(dir.path);
     } on Object catch (e) {
-      _issue(issuePath, 'Can\'t make the folder: $e');
+      _issue(
+        issuePath,
+        'Can\'t make the folder: '
+        '${e is FileSystemException ? e.message : 'it could not be reserved'}',
+      );
       return false;
     }
     if (claim == null) {
       _issue(issuePath, waiting);
       return false;
     }
+    var kept = false;
     try {
       if (!claim.valid()) {
         _issue(issuePath, waiting);
         return false;
       }
-      final CreateOutcome made;
+      final ({CreateOutcome outcome, MadeFolder? folder}) made;
       try {
-        made = await createFolderExclusive(dir.path);
+        made = await createFolderExclusiveMade(dir.path);
       } on FileSystemException catch (e) {
         _issue(issuePath, 'Can\'t make the folder: ${e.message}');
         return false;
       }
-      switch (made) {
+      switch (made.outcome) {
         case CreateOutcome.created:
+          // The claim and the folder's identity stay through the round (D-2):
+          // every publication into it checks them.
+          _made[foldKey(name)] = _Made(claim, made.folder!);
+          kept = true;
           return true;
         case CreateOutcome.exists:
           _issue(issuePath, taken);
@@ -1465,7 +1560,44 @@ class PullEngine {
           return false;
       }
     } finally {
-      claim.release();
+      if (!kept) claim.release();
+    }
+  }
+
+  /// Throws unless the binder folder [rel] lies in, when this round made it,
+  /// is still the one made under a claim still held (D-2): the same plain
+  /// folder, and before its first publication also empty. Run immediately
+  /// before each OS call that writes into it.
+  void _checkMade(String rel) {
+    final m = _made[foldKey(rel.split(_sep).first)];
+    if (m == null) return;
+    final MadeFolder f = m.folder;
+    final ok =
+        m.claim.valid() &&
+        (!m.used
+            ? madeFolderIntact(f)
+            : f.hasIdentity
+            ? madeFolderSame(f)
+            : FileSystemEntity.typeSync(f.path, followLinks: false) ==
+                  FileSystemEntityType.directory);
+    if (!ok) {
+      throw FileSystemException(
+        'the folder made for this binder was changed or is no longer reserved',
+        f.path,
+      );
+    }
+  }
+
+  /// Notes a write into the folder [rel] lies in: from now on it is checked by
+  /// identity, not emptiness.
+  void _usedMade(String rel) => _made[foldKey(rel.split(_sep).first)]?.used = true;
+
+  /// Releases the claims held for the folders this round made.
+  void _releaseMade() {
+    final all = _made.values.toList();
+    _made.clear();
+    for (final m in all) {
+      m.claim.release();
     }
   }
 
@@ -1485,8 +1617,13 @@ class PullEngine {
       try {
         published = await locks.run(
           Directory(lockDir),
-          () => publishExclusive(dl.file, abs),
+          () => publishExclusive(
+            dl.file,
+            abs,
+            beforeOsCall: () => _checkMade(rel),
+          ),
         );
+        _usedMade(rel);
       } on FileSystemException catch (e) {
         _issue(rel, 'Can\'t write the file here: ${e.message}');
         return;
@@ -1776,7 +1913,12 @@ class PullEngine {
             if (_asidePresent(newAbs)) {
               return 'Being replaced on this device';
             }
-            final ok = await publishExclusive(copy, newAbs);
+            final ok = await publishExclusive(
+              copy,
+              newAbs,
+              beforeOsCall: () => _checkMade(newRel),
+            );
+            _usedMade(newRel);
             if (!ok && !_exists(newAbs)) return 'Can\'t write the file here';
           }
           if (FileSystemEntity.typeSync(newAbs, followLinks: false) !=

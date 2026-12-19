@@ -15,6 +15,8 @@ import 'package:noted_core/noted_core.dart' show storedReadObserver;
 import 'support/notebook_folder.dart';
 import 'package:noted_canvas/noted_canvas.dart' show AttachmentState;
 import 'package:noted_core/noted_core.dart' show ContentIdentity, StorageBusy, attachmentFileName, contentHash;
+import 'package:noted_core/noted_core.dart'
+    show CoordinatedWrite, CoordinationKind, StorageCoordinator, registerCoordinator, unregisterCoordinator;
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 import 'support/io_trace.dart' show IoTrace, TracingIoOverrides;
 
@@ -34,6 +36,35 @@ void main() {
   });
 
   File f(Directory d, String name) => File('${d.path}/$name');
+
+  // Codex discovery 3, R-9 (D-9): with createParents false no folder above the
+  // one being made is ever made again, at the top or in the descent.
+  group('createParents false makes no missing ancestor', () {
+    test('a missing parent of the destination: the copy throws and the parent is not made', () async {
+      f(from, 'x.txt').writeAsStringSync('one');
+      final missing = Directory('${root.path}/gone');
+      final dest = Directory('${missing.path}/to');
+      await expectLater(copyAttachmentTree(from, dest, AttachmentCopy(), createParents: false), throwsA(isA<FileSystemException>()));
+      expect(missing.existsSync(), isFalse, reason: 'no ancestor recreated');
+    });
+
+    test('a folder removed during the descent: the copy throws and the folder is not made again', () async {
+      Directory('${from.path}/a/b').createSync(recursive: true);
+      f(Directory('${from.path}/a/b'), 'z.txt').writeAsStringSync('z');
+      final real = root.resolveSymbolicLinksSync();
+      final a = '$real${Platform.pathSeparator}to${Platform.pathSeparator}a';
+      // Removes to/a (still empty) as the descent is about to make to/a/b in it.
+      final c = _BeforeWriteIn(a, () => Directory(a).deleteSync());
+      registerCoordinator(real, c);
+      addTearDown(() => unregisterCoordinator(real));
+      await expectLater(
+        copyAttachmentTree(Directory('$real/from'), Directory('$real/to'), AttachmentCopy(), createParents: false),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(c.fired, isTrue);
+      expect(Directory(a).existsSync(), isFalse, reason: 'no ancestor recreated in the descent');
+    });
+  });
 
   test('R-1: the rollback of a copy keeps a file that changed after it was published', () async {
     f(from, 'x.txt').writeAsStringSync('one');
@@ -666,3 +697,24 @@ class _Opens extends IoTrace {
 }
 
 List<String> _n(Iterable<String> paths) => [for (final p in paths) p.replaceAll(r'\', '/')];
+
+// A coordinator that runs [action] once, before the body of the first write
+// that names [folder] as the folder written in.
+class _BeforeWriteIn implements StorageCoordinator {
+  _BeforeWriteIn(this.folder, this.action);
+
+  final String folder;
+  final void Function() action;
+  bool fired = false;
+
+  static String _n(String p) => p.replaceAll('\\', '/').replaceFirst(RegExp(r'/+$'), '').toLowerCase();
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    if (!fired && write.intents.any((i) => i.kind == CoordinationKind.write && _n(i.path) == _n(folder))) {
+      fired = true;
+      action();
+    }
+    return body();
+  }
+}

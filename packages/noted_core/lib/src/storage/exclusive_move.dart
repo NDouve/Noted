@@ -825,6 +825,59 @@ bool madeFolderIntact(MadeFolder made, {Set<String> allow = const {}}) {
 
 String _leaf(String p) => p.split(RegExp(r'[\\/]')).last;
 
+/// [createFolderExclusive], with the made folder's identity read inside the
+/// same coordinated body, immediately after the OS call succeeded: a folder put
+/// in its place while the coordinator returns is not taken for it. `folder` is
+/// set only for [CreateOutcome.created].
+Future<({CreateOutcome outcome, MadeFolder? folder})> createFolderExclusiveMade(String path) async {
+  try {
+    return await coordinated(
+      CoordinatedWrite([CoordinationIntent(folderOf(path), CoordinationKind.write)]),
+      () async {
+        final outcome = createFolderExclusiveUncoordinated(path);
+        return (outcome: outcome, folder: outcome == CreateOutcome.created ? madeFolder(path) : null);
+      },
+    );
+  } on StorageBusy {
+    return (outcome: CreateOutcome.busy, folder: null);
+  }
+}
+
+/// Whether [made] is still the folder the creation made, whatever is in it now:
+/// a plain folder with the identity it had when that was read. A folder made
+/// with no identity can't be told from another one: false. Never throws.
+bool madeFolderSame(MadeFolder made) {
+  if (!made.hasIdentity) return false;
+  try {
+    final info = rawFileInfo(made.path);
+    if (info == null || !info.isDirectory || info.isLink || info.reparse || info.placeholder) return false;
+    final s = info.stamp;
+    return s != null && s.volume == made.volume && s.fileId == made.fileId;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Removes the folder [made] (never recursively) under the coordinator, only
+/// when, inside the grant and immediately before the OS call, it has an
+/// identity, [madeFolderIntact] holds (the same plain, empty folder) and
+/// [stillAllowed] (the caller's live check, such as writability) says yes.
+/// True when removed; false when anything refused, and the folder is left.
+/// Throws [StorageBusy] or a [FileSystemException] from the call.
+Future<bool> removeMadeFolderIfIntact(MadeFolder made, {bool Function()? stillAllowed}) => coordinated(
+  CoordinatedWrite([
+    CoordinationIntent(folderOf(made.path), CoordinationKind.write),
+    CoordinationIntent(made.path, CoordinationKind.delete),
+  ]),
+  () async {
+    if (!made.hasIdentity) return false;
+    if (stillAllowed != null && !stillAllowed()) return false;
+    if (!madeFolderIntact(made)) return false;
+    Directory(made.path).deleteSync();
+    return true;
+  },
+);
+
 // --- Placeholders and sync roots (H) ----------------------------------------
 
 /// Whether a file's data is on this device.

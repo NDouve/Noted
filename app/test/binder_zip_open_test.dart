@@ -377,9 +377,7 @@ void main() {
       expect(r.path, '$first (2)');
       expect(Directory(first).existsSync(), isFalse, reason: 'nothing moved into the claimed name');
       expect(nb.binderZipClaim(first), isNull, reason: 'the other owner still holds it');
-      final own = nb.claimFolderForPull(r.path!);
-      expect(own, isNotNull, reason: 'the open released its own claim');
-      own!.release();
+      expect(nb.liveClaimsForTest, 1, reason: 'the open released its own claim');
       other.release();
       final after = nb.claimFolderForPull(first);
       expect(after, isNotNull);
@@ -789,6 +787,22 @@ void main() {
       expect(Binder.parse(File('$folder$sep$binderFileName').readAsStringSync()).aiAccess, AiAccess.guarded);
       expect(nb.binderAiAccess(folder), AiAccess.guarded);
     });
+
+    // Codex discovery 3 (D-6): a binder file replaced after the add's scan.
+    for (final point in ['opened', 'listed']) {
+      test('D-6: a binder file replaced at $point is refused, and nothing stays listed', () async {
+        final nb = await started();
+        final theirs = binderJson(id: 'fedcba9876543210', title: 'Theirs');
+        nb.binderHook = (p, path) async {
+          if (p == point && path.endsWith('${sep}Shared')) File('$path$sep$binderFileName').writeAsStringSync(theirs);
+        };
+        await expectLater(opener(nb, standardZip()).run(), throwsA(isA<BinderZipException>()));
+        nb.binderHook = null;
+        final folder = '${parent.path}${sep}Shared';
+        expect(nb.binders.where((b) => b.path == folder), isEmpty);
+        expect(File('$folder$sep$binderFileName').readAsStringSync(), theirs, reason: 'the other binder file is kept');
+      });
+    }
 
     test('the backstop: when Guarded can\'t be written, the binder is taken out again and its files kept', () async {
       final nb = await started();
