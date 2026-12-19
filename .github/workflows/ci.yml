@@ -27,15 +27,21 @@ env:
 
 jobs:
   checks:
-    name: Analyze and test (${{ matrix.os }})
+    name: Analyze and test (${{ matrix.os }}, ${{ matrix.shard }})
     # Both Windows and Linux block a push, so Linux-only failures, such as
     # per-process file locks, stop it too.
+    #
+    # Shards, on both OSes: the app's test files in six slices (app-1 .. app-6
+    # of 6, .github/scripts/shard_tests.dart) and every other package in one
+    # job (packages). The app took about 40 of the 54 test minutes. The packages
+    # job also runs analyze and the script tests, which need running once.
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
+        shard: [app-1, app-2, app-3, app-4, app-5, app-6, packages]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 45
     steps:
       # A push to a run/* branch (a builder's branch, run/<task>) is tested
       # merged with main, as the PM will merge it: the full history is
@@ -77,10 +83,29 @@ jobs:
       - name: Get dependencies (workspace root)
         run: flutter pub get
 
+      # Every test file is in exactly one app shard: the shards' files, put
+      # together, must equal a plain listing of app/test.
+      - name: Check the shards cover every app test file
+        shell: bash
+        run: |
+          find app/test -name '*_test.dart' | sort > "$RUNNER_TEMP/all-tests.txt"
+          : > "$RUNNER_TEMP/sharded-tests.txt"
+          for i in 1 2 3 4 5 6; do
+            dart .github/scripts/shard_tests.dart app "$i" 6 | sed 's|^|app/|' >> "$RUNNER_TEMP/sharded-tests.txt"
+          done
+          sort "$RUNNER_TEMP/sharded-tests.txt" > "$RUNNER_TEMP/sharded-sorted.txt"
+          if ! diff "$RUNNER_TEMP/all-tests.txt" "$RUNNER_TEMP/sharded-sorted.txt"; then
+            echo "::error title=Shards differ from the test file list::A file is in no shard or in two."
+            exit 1
+          fi
+          echo "$(wc -l < "$RUNNER_TEMP/all-tests.txt") app test files, each in one shard"
+
       - name: Analyze
+        if: matrix.shard == 'packages'
         run: flutter analyze
 
       - name: Test the annotation script
+        if: matrix.shard == 'packages'
         shell: bash
         run: |
           dart .github/scripts/test/test_annotations_test.dart
@@ -89,7 +114,7 @@ jobs:
       # The PowerShell scripts that package the app and register the MCP
       # server. Windows PowerShell 5.1 with the Pester 3 it ships.
       - name: Test the Windows scripts
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.shard == 'packages'
         shell: powershell
         run: |
           Import-Module Pester -MaximumVersion 3.99 -Force
@@ -142,8 +167,16 @@ jobs:
           first="$RUNNER_TEMP/annotations-first.txt"
           per_test="$RUNNER_TEMP/annotations-tests.txt"
           : > "$first"; : > "$per_test"
-          for dir in app packages/* packages/boxes/*; do
+          # An app shard runs its slice of app/test; the packages shard runs
+          # every package but the app, whole.
+          case "${{ matrix.shard }}" in
+            app-*) dirs=app; shard_no="${{ matrix.shard }}"; shard_no="${shard_no#app-}" ;;
+            *) dirs=$(ls -d packages/* packages/boxes/*) ;;
+          esac
+          for dir in $dirs; do
             if [ -d "$dir/test" ]; then
+              files=""
+              if [ -n "${shard_no:-}" ]; then files=$(dart "$GITHUB_WORKSPACE/.github/scripts/shard_tests.dart" "$dir" "$shard_no" 6 | tr '\n' ' '); fi
               echo "::group::flutter test $dir"
               log="$RUNNER_TEMP/test-$(echo "$dir" | tr '/' '-').log"
               # Into a file, not a pipe: a test process left behind by the
@@ -155,8 +188,12 @@ jobs:
               jsonarg="$json"
               if command -v cygpath > /dev/null; then jsonarg=$(cygpath -m "$json"); fi
               code=0
-              budget=900; [ "$dir" = app ] && budget=3000
-              (cd "$dir" && timeout "$budget" flutter test --reporter expanded --file-reporter "json:$jsonarg" > "$log" 2>&1) || code=$?
+              # An app shard has a slice of the files: 20 minutes (the whole
+              # app took 40 on Windows).
+              budget=900; [ "$dir" = app ] && budget=1200
+              # $files is unquoted on purpose: one argument per file (none
+              # have spaces).
+              (cd "$dir" && timeout "$budget" flutter test --reporter expanded --file-reporter "json:$jsonarg" $files > "$log" 2>&1) || code=$?
               cat "$log"
               # The quarantine list (.github/quarantine.md) decides whether this
               # exit code fails the package: only exit code 1 with every failed
@@ -194,7 +231,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: test-logs-${{ matrix.os }}
+          name: test-logs-${{ matrix.os }}-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/test-*.log
             ${{ runner.temp }}/test-*.json
