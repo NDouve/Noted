@@ -2298,6 +2298,33 @@ void main() {
       });
     }
 
+    test('D-4: the coordinator is released right before the binder update publishes: refused, the original stays under its aside, and the next open restores it byte-identical', () async {
+      final s = await seamed('d4');
+      final before = binderFile(s.path).readAsBytesSync();
+      final names = Directory(s.path).listSync().map((e) => e.path.split(RegExp(r'[\\/]')).last).toSet();
+      s.seams.beforePublish = () => unregisterCoordinator(real);
+      expect(await ending(s.n.inboxCreateFile(s.path)), isA<NotebookException>());
+      expect(inboxFile(s.path).readAsBytesSync(), inboxNewFileBytes(), reason: 'Create published the file before the state write, and never removes it');
+      // The original is not put back while the coordination is gone: it is kept under its aside.
+      final aside = Directory(s.path).listSync().whereType<File>().where((f) => f.readAsBytesSync().length == before.length && _sameList(f.readAsBytesSync(), before) && f.path != binderFile(s.path).path).toList();
+      expect(aside, isNotEmpty, reason: 'the original bytes are kept beside the binder file');
+      s.n.dispose();
+      registerCoordinator(real, _PassThrough());
+      final fresh = await make(await Directory('${root.path}/data_d4b').create());
+      try {
+        await fresh.load();
+        await fresh.addBinder(s.path);
+        expect(binderFile(s.path).readAsBytesSync(), before, reason: 'the sweep restored the original binder file');
+        expect(inboxFile(s.path).readAsBytesSync(), inboxNewFileBytes());
+        expect(state(s.path).created, isNull, reason: 'no creation state appears');
+        final now = Directory(s.path).listSync().map((e) => e.path.split(RegExp(r'[\\/]')).last).toSet();
+        expect(now.containsAll(names), isTrue, reason: 'no file that was there is lost');
+      } finally {
+        await fresh.flush();
+        fresh.dispose();
+      }
+    });
+
     test('the binder is removed after the publish and before the state write: the published file stays, the binder file is unchanged', () async {
       final before = binderFile().readAsBytesSync();
       Future<void>? removing;
@@ -2313,6 +2340,14 @@ void main() {
       expect(binderFile().readAsBytesSync(), before);
     });
   });
+}
+
+bool _sameList(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }
 
 /// Runs every call's body at once, after telling [onCall] its number.
