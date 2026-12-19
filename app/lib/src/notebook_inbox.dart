@@ -997,7 +997,9 @@ extension NotebookInbox on Notebook {
       } on NotebookException catch (e) {
         return e;
       }
-      return const NotebookException(inboxUnavailableText);
+      // The binder is as the click found it and the coordination holds: the
+      // operation was refused for now (a grant timed out or is pending).
+      return const NotebookException('The folder is busy. Try again.');
     }
 
     void requireAllowed() {

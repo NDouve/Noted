@@ -2248,6 +2248,24 @@ void main() {
       expect(binderTemps(s.path), hasLength(1), reason: 'a delete under a released coordination is refused: the part-written temp is kept');
     });
 
+    test('D-2: the coordinator refuses the publish and the registration stays: the answer is busy, not "not available"; nothing is written', () async {
+      final before = binderFile().readAsBytesSync();
+      final hooked = _Hooked();
+      unregisterCoordinator(real);
+      registerCoordinator(real, hooked);
+      nb.inboxSeamForTest = (s) {
+        if (s != 'create-temp-written') return;
+        hooked.calls = 0;
+        hooked.onCall = (_) => throw StorageBusy(StorageBusyReason.coordination, [binderPath]);
+      };
+      final e = await ending(nb.inboxCreateFile(binderPath));
+      expect(e, isA<NotebookException>().having((x) => x.message, 'message', allOf(contains('busy'), isNot(contains('not available')))));
+      expect(inboxFile().existsSync(), isFalse);
+      expect(binderFile().readAsBytesSync(), before);
+      hooked.onCall = null;
+      expect((await refresh()).canCreate, isTrue, reason: 'the binder is still available: retrying works');
+    });
+
     test('the binder is removed after the publish and before the state write: the published file stays, the binder file is unchanged', () async {
       final before = binderFile().readAsBytesSync();
       Future<void>? removing;
