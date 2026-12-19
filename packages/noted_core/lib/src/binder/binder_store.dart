@@ -67,14 +67,14 @@ enum BinderRefusal {
   denied,
 }
 
-/// A temporary file [BinderStore.update] wrote beside the binder file. It is
-/// removed only by [BinderStore.removeTemps], or by the user.
 // Thrown by [BinderStore.update]'s move-aside check when the caller's
 // `stillAllowed` says no before the rename: nothing has moved.
 final class _BinderMoveDenied implements Exception {
   const _BinderMoveDenied();
 }
 
+/// A temporary file [BinderStore.update] wrote beside the binder file. It is
+/// removed only by [BinderStore.removeTemps], or by the user.
 final class BinderTemp {
   const BinderTemp(this.path, this.bytes, this.binderId);
 
@@ -473,7 +473,11 @@ class BinderStore {
           beforeMoveAside: d.expect != null && stillAllowed != null
               ? () {
                   beforeMoveAside?.call();
-                  if (!stillAllowed()) throw const _BinderMoveDenied();
+                  // A lapsed coordination is busy, not a refusal: the primitive's
+                  // own check right after this callback says so.
+                  if (d.expect!.holds() && !stillAllowed()) {
+                    throw const _BinderMoveDenied();
+                  }
                 }
               : beforeMoveAside,
           afterRead: afterRead,

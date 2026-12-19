@@ -93,6 +93,22 @@ void main() {
       expect(tmps().length, lessThanOrEqualTo(1), reason: 'at most the update\'s own kept temp');
     });
 
+    test('D-2: the coordinator lost alone at beforeMoveAside, with an authority that includes the check: busy, not denied', () async {
+      final before = text();
+      final real = dir.resolveSymbolicLinksSync();
+      final check = captureCoordinationCheck([dir.path]);
+      final d = BinderDelta(binderId: original.id, kind: BinderDeltaKind.cover, apply: (b) => b.withTitle('New'), expect: check);
+      final r = await store.update(
+        d,
+        stillAllowed: check.holds,
+        beforeMoveAside: () => unregisterCoordinator(real),
+      );
+      expect(r, isA<BinderRefused>());
+      expect((r as BinderRefused).kind, BinderRefusal.inUse);
+      expect(r.reason, contains('busy'));
+      expect(text(), before);
+    });
+
     test('a create is refused as StorageBusy, not as a drive that can not publish', () async {
       final fresh = await Directory.systemTemp.createTemp('noted_binder_create');
       addTearDown(() => fresh.delete(recursive: true));
