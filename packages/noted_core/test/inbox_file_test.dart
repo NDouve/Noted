@@ -164,6 +164,13 @@ void main() {
       expect(adopted.entries, isEmpty);
     });
 
+    test('D-6: an unadopted headerless file with an invalid byte is notUtf8, not offered for adoption', () {
+      final f = InboxFile.parse([...b('just some notes\n'), 0xFF]);
+      expect(f.problem, InboxFileProblem.notUtf8);
+      expect(f.problemText, "Inbox.md isn't UTF-8");
+      expect(f.entries, isEmpty);
+    });
+
     test('bytes outside entries that are not UTF-8: no entries, the reader says so', () {
       final f = InboxFile.parse([...b('$inboxHeaderLine\n\njunk '), 0xFF, ...b('\n\n## 2026-12-15T10:00:00Z · A\n\nhi\n')]);
       expect(f.problem, InboxFileProblem.notUtf8);

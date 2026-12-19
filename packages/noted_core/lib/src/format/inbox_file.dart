@@ -196,7 +196,9 @@ final class InboxFile {
     } on FormatException {
       utf8Ok = false;
     }
-    if (!utf8Ok && (hasHeader || adopted)) {
+    // Before the identification: a headerless file with an invalid byte is not
+    // offered for adoption only to be refused afterwards.
+    if (!utf8Ok) {
       return InboxFile._(
         problem: InboxFileProblem.notUtf8,
         entries: const [],
