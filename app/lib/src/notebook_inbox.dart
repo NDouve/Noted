@@ -1049,8 +1049,8 @@ extension NotebookInbox on Notebook {
         requireAllowed();
         // 2. An exclusive temp under a name drawn at random; a taken name draws
         // another, up to five times. No existing file is ever opened for writing.
-        File? tmp;
-        for (var i = 0; i < 5 && tmp == null; i++) {
+        File? drawn;
+        for (var i = 0; i < 5 && drawn == null; i++) {
           final hex = [
             for (var k = 0; k < 8; k++)
               inboxRandom.nextInt(256).toRadixString(16).padLeft(2, '0'),
@@ -1058,7 +1058,7 @@ extension NotebookInbox on Notebook {
           final candidate = File('$path.$hex.noted-tmp');
           try {
             candidate.createSync(exclusive: true);
-            tmp = candidate;
+            drawn = candidate;
           } on FileSystemException {
             if (FileSystemEntity.typeSync(candidate.path, followLinks: false) ==
                 FileSystemEntityType.notFound) {
@@ -1066,12 +1066,12 @@ extension NotebookInbox on Notebook {
             }
           }
         }
-        if (tmp == null) {
+        if (drawn == null) {
           throw const NotebookException("The inbox can't be written now.");
         }
-        final made = tmp;
+        final tmp = drawn;
         requireAllowed();
-        await made.writeAsBytes(bytes, flush: true);
+        await tmp.writeAsBytes(bytes, flush: true);
         await _inboxSeam('create-temp-written');
         // 3. Published only when nothing is at the name; the result is checked. A
         // temp that is gone is a lost publish (another writer removed it), not a
@@ -1083,18 +1083,18 @@ extension NotebookInbox on Notebook {
         try {
           requireAllowed();
           won = await publishExclusive(
-            made,
+            tmp,
             path,
             expect: check,
             beforeOsCall: () {
-              if (FileSystemEntity.typeSync(made.path, followLinks: false) ==
+              if (FileSystemEntity.typeSync(tmp.path, followLinks: false) ==
                   FileSystemEntityType.notFound) {
-                throw FileSystemException('The temp is gone', made.path);
+                throw FileSystemException('The temp is gone', tmp.path);
               }
-              final r = _readSync(made.path);
+              final r = _readSync(tmp.path);
               if (!allowed() ||
                   !BinderStore(Directory(binderPath)).fileHoldsBinderSync(id) ||
-                  FileSystemEntity.typeSync(made.path, followLinks: false) !=
+                  FileSystemEntity.typeSync(tmp.path, followLinks: false) !=
                       FileSystemEntityType.file ||
                   r is! StoredBytes ||
                   !_sameBytes(r.bytes, bytes)) {
@@ -1105,7 +1105,7 @@ extension NotebookInbox on Notebook {
         } on StorageBusy {
           throw whyNot();
         } on FileSystemException catch (e) {
-          if (!made.existsSync()) return false;
+          if (!tmp.existsSync()) return false;
           throw NotebookException(
             "Inbox.md couldn't be created: ${e.osError?.message ?? e.message}",
           );
@@ -1113,12 +1113,12 @@ extension NotebookInbox on Notebook {
         // 4. The temp goes (after a publish it is already gone).
         try {
           await deleteFileIfMatches(
-            made.path,
+            tmp.path,
             bytes: bytes,
             expect: check,
             beforeMoveAside: () {
               if (!allowed()) {
-                throw StorageBusy(StorageBusyReason.coordination, [made.path], 'Create is no longer allowed');
+                throw StorageBusy(StorageBusyReason.coordination, [tmp.path], 'Create is no longer allowed');
               }
             },
             stillRedundant: allowed,

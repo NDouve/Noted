@@ -2096,7 +2096,6 @@ void main() {
         if (s == 'create-temp-written') nb5.dispose();
       };
       expect(await ending(nb5.inboxCreateFile(path5)), isA<NotebookException>());
-      await realIoPause(50);
       expect(inboxFile(path5).existsSync(), isFalse);
       expect(binderFile(path5).readAsBytesSync(), before);
     });
