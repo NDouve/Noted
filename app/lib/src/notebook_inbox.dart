@@ -780,7 +780,7 @@ extension NotebookInbox on Notebook {
               inconclusive = true;
             }
             if (st == _BoxFound.downloading) {
-              final line = 'Filed page ${t.page}.canvas is still downloading.';
+              const line = 'A filed page is still downloading';
               if (!problems.contains(line)) problems.add(line);
             }
             if (st != _BoxFound.absent) {

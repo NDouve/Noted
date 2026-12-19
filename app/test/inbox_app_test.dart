@@ -2007,7 +2007,8 @@ void main() {
         final d = await n.refreshInbox(binderPath);
         expect(d.items, isEmpty, reason: 'held: a page that is not here says nothing about the box');
         expect(d.filedTotal, 1);
-        expect(d.problems, contains('Filed page $pageId.canvas is still downloading.'));
+        expect(d.problems, contains('A filed page is still downloading'));
+        expect(d.problems.join(), isNot(contains(pageId)), reason: 'no file id or extension in the notice');
         expect(d.inconclusive, isTrue);
         expect(asked.where((p) => p.endsWith('$pageId.canvas')), hasLength(1), reason: 'asked once per target per scan');
         expect(seen.where((p) => p.toLowerCase().endsWith('$pageId.canvas')), isEmpty, reason: 'nothing read from it');
