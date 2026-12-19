@@ -778,10 +778,10 @@ extension NotebookTracker on Notebook {
 
   /// One change of binder [s]'s file under the folder lock, published if
   /// unchanged. [expect] is the caller's coordination check, carried through the
-  /// replace and the temp deletes. [stillAllowed] is asked again at the publish. The result is the
-  /// store's: [BinderUpdated], or [BinderRefused] with its reason (a refusal by
-  /// [stillAllowed] is [BinderRefusal.denied], never tried again). The temp
-  /// files of the change are removed whatever the result.
+  /// replace and the temp deletes. [stillAllowed] is asked again at the publish.
+  /// The result is the store's: [BinderUpdated], or [BinderRefused] with its
+  /// reason (a refusal by [stillAllowed] is [BinderRefusal.denied], never tried
+  /// again). The temp files of the change are removed whatever the result.
   Future<BinderUpdate> _binderMemberUpdate(
     BinderSection s,
     Binder Function(Binder onDisk) apply, {
