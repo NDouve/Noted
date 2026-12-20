@@ -46,7 +46,7 @@ void main() {
   var saves = 0;
   final pdf = Uint8List.fromList(utf8.encode('%PDF-1.7 fake'));
 
-  Future<void> pump(WidgetTester t, {List<CanvasNode> nodes = const []}) async {
+  Future<void> pump(WidgetTester t, {List<CanvasNode> nodes = const [], String? device}) async {
     t.view.physicalSize = const Size(1200, 800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -58,7 +58,7 @@ void main() {
       page = page.insertNode(n);
     }
     saves = 0;
-    c = CanvasController(page, modules, onChanged: (_) => saves++);
+    c = CanvasController(page, modules, deviceName: device, onChanged: (_) => saves++);
     await t.pumpWidget(
       MaterialApp(
         theme: notedThemeData(Brightness.light),
@@ -956,8 +956,8 @@ void main() {
     ImageData shown(BoxRecord b) => data(b)! as ImageData;
     String field(WidgetTester t) => t.widget<TextField>(alt).controller!.text;
 
-    Future<void> focusAlt(WidgetTester t, {String? rev = 'r-1'}) async {
-      await pump(t, nodes: [image('A', rev: rev)]);
+    Future<void> focusAlt(WidgetTester t, {String? rev = 'r-1', String? device}) async {
+      await pump(t, nodes: [image('A', rev: rev)], device: device);
       await t.tap(alt);
       await t.pump();
       expect(field(t), 'A');
@@ -1058,13 +1058,141 @@ void main() {
       expect(now().data!.text, written.data!.text);
     });
 
-    testWidgets('undo after an edit: the field follows the model', (t) async {
+    testWidgets('undo while focused: the model changes back and the field follows it (discovery D-4)', (t) async {
       await focusAlt(t);
       t.testTextInput.enterText('A2');
       await t.pump();
-      c.undo();
+      // An undoable replacement of the caption while the field has the focus.
+      expect(c.replaceBoxData({'img': shown(now()).copyWith(alt: 'X')}), 1);
       await t.pump();
-      expect(field(t), shown(now()).alt);
+      expect(field(t), 'X');
+      c.undo();
+      expect(shown(now()).alt, 'A2');
+      await t.pump();
+      expect(field(t), 'A2');
+    });
+
+    // A box record as text with an entry this build can't read in its
+    // recorded conflicts.
+    BoxRecord withUnreadable(BoxRecord b) {
+      final text = b.toRaw().text;
+      final rev = '"rev":${RawJson.encode(b.rev).text}';
+      expect(text, contains(rev));
+      return readNode(RawJson.trusted(text.replaceFirst(rev, '$rev,"conflicts":[{"future":1}]')), fallbackId: 'img')
+          as BoxRecord;
+    }
+
+    testWidgets('the same edit as a change with an unreadable entry keeps that change as received (discovery D-2)', (t) async {
+      await focusAlt(t, device: 'PC');
+      final theirs = withUnreadable(image('B', rev: 'r-2'));
+      c.applyExternal(c.page.replaceNode(theirs), save: false);
+      saves = 0;
+      t.testTextInput.enterText('B');
+      await t.pump();
+      expect(now().toRaw().text, theirs.toRaw().text);
+      expect(saves, 0);
+      expect(field(t), 'B');
+    });
+
+    testWidgets('a different edit with an unreadable entry: nothing written, the field shows the box (discovery D-2)', (t) async {
+      await focusAlt(t, device: 'PC');
+      final theirs = withUnreadable(image('B', rev: 'r-2'));
+      c.applyExternal(c.page.replaceNode(theirs), save: false);
+      saves = 0;
+      t.testTextInput.enterText('A2');
+      expect(field(t), 'B');
+      await t.pump();
+      expect(now().toRaw().text, theirs.toRaw().text);
+      expect(saves, 0);
+    });
+
+    testWidgets('the same edit before the rebuild mints nothing (discovery D-3)', (t) async {
+      await focusAlt(t, device: 'PC');
+      final theirs = image('C', rev: 'r-2');
+      c.applyExternal(c.page.replaceNode(theirs), save: false);
+      saves = 0;
+      t.testTextInput.enterText('C');
+      await t.pump();
+      expect(now().toRaw().text, theirs.toRaw().text);
+      expect(saves, 0);
+    });
+
+    for (final device in ['PC', null]) {
+      testWidgets('a different edit before the rebuild is stamped by the device policy (${device ?? 'no device name'}, discovery D-3)', (t) async {
+        await focusAlt(t, device: device);
+        c.applyExternal(c.page.replaceNode(image('B', rev: 'r-2')), save: false);
+        t.testTextInput.enterText('A2');
+        await t.pump();
+        final box = now();
+        expect(box.isConflicted, isTrue);
+        expect(shown(box).alt, 'A2');
+        expect(box.device, device);
+        expect(box.editedAt == null, device == null);
+      });
+    }
+
+    testWidgets('a box sealed before the rebuild: nothing written, the field shows the box (V-5)', (t) async {
+      await focusAlt(t);
+      final b = image('A');
+      c.applyExternal(c.page.replaceNode(b.withSeal(BoxSeal(rev: b.rev!, at: 5, by: 'steward'))), save: false);
+      saves = 0;
+      t.testTextInput.enterText('A2');
+      expect(field(t), 'A');
+      expect(shown(now()).alt, 'A');
+      expect(saves, 0);
+    });
+
+    testWidgets('outside a page canvas: a refused write leaves the field showing the box (V-4)', (t) async {
+      final first = shown(image('A'));
+      var data = first;
+      var accept = false;
+      final commits = <Object?>[];
+      await t.pumpWidget(
+        MaterialApp(
+          theme: notedThemeData(Brightness.light),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => SizedBox(
+                width: 120,
+                height: 148,
+                child: const ImageModule().hostBuild(
+                  context,
+                  BoxBinding(
+                    boxId: 'img',
+                    data: data,
+                    bounds: const Rect.fromLTWH(0, 0, 120, 148),
+                    readOnly: false,
+                    autoHeight: false,
+                    autofocus: false,
+                    commit: (d) {
+                      commits.add(d);
+                      if (accept) setState(() => data = d! as ImageData);
+                    },
+                    requestBounds: (_) {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(alt);
+      await t.pump();
+      t.testTextInput.enterText('A2');
+      await t.pump();
+      expect(commits, hasLength(1));
+      expect(data.alt, 'A');
+      expect(field(t), 'A');
+      // A host that takes the write: the field and the box move on together.
+      accept = true;
+      t.testTextInput.enterText('A3');
+      await t.pump();
+      expect(data.alt, 'A3');
+      expect(field(t), 'A3');
+      t.testTextInput.enterText('A34');
+      await t.pump();
+      expect(data.alt, 'A34');
+      expect(field(t), 'A34');
     });
   });
 }
