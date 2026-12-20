@@ -299,3 +299,7 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0295 Active: Secure copy: nothing of it outlives the editor
 - 0296 Active: Build runs: Codex drafts designs, one pass, then frozen; token-efficient runs
 - 0297 Active: CI runs the app tests in shards on both operating systems
+- 0298 Active: Conflict settlement: versions before deletions, and nothing settles while a record doesn't read
+- 0299 Active: Image alt text edits the version shown
+- 0300 Active: New binder on mobile skips folder names that recovery still holds
+- 0301 Active: CI merges one revision of main in every shard
