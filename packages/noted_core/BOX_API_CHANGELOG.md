@@ -15,6 +15,8 @@ Versions are listed newest first.
 
 Host-only (not the Box API), same task: in noted_core `nextBoxConflict` (the record shown next: the first other version, else the first deletion), `conflictsAllReadable` (every recorded entry reads as a plain deletion or a version node, never both; `keepMine`, `keepOther`, `placeBoth`, `keepBox`, `deleteBox` and `acceptMerged` return the page unchanged otherwise), `deleteBoxAllowed` and the optional `conflict` of `deleteBox` (a plain deletion, the only record left). No module-facing change.
 
+Host-only (not the Box API), run 2026-12-19-03, task 2 (mobile recovery reservations): `BinderStore.create` gains an optional `beforeOsCall`, run inside the publish's coordination grant just before the file system call; a `FileSystemException` it throws is rethrown unchanged and the temporary file is removed. No module-facing change, no version bump.
+
 ## 0.24 — 2026-12-16
 - `CanvasController.recordContentStep(String id, BoxEdit undo)` in noted_canvas (lane text-file-fixes, task 4): records a content undo step for box `id` whose change is already in the page. The page isn't changed and `onChanged` isn't called; it works on a read-only controller. Returns false (nothing recorded) for a box that is gone or not a record. The code editor uses it for a session that was open when the page turned read-only.
 - `CanvasController.hasOpenEditorCommits`: true while any editor commit (`addEditorCommit`) is registered. Listeners are told when it turns true (`addEditorCommit` notifies only when the list goes from none to one); `removeEditorCommit` never notifies synchronously, and when it empties the list one notification is scheduled after the frame (skipped if the controller is disposed).
