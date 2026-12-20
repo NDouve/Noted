@@ -2372,6 +2372,23 @@ void main() {
       expect(r.stillHolds(), isTrue);
     });
 
+    test('D-6. the result can\'t be changed: a change throws, and what it reserves and checks stays', () async {
+      final f = await kept();
+      Directory('${dir.path}${sep}odd.entry').createSync();
+      final r = await scan();
+      expect(r.reserves(newWork), isTrue);
+      expect(r.unavailable, isNotEmpty);
+      expect(r.hashes, isNotEmpty);
+      expect(() => r.folders.clear(), throwsUnsupportedError);
+      expect(() => r.unavailable.clear(), throwsUnsupportedError);
+      expect(() => r.hashes.clear(), throwsUnsupportedError);
+      expect(r.reserves(newWork), isTrue);
+      expect(r.unknown, isTrue);
+      expect(r.stillHolds(), isTrue);
+      f.writeAsBytesSync([...f.readAsBytesSync(), 0x20]);
+      expect(r.stillHolds(), isFalse, reason: 'the hash it checks is still there');
+    });
+
     test('a transaction that timed out and still runs: no reservations, and none taken before holds', () async {
       final s = store();
       final r = await scan(s);

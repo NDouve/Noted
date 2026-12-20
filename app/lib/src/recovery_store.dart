@@ -390,7 +390,20 @@ class RecoveryRefused implements Exception {
 /// [RecoveryTx.folderReservations]. It holds only until the next recovery
 /// transaction starts or a file changes: see [stillHolds].
 class FolderReservations {
-  FolderReservations._(this._store, this.folders, this.unavailable, this.hashes, this.revision, this._unresolved, this._names);
+  // Unmodifiable copies: nothing a caller does changes what this reserves or
+  // what [stillHolds] checks.
+  FolderReservations._(
+    this._store,
+    Set<String> folders,
+    Set<String> unavailable,
+    Map<String, String> hashes,
+    this.revision,
+    this._unresolved,
+    List<String> names,
+  ) : folders = Set.unmodifiable(folders),
+      unavailable = Set.unmodifiable(unavailable),
+      hashes = Map.unmodifiable(hashes),
+      _names = List.unmodifiable(names);
 
   final RecoveryStore _store;
 
