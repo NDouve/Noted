@@ -329,9 +329,27 @@ class _ImageBoxState extends State<_ImageBox> {
   );
   Listenable? _changes;
 
+  // The data the alt text field shows and the page record it came from, so
+  // an edit applies to the version the user saw, never to an older one
+  // (storage R-3). A commit doesn't rebuild the box: both advance with it.
+  ImageData? _shown;
+  BoxRecord? _shownRecord;
+  CanvasController? _canvas;
+
+  CanvasController? get _controller =>
+      context.findAncestorStateOfType<PageCanvasState>()?.controller;
+
+  BoxRecord? _record(CanvasController? c) {
+    final n = c?.page.node(widget.box.boxId);
+    return n is BoxRecord ? n : null;
+  }
+
   @override
   void initState() {
     super.initState();
+    _canvas = _controller;
+    _shown = widget.box.data;
+    _shownRecord = _record(_canvas);
     _listen();
     _altFocus.addListener(() => setState(() {}));
     _load();
@@ -341,9 +359,33 @@ class _ImageBoxState extends State<_ImageBox> {
   void didUpdateWidget(_ImageBox old) {
     super.didUpdateWidget(old);
     _listen();
-    final alt = widget.box.data?.alt ?? '';
-    if (!_altFocus.hasFocus && _alt.text != alt) _alt.text = alt;
+    final c = _controller;
+    final moved = !identical(c, _canvas) || widget.box.boxId != old.box.boxId;
+    // Text the user has typed that isn't written yet keeps its base; text that
+    // matches what was shown follows the box, focused or not.
+    if (moved || !_altFocus.hasFocus || _alt.text == (_shown?.alt ?? '')) {
+      _canvas = c;
+      _shown = widget.box.data;
+      _shownRecord = _record(c);
+      _showAlt(_shown?.alt ?? '');
+    }
     _load();
+  }
+
+  // Puts [alt] in the field, keeping the selection where it still fits.
+  void _showAlt(String alt) {
+    final v = _alt.value;
+    if (v.text == alt) return;
+    final s = v.selection;
+    _alt.value = TextEditingValue(
+      text: alt,
+      selection: s.isValid
+          ? TextSelection(
+              baseOffset: math.min(s.baseOffset, alt.length),
+              extentOffset: math.min(s.extentOffset, alt.length),
+            )
+          : TextSelection.collapsed(offset: alt.length),
+    );
   }
 
   void _listen() {
@@ -409,10 +451,57 @@ class _ImageBoxState extends State<_ImageBox> {
     }
   }
 
+  // Writes [value] as the alt text of the version shown. If the box changed
+  // since (a merge landed before this box rebuilt), the edit is merged into
+  // it like another device's change: identical edits agree, others keep both
+  // versions (0051). A box that is gone, read-only or no longer this image
+  // takes nothing.
   void _commitAlt(String value) {
-    final data = widget.box.data;
-    if (data == null || data.alt == value) return;
-    widget.box.commit(data.copyWith(alt: value));
+    final shown = _shown;
+    if (!mounted || shown == null || shown.alt == value) return;
+    final next = shown.copyWith(alt: value);
+    final c = _controller;
+    if (c == null) {
+      // Not on a page canvas: nothing else writes the box here.
+      widget.box.commit(next);
+      _shown = next;
+      return;
+    }
+    final base = _shownRecord;
+    final now = _record(c);
+    if (!identical(c, _canvas) || !widget.editable || c.readOnly) return;
+    if (base == null || now == null || now.typeId != base.typeId || now.isSealed) return;
+    if (c.disallowedTypes.contains(now.typeId) || c.modules.moduleFor(now.typeId) == null) return;
+    final codec = c.modules.codecs.codecFor(now.typeId);
+    if (codec == null || now.dataVersion > codec.dataVersion) return;
+    if (BoxIdentity.of(base).matches(now)) {
+      widget.box.commit(next);
+      final after = _record(c);
+      if (after != null && !identical(after, now)) {
+        _shown = next;
+        _shownRecord = after;
+      }
+      return;
+    }
+    final time = DateTime.now().millisecondsSinceEpoch;
+    final mine = commitBox(base, codec, next, device: c.deviceName, at: time);
+    final merged = mergePage(
+      c.page.replaceNode(base),
+      c.page.replaceNode(mine),
+      c.page,
+      c.modules.codecs,
+      theirsTime: now.editedAt ?? time,
+      markLanded: false,
+    );
+    c.applyExternal(merged.page, save: true);
+    // The field shows what the box holds now.
+    final after = _record(c);
+    final resolved = after == null ? null : c.modules.codecs.resolve(after);
+    final data = resolved is LiveBox ? resolved.data : null;
+    if (after == null || data is! ImageData) return;
+    _shown = data;
+    _shownRecord = after;
+    _showAlt(data.alt);
   }
 
   @override
@@ -501,8 +590,8 @@ class _ImageBoxState extends State<_ImageBox> {
             vertical: m.space1,
           ),
         ),
+        // Every change is written as it is typed; Enter adds nothing.
         onChanged: _commitAlt,
-        onSubmitted: _commitAlt,
       );
     } else {
       caption = Padding(

@@ -42,6 +42,8 @@ class _HookStore extends FakeStore {
 void main() {
   late CanvasController c;
   late FakeStore store;
+  // The pages the controller asked to save since the last pump.
+  var saves = 0;
   final pdf = Uint8List.fromList(utf8.encode('%PDF-1.7 fake'));
 
   Future<void> pump(WidgetTester t, {List<CanvasNode> nodes = const []}) async {
@@ -55,7 +57,8 @@ void main() {
     for (final n in nodes) {
       page = page.insertNode(n);
     }
-    c = CanvasController(page, modules);
+    saves = 0;
+    c = CanvasController(page, modules, onChanged: (_) => saves++);
     await t.pumpWidget(
       MaterialApp(
         theme: notedThemeData(Brightness.light),
@@ -921,4 +924,147 @@ void main() {
       expect(r.overLimit, ['huge.zip']);
     },
   );
+
+  group('alt text and a change merged while it has the focus (storage R-3)', () {
+    final alt = find.byKey(const ValueKey('image-alt-text'));
+    final blue = Uint8List.fromList([...redPng, 0]);
+
+    BoxRecord image(String text, {String? rev = 'r-1', Uint8List? bytes}) {
+      final b = bytes ?? redPng;
+      final record = BoxRecord.create(
+        id: 'img',
+        typeId: ImageCodec.id,
+        dataVersion: const ImageCodec().dataVersion,
+        bounds: const Bounds(40, 40, 120, 148),
+        data: RawJson.encode(
+          const ImageCodec().encode(
+            ImageData(
+              ref: AttachmentRef(name: 'red.png', size: b.length, hash: contentHash(b), bytes: b),
+              width: 4,
+              height: 4,
+              alt: text,
+            ),
+          ),
+        ),
+        snapshotText: '[image: $text]',
+        rev: rev ?? 'r',
+      ).withFixedHeight(true);
+      return rev == null ? noRev(record) : record;
+    }
+
+    BoxRecord now() => c.page.node('img')! as BoxRecord;
+    ImageData shown(BoxRecord b) => data(b)! as ImageData;
+    String field(WidgetTester t) => t.widget<TextField>(alt).controller!.text;
+
+    Future<void> focusAlt(WidgetTester t, {String? rev = 'r-1'}) async {
+      await pump(t, nodes: [image('A', rev: rev)]);
+      await t.tap(alt);
+      await t.pump();
+      expect(field(t), 'A');
+    }
+
+    for (final rev in ['r-1', null]) {
+      testWidgets('Enter on unchanged text after a merged change writes nothing${rev == null ? ' (no revision)' : ''}', (t) async {
+        await focusAlt(t, rev: rev);
+        final theirs = image('B', rev: rev == null ? null : 'r-2');
+        c.applyExternal(c.page.replaceNode(theirs), save: false);
+        await t.pump();
+        saves = 0;
+        await t.testTextInput.receiveAction(TextInputAction.done);
+        await t.pump();
+        expect(shown(now()).alt, 'B');
+        expect(now().rev, theirs.rev);
+        expect(saves, 0);
+        expect(field(t), 'B');
+      });
+    }
+
+    testWidgets('typing after the rebuild edits the version shown', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.replaceNode(image('B', rev: 'r-2')), save: false);
+      await t.pump();
+      expect(field(t), 'B');
+      t.testTextInput.enterText('B2');
+      await t.pump();
+      expect(shown(now()).alt, 'B2');
+      expect(now().isConflicted, isFalse);
+    });
+
+    testWidgets('typing before the rebuild merges: both versions stay', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.replaceNode(image('B', rev: 'r-2')), save: false);
+      saves = 0;
+      t.testTextInput.enterText('A2');
+      await t.pump();
+      final box = now();
+      expect(box.isConflicted, isTrue);
+      final other = readNode(box.conflicts.single.node!, fallbackId: 'img') as BoxRecord;
+      expect({shown(box).alt, shown(other).alt}, {'A2', 'B'});
+      expect(saves, 1);
+      expect(field(t), shown(box).alt);
+    });
+
+    testWidgets('the same edit on both sides before the rebuild merges cleanly', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.replaceNode(image('C', rev: 'r-2')), save: false);
+      t.testTextInput.enterText('C');
+      await t.pump();
+      expect(now().isConflicted, isFalse);
+      expect(shown(now()).alt, 'C');
+    });
+
+    testWidgets('a changed picture: Enter keeps it; typing before the rebuild keeps both', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.replaceNode(image('A', rev: 'r-2', bytes: blue)), save: false);
+      await t.pump();
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await t.pump();
+      expect(shown(now()).ref.hash, contentHash(blue));
+      expect(now().rev, 'r-2');
+      // Enter ended editing: back into the field.
+      await t.tap(alt);
+      await t.pump();
+      c.applyExternal(c.page.replaceNode(image('A', rev: 'r-3', bytes: redPng)), save: false);
+      t.testTextInput.enterText('A2');
+      await t.pump();
+      final box = now();
+      final other = readNode(box.conflicts.single.node!, fallbackId: 'img') as BoxRecord;
+      expect({shown(box).ref.hash, shown(other).ref.hash}, {contentHash(blue), contentHash(redPng)});
+    });
+
+    testWidgets('a box deleted before the rebuild is not written', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.removeNode('img'), save: false);
+      saves = 0;
+      t.testTextInput.enterText('A2');
+      await t.pump();
+      expect(c.page.node('img'), isNull);
+      expect(saves, 0);
+    });
+
+    testWidgets('Escape and blur keep the committed edit and write nothing more', (t) async {
+      await focusAlt(t);
+      t.testTextInput.enterText('A2');
+      await t.pump();
+      expect(shown(now()).alt, 'A2');
+      final written = now();
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pump();
+      expect(shown(now()).alt, 'A2');
+      await t.tapAt(const Offset(900, 600));
+      await t.pump();
+      // The content stays as written (a deselect may still settle the size).
+      expect(now().rev, written.rev);
+      expect(now().data!.text, written.data!.text);
+    });
+
+    testWidgets('undo after an edit: the field follows the model', (t) async {
+      await focusAlt(t);
+      t.testTextInput.enterText('A2');
+      await t.pump();
+      c.undo();
+      await t.pump();
+      expect(field(t), shown(now()).alt);
+    });
+  });
 }
