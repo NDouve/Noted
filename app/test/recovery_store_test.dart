@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/device_storage.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 import 'support/notebook_folder.dart';
 
 NotedPage _page(String id, String title) =>
@@ -2078,6 +2079,305 @@ void main() {
       expect(l.entries.single.consumed, mark, reason: 'the re-keyed entry');
       expect(s.indexEntries.single.consumed, mark, reason: 'the index entry');
       expect(File(files('.entry').single).readAsStringSync(), allOf(contains('@documents/'), contains('"consumed"')), reason: 're-keyed, key kept in the bytes');
+    });
+  });
+
+  // Folder-claim split (i), verification-3 R-1 and R-6 (D-8): what the
+  // recovery files reserve for New binder on mobile, read without changing
+  // anything. A read failure makes it unknown (refuse, retry); malformed bytes,
+  // invalid UTF-8 included, reserve nothing and are left as they are.
+  group('folderReservations (mobile)', () {
+    late Directory docs;
+    late String oldWork; // the folder under an old app container, as stored
+    late String newWork; // the same folder in the current container
+    final sep = Platform.pathSeparator;
+
+    setUp(() async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      resetDeviceStorage();
+      docs = Directory('${root.path}${sep}Containers${sep}NEW${sep}Documents')..createSync(recursive: true);
+      await initDeviceStorage(documents: () async => docs, cache: () async => docs, support: () async => docs);
+      oldWork = '${root.path}${sep}Containers${sep}OLD${sep}Documents${sep}Noted${sep}binders${sep}Work';
+      newWork = '${docs.path}${sep}Noted${sep}binders${sep}Work';
+    });
+
+    tearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      resetDeviceStorage();
+      storedReadObserver = null;
+    });
+
+    String other() => '${docs.path}${sep}Noted${sep}binders${sep}Other';
+
+    Future<FolderReservations> scan([RecoveryStore? s]) => (s ?? store()).transaction((tx) => tx.folderReservations());
+
+    // An entry for [folder] as the old app wrote it (an absolute path).
+    Future<File> kept({String? folder, String id = 'p1'}) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      final e = await store().write(folder: folder ?? oldWork, page: _page(id, 'kept'), baseText: null, time: t, freshSlot: true);
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      return e.file;
+    }
+
+    String stemOf(File f) => f.path.split(RegExp(r'[\\/]')).last.split('.').first;
+
+    // Every name and the bytes of every file under the recovery folder.
+    Map<String, String> snapshot() => {
+      for (final e in dir.listSync(recursive: true, followLinks: false))
+        e.path: e is File ? contentHash(e.readAsBytesSync()) : '${e.runtimeType}',
+    };
+
+    // The same JSON with a byte that is not UTF-8 inside a string.
+    List<int> invalidUtf8(List<int> bytes) {
+      final text = utf8.decode(bytes);
+      final at = text.indexOf('kept');
+      return [...utf8.encode(text.substring(0, at)), 0xff, ...utf8.encode(text.substring(at))];
+    }
+
+    // The file kinds that hold a whole entry, named from the entry's stem.
+    final kinds = <String, String Function(String stem)>{
+      'entry': (s) => '$s.entry',
+      '_dupN entry': (s) => '${s}_dup2.entry',
+      'unfinished write (.entry.<micros>-<n>.tmp)': (s) => '$s.entry.123-1.tmp',
+      're-key temp (.rekey.<micros>-<n>.tmp)': (s) => '$s.rekey.123-1.tmp',
+      'kept conflict copy': (s) => '$s-conflict-abcdef12.entry',
+      'kept recovered copy': (s) => '$s-recovered-0badf00d.entry',
+      'aside (.cas-old)': (s) => '$s.entry.12-ab-cd.cas-old',
+      'aside (.cas-verified)': (s) => '$s.entry.12-ab-cd.cas-verified',
+      'aside of a kept copy': (s) => '$s-conflict-abcdef12.entry.12-ab-cd.cas-old',
+    };
+
+    for (final k in kinds.entries) {
+      group(k.key, () {
+        Future<File> make() async {
+          final e = await kept();
+          return e.renameSync('${dir.path}$sep${k.value(stemOf(e))}');
+        }
+
+        test('valid: reserves its folder as a replay resolves it, and the folders above it', () async {
+          final f = await make();
+          final before = snapshot();
+          final r = await scan();
+          expect(r.unknown, isFalse);
+          expect(r.reserves(newWork), isTrue);
+          expect(r.reserves(newWork.toUpperCase()), isTrue, reason: 'a name that differs only in case');
+          expect(r.reserves('${docs.path}${sep}Noted${sep}binders'), isTrue);
+          expect(r.reserves(other()), isFalse);
+          expect(r.reserves('${newWork}2'), isFalse, reason: 'separator-bounded');
+          expect(r.hashes.keys, [f.path]);
+          expect(snapshot(), before, reason: 'nothing is moved, swept or settled');
+        });
+
+        test('malformed JSON: reserves nothing and is left as it is', () async {
+          (await make()).writeAsStringSync('{ not an entry');
+          final before = snapshot();
+          final r = await scan();
+          expect(r.unknown, isFalse);
+          expect(r.folders, isEmpty);
+          expect(snapshot(), before);
+        });
+
+        test('invalid UTF-8 (R-6): malformed, not unavailable; reserves nothing and is left as it is', () async {
+          final f = await make();
+          f.writeAsBytesSync(invalidUtf8(f.readAsBytesSync()));
+          final before = snapshot();
+          final r = await scan();
+          expect(r.unavailable, isEmpty);
+          expect(r.unknown, isFalse);
+          expect(r.folders, isEmpty);
+          expect(snapshot(), before);
+        });
+
+        test('not downloaded: unknown; once it reads, it reserves its folder', () async {
+          final f = await make();
+          debugMarkDataless(f.path);
+          try {
+            final r = await scan();
+            expect(r.unknown, isTrue);
+            expect(r.unavailable, {f.path});
+          } finally {
+            debugUnmarkDataless(f.path);
+          }
+          final again = await scan();
+          expect((again.unknown, again.reserves(newWork)), (false, true));
+        });
+
+        test('a read error (held): unknown; once it reads, it reserves its folder', () async {
+          final f = await make();
+          final raf = f.openSync(mode: FileMode.append)..lockSync(FileLock.exclusive);
+          try {
+            final r = await scan();
+            expect(r.unavailable, {f.path});
+          } finally {
+            raf.unlockSync();
+            raf.closeSync();
+          }
+          expect((await scan()).reserves(newWork), isTrue);
+        }, skip: Platform.isWindows ? null : 'needs a mandatory file lock (Windows)');
+
+        test('it vanishes while the folder is read: unknown', () async {
+          final f = await make();
+          storedReadObserver = (p) {
+            if (p == f.path && f.existsSync()) f.deleteSync();
+          };
+          final r = await scan();
+          expect(r.unknown, isTrue);
+        });
+
+        test('another file appears while it is read: unknown', () async {
+          final f = await make();
+          storedReadObserver = (p) {
+            if (p == f.path) File('${dir.path}${sep}late.entry').writeAsStringSync('{}');
+          };
+          final r = await scan();
+          expect(r.unavailable, contains(dir.path));
+        });
+      });
+    }
+
+    group('old two-file entries (format 1)', () {
+      String folder() => newWork;
+      String stem() => _legacyName(folder(), 'p1');
+      File json() => File('${dir.path}$sep${stem()}.json');
+      File canvas() => File('${dir.path}$sep${stem()}.canvas');
+
+      test('a pair reserves its folder; with a malformed or non-UTF-8 half it reserves nothing and is left', () async {
+        legacy(folder(), _page('p1', 'kept'));
+        expect((await scan()).reserves(newWork), isTrue);
+        canvas().writeAsBytesSync([0x7b, 0xff]);
+        final before = snapshot();
+        final r = await scan();
+        expect(r.unknown, isFalse);
+        expect(r.folders, isEmpty);
+        expect(snapshot(), before);
+      });
+
+      test('a lone metadata file and an unfinished one (.json.tmp) reserve the metadata\'s folder', () async {
+        legacy(folder(), _page('p1', 'kept'));
+        canvas().deleteSync();
+        expect((await scan()).reserves(newWork), isTrue, reason: 'lone .json');
+        json().renameSync('${json().path}.tmp');
+        expect((await scan()).reserves(newWork), isTrue, reason: '.json.tmp');
+        File('${dir.path}$sep${stem()}.json.tmp').writeAsStringSync('{ torn');
+        expect((await scan()).folders, isEmpty, reason: 'malformed');
+      });
+
+      test('a page alone (.canvas, .canvas.tmp or its aside) reserves nothing', () async {
+        legacy(folder(), _page('p1', 'kept'));
+        json().deleteSync();
+        expect((await scan()).folders, isEmpty);
+        canvas().renameSync('${canvas().path}.tmp');
+        expect((await scan()).folders, isEmpty);
+        File('${canvas().path}.tmp').renameSync('${canvas().path}.12-ab-cd.cas-old');
+        final r = await scan();
+        expect(r.unknown, isFalse);
+        expect(r.folders, isEmpty);
+      });
+
+      test('either half not downloaded, or held: unknown', () async {
+        legacy(folder(), _page('p1', 'kept'));
+        for (final f in [json(), canvas()]) {
+          debugMarkDataless(f.path);
+          try {
+            expect((await scan()).unavailable, {f.path});
+          } finally {
+            debugUnmarkDataless(f.path);
+          }
+        }
+        expect((await scan()).reserves(newWork), isTrue);
+      });
+    });
+
+    test('an entry of a newer format, or one whose folder can\'t be resolved, makes it unknown', () async {
+      final f = await kept();
+      final good = f.readAsStringSync();
+      f.writeAsStringSync(good.replaceFirst('"format":2', '"format":3'));
+      expect((await scan()).unknown, isTrue, reason: 'a newer format');
+      f.deleteSync();
+      // An `@documents/` folder with `..` resolves to nothing.
+      const bad = '@documents/../Work';
+      var h = 0xcbf29ce484222325;
+      for (final u in utf8.encode('$bad|p1')) { // the store under test folds no case
+        h = ((h ^ u) * 0x100000001b3) & 0x7fffffffffffffff;
+      }
+      final j = jsonDecode(good) as Map<String, dynamic>..['folder'] = bad;
+      File('${dir.path}${sep}p1-${h.toRadixString(16)}.entry').writeAsStringSync(jsonEncode(j));
+      final r = await scan();
+      expect(r.unavailable, isEmpty);
+      expect(r.unknown, isTrue);
+    });
+
+    test('a stub, a folder or a link under a recovery file\'s name makes it unknown; unrelated ones are ignored', () async {
+      dir.createSync(recursive: true);
+      File('${dir.path}$sep.notes.txt.icloud').writeAsStringSync('');
+      Directory('${dir.path}${sep}p1.assets').createSync();
+      File('${dir.path}${sep}readme.txt').writeAsStringSync('x');
+      expect((await scan()).unknown, isFalse);
+      final stub = File('${dir.path}$sep.p1-1.entry.icloud')..writeAsStringSync('');
+      expect((await scan()).unavailable, {stub.path});
+      stub.deleteSync();
+      final folder = Directory('${dir.path}${sep}p1-1.entry')..createSync();
+      expect((await scan()).unavailable, {folder.path});
+      folder.deleteSync();
+      final link = Link('${dir.path}${sep}p1-2.entry');
+      try {
+        link.createSync(root.path);
+      } on FileSystemException {
+        markTestSkipped('this system makes no links');
+        return;
+      }
+      expect((await scan()).unavailable, {link.path});
+    });
+
+    test('a recovery folder that is not there reserves nothing; one that can\'t be listed is unknown', () async {
+      final r = await scan();
+      expect(r.unknown, isFalse);
+      expect(r.folders, isEmpty);
+      expect(r.stillHolds(), isTrue);
+      dir.createSync(recursive: true);
+      expect(r.stillHolds(), isFalse, reason: 'it appeared');
+      dir.deleteSync();
+      File(dir.path).writeAsStringSync('not a folder');
+      expect((await scan()).unavailable, {dir.path});
+    });
+
+    test('stillHolds: false after any transaction (one that fails too), a changed or new file, or a lost one', () async {
+      final f = await kept();
+      final s = store();
+      var r = await scan(s);
+      expect(r.stillHolds(), isTrue);
+      final rev = s.revision;
+      await expectLater(s.transaction<void>((tx) async => throw const FileSystemException('x')), throwsA(isA<FileSystemException>()));
+      expect(s.revision, rev + 1);
+      expect(r.stillHolds(), isFalse, reason: 'a transaction started');
+      r = await scan(s);
+      final bytes = f.readAsBytesSync();
+      f.writeAsBytesSync([...bytes, 0x20]);
+      expect(r.stillHolds(), isFalse, reason: 'same name, other bytes');
+      f.writeAsBytesSync(bytes);
+      expect(r.stillHolds(), isTrue);
+      final extra = File('${dir.path}${sep}x.txt')..writeAsStringSync('');
+      expect(r.stillHolds(), isFalse, reason: 'a new name');
+      extra.deleteSync();
+      debugMarkDataless(f.path);
+      try {
+        expect(r.stillHolds(), isFalse, reason: 'not downloaded any more');
+      } finally {
+        debugUnmarkDataless(f.path);
+      }
+      expect(r.stillHolds(), isTrue);
+    });
+
+    test('a transaction that timed out and still runs: no reservations, and none taken before holds', () async {
+      final s = store();
+      final r = await scan(s);
+      final release = Completer<void>();
+      await expectLater(s.transaction((tx) => release.future, limit: const Duration(milliseconds: 1)), throwsA(isA<RecoveryTimeout>()));
+      expect(r.stillHolds(), isFalse);
+      await expectLater(scan(s), throwsA(isA<RecoveryTimeout>()));
+      release.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect((await scan(s)).unknown, isFalse);
     });
   });
 }
