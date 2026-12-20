@@ -839,6 +839,46 @@ void main() {
       });
     }
 
+    Future<String> explain(WidgetTester t, BoxRecord box, {String Function(String)? edit}) async {
+      final page = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(box);
+      final text = edit == null ? writePage(page) : edit(writePage(page));
+      if (edit != null) expect(text, contains('"future"'));
+      await t.pumpWidget(const SizedBox());
+      await pump(t, CanvasController(readPage(text), modules, onChanged: saved.add));
+      return t.widget<Text>(key('issue-explanation')).data!;
+    }
+
+    String unreadable(String text, BoxConflict first) =>
+        text.replaceFirst('[${first.raw.text}]', '[${first.raw.text},{"future":1}]');
+    final other = BoxConflict.other(node: _box('a', 'theirs').toRaw(), at: 5, device: 'Laptop');
+
+    testWidgets('two deletion records: the explanation doesn’t offer Delete it (discovery D-5)', (t) async {
+      final why = await explain(t, _box('a', 'mine').withConflicts([BoxConflict.deleted(at: 5), BoxConflict.deleted(at: 6)]));
+      expect(key('conflict-delete'), findsNothing);
+      expect(why, isNot(contains('delete it too')));
+      expect(why, contains('Keep'));
+    });
+
+    testWidgets('an unreadable entry: the explanation offers nothing (discovery D-5)', (t) async {
+      final d1 = BoxConflict.deleted(at: 5);
+      var why = await explain(t, _box('a', 'mine').withConflict(d1), edit: (s) => unreadable(s, d1));
+      expect(why, isNot(contains('Keep')));
+      expect(why, isNot(contains('delete it')));
+      why = await explain(t, _box('a', 'mine').withConflict(other), edit: (s) => unreadable(s, other));
+      expect(why, isNot(contains('Choose')));
+      expect(why, isNot(contains('keep both')));
+    });
+
+    testWidgets('a sealed box whose Place both is off doesn’t point to it (discovery D-5)', (t) async {
+      final mine = _box('a', 'mine');
+      final sealed = mine.withSeal(BoxSeal(rev: mine.rev!, at: 5, by: 'steward')).withConflict(other);
+      await explain(t, sealed);
+      expect(key('conflict-keep-theirs-sealed'), findsOneWidget);
+      await explain(t, sealed, edit: (s) => unreadable(s, other));
+      expect(t.widget<ButtonStyleButton>(key('conflict-place-both')).onPressed, isNull);
+      expect(key('conflict-keep-theirs-sealed'), findsNothing);
+    });
+
     testWidgets('a deletion record that also carries a version: every choice is off and changes nothing '
         '(discovery D-1)', (t) async {
       final entry = '{"deleted":true,"node":${_box('a', 'unseen').toRaw().text},"at":5}';

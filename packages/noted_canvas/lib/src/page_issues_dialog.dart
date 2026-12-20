@@ -590,9 +590,14 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
       children: [
         Text(
           key: const ValueKey('issue-explanation'),
-          deleted
+          // Only the choices shown are offered; a blocked one has its note.
+          !settleable
+              ? deleted
+                    ? '${otherName ?? 'The other side'} deleted this box while it was edited here.'
+                    : 'This box was changed on both sides.'
+              : deleted
               ? '${otherName ?? 'The other side'} deleted this box while it was '
-                    'edited here. Keep it, or delete it too.'
+                    'edited here. ${canDelete ? 'Keep it, or delete it too.' : 'Keep it to settle this record.'}'
               : encrypted
               ? 'Both versions are encrypted, so they can’t be shown or merged here. '
                     'Place both to compare them unlocked, then delete the one you don’t want.'
@@ -786,7 +791,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
             ],
           ],
         ),
-        if (placeable && keepOtherWhy != null)
+        if (placeable && keepOtherWhy != null && settleable)
           Padding(
             padding: EdgeInsets.only(top: metrics.space2),
             child: Text(keepOtherWhy, key: const ValueKey('conflict-keep-theirs-sealed')),
