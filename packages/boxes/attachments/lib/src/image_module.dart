@@ -470,7 +470,7 @@ class _ImageBoxState extends State<_ImageBox> {
     final base = _shownRecord;
     final now = _record(c);
     if (!identical(c, _canvas) || !widget.editable || c.readOnly) return;
-    if (base == null || now == null || now.typeId != base.typeId || now.isSealed) return;
+    if (base == null || now == null || now.typeId != base.typeId || now.isSealed || base.isSealed) return;
     if (c.disallowedTypes.contains(now.typeId) || c.modules.moduleFor(now.typeId) == null) return;
     final codec = c.modules.codecs.codecFor(now.typeId);
     if (codec == null || now.dataVersion > codec.dataVersion) return;
