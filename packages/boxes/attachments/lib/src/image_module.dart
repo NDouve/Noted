@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -329,9 +330,27 @@ class _ImageBoxState extends State<_ImageBox> {
   );
   Listenable? _changes;
 
+  // The data the alt text field shows and the page record it came from, so
+  // an edit applies to the version the user saw, never to an older one
+  // (storage R-3). A commit doesn't rebuild the box: both advance with it.
+  ImageData? _shown;
+  BoxRecord? _shownRecord;
+  CanvasController? _canvas;
+
+  CanvasController? get _controller =>
+      context.findAncestorStateOfType<PageCanvasState>()?.controller;
+
+  BoxRecord? _record(CanvasController? c) {
+    final n = c?.page.node(widget.box.boxId);
+    return n is BoxRecord ? n : null;
+  }
+
   @override
   void initState() {
     super.initState();
+    _canvas = _controller;
+    _shown = widget.box.data;
+    _shownRecord = _record(_canvas);
     _listen();
     _altFocus.addListener(() => setState(() {}));
     _load();
@@ -341,9 +360,37 @@ class _ImageBoxState extends State<_ImageBox> {
   void didUpdateWidget(_ImageBox old) {
     super.didUpdateWidget(old);
     _listen();
-    final alt = widget.box.data?.alt ?? '';
-    if (!_altFocus.hasFocus && _alt.text != alt) _alt.text = alt;
+    final c = _controller;
+    final moved = !identical(c, _canvas) || widget.box.boxId != old.box.boxId;
+    // Text the user has typed that isn't written yet keeps its base; text that
+    // matches what was shown, or what the box now holds, follows the box,
+    // focused or not.
+    if (moved ||
+        !_altFocus.hasFocus ||
+        _alt.text == (_shown?.alt ?? '') ||
+        _alt.text == (widget.box.data?.alt ?? '')) {
+      _canvas = c;
+      _shown = widget.box.data;
+      _shownRecord = _record(c);
+      _showAlt(_shown?.alt ?? '');
+    }
     _load();
+  }
+
+  // Puts [alt] in the field, keeping the selection where it still fits.
+  void _showAlt(String alt) {
+    final v = _alt.value;
+    if (v.text == alt) return;
+    final s = v.selection;
+    _alt.value = TextEditingValue(
+      text: alt,
+      selection: s.isValid
+          ? TextSelection(
+              baseOffset: math.min(s.baseOffset, alt.length),
+              extentOffset: math.min(s.extentOffset, alt.length),
+            )
+          : TextSelection.collapsed(offset: alt.length),
+    );
   }
 
   void _listen() {
@@ -409,10 +456,111 @@ class _ImageBoxState extends State<_ImageBox> {
     }
   }
 
+  // Writes [value] as the alt text of the version shown. If the box changed
+  // since (a merge landed before this box rebuilt), the edit is merged into
+  // it like another device's change: an identical edit keeps the box as
+  // received, others keep both versions (0051). A box that is gone, read-only
+  // or no longer this image takes nothing, and the field shows the box again.
   void _commitAlt(String value) {
-    final data = widget.box.data;
-    if (data == null || data.alt == value) return;
-    widget.box.commit(data.copyWith(alt: value));
+    final shown = _shown;
+    if (!mounted || shown == null || shown.alt == value) return;
+    final next = shown.copyWith(alt: value);
+    final c = _controller;
+    if (c == null) {
+      // Not on a page canvas: nothing else writes the box here, and the host
+      // may refuse. The field follows the box once it rebuilds with the edit
+      // (see didUpdateWidget); if it hasn't by the end of the frame, the write
+      // was refused and the field shows the box again.
+      widget.box.commit(next);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final data = widget.box.data;
+        if (!mounted || data == null || _alt.text == data.alt) return;
+        _shown = data;
+        _showAlt(data.alt);
+      });
+      return;
+    }
+    final base = _shownRecord;
+    final now = _record(c);
+    if (!identical(c, _canvas) || !widget.editable || c.readOnly) return _showBox(c);
+    if (base == null || now == null || now.typeId != base.typeId || now.isSealed || base.isSealed) {
+      return _showBox(c);
+    }
+    if (c.disallowedTypes.contains(now.typeId) || c.modules.moduleFor(now.typeId) == null) return _showBox(c);
+    final codec = c.modules.codecs.codecFor(now.typeId);
+    if (codec == null || now.dataVersion > codec.dataVersion) return _showBox(c);
+    if (BoxIdentity.of(base).matches(now)) {
+      widget.box.commit(next);
+      final after = _record(c);
+      if (after == null || identical(after, now)) return _showBox(c);
+      _shown = next;
+      _shownRecord = after;
+      return;
+    }
+    final theirs = _imageOf(c, now);
+    if (theirs == null) return _showBox(c);
+    // Only a change with its own revision can be taken as already holding
+    // this edit: one that kept the revision (or, like the shown box, has
+    // none) was edited outside Noted, and parts the codec doesn't compare,
+    // such as the text, may differ, so it is merged as a same-revision
+    // conflict (0203).
+    if (now.rev != base.rev && _sameImage(next, theirs)) {
+      // The box already holds this edit: it stays as received, with no new
+      // revision and no restamp (0052), its recorded entries untouched.
+      _shown = theirs;
+      _shownRecord = now;
+      return;
+    }
+    // Keeping both versions rebuilds the recorded conflicts from the entries
+    // read: with one this build can't read, nothing is written (invariant 2).
+    if (!conflictsAllReadable(base) || !conflictsAllReadable(now)) return _showBox(c);
+    // Stamped as the controller stamps an edit here: device and time, or
+    // neither when the device has no name (0052).
+    final time = c.deviceName == null ? null : DateTime.now().millisecondsSinceEpoch;
+    final mine = commitBox(base, codec, next, device: c.deviceName, at: time);
+    final merged = mergePage(
+      c.page.replaceNode(base),
+      c.page.replaceNode(mine),
+      c.page,
+      c.modules.codecs,
+      theirsTime: now.editedAt ?? time ?? DateTime.now().millisecondsSinceEpoch,
+      markLanded: false,
+    );
+    c.applyExternal(merged.page, save: true);
+    // The field shows what the box holds now.
+    _showBox(c);
+  }
+
+  // The image data of [record], or null when it doesn't decode as one.
+  ImageData? _imageOf(CanvasController c, BoxRecord record) {
+    final resolved = c.modules.codecs.resolve(record);
+    final data = resolved is LiveBox ? resolved.data : null;
+    return data is ImageData ? data : null;
+  }
+
+  // The same image, as [ImageCodec.merge] compares two versions.
+  static bool _sameImage(ImageData a, ImageData b) =>
+      a.ref == b.ref &&
+      a.width == b.width &&
+      a.height == b.height &&
+      a.alt == b.alt &&
+      jsonEncode(a.extra) == jsonEncode(b.extra);
+
+  // The field shows what the box holds, after a write that didn't take (or
+  // one merged into a changed box). A box whose type the page disallows or
+  // whose module is off isn't decoded (0166): the field shows the last text
+  // shown until the box rebuilds read-only.
+  void _showBox(CanvasController c) {
+    final now = _record(c);
+    if (now != null && (c.disallowedTypes.contains(now.typeId) || c.modules.moduleFor(now.typeId) == null)) {
+      _showAlt(_shown?.alt ?? '');
+      return;
+    }
+    final data = now == null ? null : _imageOf(c, now);
+    if (data == null) return;
+    _shown = data;
+    _shownRecord = now;
+    _showAlt(data.alt);
   }
 
   @override
@@ -501,8 +649,8 @@ class _ImageBoxState extends State<_ImageBox> {
             vertical: m.space1,
           ),
         ),
+        // Every change is written as it is typed; Enter adds nothing.
         onChanged: _commitAlt,
-        onSubmitted: _commitAlt,
       );
     } else {
       caption = Padding(

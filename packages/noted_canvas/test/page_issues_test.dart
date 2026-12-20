@@ -531,6 +531,30 @@ void main() {
         expect(t.widget<ButtonStyleButton>(key('conflict-keep-mine')).onPressed, isNotNull);
       });
 
+      testWidgets('the box replaced under the same revision during the question settles nothing (storage R-2)', (t) async {
+        final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+        final pending = Completer<bool>();
+        await pump(t, c, unlock: gate((mine, theirs, {required keepTheirs}) => pending.future));
+        await t.tap(key('conflict-keep-mine'));
+        await t.pump();
+        final box = c.page.node('a')! as BoxRecord;
+        final replaced = BoxRecord.create(
+          id: 'a',
+          typeId: 'test.encrypted',
+          dataVersion: 1,
+          bounds: box.bounds,
+          data: RawJson.encode('Encrypted box, replaced'),
+          snapshotText: 'Encrypted box',
+          rev: box.rev!,
+        ).withConflicts(box.conflicts);
+        c.applyExternal(c.page.replaceNode(replaced));
+        pending.complete(true);
+        await t.pumpAndSettle();
+        expect(c.hasConflicts, isTrue);
+        expect((c.page.node('a')! as BoxRecord).data!.decode(), 'Encrypted box, replaced');
+        expect(t.widget<Text>(key('conflict-keep-note')).data, 'The box changed. Choose again.');
+      });
+
       testWidgets('a move during the question doesn\'t stop it settling', (t) async {
         final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
         final pending = Completer<bool>();
@@ -661,6 +685,220 @@ void main() {
       expect(c.page.nodes, isEmpty);
       c.undo();
       expect(c.page.nodes, hasLength(1));
+    });
+
+    VoidCallback pressed(WidgetTester t, String k) => t.widget<ButtonStyleButton>(key(k)).onPressed!;
+
+    testWidgets('a copy merged after Delete it showed: the shown Delete it deletes nothing (storage R-2)', (t) async {
+      final deletion = BoxConflict.deleted(at: 5);
+      final c = controllerOf([_box('a', 'mine').withConflict(deletion)]);
+      await pump(t, c);
+      c.select('a');
+      final delete = pressed(t, 'conflict-delete');
+      // Another device's copy lands: its version is recorded after the deletion.
+      final copy = BoxConflict.other(node: _box('a', 'copy').toRaw(), at: 7, device: 'Phone');
+      c.applyExternal(c.page.replaceNode(_box('a', 'mine').withConflicts([deletion, copy])));
+      final before = c.page;
+      final couldUndo = c.canUndo;
+      saved.clear();
+      delete();
+      await t.pumpAndSettle();
+      expect(identical(c.page, before), isTrue);
+      expect(c.canUndo, couldUndo);
+      expect(c.selectedId, 'a');
+      expect(saved, isEmpty);
+      // The copy's version shows first, with no Delete it.
+      expect(find.text('Conflicting changes'), findsOneWidget);
+      expect(key('conflict-delete'), findsNothing);
+      expect(find.descendant(of: key('conflict-theirs'), matching: find.text('copy')), findsOneWidget);
+      await choose(t, 'conflict-keep-theirs');
+      expect((c.page.node('a')! as BoxRecord).snapshotText, 'copy');
+      // Then the deletion, which Delete it settles.
+      expect(find.text('Deleted on the other side'), findsOneWidget);
+      await choose(t, 'conflict-delete');
+      expect(c.page.nodes, isEmpty);
+      c.undo();
+      expect((c.page.node('a')! as BoxRecord).conflicts, [deletion]);
+    });
+
+    testWidgets('a box replaced under the same revision before a choice settles nothing (storage R-2)', (t) async {
+      final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
+      await pump(t, c);
+      final keepMine = pressed(t, 'conflict-keep-mine');
+      final replaced = BoxRecord.create(
+        id: 'a',
+        typeId: 'test.text',
+        dataVersion: 1,
+        bounds: const Bounds(100, 100, 200, 60),
+        data: RawJson.encode('replaced'),
+        snapshotText: 'replaced',
+        rev: 'r-a-mine',
+      ).withConflicts((c.page.node('a')! as BoxRecord).conflicts);
+      c.applyExternal(c.page.replaceNode(replaced));
+      keepMine();
+      await t.pumpAndSettle();
+      expect(c.hasConflicts, isTrue);
+      expect((c.page.node('a')! as BoxRecord).snapshotText, 'replaced');
+      expect(t.widget<Text>(key('conflict-keep-note')).data, 'The box changed. Choose again.');
+      await choose(t, 'conflict-keep-mine');
+      expect(c.hasConflicts, isFalse);
+      expect((c.page.node('a')! as BoxRecord).snapshotText, 'replaced');
+    });
+
+    testWidgets('a deletion recorded before a version: the version first; Place both; undo; reopening (storage R-2)', (t) async {
+      final deletion = BoxConflict.deleted(at: 5);
+      final copy = BoxConflict.other(node: _box('a', 'copy').toRaw(), at: 7, device: 'Phone');
+      final c = controllerOf([_box('a', 'mine').withConflicts([deletion, copy])]);
+      await pump(t, c);
+      expect(find.text('Conflicting changes'), findsOneWidget);
+      expect(key('conflict-delete'), findsNothing);
+      await choose(t, 'conflict-place-both');
+      expect(c.page.nodes, hasLength(2));
+      expect((c.page.node('a')! as BoxRecord).conflicts, [deletion]);
+      expect(find.text('Deleted on the other side'), findsOneWidget);
+      // Reopened from the file, the same deletion shows next.
+      final reopened = CanvasController(readPage(writePage(c.page)), modules);
+      expect(reopened.issues().single.kind, PageIssueKind.deleteConflict);
+      reopened.dispose();
+      c.undo();
+      expect(c.page.nodes, hasLength(1));
+      expect((c.page.node('a')! as BoxRecord).conflicts, [deletion, copy]);
+      expect(c.issues().single.conflict, copy);
+      // The controller refuses a deletion that would drop the version.
+      c.resolveDelete('a');
+      c.resolveDelete('a', conflict: deletion);
+      expect(c.page.nodes, hasLength(1));
+    });
+
+    testWidgets('two deletions: Keep the box settles the first, then Delete it shows (storage R-2)', (t) async {
+      final first = BoxConflict.deleted(at: 5);
+      final second = BoxConflict.deleted(at: 6);
+      final c = controllerOf([_box('a', 'mine').withConflicts([first, second])]);
+      await pump(t, c);
+      expect(key('conflict-delete'), findsNothing);
+      expect(find.textContaining('1 more version recorded'), findsOneWidget);
+      await choose(t, 'conflict-keep-mine');
+      expect((c.page.node('a')! as BoxRecord).conflicts, [second]);
+      await choose(t, 'conflict-delete');
+      expect(c.page.nodes, isEmpty);
+    });
+
+    testWidgets('a recorded entry this device can’t read: no Delete it, nothing dropped (storage R-2)', (t) async {
+      final single = NotedPage.create(
+        PageMeta.create(id: 'p', title: '', order: 0),
+      ).insertNode(_box('a', 'mine').withConflict(BoxConflict.deleted(at: 5)));
+      final text = writePage(single).replaceFirst('[{"deleted":true,"at":5}]', '[{"deleted":true,"at":5},{"future":1}]');
+      final c = CanvasController(readPage(text), modules, onChanged: saved.add);
+      await pump(t, c);
+      expect(find.text('Deleted on the other side'), findsOneWidget);
+      expect(key('conflict-delete'), findsNothing);
+      expect(key('conflict-settle-blocked'), findsOneWidget);
+      c.resolveDelete('a');
+      expect(writePage(c.page), text);
+    });
+
+    for (final deleted in [true, false]) {
+      testWidgets('a recorded entry this device can’t read: every choice is off and changes nothing'
+          '${deleted ? ' (deletion)' : ' (version)'} (storage R-2, invariant 2)', (t) async {
+        final first = deleted
+            ? BoxConflict.deleted(at: 5)
+            : BoxConflict.other(node: _box('a', 'theirs').toRaw(), at: 5, device: 'Laptop');
+        final single = NotedPage.create(
+          PageMeta.create(id: 'p', title: '', order: 0),
+        ).insertNode(_box('a', 'mine').withConflict(first));
+        final recorded = '[${first.raw.text}]';
+        final text = writePage(single).replaceFirst(recorded, '[${first.raw.text},{"future":1}]');
+        expect(text, isNot(writePage(single)));
+        final c = CanvasController(readPage(text), modules, onChanged: saved.add);
+        await pump(t, c);
+        for (final k in ['conflict-keep-mine', 'conflict-keep-theirs', 'conflict-place-both', 'conflict-delete']) {
+          final button = key(k);
+          if (button.evaluate().isEmpty) continue;
+          expect(t.widget<ButtonStyleButton>(button).onPressed, isNull, reason: k);
+        }
+        expect(
+          t.widget<Text>(key('conflict-settle-blocked')).data,
+          'A recorded version here can’t be read on this device, so it can’t be settled here. '
+          'Open it on a device with a newer Noted.',
+        );
+        saved.clear();
+        final couldUndo = c.canUndo;
+        final choices = <String, void Function()>{
+          'resolveKeepMine': () => c.resolveKeepMine('a'),
+          'resolveKeepMine with the record': () => c.resolveKeepMine('a', conflict: first),
+          'resolveKeepTheirs': () => c.resolveKeepTheirs('a'),
+          'resolveKeepBoth': () => c.resolveKeepBoth('a'),
+          'resolveDelete': () => c.resolveDelete('a'),
+        };
+        for (final MapEntry(key: name, value: choose) in choices.entries) {
+          choose();
+          expect(writePage(c.page), text, reason: name);
+        }
+        expect(c.canUndo, couldUndo);
+        expect(saved, isEmpty);
+      });
+    }
+
+    Future<String> explain(WidgetTester t, BoxRecord box, {String Function(String)? edit}) async {
+      final page = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(box);
+      final text = edit == null ? writePage(page) : edit(writePage(page));
+      if (edit != null) expect(text, contains('"future"'));
+      await t.pumpWidget(const SizedBox());
+      await pump(t, CanvasController(readPage(text), modules, onChanged: saved.add));
+      return t.widget<Text>(key('issue-explanation')).data!;
+    }
+
+    String unreadable(String text, BoxConflict first) =>
+        text.replaceFirst('[${first.raw.text}]', '[${first.raw.text},{"future":1}]');
+    final other = BoxConflict.other(node: _box('a', 'theirs').toRaw(), at: 5, device: 'Laptop');
+
+    testWidgets('two deletion records: the explanation doesn’t offer Delete it (discovery D-5)', (t) async {
+      final why = await explain(t, _box('a', 'mine').withConflicts([BoxConflict.deleted(at: 5), BoxConflict.deleted(at: 6)]));
+      expect(key('conflict-delete'), findsNothing);
+      expect(why, isNot(contains('delete it too')));
+      expect(why, contains('Keep'));
+    });
+
+    testWidgets('an unreadable entry: the explanation offers nothing (discovery D-5)', (t) async {
+      final d1 = BoxConflict.deleted(at: 5);
+      var why = await explain(t, _box('a', 'mine').withConflict(d1), edit: (s) => unreadable(s, d1));
+      expect(why, isNot(contains('Keep')));
+      expect(why, isNot(contains('delete it')));
+      why = await explain(t, _box('a', 'mine').withConflict(other), edit: (s) => unreadable(s, other));
+      expect(why, isNot(contains('Choose')));
+      expect(why, isNot(contains('keep both')));
+    });
+
+    testWidgets('a sealed box whose Place both is off doesn’t point to it (discovery D-5)', (t) async {
+      final mine = _box('a', 'mine');
+      final sealed = mine.withSeal(BoxSeal(rev: mine.rev!, at: 5, by: 'steward')).withConflict(other);
+      await explain(t, sealed);
+      expect(key('conflict-keep-theirs-sealed'), findsOneWidget);
+      await explain(t, sealed, edit: (s) => unreadable(s, other));
+      expect(t.widget<ButtonStyleButton>(key('conflict-place-both')).onPressed, isNull);
+      expect(key('conflict-keep-theirs-sealed'), findsNothing);
+    });
+
+    testWidgets('a deletion record that also carries a version: every choice is off and changes nothing '
+        '(discovery D-1)', (t) async {
+      final entry = '{"deleted":true,"node":${_box('a', 'unseen').toRaw().text},"at":5}';
+      final odd = BoxConflict.tryRead(RawJson.trusted(entry))!;
+      final single = NotedPage.create(
+        PageMeta.create(id: 'p', title: '', order: 0),
+      ).insertNode(_box('a', 'mine').withConflict(odd));
+      final text = writePage(single);
+      expect(text, contains('[$entry]'));
+      final c = CanvasController(readPage(text), modules, onChanged: saved.add);
+      await pump(t, c);
+      expect(key('conflict-delete'), findsNothing);
+      expect(t.widget<ButtonStyleButton>(key('conflict-keep-mine')).onPressed, isNull);
+      expect(key('conflict-settle-blocked'), findsOneWidget);
+      saved.clear();
+      c.resolveKeepMine('a');
+      c.resolveKeepMine('a', conflict: odd);
+      c.resolveDelete('a');
+      expect(writePage(c.page), text);
+      expect(saved, isEmpty);
     });
 
     group('a box this device can’t open', () {

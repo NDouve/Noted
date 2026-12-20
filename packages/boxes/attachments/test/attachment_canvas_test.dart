@@ -39,23 +39,86 @@ class _HookStore extends FakeStore {
   }
 }
 
+/// The image codec, counting its decodes.
+class _CountingImageCodec extends BoxCodec<ImageData?> {
+  int decodes = 0;
+  static const _image = ImageCodec();
+
+  @override
+  String get typeId => _image.typeId;
+  @override
+  int get dataVersion => _image.dataVersion;
+  @override
+  BoxApiVersion get apiVersion => _image.apiVersion;
+  @override
+  BoxSizing get sizing => _image.sizing;
+  @override
+  ImageData? create() => _image.create();
+  @override
+  ImageData? decode(Object? json, int storedVersion) {
+    decodes++;
+    return _image.decode(json, storedVersion);
+  }
+
+  @override
+  Object? encode(ImageData? data) => _image.encode(data);
+  @override
+  String snapshotText(ImageData? data) => _image.snapshotText(data);
+  @override
+  AiExposure aiExposure(ImageData? data) => _image.aiExposure(data);
+  @override
+  List<String> folderFiles(ImageData? data) => _image.folderFiles(data);
+  @override
+  MergeResult<ImageData?> merge(ImageData? base, ImageData? mine, ImageData? theirs) =>
+      _image.merge(base, mine, theirs);
+  @override
+  Set<BoxPermission> get permissions => _image.permissions;
+}
+
+/// The image module with a [_CountingImageCodec].
+class _CountingImageModule extends BoxModule<ImageData?> {
+  _CountingImageModule();
+  static const _image = ImageModule();
+
+  @override
+  final _CountingImageCodec codec = _CountingImageCodec();
+  @override
+  BoxFrameStyle get frameStyle => _image.frameStyle;
+  @override
+  double? aspectRatio(ImageData? data) => _image.aspectRatio(data);
+  @override
+  double aspectRatioExtraHeight(ImageData? data) => _image.aspectRatioExtraHeight(data);
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<ImageData?> box) => _image.buildEditor(context, box);
+  @override
+  Widget buildView(BuildContext context, BoxContext<ImageData?> box) => _image.buildView(context, box);
+}
+
 void main() {
   late CanvasController c;
   late FakeStore store;
+  // The pages the controller asked to save since the last pump.
+  var saves = 0;
   final pdf = Uint8List.fromList(utf8.encode('%PDF-1.7 fake'));
 
-  Future<void> pump(WidgetTester t, {List<CanvasNode> nodes = const []}) async {
+  Future<void> pump(
+    WidgetTester t, {
+    List<CanvasNode> nodes = const [],
+    String? device,
+    BoxModule<ImageData?> image = const ImageModule(),
+  }) async {
     t.view.physicalSize = const Size(1200, 800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     final modules = ModuleRegistry()
-      ..register(const ImageModule())
+      ..register(image)
       ..register(const FileModule(), isDefault: true);
     var page = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0));
     for (final n in nodes) {
       page = page.insertNode(n);
     }
-    c = CanvasController(page, modules);
+    saves = 0;
+    c = CanvasController(page, modules, deviceName: device, onChanged: (_) => saves++);
     await t.pumpWidget(
       MaterialApp(
         theme: notedThemeData(Brightness.light),
@@ -921,4 +984,325 @@ void main() {
       expect(r.overLimit, ['huge.zip']);
     },
   );
+
+  group('alt text and a change merged while it has the focus (storage R-3)', () {
+    final alt = find.byKey(const ValueKey('image-alt-text'));
+    final blue = Uint8List.fromList([...redPng, 0]);
+
+    BoxRecord image(String text, {String? rev = 'r-1', Uint8List? bytes, String? snapshot}) {
+      final b = bytes ?? redPng;
+      final record = BoxRecord.create(
+        id: 'img',
+        typeId: ImageCodec.id,
+        dataVersion: const ImageCodec().dataVersion,
+        bounds: const Bounds(40, 40, 120, 148),
+        data: RawJson.encode(
+          const ImageCodec().encode(
+            ImageData(
+              ref: AttachmentRef(name: 'red.png', size: b.length, hash: contentHash(b), bytes: b),
+              width: 4,
+              height: 4,
+              alt: text,
+            ),
+          ),
+        ),
+        snapshotText: snapshot ?? '[image: $text]',
+        rev: rev ?? 'r',
+      ).withFixedHeight(true);
+      return rev == null ? noRev(record) : record;
+    }
+
+    BoxRecord now() => c.page.node('img')! as BoxRecord;
+    ImageData shown(BoxRecord b) => data(b)! as ImageData;
+    String field(WidgetTester t) => t.widget<TextField>(alt).controller!.text;
+
+    Future<void> focusAlt(WidgetTester t, {String? rev = 'r-1', String? device}) async {
+      await pump(t, nodes: [image('A', rev: rev)], device: device);
+      await t.tap(alt);
+      await t.pump();
+      expect(field(t), 'A');
+    }
+
+    for (final rev in ['r-1', null]) {
+      testWidgets('Enter on unchanged text after a merged change writes nothing${rev == null ? ' (no revision)' : ''}', (t) async {
+        await focusAlt(t, rev: rev);
+        final theirs = image('B', rev: rev == null ? null : 'r-2');
+        c.applyExternal(c.page.replaceNode(theirs), save: false);
+        await t.pump();
+        saves = 0;
+        await t.testTextInput.receiveAction(TextInputAction.done);
+        await t.pump();
+        expect(shown(now()).alt, 'B');
+        expect(now().rev, theirs.rev);
+        expect(saves, 0);
+        expect(field(t), 'B');
+      });
+    }
+
+    testWidgets('typing after the rebuild edits the version shown', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.replaceNode(image('B', rev: 'r-2')), save: false);
+      await t.pump();
+      expect(field(t), 'B');
+      t.testTextInput.enterText('B2');
+      await t.pump();
+      expect(shown(now()).alt, 'B2');
+      expect(now().isConflicted, isFalse);
+    });
+
+    testWidgets('typing before the rebuild merges: both versions stay', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.replaceNode(image('B', rev: 'r-2')), save: false);
+      saves = 0;
+      t.testTextInput.enterText('A2');
+      await t.pump();
+      final box = now();
+      expect(box.isConflicted, isTrue);
+      final other = readNode(box.conflicts.single.node!, fallbackId: 'img') as BoxRecord;
+      expect({shown(box).alt, shown(other).alt}, {'A2', 'B'});
+      expect(saves, 1);
+      expect(field(t), shown(box).alt);
+    });
+
+    testWidgets('the same edit on both sides before the rebuild merges cleanly', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.replaceNode(image('C', rev: 'r-2')), save: false);
+      t.testTextInput.enterText('C');
+      await t.pump();
+      expect(now().isConflicted, isFalse);
+      expect(shown(now()).alt, 'C');
+    });
+
+    testWidgets('a changed picture: Enter keeps it; typing before the rebuild keeps both', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.replaceNode(image('A', rev: 'r-2', bytes: blue)), save: false);
+      await t.pump();
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await t.pump();
+      expect(shown(now()).ref.hash, contentHash(blue));
+      expect(now().rev, 'r-2');
+      // Enter ended editing: back into the field.
+      await t.tap(alt);
+      await t.pump();
+      c.applyExternal(c.page.replaceNode(image('A', rev: 'r-3', bytes: redPng)), save: false);
+      t.testTextInput.enterText('A2');
+      await t.pump();
+      final box = now();
+      final other = readNode(box.conflicts.single.node!, fallbackId: 'img') as BoxRecord;
+      expect({shown(box).ref.hash, shown(other).ref.hash}, {contentHash(blue), contentHash(redPng)});
+    });
+
+    testWidgets('a box deleted before the rebuild is not written', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.removeNode('img'), save: false);
+      saves = 0;
+      t.testTextInput.enterText('A2');
+      await t.pump();
+      expect(c.page.node('img'), isNull);
+      expect(saves, 0);
+    });
+
+    testWidgets('Escape and blur keep the committed edit and write nothing more', (t) async {
+      await focusAlt(t);
+      t.testTextInput.enterText('A2');
+      await t.pump();
+      expect(shown(now()).alt, 'A2');
+      final written = now();
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pump();
+      expect(shown(now()).alt, 'A2');
+      await t.tapAt(const Offset(900, 600));
+      await t.pump();
+      // The content stays as written (a deselect may still settle the size).
+      expect(now().rev, written.rev);
+      expect(now().data!.text, written.data!.text);
+    });
+
+    testWidgets('undo while focused: the model changes back and the field follows it (discovery D-4)', (t) async {
+      await focusAlt(t);
+      t.testTextInput.enterText('A2');
+      await t.pump();
+      // An undoable replacement of the caption while the field has the focus.
+      expect(c.replaceBoxData({'img': shown(now()).copyWith(alt: 'X')}), 1);
+      await t.pump();
+      expect(field(t), 'X');
+      c.undo();
+      expect(shown(now()).alt, 'A2');
+      await t.pump();
+      expect(field(t), 'A2');
+    });
+
+    // A box record as text with an entry this build can't read in its
+    // recorded conflicts.
+    BoxRecord withUnreadable(BoxRecord b) {
+      final text = b.toRaw().text;
+      final rev = '"rev":${RawJson.encode(b.rev).text}';
+      expect(text, contains(rev));
+      return readNode(RawJson.trusted(text.replaceFirst(rev, '$rev,"conflicts":[{"future":1}]')), fallbackId: 'img')
+          as BoxRecord;
+    }
+
+    testWidgets('the same edit as a change with an unreadable entry keeps that change as received (discovery D-2)', (t) async {
+      await focusAlt(t, device: 'PC');
+      final theirs = withUnreadable(image('B', rev: 'r-2'));
+      c.applyExternal(c.page.replaceNode(theirs), save: false);
+      saves = 0;
+      t.testTextInput.enterText('B');
+      await t.pump();
+      expect(now().toRaw().text, theirs.toRaw().text);
+      expect(saves, 0);
+      expect(field(t), 'B');
+    });
+
+    testWidgets('a different edit with an unreadable entry: nothing written, the field shows the box (discovery D-2)', (t) async {
+      await focusAlt(t, device: 'PC');
+      final theirs = withUnreadable(image('B', rev: 'r-2'));
+      c.applyExternal(c.page.replaceNode(theirs), save: false);
+      saves = 0;
+      t.testTextInput.enterText('A2');
+      expect(field(t), 'B');
+      await t.pump();
+      expect(now().toRaw().text, theirs.toRaw().text);
+      expect(saves, 0);
+    });
+
+    testWidgets('the same edit before the rebuild mints nothing (discovery D-3)', (t) async {
+      await focusAlt(t, device: 'PC');
+      final theirs = image('C', rev: 'r-2');
+      c.applyExternal(c.page.replaceNode(theirs), save: false);
+      saves = 0;
+      t.testTextInput.enterText('C');
+      await t.pump();
+      expect(now().toRaw().text, theirs.toRaw().text);
+      expect(saves, 0);
+    });
+
+    for (final device in ['PC', null]) {
+      testWidgets('a different edit before the rebuild is stamped by the device policy (${device ?? 'no device name'}, discovery D-3)', (t) async {
+        await focusAlt(t, device: device);
+        c.applyExternal(c.page.replaceNode(image('B', rev: 'r-2')), save: false);
+        t.testTextInput.enterText('A2');
+        await t.pump();
+        final box = now();
+        expect(box.isConflicted, isTrue);
+        expect(shown(box).alt, 'A2');
+        expect(box.device, device);
+        expect(box.editedAt == null, device == null);
+      });
+    }
+
+    for (final rev in ['r-1', null]) {
+      testWidgets(
+        'the same caption from an outside edit that kept the revision: its text stays as a conflict '
+        '(${rev == null ? 'no revision' : 'same revision'}, verification VR-1)',
+        (t) async {
+          await focusAlt(t, rev: rev);
+          const external = 'written outside Noted';
+          final theirs = image('AB', rev: rev, snapshot: external);
+          c.applyExternal(c.page.replaceNode(theirs), save: false);
+          saves = 0;
+          t.testTextInput.enterText('AB');
+          await t.pump();
+          t.testTextInput.enterText('ABC');
+          await t.pump();
+          final box = now();
+          expect(box.isConflicted, isTrue);
+          final other = readNode(box.conflicts.single.node!, fallbackId: 'img') as BoxRecord;
+          expect(other.snapshotText, external);
+          expect(shown(box).alt, 'ABC');
+          expect(saves, greaterThan(0));
+        },
+      );
+    }
+
+    testWidgets('a page that disallows images before the rebuild: no decode, the field shows the box (verification VR-2)', (t) async {
+      final counting = _CountingImageModule();
+      await pump(t, nodes: [image('A')], image: counting);
+      await t.tap(alt);
+      await t.pump();
+      expect(field(t), 'A');
+      final before = now().toRaw().text;
+      c.disallowedTypes = {ImageCodec.id};
+      counting.codec.decodes = 0;
+      saves = 0;
+      t.testTextInput.enterText('A2');
+      expect(counting.codec.decodes, 0);
+      expect(field(t), 'A');
+      // The owner rebuilds the canvas with the page's disallowed types.
+      await t.pumpWidget(
+        MaterialApp(
+          theme: notedThemeData(Brightness.light),
+          home: Scaffold(
+            body: PageCanvas(controller: c, attachments: store, disallowedTypes: const {ImageCodec.id}),
+          ),
+        ),
+      );
+      expect(now().toRaw().text, before);
+      expect(saves, 0);
+    });
+
+    testWidgets('a box sealed before the rebuild: nothing written, the field shows the box (V-5)', (t) async {
+      await focusAlt(t);
+      final b = image('A');
+      c.applyExternal(c.page.replaceNode(b.withSeal(BoxSeal(rev: b.rev!, at: 5, by: 'steward'))), save: false);
+      saves = 0;
+      t.testTextInput.enterText('A2');
+      expect(field(t), 'A');
+      expect(shown(now()).alt, 'A');
+      expect(saves, 0);
+    });
+
+    testWidgets('outside a page canvas: a refused write leaves the field showing the box (V-4)', (t) async {
+      final first = shown(image('A'));
+      var data = first;
+      var accept = false;
+      final commits = <Object?>[];
+      await t.pumpWidget(
+        MaterialApp(
+          theme: notedThemeData(Brightness.light),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => SizedBox(
+                width: 120,
+                height: 148,
+                child: const ImageModule().hostBuild(
+                  context,
+                  BoxBinding(
+                    boxId: 'img',
+                    data: data,
+                    bounds: const Rect.fromLTWH(0, 0, 120, 148),
+                    readOnly: false,
+                    autoHeight: false,
+                    autofocus: false,
+                    commit: (d) {
+                      commits.add(d);
+                      if (accept) setState(() => data = d! as ImageData);
+                    },
+                    requestBounds: (_) {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(alt);
+      await t.pump();
+      t.testTextInput.enterText('A2');
+      await t.pump();
+      expect(commits, hasLength(1));
+      expect(data.alt, 'A');
+      expect(field(t), 'A');
+      // A host that takes the write: the field and the box move on together.
+      accept = true;
+      t.testTextInput.enterText('A3');
+      await t.pump();
+      expect(data.alt, 'A3');
+      expect(field(t), 'A3');
+      t.testTextInput.enterText('A34');
+      await t.pump();
+      expect(data.alt, 'A34');
+      expect(field(t), 'A34');
+    });
+  });
 }
