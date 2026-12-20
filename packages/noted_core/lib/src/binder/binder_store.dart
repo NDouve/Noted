@@ -683,9 +683,18 @@ class BinderStore {
   /// call wrote and didn't publish is deleted by its bytes.
   ///
   /// [beforePublish] is a test seam, run after the temporary file is written.
+  /// [beforeOsCall] runs inside the publish's coordination, synchronously
+  /// right before the OS call: a [FileSystemException] it throws publishes
+  /// nothing, is rethrown as it is, and the temporary file is deleted by its
+  /// bytes.
   /// [expect] is the caller's coordination check (t2c): a no is a [StorageBusy]
   /// with nothing published.
-  Future<BinderCreated> create(Binder binder, {void Function()? beforePublish, CoordinationCheck? expect}) async {
+  Future<BinderCreated> create(
+    Binder binder, {
+    void Function()? beforePublish,
+    void Function()? beforeOsCall,
+    CoordinationCheck? expect,
+  }) async {
     if (await file.exists() || isDataless(file.path)) return BinderCreated.exists;
     // One coordinated write on the folder that holds it (N4): a refusal is a
     // StorageBusy with nothing made, never a failure to fall back from.
@@ -700,16 +709,34 @@ class BinderStore {
     }
     final tmp = newTempFile();
     final bytes = utf8.encode(binder.write());
+    // The caller's own error from [beforeOsCall], told from the OS call's.
+    Object? hookError;
+    final hook = beforeOsCall;
     try {
       await writeTemp(tmp, bytes);
       beforePublish?.call();
       final bool published;
       try {
-        published = await publishExclusive(tmp, file.path, expect: expect);
+        published = await publishExclusive(
+          tmp,
+          file.path,
+          beforeOsCall: hook == null
+              ? null
+              : () {
+                  try {
+                    hook();
+                  } on FileSystemException catch (e) {
+                    hookError = e;
+                    rethrow;
+                  }
+                },
+          expect: expect,
+        );
       } on StorageBusy {
         // A refusal is not a drive that can't publish safely (C2).
         rethrow;
       } on FileSystemException catch (e) {
+        if (identical(e, hookError)) rethrow;
         throw FileSystemException(
           "This folder's drive can't create a binder safely",
           file.path,

@@ -64,4 +64,32 @@ void main() {
       isEmpty,
     );
   });
+
+  test('beforeOsCall runs inside the publish grant, after the coordinator waited', () async {
+    final parent = root.resolveSymbolicLinksSync();
+    final store = BinderStore(Directory('$parent/New binder'));
+    final order = <String>[];
+    c.beforeBody = (w) async {
+      if (w.intents.any((i) => i.kind == CoordinationKind.move)) order.add('grant');
+    };
+    final r = await store.create(
+      Binder.create(title: 'x', color: binderPalette.first),
+      beforeOsCall: () => order.add('hook'),
+    );
+    expect(r, BinderCreated.created);
+    expect(order, ['grant', 'hook']);
+  });
+
+  test("beforeOsCall's FileSystemException publishes nothing, is rethrown as it is, and the temp goes", () async {
+    final parent = root.resolveSymbolicLinksSync();
+    final folder = Directory('$parent/New binder');
+    final store = BinderStore(folder);
+    const no = FileSystemException('not now');
+    await expectLater(
+      store.create(Binder.create(title: 'x', color: binderPalette.first), beforeOsCall: () => throw no),
+      throwsA(same(no)),
+    );
+    expect(store.file.existsSync(), isFalse);
+    expect(folder.listSync(), isEmpty);
+  });
 }
