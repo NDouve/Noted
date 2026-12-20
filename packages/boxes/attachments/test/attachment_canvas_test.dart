@@ -39,6 +39,61 @@ class _HookStore extends FakeStore {
   }
 }
 
+/// The image codec, counting its decodes.
+class _CountingImageCodec extends BoxCodec<ImageData?> {
+  int decodes = 0;
+  static const _image = ImageCodec();
+
+  @override
+  String get typeId => _image.typeId;
+  @override
+  int get dataVersion => _image.dataVersion;
+  @override
+  BoxApiVersion get apiVersion => _image.apiVersion;
+  @override
+  BoxSizing get sizing => _image.sizing;
+  @override
+  ImageData? create() => _image.create();
+  @override
+  ImageData? decode(Object? json, int storedVersion) {
+    decodes++;
+    return _image.decode(json, storedVersion);
+  }
+
+  @override
+  Object? encode(ImageData? data) => _image.encode(data);
+  @override
+  String snapshotText(ImageData? data) => _image.snapshotText(data);
+  @override
+  AiExposure aiExposure(ImageData? data) => _image.aiExposure(data);
+  @override
+  List<String> folderFiles(ImageData? data) => _image.folderFiles(data);
+  @override
+  MergeResult<ImageData?> merge(ImageData? base, ImageData? mine, ImageData? theirs) =>
+      _image.merge(base, mine, theirs);
+  @override
+  Set<BoxPermission> get permissions => _image.permissions;
+}
+
+/// The image module with a [_CountingImageCodec].
+class _CountingImageModule extends BoxModule<ImageData?> {
+  _CountingImageModule();
+  static const _image = ImageModule();
+
+  @override
+  final _CountingImageCodec codec = _CountingImageCodec();
+  @override
+  BoxFrameStyle get frameStyle => _image.frameStyle;
+  @override
+  double? aspectRatio(ImageData? data) => _image.aspectRatio(data);
+  @override
+  double aspectRatioExtraHeight(ImageData? data) => _image.aspectRatioExtraHeight(data);
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<ImageData?> box) => _image.buildEditor(context, box);
+  @override
+  Widget buildView(BuildContext context, BoxContext<ImageData?> box) => _image.buildView(context, box);
+}
+
 void main() {
   late CanvasController c;
   late FakeStore store;
@@ -46,12 +101,17 @@ void main() {
   var saves = 0;
   final pdf = Uint8List.fromList(utf8.encode('%PDF-1.7 fake'));
 
-  Future<void> pump(WidgetTester t, {List<CanvasNode> nodes = const [], String? device}) async {
+  Future<void> pump(
+    WidgetTester t, {
+    List<CanvasNode> nodes = const [],
+    String? device,
+    BoxModule<ImageData?> image = const ImageModule(),
+  }) async {
     t.view.physicalSize = const Size(1200, 800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     final modules = ModuleRegistry()
-      ..register(const ImageModule())
+      ..register(image)
       ..register(const FileModule(), isDefault: true);
     var page = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0));
     for (final n in nodes) {
@@ -929,7 +989,7 @@ void main() {
     final alt = find.byKey(const ValueKey('image-alt-text'));
     final blue = Uint8List.fromList([...redPng, 0]);
 
-    BoxRecord image(String text, {String? rev = 'r-1', Uint8List? bytes}) {
+    BoxRecord image(String text, {String? rev = 'r-1', Uint8List? bytes, String? snapshot}) {
       final b = bytes ?? redPng;
       final record = BoxRecord.create(
         id: 'img',
@@ -946,7 +1006,7 @@ void main() {
             ),
           ),
         ),
-        snapshotText: '[image: $text]',
+        snapshotText: snapshot ?? '[image: $text]',
         rev: rev ?? 'r',
       ).withFixedHeight(true);
       return rev == null ? noRev(record) : record;
@@ -1130,6 +1190,56 @@ void main() {
         expect(box.editedAt == null, device == null);
       });
     }
+
+    for (final rev in ['r-1', null]) {
+      testWidgets(
+        'the same caption from an outside edit that kept the revision: its text stays as a conflict '
+        '(${rev == null ? 'no revision' : 'same revision'}, verification VR-1)',
+        (t) async {
+          await focusAlt(t, rev: rev);
+          const external = 'written outside Noted';
+          final theirs = image('AB', rev: rev, snapshot: external);
+          c.applyExternal(c.page.replaceNode(theirs), save: false);
+          saves = 0;
+          t.testTextInput.enterText('AB');
+          await t.pump();
+          t.testTextInput.enterText('ABC');
+          await t.pump();
+          final box = now();
+          expect(box.isConflicted, isTrue);
+          final other = readNode(box.conflicts.single.node!, fallbackId: 'img') as BoxRecord;
+          expect(other.snapshotText, external);
+          expect(shown(box).alt, 'ABC');
+          expect(saves, greaterThan(0));
+        },
+      );
+    }
+
+    testWidgets('a page that disallows images before the rebuild: no decode, the field shows the box (verification VR-2)', (t) async {
+      final counting = _CountingImageModule();
+      await pump(t, nodes: [image('A')], image: counting);
+      await t.tap(alt);
+      await t.pump();
+      expect(field(t), 'A');
+      final before = now().toRaw().text;
+      c.disallowedTypes = {ImageCodec.id};
+      counting.codec.decodes = 0;
+      saves = 0;
+      t.testTextInput.enterText('A2');
+      expect(counting.codec.decodes, 0);
+      expect(field(t), 'A');
+      // The owner rebuilds the canvas with the page's disallowed types.
+      await t.pumpWidget(
+        MaterialApp(
+          theme: notedThemeData(Brightness.light),
+          home: Scaffold(
+            body: PageCanvas(controller: c, attachments: store, disallowedTypes: const {ImageCodec.id}),
+          ),
+        ),
+      );
+      expect(now().toRaw().text, before);
+      expect(saves, 0);
+    });
 
     testWidgets('a box sealed before the rebuild: nothing written, the field shows the box (V-5)', (t) async {
       await focusAlt(t);
