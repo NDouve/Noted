@@ -3919,6 +3919,42 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** the Windows test job took about an hour (58 minutes in CI run 50461196703), which held up every merge gate and every Finish. Sharding brings it to 18–20 minutes (runs 50511467120 and 50515245954), and Ubuntu from 43 to 13, with the same tests.
 - **Alternatives considered:** dropping or skipping slow tests on Windows (rejected: it removes coverage); sharding Windows only (rejected: two code paths for one job).
 
+## 0298 — Conflict settlement: versions before deletions, and nothing settles while a record doesn't read
+- **Date:** 2026-12-19
+- **Status:** Active (the build team, run 2026-12-19-03)
+- **Decision:**
+  - When a box has several recorded conflicts, the dialog shows the other versions first and a deletion last. Delete it settles only a plain deletion that is the box's last record, and names the record it settles (`CanvasController.resolveDelete(id, {conflict})`, Box API 0.25, additive).
+  - No choice (Keep mine, Keep theirs, Keep both, a merge, Delete it) changes anything while one of the box's recorded entries can't be read, or a record is ambiguous (a deletion that also carries a version). Such a choice records no undo step. The dialog offers only the choices it can carry out.
+- **Rationale:** settling a conflict while an entry can't be read, or settling the wrong record, dropped a recorded version (invariant 2; run 2026-12-19-03). In the same run, a steward append that removes a trailing empty paragraph first checks its whole subtree, so a paragraph with content below it is kept (0244). 0120 (one record and one undo step per choice) and 0244 (append keeps user content) still hold.
+- **Alternatives considered:** settling the readable records and keeping the unreadable ones aside (rejected: a choice would then mean different things depending on what this build can read); settling whichever record `nextBoxConflict` picks, without naming it (rejected: the dialog could settle a record other than the one shown).
+
+## 0299 — Image alt text edits the version shown
+- **Date:** 2026-12-19
+- **Status:** Active (the build team, run 2026-12-19-03)
+- **Decision:**
+  - Alt text is committed through the canvas controller as one undo step. An edit applies against the image version the editor shows. If the box has changed since, the edit is merged (0051, 0203). If the other side made the same change at another revision, it is still merged and not taken as already applied.
+  - The field is refreshed when a sync brings an unchanged image new alt text.
+  - When the edits differ and a recorded entry can't be read, the typed text is not saved and the field resets to the stored text (0124: no recorded version is lost). An edit to a box this build may not edit is refused before its data is decoded.
+- **Rationale:** a stale alt-text field overwrote a merged change (run 2026-12-19-03).
+- **Alternatives considered:** keeping the typed text aside as a raw entry when an entry can't be read (deferred: it needs a merge-time record of raw entries).
+
+## 0300 — New binder on mobile skips folder names that recovery still holds
+- **Date:** 2026-12-19
+- **Status:** Active (the build team, run 2026-12-19-03)
+- **Decision:**
+  - Before New binder on a phone or tablet chooses a folder name, it reads every recovery file once, serialized with recovery transactions, and read-only. A name a recovery entry still holds is skipped. The check runs again inside the publish's coordination grant, just before the folder is created; if the reservations changed, nothing is created.
+  - A recovery file that can't be read makes the reservations unknown, and New binder is refused with a retry; a malformed file, or one with invalid UTF-8, is ignored and left untouched. A page or base in a newer format also makes them unknown. An entry that can't be resolved refuses New binder until it is discarded.
+  - The behaviour of desktop creation, replay, migration and re-keying, and the recovery file format, are unchanged (0142, 0189, 0190).
+- **Rationale:** a new binder on mobile could take the folder name of a binder whose kept edits were still waiting in recovery, so replay would write them into the wrong binder (run 2026-12-19-03).
+- **Alternatives considered:** taking the desktop folder-claim logic along (rejected: the reservation check needs neither its claims nor its publishing changes); checking only before the dialog (rejected: a recovery transaction can start in between).
+
+## 0301 — CI merges one revision of main in every shard
+- **Date:** 2026-12-19
+- **Status:** Active (the build team, run 2026-12-19-03)
+- **Decision:** on a push to a `run/*` branch, a `base` job resolves `main` once and every shard job merges that exact revision into the branch (0261, 0297). `ci_base_test.dart` checks the workflow does this.
+- **Rationale:** shards resolving `main` separately could test different merged trees when `main` moved during a run.
+- **Alternatives considered:** testing the branch unmerged (rejected: 0261).
+
 ## Open items
 - **Apple build path:** resolved: CI builds the macOS app and an unsigned `.ipa` on GitHub's macOS runners (0093, 0134).
 - **Equation block sourcing:** resolved (0048).
