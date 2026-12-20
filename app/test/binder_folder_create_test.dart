@@ -324,6 +324,30 @@ void main() {
       expect(last((await nb.createBinder(name: 'Work')).path), 'Work 2');
     });
 
+    test('V-3. an entry whose Documents-form folder can\'t be resolved refuses New binder; once discarded, New binder makes the folder', () async {
+      await container('c');
+      final nb = build('c');
+      await nb.load();
+      // An `@documents/` folder with `..` resolves to nothing (lower case, so
+      // the name is the same whether or not the store folds case).
+      const bad = '@documents/../work';
+      final e = await RecoveryStore(Directory(recDir('c'))).write(folder: inBinders(nb, 'Other'), page: stray(), baseText: null, time: DateTime.now());
+      final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>..['folder'] = bad;
+      final f = File('${recDir('c')}$sep${_legacyName(bad, pageId)}.entry')..writeAsStringSync(jsonEncode(j));
+      e.file.deleteSync();
+      await expectLater(nb.createBinder(name: 'Work'), refusal);
+      expect(Directory(inBinders(nb, 'Work')).existsSync(), isFalse);
+      // Discarded as "Discard kept changes" does it: deleted in a recovery
+      // transaction.
+      final rec = nb.recoveryStoreForTest!;
+      final kept = (await rec.list()).entries.where((x) => x.pageId == pageId).single;
+      await rec.transaction((tx) => tx.delete(kept));
+      expect(f.existsSync(), isFalse);
+      final s = await nb.createBinder(name: 'Work');
+      expect(last(s.path), 'Work');
+      expect(files(Directory(s.path)), [binderFileName]);
+    });
+
     // D-2: reservation, migration and listing name a file the same way, so one
     // with an extra dotted part is foreign to all three, and left (0124).
     Future<void> dottedIsForeign(Future<List<File>> Function(Notebook nb) place) async {
