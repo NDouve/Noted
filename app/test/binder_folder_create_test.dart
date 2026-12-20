@@ -266,6 +266,15 @@ void main() {
       expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain', reason: 'and refuse nothing later');
     });
 
+    test('an entry this notebook holds in its index reserves its folder, even when its file stops reading as one', () async {
+      await container('c');
+      final nb = build('c');
+      await nb.load();
+      final e = await keep(nb, inBinders(nb, 'Work'));
+      e.writeAsStringSync('{ not an entry');
+      expect(last((await nb.createBinder(name: 'Work')).path), 'Work 2');
+    });
+
     test('malformed content is ignored: New binder goes on and the file is left', () async {
       await container('c');
       final nb = build('c');

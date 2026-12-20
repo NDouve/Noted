@@ -558,6 +558,12 @@ const List<Site> writeSites = [
   ('app/lib/src/notebook.dart', 'await tmp.writeAsString(text, flush: true);', 2, _freshTemp),
   (
     'app/lib/src/notebook.dart',
+    'Directory(path).createSync();',
+    1,
+    '$_coordinatedMark: New binder\'s folder on mobile, one write on the parent, made only while its recovery reservations hold',
+  ),
+  (
+    'app/lib/src/notebook.dart',
     "await tmp.writeAsString('\${_settings.toRaw().text}\\n', flush: true);",
     1,
     '$_tempMark: the settings temp, renamed under coordinated() (outside every root)',
