@@ -729,6 +729,77 @@ void main() {
       expect(placeBoth(p, 'a'), same(p));
     });
 
+    test('a deletion recorded before another version: the version shows first, Delete it waits for it (storage R-2)', () {
+      // A delete-versus-edit conflict, then a conflict copy with another edit.
+      BoxRecord edit(String text) => a.withContent(data: RawJson.encode(text), dataVersion: 1, snapshotText: 'snap:$text', newRev: 'r-$text');
+      final mine = edit('mine').withConflict(BoxConflict.deleted(at: 2));
+      final copyEdit = edit('copy');
+      final merged = mergeConflictCopy(pageOf([mine]), pageOf([copyEdit]), registry(), copyTime: 7, topOfChain: false).page;
+      final flagged = boxOf(merged, 'a');
+      final deletion = flagged.conflicts.first;
+      expect(deletion.deleted, isTrue, reason: 'the merge keeps the deletion first');
+      expect(flagged.conflicts, hasLength(2));
+      final version = flagged.conflicts[1];
+      expect(nextBoxConflict(flagged), version);
+      final issue = pageIssues(merged, canOpen: (_) => true).single;
+      expect(issue.kind, PageIssueKind.conflict);
+      expect(issue.conflict, version);
+      expect(issue.otherPlaceable, isTrue);
+      // Delete it is refused while the other version is unresolved, chosen or not.
+      expect(deleteBoxAllowed(flagged), isFalse);
+      expect(deleteBox(merged, 'a'), same(merged));
+      expect(deleteBox(merged, 'a', conflict: deletion), same(merged));
+      expect(deleteBox(merged, 'a', conflict: version), same(merged));
+      // The defaults settle the shown version first.
+      expect(boxOf(keepMine(merged, 'a'), 'a').conflicts, [deletion]);
+      final theirs = keepOther(merged, 'a');
+      expect(boxOf(theirs, 'a').data!.decode(), 'copy');
+      expect(boxOf(theirs, 'a').conflicts, [deletion]);
+      // The deletion then shows, and Delete it applies.
+      final next = pageIssues(theirs, canOpen: (_) => true).single;
+      expect(next.kind, PageIssueKind.deleteConflict);
+      expect(deleteBoxAllowed(boxOf(theirs, 'a'), conflict: next.conflict), isTrue);
+      expect(deleteBox(theirs, 'a', conflict: next.conflict).nodes, isEmpty);
+      // Keep the box instead keeps the chosen version, through the file too.
+      final kept = viaFile(keepBox(theirs, 'a'));
+      expect(boxOf(kept, 'a').isConflicted, isFalse);
+      expect(boxOf(kept, 'a').data!.decode(), 'copy');
+      // The other version survives the file while it is pending.
+      expect(boxOf(viaFile(merged), 'a').conflicts, flagged.conflicts);
+    });
+
+    test('Delete it needs the deletion to be the only distinct record, and every entry readable (storage R-2)', () {
+      final d1 = BoxConflict.deleted(at: 2);
+      final d2 = BoxConflict.deleted(at: 3);
+      // A repeated record counts once.
+      final twice = pageOf([a.withConflicts([d1, d1])]);
+      expect(deleteBox(twice, 'a').nodes, isEmpty);
+      // Two distinct deletions: Keep the box settles the first, then Delete it.
+      final both = pageOf([a.withConflicts([d1, d2])]);
+      expect(deleteBox(both, 'a'), same(both));
+      expect(deleteBox(both, 'a', conflict: d1), same(both));
+      final one = keepBox(both, 'a', conflict: d1);
+      expect(boxOf(one, 'a').conflicts, [d2]);
+      expect(deleteBox(one, 'a').nodes, isEmpty);
+      // A record that isn't on the box, or no record at all, deletes nothing.
+      final single = pageOf([a.withConflict(d1)]);
+      expect(deleteBox(single, 'a', conflict: d2), same(single));
+      final plain = pageOf([a]);
+      expect(deleteBox(plain, 'a'), same(plain));
+      // A deletion record that also carries a node is not a plain deletion.
+      final odd = BoxConflict.tryRead(RawJson.trusted('{"deleted":true,"node":${box('a', 'x').toRaw().text},"at":4}'))!;
+      final withNode = pageOf([a.withConflict(odd)]);
+      expect(deleteBox(withNode, 'a'), same(withNode));
+      // An entry this build can't read: nothing is settled, nothing dropped.
+      for (final array in ['[{"deleted":true,"at":2},{"future":1}]', '[{"deleted":true,"at":2},7]']) {
+        final raw = readPage(writePage(single).replaceFirst('[{"deleted":true,"at":2}]', array));
+        expect(boxOf(raw, 'a').conflicts, [d1], reason: array);
+        expect(deleteBoxAllowed(boxOf(raw, 'a')), isFalse, reason: array);
+        expect(deleteBox(raw, 'a'), same(raw), reason: array);
+        expect(writePage(deleteBox(raw, 'a', conflict: d1)), contains(array), reason: array);
+      }
+    });
+
     test('acceptMerged commits through the codec as one new revision', () {
       final r = acceptMerged(page, 'a', _plain, 'merged', device: 'ME', at: 50);
       final m = boxOf(r, 'a');

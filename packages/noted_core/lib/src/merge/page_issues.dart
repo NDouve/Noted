@@ -93,8 +93,8 @@ final class PageIssue {
   final String boxId;
   final PageIssueKind kind;
 
-  /// The conflict record this issue is about (the box's first recorded one);
-  /// null for [PageIssueKind.landed].
+  /// The conflict record this issue is about ([nextBoxConflict]); null for
+  /// [PageIssueKind.landed].
   final BoxConflict? conflict;
 
   /// The landed marker; set for [PageIssueKind.landed].
@@ -117,8 +117,8 @@ final class PageIssue {
 /// The issues on [page], in reading order: top to bottom, then left to right
 /// by the box's top-left corner, ties by id.
 ///
-/// A box yields one issue for its conflicts (about the first recorded one;
-/// once that is resolved the next shows) and, separately, one for a `landed`
+/// A box yields one issue for its conflicts (about [nextBoxConflict]; once
+/// that is resolved the next shows) and, separately, one for a `landed`
 /// marker. The conflict comes first, then landed. [canOpen] says whether this
 /// device can open the box's module; a conflict on a box it can't open is
 /// [PageIssueKind.unreadableConflict]. Boxes are never decoded here.
@@ -138,9 +138,8 @@ List<PageIssue> pageIssues(
   });
   final out = <PageIssue>[];
   for (final box in boxes) {
-    final conflicts = box.conflicts;
-    if (conflicts.isNotEmpty) {
-      final c = conflicts.first;
+    final c = nextBoxConflict(box);
+    if (c != null) {
       out.add(
         PageIssue(
           boxId: box.id,
@@ -181,11 +180,21 @@ BoxRecord? _box(NotedPage page, String boxId) {
   return n is BoxRecord ? n : null;
 }
 
-BoxConflict? _pick(BoxRecord box, BoxConflict? conflict) {
+/// The recorded conflict of [box] to settle next (0120): the first other
+/// version in stored order, else the first deletion, else null. A deletion
+/// shows only once every other version is settled, so Delete it never
+/// discards a version the user hasn't seen (storage R-2).
+BoxConflict? nextBoxConflict(BoxRecord box) {
   final all = box.conflicts;
-  if (all.isEmpty) return null;
-  if (conflict == null) return all.first;
-  return all.contains(conflict) ? conflict : null;
+  for (final c in all) {
+    if (!c.deleted) return c;
+  }
+  return all.isEmpty ? null : all.first;
+}
+
+BoxConflict? _pick(BoxRecord box, BoxConflict? conflict) {
+  if (conflict == null) return nextBoxConflict(box);
+  return box.conflicts.contains(conflict) ? conflict : null;
 }
 
 List<BoxConflict> _without(BoxRecord box, BoxConflict c) => [
@@ -387,9 +396,28 @@ NotedPage placeBoth(
 NotedPage keepBox(NotedPage page, String boxId, {BoxConflict? conflict}) =>
     keepMine(page, boxId, conflict: conflict);
 
-/// Delete conflict, delete the box (with whatever else is recorded on it).
-NotedPage deleteBox(NotedPage page, String boxId) {
-  if (_box(page, boxId) == null) return page;
+/// Whether Delete it may settle [box]'s deletion record [conflict] (default
+/// [nextBoxConflict]): it is a plain deletion on the box, the only distinct
+/// record left, and every recorded entry is readable here. Otherwise deleting
+/// would drop a version the user hasn't settled (0120, storage R-2).
+bool deleteBoxAllowed(BoxRecord box, {BoxConflict? conflict}) {
+  final c = _pick(box, conflict);
+  if (c == null || !c.deleted || c.node != null) return false;
+  if (box.conflicts.toSet().length != 1) return false;
+  final raw = box.noted['conflicts'];
+  if (raw == null || !raw.isArray) return false;
+  try {
+    return JsonSpanReader.readArray(raw.text).every((item) => BoxConflict.tryRead(item) != null);
+  } on FormatException {
+    return false;
+  }
+}
+
+/// Delete conflict, delete the box. Returns [page] unless
+/// [deleteBoxAllowed]: another version still waits, or an entry can't be read.
+NotedPage deleteBox(NotedPage page, String boxId, {BoxConflict? conflict}) {
+  final box = _box(page, boxId);
+  if (box == null || !deleteBoxAllowed(box, conflict: conflict)) return page;
   return page.removeNode(boxId);
 }
 
