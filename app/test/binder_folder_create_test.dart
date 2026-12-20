@@ -6,6 +6,7 @@
 @Timeout(Duration(minutes: 5))
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
@@ -323,6 +324,48 @@ void main() {
       expect(last((await nb.createBinder(name: 'Work')).path), 'Work 2');
     });
 
+    // D-2: reservation, migration and listing name a file the same way, so one
+    // with an extra dotted part is foreign to all three, and left (0124).
+    Future<void> dottedIsForeign(Future<List<File>> Function(Notebook nb) place) async {
+      await container('c');
+      var nb = build('c');
+      await nb.load();
+      // After load, unknown to this notebook's index.
+      final placed = await place(nb);
+      final bytes = [for (final f in placed) f.readAsBytesSync()];
+      final s = await nb.createBinder(name: 'Work');
+      expect(last(s.path), 'Work', reason: 'it reserves nothing');
+      await nb.recoverNowForTest();
+      await close(nb);
+      nb = build('c');
+      await nb.load();
+      await nb.recoverNowForTest();
+      expect(files(Directory(s.path)), [binderFileName], reason: 'replay put nothing in the new binder');
+      expect([for (final f in placed) f.readAsBytesSync()], bytes, reason: 'left as they are');
+    }
+
+    test('D-2. a dotted entry (<stem>.backup.entry) reserves nothing, replays nothing and is left', () async {
+      await dottedIsForeign((nb) async {
+        final e = await RecoveryStore(Directory(recDir('c')))
+            .write(folder: inBinders(nb, 'Work'), page: stray(), baseText: null, time: DateTime.now());
+        return [e.file.renameSync(e.file.path.replaceFirst(RegExp(r'\.entry$'), '.backup.entry'))];
+      });
+    });
+
+    test('D-2. a dotted legacy pair (<stem>.backup.json and .canvas) reserves nothing, replays nothing and is left', () async {
+      await dottedIsForeign((nb) async {
+        final work = inBinders(nb, 'Work');
+        final stem = '${_legacyName(work, pageId)}.backup';
+        final dir = Directory(recDir('c'))..createSync(recursive: true);
+        return [
+          File('${dir.path}$sep$stem.canvas')..writeAsStringSync(writePage(stray())),
+          File('${dir.path}$sep$stem.json')..writeAsStringSync(
+            jsonEncode({'format': 1, 'folder': work, 'pageId': pageId, 'time': DateTime.now().toUtc().toIso8601String(), 'base': null}),
+          ),
+        ];
+      });
+    });
+
     test('B1. a torn unfinished write reserves nothing, for any folder, and is left', () async {
       await container('c');
       final e = await keepFirst('c', 'Work');
@@ -559,6 +602,15 @@ void main() {
       debugUnmarkDataless(e.path);
     }
   });
+}
+
+// The name recovery entries had before the single file (case folded).
+String _legacyName(String folder, String id) {
+  var h = 0xcbf29ce484222325;
+  for (final u in utf8.encode('${folder.replaceAll(r'\', '/').toLowerCase()}|$id')) {
+    h = ((h ^ u) * 0x100000001b3) & 0x7fffffffffffffff;
+  }
+  return '$id-${h.toRadixString(16)}';
 }
 
 // Runs every call; [beforeMake] (once) runs before the body of a call that

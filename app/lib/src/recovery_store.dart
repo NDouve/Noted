@@ -1301,7 +1301,15 @@ class RecoveryStore {
     return "the file couldn't be read";
   }
 
-  static String _stemOf(String path) => path.split(RegExp(r'[\\/]')).last.replaceFirst(RegExp(r'\.[^.]*$'), '');
+  // The stem of the recovery file at [path]: its name with its one extension
+  // taken off, never more. Reservation, migration and listing all name files
+  // this way, so a name with an extra dotted part (`<stem>.backup.entry`)
+  // fails [_checkIdentity] in all three and is left (0124).
+  static String _stemOf(String path) => _baseName(path).replaceFirst(RegExp(r'\.[^.]*$'), '');
+
+  // [_stemOf] of a path whose extension [_migrate] or a listing already took
+  // off: the name as it is.
+  static String _stemOfBase(String base) => _baseName(base);
 
   static void _report(List<String> problems, List<UnreadablePage> damaged, String path, String why) {
     problems.add('$path: $why');
@@ -1467,7 +1475,7 @@ class RecoveryStore {
     }
     List<_Env>? envs;
     for (final base in bases.toList()..sort()) {
-      final stem = _stemOf(base);
+      final stem = _stemOfBase(base);
       try {
         final metaFile = File('$base.json');
         final pageFile = File('$base.canvas');
@@ -1835,7 +1843,7 @@ class RecoveryStore {
       }
     }
     for (final base in names..sort()) {
-      final stem = _stemOf(base);
+      final stem = _stemOfBase(base);
       try {
         final env = _parse(await File('$base.entry').readAsString());
         final page = readPage(env.text);
