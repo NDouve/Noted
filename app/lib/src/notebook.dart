@@ -118,6 +118,13 @@ class _NotNow implements Exception {
   String toString() => 'the page was saving; it is tried again';
 }
 
+// The recovery folder changed (or its lock was lost) after New binder checked
+// what it reserves: nothing is published. A FileSystemException, so the
+// binder store deletes its temporary file.
+class _ReservationStale extends FileSystemException {
+  const _ReservationStale() : super('the recovery folder changed while the binder was created');
+}
+
 // A conflict-copy merge that failed for a reason that passes: the files kept
 // changing under it, or an open page's read-back was another writer's. The copy
 // is retried (a failure of any other kind keeps it listed).
@@ -9376,17 +9383,69 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// The built-in default folder is created if it is missing. A default
   /// folder the user chose is never created: a missing one throws a
   /// [NotebookException].
+  ///
+  /// On a phone or tablet a name a recovery entry may replay into is taken
+  /// too (an old app container's entry can't be told by its file name, 0142);
+  /// when the recovery files can't all be read, creation is refused.
   Future<BinderSection> createBinder({String name = 'New binder'}) async {
     _refuseWhileHeld();
-    final path = await _newBinderFolder(name);
+    final reservations = isMobilePlatform ? await _recoveryReservations() : null;
+    final path = await _newBinderFolder(name, reservations: reservations);
+    final key = _key(path);
+    if (reservations != null) {
+      // Checked again right before the binder file is published.
+      _publishGuards[key] = () {
+        if (!_reservationsHold(reservations)) throw const _ReservationStale();
+      };
+    }
     try {
       return _showNewBinder(await addBinder(path));
+    } on _ReservationStale {
+      throw _keptEditsRefusal;
     } on StorageBusy {
       throw const NotebookException('Could not create the binder: the folder is busy. Try again.');
     } on FileSystemException catch (e) {
       throw NotebookException('Could not create the binder: ${e.message}');
+    } finally {
+      _publishGuards.remove(key);
     }
   }
+
+  static const _keptEditsRefusal = NotebookException("Kept edits can't be checked right now. Try again.");
+
+  // Checks, by folder key, run right before a new binder's file is published
+  // (see createBinder).
+  final Map<String, void Function()> _publishGuards = {};
+
+  // What the recovery files reserve for New binder (mobile). Refused while the
+  // recovery lock is not held, without a recovery folder, or when a file
+  // can't be read now. Waits for the recovery chain, never under a folder lock.
+  Future<FolderReservations> _recoveryReservations() async {
+    final rec = _recovery;
+    if (rec == null || _lockProblem() != null) throw _keptEditsRefusal;
+    final FolderReservations r;
+    try {
+      r = await rec.transaction((tx) => tx.folderReservations());
+    } on RecoveryTimeout {
+      throw _keptEditsRefusal;
+    } on FileSystemException {
+      throw _keptEditsRefusal;
+    }
+    if (r.unknown) throw _keptEditsRefusal;
+    return r;
+  }
+
+  // Whether [r] still says what the recovery files reserve: the lock is held
+  // and nothing in the recovery folder changed since it was taken.
+  bool _reservationsHold(FolderReservations r) {
+    final l = recoveryLock;
+    return !_disposed && (l == null || l.check()) && r.stillHolds();
+  }
+
+  // Whether a recovery entry may replay into [path]: by [r], or by an entry
+  // this process holds in its index.
+  bool _recoveryReserves(String path, FolderReservations r) =>
+      r.reserves(path) || (_recovery?.indexEntries.any((e) => FolderReservations.within(e.folder, path)) ?? false);
 
   /// Creates a binder at once from the binder template [template], like
   /// [createBinder]: in a new subfolder of the default binder folder named
@@ -9428,7 +9487,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// The built-in default folder is created if it is missing. A default
   /// folder the user chose is never created: a missing one throws a
   /// [NotebookException].
-  Future<String> _newBinderFolder(String name) async {
+  ///
+  /// With [reservations], a name a recovery entry may replay into is taken
+  /// too, and the folder is made only if they still hold right before.
+  Future<String> _newBinderFolder(String name, {FolderReservations? reservations}) async {
     final root = defaultBinderFolderPath;
     if (_pullOnly(root)) throw NotebookException(pullOnlyMessageFor(root));
     _assertTested(root);
@@ -9450,7 +9512,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             await FileSystemEntity.type(path) != FileSystemEntityType.notFound) {
           continue;
         }
-        await createFolderCoordinated(Directory(path), recursive: false);
+        if (reservations == null) {
+          await createFolderCoordinated(Directory(path), recursive: false);
+        } else {
+          if (_recoveryReserves(path, reservations)) continue;
+          await coordinated(
+            CoordinatedWrite([CoordinationIntent(Directory(path).parent.path, CoordinationKind.write)]),
+            () async {
+              // Nothing between this check and the make.
+              if (!_reservationsHold(reservations)) throw _keptEditsRefusal;
+              Directory(path).createSync();
+            },
+          );
+        }
         // A bookmark of its own, on record before binders.json lists the binder (R5.3).
         await icloud?.bookmarkCreated(path);
         return path;
@@ -11389,7 +11463,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             title: _folderName(path),
             color: binderPalette[_binders.length % binderPalette.length],
           );
-          if (await binders.create(fresh) == BinderCreated.created) {
+          if (await binders.create(fresh, beforePublish: _publishGuards[_key(path)]) == BinderCreated.created) {
             made = true;
             once = (read: BinderFound(fresh), text: fresh.write());
             _emitPublished(binders.file.path, null, () => fresh.write());
@@ -11500,6 +11574,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       section.lastEdited = latest;
       return section;
+    } on _ReservationStale {
+      rethrow;
     } on FileSystemException catch (e) {
       return unavailable('${e.message}${e.path == null ? '' : ': ${e.path}'}');
     }
