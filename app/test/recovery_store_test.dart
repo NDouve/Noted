@@ -2265,11 +2265,15 @@ void main() {
       test('a page alone (.canvas, .canvas.tmp or its aside) reserves nothing', () async {
         legacy(folder(), _page('p1', 'kept'));
         json().deleteSync();
-        expect((await scan()).folders, isEmpty);
+        var r = await scan();
+        expect(r.unknown, isFalse);
+        expect(r.folders, isEmpty);
         canvas().renameSync('${canvas().path}.tmp');
-        expect((await scan()).folders, isEmpty);
+        r = await scan();
+        expect(r.unknown, isFalse);
+        expect(r.folders, isEmpty);
         File('${canvas().path}.tmp').renameSync('${canvas().path}.12-ab-cd.cas-old');
-        final r = await scan();
+        r = await scan();
         expect(r.unknown, isFalse);
         expect(r.folders, isEmpty);
       });
