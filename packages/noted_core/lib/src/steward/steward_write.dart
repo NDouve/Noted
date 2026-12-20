@@ -153,11 +153,25 @@ String stewardDocumentHash(Object? document) {
   return aiKeyHash(jsonEncode(sort(document)));
 }
 
+// Whether [block] and its whole subtree are empty paragraphs: each node a
+// paragraph whose `data.delta` is a list of empty string inserts (or none),
+// with no `children` or a list of such nodes. Anything else (text, whitespace,
+// an embed, another block type, a malformed node) counts as content, so an
+// append keeps it (0244, storage R-1).
 bool _emptyParagraph(Object? block) {
-  if (block is! Map || block['type'] != 'paragraph') return false;
-  final data = block['data'];
-  final delta = data is Map ? data['delta'] : null;
-  return delta is List && delta.every((op) => op is Map && (op['insert'] == null || op['insert'] == ''));
+  final todo = <Object?>[block];
+  while (todo.isNotEmpty) {
+    final node = todo.removeLast();
+    if (node is! Map || node['type'] != 'paragraph') return false;
+    final data = node['data'];
+    final delta = data is Map ? data['delta'] : null;
+    if (delta is! List || !delta.every((op) => op is Map && op['insert'] == '')) return false;
+    if (!node.containsKey('children')) continue;
+    final children = node['children'];
+    if (children is! List) return false;
+    todo.addAll(children);
+  }
+  return true;
 }
 
 /// The note data [data] (`{"document": {...}, "settings"?: ...}`) after the

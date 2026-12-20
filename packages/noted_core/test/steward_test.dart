@@ -218,6 +218,117 @@ void main() {
       expect(stewardEditRefusal(appended, _a, StewardWriteMode.replace, confirmedHere: StewardLevel.read), isNotNull);
     });
 
+    test('an append after an empty paragraph with indented text keeps the paragraph and its children (storage R-1)', () {
+      final d = stewardNewNoteData('first', code: _a);
+      // The user adds an empty paragraph and indents a line of text under it.
+      final parent = {
+        ..._para(''),
+        'children': [_para('indented')],
+      };
+      final doc = Map<String, Object?>.from(d['document']! as Map);
+      final before = [...(doc['children']! as List), parent];
+      doc['children'] = before;
+      final edited = {...d, 'document': doc};
+      final appended = applyStewardNoteWrite(edited, const StewardWrite(content: 'two', mode: StewardWriteMode.append, code: _a));
+      final children = (appended['document']! as Map)['children']! as List;
+      expect(children, [...before, ...markdownToNoteBlocks('two')]);
+      // The user's edit still keeps the box the user's: steward.text unchanged,
+      // a later replace refused.
+      expect(BoxSettings.read(settingsOfData(appended))!.stewardText, BoxSettings.read(settingsOfData(d))!.stewardText);
+      expect(stewardEditRefusal(appended, _a, StewardWriteMode.replace, confirmedHere: StewardLevel.read), isNotNull);
+    });
+
+    test('an append trims a trailing paragraph only when it and every descendant are empty (storage R-1)', () {
+      Map<String, Object?> empty([Object? children]) => {
+        ..._para(''),
+        'children': ?children,
+      };
+      final kept = <String, Map<String, Object?>>{
+        'deep nesting': empty([
+          empty([
+            empty([_para('deep')]),
+          ]),
+        ]),
+        'an embed below': empty([
+          {
+            'type': 'paragraph',
+            'data': {
+              'delta': [
+                {
+                  'insert': {'formula': 'x'},
+                },
+              ],
+            },
+          },
+        ]),
+        'whitespace below': empty([_para(' ')]),
+        'another block type below': empty([
+          {
+            'type': 'heading',
+            'data': {'delta': <Object?>[], 'level': 1},
+          },
+        ]),
+        'children not a list': empty('oops'),
+        'a child not a block': empty([42]),
+        'a child without data': empty([
+          {'type': 'paragraph'},
+        ]),
+        'an operation without an insert': {
+          'type': 'paragraph',
+          'data': {
+            'delta': [
+              {'retain': 1},
+            ],
+          },
+        },
+      };
+      final written = markdownToNoteBlocks('two');
+      for (final e in kept.entries) {
+        final data = {
+          'document': {
+            'type': 'page',
+            'children': [_para('first'), e.value],
+          },
+        };
+        final w = applyStewardNoteWrite(data, const StewardWrite(content: 'two', mode: StewardWriteMode.append, code: _a));
+        expect((w['document']! as Map)['children'], [_para('first'), e.value, ...written], reason: e.key);
+      }
+      final trimmed = <String, Map<String, Object?>>{
+        'an empty leaf': _para(''),
+        'an empty insert': {
+          'type': 'paragraph',
+          'data': {
+            'delta': [
+              {'insert': ''},
+            ],
+          },
+        },
+        'no children': empty(<Object?>[]),
+        'an entirely empty tree': empty([
+          empty([empty(), _para('')]),
+        ]),
+      };
+      for (final e in trimmed.entries) {
+        final data = {
+          'document': {
+            'type': 'page',
+            'children': [_para('first'), e.value],
+          },
+        };
+        final w = applyStewardNoteWrite(data, const StewardWrite(content: 'two', mode: StewardWriteMode.append, code: _a));
+        expect((w['document']! as Map)['children'], [_para('first'), ...written], reason: e.key);
+      }
+      // At most one trailing paragraph goes.
+      final two = {
+        'document': {
+          'type': 'page',
+          'children': [_para('first'), _para(''), _para('')],
+        },
+      };
+      final w = applyStewardNoteWrite(two, const StewardWrite(content: 'two', mode: StewardWriteMode.append, code: _a));
+      expect((w['document']! as Map)['children'], [_para('first'), _para(''), ...written]);
+    });
+
     test('a settlement that removed steward.text leaves the box untrusted: an append adopts nothing, a replace is refused, the user text stays (R-1)', () {
       final d = stewardNewNoteData('one', code: _a);
       expect(BoxSettings.read(settingsOfData(d))!.stewardText, isNotNull, reason: 'creation sets the hash explicitly');
