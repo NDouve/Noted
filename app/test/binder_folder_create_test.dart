@@ -253,16 +253,19 @@ void main() {
       final aside = File('${e.path}.12-ab-cd.cas-old');
       final bad = [...e.readAsBytesSync().take(20), 0xff, 0xfe];
       e.writeAsBytesSync(bad);
-      aside.writeAsBytesSync(bad);
       final nb = build('c');
       await nb.load();
+      // After load, which puts a killed write's aside back.
+      aside.writeAsBytesSync(bad);
       final before = snapshot(recDir('c'));
+      expect(before.keys, containsAll([e.path, aside.path]));
       Map<String, String>? atMake;
       nb.binderHook = (point, path) async {
         if (point == 'recheck') atMake ??= snapshot(recDir('c'));
       };
       expect(last((await nb.createBinder(name: 'Work')).path), 'Work', reason: 'they reserve nothing');
       expect(atMake, before, reason: 'left as they are');
+      expect(atMake!.keys, containsAll([e.path, aside.path]), reason: 'both there right before creation');
       expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain', reason: 'and refuse nothing later');
     });
 
@@ -289,7 +292,8 @@ void main() {
       await container('c');
       final nb = build('c');
       await nb.load();
-      await keep(nb, inBinders(nb, 'Work'));
+      // Written by a store of its own: this notebook's index doesn't hold it.
+      await RecoveryStore(Directory(recDir('c'))).write(folder: inBinders(nb, 'Work'), page: stray(), baseText: null, time: DateTime.now());
       var fail = true;
       nb.recoveryStoreForTest!.hook = (point) async {
         if (point == 'list' && fail) {
@@ -299,6 +303,7 @@ void main() {
       };
       await nb.recoverNowForTest(); // the replay's listing throws
       expect(fail, isFalse);
+      expect(nb.recoveryStoreForTest!.indexEntries, isEmpty, reason: 'only the inspection can find it');
       expect(last((await nb.createBinder(name: 'Work')).path), 'Work 2');
     });
 
@@ -492,7 +497,7 @@ void main() {
       expect(snapshot(recDir('c')), before);
     });
 
-    test('a recovery write after the make, before the binder file is published: refused, no binder file or temporary, the entry kept; also after a restart', () async {
+    test('a recovery write after the make, before the binder file is published: refused, no binder file or temporary, the folder removed, the entry kept; also after a restart', () async {
       final nb = await ready();
       late File late;
       var once = true;
@@ -504,15 +509,32 @@ void main() {
       };
       await expectLater(nb.createBinder(name: 'Plain'), refusal);
       final made = Directory(inBinders(nb, 'Plain'));
-      expect(made.listSync(), isEmpty, reason: 'nothing published, the temporary deleted');
+      expect(made.existsSync(), isFalse, reason: 'nothing published, the temporary deleted, the empty folder removed');
+      expect(nb.binders, isEmpty);
+      expect(late.existsSync(), isTrue);
+      expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain');
+      await close(nb);
+      final again = build('c');
+      await again.load();
+      expect([for (final b in again.binders) last(b.path)], ['Plain']);
+      expect(late.existsSync(), isTrue);
+    });
+
+    test('D-1. a recovery write for the chosen folder while the publish waits for its grant: refused, nothing published, the folder removed, the entry kept; the retry takes the next number, also after a restart', () async {
+      final nb = await ready();
+      late File late;
+      coordinator.beforeGrant = () async => late = await keep(nb, inBinders(nb, 'Plain'));
+      await expectLater(nb.createBinder(name: 'Plain'), refusal);
+      expect(coordinator.beforeGrant, isNull, reason: 'the publish asked for its grant');
+      expect(Directory(inBinders(nb, 'Plain')).existsSync(), isFalse, reason: 'nothing published, the empty folder removed');
       expect(nb.binders, isEmpty);
       expect(late.existsSync(), isTrue);
       expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain 2');
       await close(nb);
       final again = build('c');
       await again.load();
-      expect(made.listSync(), isEmpty, reason: 'the empty folder is not listed or filled');
       expect([for (final b in again.binders) last(b.path)], ['Plain 2']);
+      expect(Directory(inBinders(again, 'Plain')).existsSync(), isFalse, reason: 'replay put nothing there');
       expect(late.existsSync(), isTrue);
     });
   });
@@ -541,12 +563,14 @@ void main() {
 
 // Runs every call; [beforeMake] (once) runs before the body of a call that
 // writes in [root] itself (the make of a binder folder), and with [refuse] the
-// next such call is refused.
+// next such call is refused. [beforeGrant] (once) runs before the body of a
+// publish (a call that moves a file) under [root].
 class _Pausing implements StorageCoordinator {
   _Pausing(this.root);
 
   final String root;
   Future<void> Function()? beforeMake;
+  Future<void> Function()? beforeGrant;
   bool refuse = false;
 
   static String _n(String p) => p.replaceAll('\\', '/').replaceFirst(RegExp(r'/+$'), '').toLowerCase();
@@ -561,6 +585,11 @@ class _Pausing implements StorageCoordinator {
       final f = beforeMake;
       beforeMake = null;
       if (f != null) await f();
+    }
+    if (write.intents.any((i) => i.kind == CoordinationKind.move && _n(i.path).startsWith('${_n(root)}/'))) {
+      final g = beforeGrant;
+      beforeGrant = null;
+      if (g != null) await g();
     }
     return body();
   }

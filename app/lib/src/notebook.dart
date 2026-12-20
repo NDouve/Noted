@@ -9393,7 +9393,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final path = await _newBinderFolder(name, reservations: reservations);
     final key = _key(path);
     if (reservations != null) {
-      // Checked again right before the binder file is published.
+      // Checked again inside the publish's coordination, right before the
+      // binder file is published.
       _publishGuards[key] = () {
         if (!_reservationsHold(reservations)) throw const _ReservationStale();
       };
@@ -9401,6 +9402,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       return _showNewBinder(await addBinder(path));
     } on _ReservationStale {
+      // Nothing was published: the folder made for it goes again, if empty.
+      try {
+        final dir = Directory(path);
+        if (await dir.exists() && await dir.list().isEmpty) await removeFolderCoordinated(dir);
+      } on StorageBusy catch (e) {
+        debugPrint('The folder is busy; not removing the empty binder folder: ${e.message}');
+      } on FileSystemException catch (e) {
+        debugPrint('Removing the empty binder folder failed: ${e.message}');
+      }
       throw _keptEditsRefusal;
     } on StorageBusy {
       throw const NotebookException('Could not create the binder: the folder is busy. Try again.');
@@ -11463,7 +11473,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             title: _folderName(path),
             color: binderPalette[_binders.length % binderPalette.length],
           );
-          if (await binders.create(fresh, beforePublish: _publishGuards[_key(path)]) == BinderCreated.created) {
+          if (await binders.create(fresh, beforeOsCall: _publishGuards[_key(path)]) == BinderCreated.created) {
             made = true;
             once = (read: BinderFound(fresh), text: fresh.write());
             _emitPublished(binders.file.path, null, () => fresh.write());
