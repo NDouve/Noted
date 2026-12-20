@@ -792,10 +792,52 @@ void main() {
       await pump(t, c);
       expect(find.text('Deleted on the other side'), findsOneWidget);
       expect(key('conflict-delete'), findsNothing);
-      expect(key('conflict-delete-blocked'), findsOneWidget);
+      expect(key('conflict-settle-blocked'), findsOneWidget);
       c.resolveDelete('a');
       expect(writePage(c.page), text);
     });
+
+    for (final deleted in [true, false]) {
+      testWidgets('a recorded entry this device can’t read: every choice is off and changes nothing'
+          '${deleted ? ' (deletion)' : ' (version)'} (storage R-2, invariant 2)', (t) async {
+        final first = deleted
+            ? BoxConflict.deleted(at: 5)
+            : BoxConflict.other(node: _box('a', 'theirs').toRaw(), at: 5, device: 'Laptop');
+        final single = NotedPage.create(
+          PageMeta.create(id: 'p', title: '', order: 0),
+        ).insertNode(_box('a', 'mine').withConflict(first));
+        final recorded = '[${first.raw.text}]';
+        final text = writePage(single).replaceFirst(recorded, '[${first.raw.text},{"future":1}]');
+        expect(text, isNot(writePage(single)));
+        final c = CanvasController(readPage(text), modules, onChanged: saved.add);
+        await pump(t, c);
+        for (final k in ['conflict-keep-mine', 'conflict-keep-theirs', 'conflict-place-both', 'conflict-delete']) {
+          final button = key(k);
+          if (button.evaluate().isEmpty) continue;
+          expect(t.widget<ButtonStyleButton>(button).onPressed, isNull, reason: k);
+        }
+        expect(
+          t.widget<Text>(key('conflict-settle-blocked')).data,
+          'A recorded version here can’t be read on this device, so it can’t be settled here. '
+          'Open it on a device with a newer Noted.',
+        );
+        saved.clear();
+        final couldUndo = c.canUndo;
+        final choices = <String, void Function()>{
+          'resolveKeepMine': () => c.resolveKeepMine('a'),
+          'resolveKeepMine with the record': () => c.resolveKeepMine('a', conflict: first),
+          'resolveKeepTheirs': () => c.resolveKeepTheirs('a'),
+          'resolveKeepBoth': () => c.resolveKeepBoth('a'),
+          'resolveDelete': () => c.resolveDelete('a'),
+        };
+        for (final MapEntry(key: name, value: choose) in choices.entries) {
+          choose();
+          expect(writePage(c.page), text, reason: name);
+        }
+        expect(c.canUndo, couldUndo);
+        expect(saved, isEmpty);
+      });
+    }
 
     group('a box this device can’t open', () {
       BoxRecord unknownMine() => _box('u', 'mine', type: 'future.thing');

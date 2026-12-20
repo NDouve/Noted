@@ -800,6 +800,35 @@ void main() {
       }
     });
 
+    test('an entry this build can’t read: no choice settles anything (storage R-2, invariant 2)', () {
+      final d1 = BoxConflict.deleted(at: 2);
+      for (final first in [d1, conflict]) {
+        final known = writePage(pageOf([a.withConflict(first)]));
+        final recorded = '[${first.raw.text}]';
+        expect(known, contains(recorded));
+        for (final unknown in ['{"future":1}', '7']) {
+          final array = '[${first.raw.text},$unknown]';
+          final text = known.replaceFirst(recorded, array);
+          final p = readPage(text);
+          final choices = <String, NotedPage Function()>{
+            'keepMine': () => keepMine(p, 'a', codec: _plain, device: 'ME', at: 50),
+            'keepMine with the record': () => keepMine(p, 'a', conflict: first),
+            'keepBox': () => keepBox(p, 'a'),
+            'keepOther': () => keepOther(p, 'a', codec: _plain),
+            'placeBoth': () => placeBoth(p, 'a', codec: _plain),
+            'deleteBox': () => deleteBox(p, 'a'),
+            'acceptMerged': () => acceptMerged(p, 'a', _plain, 'merged'),
+          };
+          for (final MapEntry(key: name, value: choose) in choices.entries) {
+            final r = choose();
+            final why = '$name, ${first.deleted ? 'deletion' : 'version'}, $unknown';
+            expect(r, same(p), reason: why);
+            expect(writePage(r), contains(array), reason: why);
+          }
+        }
+      }
+    });
+
     test('acceptMerged commits through the codec as one new revision', () {
       final r = acceptMerged(page, 'a', _plain, 'merged', device: 'ME', at: 50);
       final m = boxOf(r, 'a');

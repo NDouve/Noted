@@ -192,7 +192,25 @@ BoxConflict? nextBoxConflict(BoxRecord box) {
   return all.isEmpty ? null : all.first;
 }
 
+/// Whether every entry of [box]'s recorded `conflicts` reads on this build
+/// (true when none is recorded). Settling rewrites the array from the entries
+/// read, so while one doesn't read no choice settles anything: it would be
+/// dropped (invariant 2, storage R-2).
+bool conflictsAllReadable(BoxRecord box) {
+  final raw = box.noted['conflicts'];
+  if (raw == null) return true;
+  if (!raw.isArray) return false;
+  try {
+    return JsonSpanReader.readArray(raw.text).every((item) => BoxConflict.tryRead(item) != null);
+  } on FormatException {
+    return false;
+  }
+}
+
+// The record a settling choice settles, or null (nothing is settled) when it
+// isn't recorded on [box] or an entry there doesn't read.
 BoxConflict? _pick(BoxRecord box, BoxConflict? conflict) {
+  if (!conflictsAllReadable(box)) return null;
   if (conflict == null) return nextBoxConflict(box);
   return box.conflicts.contains(conflict) ? conflict : null;
 }
@@ -275,6 +293,8 @@ String? keepOtherRefusal(BoxRecord box, BoxConflict? conflict) {
 /// (the box's, given only when this device decodes the box: its module is on
 /// and its type allowed, 0166) the kept version's settings become the merge of
 /// both versions' settings, so a revocation on the dropped side still holds.
+/// This and every other settling choice return [page] unless
+/// [conflictsAllReadable].
 NotedPage keepMine(
   NotedPage page,
   String boxId, {
@@ -403,14 +423,8 @@ NotedPage keepBox(NotedPage page, String boxId, {BoxConflict? conflict}) =>
 bool deleteBoxAllowed(BoxRecord box, {BoxConflict? conflict}) {
   final c = _pick(box, conflict);
   if (c == null || !c.deleted || c.node != null) return false;
-  if (box.conflicts.toSet().length != 1) return false;
-  final raw = box.noted['conflicts'];
-  if (raw == null || !raw.isArray) return false;
-  try {
-    return JsonSpanReader.readArray(raw.text).every((item) => BoxConflict.tryRead(item) != null);
-  } on FormatException {
-    return false;
-  }
+  // [_pick] has checked every entry reads ([conflictsAllReadable]).
+  return box.conflicts.toSet().length == 1;
 }
 
 /// Delete conflict, delete the box. Returns [page] unless
