@@ -35,6 +35,17 @@ String recoveryLocationKey(String path, {bool? windows}) {
   return (windows ?? Platform.isWindows) ? p.toLowerCase() : p;
 }
 
+/// The form of an absolute folder path that [FolderReservations] compares:
+/// forward slashes, no trailing or doubled slash, no leading `/private`, and
+/// lower case on every platform (a folder that differs only in case is the
+/// same name to a user).
+String reservationKey(String path) {
+  var p = path.replaceAll(r'\', '/').replaceAll(RegExp('/+'), '/');
+  if (p.length > 1 && p.endsWith('/')) p = p.substring(0, p.length - 1);
+  if (p.startsWith('/private/')) p = p.substring('/private'.length);
+  return p.toLowerCase();
+}
+
 /// An edit that couldn't be saved because its folder was unavailable.
 ///
 /// On disk an entry is one file in the recovery folder, so it is always one
@@ -375,6 +386,63 @@ class RecoveryRefused implements Exception {
   String toString() => why;
 }
 
+/// What the recovery files reserve for a new folder's name, taken by
+/// [RecoveryTx.folderReservations]. It holds only until the next recovery
+/// transaction starts or a file changes: see [stillHolds].
+class FolderReservations {
+  FolderReservations._(this._store, this.folders, this.unavailable, this.hashes, this.revision, this._unresolved, this._names);
+
+  final RecoveryStore _store;
+
+  /// The [reservationKey]s of every folder a recovery file may replay into,
+  /// and of their ancestors.
+  final Set<String> folders;
+
+  /// The recovery files that couldn't be read or were not files, and the
+  /// recovery folder if it couldn't be listed or changed while it was read.
+  final Set<String> unavailable;
+
+  /// The content hash of every recovery file read, by path.
+  final Map<String, String> hashes;
+
+  /// The store's [RecoveryStore.revision] when this was taken.
+  final int revision;
+
+  final bool _unresolved;
+  final List<String> _names;
+
+  /// Whether a recovery file may replay into a folder this can't name.
+  bool get unknown => unavailable.isNotEmpty || _unresolved;
+
+  /// Whether a recovery file may replay into [folder] or a folder inside it.
+  bool reserves(String folder) => folders.contains(reservationKey(folder));
+
+  /// Whether [entryFolder] is [folder] or inside it, compared as [reserves] does.
+  static bool within(String entryFolder, String folder) {
+    final e = reservationKey(entryFolder);
+    final f = reservationKey(folder);
+    return e == f || e.startsWith('$f/');
+  }
+
+  /// Whether nothing changed since this was taken: no recovery transaction
+  /// started, none is still running after a timeout, the folder lists the
+  /// same names and every file read holds the same bytes. Synchronous, for
+  /// the check right before a folder is made.
+  bool stillHolds() {
+    if (_store.revision != revision || _store.hasAbandonedJob) return false;
+    try {
+      if (!RecoveryStore._sameNames(_names, _store._inventorySync())) return false;
+    } on FileSystemException {
+      return false;
+    }
+    for (final h in hashes.entries) {
+      final read = readStoredSync(h.key);
+      if (read is! StoredBytes || contentHash(read.bytes) != h.value) return false;
+    }
+    return true;
+  }
+}
+
 /// A recovery transaction did not finish within its limit.
 class RecoveryTimeout implements Exception {
   const RecoveryTimeout();
@@ -457,6 +525,13 @@ class RecoveryStore {
   static int _tmpCounter = 0;
   static final Map<String, Future<void>> _chains = {};
 
+  // How many transactions have started on each folder, keyed as [_chains].
+  static final Map<String, int> _revisions = {};
+
+  /// How many transactions have started on this folder (also from other
+  /// instances): a [FolderReservations] taken at another revision is stale.
+  int get revision => _revisions[recoveryLocationKey(directory.path, windows: windows)] ?? 0;
+
   /// How long one transaction may take before its caller gets a
   /// [RecoveryTimeout] and the next transaction runs (the abandoned one may
   /// still finish). Recovery is on the local disk, so this is generous.
@@ -488,6 +563,9 @@ class RecoveryStore {
     final prev = _chains[k] ?? Future<void>.value();
     final c = Completer<T>();
     _chains[k] = prev.then((_) async {
+      // Every transaction that starts makes earlier folder reservations stale,
+      // also one that fails at once.
+      _revisions[k] = (_revisions[k] ?? 0) + 1;
       if ((_outstanding[k] ?? 0) > 0) {
         c.completeError(const RecoveryTimeout());
         return;
@@ -534,6 +612,212 @@ class RecoveryStore {
       (_outstanding[recoveryLocationKey(directory.path, windows: windows)] ?? 0) > 0;
 
   Future<T> _serial<T>(Future<T> Function(RecoveryTx tx) f) => transaction(f);
+
+  // The names in the folder, each with its kind, sorted; [_absentMark] alone
+  // when the folder is not there (its parent was listed to confirm it). Throws
+  // a [FileSystemException] if either can't be listed. Synchronous, for the
+  // check right before a folder is made.
+  List<String> _inventorySync() {
+    final type = FileSystemEntity.typeSync(directory.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) {
+      _confirmAbsentSync(directory);
+      return const [_absentMark];
+    }
+    if (type != FileSystemEntityType.directory) {
+      throw FileSystemException('the recovery folder is not a folder', directory.path);
+    }
+    return [for (final e in directory.listSync(followLinks: false)) _inventoryName(e)]..sort();
+  }
+
+  Future<List<String>> _inventory() async {
+    final type = await FileSystemEntity.type(directory.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) {
+      await _confirmAbsent(directory);
+      return const [_absentMark];
+    }
+    if (type != FileSystemEntityType.directory) {
+      throw FileSystemException('the recovery folder is not a folder', directory.path);
+    }
+    return [await for (final e in directory.list(followLinks: false)) _inventoryName(e)]..sort();
+  }
+
+  static const _absentMark = '\u0000absent';
+
+  // Confirms [d] is absent by listing the nearest folder above it that is
+  // there (a folder above it may be missing too); throws if it appeared.
+  static void _confirmAbsentSync(Directory d) {
+    final parent = d.parent;
+    if (parent.path != d.path && FileSystemEntity.typeSync(parent.path, followLinks: false) == FileSystemEntityType.notFound) {
+      return _confirmAbsentSync(parent);
+    }
+    final name = _baseName(d.path);
+    if (parent.listSync(followLinks: false).any((e) => _baseName(e.path) == name)) {
+      throw FileSystemException('the recovery folder appeared while it was listed', d.path);
+    }
+  }
+
+  static Future<void> _confirmAbsent(Directory d) async {
+    final parent = d.parent;
+    if (parent.path != d.path &&
+        await FileSystemEntity.type(parent.path, followLinks: false) == FileSystemEntityType.notFound) {
+      return _confirmAbsent(parent);
+    }
+    final name = _baseName(d.path);
+    if (await parent.list(followLinks: false).any((e) => _baseName(e.path) == name)) {
+      throw FileSystemException('the recovery folder appeared while it was listed', d.path);
+    }
+  }
+
+  static String _baseName(String path) => path.split(RegExp(r'[\\/]')).last;
+
+  static String _inventoryName(FileSystemEntity e) =>
+      '${_baseName(e.path)}\u0000${e is File ? 'f' : e is Directory ? 'd' : 'l'}';
+
+  static final _casWrapped = RegExp(r'^(.+)\.[^.]+\.cas-(?:old|verified)$');
+  static final _keptCopy = RegExp(r'-(?:conflict|recovered)-[0-9a-f]{8}$');
+
+  // The kind of recovery file [name] is (a set-aside wrapper is taken off
+  // first), or null for a file of no kind here.
+  static ({String kind, String stem})? _kindOf(String name) {
+    final inner = _casWrapped.firstMatch(name)?.group(1) ?? name;
+    if (inner.endsWith('.tmp') && inner.contains(_rekeyMark)) {
+      return (kind: 'rekey', stem: inner.substring(0, inner.indexOf(_rekeyMark)));
+    }
+    final at = inner.indexOf('.entry.');
+    if (at >= 0 && inner.endsWith('.tmp')) return (kind: 'entry', stem: inner.substring(0, at));
+    if (inner.endsWith('.entry')) {
+      return (kind: 'entry', stem: inner.substring(0, inner.length - '.entry'.length).replaceFirst(_keptCopy, ''));
+    }
+    for (final ext in const ['.json.tmp', '.canvas.tmp', '.json', '.canvas']) {
+      if (inner.endsWith(ext)) {
+        return (kind: inner == name ? ext : '$ext aside', stem: inner.substring(0, inner.length - ext.length));
+      }
+    }
+    return null;
+  }
+
+  // See [RecoveryTx.folderReservations]. Reads every recovery file once and
+  // changes nothing: no sweep, settle, migration or re-key.
+  Future<FolderReservations> _folderReservationsNow(RecoveryTx tx) async {
+    if (tx.abandoned) throw const RecoveryTimeout();
+    final rev = revision;
+    final folders = <String>{};
+    final unavailable = <String>{};
+    final hashes = <String, String>{};
+    var unresolved = false;
+    List<String> names;
+    try {
+      names = await _inventory();
+    } on FileSystemException {
+      return FolderReservations._(this, const {}, {directory.path}, const {}, rev, false, const []);
+    }
+    void reserve(String folder) {
+      final r = resolveStoredPath(folder, windows: windows);
+      if (isDocumentsForm(r) || !_absolutePath(r)) {
+        unresolved = true;
+        return;
+      }
+      var k = reservationKey(r);
+      while (true) {
+        folders.add(k);
+        final cut = k.lastIndexOf('/');
+        if (cut <= 0) break;
+        k = k.substring(0, cut);
+      }
+    }
+
+    final metas = <String, String>{};
+    final canvases = <String, String>{};
+    final pages = <String>{}; // stems with a `.canvas` read, malformed or not
+    final sep = Platform.pathSeparator;
+    for (final n in names) {
+      if (n == _absentMark) break;
+      final name = n.substring(0, n.lastIndexOf('\u0000'));
+      final isFile = n.endsWith('\u0000f');
+      final stubOf = stubTargetName(name);
+      final kind = _kindOf(stubOf ?? name);
+      if (kind == null) continue; // not a recovery file: an asset folder, anything else
+      final path = '${directory.path}$sep$name';
+      // A stub, a link or a folder under a recovery file's name: what it holds
+      // can't be known now.
+      if (stubOf != null || !isFile) {
+        unavailable.add(path);
+        continue;
+      }
+      final read = await readStored(path);
+      if (read is! StoredBytes) {
+        unavailable.add(path);
+        continue;
+      }
+      hashes[path] = contentHash(read.bytes);
+      if (kind.kind == '.canvas') pages.add(kind.stem);
+      final String text;
+      try {
+        text = utf8.decode(read.bytes);
+      } on FormatException {
+        continue; // malformed: never replayed, left as it is
+      }
+      try {
+        switch (kind.kind) {
+          case 'entry' || 'rekey':
+            final meta = jsonDecode(text);
+            if (meta is Map && meta['format'] is int && (meta['format'] as int) > 2) {
+              unresolved = true; // a newer build's entry: where it goes is unknown
+              continue;
+            }
+            final env = _parse(text);
+            // A re-key temp is named after the old file, as in [_rekeyPass].
+            final raw = _rawName(env.folder, env.id);
+            _checkIdentity(kind.kind == 'rekey' ? raw : kind.stem, raw, env.id, readPage(env.text), env.base);
+            reserve(env.folder);
+          case '.json':
+            metas[kind.stem] = text;
+          case '.canvas':
+            canvases[kind.stem] = text;
+          case '.json.tmp' || '.json aside' || '.json.tmp aside':
+            final m = _legacyMeta(jsonDecode(text));
+            if (kind.stem == _legacyName(m.folder, m.id)) reserve(m.folder);
+        }
+      } on Object {
+        // Malformed or not this entry's: never replayed, left as it is.
+      }
+    }
+    // Old two-file entries: a pair is checked as the migration checks it; a
+    // lone metadata file reserves its location, a lone page reserves nothing.
+    for (final e in metas.entries) {
+      try {
+        final m = _legacyMeta(jsonDecode(e.value));
+        if (pages.contains(e.key)) {
+          final page = canvases[e.key];
+          if (page == null) continue; // a page that is not UTF-8: the pair is malformed
+          _checkIdentity(e.key, _legacyName(m.folder, m.id), m.id, readPage(page), m.base);
+        } else if (e.key != _legacyName(m.folder, m.id)) {
+          continue;
+        }
+        reserve(m.folder);
+      } on Object {
+        // Malformed: contributes nothing.
+      }
+    }
+    try {
+      final again = await _inventory();
+      if (!_sameNames(names, again)) unavailable.add(directory.path);
+    } on FileSystemException {
+      unavailable.add(directory.path);
+    }
+    if (tx.abandoned) throw const RecoveryTimeout();
+    return FolderReservations._(this, folders, unavailable, hashes, rev, unresolved, names);
+  }
+
+  static bool _sameNames(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static bool _absolutePath(String p) => p.startsWith('/') || p.startsWith(r'\') || RegExp(r'^[A-Za-z]:[\\/]').hasMatch(p);
 
   // The generation hash of an entry with these parts, over the folder as
   // stored in its file.
@@ -2321,6 +2605,14 @@ class RecoveryTx {
   bool abandoned = false;
 
   Future<RecoveryListing> list() => store._listNow(this);
+
+  /// The folders the recovery files may replay into, read without changing
+  /// any file (no sweep, settle, migration or re-key), for a new folder's
+  /// name. A file that can't be read now, a stub, a link or folder under a
+  /// recovery file's name, a folder that changed while it was read, or an
+  /// entry whose location can't be resolved makes it [FolderReservations.unknown].
+  /// Malformed files reserve nothing and are left as they are.
+  Future<FolderReservations> folderReservations() => store._folderReservationsNow(this);
 
   Future<RecoveryEntry> write({
     required String folder,
