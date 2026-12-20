@@ -931,15 +931,15 @@ class CanvasController extends ChangeNotifier {
       final codec = modules.codecs.codecFor(box.typeId);
       if (codec == null || box.dataVersion > codec.dataVersion) return false;
       // The same for the recorded other version (it is what the AI would read).
-      final raw = box.conflicts.isEmpty ? null : box.conflicts.first.node;
+      final raw = nextBoxConflict(box)?.node;
       final other = raw == null ? null : readNode(raw, fallbackId: box.id);
       return other is! BoxRecord || other.dataVersion <= codec.dataVersion;
     },
   );
 
   // Each resolution below is one undo step and uses the core helper of the
-  // same name; [conflict] picks the recorded other version it is about (the
-  // box's first if null).
+  // same name; [conflict] picks the recorded other version it is about
+  // ([nextBoxConflict] if null).
 
   BoxRecord? _boxFor(String id) {
     final box = _page.node(id);
@@ -1048,13 +1048,13 @@ class CanvasController extends ChangeNotifier {
     return sourceUnchanged(id, source: source, conflict: conflict);
   }
 
-  /// Whether box [id] and its recorded other version ([conflict], else the
-  /// first) are still exactly the versions [source] was made from: same data
-  /// version, revision and raw data on both.
+  /// Whether box [id] and its recorded other version ([conflict], else
+  /// [nextBoxConflict]) are still exactly the versions [source] was made
+  /// from: same data version, revision and raw data on both.
   bool sourceUnchanged(String id, {required MergeSource source, BoxConflict? conflict}) {
     final box = _boxFor(id);
     if (box == null) return false;
-    final c = conflict ?? (box.conflicts.isEmpty ? null : box.conflicts.first);
+    final c = conflict ?? nextBoxConflict(box);
     if (c == null || !box.conflicts.contains(c)) return false;
     final raw = c.node;
     if (raw == null) return false;
@@ -1063,14 +1063,18 @@ class CanvasController extends ChangeNotifier {
   }
 
   /// Deletes the conflicted box [id], including a box the other side deleted
-  /// that this side kept. Also works for boxes this device can't run.
-  void resolveDelete(String id) {
+  /// that this side kept. Also works for boxes this device can't run. Does
+  /// nothing unless [deleteBoxAllowed] for the deletion record [conflict]
+  /// (default [nextBoxConflict]): another version still waits to be settled.
+  void resolveDelete(String id, {BoxConflict? conflict}) {
     final box = _boxFor(id);
     if (_readOnly || box == null || !box.isConflicted) return;
+    final next = deleteBox(_page, id, conflict: conflict);
+    if (identical(next, _page)) return;
     _history.record(PageChange.removed(box, _page.indexOf(id)));
     if (_selectedId == id) _selectedId = null;
     if (_editingId == id) _editingId = null;
-    _set(deleteBox(_page, id));
+    _set(next);
   }
 
   /// "Leave it here": the landed box [id] stays where it is and its marker is

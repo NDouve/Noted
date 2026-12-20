@@ -258,6 +258,41 @@ void main() {
     expect(before, contains('typed by the user'));
   });
 
+  test('a closed append after an empty paragraph with indented text keeps the text (storage R-1)', () async {
+    install();
+    approve();
+    final boxId = json(await call('create_box', {'page_id': Ids.binderPriv, 'content': '# Plan'}))['box']! as String;
+    // The user adds an empty paragraph and indents a line under it.
+    final page = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+    final box = page.node(boxId)! as BoxRecord;
+    final d = (box.data!.decode()! as Map).cast<String, Object?>();
+    final doc = Map<String, Object?>.from(d['document']! as Map);
+    final parent = {
+      'type': 'paragraph',
+      'data': {'delta': <Object?>[]},
+      'children': [
+        {
+          'type': 'paragraph',
+          'data': {
+            'delta': [
+              {'insert': 'indented by the user'},
+            ],
+          },
+        },
+      ],
+    };
+    final before = [...(doc['children']! as List), parent];
+    doc['children'] = before;
+    File(pagePath(Ids.binderPriv)).writeAsStringSync(
+      writePage(page.replaceNode(box.withContent(data: RawJson.encode({...d, 'document': doc}), dataVersion: 1, snapshotText: box.snapshotText, newRev: 'r-indented'))),
+    );
+    final out = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': boxId, 'content': 'more', 'mode': 'append'});
+    expect(out.isError, isFalse, reason: out.text);
+    final after = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync()).node(boxId)! as BoxRecord;
+    final children = ((after.data!.decode()! as Map)['document']! as Map)['children']! as List;
+    expect(jsonEncode(children), jsonEncode([...before, ...markdownToNoteBlocks('more')]));
+  });
+
   test('edit_box can\'t replace or append to a box it doesn\'t own (B9), nor reach a Guarded page', () async {
     install();
     approve();

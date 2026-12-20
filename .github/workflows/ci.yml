@@ -29,8 +29,36 @@ env:
   APP_SHARDS: 6
 
 jobs:
+  # Resolves main's revision once per workflow run. Every shard of a run/*
+  # push merges this one revision, so a commit landing on main while the run is
+  # in progress cannot shift the sorted test files between shards (some would
+  # run twice, some never). Empty for every other event: nothing is merged.
+  base:
+    name: Resolve main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.main.outputs.sha }}
+    steps:
+      - id: main
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/run/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if ! printf '%s' "$sha" | grep -qE '^[0-9a-f]{40}$'; then
+            echo "::error title=Cannot resolve main::Got '$sha' for the revision of main."
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Testing merged with main at $sha"
+
   checks:
     name: Analyze and test (${{ matrix.os }}, ${{ matrix.shard }})
+    needs: base
     # Both Windows and Linux block a push, so Linux-only failures, such as
     # per-process file locks, stop it too.
     #
@@ -59,16 +87,23 @@ jobs:
       - name: Merge main into the run branch
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/run/')
         shell: bash
+        env:
+          # The revision of main the base job resolved, the same in every shard.
+          BASE_SHA: ${{ needs.base.outputs.sha }}
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
+          if [ -z "$BASE_SHA" ]; then
+            echo "::error title=No base revision::The base job gave no revision of main."
+            exit 1
+          fi
           if [ "$(git rev-parse --is-shallow-repository)" = true ]; then git fetch --unshallow; fi
-          git fetch origin main
-          if ! git merge-base HEAD origin/main > /dev/null; then
+          git fetch origin "$BASE_SHA"
+          if ! git merge-base HEAD "$BASE_SHA" > /dev/null; then
             echo "::error title=No common history with main::${GITHUB_REF_NAME} and main share no commit (unrelated histories), so they can't be merged."
             exit 1
           fi
-          if ! git merge --no-edit origin/main; then
+          if ! git merge --no-edit "$BASE_SHA"; then
             echo "::error title=Merge conflict with main::${GITHUB_REF_NAME} does not merge cleanly into main. Conflicting files: $(git diff --name-only --diff-filter=U | tr '\n' ' ')"
             exit 1
           fi
@@ -121,6 +156,7 @@ jobs:
         run: |
           dart .github/scripts/test/test_annotations_test.dart
           dart .github/scripts/test/quarantine_test.dart
+          dart .github/scripts/test/ci_base_test.dart
 
       # The PowerShell scripts that package the app and register the MCP
       # server. Windows PowerShell 5.1 with the Pester 3 it ships.

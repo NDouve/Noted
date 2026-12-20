@@ -228,14 +228,35 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     });
   }
 
-  /// Runs a resolution: whatever the AI was doing is cancelled first.
-  void _resolve(void Function() action) {
+  /// Runs a resolution chosen on [issue] while its box was [identity]:
+  /// whatever the AI was doing is cancelled first. If the box or its shown
+  /// issue changed since (another copy merged, a replacement under the same
+  /// revision), nothing happens and the dialog says so (storage R-2).
+  void _resolve(PageIssue issue, BoxIdentity identity, void Function() action) {
     setState(() {
       _cancelAi();
       _note = null;
     });
+    if (!_stillShown(issue, identity)) {
+      setState(() => _note = _changedNote);
+      return;
+    }
     action();
     // The controller notified: the dialog moved on or closed in _changed.
+  }
+
+  static const _changedNote = 'The box changed. Choose again.';
+
+  static const _settleBlocked =
+      'A recorded version here can’t be read on this device, so it can’t be settled here. '
+      'Open it on a device with a newer Noted.';
+
+  /// Whether [issue] is still one the dialog shows and its box is still
+  /// [identity] (type, data version, revision, data and snapshot; a move or
+  /// resize doesn't count).
+  bool _stillShown(PageIssue issue, BoxIdentity identity) {
+    final now = _c.page.node(issue.boxId);
+    return now is BoxRecord && identity.matches(now) && _issues().contains(issue);
   }
 
   bool _unlocking = false;
@@ -246,14 +267,15 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
   void _keepOne({
     required bool gated,
     required bool keepTheirs,
+    required PageIssue issue,
     required BoxRecord box,
     required CanvasNode? other,
     required void Function() action,
   }) {
     if (gated) {
-      unawaited(_keepEncrypted(box, other, keepTheirs, action));
+      unawaited(_keepEncrypted(issue, box, other, keepTheirs, action));
     } else {
-      _resolve(action);
+      _resolve(issue, BoxIdentity.of(box), action);
     }
   }
 
@@ -277,9 +299,16 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
   /// Settles an encrypted box by keeping one version, only after the kept
   /// side unlocks. A cancelled or failed unlock, or a box that changed
   /// meanwhile, changes nothing.
-  Future<void> _keepEncrypted(BoxRecord box, CanvasNode? other, bool keepTheirs, void Function() action) async {
+  Future<void> _keepEncrypted(
+    PageIssue issue,
+    BoxRecord box,
+    CanvasNode? other,
+    bool keepTheirs,
+    void Function() action,
+  ) async {
     final gate = widget.unlockToKeep;
     if (gate == null || _unlocking) return;
+    final identity = BoxIdentity.of(box);
     final kept = keepTheirs ? (other is BoxRecord ? other : null) : box;
     if (kept != null && _disallows(kept)) return;
     setState(() {
@@ -296,14 +325,8 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
       if (mounted) setState(() => _unlocking = false);
     }
     if (!ok || !mounted || _closing || _c.readOnly) return;
-    // Only the revision that was checked is settled (a move or resize of the
-    // box doesn't change it).
-    final now = _c.page.node(box.id);
-    if (now is! BoxRecord || now.rev != box.rev || now.conflicts.isEmpty) {
-      if (mounted) setState(() => _note = 'The box changed. Choose again.');
-      return;
-    }
-    _resolve(action);
+    // Only the box and issue that were unlocked for are settled (_resolve).
+    _resolve(issue, identity, action);
   }
   void _ask(PageIssue issue) {
     final merge = widget.aiMerge;
@@ -464,6 +487,8 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     final theme = Theme.of(context);
     final id = box.id;
     final c = issue.conflict;
+    // What every choice below was made on (_resolve checks it still holds).
+    final identity = BoxIdentity.of(box);
 
     Widget gap() => SizedBox(height: metrics.space3);
 
@@ -492,7 +517,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
             children: [
               OutlinedButton(
                 key: const ValueKey('issue-leave'),
-                onPressed: () => _resolve(() => _c.leaveLanded(id)),
+                onPressed: () => _resolve(issue, identity, () => _c.leaveLanded(id)),
                 child: const Text('Leave it here'),
               ),
               FilledButton(
@@ -511,6 +536,12 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     }
 
     final deleted = issue.kind == PageIssueKind.deleteConflict;
+    // Delete it only once the deletion is the last record and every recorded
+    // entry is readable: it would drop anything else (0120, storage R-2).
+    final canDelete = deleted && deleteBoxAllowed(box, conflict: c);
+    // A recorded entry this build can't read: settling rewrites the record
+    // list and would drop it, so no choice settles here (invariant 2).
+    final settleable = conflictsAllReadable(box);
     final unreadable = issue.kind == PageIssueKind.unreadableConflict;
     final otherNode = c?.node == null ? null : readNode(c!.node!, fallbackId: id);
     final otherText = switch (otherNode) {
@@ -534,11 +565,17 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     // Only the kept side is gated: discarding an encrypted version needs no
     // plaintext, like "Delete it". A plain kept side needs no unlock either.
     final gateTheirs = otherNode is BoxRecord ? isEncryptedBox(otherNode) : encrypted;
-    final blockMine = _blockedReason(gateMine, false, box, otherNode);
-    final blockTheirs = placeable ? _blockedReason(gateTheirs, true, box, otherNode) : null;
-    // A sealed refusal of Keep the other version has its own note; unlocking wouldn't enable it.
-    final blockedReason = (keepOtherWhy == null ? blockTheirs : null) ?? blockMine;
+    final blockMine = settleable ? _blockedReason(gateMine, false, box, otherNode) : _settleBlocked;
+    final blockTheirs = !placeable
+        ? null
+        : settleable
+        ? _blockedReason(gateTheirs, true, box, otherNode)
+        : _settleBlocked;
+    // A sealed refusal of Keep the other version has its own note; unlocking
+    // wouldn't enable it. An unreadable entry has its own note too.
+    final blockedReason = settleable ? (keepOtherWhy == null ? blockTheirs : null) ?? blockMine : null;
     final canAsk =
+        settleable &&
         issue.kind == PageIssueKind.conflict &&
         placeable &&
         !encrypted &&
@@ -553,9 +590,14 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
       children: [
         Text(
           key: const ValueKey('issue-explanation'),
-          deleted
+          // Only the choices shown are offered; a blocked one has its note.
+          !settleable
+              ? deleted
+                    ? '${otherName ?? 'The other side'} deleted this box while it was edited here.'
+                    : 'This box was changed on both sides.'
+              : deleted
               ? '${otherName ?? 'The other side'} deleted this box while it was '
-                    'edited here. Keep it, or delete it too.'
+                    'edited here. ${canDelete ? 'Keep it, or delete it too.' : 'Keep it to settle this record.'}'
               : encrypted
               ? 'Both versions are encrypted, so they can’t be shown or merged here. '
                     'Place both to compare them unlocked, then delete the one you don’t want.'
@@ -639,12 +681,17 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
           runSpacing: metrics.space2,
           children: [
             if (deleted) ...[
-              OutlinedButton(
-                key: const ValueKey('conflict-delete'),
-                style: notedDestructiveButtonStyle(context),
-                onPressed: () => _resolve(() => _c.resolveDelete(id)),
-                child: const Text('Delete it'),
-              ),
+              if (canDelete)
+                OutlinedButton(
+                  key: const ValueKey('conflict-delete'),
+                  style: notedDestructiveButtonStyle(context),
+                  onPressed: () => _resolve(issue, identity, () {
+                    _c.resolveDelete(id, conflict: c);
+                    // Refused (the box's records changed): it stays.
+                    if (mounted && _c.page.node(id) != null) setState(() => _note = _changedNote);
+                  }),
+                  child: const Text('Delete it'),
+                ),
               FilledButton(
                 key: const ValueKey('conflict-keep-mine'),
                 onPressed: _unlocking || blockMine != null
@@ -652,6 +699,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
                     : () => _keepOne(
                         gated: gateMine,
                         keepTheirs: false,
+                        issue: issue,
                         box: box,
                         other: null,
                         action: () => _c.resolveKeepMine(id, conflict: c),
@@ -668,7 +716,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               if (showProposal)
                 FilledButton(
                   key: const ValueKey('conflict-use-ai'),
-                  onPressed: () => _useProposal(issue),
+                  onPressed: settleable ? () => _useProposal(issue) : null,
                   child: const Text('Use the AI’s merge'),
                 ),
               if (showProposal)
@@ -682,13 +730,17 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               if (placeable && encrypted)
                 FilledButton(
                   key: const ValueKey('conflict-place-both'),
-                  onPressed: _unlocking ? null : () => _resolve(() => _c.resolveKeepBoth(id, conflict: c)),
+                  onPressed: _unlocking || !settleable
+                      ? null
+                      : () => _resolve(issue, identity, () => _c.resolveKeepBoth(id, conflict: c)),
                   child: const Text('Place both'),
                 )
               else if (placeable)
                 OutlinedButton(
                   key: const ValueKey('conflict-place-both'),
-                  onPressed: _unlocking ? null : () => _resolve(() => _c.resolveKeepBoth(id, conflict: c)),
+                  onPressed: _unlocking || !settleable
+                      ? null
+                      : () => _resolve(issue, identity, () => _c.resolveKeepBoth(id, conflict: c)),
                   child: const Text('Place both'),
                 ),
               if (placeable)
@@ -699,6 +751,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
                       : () => _keepOne(
                           gated: gateTheirs,
                           keepTheirs: true,
+                          issue: issue,
                           box: box,
                           other: otherNode,
                           action: () => _c.resolveKeepTheirs(id, conflict: c),
@@ -713,6 +766,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
                       : () => _keepOne(
                           gated: gateMine,
                           keepTheirs: false,
+                          issue: issue,
                           box: box,
                           other: otherNode,
                           action: () => _c.resolveKeepMine(id, conflict: c),
@@ -727,6 +781,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
                       : () => _keepOne(
                           gated: gateMine,
                           keepTheirs: false,
+                          issue: issue,
                           box: box,
                           other: otherNode,
                           action: () => _c.resolveKeepMine(id, conflict: c),
@@ -736,15 +791,27 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
             ],
           ],
         ),
-        if (placeable && keepOtherWhy != null)
+        if (placeable && keepOtherWhy != null && settleable)
           Padding(
             padding: EdgeInsets.only(top: metrics.space2),
             child: Text(keepOtherWhy, key: const ValueKey('conflict-keep-theirs-sealed')),
           ),
+        if (!settleable)
+          Padding(
+            padding: EdgeInsets.only(top: metrics.space2),
+            child: Text(
+              _settleBlocked,
+              key: const ValueKey('conflict-settle-blocked'),
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
         if (_note != null)
           Padding(
             padding: EdgeInsets.only(top: metrics.space2),
-            child: Text(_note!, key: const ValueKey('conflict-keep-note'), style: theme.textTheme.bodySmall),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(_note!, key: const ValueKey('conflict-keep-note'), style: theme.textTheme.bodySmall),
+            ),
           ),
         if (blockedReason != null)
           Padding(

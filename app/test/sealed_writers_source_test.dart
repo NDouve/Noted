@@ -138,8 +138,12 @@ const Map<String, (int, String)> _callers = {
     'BoxContext.commit: read-only binding; CanvasController.commit refuses',
   ),
   'packages/boxes/attachments/lib/src/image_module.dart|commit': (
-    1,
+    2,
     'BoxContext.commit: read-only binding; CanvasController.commit refuses',
+  ),
+  'packages/boxes/attachments/lib/src/image_module.dart|commitBox': (
+    1,
+    'alt text merged into a changed box: returns before it when the shown or current record is sealed',
   ),
   'packages/boxes/code/lib/src/code_editor_box.dart|commit': (
     3,
