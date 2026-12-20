@@ -829,6 +829,35 @@ void main() {
       }
     });
 
+    test('an ambiguous entry: no choice settles anything (storage R-2, discovery D-1)', () {
+      final node = box('a', 'unseen').toRaw().text;
+      for (final entry in [
+        '{"deleted":true,"node":$node,"at":4}',
+        '{"deleted":true,"node":null,"at":4}',
+        '{"node":7,"at":4}',
+      ]) {
+        final first = BoxConflict.tryRead(RawJson.trusted(entry));
+        expect(first, isNotNull, reason: entry);
+        final p = readPage(writePage(pageOf([a.withConflict(first!)])));
+        expect(writePage(p), contains('[$entry]'), reason: entry);
+        expect(conflictsAllReadable(boxOf(p, 'a')), isFalse, reason: entry);
+        final choices = <String, NotedPage Function()>{
+          'keepBox': () => keepBox(p, 'a'),
+          'keepBox with the record': () => keepBox(p, 'a', conflict: first),
+          'keepMine': () => keepMine(p, 'a', codec: _plain, device: 'ME', at: 50),
+          'keepOther': () => keepOther(p, 'a', codec: _plain),
+          'placeBoth': () => placeBoth(p, 'a', codec: _plain),
+          'deleteBox': () => deleteBox(p, 'a'),
+          'acceptMerged': () => acceptMerged(p, 'a', _plain, 'merged'),
+        };
+        for (final MapEntry(key: name, value: choose) in choices.entries) {
+          final r = choose();
+          expect(r, same(p), reason: '$name, $entry');
+          expect(writePage(r), contains('[$entry]'), reason: '$name, $entry');
+        }
+      }
+    });
+
     test('acceptMerged commits through the codec as one new revision', () {
       final r = acceptMerged(page, 'a', _plain, 'merged', device: 'ME', at: 50);
       final m = boxOf(r, 'a');

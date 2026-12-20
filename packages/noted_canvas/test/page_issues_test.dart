@@ -839,6 +839,28 @@ void main() {
       });
     }
 
+    testWidgets('a deletion record that also carries a version: every choice is off and changes nothing '
+        '(discovery D-1)', (t) async {
+      final entry = '{"deleted":true,"node":${_box('a', 'unseen').toRaw().text},"at":5}';
+      final odd = BoxConflict.tryRead(RawJson.trusted(entry))!;
+      final single = NotedPage.create(
+        PageMeta.create(id: 'p', title: '', order: 0),
+      ).insertNode(_box('a', 'mine').withConflict(odd));
+      final text = writePage(single);
+      expect(text, contains('[$entry]'));
+      final c = CanvasController(readPage(text), modules, onChanged: saved.add);
+      await pump(t, c);
+      expect(key('conflict-delete'), findsNothing);
+      expect(t.widget<ButtonStyleButton>(key('conflict-keep-mine')).onPressed, isNull);
+      expect(key('conflict-settle-blocked'), findsOneWidget);
+      saved.clear();
+      c.resolveKeepMine('a');
+      c.resolveKeepMine('a', conflict: odd);
+      c.resolveDelete('a');
+      expect(writePage(c.page), text);
+      expect(saved, isEmpty);
+    });
+
     group('a box this device can’t open', () {
       BoxRecord unknownMine() => _box('u', 'mine', type: 'future.thing');
       BoxRecord unknownTheirs() => _box('u', 'theirs', type: 'future.thing').withBounds(const Bounds(400, 100, 200, 60));
