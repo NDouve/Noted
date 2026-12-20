@@ -352,6 +352,63 @@ void main() {
       });
     });
 
+    // D-4: a page or base of a newer format can't be read here, so where its
+    // entry goes can't be known: New binder is refused, for any name.
+    String newer(String page) {
+      final n = page.replaceFirst(RegExp(r'"format"\s*:\s*1'), '"format":99');
+      expect(n, isNot(page));
+      return n;
+    }
+
+    Future<void> newerRefuses(Future<List<File>> Function(Notebook nb) place) async {
+      await container('c');
+      final nb = build('c');
+      await nb.load();
+      final placed = await place(nb);
+      final before = snapshot(recDir('c'));
+      expect(before.keys, containsAll([for (final f in placed) f.path]));
+      await expectLater(nb.createBinder(name: 'Other'), refusal);
+      expect(Directory(inBinders(nb, 'Other')).existsSync(), isFalse);
+      expect(nb.binders, isEmpty);
+      expect(snapshot(recDir('c')), before, reason: 'left as they are');
+    }
+
+    // An entry for Work whose [field] (page or base) is of a newer format.
+    Future<List<File>> newerIn(Notebook nb, String field) async {
+      final e = await RecoveryStore(Directory(recDir('c'))).write(
+        folder: inBinders(nb, 'Work'),
+        page: stray(),
+        baseText: field == 'base' ? writePage(stray()) : null,
+        time: DateTime.now(),
+      );
+      final m = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>;
+      m[field] = newer(m[field] as String);
+      e.file.writeAsStringSync(jsonEncode(m));
+      return [e.file];
+    }
+
+    test('D-4. an entry holding a page of a newer format refuses New binder and is left', () async {
+      await newerRefuses((nb) => newerIn(nb, 'page'));
+    });
+
+    test('D-4. an entry holding a base of a newer format refuses New binder and is left', () async {
+      await newerRefuses((nb) => newerIn(nb, 'base'));
+    });
+
+    test('D-4. a legacy pair whose page is of a newer format refuses New binder and is left', () async {
+      await newerRefuses((nb) async {
+        final work = inBinders(nb, 'Work');
+        final stem = _legacyName(work, pageId);
+        final dir = Directory(recDir('c'))..createSync(recursive: true);
+        return [
+          File('${dir.path}$sep$stem.canvas')..writeAsStringSync(newer(writePage(stray()))),
+          File('${dir.path}$sep$stem.json')..writeAsStringSync(
+            jsonEncode({'format': 1, 'folder': work, 'pageId': pageId, 'time': DateTime.now().toUtc().toIso8601String(), 'base': null}),
+          ),
+        ];
+      });
+    });
+
     test('D-2. a dotted legacy pair (<stem>.backup.json and .canvas) reserves nothing, replays nothing and is left', () async {
       await dottedIsForeign((nb) async {
         final work = inBinders(nb, 'Work');

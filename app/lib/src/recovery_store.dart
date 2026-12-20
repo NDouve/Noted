@@ -778,6 +778,8 @@ class RecoveryStore {
             final m = _legacyMeta(jsonDecode(text));
             if (kind.stem == _legacyName(m.folder, m.id)) reserve(m.folder);
         }
+      } on UnsupportedPageFormatException {
+        unresolved = true; // a newer build's page or base: whose it is is unknown
       } on Object {
         // Malformed or not this entry's: never replayed, left as it is.
       }
@@ -795,6 +797,8 @@ class RecoveryStore {
           continue;
         }
         reserve(m.folder);
+      } on UnsupportedPageFormatException {
+        unresolved = true; // a newer build's page: whose it is is unknown
       } on Object {
         // Malformed: contributes nothing.
       }
