@@ -74,6 +74,8 @@ class FailStore extends PageStore {
       beforeAsideDelete: beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
+      stillAllowed: stillAllowed,
+      stillRedundant: stillRedundant,
       expect: expect,
     );
   }

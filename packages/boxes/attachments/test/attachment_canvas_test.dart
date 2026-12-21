@@ -4,6 +4,7 @@
 
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -66,8 +67,13 @@ class _CountingImageCodec extends BoxCodec<ImageData?> {
   String snapshotText(ImageData? data) => _image.snapshotText(data);
   @override
   AiExposure aiExposure(ImageData? data) => _image.aiExposure(data);
+  /// How many times [folderFiles] was asked.
+  int folderFilesCalls = 0;
   @override
-  List<String> folderFiles(ImageData? data) => _image.folderFiles(data);
+  List<String> folderFiles(ImageData? data) {
+    folderFilesCalls++;
+    return _image.folderFiles(data);
+  }
   @override
   MergeResult<ImageData?> merge(ImageData? base, ImageData? mine, ImageData? theirs) =>
       _image.merge(base, mine, theirs);
@@ -92,6 +98,67 @@ class _CountingImageModule extends BoxModule<ImageData?> {
   Widget buildEditor(BuildContext context, BoxContext<ImageData?> box) => _image.buildEditor(context, box);
   @override
   Widget buildView(BuildContext context, BoxContext<ImageData?> box) => _image.buildView(context, box);
+  @override
+  Future<ImageData?> convertAttachments(ImageData? data, AttachmentStorage to, AttachmentStore store, List<String> overLimit) =>
+      _image.convertAttachments(data, to, store, overLimit);
+  @override
+  int fileAffinity(IncomingFile file) => _image.fileAffinity(file);
+  @override
+  Future<(ImageData?, Size)?> createFromFile(IncomingFile file, AttachmentStore store) => _image.createFromFile(file, store);
+}
+
+/// A store that answers a page-folder store of the file [answerFor]'s key
+/// with its value: another file's name and hash.
+class _OtherNameStore extends PageFolderFakeStore {
+  _OtherNameStore() : super(storage: AttachmentStorage.embedded);
+
+  Map<String, String> answerFor = {};
+
+  @override
+  Future<StoredAttachment> putInPageFolder(Uint8List bytes, {required String extension, AttachmentStorage? storage}) async {
+    final s = await super.putInPageFolder(bytes, extension: extension, storage: storage);
+    final other = answerFor[s.fileName];
+    return other == null ? s : StoredAttachment(hash: other.split('.').first, fileName: other);
+  }
+}
+
+/// An image box outside a page canvas whose data can't be read once [gone]
+/// (the host removed it).
+class _GoneBox implements BoxContext<ImageData?> {
+  _GoneBox(this._data, this.onCommit);
+
+  final ImageData _data;
+  final void Function(ImageData? data) onCommit;
+  bool gone = false;
+
+  @override
+  String get boxId => 'img';
+  @override
+  ImageData? get data {
+    if (gone) throw StateError('the box was removed');
+    return _data;
+  }
+
+  @override
+  Rect get bounds => const Rect.fromLTWH(0, 0, 120, 148);
+  @override
+  bool get readOnly => false;
+  @override
+  bool get autoHeight => false;
+  @override
+  bool get autofocus => false;
+  @override
+  void commit(ImageData? data) => onCommit(data);
+  @override
+  ValueListenable<BoxFind?> get find => ValueNotifier<BoxFind?>(null);
+  @override
+  void requestBounds(Rect bounds) {}
+  @override
+  AttachmentStore? get attachments => null;
+  @override
+  void insertFilesBeside(List<IncomingFile> files) {}
+  @override
+  bool get offscreen => false;
 }
 
 void main() {
@@ -139,6 +206,10 @@ void main() {
   List<BoxRecord> boxes() => c.page.nodes.whereType<BoxRecord>().toList();
 
   Object? data(BoxRecord b) => (c.modules.codecs.resolve(b) as LiveBox).data;
+
+  // "Move attachments to folder" with the in-memory last check of the files.
+  Future<AttachmentConversion?> toFolder(WidgetTester t, PageFolderFakeStore s) =>
+      t.runAsync(() => convertPageAttachments(c, s, AttachmentStorage.folder, failedDestinations: s.failedDestinations));
 
   // Lets real image decoding finish, then rebuilds.
   Future<void> settleReal(WidgetTester t) async {
@@ -520,9 +591,7 @@ void main() {
 
     c.redo();
     store.folder.clear();
-    final back = await t.runAsync(
-      () => convertPageAttachments(c, store, AttachmentStorage.folder),
-    );
+    final back = await toFolder(t, store as PageFolderFakeStore);
     expect(back!.changed, 2);
     expect(store.folder, hasLength(2));
   });
@@ -554,7 +623,7 @@ void main() {
     });
     await t.pump();
     s.failWhen = (b) => b.length == pdf.length;
-    final r = await t.runAsync(() => convertPageAttachments(c, s, AttachmentStorage.folder));
+    final r = await toFolder(t, s);
     await t.pump();
     expect(r!.changed, 1);
     expect(r.failed, 1);
@@ -568,6 +637,241 @@ void main() {
     ];
     expect(refs.where((e) => e!.isEmbedded), hasLength(1));
     expect(refs.where((e) => !e!.isEmbedded), hasLength(1));
+  });
+
+  // Area-data-integrity 2026-12-20 R-1: a folder file that sync removes or
+  // replaces after it was verified, while another box's file is stored.
+  group('the folder files are checked again before the embedded copies go (R-1)', () {
+    late PageFolderFakeStore s;
+    final pdfName = attachmentFileName(contentHash(pdf), 'pdf');
+    final pngName = attachmentFileName(contentHash(redPng), 'png');
+    // As long as the PDF, other bytes.
+    final other = Uint8List.fromList(List<int>.filled(pdf.length, 0x41));
+
+    // Embedded boxes for [files], in that order.
+    Future<void> embedded(WidgetTester t, List<IncomingFile> files, {PageFolderFakeStore? using}) async {
+      s = using ?? PageFolderFakeStore(storage: AttachmentStorage.embedded);
+      store = s;
+      await pump(t);
+      await t.runAsync(() => canvas(t).insertFiles(files, at: Offset.zero));
+      await t.pump();
+    }
+
+    AttachmentRef refOf(BoxRecord b) => switch (data(b)) {
+      final ImageData d => d.ref,
+      final FileData d => d.ref,
+      _ => throw StateError('not an attachment box'),
+    };
+
+    // No box names a folder file that isn't there holding its bytes.
+    void noLostCopy() {
+      for (final b in boxes()) {
+        // A record this build can't read is checked byte for byte instead.
+        if (c.modules.codecs.resolve(b) is! LiveBox) continue;
+        final ref = refOf(b);
+        if (ref.isEmbedded) continue;
+        final f = s.folder[ref.file];
+        expect(f != null && contentHash(f) == ref.hash, isTrue, reason: '"${ref.name}" lost its only copy');
+      }
+    }
+
+    testWidgets('a file removed after it was verified is stored again; boxes sharing it all convert, as one undo step', (t) async {
+      await embedded(t, [IncomingFile('Plan.pdf', pdf), IncomingFile('Copy.pdf', pdf), IncomingFile('red.png', redPng)]);
+      final before = writePage(c.page);
+      var removed = false;
+      s.afterPutInPageFolder = (name) async {
+        // Sync removes the verified PDF while the PNG is stored.
+        if (name == pngName && !removed) {
+          removed = true;
+          s.folder.remove(pdfName);
+        }
+      };
+      final r = await toFolder(t, s);
+      await t.pump();
+      expect(removed, isTrue);
+      noLostCopy();
+      expect(r!.changed, 3);
+      expect(r.failed, 0);
+      expect(r.skipped, isEmpty);
+      expect(s.folder[pdfName], pdf);
+      expect(boxes().where((b) => refOf(b).isEmbedded), isEmpty);
+      c.undo();
+      expect(writePage(c.page), before, reason: 'one undo restores every box');
+    });
+
+    testWidgets('a file replaced after it was verified, and still when stored again, keeps its boxes embedded and untouched; the others convert', (t) async {
+      await embedded(t, [IncomingFile('Plan.pdf', pdf), IncomingFile('Copy.pdf', pdf), IncomingFile('red.png', redPng)]);
+      final pdfRecords = {
+        for (final b in boxes())
+          if (b.typeId == FileCodec.id) b.id: b.toRaw().text,
+      };
+      s.afterPutInPageFolder = (name) async {
+        // Sync replaces the verified PDF with other bytes of the same length.
+        if (name == pngName) s.folder[pdfName] = other;
+      };
+      final r = await toFolder(t, s);
+      await t.pump();
+      noLostCopy();
+      expect(r!.changed, 1);
+      expect(r.failed, 2, reason: 'each box once');
+      expect(r.skipped, isEmpty);
+      for (final e in pdfRecords.entries) {
+        expect((c.page.node(e.key)! as BoxRecord).toRaw().text, e.value);
+      }
+      expect(s.folder[pdfName], other, reason: 'the foreign bytes are never replaced');
+    });
+
+    testWidgets('a file replaced just before the last check keeps its box embedded (failed final verification)', (t) async {
+      await embedded(t, [IncomingFile('Plan.pdf', pdf), IncomingFile('red.png', redPng)]);
+      s.beforeCheck = () {
+        // The first check (after the boxes were converted) passes; sync
+        // replaces the PDF before the second, the last before the commit.
+        if (s.checks == 2) s.folder[pdfName] = other;
+      };
+      final r = await toFolder(t, s);
+      await t.pump();
+      expect(s.checks, 2);
+      noLostCopy();
+      expect(r!.changed, 1);
+      expect(r.failed, 1);
+      final pdfBox = boxes().firstWhere((b) => b.typeId == FileCodec.id);
+      expect(refOf(pdfBox).bytes, pdf);
+    });
+
+    testWidgets('without a check of the files, no box is moved to the folder', (t) async {
+      await embedded(t, [IncomingFile('Plan.pdf', pdf), IncomingFile('red.png', redPng)]);
+      final before = writePage(c.page);
+      final r = await t.runAsync(() => convertPageAttachments(c, s, AttachmentStorage.folder));
+      await t.pump();
+      expect(r!.changed, 0);
+      expect(r.failed, 2);
+      expect(writePage(c.page), before);
+    });
+
+    testWidgets('a store that answers with another file\'s name leaves the box embedded', (t) async {
+      final odd = _OtherNameStore()..answerFor = {pdfName: pngName};
+      await embedded(t, [IncomingFile('red.png', redPng), IncomingFile('Plan.pdf', pdf)], using: odd);
+      final r = await toFolder(t, s);
+      await t.pump();
+      noLostCopy();
+      expect(r!.changed, 1);
+      expect(r.failed, 1);
+      final pdfBox = boxes().firstWhere((b) => b.typeId == FileCodec.id);
+      expect(refOf(pdfBox).bytes, pdf);
+    });
+
+    // While the removed PNG is stored again, its box ...
+    for (final action in [
+      'is deleted',
+      'is edited',
+      'keeps changing',
+      'is disallowed',
+      'is saved by a newer Noted',
+      'is converted by another conversion first',
+    ]) {
+      testWidgets('a removed file stored again while its box $action: exact counts, no lost copy', (t) async {
+        await embedded(t, [IncomingFile('red.png', redPng), IncomingFile('Plan.pdf', pdf)]);
+        final img = boxes().firstWhere((b) => b.typeId == ImageCodec.id).id;
+        var removed = false, acted = false;
+        String? imgRecord;
+        Future<AttachmentConversion?>? second;
+        void act() {
+          final b = c.page.node(img)! as BoxRecord;
+          switch (action) {
+            case 'is deleted':
+              c.delete(img);
+            case 'is edited' || 'keeps changing':
+              c.editBox(img, (data(b)! as ImageData).copyWith(alt: 'newer caption ${b.rev}'));
+            case 'is disallowed':
+              c.disallowedTypes = {ImageCodec.id};
+            case 'is saved by a newer Noted':
+              c.applyExternal(
+                c.page.replaceNode(
+                  b.withContent(data: b.data!, dataVersion: b.dataVersion + 1, snapshotText: b.snapshotText, newRev: b.rev ?? 'r'),
+                ),
+              );
+            default:
+              second = convertPageAttachments(c, s, AttachmentStorage.folder, failedDestinations: s.failedDestinations);
+          }
+          imgRecord = (c.page.node(img) as BoxRecord?)?.toRaw().text;
+        }
+
+        s.afterPutInPageFolder = (name) async {
+          if (!removed && name == pdfName) {
+            removed = true;
+            s.folder.remove(pngName);
+          } else if (removed && name == pngName && (!acted || action == 'keeps changing')) {
+            acted = true;
+            act();
+          }
+        };
+        final r = await toFolder(t, s);
+        final r2 = second == null ? null : await t.runAsync(() => second!);
+        // (No frame for a disallowed type: this canvas isn't told of it.)
+        if (action != 'is disallowed') await t.pump();
+        expect(acted, isTrue, reason: 'the PNG was stored again');
+        noLostCopy();
+        final pdfBox = boxes().firstWhere((b) => b.typeId == FileCodec.id);
+        expect(refOf(pdfBox).isEmbedded, isFalse);
+        expect(r!.failed, 0);
+        final image = c.page.node(img) as BoxRecord?;
+        switch (action) {
+          case 'is deleted':
+            expect(image, isNull);
+            expect(r.changed, 1);
+            expect(r.skipped, isEmpty);
+          case 'is edited':
+            expect(r.changed, 2);
+            expect(r.skipped, isEmpty);
+            expect((data(image!)! as ImageData).alt, startsWith('newer caption'));
+            expect(refOf(image).isEmbedded, isFalse);
+            c.undo();
+            expect(refOf(c.page.node(img)! as BoxRecord).isEmbedded, isTrue, reason: 'one undo');
+            expect(refOf(boxes().firstWhere((b) => b.typeId == FileCodec.id)).isEmbedded, isTrue, reason: 'one undo');
+          case 'keeps changing':
+            expect(r.changed, 1);
+            expect(r.skipped, [img]);
+            expect(refOf(image!).isEmbedded, isTrue);
+          case 'is disallowed' || 'is saved by a newer Noted':
+            expect(r.changed, 1);
+            expect(r.skipped, isEmpty);
+            expect(image!.toRaw().text, imgRecord, reason: 'left byte for byte');
+          default:
+            expect(r.changed + r2!.changed, 2, reason: 'each box converted once');
+            expect(r2.failed, 0);
+            expect(refOf(image!).isEmbedded, isFalse);
+        }
+      });
+    }
+
+    // Discovery R-3: a type disallowed while its box's store awaits.
+    for (final fails in [false, true]) {
+      testWidgets('images disallowed while the PNG is stored${fails ? ' and its store fails' : ''}: the image box is not asked again, not counted, left byte for byte', (t) async {
+        final counting = _CountingImageModule();
+        s = PageFolderFakeStore(storage: AttachmentStorage.embedded);
+        store = s;
+        await pump(t, image: counting);
+        await t.runAsync(() => canvas(t).insertFiles([IncomingFile('red.png', redPng), IncomingFile('Plan.pdf', pdf)], at: Offset.zero));
+        await t.pump();
+        final img = boxes().firstWhere((b) => b.typeId == ImageCodec.id).id;
+        final imgRecord = (c.page.node(img)! as BoxRecord).toRaw().text;
+        int? callsAtDisallow;
+        s.afterPutInPageFolder = (name) async {
+          if (name != pngName || callsAtDisallow != null) return;
+          c.disallowedTypes = {ImageCodec.id};
+          callsAtDisallow = counting.codec.folderFilesCalls;
+          if (fails) throw Exception('injected');
+        };
+        final r = await toFolder(t, s);
+        expect(callsAtDisallow, isNotNull, reason: 'the PNG was stored');
+        expect(counting.codec.folderFilesCalls, callsAtDisallow, reason: 'a disallowed box is not inspected');
+        expect(r!.failed, 0, reason: 'a disallowed box is excluded from the counts (0222)');
+        expect(r.changed, 1);
+        expect(r.skipped, isEmpty);
+        expect((c.page.node(img)! as BoxRecord).toRaw().text, imgRecord);
+        expect(refOf(boxes().firstWhere((b) => b.typeId == FileCodec.id)).isEmbedded, isFalse);
+      });
+    }
   });
 
   testWidgets('a box edited during conversion is converted again, not '
@@ -1303,6 +1607,46 @@ void main() {
       await t.pump();
       expect(data.alt, 'A34');
       expect(field(t), 'A34');
+    });
+
+    testWidgets('outside a page canvas: a box the host removes before the next frame is not read again (run-diff R-6)', (t) async {
+      late _GoneBox box;
+      var showing = true;
+      late StateSetter rebuild;
+      box = _GoneBox(
+        ImageData(
+          ref: AttachmentRef(name: 'red.png', size: redPng.length, hash: contentHash(redPng), bytes: redPng),
+          width: 4,
+          height: 4,
+          alt: 'A',
+        ),
+        (_) {
+          // The host takes the write by removing the box.
+          box.gone = true;
+          rebuild(() => showing = false);
+        },
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          theme: notedThemeData(Brightness.light),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                rebuild = setState;
+                return showing
+                    ? SizedBox(width: 120, height: 148, child: const ImageModule().buildEditor(context, box))
+                    : const SizedBox();
+              },
+            ),
+          ),
+        ),
+      );
+      await t.tap(alt);
+      await t.pump();
+      t.testTextInput.enterText('A2');
+      await t.pump();
+      expect(t.takeException(), isNull);
+      expect(alt, findsNothing);
     });
   });
 }

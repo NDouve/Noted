@@ -196,6 +196,14 @@ Future<AttachmentRef?> convertAttachment(
         extension: ref.extension,
         storage: AttachmentStorage.folder,
       );
+      // The store must have kept these bytes under this box's own name: a
+      // file under another hash, name or length is not this attachment.
+      if (s.embedded != null ||
+          s.hash != ref.hash ||
+          s.fileName != attachmentFileName(ref.hash, ref.extension) ||
+          bytes.length != ref.size) {
+        throw FileSystemException('"${ref.name}" was stored under another name', s.fileName);
+      }
       final v = await store.verifyInPageFolder(s.fileName, size: ref.size);
       if (v.state != AttachmentState.ok) {
         throw FileSystemException('"${ref.name}" was not stored in the page folder', s.fileName);

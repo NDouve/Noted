@@ -181,7 +181,30 @@ class PageFolderFakeStore extends FakeStore implements PageFolderAttachmentStore
     if (_fails(bytes)) throw const FileSystemException('The folder rejects new files');
     final s = await super.put(bytes, extension: extension, storage: storage);
     if (corruptOnPut) folder[s.fileName] = Uint8List.fromList(bytes.sublist(0, bytes.length ~/ 2));
+    await afterPutInPageFolder?.call(s.fileName);
     return s;
+  }
+
+  /// Runs after each [putInPageFolder] has stored its file (sync acting while
+  /// a conversion is under way).
+  Future<void> Function(String fileName)? afterPutInPageFolder;
+
+  /// Runs at the start of each [failedDestinations] (sync acting just before
+  /// the check).
+  void Function()? beforeCheck;
+
+  /// How many times [failedDestinations] ran.
+  int checks = 0;
+
+  /// The in-memory form of the app's check before a conversion to the folder
+  /// commits: the names in [expected] whose file doesn't hold its identity now.
+  Set<String> failedDestinations(Map<String, ContentIdentity> expected) {
+    checks++;
+    beforeCheck?.call();
+    return {
+      for (final e in expected.entries)
+        if (folder[e.key] == null || ContentIdentity.ofBytes(folder[e.key]!) != e.value) e.key,
+    };
   }
 
   @override

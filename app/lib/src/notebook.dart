@@ -4813,13 +4813,132 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// the folder and are listed in the result.
   Future<AttachmentConversion> convertAttachments(String id, AttachmentStorage to) async {
     _assertWritable(_loc[id] ?? _standalone);
+    const none = AttachmentConversion(changed: 0, overLimit: []);
     if (currentId != id) await open(id);
+    // A cancelled leave or a newer open returns with another page on screen:
+    // its controller and store are never taken for page [id].
+    if (currentId != id) return none;
     final c = _current;
     final store = _attachments;
-    if (c == null || store == null || c.readOnly) {
-      return const AttachmentConversion(changed: 0, overLimit: []);
+    final session = _session;
+    final loc = _loc[id] ?? _standalone;
+    if (c == null || store == null || session == null || c.readOnly) return none;
+    final folder = store.folder.path;
+    // The page is still this conversion's: the same objects, editable, and not
+    // being left, closed or disposed.
+    bool still() =>
+        !_disposed &&
+        !_exiting &&
+        _leaving == 0 &&
+        identical(_current, c) &&
+        identical(_attachments, store) &&
+        identical(_session, session) &&
+        c.page.id == id &&
+        (_loc[id] ?? _standalone) == loc &&
+        !_isLocked(loc) &&
+        !c.readOnly;
+    return convertPageAttachments(
+      c,
+      store,
+      to,
+      skipTypes: disallowedBoxTypesFor(id),
+      stillCurrent: still,
+      failedDestinations: (expected) => _failedAttachmentDestinations(folder, expected),
+    );
+  }
+
+  /// A test seam: runs synchronously in the check of the folder files, after
+  /// every file was hashed and before the final sweep.
+  @visibleForTesting
+  static void Function()? attachmentBeforeSweepForTest;
+
+  // The names in [expected] whose file in the assets folder [folder] does not
+  // hold its identity right now: checked without an await (a conversion
+  // commits in the same synchronous block). Every file is hashed afresh,
+  // whether or not it has a stamp; a stamp taken before the hash that differs
+  // afterwards (the file changed while it was read) fails it too, and a file
+  // with no stamp before and after (a platform or file system that gives none)
+  // is hashed once more at the sweep: a null stamp proves nothing (discovery
+  // R-2). A folder that is not a downloaded plain folder, at the start or after
+  // the sweep, fails every name. An identity over [embedLimitBytes] fails (no
+  // embedded copy is that large). Bound: the names are distinct, each file is
+  // read at most twice, and each read stops at its expected length plus one
+  // byte ([_attachmentHeldSync]; a file replaced by a larger one after its
+  // length was checked fails without being read whole), so at most
+  // 2 x N x (5 MiB + 1) per call for N names. The race with another process
+  // after the last read stays open: no storage transaction closes it.
+  static Set<String> _failedAttachmentDestinations(String folder, Map<String, ContentIdentity> expected) {
+    bool folderHeld() {
+      try {
+        return FileSystemEntity.typeSync(folder, followLinks: false) == FileSystemEntityType.directory &&
+            !_isPlaceholder(folder);
+      } on Object {
+        return false;
+      }
     }
-    return convertPageAttachments(c, store, to, skipTypes: disallowedBoxTypesFor(id));
+
+    if (!folderHeld()) return expected.keys.toSet();
+    final failed = <String>{};
+    final stamps = <String, FileStamp?>{};
+    for (final e in expected.entries) {
+      final name = e.key;
+      if (!isAttachmentFileName(name) || e.value.length > embedLimitBytes) {
+        failed.add(name);
+        continue;
+      }
+      final path = '$folder${Platform.pathSeparator}$name';
+      stamps[name] = fileStamp(path);
+      if (!_attachmentHeldSync(path, e.value)) failed.add(name);
+    }
+    attachmentBeforeSweepForTest?.call();
+    // The final sweep: a file replaced while the others were read fails, and
+    // one without a stamp is read again.
+    for (final e in stamps.entries) {
+      if (failed.contains(e.key)) continue;
+      final path = '$folder${Platform.pathSeparator}${e.key}';
+      final now = fileStamp(path);
+      if (now != e.value) {
+        failed.add(e.key);
+      } else if (now == null && !_attachmentHeldSync(path, expected[e.key]!)) {
+        failed.add(e.key);
+      }
+    }
+    if (!folderHeld()) return expected.keys.toSet();
+    return failed;
+  }
+
+  // Whether the file at [path] holds [identity] right now, as copyHeldSync
+  // checks it (no placeholder, a plain file, the length), but read at most to
+  // the expected length plus one byte: a larger file fails without being read
+  // whole on this isolate (verification R-6). Only for identities within
+  // [embedLimitBytes], whose bytes fit in memory. Never throws.
+  static bool _attachmentHeldSync(String path, ContentIdentity identity) {
+    try {
+      if (_isPlaceholder(path)) return false;
+      if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return false;
+      if (File(path).lengthSync() != identity.length) return false;
+      final file = switch (openStoredFileSync(path)) {
+        StoredOpened(:final value) => value,
+        StoredRefused() => null,
+      };
+      if (file == null) return false;
+      // One byte past the expected length shows a larger file.
+      final read = Uint8List(identity.length + 1);
+      var got = 0;
+      try {
+        while (got < read.length) {
+          final n = file.readIntoSync(read, got);
+          if (n <= 0) break;
+          got += n;
+        }
+      } finally {
+        file.closeSync();
+      }
+      if (got != identity.length) return false;
+      return ContentIdentity.ofBytes(Uint8List.sublistView(read, 0, got)) == identity;
+    } on Object {
+      return false;
+    }
   }
 
   Directory _assetsDir(String loc, String id) =>

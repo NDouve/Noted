@@ -6,12 +6,16 @@
 // snapshots, and replays that hang (runs/designs/2026-11-05-r1-v5.md).
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_lock.dart';
 import 'package:noted/src/save_trouble.dart';
+import 'package:noted_box_attachments/noted_box_attachments.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/lock_holder_process.dart';
@@ -444,6 +448,42 @@ void main() {
       await nb.flush();
       return (nb, id);
     }
+
+    // Area-data-integrity 2026-12-20 R-6: the conversion of another page took
+    // this one's controller and store when the leave ended in "stay".
+    test('Move attachments to folder for another page, asked while this one is stuck, converts nothing here (R-6)', () async {
+      final nb = w.make();
+      await nb.load();
+      final id = nb.currentId!;
+      final other = await nb.createPage();
+      await nb.open(id);
+      await nb.setAttachmentStorage(id, AttachmentStorage.embedded);
+      final file = Uint8List.fromList(utf8.encode('an embedded file'));
+      final (data, size) = (await const FileModule().createFromFile(IncomingFile('a.txt', file), nb.attachments!))!;
+      const codec = FileCodec();
+      nb.current!.insertBox(commitBox(createBox(codec, Bounds(10, 10, size.width, size.height)), codec, data));
+      await nb.flush();
+      // Stuck: the page can't be saved, nor kept in recovery.
+      nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+      await w.rec.parent.create(recursive: true);
+      File(w.rec.path).writeAsStringSync('in the way');
+      w.storeFor(w.pages).failWith = accessDenied();
+      await nb.flush();
+      final before = writePage(nb.current!.page);
+      var asked = false;
+      nb.questioner = (q, t) async {
+        asked = true;
+        return false; // Cancel
+      };
+      final r = await nb.convertAttachments(other, AttachmentStorage.folder);
+      expect(asked, isTrue, reason: 'the leave was stuck');
+      expect(r.changed, 0);
+      expect(nb.currentId, id);
+      expect(nb.current!.readOnly, isFalse);
+      expect(writePage(nb.current!.page), before, reason: 'the box keeps its embedded copy');
+      final assets = Directory('${w.pages.path}/$id.assets');
+      expect(assets.existsSync() && assets.listSync().isNotEmpty, isFalse, reason: 'nothing written to the folder');
+    });
 
     test('after a leave ends in "stay" the page is editable again and the reason is gone', () async {
       final (nb, id) = await stuckPage();

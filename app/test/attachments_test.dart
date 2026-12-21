@@ -18,6 +18,8 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/scripted_coordinator.dart';
 import 'support/notebook_folder.dart';
+import 'support/trouble_world.dart' show FailStore, accessDenied;
+import 'support/io_trace.dart' show IoTrace, TracingFile;
 
 /// A store whose page [failId] can't be written (and from then on its folder is
 /// [unwritable]), so Undo of that page fails.
@@ -314,6 +316,421 @@ void main() {
       expect(recHoldsAssets(), isFalse);
       expect(rec.existsSync() && rec.listSync().isNotEmpty, isFalse, reason: 'no kept assets folder waits to land');
     });
+  });
+
+  // Area-data-integrity 2026-12-20 R-1: sync removes or replaces the first
+  // verified folder file while the second is stored; the commit dropped both
+  // embedded copies.
+  group('Move attachments to folder checks the files again before the embedded copies go (R-1)', () {
+    final second = Uint8List.fromList(utf8.encode('another file, attached second'));
+    // As long as [bytes], other bytes.
+    final foreign = Uint8List.fromList(List<int>.filled(bytes.length, 0x41));
+
+    tearDown(() {
+      attachmentPublishHook = null;
+      attachmentBeforeCreateHook = null;
+      noFileStampsForTest = false;
+      Notebook.placeholderMarksForTest = {};
+      Notebook.attachmentBeforeSweepForTest = null;
+    });
+
+    Future<void> attachBytes(Notebook nb, String name, Uint8List b) async {
+      final made = await const FileModule().createFromFile(IncomingFile(name, b), nb.attachments!);
+      final (data, size) = made!;
+      const codec = FileCodec();
+      nb.current!.insertBox(commitBox(createBox(codec, Bounds(10, 10, size.width, size.height)), codec, data));
+    }
+
+    // The first page, with embedded file boxes for [bytes] and [second].
+    Future<(Notebook, String)> twoEmbedded() async {
+      final nb = make();
+      await nb.load();
+      final a = nb.currentId!;
+      await nb.setAttachmentStorage(a, AttachmentStorage.embedded);
+      await attachBytes(nb, 'a.txt', bytes);
+      await attachBytes(nb, 'b.txt', second);
+      await nb.flush();
+      return (nb, a);
+    }
+
+    List<AttachmentRef> refs(Notebook nb) => [
+      for (final b in nb.current!.page.nodes.whereType<BoxRecord>())
+        ((nb.current!.modules.codecs.resolve(b) as LiveBox).data as FileData).ref,
+    ];
+
+    // Runs [during] once, while the second file is published, with the path of
+    // the file published before it.
+    void duringSecondPublish(Future<void> Function(String first) during) {
+      String? first;
+      var done = false;
+      attachmentPublishHook = (tmp, target) async {
+        if (first != null && !done && target != first) {
+          done = true;
+          await during(first!);
+        }
+        final ok = await publishExclusive(tmp, target);
+        first ??= target;
+        return ok;
+      };
+    }
+
+    // After a restart, every box holds its bytes embedded or names a folder
+    // file that holds them.
+    Future<List<AttachmentRef>> noLostCopy(String a, {Directory? at}) async {
+      final fresh = make();
+      await fresh.load();
+      await fresh.open(a);
+      final all = refs(fresh);
+      for (final ref in all) {
+        if (ref.isEmbedded) {
+          expect(contentHash(ref.bytes!), ref.hash);
+          continue;
+        }
+        final f = File('${assets(at ?? pages, a).path}/${ref.file}');
+        expect(f.existsSync() && contentHash(f.readAsBytesSync()) == ref.hash, isTrue, reason: '"${ref.name}" lost its only copy');
+      }
+      return all;
+    }
+
+    bool foreignKept(String a) => assets(pages, a).listSync().whereType<File>().any((f) => contentHash(f.readAsBytesSync()) == contentHash(foreign));
+
+    test('the first file removed while the second is stored: it is stored again and both boxes move, also after a restart', () async {
+      final (nb, a) = await twoEmbedded();
+      var removed = false;
+      duringSecondPublish((first) async {
+        File(first).deleteSync();
+        removed = true;
+      });
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      await nb.flush();
+      expect(removed, isTrue);
+      expect(r.changed, 2);
+      expect(r.failed, 0);
+      expect(asset(pages, a).readAsBytesSync(), bytes);
+      expect((await noLostCopy(a)).where((e) => e.isEmbedded), isEmpty);
+    });
+
+    test('the first file replaced by other bytes of the same length: the foreign bytes are kept and no box loses its copy', () async {
+      final (nb, a) = await twoEmbedded();
+      duringSecondPublish((first) async => File(first).writeAsBytesSync(foreign));
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      await nb.flush();
+      expect(r.changed + r.failed, 2);
+      await noLostCopy(a);
+      expect(foreignKept(a), isTrue);
+    });
+
+    test('the same, without file stamps: the content is hashed again and no box loses its copy', () async {
+      noFileStampsForTest = true;
+      final (nb, a) = await twoEmbedded();
+      duringSecondPublish((first) async => File(first).writeAsBytesSync(foreign));
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      await nb.flush();
+      expect(r.changed + r.failed, 2);
+      await noLostCopy(a);
+      expect(foreignKept(a), isTrue);
+    });
+
+    test('without file stamps, the first file removed at the final sweep (discovery R-2): its box stays embedded', () async {
+      noFileStampsForTest = true;
+      final (nb, a) = await twoEmbedded();
+      var sweeps = 0;
+      Notebook.attachmentBeforeSweepForTest = () {
+        // The second check is the last one before the commit: both files were
+        // hashed whole, then sync removes the first.
+        if (++sweeps == 2) asset(pages, a).deleteSync();
+      };
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      await nb.flush();
+      expect(sweeps, greaterThanOrEqualTo(2));
+      expect(r.changed, 1);
+      expect(r.failed, 1);
+      expect(refs(nb).firstWhere((e) => e.hash == hash).bytes, bytes, reason: 'a null stamp never stands for the file');
+      await noLostCopy(a);
+    });
+
+    test('the first file replaced by a larger one between its length check and its read (verification R-6): it is read no further than its length plus one byte, and its box stays embedded', () async {
+      noFileStampsForTest = true;
+      final (nb, a) = await twoEmbedded();
+      final io = _GrowOnOpen('$hash.txt', [...bytes, ...List<int>.filled(1 << 20, 0x41)]);
+      var sweeps = 0;
+      Notebook.attachmentBeforeSweepForTest = () {
+        // At the last check, the sweep reads the stampless first file again:
+        // its length still matches, then sync replaces it before the open.
+        if (++sweeps == 2) io.armed = true;
+      };
+      final r = await IOOverrides.runWithIOOverrides(() => nb.convertAttachments(a, AttachmentStorage.folder), io);
+      await nb.flush();
+      expect(io.grown, isTrue, reason: 'the file was replaced after its length check');
+      expect(io.read, lessThanOrEqualTo(bytes.length + 1), reason: 'the read stops at the expected length plus one byte');
+      expect(r.changed, 1);
+      expect(r.failed, 1);
+      expect(refs(nb).firstWhere((e) => e.hash == hash).bytes, bytes, reason: 'a larger file never stands for the copy');
+      await noLostCopy(a);
+    });
+
+    test('the first file removed and the retry refused: its box stays embedded', () async {
+      final (nb, a) = await twoEmbedded();
+      duringSecondPublish((first) async {
+        File(first).deleteSync();
+        // From now on the folder takes no new file.
+        attachmentBeforeCreateHook = (path) {
+          if (path.contains('.assets')) throw const FileSystemException('injected');
+        };
+      });
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      attachmentBeforeCreateHook = null;
+      await nb.flush();
+      expect(r.changed, 1);
+      expect(r.failed, 1);
+      final kept = refs(nb).firstWhere((e) => e.hash == hash);
+      expect(kept.bytes, bytes, reason: 'no false success');
+      await noLostCopy(a);
+    });
+
+    test('the first file turned into a placeholder (not downloaded): no box loses its copy', () async {
+      final (nb, a) = await twoEmbedded();
+      duringSecondPublish((first) async {
+        Notebook.placeholderMarksForTest = {fileStamp(first)!};
+      });
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      await nb.flush();
+      expect(r.changed + r.failed, 2);
+      expect(refs(nb).firstWhere((e) => e.hash == hash).isEmbedded, isTrue, reason: 'a placeholder never counts as the copy');
+      Notebook.placeholderMarksForTest = {};
+      await noLostCopy(a);
+    });
+
+    test('a folder at the first file\'s name (not a file): its box stays embedded', () async {
+      final (nb, a) = await twoEmbedded();
+      duringSecondPublish((first) async {
+        File(first).deleteSync();
+        Directory(first).createSync();
+      });
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      await nb.flush();
+      expect(r.changed, 1);
+      expect(r.failed, 1);
+      expect(refs(nb).firstWhere((e) => e.hash == hash).bytes, bytes);
+      await noLostCopy(a);
+    });
+
+    test('the page closed while the files are stored: nothing is committed to it and no box loses its copy', () async {
+      final (nb, a) = await twoEmbedded();
+      final b = await nb.createPage();
+      await nb.open(a);
+      Future<void>? closing;
+      duringSecondPublish((first) async {
+        closing = nb.open(b);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      await closing;
+      await nb.flush();
+      expect(r.changed, 0);
+      expect(nb.currentId, b);
+      expect((await noLostCopy(a)).where((e) => !e.isEmbedded), isEmpty);
+    });
+
+    test('the page deleted while the files are stored, then the delete undone: no box loses its copy', () async {
+      final (nb, a) = await twoEmbedded();
+      await nb.createPage();
+      await nb.open(a);
+      Future<DeletedPages>? deleting;
+      duringSecondPublish((first) async {
+        deleting = nb.delete(a);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      final deleted = await deleting!;
+      expect(r.changed, 0);
+      await nb.undoDelete(deleted);
+      await nb.flush();
+      expect((await noLostCopy(a)).where((e) => !e.isEmbedded), isEmpty);
+    });
+
+    // The first box keeps its embedded bytes: no false success.
+    void firstStaysEmbedded(Notebook nb) => expect(refs(nb).firstWhere((e) => e.hash == hash).bytes, bytes, reason: 'no false success');
+
+    test('the first file replaced and its aside name taken (the damaged file can\'t be set aside): its box stays embedded, the foreign bytes stay', () async {
+      final (nb, a) = await twoEmbedded();
+      var occupied = false;
+      duringSecondPublish((first) async {
+        File(first).writeAsBytesSync(foreign);
+        // Sync puts other bytes at the aside as it is made: the set-aside is refused.
+        attachmentAfterSetAsideHook = (aside) {
+          occupied = true;
+          File(aside).writeAsBytesSync([4, 4, 4]);
+        };
+      });
+      addTearDown(() => attachmentAfterSetAsideHook = null);
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      attachmentAfterSetAsideHook = null;
+      await nb.flush();
+      expect(occupied, isTrue);
+      expect(r.changed, 1);
+      expect(r.failed, 1);
+      firstStaysEmbedded(nb);
+      expect(asset(pages, a).readAsBytesSync(), [4, 4, 4], reason: 'what sync left is put back, never replaced');
+      await noLostCopy(a);
+    });
+
+    test('the first file removed and the folder\'s coordination refusing the retry: its box stays embedded', () async {
+      final (nb, a) = await twoEmbedded();
+      final c = ScriptedCoordinator();
+      registerScripted(root, c);
+      final secondFile = File('${assets(pages, a).path}/${contentHash(second)}.txt');
+      duringSecondPublish((first) async {
+        File(first).deleteSync();
+        // Once the second file is published, the folder refuses every write.
+        c.refuse = (w) => secondFile.existsSync() && w.intents.any((i) => i.path.contains('.assets'));
+      });
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      c.refuse = null;
+      await nb.flush();
+      expect(c.calls.any((w) => w.intents.any((i) => i.path.contains('.assets'))), isTrue);
+      expect(r.changed, 1);
+      expect(r.failed, 1);
+      firstStaysEmbedded(nb);
+      expect(asset(pages, a).existsSync(), isFalse, reason: 'a refusal writes nothing');
+      await noLostCopy(a);
+    });
+
+    test('the first file cut short (a partial fill by sync): its box stays embedded and the partial file is left alone', () async {
+      final (nb, a) = await twoEmbedded();
+      duringSecondPublish((first) async => File(first).writeAsBytesSync(bytes.sublist(0, 3)));
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      await nb.flush();
+      expect(r.changed, 1);
+      expect(r.failed, 1);
+      firstStaysEmbedded(nb);
+      expect(asset(pages, a).readAsBytesSync(), bytes.sublist(0, 3));
+      await noLostCopy(a);
+    });
+
+    test('the page moved to a binder while the files are stored: nothing is committed to it and no box loses its copy', () async {
+      final (nb, a) = await twoEmbedded();
+      await nb.createPage();
+      await nb.open(a);
+      final binder = await nb.addBinder(extra.path);
+      Future<void>? moving;
+      duringSecondPublish((first) async {
+        File(first).deleteSync();
+        moving = nb.moveToLocation(a, binderPath: binder.path).then((_) {}, onError: (Object _) {});
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      await moving;
+      await nb.flush();
+      expect(r.changed, 0);
+      final at = File('${extra.path}/$a.canvas').existsSync() ? extra : pages;
+      expect((await noLostCopy(a, at: at)).where((e) => !e.isEmbedded), isEmpty);
+    });
+
+    test('the app quit while the files are stored: nothing is committed, and a fresh notebook over the folder finds every copy', () async {
+      final (nb, a) = await twoEmbedded();
+      Future<bool>? exiting;
+      duringSecondPublish((first) async {
+        File(first).deleteSync();
+        // Marks the notebook as exiting before its first await.
+        exiting = nb.prepareToExit();
+      });
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      expect(await exiting, isTrue);
+      opened.remove(nb);
+      nb.dispose();
+      expect(r.changed, 0);
+      expect((await noLostCopy(a)).where((e) => !e.isEmbedded), isEmpty);
+    });
+
+    test('the page\'s save failing while the files are stored, then replayed: no box loses its copy', () async {
+      final store = FailStore(pages);
+      final nb = make(store: store);
+      await nb.load();
+      final a = nb.currentId!;
+      await nb.setAttachmentStorage(a, AttachmentStorage.embedded);
+      await attachBytes(nb, 'a.txt', bytes);
+      await attachBytes(nb, 'b.txt', second);
+      await nb.flush();
+      List<String> boxIds(Notebook n) => [for (final b in n.current!.page.nodes.whereType<BoxRecord>()) b.id]..sort();
+      List<String> entries() => [
+        if (rec.existsSync())
+          for (final f in rec.listSync(recursive: true).whereType<File>())
+            if (f.path.endsWith('.entry')) f.path,
+      ];
+      final ids = boxIds(nb);
+      expect(ids, hasLength(2));
+      // Discovery R-4: counted from here, so the setup's own save is not one.
+      final setupAttempts = store.attempts;
+      final setupEntries = entries();
+      duringSecondPublish((first) async {
+        File(first).deleteSync();
+        store.failWith = accessDenied();
+      });
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      await nb.flush();
+      expect(r.changed, 2, reason: 'the removed file was stored again');
+      expect(r.failed, 0);
+      expect(store.attempts, greaterThan(setupAttempts), reason: 'the converted page reached the failing store');
+      expect(entries().where((e) => !setupEntries.contains(e)), isNotEmpty, reason: 'the failed save kept a recovery entry');
+      // Closed while its save still fails: only the entry holds the conversion.
+      opened.remove(nb);
+      nb.dispose();
+      final back = await noLostCopy(a);
+      final fresh = opened.last;
+      await fresh.flush();
+      expect(boxIds(fresh), ids, reason: 'the replay restored both boxes');
+      expect(back.where((e) => e.isEmbedded), isEmpty, reason: 'the replay restored the converted form');
+      // Verification R-5: a recovery preview shows the same boxes; only the
+      // saved page, an editable open and a retired entry show the replay landed.
+      expect(fresh.readOnlyReason, isNull, reason: 'the page is open for editing, not a recovery preview');
+      expect(fresh.current!.readOnly, isFalse);
+      final saved = readPage(File('${pages.path}/$a.canvas').readAsStringSync());
+      final savedBoxes = saved.nodes.whereType<BoxRecord>().toList();
+      expect([for (final b in savedBoxes) b.id]..sort(), ids, reason: 'the saved page holds both converted boxes');
+      for (final b in savedBoxes) {
+        final ref = ((fresh.current!.modules.codecs.resolve(b) as LiveBox).data as FileData).ref;
+        expect(ref.isEmbedded, isFalse, reason: 'the saved "${ref.name}" names its folder file');
+        expect(ref.file, '${ref.hash}.txt');
+        expect(contentHash(File('${assets(pages, a).path}/${ref.file}').readAsBytesSync()), ref.hash);
+      }
+      expect(entries().where((e) => !setupEntries.contains(e)), isEmpty, reason: 'the replayed recovery entry was retired');
+    });
+  });
+
+  // Area-data-integrity 2026-12-20 R-6: the open of the page to convert was
+  // superseded, and the conversion took the page that won.
+  test('Move attachments to folder for a page whose open is superseded converts nothing (R-6)', () async {
+    final nb = make();
+    await nb.load();
+    final b = await nb.createPage();
+    final c = await nb.createPage();
+    await nb.open(c);
+    await nb.setAttachmentStorage(c, AttachmentStorage.embedded);
+    await attach(nb);
+    await nb.flush();
+    final cText = File('${pages.path}/$c.canvas').readAsStringSync();
+    expect(cText, contains(base64Encode(bytes)));
+    // B's file is mid-replace: its open waits for it to come back.
+    final target = '${pages.path}/$b.canvas';
+    final moved = '$target.1-aa-bb$asideSuffix';
+    File(target).renameSync(moved);
+    Future<void>? openC;
+    nb.syncHook = (point, path) async {
+      if (point != 'open-absent-retry' || openC != null) return;
+      // C, with its embedded file, is opened while B waits.
+      openC = nb.open(c);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      File(moved).renameSync(target);
+    };
+    final r = await nb.convertAttachments(b, AttachmentStorage.folder);
+    await openC;
+    await nb.flush();
+    expect(openC, isNotNull);
+    expect(r.changed, 0);
+    expect(r.failed, 0);
+    expect(File('${pages.path}/$c.canvas').readAsStringSync(), cText);
+    expect(asset(pages, c).existsSync(), isFalse);
   });
 
   group('the assets folder follows its page', () {
@@ -1673,4 +2090,68 @@ void main() {
       expect(said, contains("attachments folder wasn't available"));
     });
   });
+}
+
+base class _Plain extends IOOverrides {}
+
+// Once [armed], replaces the file named [name] by [larger] at its next open
+// (after its length was checked) and counts the bytes read from that open.
+base class _GrowOnOpen extends IOOverrides {
+  _GrowOnOpen(this.name, this.larger);
+  final String name;
+  final List<int> larger;
+  bool armed = false;
+  bool grown = false;
+  int read = 0;
+
+  static final IOOverrides _plain = _Plain();
+
+  @override
+  File createFile(String path) {
+    final f = IOOverrides.runWithIOOverrides(() => File(path), _plain);
+    if (!armed || grown || !path.endsWith(name) || !path.contains('.assets')) return f;
+    return _GrowingFile(f, this);
+  }
+}
+
+class _GrowingFile extends TracingFile {
+  _GrowingFile(this._real, this._io) : super(_real, IoTrace());
+  final File _real;
+  final _GrowOnOpen _io;
+
+  @override
+  RandomAccessFile openSync({FileMode mode = FileMode.read}) {
+    if (mode == FileMode.read && !_io.grown) {
+      _io.grown = true;
+      _real.writeAsBytesSync(_io.larger, flush: true);
+      return _CountingFile(_real.openSync(), (n) => _io.read += n);
+    }
+    return super.openSync(mode: mode);
+  }
+}
+
+class _CountingFile implements RandomAccessFile {
+  _CountingFile(this._f, this._count);
+  final RandomAccessFile _f;
+  final void Function(int) _count;
+
+  @override
+  int readIntoSync(List<int> buffer, [int start = 0, int? end]) {
+    final n = _f.readIntoSync(buffer, start, end);
+    _count(n);
+    return n;
+  }
+
+  @override
+  Uint8List readSync(int count) {
+    final b = _f.readSync(count);
+    _count(b.length);
+    return b;
+  }
+
+  @override
+  void closeSync() => _f.closeSync();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
 }

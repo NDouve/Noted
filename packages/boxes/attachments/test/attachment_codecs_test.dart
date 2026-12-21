@@ -327,6 +327,40 @@ void main() {
       );
       expect(store.folder, isEmpty);
     });
+
+    test('converting to the folder throws when the store answers with another attachment\'s valid name and hash', () async {
+      final embedded = AttachmentRef(name: 'a.txt', size: bytes.length, hash: hash).embedded(bytes);
+      final other = Uint8List.fromList(utf8.encode('another file'));
+      final store = _OtherFileStore(other);
+      await expectLater(
+        convertAttachment(embedded, AttachmentStorage.folder, store, []),
+        throwsA(isA<FileSystemException>()),
+      );
+      // The other attachment's file is whole in the folder: only the answer's
+      // name and hash tell the conversion it isn't this box's.
+      expect(store.folder[attachmentFileName(contentHash(other), 'txt')], other);
+    });
+
+    test('converting to the folder throws when the store answers that it kept the bytes embedded', () async {
+      final embedded = AttachmentRef(name: 'a.txt', size: bytes.length, hash: hash).embedded(bytes);
+      final store = _StillEmbeddedStore();
+      await expectLater(
+        convertAttachment(embedded, AttachmentStorage.folder, store, []),
+        throwsA(isA<FileSystemException>()),
+      );
+      // The file is whole in the folder under this box's name: only the
+      // answer's embedded bytes tell the conversion it did not go there.
+      expect(store.folder[attachmentFileName(hash, 'txt')], bytes);
+    });
+
+    test('converting to the folder throws for a reference whose size differs from its bytes', () async {
+      final embedded = AttachmentRef(name: 'a.txt', size: bytes.length - 1, hash: hash).embedded(bytes);
+      final store = PageFolderFakeStore();
+      await expectLater(
+        convertAttachment(embedded, AttachmentStorage.folder, store, []),
+        throwsA(isA<FileSystemException>()),
+      );
+    });
   });
 
   test('module file affinity: images to the image box, anything else to the file box', () {
@@ -409,4 +443,33 @@ void main() {
       expect(newer, isA<UnsupportedBox>());
     });
   });
+}
+
+/// Stores [other] whatever it is given, and answers with that file's own valid
+/// name and hash: a whole file in the folder, but not the box's.
+class _OtherFileStore extends PageFolderFakeStore {
+  _OtherFileStore(this.other);
+
+  final Uint8List other;
+
+  @override
+  Future<StoredAttachment> putInPageFolder(
+    Uint8List bytes, {
+    required String extension,
+    AttachmentStorage? storage,
+  }) => super.putInPageFolder(other, extension: extension, storage: storage);
+}
+
+// Stores the file in the page folder but answers with the bytes still
+// embedded (discovery R-5).
+class _StillEmbeddedStore extends PageFolderFakeStore {
+  @override
+  Future<StoredAttachment> putInPageFolder(
+    Uint8List bytes, {
+    required String extension,
+    AttachmentStorage? storage,
+  }) async {
+    final s = await super.putInPageFolder(bytes, extension: extension, storage: storage);
+    return StoredAttachment(hash: s.hash, fileName: s.fileName, embedded: bytes);
+  }
 }

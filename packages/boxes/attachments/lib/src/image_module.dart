@@ -473,8 +473,10 @@ class _ImageBoxState extends State<_ImageBox> {
       // was refused and the field shows the box again.
       widget.box.commit(next);
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        // A box removed during the frame is never read again.
+        if (!mounted) return;
         final data = widget.box.data;
-        if (!mounted || data == null || _alt.text == data.alt) return;
+        if (data == null || _alt.text == data.alt) return;
         _shown = data;
         _showAlt(data.alt);
       });
