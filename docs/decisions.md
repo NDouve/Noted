@@ -2863,9 +2863,9 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0203 — The three-way merge compares content under an equal revision
 - **Date:** 2026-11-29
-- **Status:** Active (the build team (PM), run 2026-11-29-01, from the reviewed note `2026-11-29-01-t3-merge-same-rev` revision 1.2); amends 0051, 0121 and 0199
+- **Status:** Active (the build team (PM), run 2026-11-29-01, from the reviewed note `2026-11-29-01-t3-merge-same-rev` revision 1.2); amends 0051, 0121 and 0199. Amended by the build team, run 2026-12-20-01: content decides
 - **Decision:**
-  - **Same version.** In the three-way merge (0020, 0051) a side changed a box's content when its `rev` differs from the base's **or** its content differs: the type, the data version, the raw text of `data` and the snapshot text, byte for byte (0199's rule). Position, size, `conflicts`, the landed marker, device and time don't count. A missing `rev` on both sides compares content.
+  - **Content decides (amended by the build team, run 2026-12-20-01).** In the three-way merge (0020, 0051) a side changed a box's content when its content differs from the base's: the type, the data version, the raw text of `data` and the snapshot text, byte for byte (0199's rule). Against the base, the `rev` alone doesn't count, so an edit reverted to the base's content on one side counts as unchanged (`page_merge_test.dart`, "mine edited and reverted (new rev, base content), theirs same rev other content: theirs is taken (0203)"), and a layout-only new revision is no content change (0255; `layout_merge_test.dart`, "a layout-only rev on both sides is no content conflict, even without a merging codec"). A box added on both sides, with no base, still compares `rev` and content. Position, size, `conflicts`, the landed marker, device and time don't count.
   - **An edit made outside Noted is never merged away by a codec (amends 0121).** When both sides changed a box and either changed its content while keeping the base's `rev` (a missing `rev` on both counts as kept), the box type's `merge` is not tried: the box is conflicted, this side kept and the other recorded in `conflicts`. Edits made in Noted always mint a new `rev`, so their merges are unchanged.
   - **Known limits:** the recovery check can report a lost edit, and keep the entry listed, when an entry changed only a box's non-content fields and the file's same-rev content is taken (no loss; also true today with a new rev). A snapshot-only outside edit of a box this device can run is taken but not shown, and the next edit in Noted rebuilds the snapshot (also true with a new rev).
 - **Rationale:** another JSON Canvas editor can change a box and keep its `rev`; comparing revisions alone dropped that edit with no conflict record. The box type's `merge` sees only `data`, so it would also drop an outside change to the snapshot text, alone or with a reformat of `data`.
@@ -3828,7 +3828,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0292 — Merge policy and pre-merge review
 - **Date:** 2026-12-18
-- **Status:** Active (the maintainer, 2026-12-18), for four runs; then evaluated against its metrics. Its design-note passes are amended by 0296. Replaces the pre-merge review limits the build team set on 2026-12-14 and 2026-12-17.
+- **Status:** Active (the maintainer, 2026-12-18), for four runs; then evaluated against its metrics. Its design-note passes are amended by 0296. After the four-run evaluation it is standing policy, as amended by 0296 (the maintainer's PM chat, 2026-12-20). Replaces the pre-merge review limits the build team set on 2026-12-14 and 2026-12-17.
 - **Decision:**
   - **Merge policy.** A finding blocks a merge or is deferred by its kind and likelihood:
 
@@ -3930,9 +3930,9 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0299 — Image alt text edits the version shown
 - **Date:** 2026-12-19
-- **Status:** Active (the build team, run 2026-12-19-03)
+- **Status:** Active (the build team, run 2026-12-19-03; amended by the build team, run 2026-12-20-01, to state the code)
 - **Decision:**
-  - Alt text is committed through the canvas controller as one undo step. An edit applies against the image version the editor shows. If the box has changed since, the edit is merged (0051, 0203). If the other side made the same change at another revision, it is still merged and not taken as already applied.
+  - Alt text is committed through the canvas controller. An edit applies against the image version the editor shows. If the box has changed since, the edit is merged (0051, 0203). If the box already holds the same image data at a new revision of its own, the edit is taken as applied: nothing is saved and no revision is minted (`attachment_canvas_test.dart`, "the same edit before the rebuild mints nothing (discovery D-3)"). The same data at the base's revision, or with no revision, is merged.
   - The field is refreshed when a sync brings an unchanged image new alt text.
   - When the edits differ and a recorded entry can't be read, the typed text is not saved and the field resets to the stored text (0124: no recorded version is lost). An edit to a box this build may not edit is refused before its data is decoded.
 - **Rationale:** a stale alt-text field overwrote a merged change (run 2026-12-19-03).
@@ -3940,11 +3940,11 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0300 — New binder on mobile skips folder names that recovery still holds
 - **Date:** 2026-12-19
-- **Status:** Active (the build team, run 2026-12-19-03)
+- **Status:** Active (the build team, run 2026-12-19-03; amended by the build team, run 2026-12-20-01: migration and replay identity)
 - **Decision:**
   - Before New binder on a phone or tablet chooses a folder name, it reads every recovery file once, serialized with recovery transactions, and read-only. A name a recovery entry still holds is skipped. The check runs again inside the publish's coordination grant, just before the folder is created; if the reservations changed, nothing is created.
   - A recovery file that can't be read makes the reservations unknown, and New binder is refused with a retry; a malformed file, or one with invalid UTF-8, is ignored and left untouched. A page or base in a newer format also makes them unknown. An entry that can't be resolved refuses New binder until it is discarded.
-  - The behaviour of desktop creation, replay, migration and re-keying, and the recovery file format, are unchanged (0142, 0189, 0190).
+  - Desktop creation, re-keying and the recovery file format are unchanged (0142, 0189, 0190). Migration and replay name entries the same way as the reservation check, on every platform: only the last extension is taken off, so a name with a second dotted part (`<stem>.backup.entry`) fails the identity check, reserves and replays nothing, and is left (0124; `binder_folder_create_test.dart`, "D-2. a dotted entry (<stem>.backup.entry) reserves nothing, replays nothing and is left", and, for migration, "D-2. a dotted legacy pair (<stem>.backup.json and .canvas) reserves nothing, replays nothing and is left").
 - **Rationale:** a new binder on mobile could take the folder name of a binder whose kept edits were still waiting in recovery, so replay would write them into the wrong binder (run 2026-12-19-03).
 - **Alternatives considered:** taking the desktop folder-claim logic along (rejected: the reservation check needs neither its claims nor its publishing changes); checking only before the dialog (rejected: a recovery transaction can start in between).
 
