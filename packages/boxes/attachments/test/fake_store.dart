@@ -250,11 +250,12 @@ class WorkingCopyFakeStore extends PageFolderFakeStore implements WorkingCopySto
   /// Thrown by every look while set.
   FileSystemException? failLook;
 
-  void plantEdit(String boxId, String hash, String id, Uint8List bytes) {
+  void plantEdit(String boxId, String hash, String id, Uint8List bytes, {String? name}) {
     copyBytes[id] = bytes;
     (found[(boxId, hash)] ??= []).add(
       CopyEdit(
         id: id,
+        name: name,
         state: CopyState.edited,
         length: bytes.length,
         hash: contentHash(bytes),
@@ -279,6 +280,6 @@ class WorkingCopyFakeStore extends PageFolderFakeStore implements WorkingCopySto
     final bytes = copyBytes[edit.id];
     if (bytes == null) throw const FileSystemException('The copy changed');
     duringSnapshot?.call();
-    return IncomingFile(source.name, bytes);
+    return IncomingFile(edit.name ?? source.name, bytes);
   }
 }

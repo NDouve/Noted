@@ -364,6 +364,12 @@ const List<Site> writeSites = [
   ('app/lib/src/working_copies.dart', 'await out.writeFrom(source.current);', 1, _private),
   (
     'app/lib/src/working_copies.dart',
+    'await File(\'\${own.path}\${_sep}name\').writeAsString(name, flush: true);',
+    1,
+    _private,
+  ),
+  (
+    'app/lib/src/working_copies.dart',
     'await File(\'\${own.path}\${_sep}ready\').create(exclusive: true);',
     1,
     _private,

@@ -120,6 +120,11 @@ Future<CopyEdit?> showEditedCopies(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
+                                  cleanNameForDisplay(e.name ?? name),
+                                  overflow: TextOverflow.ellipsis,
+                                  style: type.body,
+                                ),
+                                Text(
                                   [
                                     if (e.modified case final t?) when(t.toLocal()),
                                     formatByteSize(e.length ?? 0),

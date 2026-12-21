@@ -1850,6 +1850,30 @@ void main() {
       expect(find.text('Import as new version'), findsNothing);
     });
 
+    testWidgets('a renamed file keeps its copies, listed and imported under the name each was opened with', (t) async {
+      s
+        ..plantEdit('b', contentHash(pdf), 'copy-1', edit, name: 'Draft.pdf')
+        ..plantEdit('b', contentHash(pdf), 'copy-2', edit2, name: 'Plan.pdf');
+      await pump(t, nodes: [fileBox('b')]);
+      await settle(t);
+      final f = files().single;
+      c.commit('b', f.copyWith(ref: AttachmentRef(name: 'Final.pdf', size: f.ref.size, hash: f.ref.hash, file: f.ref.file)));
+      await t.pump();
+      expect(find.text('2 edited copies'), findsOneWidget, reason: 'the rename hides nothing, not even while looking');
+      await settle(t);
+      await tapLine(t, label);
+      for (final (id, name) in [('copy-1', 'Draft.pdf'), ('copy-2', 'Plan.pdf')]) {
+        expect(
+          find.descendant(of: find.byKey(ValueKey('edited-copy-$id')), matching: find.text(name)),
+          findsOneWidget,
+        );
+      }
+      await t.tap(find.byKey(const ValueKey('edited-copies-close')));
+      await t.pumpAndSettle();
+      await import(t, 'copy-1');
+      expect([for (final f in files()) f.ref.name], ['Final.pdf', 'Draft.pdf']);
+    });
+
     testWidgets('delete and undo, moving to embedded, and switching the type off keep the copies', (t) async {
       s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
       await pump(t, nodes: [fileBox('b')]);

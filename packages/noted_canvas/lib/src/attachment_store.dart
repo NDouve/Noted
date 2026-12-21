@@ -253,11 +253,15 @@ enum CopyState {
 /// One working copy of an attachment (Box API 0.26).
 @immutable
 final class CopyEdit {
-  const CopyEdit({required this.id, required this.state, this.length, this.hash, this.modified});
+  const CopyEdit({required this.id, required this.state, this.name, this.length, this.hash, this.modified});
 
   /// Tells this copy from the box's other copies of the attachment.
   final String id;
   final CopyState state;
+
+  /// The file name it was opened under: the attachment may have been renamed
+  /// since. Null when it can't be read now.
+  final String? name;
 
   /// Its size, [contentHash] and modification time, when [state] is
   /// [CopyState.unchanged] or [CopyState.edited].
@@ -275,15 +279,16 @@ final class CopyEdit {
 /// have it. It never reaches the page, an export or an AI.
 abstract interface class WorkingCopyStore implements AttachmentStore {
   /// Opens a working copy of [source] with the system's default app: the one
-  /// made before while it still holds the attachment's bytes, otherwise a new
-  /// one. Tells the user (a notice) when nothing could be opened.
+  /// made before while it still holds the attachment's bytes and has its name,
+  /// otherwise a new one. Tells the user (a notice) when nothing could be opened.
   Future<void> openCopy(CopySource source);
 
-  /// The working copies of [source], oldest first. Each is read twice, a
-  /// moment apart, so a save under way is [CopyState.busy].
+  /// The working copies of [source], oldest first, also those opened under an
+  /// earlier name. Each is read twice, a moment apart, so a save under way is [CopyState.busy].
   Future<List<CopyEdit>> copies(CopySource source);
 
-  /// The bytes of [edit], read once, under the source's name. Throws a
+  /// The bytes of [edit], read once, under the source's name, or the copy's own
+  /// when it was opened under another. Throws a
   /// `FileSystemException` when they are no longer the ones [edit] names.
   Future<IncomingFile> snapshot(CopySource source, CopyEdit edit);
 }

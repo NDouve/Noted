@@ -140,7 +140,7 @@ class _FileBoxState extends State<_FileBox> {
   List<CopyEdit>? _copies;
 
   // The attachment [_copies] is about.
-  (String, String)? _copiesOf;
+  String? _copiesOf;
 
   // One look runs at a time; one asked for meanwhile runs after it.
   bool _looking = false, _lookAgain = false;
@@ -160,10 +160,8 @@ class _FileBoxState extends State<_FileBox> {
     return source == null ? null : (store, source);
   }
 
-  (String, String)? get _sourceKey => switch (_source) {
-    (_, final s) => (s.hash, s.name),
-    null => null,
-  };
+  // Not the name: a rename keeps the copies.
+  String? get _sourceKey => _source?.$2.hash;
 
   @override
   void initState() {

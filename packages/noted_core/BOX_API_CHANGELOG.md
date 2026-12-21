@@ -9,7 +9,7 @@ version.
 Versions are listed newest first.
 
 ## 0.26 — 2026-12-21
-- `WorkingCopyStore` in noted_canvas (run 2026-12-21-01, task 2, attachments R-1, R-2, R-8), an optional `AttachmentStore` for opening a file in another app without handing over the stored one: `openCopy(CopySource)`, `copies(CopySource)` and `snapshot(CopySource, CopyEdit)`, with the types `CopySource`, `CopyEdit` and `CopyState` (`unchanged`, `edited`, `busy`, `missing`). A store without it keeps `open` and its boxes show no edited copies.
+- `WorkingCopyStore` in noted_canvas (run 2026-12-21-01, task 2, attachments R-1, R-2, R-8), an optional `AttachmentStore` for opening a file in another app without handing over the stored one: `openCopy(CopySource)`, `copies(CopySource)` and `snapshot(CopySource, CopyEdit)`, with the types `CopySource`, `CopyEdit` and `CopyState` (`unchanged`, `edited`, `busy`, `missing`). `copies` lists every copy of the box and its bytes, whatever the file was called when it was opened; `CopyEdit.name` is that name. A store without it keeps `open` and its boxes show no edited copies.
 - Behaviour note: `AttachmentStore.open` opens a working copy too, never the stored file; a copy edited in the other app is never written to again.
 - Additive: an optional interface; no member is added to one a module or store implements. Under 0.x `canHost` matches the exact version, so every 0.25 module must be rebuilt for 0.26. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
 

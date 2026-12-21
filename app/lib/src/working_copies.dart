@@ -22,9 +22,10 @@ class CopySourceChanged implements Exception {
 /// The working copies on this device: the files handed to other apps in place
 /// of attachments, so a save there never reaches a stored file.
 ///
-/// Each is `<root>/<key>/<id>/data/<name>`, with an empty `ready` beside `data`
-/// once it is complete; [keyOf] ties it to one box and one attachment. Without
-/// `ready` a folder is an interrupted copy and is ignored. Nothing here is ever
+/// Each is `<root>/<key>/<id>/data/<name>`, with `name` (that file name) and an
+/// empty `ready` beside `data` once it is complete; [keyOf] ties it to one box
+/// and one attachment, whatever the attachment is called now. Without `ready` a
+/// folder is an interrupted copy and is ignored. Nothing here is ever
 /// written to again, replaced or deleted: an app may have it open or have saved
 /// to it. Never synced, and never on a page, in an export or in what an AI
 /// reads.
@@ -109,8 +110,9 @@ class WorkingCopies {
   File _file(String key, String id, String name) =>
       File('${_folder(key).path}$_sep$id${_sep}data$_sep$name');
 
-  // The ids of the complete copies of [key], oldest first.
-  Future<List<String>> _ids(String key) async {
+  // The complete copies of [key], oldest first, each with the file name it was
+  // opened under (null when that can't be read).
+  Future<List<({String id, String? name})>> _ready(String key) async {
     final dir = _folder(key);
     if (FileSystemEntity.typeSync(dir.path, followLinks: false) != FileSystemEntityType.directory) return const [];
     final found = <(DateTime, String)>[];
@@ -126,13 +128,26 @@ class WorkingCopies {
       final c = a.$1.compareTo(b.$1);
       return c != 0 ? c : a.$2.compareTo(b.$2);
     });
-    return [for (final f in found) f.$2];
+    return [for (final f in found) (id: f.$2, name: await _nameOf(key, f.$2))];
+  }
+
+  Future<String?> _nameOf(String key, String id) async {
+    final f = File('${_folder(key).path}$_sep$id${_sep}name');
+    try {
+      if (FileSystemEntity.typeSync(f.path, followLinks: false) != FileSystemEntityType.file) return null;
+      final name = await f.readAsString();
+      // One name in this copy's own folder, never a path out of it.
+      return name.isEmpty || name == '.' || name == '..' || name.contains(RegExp(r'[\\/:]')) ? null : name;
+    } on FileSystemException {
+      return null;
+    }
   }
 
   /// A copy called [name] that still holds [hash], or null.
   Future<File?> unchanged(String key, String name, String hash) async {
-    for (final id in await _ids(key)) {
-      final f = _file(key, id, name);
+    for (final c in await _ready(key)) {
+      if (c.name != name) continue;
+      final f = _file(key, c.id, name);
       if ((await _look(f)).hash == hash) return f;
     }
     return null;
@@ -177,28 +192,30 @@ class WorkingCopies {
     } on FileSystemException {
       // Only a leftover with this call's own name.
     }
+    await File('${own.path}${_sep}name').writeAsString(name, flush: true);
     await File('${own.path}${_sep}ready').create(exclusive: true);
     return target;
   }
 
-  /// What the copies of [key] called [name] hold now, oldest first, compared
-  /// with [hash]. Each is read twice with a wait between, and judged only when
-  /// both looks agree.
-  Future<List<CopyEdit>> list(String key, String name, String hash) async {
-    final ids = await _ids(key);
-    if (ids.isEmpty) return const [];
-    final first = [for (final id in ids) await _look(_file(key, id, name))];
+  /// What the copies of [key] hold now, oldest first, compared with [hash],
+  /// under whatever name each was opened. Each is read twice with a wait
+  /// between, and judged only when both looks agree.
+  Future<List<CopyEdit>> list(String key, String hash) async {
+    final copies = await _ready(key);
+    if (copies.isEmpty) return const [];
+    Future<_Look> look(({String id, String? name}) c) async =>
+        c.name == null ? const _Look(busy: true) : await _look(_file(key, c.id, c.name!));
+    final first = [for (final c in copies) await look(c)];
     await _settle();
-    return [
-      for (var i = 0; i < ids.length; i++) _judge(ids[i], first[i], await _look(_file(key, ids[i], name)), hash),
-    ];
+    return [for (var i = 0; i < copies.length; i++) _judge(copies[i], first[i], await look(copies[i]), hash)];
   }
 
-  static CopyEdit _judge(String id, _Look a, _Look b, String hash) {
-    if (a != b || b.busy) return CopyEdit(id: id, state: CopyState.busy);
-    if (b.hash == null) return CopyEdit(id: id, state: CopyState.missing);
+  static CopyEdit _judge(({String id, String? name}) c, _Look a, _Look b, String hash) {
+    if (a != b || b.busy) return CopyEdit(id: c.id, name: c.name, state: CopyState.busy);
+    if (b.hash == null) return CopyEdit(id: c.id, name: c.name, state: CopyState.missing);
     return CopyEdit(
-      id: id,
+      id: c.id,
+      name: c.name,
       state: b.hash == hash ? CopyState.unchanged : CopyState.edited,
       length: b.length,
       hash: b.hash,
@@ -206,10 +223,17 @@ class WorkingCopies {
     );
   }
 
-  /// The bytes of copy [id], read once. Throws a [FileSystemException] unless
-  /// they are the [hash] and [length] seen before.
-  Future<Uint8List> snapshot(String key, String id, String name, {required String hash, required int length}) async {
+  /// The bytes of copy [id], read once, and the name it was opened under. Throws
+  /// a [FileSystemException] unless they are the [hash] and [length] seen before.
+  Future<({String name, Uint8List bytes})> snapshot(
+    String key,
+    String id, {
+    required String hash,
+    required int length,
+  }) async {
     if (!_id.hasMatch(id)) throw FileSystemException('Not a working copy', id);
+    final name = await _nameOf(key, id);
+    if (name == null) throw FileSystemException('The copy can not be read', id);
     final f = _file(key, id, name);
     final changed = FileSystemException('The copy changed', f.path);
     final before = _Meta.of(f);
@@ -219,7 +243,7 @@ class WorkingCopies {
     if (r is! StoredBytes || _Meta.of(f) != before || r.bytes.length != length || contentHash(r.bytes) != hash) {
       throw changed;
     }
-    return r.bytes;
+    return (name: name, bytes: r.bytes);
   }
 
   /// A file an earlier version opened for the attachment [hash] under [name],

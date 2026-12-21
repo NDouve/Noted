@@ -922,7 +922,7 @@ class PageAttachments extends ChangeNotifier
   Future<List<CopyEdit>> copies(CopySource source) async {
     final copies = workingCopies;
     if (copies == null || !copies.usable([pageFolder, ?recoveryDirectory])) return const [];
-    return copies.list(_copyKey(source), safeOpenFileName(source.name), source.hash);
+    return copies.list(_copyKey(source), source.hash);
   }
 
   @override
@@ -932,8 +932,10 @@ class PageAttachments extends ChangeNotifier
     if (copies == null || hash == null || length == null || !copies.usable([pageFolder, ?recoveryDirectory])) {
       throw const FileSystemException('The copy can not be read');
     }
-    final name = safeOpenFileName(source.name);
-    return IncomingFile(source.name, await copies.snapshot(_copyKey(source), edit.id, name, hash: hash, length: length));
+    final read = await copies.snapshot(_copyKey(source), edit.id, hash: hash, length: length);
+    // A copy opened before the file was renamed keeps the name it had.
+    final same = read.name == safeOpenFileName(source.name);
+    return IncomingFile(same ? source.name : read.name, read.bytes);
   }
 
   @override

@@ -586,6 +586,7 @@ const List<Site> writeSites = [
   ('app/lib/src/working_copies.dart', 'await _folder(key).create(recursive: true);', 1, _appState),
   ('app/lib/src/working_copies.dart', 'await tmp.create(exclusive: true);', 1, _workingCopy),
   ('app/lib/src/working_copies.dart', 'final out = await tmp.open(mode: FileMode.writeOnlyAppend);', 1, _workingCopy),
+  ('app/lib/src/working_copies.dart', 'await File(\'\${own.path}\${_sep}name\').writeAsString(name, flush: true);', 1, _workingCopy),
   ('app/lib/src/working_copies.dart', 'await File(\'\${own.path}\${_sep}ready\').create(exclusive: true);', 1, _workingCopy),
   ('app/lib/src/install_id.dart', 'dir.createSync(recursive: true);', 1, _appState),
   ('app/lib/src/install_id.dart', 'final out = tmp.openSync(mode: FileMode.write);', 1, _appState),

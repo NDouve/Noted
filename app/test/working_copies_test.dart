@@ -78,9 +78,9 @@ void main() {
     store = make();
   });
 
-  CopySource source([String box = 'b']) => CopySource(
+  CopySource source([String box = 'b', String called = 'Notes.txt']) => CopySource(
     boxId: box,
-    name: 'Notes.txt',
+    name: called,
     hash: hash,
     size: good.length,
     fileName: name,
@@ -343,6 +343,57 @@ void main() {
       expect(target.listSync(), isEmpty);
     },
   );
+
+  test('a rename keeps the copies: each is listed and read under the name it was opened with', () async {
+    await store.openCopy(source());
+    inPlace(opened.single);
+    for (final s in [store, make()]) {
+      final e = (await s.copies(source('b', 'Report.txt'))).single;
+      expect(e.state, CopyState.edited);
+      expect(e.name, 'Notes.txt');
+      final read = await s.snapshot(source('b', 'Report.txt'), e);
+      expect(read.name, 'Notes.txt');
+      expect(read.bytes, edited);
+    }
+    await store.openCopy(source('b', 'Report.txt'));
+    expect(opened.last.path, endsWith('Report.txt'));
+    expect([for (final e in await store.copies(source())) e.name], ['Notes.txt', 'Report.txt']);
+  });
+
+  test('an unedited copy is opened again only under its own name', () async {
+    await store.openCopy(source());
+    await store.openCopy(source('b', 'Report.txt'));
+    expect(opened.last.path, endsWith('Report.txt'));
+    expect(opened.last.readAsBytesSync(), good);
+    expect(opened.first.existsSync(), isTrue);
+    await store.openCopy(source());
+    expect(opened.last.path, opened.first.path);
+    expect(await states(), [CopyState.unchanged, CopyState.unchanged]);
+  });
+
+  test('a copy whose recorded name can\'t be used is busy, never read or dropped', () async {
+    await store.openCopy(source());
+    inPlace(opened.single);
+    final e = (await store.copies(source())).single;
+    final own = opened.single.parent.parent.path;
+    File('$own/secret.txt').writeAsBytesSync(edited);
+    File('$own/name').writeAsStringSync('../secret.txt');
+    final now = (await store.copies(source())).single;
+    expect((now.state, now.name), (CopyState.busy, null));
+    await expectLater(store.snapshot(source(), e), throwsA(isA<FileSystemException>()));
+    expect(opened.single.readAsBytesSync(), edited);
+  });
+
+  test('a snapshot refuses other bytes of the same length and time', () async {
+    await store.openCopy(source());
+    inPlace(opened.single);
+    final e = (await store.copies(source())).single;
+    final time = opened.single.lastModifiedSync();
+    opened.single
+      ..writeAsBytesSync(Uint8List.fromList(edited)..[20] ^= 0xff, flush: true)
+      ..setLastModifiedSync(time);
+    await expectLater(store.snapshot(source(), e), throwsA(isA<FileSystemException>()));
+  });
 
   test('a snapshot is only the bytes that were listed', () async {
     await store.openCopy(source());
