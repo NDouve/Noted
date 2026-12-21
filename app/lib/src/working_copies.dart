@@ -250,6 +250,8 @@ class WorkingCopies {
   /// when it may hold an edit (it differs, or can't be judged now); null
   /// otherwise. It is only read.
   Future<File?> legacyEdit(String name, String hash) async {
+    // No file has such a name, and a path with it can't be asked about.
+    if (name.contains('\x00')) return null;
     final f = File('${legacyRoot.path}$_sep${hash.substring(0, 16)}$_sep$name');
     if (FileSystemEntity.typeSync(f.path, followLinks: false) != FileSystemEntityType.file) return null;
     return (await _look(f)).hash == hash ? null : f;

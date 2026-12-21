@@ -6,8 +6,8 @@
 // the stored file, the other boxes and every earlier copy stay as they were.
 
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/attachment_copy.dart';
 import 'package:noted/src/attachment_platform.dart';
@@ -429,6 +429,51 @@ void main() {
       expect(old.readAsBytesSync(), edited);
     },
   );
+
+  // What the build before working copies made of a name.
+  final long = '${'Quarterly plan ' * 8}end.txt';
+  for (final (what, name, before) in [
+    ('a long name', long, long),
+    ('a name with reordering characters', 'Plan\u202egnp\u200b.txt', 'Plan\u202egnp\u200b.txt'),
+    ('a name with path characters', 'a/b:c.txt', 'a_b_c.txt'),
+    ('a device name', 'nul.txt', 'file.txt'),
+  ]) {
+    test('an edited file of an earlier version is found under $what, and left alone', () async {
+      final old = File('${root.path}/legacy/${hash.substring(0, 16)}/$before')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(edited);
+      final at = old.lastModifiedSync();
+      await store.openCopy(CopySource(boxId: 'b', name: name, hash: hash, size: good.length, fileName: asset().uri.pathSegments.last));
+      expect(opened, hasLength(1));
+      expect(notices.single, contains('An earlier edit of'));
+      expect(notices.single, isNot(matches(RegExp('[\u200b\u202e]'))));
+      expect(old.readAsBytesSync(), edited);
+      expect(old.lastModifiedSync(), at);
+    });
+  }
+
+  test('iOS and Android have no folder, so nothing is copied, and the user is told so', () async {
+    for (final os in ['ios', 'android']) {
+      expect(defaultWorkingCopiesDirectory(platform: os, environment: {'HOME': root.absolute.path}), isNull);
+    }
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    expect(defaultWorkingCopiesDirectory(environment: {'HOME': root.absolute.path}), isNull);
+    final s = PageAttachments(
+      pageFolder: Directory('${root.path}/pages'),
+      pageId: 'p',
+      storage: () => AttachmentStorage.folder,
+      cacheDirectory: Directory('${root.path}/cache'),
+      onNotice: notices.add,
+      opener: (f) async => opened.add(f),
+      watch: false,
+    );
+    addTearDown(s.dispose);
+    await s.openCopy(source());
+    expect(opened, isEmpty);
+    expect(notices, ["Files can't be opened in another app on this device."]);
+    expect(await s.copies(source()), isEmpty);
+  });
 
   test('the folder is this device\'s own app data, never the roaming one', () {
     String? at(String platform, Map<String, String> env) =>

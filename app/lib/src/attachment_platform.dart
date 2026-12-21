@@ -36,19 +36,21 @@ Future<void> openWithDefaultApp(File file) async {
 
 /// The folder for the working copies other apps open: `Noted/open` in this
 /// device's own app data (never the roaming one), so never synced. Null when
-/// the system names no such folder; files then can't be opened. [platform]
-/// (`Platform.operatingSystem`) and [environment] are seams for tests.
+/// the system names no such folder, and on iOS and Android: files then can't
+/// be opened. [platform] (`Platform.operatingSystem`) and [environment] are
+/// seams for tests.
 Directory? defaultWorkingCopiesDirectory({String? platform, Map<String, String>? environment}) {
   final sep = Platform.pathSeparator;
-  if (isMobilePlatform) {
-    final support = deviceSupportDirectory();
-    return support == null ? null : Directory('${support.path}${sep}open');
-  }
+  final system = platform ?? Platform.operatingSystem;
+  // Nothing hands a file to another app there yet, so no copy is made. The
+  // native hand-off must bring with it that this folder is left out of the
+  // device's backups (iCloud and iTunes, Android's Auto Backup).
+  if (isMobilePlatform || system == 'ios' || system == 'android') return null;
   final env = environment ?? Platform.environment;
   final home = env['HOME'];
   // Set to a full path, or not used.
   String? full(String? path) => path != null && Directory(path).isAbsolute ? path : null;
-  final base = switch (platform ?? Platform.operatingSystem) {
+  final base = switch (system) {
     'windows' => full(env['LOCALAPPDATA']),
     'macos' => home == null ? null : full('$home${sep}Library${sep}Application Support'),
     _ => full(env['XDG_DATA_HOME']) ?? (home == null ? null : full('$home$sep.local${sep}share')),

@@ -13,6 +13,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'attachment_copy.dart';
+import 'device_storage.dart';
 import 'working_copies.dart';
 
 /// Asks the user for files (only images when [imagesOnly]).
@@ -60,6 +61,23 @@ String safeOpenFileName(String name) {
   return safe;
 }
 
+/// The name an earlier version (before working copies) opened a file from:
+/// that version's rule exactly, so its files are found. Never used for a new
+/// file ([safeOpenFileName]).
+String legacyOpenFileName(String name) {
+  final safe = name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+  if (safe.isEmpty ||
+      safe == '.' ||
+      safe == '..' ||
+      safe.endsWith('.') ||
+      safe.endsWith(' ') ||
+      _reservedDeviceName.hasMatch(safe)) {
+    final ext = normalizedExtension(name);
+    return ext.isEmpty ? 'file' : 'file.$ext';
+  }
+  return safe;
+}
+
 /// The notice shown when a file that is not downloaded yet is opened.
 const String downloadingOpenNotice = "This file is still downloading. Open it again once it's here.";
 
@@ -67,12 +85,18 @@ const String downloadingOpenNotice = "This file is still downloading. Open it ag
 const String openCopyFailedNotice =
     "This file can't be opened: a copy for the other app could not be saved on this device.";
 
+/// The notice shown where files can't be handed to another app (yet).
+const String openNotOnDeviceNotice = "Files can't be opened in another app on this device.";
+
 /// The notice shown when the system could not open a working copy.
 const String openLaunchFailedNotice = 'No app opened this file. The file in the page is unchanged.';
 
 /// The notice shown when a file an earlier version opened may hold an edit.
-String legacyOpenNotice(String name, String path) =>
-    'An earlier edit of "$name" may be in "$path". Noted left it there.';
+String legacyOpenNotice(String name, String path) {
+  // All of it, without characters that could reorder it.
+  String shown(String s) => cleanNameForDisplay(s, maxLength: 1 << 20);
+  return 'An earlier edit of "${shown(name)}" may be in "${shown(path)}". Noted left it there.';
+}
 
 /// The notice shown when a file too large to embed goes to the folder.
 const String overLimitNotice =
@@ -832,6 +856,10 @@ class PageAttachments extends ChangeNotifier
       return;
     }
     final copies = workingCopies;
+    if (copies == null && isMobilePlatform) {
+      notify(openNotOnDeviceNotice);
+      return;
+    }
     if (copies == null || !copies.usable([pageFolder, ?recoveryDirectory])) {
       notify(openCopyFailedNotice);
       return;
@@ -859,7 +887,7 @@ class PageAttachments extends ChangeNotifier
       debugPrint('Opening a working copy failed: ${e.runtimeType}');
       notify(openLaunchFailedNotice);
     }
-    final old = await copies.legacyEdit(safeOpenFileName(source.name), source.hash);
+    final old = await copies.legacyEdit(legacyOpenFileName(source.name), source.hash);
     if (old != null && _legacyReported.add(old.path)) notify(legacyOpenNotice(source.name, old.path));
   }
 
