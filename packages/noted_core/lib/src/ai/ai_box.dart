@@ -167,6 +167,18 @@ final class AiWrite {
   final AiWriteMode mode;
 }
 
+/// Why [applyAiWrite] would lose data: the document's `children` is there but
+/// isn't a list, and [write] appends or replaces only the AI's text, so the
+/// existing content would be dropped. Null when the write is fine (a missing
+/// `children`, a list, or a replace-all, which replaces by request). Callers
+/// refuse the write with this, keeping the stored record as it is.
+String? aiWriteRefusal(Map<String, Object?> boxJson, AiWrite write) {
+  if (write.mode == AiWriteMode.replace) return null;
+  final doc = boxJson['document'];
+  if (doc is! Map || !doc.containsKey('children') || doc['children'] is List) return null;
+  return 'The box\'s content has a shape this write does not recognize; it was left unchanged.';
+}
+
 /// An AI box's stored data after [write]: [boxJson] (`{"document": {...}}`
 /// plus the owner and any other key) with [write]'s markdown added as note
 /// blocks, each marked as AI-written (see [markAiWritten]). Neither [boxJson]
@@ -184,6 +196,8 @@ final class AiWrite {
 /// A box left with no block gets one empty paragraph. Used by the AI box's
 /// codec and by the MCP server's closed-app write, so both write the same.
 Map<String, Object?> applyAiWrite(Map<String, Object?> boxJson, AiWrite write) {
+  final refusal = aiWriteRefusal(boxJson, write);
+  if (refusal != null) throw FormatException(refusal);
   final written = [
     for (final b in markdownToNoteBlocks(write.content)) markAiWritten(b),
   ];

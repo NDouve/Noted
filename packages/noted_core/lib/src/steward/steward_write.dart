@@ -174,6 +174,16 @@ bool _emptyParagraph(Object? block) {
   return true;
 }
 
+/// Why [applyStewardNoteWrite] would lose data: an append to a document whose
+/// `children` is there but isn't a list would replace it. Null otherwise (a
+/// missing `children`, a list, or a replace, which replaces by request).
+String? stewardNoteWriteRefusal(Map<String, Object?> data, StewardWrite write) {
+  if (write.mode != StewardWriteMode.append) return null;
+  final doc = data['document'];
+  if (doc is! Map || !doc.containsKey('children') || doc['children'] is List) return null;
+  return 'The box\'s content has a shape this write does not recognize; it was left unchanged.';
+}
+
 /// The note data [data] (`{"document": {...}, "settings"?: ...}`) after the
 /// steward of `write.code` wrote [write]: the markdown imported as note blocks
 /// ([markdownToNoteBlocks], shared with the MCP server), appended or replacing
@@ -182,6 +192,8 @@ bool _emptyParagraph(Object? block) {
 /// other key is kept. The caller checks the rights first
 /// ([stewardEditRefusal]).
 Map<String, Object?> applyStewardNoteWrite(Map<String, Object?> data, StewardWrite write) {
+  final refusal = stewardNoteWriteRefusal(data, write);
+  if (refusal != null) throw FormatException(refusal);
   final code = write.code;
   final written = markdownToNoteBlocks(write.content);
   final doc = data['document'];

@@ -117,6 +117,25 @@ void main() {
     expect(out['owner'], 'c');
   });
 
+  test('children that is not a list is refused for append and replace-AI-text, the record kept', () {
+    final damaged = {
+      'document': {'type': 'page', 'children': para('recover me')},
+      'owner': 'c1',
+    };
+    final before = jsonEncode(damaged);
+    for (final mode in [AiWriteMode.append, AiWriteMode.replaceAiText]) {
+      expect(() => applyAiWrite(damaged, w(mode, 'x')), throwsFormatException);
+      expect(aiWriteRefusal(damaged, w(mode, 'x')), isNotNull);
+    }
+    expect(jsonEncode(damaged), before);
+    // Replace is asked to replace everything; a missing children is still empty.
+    expect(aiWriteRefusal(damaged, w(AiWriteMode.replace, 'x')), isNull);
+    expect(aiWriteRefusal({'document': {'type': 'page'}}, w(AiWriteMode.append, 'x')), isNull);
+    // List elements that aren't node objects are carried over, not dropped.
+    final odd = box([para('a'), 'stray', 3]);
+    expect(kids(applyAiWrite(odd, w(AiWriteMode.append, 'x'))).take(3), [odd['document'] is Map ? kids(odd)[0] : null, 'stray', 3]);
+  });
+
   test('written markdown uses the importer: images and unsafe links are gone', () {
     final out = applyAiWrite(box([]), w(AiWriteMode.append, '![i](http://x/y.png)\n\n[a](file:///x)'));
     expect(jsonEncode(out), isNot(contains('image')));
