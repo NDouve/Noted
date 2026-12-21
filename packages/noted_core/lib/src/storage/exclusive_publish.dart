@@ -8,7 +8,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'coordination.dart';
-import 'dataless.dart' show hasStub, lstatBytes, sfDataless;
+import 'dataless.dart' show debugDatalessAbi, hasStub, isDataless, lstatBytes, lstatKnown, sfDataless;
+import 'drop_verified.dart' show noStampsHere;
 
 /// Moves the finished file [tmp] to [target] only if nothing is at [target]
 /// at the moment of publishing. There is no check-then-rename window: the
@@ -276,13 +277,20 @@ typedef _CloseD = int Function(int);
 
 /// The identity of the published file at [path] for `dropVerified`'s brackets
 /// (discovery R-1): volume, file id, size and modification time, compared as a
-/// record. Null when it is not a regular, downloaded file reached without a
-/// link, or when the platform or file system can't say (FAT, an unknown ABI):
-/// a null keeps the aside. Metadata only: the handle on Windows asks for
-/// attributes and nothing else, and no data is read or written.
+/// record. [noStampsHere] when it is a regular, downloaded file reached without
+/// a link, and the file system says it has no file ids ([fileIdUnsupported]) or
+/// the ABI's `struct stat` is unknown. Null for anything else (doubt), which
+/// keeps the aside. Metadata only: the handle on Windows asks for attributes
+/// and nothing else, and no data is read or written.
 Object? publicationStamp(String path) {
   try {
     if (hasStub(path)) return null;
+    // An ABI set by a test stands in only when it is one with no stamps.
+    final abi = debugDatalessAbi ?? Abi.current();
+    if (!lstatKnown(abi) && !_windowsAbi(abi)) {
+      final plain = FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.file;
+      return plain && !isDataless(path) ? noStampsHere : null;
+    }
     if (Platform.isWindows) return _stampWindows(path);
     return _stampPosix(path);
   } on Object {
@@ -290,10 +298,26 @@ Object? publicationStamp(String path) {
   }
 }
 
+bool _windowsAbi(Abi abi) => abi == Abi.windowsX64 || abi == Abi.windowsArm64 || abi == Abi.windowsIA32;
+
+/// A test seam: makes the file id query of [publicationStamp] fail with this
+/// Windows error, on any platform, once the file was found plain and
+/// downloaded. Null in production. Not exported by the package's libraries.
+int? debugFileIdError;
+
+/// Whether [error], from a file id query whose other metadata calls on the same
+/// handle worked, says the file system has no file ids: invalid function (1),
+/// not supported (50), invalid parameter (87, the answer of FAT and exFAT,
+/// *unverified*) and invalid level (124). Any other error (access denied, a
+/// lock, a lost network) may pass, so it is doubt.
+bool fileIdUnsupported(int error) => error == 1 || error == 50 || error == 87 || error == 124;
+
 Object? _stampWindows(String path) {
   final k32 = DynamicLibrary.open('kernel32.dll');
   final createFile = k32.lookupFunction<_CreateFileC, _CreateFileD>('CreateFileW');
-  final getInfo = k32.lookupFunction<_GetInfoC, _GetInfoD>('GetFileInformationByHandleEx');
+  // Leaf calls, so GetLastError is the file id query's own.
+  final getInfo = k32.lookupFunction<_GetInfoC, _GetInfoD>('GetFileInformationByHandleEx', isLeaf: true);
+  final lastError = k32.lookupFunction<_LastErrorC, _LastErrorD>('GetLastError', isLeaf: true);
   final close = k32.lookupFunction<_CloseC, _CloseD>('CloseHandle');
   final alloc = k32.lookupFunction<_AllocC, _AllocD>('LocalAlloc');
   final free = k32.lookupFunction<_FreeC, _FreeD>('LocalFree');
@@ -309,8 +333,7 @@ Object? _stampWindows(String path) {
     if (h == -1) return null;
     try {
       if (getInfo(h, 0, buf.cast(), 40) == 0 ||
-          getInfo(h, 1, (buf + 40).cast(), 24) == 0 ||
-          getInfo(h, 18, (buf + 64).cast(), 24) == 0) {
+          getInfo(h, 1, (buf + 40).cast(), 24) == 0) {
         return null;
       }
       final d = ByteData.sublistView(buf.asTypedList(96));
@@ -325,6 +348,9 @@ Object? _stampWindows(String path) {
         final tag = d.getUint32(92, Endian.little);
         if (tag == 0xA000000C || tag == 0xA0000003) return null;
       }
+      // Last, once the file is known to be plain and downloaded.
+      final idError = debugFileIdError ?? (getInfo(h, 18, (buf + 64).cast(), 24) == 0 ? lastError() : null);
+      if (idError != null) return fileIdUnsupported(idError) ? noStampsHere : null;
       final id = [for (var i = 0; i < 16; i++) d.getUint8(72 + i)].join(',');
       return (d.getInt64(64, Endian.little), id, d.getInt64(48, Endian.little), d.getInt64(16, Endian.little));
     } finally {
@@ -347,12 +373,14 @@ Object? _stampPosix(String path) {
     // 96, flags at 116.
     if (d.getUint16(4, Endian.little) & 0xF000 != 0x8000) return null;
     if (d.getUint32(116, Endian.little) & sfDataless != 0) return null;
+    if (debugFileIdError case final e?) return fileIdUnsupported(e) ? noStampsHere : null;
     return (d.getInt32(0, Endian.little), d.getUint64(8, Endian.little), d.getInt64(96, Endian.little), d.getInt64(48, Endian.little), d.getInt64(56, Endian.little));
   }
   // Linux and Android: dev at 0, ino at 8, mode at 24 (x86-64) or 16, size at
   // 48, mtime at 88.
   final mode = d.getUint32(abi == Abi.linuxX64 || abi == Abi.androidX64 ? 24 : 16, Endian.little);
   if (mode & 0xF000 != 0x8000) return null;
+  if (debugFileIdError case final e?) return fileIdUnsupported(e) ? noStampsHere : null;
   return (d.getInt64(0, Endian.little), d.getUint64(8, Endian.little), d.getInt64(48, Endian.little), d.getInt64(88, Endian.little), d.getInt64(96, Endian.little));
 }
 

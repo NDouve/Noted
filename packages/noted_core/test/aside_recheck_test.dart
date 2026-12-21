@@ -13,7 +13,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
-import 'package:noted_core/src/storage/drop_verified.dart' show DropKind, dropVerified;
+import 'package:noted_core/src/storage/drop_verified.dart' show DropKind, dropVerified, noStampsHere;
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'support/coordination_support.dart';
 import 'support/page_save.dart';
@@ -1030,15 +1030,151 @@ void suite() {
       expect(File(t()).readAsBytesSync(), [9, 9], reason: 'the rival is untouched');
     });
 
-    test('R-1: identity unavailable: the aside is kept, unconfirmed (0128)', () async {
+    test('R-1: identity in doubt: the aside is kept, unconfirmed (0128)', () async {
       seedPage();
-      noFileStampsForTest = true;
-      addTearDown(() => noFileStampsForTest = false);
+      stampDoubtForTest = true;
+      addTearDown(() => stampDoubtForTest = false);
       final r = await save();
-      noFileStampsForTest = false;
+      stampDoubtForTest = false;
       expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
       expect(File(r.keptPath!).readAsBytesSync(), a);
       expect(File(t()).readAsBytesSync(), pub, reason: 'published all the same');
+    });
+
+    test('stamped volume: a same-byte file swapped in during the read: unconfirmed, the aside kept', () async {
+      seedPage();
+      var armed = false;
+      var swapped = false;
+      // A whole second, so both files get exactly the same time.
+      final time = DateTime.utc(2026, 1, 2, 3, 4, 5);
+      void swap() => Zone.root.run(() {
+        File('${t()}.swap')
+          ..writeAsBytesSync(pub)
+          ..setLastModifiedSync(time)
+          ..renameSync(t());
+        swapped = true;
+      });
+      final r = await IOOverrides.runZoned(
+        () => save(afterFinalRead: (_) async {
+          Zone.root.run(() => File(t()).setLastModifiedSync(time));
+          armed = true;
+        }),
+        createFile: (path) {
+          final f = Zone.root.run(() => File(path));
+          if (!armed || swapped || path != t()) return f;
+          return _CloseHookFile(f, () {
+            armed = false;
+            swap();
+          });
+        },
+      );
+      expect(swapped, isTrue);
+      expect(File(t()).readAsBytesSync(), pub, reason: 'the bytes are what was published');
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
+      expect(File(r.keptPath!).readAsBytesSync(), a);
+    });
+
+    group('a volume that gives no file stamps', () {
+      setUp(() => noFileStampsForTest = true);
+      tearDown(() => noFileStampsForTest = false);
+
+      test('equal bytes: replaced, no conflict copy', () async {
+        seedPage();
+        final r = await save();
+        expect(r.outcome, ReplaceOutcome.replaced);
+        expect(r.keptPath, isNull);
+        expect(names(), ['a.canvas']);
+        expect(File(t()).readAsBytesSync(), pub);
+      });
+
+      test('different bytes: unconfirmed, the aside is a conflict copy', () async {
+        seedPage();
+        final r = await save(atDrop: (_) async => File(t()).writeAsBytesSync([9, 9]));
+        expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
+        expect(copies('conflict'), hasLength(1));
+        expect(File(r.keptPath!).readAsBytesSync(), a);
+        expect(File(t()).readAsBytesSync(), [9, 9], reason: 'the rival is untouched');
+      });
+
+      test('the page gone: unconfirmed, the aside is a conflict copy', () async {
+        seedPage();
+        final r = await save(atDrop: (_) async => File(t()).deleteSync());
+        expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
+        expect(File(r.keptPath!).readAsBytesSync(), a);
+      });
+
+      test('the aside changed: replaced, kept as a -recovered- copy', () async {
+        seedPage();
+        final r = await save(atDrop: (aside) async => File(aside).writeAsBytesSync([5, 5]));
+        expect(r.outcome, ReplaceOutcome.replaced);
+        expect(copies('recovered'), hasLength(1));
+        expect(File(r.keptPath!).readAsBytesSync(), [5, 5]);
+      });
+
+      test('stillRedundant false: the aside is kept', () async {
+        seedPage();
+        final r = await save(stillRedundant: () => false);
+        expect(r.outcome, ReplaceOutcome.replaced);
+        expect(copies('recovered'), hasLength(1));
+      });
+    });
+
+    // The answers in the order dropVerified asks for them: the publication
+    // before and after its read, and at the unlink; the drop before its read
+    // and at the unlink. A single answer stands for all.
+    for (final (name, page, drop, held, dropped) in <(String, List<Object?>, List<Object?>, bool, bool)>[
+      ('stamps throughout (control)', ['p'], ['d'], true, true),
+      ('no stamps throughout', [noStampsHere], [noStampsHere], true, true),
+      ('doubt throughout', [null], [null], false, false),
+      ('a stamp, then none', ['p', noStampsHere], ['d'], false, false),
+      ('none, then a stamp', [noStampsHere, 'p'], [noStampsHere], false, false),
+      ('none, then doubt', [noStampsHere, null], [noStampsHere], false, false),
+      ('none, a stamp at the unlink', [noStampsHere, noStampsHere, 'p'], [noStampsHere], false, false),
+      ('a stamp, none at the unlink', ['p', 'p', noStampsHere], ['d'], false, false),
+      ('the page none, the aside a stamp', [noStampsHere], ['d'], false, false),
+      ('the page none, the aside a stamp at the unlink', [noStampsHere], [noStampsHere, noStampsHere, 'd'], false, false),
+      ('the page a stamp, the aside none', ['p'], [noStampsHere], false, false),
+      ('the page none, the aside in doubt', [noStampsHere], [null], true, false),
+    ]) {
+      test('stamp answers: $name: ${held ? 'confirmed' : 'unconfirmed'}, the aside ${dropped ? 'goes' : 'stays'}', () async {
+        final aside = File(p('a.aside'))..writeAsBytesSync(a);
+        var pages = 0, drops = 0;
+        Object? next(List<Object?> of, int i) => of[i < of.length ? i : of.length - 1];
+        final r = await dropVerified(
+          aside,
+          p('a.drop'),
+          (_) async => true,
+          (_) => true,
+          publicationHolds: () => true,
+          publicationPath: t(),
+          stampOf: (path) => path == t()
+              ? next(page, pages++)
+              : path == p('a.drop')
+              ? next(drop, drops++)
+              : null,
+        );
+        expect(r.publicationHeld, held);
+        expect(File(p('a.drop')).existsSync(), !dropped);
+      });
+    }
+
+    test('V-2 with no stamps: a retry that never reaches the publication check: unconfirmed, the file kept', () async {
+      final aside = File(p('a.aside'))..writeAsBytesSync(a);
+      var reads = 0;
+      final r = await dropVerified(
+        aside,
+        p('a.drop'),
+        (f) async {
+          if (++reads > 1) throw const FileSystemException('held');
+          return true;
+        },
+        (f) => throw const FileSystemException('held'),
+        publicationHolds: () => true,
+        publicationPath: t(),
+        stampOf: (_) => noStampsHere,
+      );
+      expect(r.publicationHeld, isFalse);
+      expect(File(p('a.drop')).readAsBytesSync(), a);
     });
 
     // Discovery R-2: the long publication read comes before the aside's final

@@ -153,18 +153,20 @@ bool _flagsSayDataless(String path) {
   return flags & sfDataless != 0;
 }
 
+/// Whether [lstatBytes] knows the `struct stat` of [abi].
+bool lstatKnown(Abi abi) => switch (abi) {
+  Abi.macosX64 || Abi.macosArm64 || Abi.iosArm64 || Abi.iosX64 => true,
+  Abi.linuxX64 || Abi.linuxArm64 || Abi.linuxRiscv64 => true,
+  Abi.androidX64 || Abi.androidArm64 => true,
+  _ => false,
+};
+
 /// The raw `struct stat` of [path] from the same leaf `lstat` (a link is not
 /// followed), or null when the call fails or can't be made on this ABI.
 /// Metadata only. Read by `publicationStamp` (`exclusive_publish.dart`).
 Uint8List? lstatBytes(String path) {
   final abi = Abi.current();
-  final known = switch (abi) {
-    Abi.macosX64 || Abi.macosArm64 || Abi.iosArm64 || Abi.iosX64 => true,
-    Abi.linuxX64 || Abi.linuxArm64 || Abi.linuxRiscv64 => true,
-    Abi.androidX64 || Abi.androidArm64 => true,
-    _ => false,
-  };
-  if (!known) return null;
+  if (!lstatKnown(abi)) return null;
   final name = _utf8z(path);
   final buf = Uint8List(256);
   try {

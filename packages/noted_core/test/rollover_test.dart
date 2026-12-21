@@ -174,6 +174,32 @@ void main() {
       expect(holds([1, 2, 3]), isFalse);
       expect(holds(const []), isFalse);
     });
+
+    test('file: no file stamps, both times, leaves it to the bytes; doubt, or one stamp, is false', () {
+      final dir = Directory.systemTemp.createTempSync('noted_archive');
+      addTearDown(() {
+        noFileStampsForTest = false;
+        stampDoubtForTest = false;
+        archiveReadHookForTest = null;
+        dir.deleteSync(recursive: true);
+      });
+      final c = _copy(_box());
+      final file = File('${dir.path}/arch.canvas')..writeAsStringSync(writePage(_page('arch', [c.box])));
+      bool holds() =>
+          archiveHoldsSync(file.path, pageId: 'arch', boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef');
+      expect(holds(), isTrue, reason: 'a stamp (control)');
+      stampDoubtForTest = true;
+      expect(holds(), isFalse, reason: 'doubt');
+      stampDoubtForTest = false;
+      noFileStampsForTest = true;
+      expect(holds(), isTrue, reason: 'no stamps');
+      archiveReadHookForTest = (_) => noFileStampsForTest = false;
+      expect(holds(), isFalse, reason: 'none, then a stamp');
+      archiveReadHookForTest = null;
+      noFileStampsForTest = true;
+      file.writeAsStringSync(writePage(_page('arch', [])));
+      expect(holds(), isFalse, reason: 'no stamps, the copy missing');
+    });
   });
 
   group('clearRolledBlocks', () {

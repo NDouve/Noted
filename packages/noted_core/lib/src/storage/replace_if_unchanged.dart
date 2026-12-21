@@ -14,7 +14,7 @@ import 'coordination.dart';
 import 'dataless.dart';
 import 'drop_verified.dart';
 import 'exclusive_publish.dart' show PublishRefused, publishExclusiveUncoordinated;
-import 'file_stamp.dart' show noFileStampsForTest, rawFileInfo;
+import 'file_stamp.dart' show publicationIdentity;
 import 'stored_read.dart';
 
 export 'drop_verified.dart' show isSharingViolation, verifiedSuffix;
@@ -105,7 +105,8 @@ enum ReplaceOutcome {
   /// A page file (`.canvas`) whose new file was published, but the target could
   /// not be confirmed to hold exactly what was published at the aside's final
   /// check: replaced again, gone, unreadable, not downloaded, or its identity
-  /// changed or unavailable. The publication may or may not have landed: the
+  /// changed or in doubt. (On a volume that gives no identity at all, the
+  /// published bytes confirm it.) The publication may or may not have landed: the
   /// caller neither counts the write as landed nor as certainly not landed
   /// (it reads the target again). The aside is kept as for [supersededKept]
   /// (a changed one as a `-recovered-` copy; null [ReplaceResult.keptPath]
@@ -257,7 +258,7 @@ Future<void> _dropLeftoverLink(
       // bytes under its published name (R-2).
       publicationHolds: () => _matchesSync(File(published), read.bytes, null),
       publicationPath: published,
-      stampOf: _publicationStamp,
+      stampOf: publicationIdentity,
     );
   } on FileSystemException {
     // Leave it; the sweep treats it as a leftover and finds the target taken.
@@ -298,16 +299,6 @@ Future<DropResult> _dropAside(
   afterFinalRead: afterFinalRead,
   late: late,
 );
-
-/// The identity of a published file for `dropVerified`'s brackets: its
-/// [FileStamp] while it is a downloaded regular file and not a link; null
-/// otherwise, or when the platform can't give one (which keeps the aside).
-Object? _publicationStamp(String path) {
-  if (noFileStampsForTest) return null;
-  final info = rawFileInfo(path);
-  if (info == null || info.isDirectory || info.isLink || info.placeholder) return null;
-  return info.stamp;
-}
 
 /// A fresh name for a verified file about to be dropped. It ends in
 /// [verifiedSuffix], so a leftover is swept like any other verified aside.
@@ -648,7 +639,7 @@ Future<ReplaceResult> _replaceIfUnchanged(
     // read; a throw counts as false.
     publicationHolds: publishing == null ? null : () => ContentIdentity.ofFileSync(target) == publishing,
     publicationPath: publishing == null ? null : target,
-    stampOf: publishing == null ? null : _publicationStamp,
+    stampOf: publishing == null ? null : publicationIdentity,
   );
   // The publication can't be confirmed (replaced, gone, unreadable, not
   // downloaded): the version set aside may be the only durable copy (0128), so

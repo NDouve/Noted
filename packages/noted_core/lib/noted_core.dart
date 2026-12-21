@@ -87,6 +87,7 @@ export 'src/storage/dataless.dart'
         debugResetDataless,
         debugUnmarkDataless,
         lstatBytes,
+        lstatKnown,
         sfDataless;
 export 'src/storage/exclusive_move.dart'
     hide
@@ -102,15 +103,17 @@ export 'src/storage/exclusive_publish.dart'
         ExclusivePublish,
         publishExclusiveIf,
         checkWindowsName,
+        debugFileIdError,
         debugLinkCalls,
         debugLinkErrno,
         debugPublishAsAndroid,
+        fileIdUnsupported,
         PublishRefused,
         nonLinkPublisher,
         publicationStamp,
         publishExclusiveUncoordinated,
         windowsPath;
-export 'src/storage/file_stamp.dart' show FileStamp, fileStamp, noFileStampsForTest;
+export 'src/storage/file_stamp.dart' show FileStamp, fileStamp, noFileStampsForTest, stampDoubtForTest;
 export 'src/storage/folder_locks.dart';
 export 'src/storage/folder_walk.dart' hide debugAppleMode, debugListDir;
 export 'src/storage/local_change.dart';

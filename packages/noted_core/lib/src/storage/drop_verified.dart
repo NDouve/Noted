@@ -10,6 +10,19 @@ import 'dart:io';
 /// conflict copy (see `sweepAsideFiles`).
 const String verifiedSuffix = '.cas-verified';
 
+/// The answer of a `stampOf` for a plain, downloaded file on a volume (or an
+/// ABI) that gives no file identity at all: FAT, exFAT, some SMB shares. Only
+/// this answer lets equal bytes confirm a publication. Null is doubt (missing,
+/// a link, a folder, not downloaded, any failure) and never confirms one.
+const Object noStampsHere = _NoStampsHere();
+
+class _NoStampsHere {
+  const _NoStampsHere();
+
+  @override
+  String toString() => 'noStampsHere';
+}
+
 /// What [dropVerified] did.
 enum DropKind {
   /// The verified file was deleted.
@@ -81,8 +94,11 @@ class DropResult {
 /// given with [publicationHolds], bracket each publication read with the
 /// file's identity: the stamp is taken before the read and must be the same,
 /// and not null, after it and again right before the unlink. The drop's stamp
-/// brackets [matchesSync] and [stillRedundant] the same way. A null stamp
-/// (identity unavailable: FAT, an unsupported ABI) keeps the file (0128).
+/// brackets [matchesSync] and [stillRedundant] the same way. A null stamp is
+/// doubt and keeps the file (0128). [noStampsHere] every time (the volume gives
+/// no identity) leaves the decision to the bytes; a file swapped for another
+/// during a read is then not seen (a known limit). [noStampsHere] once and a
+/// stamp another time, for the publication or for the drop beside it, is doubt.
 Future<DropResult> dropVerified(
   File aside,
   String dropPath,
@@ -107,8 +123,15 @@ Future<DropResult> dropVerified(
     }
   }
 
-  // The publication's identity when it was last confirmed (stamped only).
+  // The publication's identity when it was last confirmed (stamped only);
+  // [noStampsHere] when the bytes alone confirmed it.
   Object? published;
+  // The aside is on the publication's volume: a stamp for one of them and
+  // [noStampsHere] for the other can't both be right.
+  bool contradicts(Object? publicationStamp, Object? asideStamp) =>
+      publicationStamp != null &&
+      asideStamp != null &&
+      (publicationStamp == noStampsHere) != (asideStamp == noStampsHere);
   bool? held() {
     if (publicationHolds == null) return null;
     try {
@@ -118,6 +141,7 @@ Future<DropResult> dropVerified(
       if (!publicationHolds()) return false;
       final after = stamp(publicationPath);
       if (after == null || after != before) return false;
+      if (contradicts(before, stamp(aside.path)) || contradicts(before, stamp(dropPath))) return false;
       published = before;
       return true;
     } on Object {
@@ -202,6 +226,7 @@ Future<DropResult> dropVerified(
       asked = true;
       // 2. The drop: its stamp, its final read, then the redundancy check.
       final Object? dropStamp = stamped ? stamp(drop.path) : null;
+      if (contradicts(published, dropStamp)) publication = false;
       try {
         keep = !matchesSync(drop);
       } on FileSystemException {
@@ -217,12 +242,13 @@ Future<DropResult> dropVerified(
       verified = !keep;
       // 3. Both identities once more, right before the unlink.
       if (stamped) {
+        final dropNow = stamp(drop.path);
         if (publication == true &&
             publicationPath != null &&
-            stamp(publicationPath) != published) {
+            (stamp(publicationPath) != published || contradicts(published, dropNow))) {
           publication = false;
         }
-        if (!keep && stamp(drop.path) != dropStamp) {
+        if (!keep && dropNow != dropStamp) {
           keep = true;
           verified = false;
         }
