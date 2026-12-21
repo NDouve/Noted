@@ -38,8 +38,8 @@ enum PageReplace {
 
   /// The new text was published, but the page's path could not be confirmed
   /// to hold exactly it when the aside was about to be dropped (R-2; discovery
-  /// R-1, R-7): replaced again, unreadable, its identity changed or not
-  /// available. The aside stays for Noted. The write may have landed: it is
+  /// R-1, R-7): replaced again, unreadable, its identity changed or in
+  /// doubt. The aside stays for Noted. The write may have landed: it is
   /// neither counted as landed nor retried.
   unconfirmed,
 }
@@ -94,7 +94,8 @@ final class ClosedWriter {
   Future<void> Function(String path)? afterFinalRead;
 
   /// A test seam: stands in for `publicationStamp`, the published page's
-  /// identity around its final read (null: the identity is not available).
+  /// identity around its final read (a stamp, `noStampsHere` where the volume
+  /// gives none, or null for doubt).
   Object? Function(String path)? stampOf;
 
   /// The waits between the tries of the move aside while another process holds
@@ -336,7 +337,8 @@ final class ClosedWriter {
                 },
           publicationHolds: stillPublished,
           // Discovery R-1: the same file identity before and after that read
-          // and at the unlink; none available keeps the aside.
+          // and at the unlink. Doubt keeps the aside; on a volume with no
+          // identities the bytes decide.
           publicationPath: path,
           stampOf: stampOf ?? publicationStamp,
         );
@@ -344,9 +346,9 @@ final class ClosedWriter {
         // counted as landed nor as not landed.
         if (dropped.publicationHeld == false) return PageReplace.unconfirmed;
       } on Object {
-        // Published; the aside stays as a conflict copy. Done only if the
-        // publication is still there.
-        return stillPublished() ? PageReplace.done : PageReplace.unconfirmed;
+        // Published; the aside stays as a conflict copy. Its bytes alone don't
+        // confirm the publication.
+        return PageReplace.unconfirmed;
       }
       return PageReplace.done;
     } on Object {
@@ -486,7 +488,8 @@ final class ClosedWriter {
   /// (task 8): read directly, synchronously, outside any lock or coordination;
   /// a lock, a missing file or any error is false (it fails closed). The read
   /// is bracketed by the file's identity (verification R-1): a file replaced
-  /// while it was read, or no identity, is false.
+  /// while it was read, or an identity in doubt, is false. On a volume that
+  /// gives no identity, both times, the bytes decide.
   static bool archiveHoldsFileSync(
     String path, {
     required String pageId,

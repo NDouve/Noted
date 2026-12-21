@@ -11,8 +11,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart' show conflictCopyOriginalNames, sweepAsideFiles;
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugResetDataless;
-import 'package:noted_core/src/storage/drop_verified.dart' show verifiedSuffix;
-import 'package:noted_core/src/storage/exclusive_publish.dart' show publicationStamp, publishExclusive;
+import 'package:noted_core/src/storage/drop_verified.dart' show noStampsHere, verifiedSuffix;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError, publicationStamp, publishExclusive;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'ai_test.dart' show FakeNoted;
@@ -895,6 +895,49 @@ void main() {
     expect([for (final e in rows) e.state], [AiEntryState.started], reason: 'never counted as landed');
   });
 
+  // The page's volume answers "no file ids" (87) or fails (5), and the page is
+  // left as published or changed during the cleanup.
+  for (final (name, error, rival, lands) in <(String, int, bool, bool)>[
+    ('no file stamps, the page as published: saved, no conflict copy', 87, false, true),
+    ('no file stamps, other bytes at the page: busy, never landed', 87, true, false),
+    ('the identity in doubt, the page as published: busy, never landed', 5, false, false),
+  ]) {
+    test(name, () async {
+      writeStore(data, [writer()], allowClosed());
+      final path = aiOpenPath();
+      final before = File(path).readAsStringSync();
+      debugFileIdError = error;
+      addTearDown(() => debugFileIdError = null);
+      final access = ClosedAccess(data, app: 'Test App');
+      if (rival) access.beforeAsideDelete = (_) async => File(path).writeAsStringSync('$before ');
+      final r = await access.write(
+        token: token(idWriter),
+        boxId: 'aiA',
+        mode: AiLinkMode.append,
+        content: 'wombat entry',
+        entryId: 'e1',
+      );
+      final kept = [
+        for (final f in File(path).parent.listSync())
+          if (f.path.contains('${Ids.aiOpen}-NOTED-MCP-')) File(f.path).readAsStringSync(),
+      ];
+      final rows = parseAiEntryRows(File('${data.path}/$aiMcpLogFileName').readAsStringSync()).where((e) => e.entry == 'e1');
+      final saved = readLog(data).where((l) => l.op != aiEntryLogOp && l.result == aiMcpResultOk);
+      if (lands) {
+        expect(r.response, isNot(isA<AiLinkError>()));
+        expect(File(path).readAsStringSync(), contains('wombat entry'));
+        expect(kept, isEmpty);
+        expect([for (final e in rows) e.state], [AiEntryState.started, AiEntryState.landed]);
+        expect(saved, hasLength(1));
+      } else {
+        expect(r.response, isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.busy));
+        expect(kept, [before], reason: 'the old bytes stay beside the page');
+        expect([for (final e in rows) e.state], [AiEntryState.started]);
+        expect(saved, isEmpty);
+      }
+    });
+  }
+
   // Discovery R-7: a publication that can't be confirmed may have landed. The
   // answer says so, nothing counts it as landed, and nothing retries it.
   for (final entry in [null, 'e7']) {
@@ -1406,6 +1449,30 @@ void main() {
         expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
         expect(f.readAsStringSync(), 'new');
         expect(verified(), hasLength(1));
+        expect(verifiedText(verified().single), 'old');
+      });
+
+      test('no file stamps, the page as published: done, the aside goes', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        w.stampOf = (_) => noStampsHere;
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.done);
+        expect(names(), ['p.canvas']);
+      });
+
+      test('no file stamps, other bytes at the page: unconfirmed, the aside stays', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        w.stampOf = (_) => noStampsHere;
+        w.beforeAsideDelete = (_) async => f.writeAsStringSync('newer');
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+        expect(verifiedText(verified().single), 'old');
+      });
+
+      test('no file stamps once, then a stamp: unconfirmed, the aside stays', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        var calls = 0;
+        w.stampOf = (p) => p == f.path && ++calls > 1 ? publicationStamp(p) : noStampsHere;
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+        expect(calls, greaterThan(1));
         expect(verifiedText(verified().single), 'old');
       });
 

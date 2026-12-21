@@ -8,6 +8,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/src/storage/drop_verified.dart' show noStampsHere;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'closed_test.dart' show token;
@@ -470,6 +472,32 @@ void main() {
       expect(kept, hasLength(1), reason: 'the old live bytes stay as a conflict copy');
       final keptBox = readPage(File(kept.single).readAsStringSync()).node(_log)! as BoxRecord;
       expect(texts(keptBox), ['one', 'two', 'three']);
+    });
+
+    test('a volume with no file stamps: the rollover lands and leaves no conflict copy', () async {
+      debugFileIdError = 87;
+      addTearDown(() => debugFileIdError = null);
+      final out = await roll();
+      expect(out.isError, isFalse, reason: out.text);
+      expect(texts(liveBox()), ['']);
+      expect(copies(), hasLength(1));
+      expect(strays(livePage), isEmpty);
+      expect(strays(archivePage), isEmpty);
+    });
+
+    test('the archive\'s identity in doubt at the drop: the set-aside is kept', () async {
+      addTearDown(() => debugFileIdError = null);
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'live-writer') return;
+          // The live page's own answers stay clear; only the archive's fail.
+          w.stampOf = (_) => noStampsHere;
+          w.afterFinalRead = (_) async => debugFileIdError = 5;
+        },
+      );
+      expect(debugFileIdError, 5);
+      expect(out.isError, isFalse, reason: out.text);
+      expect(strays(livePage), hasLength(1));
     });
 
     test('2d:after a race and a crash every removed entry is in a file on disk', () async {
