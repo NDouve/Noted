@@ -4856,23 +4856,31 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // hold its identity right now: checked without an await (a conversion
   // commits in the same synchronous block). Every file is hashed afresh,
   // whether or not it has a stamp; a stamp taken before the hash that differs
-  // afterwards (the file changed while it was read) fails it too. A folder
-  // that is not a downloaded plain folder fails every name.
+  // afterwards (the file changed while it was read) fails it too, and a file
+  // with no stamp before and after (a platform or file system that gives none)
+  // is hashed once more at the sweep: a null stamp proves nothing (discovery
+  // R-2). A folder that is not a downloaded plain folder, at the start or after
+  // the sweep, fails every name. An identity over [embedLimitBytes] fails (no
+  // embedded copy is that large). Bound: the names are distinct, each file is
+  // read at most twice, and only after its length matched (copyHeldSync), so
+  // at most 2 x N x 5 MiB per call for N names. The race with another process
+  // after the last read stays open: no storage transaction closes it.
   static Set<String> _failedAttachmentDestinations(String folder, Map<String, ContentIdentity> expected) {
-    bool folderHeld;
-    try {
-      folderHeld =
-          FileSystemEntity.typeSync(folder, followLinks: false) == FileSystemEntityType.directory &&
-          !_isPlaceholder(folder);
-    } on Object {
-      folderHeld = false;
+    bool folderHeld() {
+      try {
+        return FileSystemEntity.typeSync(folder, followLinks: false) == FileSystemEntityType.directory &&
+            !_isPlaceholder(folder);
+      } on Object {
+        return false;
+      }
     }
-    if (!folderHeld) return expected.keys.toSet();
+
+    if (!folderHeld()) return expected.keys.toSet();
     final failed = <String>{};
     final stamps = <String, FileStamp?>{};
     for (final e in expected.entries) {
       final name = e.key;
-      if (!isAttachmentFileName(name)) {
+      if (!isAttachmentFileName(name) || e.value.length > embedLimitBytes) {
         failed.add(name);
         continue;
       }
@@ -4881,10 +4889,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (copyHeldSync(path, e.value, isPlaceholder: _isPlaceholder) != CopyHeld.held) failed.add(name);
     }
     attachmentBeforeSweepForTest?.call();
-    // The stamp sweep: a file replaced while the others were read fails.
+    // The final sweep: a file replaced while the others were read fails, and
+    // one without a stamp is read again.
     for (final e in stamps.entries) {
-      if (fileStamp('$folder${Platform.pathSeparator}${e.key}') != e.value) failed.add(e.key);
+      if (failed.contains(e.key)) continue;
+      final path = '$folder${Platform.pathSeparator}${e.key}';
+      final now = fileStamp(path);
+      if (now != e.value) {
+        failed.add(e.key);
+      } else if (now == null && copyHeldSync(path, expected[e.key]!, isPlaceholder: _isPlaceholder) != CopyHeld.held) {
+        failed.add(e.key);
+      }
     }
+    if (!folderHeld()) return expected.keys.toSet();
     return failed;
   }
 

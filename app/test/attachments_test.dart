@@ -330,6 +330,7 @@ void main() {
       attachmentBeforeCreateHook = null;
       noFileStampsForTest = false;
       Notebook.placeholderMarksForTest = {};
+      Notebook.attachmentBeforeSweepForTest = null;
     });
 
     Future<void> attachBytes(Notebook nb, String name, Uint8List b) async {
@@ -427,6 +428,24 @@ void main() {
       expect(r.changed + r.failed, 2);
       await noLostCopy(a);
       expect(foreignKept(a), isTrue);
+    });
+
+    test('without file stamps, the first file removed at the final sweep (discovery R-2): its box stays embedded', () async {
+      noFileStampsForTest = true;
+      final (nb, a) = await twoEmbedded();
+      var sweeps = 0;
+      Notebook.attachmentBeforeSweepForTest = () {
+        // The second check is the last one before the commit: both files were
+        // hashed whole, then sync removes the first.
+        if (++sweeps == 2) asset(pages, a).deleteSync();
+      };
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      await nb.flush();
+      expect(sweeps, greaterThanOrEqualTo(2));
+      expect(r.changed, 1);
+      expect(r.failed, 1);
+      expect(refs(nb).firstWhere((e) => e.hash == hash).bytes, bytes, reason: 'a null stamp never stands for the file');
+      await noLostCopy(a);
     });
 
     test('the first file removed and the retry refused: its box stays embedded', () async {
