@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -12,6 +13,7 @@ import 'attachment_codecs.dart';
 import 'attachment_io.dart';
 import 'attachment_ref.dart';
 import 'edited_copies.dart';
+import 'files_on_page.dart';
 
 /// Ids of the file module's commands.
 abstract final class FileCommands {
@@ -142,6 +144,13 @@ class _FileBoxState extends State<_FileBox> {
   // The attachment [_copies] is about.
   String? _copiesOf;
 
+  // The files on the page, while there are edited copies: one that is there
+  // already was imported.
+  FilesOnPage? _page;
+
+  // Ends the wait for [_page]'s check of new copies.
+  Timer? _wait;
+
   // One look runs at a time; one asked for meanwhile runs after it.
   bool _looking = false, _lookAgain = false;
 
@@ -173,13 +182,46 @@ class _FileBoxState extends State<_FileBox> {
   @override
   void didUpdateWidget(_FileBox old) {
     super.didUpdateWidget(old);
-    if (_sourceKey != _copiesOf || !identical(old.box.attachments, box.attachments)) _look();
+    final page = _page;
+    if (_sourceKey != _copiesOf ||
+        !identical(old.box.attachments, box.attachments) ||
+        (page != null && !page.isFor(_canvas?.controller, box.attachments))) {
+      _look();
+    }
   }
 
   @override
   void dispose() {
     _lifecycle.dispose();
+    _wait?.cancel();
+    _page?.leave(this);
     super.dispose();
+  }
+
+  // Asks the page's files about the edited copies in [found], and gives them a
+  // moment to answer so an imported copy doesn't show in passing. An answer
+  // that takes longer leaves the copy shown.
+  Future<void> _askPage(AttachmentStore store, List<CopyEdit> found) async {
+    final hashes = {
+      for (final e in found)
+        if (e.state == CopyState.edited) ?e.hash,
+    };
+    final c = hashes.isEmpty ? null : _canvas?.controller;
+    final files = c == null ? null : FilesOnPage.of(c, store);
+    if (!identical(files, _page)) {
+      _page?.leave(this);
+      _page = files;
+    }
+    if (files == null) return;
+    final done = Completer<void>();
+    void end() {
+      if (!done.isCompleted) done.complete();
+    }
+
+    _wait = Timer(const Duration(seconds: 1), end);
+    unawaited(files.watch(this, hashes).whenComplete(end));
+    await done.future;
+    _wait?.cancel();
   }
 
   // Looks at the working copies and shows what they hold.
@@ -198,13 +240,19 @@ class _FileBoxState extends State<_FileBox> {
           _copiesOf = key;
         }
         final s = _source;
-        if (s == null) return;
+        if (s == null) {
+          _page?.leave(this);
+          _page = null;
+          return;
+        }
         List<CopyEdit> found;
         try {
           found = await s.$1.copies(s.$2);
         } on FileSystemException {
           found = const [CopyEdit(id: '', state: CopyState.busy)];
         }
+        if (!mounted) return;
+        await _askPage(s.$1, found);
         if (!mounted) return;
         // An answer about an attachment the box no longer has is dropped.
         if (_sourceKey == key && !_lookAgain) setState(() => _copies = found);
@@ -220,12 +268,11 @@ class _FileBoxState extends State<_FileBox> {
       for (final e in _copies ?? const <CopyEdit>[])
         if (e.state == CopyState.edited) e,
     ];
-    final c = edits.isEmpty ? null : _canvas?.controller;
-    if (c == null) return edits;
-    final onPage = fileBoxHashes(c);
+    final page = _page;
+    if (page == null) return edits;
     return [
       for (final e in edits)
-        if (!onPage.contains(e.hash)) e,
+        if (!page.holds(e.hash, except: box.boxId)) e,
     ];
   }
 

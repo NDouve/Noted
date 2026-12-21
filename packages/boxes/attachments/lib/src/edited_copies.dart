@@ -29,11 +29,12 @@ const String importCopyFailedNotice =
     'The edited copy could not be stored on this page. It was kept.';
 
 /// What a working copy is made from for [ref] in box [boxId]; null for a file
-/// that can't be opened (its data is damaged, or a name or hash is not one).
+/// that can't be opened (its data is damaged, or a name or hash is not one or
+/// not the box's).
 CopySource? copySourceOf(AttachmentRef ref, String boxId) {
   final file = ref.file;
   if (ref.isDamaged || !isContentHash(ref.hash)) return null;
-  if (!ref.isEmbedded && (file == null || !isAttachmentFileName(file))) return null;
+  if (!ref.isEmbedded && (file == null || !isAttachmentFileName(file) || namedByOtherHash(ref))) return null;
   return CopySource(
     boxId: boxId,
     name: ref.name,
