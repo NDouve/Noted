@@ -760,6 +760,35 @@ void main() {
       expect(readLog(data).single.result, 'not_writable');
     });
 
+    test('an append to a box whose children is not a list is refused and the file is unchanged (R-3)', () async {
+      writeStore(data, [writer()], allowClosed());
+      final path = aiOpenPath();
+      final p = readPage(File(path).readAsStringSync());
+      final b = p.node('aiA')! as BoxRecord;
+      final damaged = {
+        'document': {
+          'type': 'page',
+          'children': {
+            'type': 'paragraph',
+            'data': {
+              'delta': [
+                {'insert': 'recover me'},
+              ],
+            },
+          },
+        },
+      };
+      File(path).writeAsStringSync(
+        writePage(p.replaceNode(b.withContent(data: RawJson.encode(damaged), dataVersion: 1, snapshotText: 'recover me', newRev: 'r-damaged'))),
+      );
+      final before = File(path).readAsStringSync();
+      final out = await toolbox().writeBox(boxId: 'aiA', code: token(idWriter), mode: 'append', content: 'must not land');
+      expect(out.isError, isTrue);
+      await expectNothingChanged(path, before);
+      expect(File(path).readAsStringSync(), contains('recover me'));
+      expect(readLog(data).single.result, 'not_writable');
+    });
+
     test('a page moved under a parent that disallows AI boxes between the load and the read is looked at again and refused', () async {
       writeStore(data, [writer()], allowClosed());
       final path = aiOpenPath();

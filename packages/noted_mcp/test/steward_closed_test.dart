@@ -293,6 +293,32 @@ void main() {
     expect(jsonEncode(children), jsonEncode([...before, ...markdownToNoteBlocks('more')]));
   });
 
+  test('a closed append to a note whose children is not a list is refused and the file is unchanged (R-3)', () async {
+    install();
+    approve();
+    final boxId = json(await call('create_box', {'page_id': Ids.binderPriv, 'content': '# Plan'}))['box']! as String;
+    final page = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+    final box = page.node(boxId)! as BoxRecord;
+    final d = (box.data!.decode()! as Map).cast<String, Object?>();
+    final doc = Map<String, Object?>.from(d['document']! as Map);
+    doc['children'] = {
+      'type': 'paragraph',
+      'data': {
+        'delta': [
+          {'insert': 'recover me'},
+        ],
+      },
+    };
+    File(pagePath(Ids.binderPriv)).writeAsStringSync(
+      writePage(page.replaceNode(box.withContent(data: RawJson.encode({...d, 'document': doc}), dataVersion: 1, snapshotText: 'recover me', newRev: 'r-damaged'))),
+    );
+    final before = File(pagePath(Ids.binderPriv)).readAsStringSync();
+    final out = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': boxId, 'content': 'more', 'mode': 'append'});
+    expect(out.isError, isTrue);
+    expect(File(pagePath(Ids.binderPriv)).readAsStringSync(), before);
+    expect(before, contains('recover me'));
+  });
+
   test('edit_box can\'t replace or append to a box it doesn\'t own (B9), nor reach a Guarded page', () async {
     install();
     approve();
