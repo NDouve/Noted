@@ -19,6 +19,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/scripted_coordinator.dart';
 import 'support/notebook_folder.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied;
+import 'support/io_trace.dart' show IoTrace, TracingFile;
 
 /// A store whose page [failId] can't be written (and from then on its folder is
 /// [unwritable]), so Undo of that page fails.
@@ -448,6 +449,26 @@ void main() {
       await noLostCopy(a);
     });
 
+    test('the first file replaced by a larger one between its length check and its read (verification R-6): it is read no further than its length plus one byte, and its box stays embedded', () async {
+      noFileStampsForTest = true;
+      final (nb, a) = await twoEmbedded();
+      final io = _GrowOnOpen('$hash.txt', [...bytes, ...List<int>.filled(1 << 20, 0x41)]);
+      var sweeps = 0;
+      Notebook.attachmentBeforeSweepForTest = () {
+        // At the last check, the sweep reads the stampless first file again:
+        // its length still matches, then sync replaces it before the open.
+        if (++sweeps == 2) io.armed = true;
+      };
+      final r = await IOOverrides.runWithIOOverrides(() => nb.convertAttachments(a, AttachmentStorage.folder), io);
+      await nb.flush();
+      expect(io.grown, isTrue, reason: 'the file was replaced after its length check');
+      expect(io.read, lessThanOrEqualTo(bytes.length + 1), reason: 'the read stops at the expected length plus one byte');
+      expect(r.changed, 1);
+      expect(r.failed, 1);
+      expect(refs(nb).firstWhere((e) => e.hash == hash).bytes, bytes, reason: 'a larger file never stands for the copy');
+      await noLostCopy(a);
+    });
+
     test('the first file removed and the retry refused: its box stays embedded', () async {
       final (nb, a) = await twoEmbedded();
       duringSecondPublish((first) async {
@@ -656,8 +677,24 @@ void main() {
       opened.remove(nb);
       nb.dispose();
       final back = await noLostCopy(a);
-      expect(boxIds(opened.last), ids, reason: 'the replay restored both boxes');
+      final fresh = opened.last;
+      await fresh.flush();
+      expect(boxIds(fresh), ids, reason: 'the replay restored both boxes');
       expect(back.where((e) => e.isEmbedded), isEmpty, reason: 'the replay restored the converted form');
+      // Verification R-5: a recovery preview shows the same boxes; only the
+      // saved page, an editable open and a retired entry show the replay landed.
+      expect(fresh.readOnlyReason, isNull, reason: 'the page is open for editing, not a recovery preview');
+      expect(fresh.current!.readOnly, isFalse);
+      final saved = readPage(File('${pages.path}/$a.canvas').readAsStringSync());
+      final savedBoxes = saved.nodes.whereType<BoxRecord>().toList();
+      expect([for (final b in savedBoxes) b.id]..sort(), ids, reason: 'the saved page holds both converted boxes');
+      for (final b in savedBoxes) {
+        final ref = ((fresh.current!.modules.codecs.resolve(b) as LiveBox).data as FileData).ref;
+        expect(ref.isEmbedded, isFalse, reason: 'the saved "${ref.name}" names its folder file');
+        expect(ref.file, '${ref.hash}.txt');
+        expect(contentHash(File('${assets(pages, a).path}/${ref.file}').readAsBytesSync()), ref.hash);
+      }
+      expect(entries().where((e) => !setupEntries.contains(e)), isEmpty, reason: 'the replayed recovery entry was retired');
     });
   });
 
@@ -2053,4 +2090,68 @@ void main() {
       expect(said, contains("attachments folder wasn't available"));
     });
   });
+}
+
+base class _Plain extends IOOverrides {}
+
+// Once [armed], replaces the file named [name] by [larger] at its next open
+// (after its length was checked) and counts the bytes read from that open.
+base class _GrowOnOpen extends IOOverrides {
+  _GrowOnOpen(this.name, this.larger);
+  final String name;
+  final List<int> larger;
+  bool armed = false;
+  bool grown = false;
+  int read = 0;
+
+  static final IOOverrides _plain = _Plain();
+
+  @override
+  File createFile(String path) {
+    final f = IOOverrides.runWithIOOverrides(() => File(path), _plain);
+    if (!armed || grown || !path.endsWith(name) || !path.contains('.assets')) return f;
+    return _GrowingFile(f, this);
+  }
+}
+
+class _GrowingFile extends TracingFile {
+  _GrowingFile(this._real, this._io) : super(_real, IoTrace());
+  final File _real;
+  final _GrowOnOpen _io;
+
+  @override
+  RandomAccessFile openSync({FileMode mode = FileMode.read}) {
+    if (mode == FileMode.read && !_io.grown) {
+      _io.grown = true;
+      _real.writeAsBytesSync(_io.larger, flush: true);
+      return _CountingFile(_real.openSync(), (n) => _io.read += n);
+    }
+    return super.openSync(mode: mode);
+  }
+}
+
+class _CountingFile implements RandomAccessFile {
+  _CountingFile(this._f, this._count);
+  final RandomAccessFile _f;
+  final void Function(int) _count;
+
+  @override
+  int readIntoSync(List<int> buffer, [int start = 0, int? end]) {
+    final n = _f.readIntoSync(buffer, start, end);
+    _count(n);
+    return n;
+  }
+
+  @override
+  Uint8List readSync(int count) {
+    final b = _f.readSync(count);
+    _count(b.length);
+    return b;
+  }
+
+  @override
+  void closeSync() => _f.closeSync();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
 }

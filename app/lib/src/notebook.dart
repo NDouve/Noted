@@ -4862,8 +4862,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // R-2). A folder that is not a downloaded plain folder, at the start or after
   // the sweep, fails every name. An identity over [embedLimitBytes] fails (no
   // embedded copy is that large). Bound: the names are distinct, each file is
-  // read at most twice, and only after its length matched (copyHeldSync), so
-  // at most 2 x N x 5 MiB per call for N names. The race with another process
+  // read at most twice, and each read stops at its expected length plus one
+  // byte ([_attachmentHeldSync]; a file replaced by a larger one after its
+  // length was checked fails without being read whole), so at most
+  // 2 x N x (5 MiB + 1) per call for N names. The race with another process
   // after the last read stays open: no storage transaction closes it.
   static Set<String> _failedAttachmentDestinations(String folder, Map<String, ContentIdentity> expected) {
     bool folderHeld() {
@@ -4886,7 +4888,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       final path = '$folder${Platform.pathSeparator}$name';
       stamps[name] = fileStamp(path);
-      if (copyHeldSync(path, e.value, isPlaceholder: _isPlaceholder) != CopyHeld.held) failed.add(name);
+      if (!_attachmentHeldSync(path, e.value)) failed.add(name);
     }
     attachmentBeforeSweepForTest?.call();
     // The final sweep: a file replaced while the others were read fails, and
@@ -4897,12 +4899,47 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final now = fileStamp(path);
       if (now != e.value) {
         failed.add(e.key);
-      } else if (now == null && copyHeldSync(path, expected[e.key]!, isPlaceholder: _isPlaceholder) != CopyHeld.held) {
+      } else if (now == null && !_attachmentHeldSync(path, expected[e.key]!)) {
         failed.add(e.key);
       }
     }
     if (!folderHeld()) return expected.keys.toSet();
     return failed;
+  }
+
+  // Whether the file at [path] holds [identity] right now, as copyHeldSync
+  // checks it (no placeholder, a plain file, the length), but read at most to
+  // the expected length plus one byte: a larger file fails without being read
+  // whole on this isolate (verification R-6). Only for identities within
+  // [embedLimitBytes], whose bytes fit in memory. Never throws.
+  static bool _attachmentHeldSync(String path, ContentIdentity identity) {
+    try {
+      if (_isPlaceholder(path)) return false;
+      if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return false;
+      if (File(path).lengthSync() != identity.length) return false;
+      final file = switch (openStoredFileSync(path)) {
+        StoredOpened(:final value) => value,
+        StoredRefused() => null,
+      };
+      if (file == null) return false;
+      final read = BytesBuilder(copy: false);
+      try {
+        final max = identity.length + 1;
+        final buffer = Uint8List(64 * 1024);
+        while (read.length < max) {
+          final want = max - read.length;
+          final n = file.readIntoSync(buffer, 0, want < buffer.length ? want : buffer.length);
+          if (n <= 0) break;
+          read.add(Uint8List.fromList(Uint8List.sublistView(buffer, 0, n)));
+        }
+      } finally {
+        file.closeSync();
+      }
+      if (read.length != identity.length) return false;
+      return ContentIdentity.ofBytes(read.takeBytes()) == identity;
+    } on Object {
+      return false;
+    }
   }
 
   Directory _assetsDir(String loc, String id) =>
