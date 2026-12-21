@@ -2,12 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'attachment_codecs.dart';
 import 'attachment_io.dart';
+import 'attachment_ref.dart';
+import 'edited_copies.dart';
+import 'files_on_page.dart';
 
 /// Ids of the file module's commands.
 abstract final class FileCommands {
@@ -132,16 +138,227 @@ class _FileBox extends StatefulWidget {
 class _FileBoxState extends State<_FileBox> {
   BoxContext<FileData?> get box => widget.box;
 
+  // What the working copies held at the last look; null before the first one.
+  List<CopyEdit>? _copies;
+
+  // The attachment [_copies] is about.
+  String? _copiesOf;
+
+  // The files on the page, while there are edited copies: one that is there
+  // already was imported.
+  FilesOnPage? _page;
+
+  // Ends the wait for [_page]'s check of new copies.
+  Timer? _wait;
+
+  // One look runs at a time; one asked for meanwhile runs after it.
+  bool _looking = false, _lookAgain = false;
+
+  // The other app may have saved while this one was in the background.
+  late final AppLifecycleListener _lifecycle = AppLifecycleListener(onResume: _look);
+
+  PageCanvasState? get _canvas => context.findAncestorStateOfType<PageCanvasState>();
+
+  // The store and source of this box's working copies, or null when it has
+  // none (a store without them, an unusable file, a box drawn for an export).
+  (WorkingCopyStore, CopySource)? get _source {
+    final store = box.attachments;
+    final ref = box.data?.ref;
+    if (store is! WorkingCopyStore || ref == null || box.offscreen) return null;
+    final source = copySourceOf(ref, box.boxId);
+    return source == null ? null : (store, source);
+  }
+
+  // Not the name: a rename keeps the copies.
+  String? get _sourceKey => _source?.$2.hash;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle;
+    _look();
+  }
+
+  @override
+  void didUpdateWidget(_FileBox old) {
+    super.didUpdateWidget(old);
+    final page = _page;
+    if (_sourceKey != _copiesOf ||
+        !identical(old.box.attachments, box.attachments) ||
+        (page != null && !page.isFor(_canvas?.controller, box.attachments))) {
+      _look();
+    }
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _wait?.cancel();
+    _page?.leave(this);
+    super.dispose();
+  }
+
+  // Asks the page's files about the edited copies in [found], and gives them a
+  // moment to answer so an imported copy doesn't show in passing. An answer
+  // that takes longer leaves the copy shown.
+  Future<void> _askPage(AttachmentStore store, List<CopyEdit> found) async {
+    final hashes = {
+      for (final e in found)
+        if (e.state == CopyState.edited) ?e.hash,
+    };
+    final c = hashes.isEmpty ? null : _canvas?.controller;
+    final files = c == null ? null : FilesOnPage.of(c, store);
+    if (!identical(files, _page)) {
+      _page?.leave(this);
+      _page = files;
+    }
+    if (files == null) return;
+    final done = Completer<void>();
+    void end() {
+      if (!done.isCompleted) done.complete();
+    }
+
+    _wait = Timer(const Duration(seconds: 1), end);
+    unawaited(files.watch(this, hashes).whenComplete(end));
+    await done.future;
+    _wait?.cancel();
+  }
+
+  // Looks at the working copies and shows what they hold.
+  Future<void> _look() async {
+    if (_looking) {
+      _lookAgain = true;
+      return;
+    }
+    _looking = true;
+    try {
+      do {
+        _lookAgain = false;
+        final key = _sourceKey;
+        if (key != _copiesOf) {
+          _copies = null;
+          _copiesOf = key;
+        }
+        final s = _source;
+        if (s == null) {
+          _page?.leave(this);
+          _page = null;
+          return;
+        }
+        List<CopyEdit> found;
+        try {
+          found = await s.$1.copies(s.$2);
+        } on FileSystemException {
+          found = const [CopyEdit(id: '', state: CopyState.busy)];
+        }
+        if (!mounted) return;
+        await _askPage(s.$1, found);
+        if (!mounted) return;
+        // An answer about an attachment the box no longer has is dropped.
+        if (_sourceKey == key && !_lookAgain) setState(() => _copies = found);
+      } while (_lookAgain || _sourceKey != _copiesOf);
+    } finally {
+      _looking = false;
+    }
+  }
+
+  // The edited copies that are not a file on this page yet.
+  List<CopyEdit> _edits() {
+    final edits = [
+      for (final e in _copies ?? const <CopyEdit>[])
+        if (e.state == CopyState.edited) e,
+    ];
+    final page = _page;
+    if (page == null) return edits;
+    return [
+      for (final e in edits)
+        if (!page.holds(e.hash, except: box.boxId)) e,
+    ];
+  }
+
+  Future<void> _showEdits() async {
+    final s = _source;
+    final canvas = _canvas;
+    final edits = _edits();
+    final ref = box.data?.ref;
+    if (s == null || ref == null || edits.isEmpty) return;
+    // Before the list opens: the box may be another one when it closes.
+    final from = canvas == null ? null : EditImport.capture(canvas, s.$1, s.$2, ref);
+    final edit = await showEditedCopies(
+      context,
+      name: s.$2.name,
+      edits: edits,
+      canImport: from != null,
+    );
+    if (edit == null || from == null) return;
+    await importEditedCopy(from, edit);
+    if (mounted) await _look();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final store = box.attachments;
-    final changes = store?.changes;
-    return changes == null
+    final changes = box.attachments?.changes;
+    final page = _page;
+    return changes == null && page == null
         ? _content(context)
         : ListenableBuilder(
-            listenable: changes,
+            listenable: Listenable.merge([changes, page]),
             builder: (c, _) => _content(c),
           );
+  }
+
+  // The line under the name: the size, or what is known of the working copies.
+  Widget _line(BuildContext context, AttachmentRef ref, {required bool missing, required AttachmentDownload download}) {
+    final store = box.attachments;
+    final here = !missing && download == AttachmentDownload.onDevice;
+    final edits = _edits();
+    final copies = _copies ?? const <CopyEdit>[];
+    bool any(CopyState s) => copies.any((e) => e.state == s);
+    final checking = here && edits.isEmpty && any(CopyState.busy);
+    final gone = here && edits.isEmpty && !checking && any(CopyState.missing) && !any(CopyState.unchanged);
+    final quiet = NotedTypography.of(context).small.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
+    return Row(
+      children: [
+        if (checking || gone)
+          Flexible(
+            child: Text(
+              checking ? 'Checking copy…' : 'Copy missing',
+              key: ValueKey(checking ? 'checking-copy' : 'copy-missing'),
+              overflow: TextOverflow.ellipsis,
+              style: quiet,
+            ),
+          )
+        else if (!here || edits.isEmpty)
+          Flexible(
+            child: _sizeLine(
+              context,
+              missing: missing,
+              download: download,
+              size: ref.size,
+              error: store is DownloadingAttachmentStore && ref.file != null ? store.downloadError(ref.file!) : null,
+            ),
+          ),
+        if (checking || gone)
+          FileLineButton(key: const ValueKey('copy-retry'), label: 'Retry', onPressed: _look),
+        if (download != AttachmentDownload.onDevice && store is DownloadingAttachmentStore && ref.file != null)
+          DownloadRetry(store: store, fileName: ref.file!),
+        if (edits.isNotEmpty)
+          // Keyed: a press that rebuilds the line (a file found missing) still counts.
+          Flexible(
+            key: const ValueKey('edited-copies-place'),
+            // Its text, not its edge, lines up with the name.
+            child: Transform.translate(
+              offset: Offset(-NotedMetrics.of(context).space2, 0),
+              child: FileLineButton(
+                key: const ValueKey('edited-copies'),
+                label: editedCopiesLabel(edits.length),
+                short: editedCopiesShortLabel(edits.length),
+                onPressed: _showEdits,
+              ),
+            ),
+          ),
+      ],
+    );
   }
 
   // The line under the name: the size, or why there is none yet.
@@ -187,13 +404,17 @@ class _FileBoxState extends State<_FileBox> {
     // A name that is not an attachment name never finds a file: say so, and
     // offer nothing to open.
     if (attachmentNameInvalid(ref)) {
-      return Center(
-        child: Text(
-          'File not found: $label',
-          key: const ValueKey('file-box-not-found'),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: type.small,
+      return Tooltip(
+        message: 'File not found: $label',
+        excludeFromSemantics: true,
+        child: Center(
+          child: Text(
+            'File not found: $label',
+            key: const ValueKey('file-box-not-found'),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: type.small,
+          ),
         ),
       );
     }
@@ -206,7 +427,9 @@ class _FileBoxState extends State<_FileBox> {
         store.notify(downloadingOpenNotice);
         return;
       }
-      if (missing) return;
+      final copySource = _source;
+      // A working-copy store also finds a kept copy, so it is asked.
+      if (missing && copySource == null) return;
       // A file the system would run is opened only after the user says so;
       // asked first, so nothing can change between the check and the open.
       if (needsOpenConfirmation(displayName: ref.name, storedName: ref.file)) {
@@ -214,7 +437,15 @@ class _FileBoxState extends State<_FileBox> {
         if (!await confirmOpenRunnable(context, ref.name, storedName: ref.file)) return;
       }
       // Verified next: a damaged file is not handed to another program.
-      if (await verifyAttachment(ref, store) != AttachmentState.ok) return;
+      final state = await verifyAttachment(ref, store);
+      if (copySource != null) {
+        // Whatever the check found, or set aside: a verified kept copy may be
+        // all there is. The store opens it, or says why not.
+        await copySource.$1.openCopy(copySource.$2);
+        if (mounted) await _look();
+        return;
+      }
+      if (state != AttachmentState.ok) return;
       await store.open(
         ref.name,
         fileName: ref.isEmbedded ? null : ref.file,
@@ -262,25 +493,7 @@ class _FileBoxState extends State<_FileBox> {
                         overflow: TextOverflow.ellipsis,
                         style: type.bodyStrong,
                       ),
-                      Row(
-                        children: [
-                          Flexible(
-                            child: _sizeLine(
-                              context,
-                              missing: missing,
-                              download: download,
-                              size: ref.size,
-                              error: store is DownloadingAttachmentStore && ref.file != null
-                                  ? store.downloadError(ref.file!)
-                                  : null,
-                            ),
-                          ),
-                          if (download != AttachmentDownload.onDevice &&
-                              store is DownloadingAttachmentStore &&
-                              ref.file != null)
-                            DownloadRetry(store: store, fileName: ref.file!),
-                        ],
-                      ),
+                      _line(context, ref, missing: missing, download: download),
                     ],
                   ),
                 ),

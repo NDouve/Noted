@@ -5,6 +5,7 @@
 // ignore_for_file: prefer_initializing_formals
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -12,6 +13,8 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'attachment_copy.dart';
+import 'device_storage.dart';
+import 'working_copies.dart';
 
 /// Asks the user for files (only images when [imagesOnly]).
 typedef FilePicker = Future<List<IncomingFile>> Function({required bool imagesOnly});
@@ -19,13 +22,53 @@ typedef FilePicker = Future<List<IncomingFile>> Function({required bool imagesOn
 /// Opens a file with the system's default app.
 typedef FileOpener = Future<void> Function(File file);
 
+// A damaged copy kept beside its file, and which of the two folders it is in.
+typedef _Aside = ({String? name, bool recovery});
+
 final RegExp _reservedDeviceName = RegExp(r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$', caseSensitive: false);
 
-/// The name of the temporary copy an embedded file is opened from: [name]
-/// with path and reserved characters replaced. A name that would still be a
-/// dot name, a Windows device name (CON, NUL, COM1, ... with or without an
-/// extension), or end in a dot or space falls back to `file.<extension>`.
+// Path and reserved characters, control characters, and those that reorder or
+// hide text.
+final RegExp _unsafeInName = RegExp(r'[\\/:*?"<>|\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069]');
+
+// Longer names could take a working copy's path past what other Windows apps
+// open; the bytes are a file system's limit elsewhere.
+const int _maxOpenName = 90, _maxOpenNameBytes = 200;
+
+/// The name of the working copy a file is opened from: [name] with path,
+/// reserved and control characters replaced, and shortened before its extension
+/// when it is long. A name that would still be a dot name, a Windows device name
+/// (CON, NUL, COM1, ... with or without an extension), or end in a dot or space
+/// falls back to `file.<extension>`.
 String safeOpenFileName(String name) {
+  var safe = name.replaceAll(_unsafeInName, '_');
+  if (safe.length > _maxOpenName || utf8.encode(safe).length > _maxOpenNameBytes) {
+    final ext = normalizedExtension(name);
+    final end = ext.isEmpty ? '' : '.$ext';
+    // Without its own extension the shortened name could end in another one.
+    var base = ext.isEmpty ? safe.replaceAll('.', '_') : safe.substring(0, safe.length - end.length);
+    while (base.length + end.length > _maxOpenName || utf8.encode(base).length + end.length > _maxOpenNameBytes) {
+      base = String.fromCharCodes(base.runes.take(base.runes.length - 1));
+    }
+    safe = '$base$end';
+  }
+  if (safe.isEmpty ||
+      safe == '.' ||
+      safe == '..' ||
+      safe.endsWith('.') ||
+      safe.endsWith(' ') ||
+      _reservedDeviceName.hasMatch(safe)) {
+    final ext = normalizedExtension(name);
+    return ext.isEmpty ? 'file' : 'file.$ext';
+  }
+  return safe;
+}
+
+/// The name an earlier version (before working copies) opened a file from:
+/// that version's rule exactly, so its files are found. Exports build their
+/// names on it too (`safeExportFileName`), so it must not change. A new working
+/// copy gets its name from [safeOpenFileName] instead.
+String legacyOpenFileName(String name) {
   final safe = name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
   if (safe.isEmpty ||
       safe == '.' ||
@@ -42,6 +85,23 @@ String safeOpenFileName(String name) {
 /// The notice shown when a file that is not downloaded yet is opened.
 const String downloadingOpenNotice = "This file is still downloading. Open it again once it's here.";
 
+/// The notice shown when no working copy could be made for another app.
+const String openCopyFailedNotice =
+    "This file can't be opened: a copy for the other app could not be saved on this device.";
+
+/// The notice shown where files can't be handed to another app (yet).
+const String openNotOnDeviceNotice = "Files can't be opened in another app on this device.";
+
+/// The notice shown when the system could not open a working copy.
+const String openLaunchFailedNotice = 'No app opened this file. The file in the page is unchanged.';
+
+/// The notice shown when a file an earlier version opened may hold an edit.
+String legacyOpenNotice(String name, String path) {
+  // All of it, without characters that could reorder it.
+  String shown(String s) => cleanNameForDisplay(s, maxLength: 1 << 20);
+  return 'An earlier edit of "${shown(name)}" may be in "${shown(path)}". Noted left it there.';
+}
+
 /// The notice shown when a file too large to embed goes to the folder.
 const String overLimitNotice =
     'Files over 5 MB are kept in the folder beside the page, not in the page file.';
@@ -53,7 +113,8 @@ const String overLimitNotice =
 /// kept in [recoveryDirectory] instead, under `<page id>.assets/`, and read
 /// from there until the notebook moves it into place with the recovered
 /// page.
-class PageAttachments extends ChangeNotifier implements PageFolderAttachmentStore, DownloadingAttachmentStore {
+class PageAttachments extends ChangeNotifier
+    implements PageFolderAttachmentStore, DownloadingAttachmentStore, WorkingCopyStore {
   PageAttachments({
     required this.pageFolder,
     required this.pageId,
@@ -63,6 +124,7 @@ class PageAttachments extends ChangeNotifier implements PageFolderAttachmentStor
     this.onNotice,
     this.picker,
     this.opener,
+    this.workingCopies,
     bool watch = true,
     this.readOnly = false,
     bool Function()? readOnlyNow,
@@ -136,12 +198,23 @@ class PageAttachments extends ChangeNotifier implements PageFolderAttachmentStor
   final FilePicker? picker;
   final FileOpener? opener;
 
+  /// The copies other apps get (never a stored file). Null: files can't be
+  /// opened.
+  final WorkingCopies? workingCopies;
+
+  // Files of an earlier version already reported while this page is open.
+  final Set<String> _legacyReported = {};
+
   StreamSubscription<FileSystemEvent>? _watcher;
   bool _disposed = false;
 
   // Damaged files already reported while this page is open (by path), so a
   // damaged file whose aside name is taken is said once, not at every read.
   final Set<String> _damagedReported = {};
+
+  // The damaged copy the last check that found a file moved aside, by the name
+  // of that file.
+  final Map<String, _Aside> _setAside = {};
 
   /// The assets folder.
   Directory get folder => Directory('${pageFolder.path}${Platform.pathSeparator}${assetsFolderName(pageId)}');
@@ -154,14 +227,11 @@ class PageAttachments extends ChangeNotifier implements PageFolderAttachmentStor
 
   // Joins [fileName] onto [d]. Callers that take a name from a box check it
   // with [isAttachmentFileName] first; this refuses any other name, so none can
-  // reach a path outside the folder. (The temporary copy of an embedded file
-  // for opening uses [_inTemp].)
+  // reach a path outside the folder.
   File _in(Directory d, String fileName) {
     if (!isAttachmentFileName(fileName)) throw ArgumentError.value(fileName, 'fileName', 'not an attachment name');
     return File('${d.path}${Platform.pathSeparator}$fileName');
   }
-
-  File _inTemp(Directory d, String fileName) => File('${d.path}${Platform.pathSeparator}$fileName');
 
   @override
   AttachmentStorage get storage => _storage();
@@ -598,7 +668,8 @@ class PageAttachments extends ChangeNotifier implements PageFolderAttachmentStor
     // The name was checked above, so it is a hash name.
     final hash = attachmentNameHash(fileName)!;
     VerifiedAttachment? first;
-    for (final d in [folder, if (!pageFolderOnly) ?recoveryFolder]) {
+    _Aside? aside;
+    for (final d in _places(pageFolderOnly: pageFolderOnly)) {
       final f = _in(d, fileName);
       // A file that is not downloaded (or only its `.<name>.icloud` stub) is
       // present, never read and never absent: still syncing, and asked for.
@@ -615,6 +686,7 @@ class PageAttachments extends ChangeNotifier implements PageFolderAttachmentStor
         filesChanged();
       }
       if (type == FileSystemEntityType.notFound) continue;
+      if (aside == null) _setAside.remove(fileName);
       VerifiedAttachment out;
       if (type != FileSystemEntityType.file) {
         // A link or a folder is never trusted (the same rule as in the writer).
@@ -646,7 +718,10 @@ class PageAttachments extends ChangeNotifier implements PageFolderAttachmentStor
               out = const VerifiedAttachment(AttachmentState.damaged);
               break;
             }
-            if (r.leftAt != fileName) filesChanged();
+            if (r.leftAt != fileName) {
+              _setAside[fileName] = aside ??= (name: r.leftAt, recovery: d.path != folder.path);
+              filesChanged();
+            }
             if (r.name == null && r.leftAt == fileName) {
               // The aside name is taken: the damaged file stays, and the verified
               // kept copy (a `.kept-<n>` beside it) is served, said once per open.
@@ -669,6 +744,33 @@ class PageAttachments extends ChangeNotifier implements PageFolderAttachmentStor
     return first ?? const VerifiedAttachment(AttachmentState.syncing);
   }
 
+  // Where a folder file is looked for, in order.
+  List<Directory> _places({bool pageFolderOnly = false}) => [folder, if (!pageFolderOnly) ?recoveryFolder];
+
+  // The `<fileName>.kept-<n>` copies in [d].
+  Stream<File> _keptIn(Directory d, String fileName) async* {
+    await for (final e in d.list(followLinks: false)) {
+      final n = e.path.split(_sep).last;
+      if (e is File && n.startsWith('$fileName$keptMarker') && !n.endsWith('.tmp')) yield e;
+    }
+  }
+
+  // Every file that may hold [fileName]'s bytes, in the order [_checkNow] tries
+  // them. Nothing is read, moved or repaired here.
+  Stream<File> _candidates(String fileName) async* {
+    for (final d in _places()) {
+      final f = _in(d, fileName);
+      final type = FileSystemEntity.typeSync(f.path, followLinks: false);
+      // A stub stands for the file; the check says "not downloaded" before any read.
+      if (type == FileSystemEntityType.file || (type == FileSystemEntityType.notFound && hasStub(f.path))) yield f;
+      try {
+        if (d.existsSync()) yield* _keptIn(d, fileName);
+      } on FileSystemException catch (e) {
+        debugPrint('Looking for a kept copy of $fileName failed: $e');
+      }
+    }
+  }
+
   // A `<fileName>.kept-<n>` copy in [d] that holds [hash] at [size] bytes, with
   // its bytes when asked, or null.
   Future<({String name, Uint8List? bytes})?> _verifiedKept(
@@ -679,11 +781,9 @@ class PageAttachments extends ChangeNotifier implements PageFolderAttachmentStor
     bool keepBytes,
   ) async {
     try {
-      await for (final e in d.list(followLinks: false)) {
-        final n = e.path.split(RegExp(r'[\\/]')).last;
-        if (e is! File || !n.startsWith('$fileName$keptMarker') || n.endsWith('.tmp')) continue;
+      await for (final e in _keptIn(d, fileName)) {
         final c = await checkAttachmentFile(e, hash, size, keepBytes: keepBytes);
-        if (c.state == AttachmentState.ok) return (name: n, bytes: c.bytes);
+        if (c.state == AttachmentState.ok) return (name: e.path.split(_sep).last, bytes: c.bytes);
         if (c.notDownloaded) _meetPath(e.path); // asked for, and not used meanwhile
       }
     } on FileSystemException catch (e) {
@@ -719,7 +819,7 @@ class PageAttachments extends ChangeNotifier implements PageFolderAttachmentStor
   @override
   Future<Uint8List?> read(String fileName) async {
     if (!isAttachmentFileName(fileName)) return null;
-    for (final d in [folder, ?recoveryFolder]) {
+    for (final d in _places()) {
       final f = _in(d, fileName);
       // The routed read: a file that is not downloaded is never read (it would
       // download), and is asked for; a missing or locked file tries the next place.
@@ -748,61 +848,169 @@ class PageAttachments extends ChangeNotifier implements PageFolderAttachmentStor
   @override
   void notify(String message) => onNotice?.call(message);
 
+  /// Opens a working copy that belongs to no box (its edits are not shown). The
+  /// size is not known here; a short file has another hash, so it fails anyway.
   @override
   Future<void> open(String name, {String? fileName, Uint8List? bytes}) async {
-    File? file;
-    if (bytes != null) {
-      // An embedded file: open a temporary copy with its own name.
-      final dir = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}noted-open${Platform.pathSeparator}${contentHash(bytes).substring(0, 16)}');
-      await dir.create(recursive: true);
-      final safe = safeOpenFileName(name);
-      file = _inTemp(dir, safe);
-      // A copy left by an earlier open is reused only if it still holds these
-      // bytes (a damaged or half-written one is rewritten: it is only a copy).
-      final want = contentHash(bytes);
-      if (!await file.exists() || await contentHashOfStream(file.openRead()) != want) {
-        await file.writeAsBytes(bytes, flush: true);
-      }
-    } else if (fileName != null && isAttachmentFileName(fileName)) {
-      // The file handed to the other program is the one that verifies here:
-      // an incomplete or damaged copy in one folder never shadows a good one
-      // in the other. Nothing is moved or deleted on the way (0132). The size
-      // is not known here; a short file has another hash, so it fails anyway.
-      final hash = attachmentNameHash(fileName)!;
-      var sawDamaged = false;
-      var sawSyncing = false;
-      var sawNotDownloaded = false;
-      for (final d in [folder, ?recoveryFolder]) {
-        final f = _in(d, fileName);
-        final type = FileSystemEntity.typeSync(f.path, followLinks: false);
-        // A stub stands for the file; the check says "not downloaded" before any read.
-        if (type != FileSystemEntityType.file && !(type == FileSystemEntityType.notFound && hasStub(f.path))) continue;
-        final c = await checkAttachmentFile(f, hash, 0);
-        if (c.state == AttachmentState.ok) {
-          file = f;
-          break;
-        }
-        if (c.notDownloaded) {
-          sawNotDownloaded = true;
-          _meetPath(f.path);
-        }
-        if (c.state == AttachmentState.damaged) sawDamaged = true;
-        if (c.state == AttachmentState.syncing) sawSyncing = true;
-      }
-      if (file == null) {
-        // Blame the saved copy only when a copy was read and did not match;
-        // a locked, unreadable or changing file may be fine in a moment.
-        onNotice?.call(
-          sawNotDownloaded && requestDownload != null
-              ? downloadingOpenNotice
-              : sawDamaged && !sawSyncing
-              ? 'This file can\'t be opened: its saved copy is incomplete or damaged.'
-              : 'This file can\'t be opened right now. Try again in a moment.',
-        );
-      }
+    final hash = bytes != null ? contentHash(bytes) : attachmentNameHash(fileName ?? '');
+    if (hash == null) return;
+    await openCopy(CopySource(boxId: '', name: name, hash: hash, size: 0, fileName: fileName, bytes: bytes));
+  }
+
+  String _copyKey(CopySource s) => WorkingCopies.keyOf(pageId, s.boxId, s.hash);
+
+  @override
+  Future<void> openCopy(CopySource source) async {
+    final bytes = source.bytes, fileName = source.fileName;
+    if (bytes == null && (fileName == null || !isAttachmentFileName(fileName))) return;
+    // The bytes and the file name must both be the attachment the box recorded.
+    if ((bytes != null ? contentHash(bytes) : attachmentNameHash(fileName!)) != source.hash) {
+      notify(_damagedOpenNotice);
+      return;
+    }
+    final copies = workingCopies;
+    if (copies == null && isMobilePlatform) {
+      notify(openNotOnDeviceNotice);
+      return;
+    }
+    if (copies == null || !copies.usable([pageFolder, ?recoveryDirectory])) {
+      notify(openCopyFailedNotice);
+      return;
+    }
+    final key = _copyKey(source);
+    final File? file;
+    try {
+      file = await copies.turn(key, () => _workingCopy(copies, key, source));
+    } on StorageBusy {
+      notify(_openLaterNotice);
+      return;
+    } on FileSystemException catch (e) {
+      debugPrint('Making a working copy failed: ${e.osError ?? e.message}');
+      notify(openCopyFailedNotice);
+      return;
+    } on CopySourceChanged {
+      notify(openCopyFailedNotice);
+      return;
     }
     if (file == null) return;
-    await opener?.call(file);
+    try {
+      await opener?.call(file);
+    } on Object catch (e) {
+      // The copy stays: it may have been opened all the same.
+      debugPrint('Opening a working copy failed: ${e.runtimeType}');
+      notify(openLaunchFailedNotice);
+    }
+    final old = await copies.legacyEdit(legacyOpenFileName(source.name), source.hash);
+    if (old != null && _legacyReported.add(old.path)) notify(legacyOpenNotice(source.name, old.path));
+  }
+
+  static const String _damagedOpenNotice =
+      'This file can\'t be opened: its saved copy is incomplete or damaged.';
+  static const String _openLaterNotice = 'This file can\'t be opened right now. Try again in a moment.';
+
+  // The working copy to open for [s]: the one that still holds its bytes, or a
+  // new one from the first stored file that verifies (an incomplete or damaged
+  // one never shadows a good one). Null when no stored file does; the user was
+  // told. Nothing stored is moved or deleted on the way (0132).
+  Future<File?> _workingCopy(WorkingCopies copies, String key, CopySource s) async {
+    final name = safeOpenFileName(s.name);
+    Future<File> from(Stream<List<int>> bytes) async =>
+        await copies.unchanged(key, name, s.hash) ?? await copies.create(key, name, s.hash, bytes);
+
+    final bytes = s.bytes;
+    if (bytes != null) return from(Stream.value(bytes));
+    var sawDamaged = false;
+    var sawSyncing = false;
+    var sawNotDownloaded = false;
+    var sawAny = false;
+    String? damagedHash;
+    await for (final f in _candidates(s.fileName!)) {
+      sawAny = true;
+      final c = await checkAttachmentFile(f, s.hash, s.size);
+      if (c.state == AttachmentState.ok) {
+        try {
+          return await from(_bytesOf(f));
+        } on CopySourceChanged {
+          // It changed after the check: the next one is tried.
+          sawSyncing = true;
+          continue;
+        }
+      }
+      if (c.notDownloaded) {
+        sawNotDownloaded = true;
+        _meetPath(f.path);
+      }
+      if (c.state == AttachmentState.damaged) {
+        sawDamaged = true;
+        damagedHash ??= c.found?.sha256;
+      }
+      if (c.state == AttachmentState.syncing) sawSyncing = true;
+    }
+    // Blame the saved copy only when a copy was read and did not match; a
+    // locked, unreadable or changing file may be fine in a moment. A check just
+    // before may have set the damaged one aside; this notice takes the place of
+    // the one that said so, so it names it too.
+    final aside = sawSyncing ? null : _setAside[s.fileName!] ?? await _damagedAside(s.fileName!, damagedHash);
+    final kept = aside?.name;
+    notify(
+      sawNotDownloaded && requestDownload != null
+          ? downloadingOpenNotice
+          : !sawSyncing && (sawDamaged || (!sawAny && aside != null))
+          ? kept == null
+                ? _damagedOpenNotice
+                : '$_damagedOpenNotice It was kept as "$kept" in ${aside!.recovery ? 'the recovery folder' : 'the page\'s folder'}.'
+          : _openLaterNotice,
+    );
+    return null;
+  }
+
+  // A damaged copy of [fileName] set aside earlier, or null. It has a name only
+  // when it holds the bytes with [hash]: any other may be of older damage.
+  Future<_Aside?> _damagedAside(String fileName, String? hash) async {
+    final same = hash == null ? null : damagedCopyName(fileName, hash);
+    _Aside? other;
+    for (final d in _places()) {
+      final recovery = d.path != folder.path;
+      try {
+        if (!d.existsSync()) continue;
+        await for (final e in d.list(followLinks: false)) {
+          final n = e.path.split(_sep).last;
+          if (e is! File || !n.startsWith('$fileName$damagedMarker')) continue;
+          if (n == same) return (name: n, recovery: recovery);
+          other ??= (name: null, recovery: recovery);
+        }
+      } on FileSystemException catch (e) {
+        debugPrint('Looking for a damaged copy failed: ${e.osError ?? e.message}');
+      }
+    }
+    return other;
+  }
+
+  // The bytes of [f], opened only when the stream is listened to.
+  static Stream<List<int>> _bytesOf(File f) async* {
+    final opened = await openStoredRead(f.path);
+    if (opened is! StoredOpened<Stream<List<int>>>) throw FileSystemException('The file can not be read', f.path);
+    yield* opened.value;
+  }
+
+  @override
+  Future<List<CopyEdit>> copies(CopySource source) async {
+    final copies = workingCopies;
+    if (copies == null || !copies.usable([pageFolder, ?recoveryDirectory])) return const [];
+    return copies.list(_copyKey(source), source.hash);
+  }
+
+  @override
+  Future<IncomingFile> snapshot(CopySource source, CopyEdit edit) async {
+    final copies = workingCopies;
+    final hash = edit.hash, length = edit.length;
+    if (copies == null || hash == null || length == null || !copies.usable([pageFolder, ?recoveryDirectory])) {
+      throw const FileSystemException('The copy can not be read');
+    }
+    final read = await copies.snapshot(_copyKey(source), edit.id, hash: hash, length: length);
+    // A copy opened before the file was renamed keeps the name it had.
+    final same = read.name == safeOpenFileName(source.name);
+    return IncomingFile(same ? source.name : read.name, read.bytes);
   }
 
   @override

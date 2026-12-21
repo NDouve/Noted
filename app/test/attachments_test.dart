@@ -20,6 +20,7 @@ import 'support/scripted_coordinator.dart';
 import 'support/notebook_folder.dart';
 import 'support/trouble_world.dart' show FailStore, accessDenied;
 import 'support/io_trace.dart' show IoTrace, TracingFile;
+import 'support/working_copies.dart';
 
 /// A store whose page [failId] can't be written (and from then on its folder is
 /// [unwritable]), so Undo of that page fails.
@@ -1640,7 +1641,7 @@ void main() {
     expect(store.exists('$hash.txt'), isTrue);
   });
 
-  test('PageAttachments opens an embedded file from a temporary copy with its name', () async {
+  test('PageAttachments opens an embedded and a folder file from a working copy with its name', () async {
     final openedFiles = <File>[];
     final store = PageAttachments(
       pageFolder: pages,
@@ -1648,6 +1649,7 @@ void main() {
       storage: () => AttachmentStorage.folder,
       cacheDirectory: Directory('${root.path}/cache'),
       opener: (f) async => openedFiles.add(f),
+      workingCopies: testCopies(root),
       watch: false,
     );
     addTearDown(store.dispose);
@@ -1656,8 +1658,9 @@ void main() {
     expect(openedFiles.single.readAsBytesSync(), bytes);
     await store.put(bytes, extension: 'txt');
     await store.open('a.txt', fileName: '$hash.txt');
-    String norm(String p) => p.replaceAll(r'\', '/');
-    expect(norm(openedFiles.last.path), norm(asset(pages, 'p').path));
+    expect(openedFiles.last.path, endsWith('a.txt'));
+    expect(FileSystemEntity.identicalSync(openedFiles.last.path, asset(pages, 'p').path), isFalse);
+    expect(openedFiles.last.readAsBytesSync(), bytes);
   });
 
   group('Save a copy elsewhere and the attachments', () {

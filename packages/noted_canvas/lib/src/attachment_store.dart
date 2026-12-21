@@ -88,9 +88,9 @@ abstract interface class AttachmentStore {
   /// Shows a one-line notice.
   void notify(String message);
 
-  /// Opens a file with the system's default app: the folder file
-  /// [fileName], or [bytes] (an embedded file) written to a temporary copy
-  /// named [name].
+  /// Opens a copy named [name] of a file with the system's default app: of the
+  /// folder file [fileName], or of [bytes] (an embedded file). Never the stored
+  /// file itself, and a copy edited there is never written to again.
   Future<void> open(String name, {String? fileName, Uint8List? bytes});
 
   /// Asks the user for files (only images when [imagesOnly]); empty if they
@@ -201,4 +201,94 @@ abstract interface class DownloadingAttachmentStore implements AttachmentStore {
 
   /// Asks for the file again, at once.
   void retryDownload(String fileName);
+}
+
+/// The attachment a box opens in another app (Box API 0.26): what
+/// [WorkingCopyStore] needs to find its bytes and to tell this box's working
+/// copies from another box's.
+@immutable
+final class CopySource {
+  const CopySource({
+    required this.boxId,
+    required this.name,
+    required this.hash,
+    required this.size,
+    this.fileName,
+    this.bytes,
+  });
+
+  final String boxId;
+
+  /// The file name the user sees; a working copy keeps its extension.
+  final String name;
+
+  /// The [contentHash] the box recorded.
+  final String hash;
+
+  /// The size the box recorded.
+  final int size;
+
+  /// The folder file, or null for an embedded file.
+  final String? fileName;
+
+  /// The embedded file's bytes, or null for a folder file.
+  final Uint8List? bytes;
+}
+
+/// What a working copy holds, compared with the attachment it was made from.
+enum CopyState {
+  /// The attachment's own bytes.
+  unchanged,
+
+  /// Other bytes: it was saved in the other app.
+  edited,
+
+  /// It could not be judged now: locked, or still changing.
+  busy,
+
+  /// Its file is gone.
+  missing,
+}
+
+/// One working copy of an attachment (Box API 0.26).
+@immutable
+final class CopyEdit {
+  const CopyEdit({required this.id, required this.state, this.name, this.length, this.hash, this.modified});
+
+  /// Tells this copy from the box's other copies of the attachment.
+  final String id;
+  final CopyState state;
+
+  /// The file name it was opened under: the attachment may have been renamed
+  /// since. Null when it can't be read now.
+  final String? name;
+
+  /// Its size, [contentHash] and modification time, when [state] is
+  /// [CopyState.unchanged] or [CopyState.edited].
+  final int? length;
+  final String? hash;
+  final DateTime? modified;
+}
+
+/// An [AttachmentStore] that opens a file in another app from a working copy
+/// on this device, never the stored file, and finds what was saved there (Box
+/// API 0.26). Optional: a box of a store without it opens files through
+/// [AttachmentStore.open] and shows no edited copies.
+///
+/// A working copy is never written to, replaced or deleted once an app may
+/// have it. It never reaches the page, an export or an AI.
+abstract interface class WorkingCopyStore implements AttachmentStore {
+  /// Opens a working copy of [source] with the system's default app: the one
+  /// made before while it still holds the attachment's bytes and has its name,
+  /// otherwise a new one. Tells the user (a notice) when nothing could be opened.
+  Future<void> openCopy(CopySource source);
+
+  /// The working copies of [source], oldest first, also those opened under an
+  /// earlier name. Each is read twice, a moment apart, so a save under way is [CopyState.busy].
+  Future<List<CopyEdit>> copies(CopySource source);
+
+  /// The bytes of [edit], read once, under the source's name, or the copy's own
+  /// when it was opened under another. Throws a
+  /// `FileSystemException` when they are no longer the ones [edit] names.
+  Future<IncomingFile> snapshot(CopySource source, CopyEdit edit);
 }

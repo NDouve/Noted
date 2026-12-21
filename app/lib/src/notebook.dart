@@ -30,6 +30,7 @@ import 'recovery_store.dart';
 import 'save_trouble.dart';
 import 'search_scope.dart';
 import 'storage_check.dart';
+import 'working_copies.dart';
 
 part 'notebook_inbox.dart';
 part 'notebook_steward.dart';
@@ -1108,6 +1109,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     this.cacheDirectory,
     this.attachmentPicker,
     this.attachmentOpener,
+    this.workingCopies,
     this.recoveryLock,
     this.busyReadWindow = const Duration(seconds: 10),
     this.leaveSaveLimit = const Duration(seconds: 5),
@@ -1759,6 +1761,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// Opens an attachment with the system's default app.
   final FileOpener? attachmentOpener;
+
+  /// The copies other apps open in place of attachments. Null: attachments
+  /// can't be opened.
+  final WorkingCopies? workingCopies;
 
   // This app's own folder (beside binders.json), or a temporary one.
   Directory get _appDir =>
@@ -3214,8 +3220,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// The folders an export must not write into: every storage location (the
   /// default folder, the standalone folders, the default page folder) and
   /// binder folder, the recovery folder, the cache, the app folder (where
-  /// `binders.json` is) and the folders of the app-wide templates and of the
-  /// attachments of deleted pages. Everything below them is refused too.
+  /// `binders.json` is), the folders of the app-wide templates and of the
+  /// attachments of deleted pages, and the folder of the working copies in use.
+  /// Everything below them is refused too.
   List<String> get exportRefusedFolders => [
     store.directory.path,
     newPageFolderPath,
@@ -3226,6 +3233,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _cacheDir.path,
     _appDir.path,
     _deletedAssetsDir.path,
+    ?workingCopies?.root.path,
   ];
 
   /// The binders, in the order of the list.
@@ -4320,6 +4328,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     onNotice: _notices.add,
     picker: attachmentPicker,
     opener: attachmentOpener,
+    workingCopies: workingCopies,
     watch: watchFiles,
     readOnly: _pullOnly(loc),
     // Read at each use: a binder folder can be held after the store is made.
