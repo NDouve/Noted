@@ -92,7 +92,9 @@ final class NoteCodec extends BoxCodec<NoteData> {
   /// write with ops is a flow box's: not writable here.
   @override
   NoteData? stewardWrite(NoteData data, StewardWrite write) =>
-      write.ops != null ? null : NoteData(applyStewardNoteWrite(data.document, write));
+      write.ops != null || stewardNoteWriteRefusal(data.document, write) != null
+          ? null
+          : NoteData(applyStewardNoteWrite(data.document, write));
 
   /// The box's `settings` (owner and steward settings, 0239), as stored.
   @override

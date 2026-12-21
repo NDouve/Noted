@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -193,6 +195,35 @@ void main() {
       // An append by an auto-commit code leaves steward.text alone.
       final other = applyStewardNoteWrite(w, const StewardWrite(content: 'three', mode: StewardWriteMode.append, code: _b));
       expect(BoxSettings.read(settingsOfData(other))!.stewardText, BoxSettings.read(settingsOfData(w))!.stewardText);
+    });
+
+    test('an append to children that is not a list is refused, the record kept', () {
+      final d = <String, Object?>{
+        'document': {'type': 'page', 'children': {'type': 'paragraph', 'data': {'delta': [{'insert': 'recover me'}]}}},
+      };
+      final before = jsonEncode(d);
+      const append = StewardWrite(content: 'two', mode: StewardWriteMode.append, code: _a);
+      expect(stewardNoteWriteRefusal(d, append), isNotNull);
+      expect(() => applyStewardNoteWrite(d, append), throwsFormatException);
+      expect(jsonEncode(d), before);
+      const replace = StewardWrite(content: 'two', mode: StewardWriteMode.replace, code: _a);
+      expect(stewardNoteWriteRefusal(d, replace), isNull);
+      expect(stewardNoteWriteRefusal({'document': {'type': 'page'}}, append), isNull);
+    });
+
+    test('an append to a document that is not an object is refused, the record kept', () {
+      final d = <String, Object?>{
+        'document': [{'type': 'paragraph', 'data': {'delta': [{'insert': 'recover me'}]}}],
+      };
+      final before = jsonEncode(d);
+      const append = StewardWrite(content: 'two', mode: StewardWriteMode.append, code: _a);
+      expect(stewardNoteWriteRefusal(d, append), isNotNull);
+      expect(() => applyStewardNoteWrite(d, append), throwsFormatException);
+      expect(jsonEncode(d), before);
+      const replace = StewardWrite(content: 'two', mode: StewardWriteMode.replace, code: _a);
+      expect(stewardNoteWriteRefusal(d, replace), isNull);
+      expect(stewardNoteWriteRefusal({'document': null}, append), isNull);
+      expect(stewardNoteWriteRefusal(<String, Object?>{}, append), isNull);
     });
 
     test('an append after a user edit keeps the box the user\'s: a later replace is refused', () {

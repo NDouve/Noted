@@ -157,6 +157,11 @@ final class BoxRecord extends CanvasNode {
   /// The revision this box's content was edited from (0020).
   final String? baseRev;
 
+  /// [baseRev] as a proof of ancestry: null when it is the box's own [rev]
+  /// (a box can't be its own ancestor, so it says nothing about another
+  /// version with that revision).
+  String? get ancestorRev => baseRev == rev ? null : baseRev;
+
   /// The read-only text snapshot (0035), stored in the node's `text` field so
   /// the file stays readable in other JSON Canvas apps.
   final String snapshotText;
