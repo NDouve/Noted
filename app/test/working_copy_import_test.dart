@@ -1,0 +1,432 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Importing a copy edited in another app, through the file box on a real
+// notebook. Whatever happens, the original file and the edited copy survive.
+
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart' show buildModules;
+import 'package:noted/src/attachment_copy.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted_box_attachments/noted_box_attachments.dart';
+import 'package:noted_box_attachments/src/edited_copies.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/notebook_folder.dart';
+import 'support/trouble_world.dart';
+import 'support/working_copies.dart';
+
+void main() {
+  late Directory root;
+  late Directory pages;
+  late Directory extra;
+  late Directory rec;
+  late Notebook nb;
+  late List<File> opened;
+  late List<String> notices;
+
+  final good = Uint8List.fromList(List.generate(300, (i) => i % 251));
+  final edited = Uint8List.fromList(good)..[10] ^= 0xff;
+  final big = Uint8List(embedLimitBytes + 1)..[0] = 7;
+  final label = find.byKey(const ValueKey('edited-copies'));
+
+  Notebook make({
+    PageStore? store,
+    Duration saveDelay = const Duration(hours: 1),
+  }) {
+    final made = Notebook(
+      store ?? PageStore(pages),
+      buildModules(),
+      saveDelay: saveDelay,
+      bindersFile: File('${root.path}/app/binders.json'),
+      templatesDirectory: Directory('${root.path}/app/templates'),
+      recoveryDirectory: rec,
+      folderCheckInterval: Duration.zero,
+      cacheDirectory: Directory('${root.path}/cache'),
+      attachmentOpener: (f) async => opened.add(f),
+      workingCopies: testCopies(root),
+    );
+    made.attachmentNotices.listen(notices.add);
+    return made;
+  }
+
+  setUp(() {
+    root = Directory.systemTemp.createTempSync('noted_import');
+    pages = Directory('${root.path}/pages')..createSync();
+    extra = Directory('${root.path}/extra')..createSync();
+    rec = Directory('${root.path}/app/recovery');
+    opened = [];
+    notices = [];
+  });
+
+  Future<T> real<T>(WidgetTester t, Future<T> Function() run) async =>
+      (await t.runAsync(run)) as T;
+
+  // Frames and real IO in turn, until [done].
+  Future<void> until(WidgetTester t, bool Function() done, String what) async {
+    for (var i = 0; i < 300; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+      if (done()) return;
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+    }
+    fail('timed out waiting for $what; notices: $notices');
+  }
+
+  Future<void> show(WidgetTester t) async {
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PageCanvas(
+            controller: nb.current!,
+            attachments: nb.attachments,
+          ),
+        ),
+      ),
+    );
+    await t.pump();
+  }
+
+  Future<void> finish(WidgetTester t) async {
+    attachmentBeforeCreateHook = null;
+    await t.pumpWidget(const SizedBox());
+    await settleNotebooks(tester: t, under: root);
+    nb.dispose();
+    // A look at the copies that was still under way holds a file open.
+    await until(t, () {
+      try {
+        root.deleteSync(recursive: true);
+      } on FileSystemException {
+        return false;
+      }
+      return true;
+    }, 'the files to be let go');
+  }
+
+  List<(BoxRecord, FileData)> files() => [
+    for (final n in nb.current!.page.nodes)
+      if (n is BoxRecord)
+        if (nb.current!.modules.codecs.resolve(n) case LiveBox(
+          data: final FileData d,
+        ))
+          (n, d),
+  ];
+
+  // A page with one file box, whose file was saved in another app as [edit].
+  Future<void> begin(
+    WidgetTester t, {
+    AttachmentStorage storage = AttachmentStorage.folder,
+    Uint8List? edit,
+    PageStore? store,
+    Directory? folder,
+  }) async {
+    await real(t, () async {
+      // Made here: its queues must run on real time.
+      nb = make(store: store);
+      await nb.load();
+      if (folder != null) {
+        await nb.open(await nb.createPage(folderPath: folder.path));
+      }
+      await nb.setAttachmentStorage(nb.currentId!, storage);
+      final (data, size) = (await const FileModule().createFromFile(
+        IncomingFile('Notes.txt', good),
+        nb.attachments!,
+      ))!;
+      const codec = FileCodec();
+      nb.current!.insertBox(
+        commitBox(
+          createBox(
+            codec,
+            Bounds(40, 40, size.width, size.height),
+            device: 'test',
+          ),
+          codec,
+          data,
+          device: 'test',
+        ).withFixedHeight(true),
+      );
+      await nb.flush();
+      final (box, file) = files().single;
+      await (nb.attachments! as WorkingCopyStore).openCopy(
+        copySourceOf(file.ref, box.id)!,
+      );
+      opened.single.writeAsBytesSync(edit ?? edited, flush: true);
+    });
+    await show(t);
+    await until(t, () => label.evaluate().isNotEmpty, 'the edited copy');
+  }
+
+  Future<void> tapImport(WidgetTester t) async {
+    await until(t, () => label.evaluate().isNotEmpty, 'the edited copy');
+    await t.tap(label);
+    await until(
+      t,
+      () => find.text('Import as new version').evaluate().isNotEmpty,
+      'the list',
+    );
+    await t.tap(find.text('Import as new version'));
+  }
+
+  Future<void> import(WidgetTester t) async {
+    await tapImport(t);
+    await until(t, () => files().length == 2, 'the new box');
+    await until(
+      t,
+      () => label.evaluate().isEmpty,
+      'the imported copy to leave the list',
+    );
+  }
+
+  Future<Uint8List?> bytesOf(FileData d) async =>
+      d.ref.bytes ?? await nb.attachments!.read(d.ref.file!);
+
+  // The first box, its file and the copy in the other app are untouched.
+  Future<void> expectBothSurvive(WidgetTester t, [Uint8List? edit]) async {
+    final first = files().first.$2;
+    expect(first.ref.hash, contentHash(good));
+    expect(await real(t, () => bytesOf(first)), good);
+    expect(opened.single.readAsBytesSync(), edit ?? edited);
+  }
+
+  for (final storage in AttachmentStorage.values) {
+    testWidgets(
+      'import with ${storage.name} storage: a new box, undone and redone in one step, there after a restart',
+      (t) async {
+        await begin(t, storage: storage);
+        await import(t);
+        final second = files().last.$2;
+        expect(second.ref.isEmbedded, storage == AttachmentStorage.embedded);
+        expect(second.ref.hash, contentHash(edited));
+        expect(second.ref.name, 'Notes.txt');
+        expect(await real(t, () => bytesOf(second)), edited);
+        await expectBothSurvive(t);
+
+        // Undone, the copy waits again; it is not lost with the box.
+        nb.current!.undo();
+        expect(files(), hasLength(1));
+        await until(
+          t,
+          () => label.evaluate().isNotEmpty,
+          'the copy to wait again',
+        );
+        await expectBothSurvive(t);
+        nb.current!.redo();
+        await until(
+          t,
+          () => label.evaluate().isEmpty,
+          'the copy to be imported again',
+        );
+        expect(await real(t, () => bytesOf(files().last.$2)), edited);
+
+        await t.pumpWidget(const SizedBox());
+        await real(t, () async {
+          final id = nb.currentId!;
+          await nb.flush();
+          nb.dispose();
+          nb = make();
+          await nb.load();
+          await nb.open(id);
+        });
+        expect(files(), hasLength(2));
+        expect(await real(t, () => bytesOf(files().last.$2)), edited);
+        await expectBothSurvive(t);
+        await show(t);
+        for (var i = 0; i < 10; i++) {
+          await t.pump(const Duration(milliseconds: 50));
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+        }
+        expect(label, findsNothing);
+        await finish(t);
+      },
+    );
+  }
+
+  testWidgets(
+    'a copy edited before a restart is listed after it and can be imported',
+    (t) async {
+      await begin(t);
+      await t.pumpWidget(const SizedBox());
+      await real(t, () async {
+        final id = nb.currentId!;
+        await nb.flush();
+        nb.dispose();
+        nb = make();
+        await nb.load();
+        await nb.open(id);
+      });
+      await show(t);
+      await import(t);
+      await expectBothSurvive(t);
+      await finish(t);
+    },
+  );
+
+  testWidgets('importing again after an undo reuses the stored file', (
+    t,
+  ) async {
+    await begin(t);
+    await import(t);
+    nb.current!.undo();
+    await import(t);
+    final folder = Directory('${pages.path}/${nb.currentId}.assets');
+    expect(folder.listSync().map((e) => e.uri.pathSegments.last).toSet(), {
+      '${contentHash(good)}.txt',
+      '${contentHash(edited)}.txt',
+    });
+    await expectBothSurvive(t);
+    await finish(t);
+  });
+
+  testWidgets(
+    'an edit too large to embed goes to the folder of an embedding page',
+    (t) async {
+      await begin(t, storage: AttachmentStorage.embedded, edit: big);
+      await import(t);
+      final second = files().last.$2;
+      expect(second.ref.isEmbedded, isFalse);
+      expect(
+        File('${pages.path}/${nb.currentId}.assets/${second.ref.file}')
+            .readAsBytesSync(),
+        big,
+      );
+      expect(files().first.$2.ref.isEmbedded, isTrue);
+      await expectBothSurvive(t, big);
+      await finish(t);
+    },
+  );
+
+  testWidgets(
+    'the bytes checked are the bytes stored: a save during the import is a later edit',
+    (t) async {
+      final later = Uint8List.fromList(edited)..[20] ^= 0xff;
+      await begin(t);
+      attachmentBeforeCreateHook = (path) {
+        if (path.contains('.assets')) {
+          opened.single.writeAsBytesSync(later, flush: true);
+        }
+      };
+      await tapImport(t);
+      await until(t, () => files().length == 2, 'the new box');
+      attachmentBeforeCreateHook = null;
+      expect(opened.single.readAsBytesSync(), later, reason: 'the hook ran');
+      expect(await real(t, () => bytesOf(files().last.$2)), edited);
+      await until(t, () => label.evaluate().isNotEmpty, 'the later edit');
+      await expectBothSurvive(t, later);
+      await finish(t);
+    },
+  );
+
+  testWidgets('a copy saved again after it was listed is not imported', (
+    t,
+  ) async {
+    final later = Uint8List.fromList(edited)..[20] ^= 0xff;
+    await begin(t);
+    await t.tap(label);
+    await until(
+      t,
+      () => find.text('Import as new version').evaluate().isNotEmpty,
+      'the list',
+    );
+    opened.single.writeAsBytesSync(later, flush: true);
+    await t.tap(find.text('Import as new version'));
+    await until(
+      t,
+      () => notices.contains(importCopyChangedNotice),
+      'the notice',
+    );
+    expect(files(), hasLength(1));
+    await expectBothSurvive(t, later);
+    await finish(t);
+  });
+
+  testWidgets('a busy page folder: nothing is added, and a later try works', (
+    t,
+  ) async {
+    await begin(t);
+    attachmentBeforeCreateHook = (path) {
+      if (path.contains('.assets')) {
+        throw StorageBusy(StorageBusyReason.coordination, [path]);
+      }
+    };
+    await tapImport(t);
+    await until(
+      t,
+      () => notices.contains(importCopyFailedNotice),
+      'the notice',
+    );
+    expect(files(), hasLength(1));
+    expect(nb.current!.page.nodes, hasLength(1));
+    await expectBothSurvive(t);
+    attachmentBeforeCreateHook = null;
+    await import(t);
+    await expectBothSurvive(t);
+    await finish(t);
+  });
+
+  testWidgets(
+    'a page folder that is away: the version waits in recovery and lands with the page',
+    (t) async {
+      await begin(t, folder: extra);
+      final id = nb.currentId!;
+      final away = await real(t, () => extra.rename('${root.path}/extra-away'));
+      await tapImport(t);
+      await until(t, () => files().length == 2, 'the new box');
+      final stored = files().last.$2.ref.file!;
+      expect(File('${rec.path}/$id.assets/$stored').readAsBytesSync(), edited);
+      expect(
+        File('${away.path}/$id.assets/${contentHash(good)}.txt')
+            .readAsBytesSync(),
+        good,
+      );
+      expect(opened.single.readAsBytesSync(), edited);
+      await real(t, () async {
+        await nb.checkFolders();
+        await away.rename(extra.path);
+        await nb.checkFolders();
+      });
+      expect(
+        File('${extra.path}/$id.assets/$stored').readAsBytesSync(),
+        edited,
+      );
+      await expectBothSurvive(t);
+      await finish(t);
+    },
+  );
+
+  testWidgets('a failed save: the import waits in recovery and lands after a restart', (
+    t,
+  ) async {
+    final store = FailStore(pages);
+    await begin(t, store: store);
+    store.failWith = accessDenied();
+    await import(t);
+    await real(t, () => nb.flush().catchError((Object _) {}));
+    expect(store.attempts, greaterThan(0));
+    expect(files(), hasLength(2));
+    await expectBothSurvive(t);
+    await t.pumpWidget(const SizedBox());
+    await real(t, () async {
+      final id = nb.currentId!;
+      nb.dispose();
+      nb = make();
+      await nb.load();
+      await nb.open(id);
+    });
+    expect(files(), hasLength(2));
+    expect(await real(t, () => bytesOf(files().last.$2)), edited);
+    await expectBothSurvive(t);    final saved = File('${pages.path}/${nb.currentId}.canvas');
+    expect(saved.readAsStringSync(), contains(contentHash(edited)));
+    expect(saved.readAsStringSync(), contains(contentHash(good)));
+    await finish(t);
+  });
+}

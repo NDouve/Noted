@@ -296,7 +296,9 @@ class _FileBoxState extends State<_FileBox> {
         if (download != AttachmentDownload.onDevice && store is DownloadingAttachmentStore && ref.file != null)
           DownloadRetry(store: store, fileName: ref.file!),
         if (edits.isNotEmpty)
+          // Keyed: a press that rebuilds the line (a file found missing) still counts.
           Flexible(
+            key: const ValueKey('edited-copies-place'),
             child: FileLineButton(
               key: const ValueKey('edited-copies'),
               label: editedCopiesLabel(edits.length),
