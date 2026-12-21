@@ -242,6 +242,7 @@ void main() {
         for (var i = 0; i < 10; i++) {
           await t.pump(const Duration(milliseconds: 50));
           await t.runAsync(
+            // no-fixed-wait: a negative check, the label must stay away.
             () => Future<void>.delayed(const Duration(milliseconds: 10)),
           );
         }

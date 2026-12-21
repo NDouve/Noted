@@ -137,6 +137,10 @@ const Map<String, (int, String)> _callers = {
     1,
     'BoxContext.commit: read-only binding; CanvasController.commit refuses',
   ),
+  'packages/boxes/attachments/lib/src/edited_copies.dart|commitBox': (
+    1,
+    'the box of an imported copy (createBox): never sealed',
+  ),
   'packages/boxes/attachments/lib/src/image_module.dart|commit': (
     2,
     'BoxContext.commit: read-only binding; CanvasController.commit refuses',
