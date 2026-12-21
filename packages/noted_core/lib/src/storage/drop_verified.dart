@@ -71,10 +71,17 @@ class DropResult {
 /// [publicationHolds] (R-2, 0128, 0210), when given, says synchronously whether
 /// the target still holds exactly what was published over the aside. It is
 /// asked once on every way out ([DropResult.publicationHeld]); on the delete
-/// path right after [stillRedundant] and before [stillAllowed] and the unlink,
-/// with nothing awaited in between. False, or a throw, keeps the file: while
-/// the publication can't be confirmed the aside may be the only durable copy of
-/// the version it holds. It must not await.
+/// path first, before the drop's own final read and [stillRedundant], with
+/// nothing awaited from there to the unlink. False, or a throw, keeps the file:
+/// while the publication can't be confirmed the aside may be the only durable
+/// copy of the version it holds. It must not await.
+///
+/// [publicationPath] and [stampOf] (R-1, R-2 of the discovery review), when
+/// given with [publicationHolds], bracket each publication read with the
+/// file's identity: the stamp is taken before the read and must be the same,
+/// and not null, after it and again right before the unlink. The drop's stamp
+/// brackets [matchesSync] and [stillRedundant] the same way. A null stamp
+/// (identity unavailable: FAT, an unsupported ABI) keeps the file (0128).
 Future<DropResult> dropVerified(
   File aside,
   String dropPath,
@@ -87,11 +94,31 @@ Future<DropResult> dropVerified(
   bool late = true,
   bool Function()? stillAllowed,
   bool Function()? publicationHolds,
+  String? publicationPath,
+  Object? Function(String path)? stampOf,
 }) async {
+  final stamped = stampOf != null && publicationHolds != null;
+  Object? stamp(String path) {
+    try {
+      return stampOf!(path);
+    } on Object {
+      return null;
+    }
+  }
+
+  // The publication's identity when it was last confirmed (stamped only).
+  Object? published;
   bool? held() {
     if (publicationHolds == null) return null;
     try {
-      return publicationHolds();
+      if (!stamped || publicationPath == null) return publicationHolds();
+      final before = stamp(publicationPath);
+      if (before == null) return false;
+      if (!publicationHolds()) return false;
+      final after = stamp(publicationPath);
+      if (after == null || after != before) return false;
+      published = before;
+      return true;
     } on Object {
       return false;
     }
@@ -133,12 +160,18 @@ Future<DropResult> dropVerified(
   // are tried again a few times on an I/O error (a sync client may hold the
   // file for a moment) before the file is kept.
   var keep = false;
+  // The drop still holds the verified bytes (it may be kept below only for the
+  // publication's sake, or the caller's coordination).
+  var verified = false;
+  bool? publication;
+  var asked = false;
   try {
     if (beforeFinalCheck != null) await beforeFinalCheck(drop.path);
-    // The last step reads the drop again, synchronously, and nothing is awaited
-    // from there to the unlink (a mitigation, not a guarantee across
-    // processes). A throw from that read (a lock held for a moment) redoes the
-    // whole check, up to the retry count, before the file is kept.
+    // The last steps run synchronously, and nothing is awaited from there to
+    // the unlink (a mitigation, not a guarantee across processes): the
+    // publication's read, then the drop's, then [stillRedundant]. A throw from
+    // the drop's read (a lock held for a moment) redoes the whole check, up to
+    // the retry count, before the file is kept.
     for (var attempt = 1;; attempt++) {
       final first = await _retryIo(drop.stat);
       if (first.type == FileSystemEntityType.notFound) {
@@ -156,27 +189,44 @@ Future<DropResult> dropVerified(
           second.size != first.size ||
           second.modified != first.modified;
       if (keep) break;
+      // 1. The publication, read whole between two identity stamps.
+      publication = held();
+      asked = true;
+      // 2. The drop: its stamp, its final read, then the redundancy check.
+      final Object? dropStamp = stamped ? stamp(drop.path) : null;
       try {
         keep = !matchesSync(drop);
-        break;
       } on FileSystemException {
         if (attempt >= 4) {
           keep = true;
           break;
         }
         await Future<void>.delayed(Duration(milliseconds: 25 * attempt));
+        continue;
       }
+      if (!keep && stillRedundant != null && !stillRedundant()) keep = true;
+      if (!keep && stamped && dropStamp == null) keep = true;
+      verified = !keep;
+      // 3. Both identities once more, right before the unlink.
+      if (stamped) {
+        if (publication == true &&
+            publicationPath != null &&
+            stamp(publicationPath) != published) {
+          publication = false;
+        }
+        if (!keep && stamp(drop.path) != dropStamp) {
+          keep = true;
+          verified = false;
+        }
+      }
+      break;
     }
   } catch (_) {
     keep = true;
   }
-  if (!keep && stillRedundant != null && !stillRedundant()) keep = true;
-  // The drop still holds the verified bytes (it may be kept below only for the
-  // publication's sake, or the caller's coordination).
-  final verified = !keep;
-  // Asked on this way out whatever the aside's own verdict, so the caller
-  // learns about the target too; nothing awaited from here to the unlink.
-  final publication = held();
+  // Asked on every way out whatever the aside's own verdict, so the caller
+  // learns about the target too.
+  if (!asked) publication = held();
   if (publication == false) keep = true;
   if (!keep && stillAllowed != null && !stillAllowed()) keep = true;
   Object? failure;

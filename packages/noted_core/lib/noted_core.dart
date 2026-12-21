@@ -86,6 +86,7 @@ export 'src/storage/dataless.dart'
         debugMarkDataless,
         debugResetDataless,
         debugUnmarkDataless,
+        lstatBytes,
         sfDataless;
 export 'src/storage/exclusive_move.dart'
     hide
@@ -106,6 +107,7 @@ export 'src/storage/exclusive_publish.dart'
         debugPublishAsAndroid,
         PublishRefused,
         nonLinkPublisher,
+        publicationStamp,
         publishExclusiveUncoordinated,
         windowsPath;
 export 'src/storage/file_stamp.dart' show FileStamp, fileStamp, noFileStampsForTest;

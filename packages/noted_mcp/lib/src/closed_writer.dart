@@ -9,7 +9,7 @@ import 'package:noted_core/noted_core_read.dart';
 // The core's read-only barrel leaves out storage code; two storage files are
 // imported directly (invariant_test.dart allows exactly these two).
 // ignore: implementation_imports
-import 'package:noted_core/src/storage/exclusive_publish.dart' show publishExclusive;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show publicationStamp, publishExclusive;
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/dataless.dart' show hasStub, isDataless;
 // ignore: implementation_imports
@@ -31,12 +31,17 @@ enum PageReplace {
   refused,
 
   /// Another writer put a file at the page's path while the replacement was
-  /// under way, or the published file no longer held exactly the new text when
-  /// the aside was about to be dropped (R-2). That file is untouched; the
-  /// page's previous bytes are kept as a conflict copy beside it. The write
-  /// may or may not be in the page: it is not counted as landed. The caller
-  /// may retry later.
+  /// under way, so the new text was not published. That file is untouched;
+  /// the page's previous bytes are kept as a conflict copy beside it. The
+  /// caller may retry later.
   busy,
+
+  /// The new text was published, but the page's path could not be confirmed
+  /// to hold exactly it when the aside was about to be dropped (R-2; discovery
+  /// R-1, R-7): replaced again, unreadable, its identity changed or not
+  /// available. The aside stays for Noted. The write may have landed: it is
+  /// neither counted as landed nor retried.
+  unconfirmed,
 }
 
 /// The narrow writer (invariant 4, wording of run 2026-11-01-03): the only
@@ -87,6 +92,10 @@ final class ClosedWriter {
   /// the final check and after the final read.
   Future<void> Function(String path)? beforeFinalCheck;
   Future<void> Function(String path)? afterFinalRead;
+
+  /// A test seam: stands in for `publicationStamp`, the published page's
+  /// identity around its final read (null: the identity is not available).
+  Object? Function(String path)? stampOf;
 
   /// The waits between the tries of the move aside while another process holds
   /// the page (a Windows sharing violation): five tries in all. A test seam.
@@ -326,14 +335,18 @@ final class ClosedWriter {
                   }
                 },
           publicationHolds: stillPublished,
+          // Discovery R-1: the same file identity before and after that read
+          // and at the unlink; none available keeps the aside.
+          publicationPath: path,
+          stampOf: stampOf ?? publicationStamp,
         );
-        // Not confirmed: the aside stays for Noted, and the write is not
-        // counted as landed.
-        if (dropped.publicationHeld == false) return PageReplace.busy;
+        // Not confirmed: the aside stays for Noted, and the write is neither
+        // counted as landed nor as not landed.
+        if (dropped.publicationHeld == false) return PageReplace.unconfirmed;
       } on Object {
         // Published; the aside stays as a conflict copy. Done only if the
         // publication is still there.
-        return stillPublished() ? PageReplace.done : PageReplace.busy;
+        return stillPublished() ? PageReplace.done : PageReplace.unconfirmed;
       }
       return PageReplace.done;
     } on Object {

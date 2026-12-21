@@ -5,9 +5,10 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'coordination.dart';
-import 'dataless.dart' show hasStub;
+import 'dataless.dart' show hasStub, lstatBytes, sfDataless;
 
 /// Moves the finished file [tmp] to [target] only if nothing is at [target]
 /// at the moment of publishing. There is no check-then-rename window: the
@@ -262,6 +263,97 @@ Pointer<Uint16> _wide(_AllocD alloc, String s) {
   if (p.address == 0) throw StateError('out of memory');
   p.asTypedList(units.length + 1).setAll(0, units);
   return p;
+}
+
+// --- Publication identity ----------------------------------------------------
+
+typedef _CreateFileC = IntPtr Function(Pointer<Uint16>, Uint32, Uint32, Pointer<Void>, Uint32, Uint32, IntPtr);
+typedef _CreateFileD = int Function(Pointer<Uint16>, int, int, Pointer<Void>, int, int, int);
+typedef _GetInfoC = Int32 Function(IntPtr, Int32, Pointer<Void>, Uint32);
+typedef _GetInfoD = int Function(int, int, Pointer<Void>, int);
+typedef _CloseC = Int32 Function(IntPtr);
+typedef _CloseD = int Function(int);
+
+/// The identity of the published file at [path] for `dropVerified`'s brackets
+/// (discovery R-1): volume, file id, size and modification time, compared as a
+/// record. Null when it is not a regular, downloaded file reached without a
+/// link, or when the platform or file system can't say (FAT, an unknown ABI):
+/// a null keeps the aside. Metadata only: the handle on Windows asks for
+/// attributes and nothing else, and no data is read or written.
+Object? publicationStamp(String path) {
+  try {
+    if (hasStub(path)) return null;
+    if (Platform.isWindows) return _stampWindows(path);
+    return _stampPosix(path);
+  } on Object {
+    return null;
+  }
+}
+
+Object? _stampWindows(String path) {
+  final k32 = DynamicLibrary.open('kernel32.dll');
+  final createFile = k32.lookupFunction<_CreateFileC, _CreateFileD>('CreateFileW');
+  final getInfo = k32.lookupFunction<_GetInfoC, _GetInfoD>('GetFileInformationByHandleEx');
+  final close = k32.lookupFunction<_CloseC, _CloseD>('CloseHandle');
+  final alloc = k32.lookupFunction<_AllocC, _AllocD>('LocalAlloc');
+  final free = k32.lookupFunction<_FreeC, _FreeD>('LocalFree');
+  final name = _wide(alloc, windowsPath(path));
+  // FILE_BASIC_INFO (40), FILE_STANDARD_INFO (24), FILE_ID_INFO (24) and
+  // FILE_ATTRIBUTE_TAG_INFO (8).
+  final buf = alloc(0x40 /* LPTR: zeroed */, 96).cast<Uint8>();
+  try {
+    if (buf.address == 0) return null;
+    // FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING,
+    // FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS.
+    final h = createFile(name, 0x80, 0x7, nullptr, 3, 0x00200000 | 0x02000000, 0);
+    if (h == -1) return null;
+    try {
+      if (getInfo(h, 0, buf.cast(), 40) == 0 ||
+          getInfo(h, 1, (buf + 40).cast(), 24) == 0 ||
+          getInfo(h, 18, (buf + 64).cast(), 24) == 0) {
+        return null;
+      }
+      final d = ByteData.sublistView(buf.asTypedList(96));
+      final attrs = d.getUint32(32, Endian.little);
+      // A folder, offline or recall-on-access data: not a publication that
+      // can be confirmed.
+      if (attrs & (0x10 | 0x1000 | 0x40000 | 0x400000) != 0) return null;
+      // A reparse point is a link unless its tag says otherwise (a Cloud Files
+      // file is one too); a failed tag read counts as a link.
+      if (attrs & 0x400 != 0) {
+        if (getInfo(h, 9, (buf + 88).cast(), 8) == 0) return null;
+        final tag = d.getUint32(92, Endian.little);
+        if (tag == 0xA000000C || tag == 0xA0000003) return null;
+      }
+      final id = [for (var i = 0; i < 16; i++) d.getUint8(72 + i)].join(',');
+      return (d.getInt64(64, Endian.little), id, d.getInt64(48, Endian.little), d.getInt64(16, Endian.little));
+    } finally {
+      close(h);
+    }
+  } finally {
+    free(name.cast());
+    if (buf.address != 0) free(buf.cast());
+  }
+}
+
+Object? _stampPosix(String path) {
+  final abi = Abi.current();
+  final apple = abi == Abi.macosX64 || abi == Abi.macosArm64 || abi == Abi.iosArm64 || abi == Abi.iosX64;
+  final bytes = lstatBytes(path);
+  if (bytes == null) return null;
+  final d = ByteData.sublistView(bytes);
+  if (apple) {
+    // dev (32 bits) at 0, mode (16 bits) at 4, ino at 8, mtime at 48, size at
+    // 96, flags at 116.
+    if (d.getUint16(4, Endian.little) & 0xF000 != 0x8000) return null;
+    if (d.getUint32(116, Endian.little) & sfDataless != 0) return null;
+    return (d.getInt32(0, Endian.little), d.getUint64(8, Endian.little), d.getInt64(96, Endian.little), d.getInt64(48, Endian.little), d.getInt64(56, Endian.little));
+  }
+  // Linux and Android: dev at 0, ino at 8, mode at 24 (x86-64) or 16, size at
+  // 48, mtime at 88.
+  final mode = d.getUint32(abi == Abi.linuxX64 || abi == Abi.androidX64 ? 24 : 16, Endian.little);
+  if (mode & 0xF000 != 0x8000) return null;
+  return (d.getInt64(0, Endian.little), d.getUint64(8, Endian.little), d.getInt64(48, Endian.little), d.getInt64(88, Endian.little), d.getInt64(96, Endian.little));
 }
 
 // --- POSIX -----------------------------------------------------------------

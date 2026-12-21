@@ -900,6 +900,10 @@ final class ClosedAccess {
         // of an entry stays `started`, and the box settles it later.
         case PageReplace.busy:
           return _Refusal(passedExpiry ? AiLinkCode.expired : AiLinkCode.busy, page);
+        // Published but not confirmed (discovery R-7): it may have landed. No
+        // landed row, no retry; a `started` row stays for the box to settle.
+        case PageReplace.unconfirmed:
+          return _Refusal(AiLinkCode.busy, page, aiPublicationUnsureText);
         case PageReplace.refused:
           return _Refusal(AiLinkCode.saveFailed, page);
       }
@@ -1705,6 +1709,7 @@ final class ClosedAccess {
         PageReplace.done => AiLinkStewardDone(plan2.result),
         PageReplace.changed => attempt == 0 ? null : _error(AiLinkCode.busy),
         PageReplace.busy => _error(AiLinkCode.busy),
+        PageReplace.unconfirmed => AiLinkError(AiLinkCode.busy, aiPublicationUnsureText),
         PageReplace.refused => _error(AiLinkCode.saveFailed),
       };
     }
@@ -2861,6 +2866,9 @@ final class ClosedAccess {
           return attempt == 0 ? null : _error(AiLinkCode.busy);
         case PageReplace.busy:
           return _error(AiLinkCode.busy);
+        // The archive copy may be there: nothing more is moved (R-7).
+        case PageReplace.unconfirmed:
+          return AiLinkError(AiLinkCode.busy, aiPublicationUnsureText);
         case PageReplace.refused:
           return _error(AiLinkCode.saveFailed);
       }
@@ -2942,6 +2950,8 @@ final class ClosedAccess {
           continue;
         case PageReplace.busy:
           return _error(AiLinkCode.busy);
+        case PageReplace.unconfirmed:
+          return AiLinkError(AiLinkCode.busy, aiPublicationUnsureText);
         case PageReplace.refused:
           return _error(AiLinkCode.saveFailed);
       }

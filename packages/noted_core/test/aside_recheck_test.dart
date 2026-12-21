@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'support/coordination_support.dart';
 import 'support/page_save.dart';
 
@@ -61,6 +62,65 @@ class _StatFile implements File {
 
   @override
   Future<bool> exists() => _f.exists();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
+
+/// A file whose [openSync] gives a handle that runs [onClose] right after it is
+/// closed: what another process does once a read has finished (R-1).
+class _CloseHookFile implements File {
+  _CloseHookFile(this._f, this.onClose);
+
+  final File _f;
+  final void Function() onClose;
+
+  @override
+  String get path => _f.path;
+
+  @override
+  File get absolute => _f.absolute;
+
+  @override
+  bool existsSync() => _f.existsSync();
+
+  @override
+  FileStat statSync() => _f.statSync();
+
+  @override
+  int lengthSync() => _f.lengthSync();
+
+  @override
+  RandomAccessFile openSync({FileMode mode = FileMode.read}) =>
+      _CloseHookRaf(_f.openSync(mode: mode), onClose);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
+
+class _CloseHookRaf implements RandomAccessFile {
+  _CloseHookRaf(this._r, this.onClose);
+
+  final RandomAccessFile _r;
+  final void Function() onClose;
+
+  @override
+  int readIntoSync(List<int> buffer, [int start = 0, int? end]) =>
+      _r.readIntoSync(buffer, start, end);
+
+  @override
+  Uint8List readSync(int count) => _r.readSync(count);
+
+  @override
+  int lengthSync() => _r.lengthSync();
+
+  @override
+  void closeSync() {
+    _r.closeSync();
+    onClose();
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -769,7 +829,7 @@ void suite() {
       test('older replacement (${byIdentity ? 'identity' : 'bytes'}): the verified aside is a conflict copy, superseded', () async {
         seedPage();
         final r = await save(atDrop: older(), byIdentity: byIdentity);
-        expect(r.outcome, ReplaceOutcome.supersededKept);
+        expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
         expect(r.keptPath, contains('-conflict-'));
         expect(File(r.keptPath!).readAsBytesSync(), a);
         expect(File(t()).readAsBytesSync(), a, reason: 'the rival is untouched');
@@ -780,7 +840,7 @@ void suite() {
     test('newer file containing the edit: still not proof, superseded', () async {
       seedPage();
       final r = await save(atDrop: (_) async => File(t()).writeAsBytesSync([7, 8, 9]));
-      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
       expect(File(r.keptPath!).readAsBytesSync(), a);
       expect(File(t()).readAsBytesSync(), [7, 8, 9]);
     });
@@ -788,7 +848,7 @@ void suite() {
     test('missing target: the aside is kept, superseded', () async {
       seedPage();
       final r = await save(atDrop: (_) async => File(t()).deleteSync());
-      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
       expect(File(r.keptPath!).readAsBytesSync(), a);
       expect(File(t()).existsSync(), isFalse);
     });
@@ -799,7 +859,7 @@ void suite() {
         File(t()).deleteSync();
         Directory(t()).createSync();
       });
-      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
       expect(File(r.keptPath!).readAsBytesSync(), a);
       expect(Directory(t()).existsSync(), isTrue);
     });
@@ -809,7 +869,7 @@ void suite() {
       addTearDown(() => debugDatalessPaths = null);
       final r = await save(atDrop: (_) async => debugMarkDataless(t()));
       debugDatalessPaths = null;
-      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
       expect(File(r.keptPath!).readAsBytesSync(), a);
       expect(File(t()).readAsBytesSync(), pub);
     });
@@ -822,7 +882,7 @@ void suite() {
         f.writeAsBytesSync([9, 9]);
         f.setLastModifiedSync(time);
       });
-      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
       expect(File(r.keptPath!).readAsBytesSync(), a);
       expect(File(t()).readAsBytesSync(), [9, 9]);
     });
@@ -830,7 +890,7 @@ void suite() {
     test('replaced after the last awaited seam (afterFinalRead): superseded', () async {
       seedPage();
       final r = await save(afterFinalRead: (_) async => File(t()).writeAsBytesSync(a));
-      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
       expect(File(r.keptPath!).readAsBytesSync(), a);
     });
 
@@ -848,7 +908,7 @@ void suite() {
         File(aside).writeAsBytesSync([5, 5, 5, 5]);
         File(t()).writeAsBytesSync(a);
       });
-      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
       expect(r.keptPath, contains('-recovered-'));
       expect(File(r.keptPath!).readAsBytesSync(), [5, 5, 5, 5]);
       expect(File(t()).readAsBytesSync(), a);
@@ -867,7 +927,7 @@ void suite() {
         File(aside).deleteSync();
         File(t()).writeAsBytesSync(a);
       });
-      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
       expect(r.keptPath, isNull);
       expect(r.alsoKept, isEmpty);
     });
@@ -885,7 +945,7 @@ void suite() {
         File(t()).writeAsBytesSync(a);
         throw const FileSystemException('injected');
       });
-      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
       expect(r.keptPath, endsWith(verifiedSuffix));
       expect(File(r.keptPath!).readAsBytesSync(), a);
       final swept = await sweepAsideFiles(dir);
@@ -904,8 +964,139 @@ void suite() {
     test('rollover with the target replaced: superseded', () async {
       seedPage();
       final r = await save(stillRedundant: () => false, atDrop: older());
-      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
       expect(File(r.keptPath!).readAsBytesSync(), a);
+    });
+
+    // Discovery R-1: the publication's read finishes on a handle whose name
+    // another writer has taken meanwhile; the hash matches, the file does not.
+    test('R-1: the target replaced right after the publication read: unconfirmed, the aside kept', () async {
+      seedPage();
+      var armed = false;
+      var swapped = false;
+      void swap() => Zone.root.run(() {
+        final f = File(t());
+        final time = f.lastModifiedSync();
+        File('${t()}.swap')
+          ..writeAsBytesSync([9, 9])
+          ..setLastModifiedSync(time)
+          ..renameSync(t());
+        swapped = true;
+      });
+      final r = await IOOverrides.runZoned(
+        () => save(afterFinalRead: (_) async => armed = true),
+        createFile: (path) {
+          final f = Zone.root.run(() => File(path));
+          if (!armed || swapped || path != t()) return f;
+          return _CloseHookFile(f, () {
+            armed = false;
+            swap();
+          });
+        },
+      );
+      expect(swapped, isTrue);
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
+      expect(File(r.keptPath!).readAsBytesSync(), a, reason: 'the aside survives the doubt');
+      expect(File(t()).readAsBytesSync(), [9, 9], reason: 'the rival is untouched');
+    });
+
+    test('R-1: identity unavailable: the aside is kept, unconfirmed (0128)', () async {
+      seedPage();
+      noFileStampsForTest = true;
+      addTearDown(() => noFileStampsForTest = false);
+      final r = await save();
+      noFileStampsForTest = false;
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
+      expect(File(r.keptPath!).readAsBytesSync(), a);
+      expect(File(t()).readAsBytesSync(), pub, reason: 'published all the same');
+    });
+
+    // Discovery R-2: the long publication read comes before the aside's final
+    // read and stillRedundant, so neither answer is stale at the unlink.
+    String? dropIn() => dir
+        .listSync()
+        .map((f) => f.path)
+        .where((n) => n.endsWith(verifiedSuffix))
+        .firstOrNull;
+
+    test('R-2: the aside rewritten during the publication read: kept as a -recovered- copy', () async {
+      seedPage();
+      var armed = false;
+      storedReadObserver = (path) {
+        if (!armed || path != t()) return;
+        armed = false;
+        File(dropIn()!).writeAsBytesSync([5, 5, 5]);
+      };
+      addTearDown(() => storedReadObserver = null);
+      final r = await save(afterFinalRead: (_) async => armed = true);
+      storedReadObserver = null;
+      expect(armed, isFalse, reason: 'the publication was read after afterFinalRead');
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(r.keptPath, contains('-recovered-'));
+      expect(File(r.keptPath!).readAsBytesSync(), [5, 5, 5]);
+    });
+
+    test('R-2: stillRedundant turns false during the publication read: the aside is kept', () async {
+      seedPage();
+      var armed = false;
+      var redundant = true;
+      storedReadObserver = (path) {
+        if (!armed || path != t()) return;
+        armed = false;
+        redundant = false;
+      };
+      addTearDown(() => storedReadObserver = null);
+      final r = await save(afterFinalRead: (_) async => armed = true, stillRedundant: () => redundant);
+      storedReadObserver = null;
+      expect(redundant, isFalse);
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(copies('recovered'), hasLength(1));
+      expect(File(r.keptPath!).readAsBytesSync(), a);
+    });
+
+    // Discovery R-9: a retained second link of a kept copy (POSIX fallback) is
+    // dropped only while the published copy still holds its bytes.
+    test('R-9: the published copy replaced during the leftover link\'s check: the source survives the sweep', () async {
+      seedPage();
+      debugPublishAsAndroid = true;
+      // A publisher that leaves its source behind, as a failed unlink does.
+      nonLinkPublisher = (from, to, before) {
+        before?.call();
+        if (File(to).existsSync()) return false;
+        File(from).copySync(to);
+        return true;
+      };
+      addTearDown(() {
+        debugPublishAsAndroid = null;
+        nonLinkPublisher = null;
+        storedReadObserver = null;
+      });
+      var reads = 0;
+      String? copy;
+      storedReadObserver = (path) {
+        if (path.contains('-conflict-')) copy = path;
+        if (!path.endsWith(verifiedSuffix) || copy == null) return;
+        // The second read of the dropped link is its final one: another
+        // writer replaces the published copy just then.
+        if (++reads == 2) File(copy!).writeAsBytesSync([6, 6]);
+      };
+      final r = await replaceIfUnchanged(
+        tmpPage(),
+        t(),
+        a,
+        beforePublish: () => File(t()).writeAsBytesSync([4, 4]),
+      );
+      storedReadObserver = null;
+      debugPublishAsAndroid = null;
+      nonLinkPublisher = null;
+      expect(r.outcome, ReplaceOutcome.supersededKept);
+      final left = names().where((n) => n.contains('.cas-')).toList();
+      expect(left, hasLength(1), reason: 'the source was not dropped');
+      expect(reads, greaterThanOrEqualTo(2));
+      expect(File(r.keptPath!).readAsBytesSync(), [6, 6], reason: 'the copy was replaced');
+      final swept = await sweepAsideFiles(dir);
+      expect(swept.where((s) => File(s).readAsBytesSync().length == 3 && File(s).readAsBytesSync()[0] == 1), hasLength(1));
+      expect(names().where((n) => n.contains('.cas-')), isEmpty);
     });
 
     test('a file that is not a page (control): no publication check, replaced', () async {

@@ -516,7 +516,10 @@ class PageStore {
   /// again and retry. The temporary file is always removed. On
   /// [ReplaceOutcome.supersededKept] the replaced version stays as a conflict
   /// copy at [ReplaceResult.keptPath]; it is never deleted here, even when it
-  /// equals [expectedText], because it may be the only durable copy.
+  /// equals [expectedText], because it may be the only durable copy. On
+  /// [ReplaceOutcome.publishedUnconfirmed] the page may or may not hold [page]:
+  /// the store's path for the page is not changed and no stamp is reported; the
+  /// caller reads the file again before deciding anything.
   ///
   /// Callers must serialise this with [scan] on the same folder (see [scan]).
   ///
@@ -650,7 +653,14 @@ class PageStore {
       if (result.replaced) onPublishStamp?.call(stamp);
       return result;
     } finally {
-      if (await tmp.exists()) await tmp.delete();
+      // A failed cleanup never hides the result: a publication that may have
+      // landed ([ReplaceOutcome.publishedUnconfirmed]) or did must reach the
+      // caller.
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } on FileSystemException {
+        // Left behind; it is never read as a page.
+      }
     }
   }
 
