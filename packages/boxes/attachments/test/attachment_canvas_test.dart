@@ -67,8 +67,13 @@ class _CountingImageCodec extends BoxCodec<ImageData?> {
   String snapshotText(ImageData? data) => _image.snapshotText(data);
   @override
   AiExposure aiExposure(ImageData? data) => _image.aiExposure(data);
+  /// How many times [folderFiles] was asked.
+  int folderFilesCalls = 0;
   @override
-  List<String> folderFiles(ImageData? data) => _image.folderFiles(data);
+  List<String> folderFiles(ImageData? data) {
+    folderFilesCalls++;
+    return _image.folderFiles(data);
+  }
   @override
   MergeResult<ImageData?> merge(ImageData? base, ImageData? mine, ImageData? theirs) =>
       _image.merge(base, mine, theirs);
@@ -93,6 +98,13 @@ class _CountingImageModule extends BoxModule<ImageData?> {
   Widget buildEditor(BuildContext context, BoxContext<ImageData?> box) => _image.buildEditor(context, box);
   @override
   Widget buildView(BuildContext context, BoxContext<ImageData?> box) => _image.buildView(context, box);
+  @override
+  Future<ImageData?> convertAttachments(ImageData? data, AttachmentStorage to, AttachmentStore store, List<String> overLimit) =>
+      _image.convertAttachments(data, to, store, overLimit);
+  @override
+  int fileAffinity(IncomingFile file) => _image.fileAffinity(file);
+  @override
+  Future<(ImageData?, Size)?> createFromFile(IncomingFile file, AttachmentStore store) => _image.createFromFile(file, store);
 }
 
 /// A store that answers a page-folder store of the file [answerFor]'s key
@@ -829,6 +841,35 @@ void main() {
             expect(r2.failed, 0);
             expect(refOf(image!).isEmbedded, isFalse);
         }
+      });
+    }
+
+    // Discovery R-3: a type disallowed while its box's store awaits.
+    for (final fails in [false, true]) {
+      testWidgets('images disallowed while the PNG is stored${fails ? ' and its store fails' : ''}: the image box is not asked again, not counted, left byte for byte', (t) async {
+        final counting = _CountingImageModule();
+        s = PageFolderFakeStore(storage: AttachmentStorage.embedded);
+        store = s;
+        await pump(t, image: counting);
+        await t.runAsync(() => canvas(t).insertFiles([IncomingFile('red.png', redPng), IncomingFile('Plan.pdf', pdf)], at: Offset.zero));
+        await t.pump();
+        final img = boxes().firstWhere((b) => b.typeId == ImageCodec.id).id;
+        final imgRecord = (c.page.node(img)! as BoxRecord).toRaw().text;
+        int? callsAtDisallow;
+        s.afterPutInPageFolder = (name) async {
+          if (name != pngName || callsAtDisallow != null) return;
+          c.disallowedTypes = {ImageCodec.id};
+          callsAtDisallow = counting.codec.folderFilesCalls;
+          if (fails) throw Exception('injected');
+        };
+        final r = await toFolder(t, s);
+        expect(callsAtDisallow, isNotNull, reason: 'the PNG was stored');
+        expect(counting.codec.folderFilesCalls, callsAtDisallow, reason: 'a disallowed box is not inspected');
+        expect(r!.failed, 0, reason: 'a disallowed box is excluded from the counts (0222)');
+        expect(r.changed, 1);
+        expect(r.skipped, isEmpty);
+        expect((c.page.node(img)! as BoxRecord).toRaw().text, imgRecord);
+        expect(refOf(boxes().firstWhere((b) => b.typeId == FileCodec.id)).isEmbedded, isFalse);
       });
     }
   });

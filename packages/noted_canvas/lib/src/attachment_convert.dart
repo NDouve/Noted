@@ -95,6 +95,25 @@ Future<AttachmentConversion> convertPageAttachments(
     skippedIds.remove(id);
   }
 
+  // Whether box [id] may still be converted: on the page, not sealed, of a
+  // type the page allows and a module that is on. Asked right after every
+  // await, before the box is looked at again (0138, 0222).
+  bool eligible(String id) {
+    final node = controller.page.node(id);
+    return node is BoxRecord &&
+        !node.isSealed &&
+        !isDisallowed(node.typeId) &&
+        controller.modules.moduleFor(node.typeId) != null;
+  }
+
+  // A box that stopped being eligible leaves every result: it is neither
+  // converted, nor failed, nor skipped.
+  void exclude(String id) {
+    drop(id);
+    failedIds.remove(id);
+    skippedIds.remove(id);
+  }
+
   // Converts the boxes [ids], again while one changes under it. False when
   // the page stopped being this conversion's.
   Future<bool> attempts(List<String> ids) async {
@@ -122,11 +141,21 @@ Future<AttachmentConversion> convertPageAttachments(
           data = await module.hostConvertAttachments(r.data, to, recorder ?? store, over);
         } on Exception {
           if (!owned()) return false;
+          if (!eligible(id)) {
+            exclude(id);
+            continue;
+          }
           // This box is left as it is; the others still convert.
           fail(id);
           continue;
         }
         if (!owned()) return false;
+        // Disallowed (or switched off, sealed, deleted) while it was stored:
+        // its data is not asked about again.
+        if (!eligible(id)) {
+          exclude(id);
+          continue;
+        }
         failedIds.remove(id);
         skippedIds.remove(id);
         if (data == null) {
@@ -234,16 +263,11 @@ Future<AttachmentConversion> convertPageAttachments(
     drop(id);
     skippedIds.add(id);
   }
-  // A box converted before its type became disallowed (or its module was
-  // switched off) is left as it was.
-  for (final id in [...next.keys, ...unchanged.keys]) {
-    final node = controller.page.node(id);
-    if (node is! BoxRecord ||
-        node.isSealed ||
-        isDisallowed(node.typeId) ||
-        controller.modules.moduleFor(node.typeId) == null) {
-      drop(id);
-    }
+  // A box converted (or failed, or skipped) before its type became
+  // disallowed (or its module was switched off) is left as it was, and in no
+  // count.
+  for (final id in {...next.keys, ...unchanged.keys, ...failedIds, ...skippedIds}) {
+    if (!eligible(id)) exclude(id);
   }
   // The last check of the folder files, just before the embedded copies go.
   if (toFolder) unverified().forEach(fail);
