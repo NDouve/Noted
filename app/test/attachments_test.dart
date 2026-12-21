@@ -622,6 +622,93 @@ void main() {
       expect((await noLostCopy(a)).where((e) => !e.isEmbedded), isEmpty);
     });
 
+    // Whether a page file, a conflict copy or a recovery entry holds [b]
+    // embedded.
+    bool heldEmbedded(Uint8List b) {
+      final text = base64Encode(b);
+      for (final d in [pages, rec]) {
+        if (!d.existsSync()) continue;
+        for (final f in d.listSync(recursive: true).whereType<File>()) {
+          if (f.path.contains('.assets')) continue;
+          try {
+            if (f.readAsStringSync().contains(text)) return true;
+          } on FileSystemException {
+            continue;
+          }
+        }
+      }
+      return false;
+    }
+
+    List<String> recoveredCopies(String a) => [
+      for (final f in pages.listSync().whereType<File>())
+        if (f.uri.pathSegments.last.startsWith('$a-recovered-')) f.path,
+    ];
+
+    // Discovery R-1: the conversion's check passed, then sync removes a folder
+    // file before the delayed save publishes the folder references.
+    Future<(Notebook, String)> convertedThenRemoved() async {
+      final nb = make(saveDelay: const Duration(hours: 1));
+      await nb.load();
+      final a = nb.currentId!;
+      await nb.setAttachmentStorage(a, AttachmentStorage.embedded);
+      await attachBytes(nb, 'a.txt', bytes);
+      await attachBytes(nb, 'b.txt', second);
+      await nb.flush();
+      expect(File('${pages.path}/$a.canvas').readAsStringSync(), contains(base64Encode(bytes)));
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      expect(r.changed, 2);
+      asset(pages, a).deleteSync();
+      await nb.flush();
+      await nb.checkFolders();
+      return (nb, a);
+    }
+
+    test('a folder file removed after the conversion, before the delayed save (discovery R-1): the embedded version survives reconciliation and a restart', () async {
+      final (nb, a) = await convertedThenRemoved();
+      expect(recoveredCopies(a), isNotEmpty, reason: 'the previous version is kept as a recovered copy');
+      opened.remove(nb);
+      await nb.flush();
+      nb.dispose();
+      final fresh = make();
+      await fresh.load();
+      await fresh.checkFolders();
+      await fresh.flush();
+      expect(heldEmbedded(bytes), isTrue, reason: '"a.txt" kept its only copy');
+      // The other file was whole: its box may go to the folder.
+      expect(File('${assets(pages, a).path}/${contentHash(second)}.txt').readAsBytesSync(), second);
+    });
+
+    test('the same, and sync then restores the exact file: the recovered copy is retired and nothing is lost', () async {
+      final (nb, a) = await convertedThenRemoved();
+      expect(recoveredCopies(a), isNotEmpty);
+      asset(pages, a).writeAsBytesSync(bytes);
+      await nb.checkFolders();
+      await nb.flush();
+      expect(recoveredCopies(a), isEmpty, reason: 'every folder file holds its bytes again');
+      expect(await noLostCopy(a), hasLength(2));
+    });
+
+    test('with every folder file whole, the save retires the embedded version as before', () async {
+      final nb = make(saveDelay: const Duration(hours: 1));
+      await nb.load();
+      final a = nb.currentId!;
+      await nb.setAttachmentStorage(a, AttachmentStorage.embedded);
+      await attachBytes(nb, 'a.txt', bytes);
+      await attachBytes(nb, 'b.txt', second);
+      await nb.flush();
+      final undoBefore = nb.current!.canUndo;
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      expect(r.changed, 2);
+      await nb.flush();
+      await nb.checkFolders();
+      expect(recoveredCopies(a), isEmpty);
+      expect(heldEmbedded(bytes), isFalse, reason: 'no extra copy is kept');
+      expect(undoBefore, isTrue);
+      nb.current!.undo();
+      expect(refs(nb).every((e) => e.isEmbedded), isTrue, reason: 'one undo step');
+    });
+
     test('the page\'s save failing while the files are stored, then replayed: no box loses its copy', () async {
       final store = FailStore(pages);
       final nb = make(store: store);
