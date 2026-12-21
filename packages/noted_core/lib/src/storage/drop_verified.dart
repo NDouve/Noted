@@ -26,7 +26,14 @@ enum DropKind {
 }
 
 class DropResult {
-  const DropResult(this.kind, {this.file, this.late, this.error});
+  const DropResult(
+    this.kind, {
+    this.file,
+    this.late,
+    this.error,
+    this.publicationHeld,
+    this.asideVerified = false,
+  });
 
   final DropKind kind;
 
@@ -36,6 +43,15 @@ class DropResult {
   /// A file found at the pre-drop name after the rename (a by-name write).
   final String? late;
   final Object? error;
+
+  /// What `publicationHolds` answered, asked once on whichever way out was
+  /// taken; false for a throw. Null when no publication check was asked for.
+  final bool? publicationHeld;
+
+  /// [DropKind.keep] only: the kept file passed the final content check (and
+  /// `stillRedundant`), so it still holds the verified bytes; it was kept only
+  /// because the publication was in doubt or the drop was not allowed.
+  final bool asideVerified;
 }
 
 /// The shared tail of `replaceIfUnchanged`, `deleteFileIfMatches` and the MCP
@@ -51,6 +67,14 @@ class DropResult {
 /// for anything that is not the expected content (missing, not downloaded,
 /// different); it throws a [FileSystemException] only for a failure worth
 /// trying again (a lock), which redoes the whole check a few times.
+///
+/// [publicationHolds] (R-2, 0128, 0210), when given, says synchronously whether
+/// the target still holds exactly what was published over the aside. It is
+/// asked once on every way out ([DropResult.publicationHeld]); on the delete
+/// path right after [stillRedundant] and before [stillAllowed] and the unlink,
+/// with nothing awaited in between. False, or a throw, keeps the file: while
+/// the publication can't be confirmed the aside may be the only durable copy of
+/// the version it holds. It must not await.
 Future<DropResult> dropVerified(
   File aside,
   String dropPath,
@@ -62,7 +86,17 @@ Future<DropResult> dropVerified(
   Future<void> Function(String path)? afterFinalRead,
   bool late = true,
   bool Function()? stillAllowed,
+  bool Function()? publicationHolds,
 }) async {
+  bool? held() {
+    if (publicationHolds == null) return null;
+    try {
+      return publicationHolds();
+    } on Object {
+      return false;
+    }
+  }
+
   final drop = File(dropPath);
   // [stillAllowed] (the caller's coordination check) is asked synchronously
   // right before each rename and before the unlink: a no keeps the file where
@@ -82,10 +116,10 @@ Future<DropResult> dropVerified(
       }
     }
   } on FileSystemException catch (e) {
-    if (isNotFoundError(e)) return const DropResult(DropKind.vanished);
-    return DropResult(DropKind.failed, file: aside, error: e);
+    if (isNotFoundError(e)) return DropResult(DropKind.vanished, publicationHeld: held());
+    return DropResult(DropKind.failed, file: aside, error: e, publicationHeld: held());
   } catch (e) {
-    return DropResult(DropKind.failed, file: aside, error: e);
+    return DropResult(DropKind.failed, file: aside, error: e, publicationHeld: held());
   }
   // V5's look at the old name: a by-name write after V1 landed there. Taken on
   // every way out after V1, so a late file is never left unreported.
@@ -108,7 +142,7 @@ Future<DropResult> dropVerified(
     for (var attempt = 1;; attempt++) {
       final first = await _retryIo(drop.stat);
       if (first.type == FileSystemEntityType.notFound) {
-        return DropResult(DropKind.vanished, late: lateOf());
+        return DropResult(DropKind.vanished, late: lateOf(), publicationHeld: held());
       }
       if (first.type != FileSystemEntityType.file) {
         keep = true;
@@ -137,6 +171,13 @@ Future<DropResult> dropVerified(
     keep = true;
   }
   if (!keep && stillRedundant != null && !stillRedundant()) keep = true;
+  // The drop still holds the verified bytes (it may be kept below only for the
+  // publication's sake, or the caller's coordination).
+  final verified = !keep;
+  // Asked on this way out whatever the aside's own verdict, so the caller
+  // learns about the target too; nothing awaited from here to the unlink.
+  final publication = held();
+  if (publication == false) keep = true;
   if (!keep && stillAllowed != null && !stillAllowed()) keep = true;
   Object? failure;
   if (!keep) {
@@ -148,10 +189,12 @@ Future<DropResult> dropVerified(
   }
   final lateFile = lateOf();
   if (failure != null) {
-    return DropResult(DropKind.failed, file: drop, late: lateFile, error: failure);
+    return DropResult(DropKind.failed, file: drop, late: lateFile, error: failure, publicationHeld: publication);
   }
-  if (keep) return DropResult(DropKind.keep, file: drop, late: lateFile);
-  return DropResult(DropKind.deleted, late: lateFile);
+  if (keep) {
+    return DropResult(DropKind.keep, file: drop, late: lateFile, publicationHeld: publication, asideVerified: verified);
+  }
+  return DropResult(DropKind.deleted, late: lateFile, publicationHeld: publication);
 }
 
 /// Runs [op], trying again a few times with short delays when it throws a

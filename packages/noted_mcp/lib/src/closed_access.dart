@@ -158,6 +158,11 @@ final class ClosedAccess {
   /// writer of a try of the live publish, so a test can set its seams).
   Future<void> Function(String step, ClosedWriter writer)? rolloverSeam;
 
+  /// A test seam, null in production: given to the writer of each `write_box`
+  /// try as its [ClosedWriter.beforeAsideDelete] (after the publish, before the
+  /// aside is dropped).
+  Future<void> Function(File aside)? beforeAsideDelete;
+
   static AiLinkError _error(AiLinkCode c) => AiLinkError(c);
 
   Future<AiAccessView?> _store() async {
@@ -669,7 +674,7 @@ final class ClosedAccess {
     if (page.locked) return done(AiLinkCode.locked, page);
     _pruneSources(library, page, chain);
 
-    final writer = ClosedWriter(dataDir: dataDir, folders: library.folders);
+    final writer = ClosedWriter(dataDir: dataDir, folders: library.folders)..beforeAsideDelete = beforeAsideDelete;
     // A row about this entry, as extra keys on a line of the access log.
     Future<bool> logEntry(AiEntryRow row) => writer.appendLog(
       jsonEncode({

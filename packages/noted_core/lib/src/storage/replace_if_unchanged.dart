@@ -99,6 +99,13 @@ enum ReplaceOutcome {
   /// deleted: it is kept as a conflict copy of the target (a name that
   /// [conflictCopyOriginalNames] recognises) at [ReplaceResult.keptPath], or,
   /// if even that failed, under its set-aside name for [sweepAsideFiles].
+  ///
+  /// Also for a page file (`.canvas`) whose new file was published, when the
+  /// target no longer held exactly what was published at the aside's final
+  /// check (R-2): replaced again, gone, unreadable or not downloaded. The
+  /// aside is kept as above (a changed one as a `-recovered-` copy; null
+  /// [ReplaceResult.keptPath] when it vanished), and the caller treats the
+  /// write as not landed.
   supersededKept,
 }
 
@@ -236,7 +243,16 @@ Future<void> _dropLeftoverLink(
     if (isDataless(source.path)) return;
     final read = await readStored(published);
     if (read is! StoredBytes) return;
-    await _dropAside(source, target, bytes: read.bytes, late: false, stillAllowed: allowed);
+    await _dropAside(
+      source,
+      target,
+      bytes: read.bytes,
+      late: false,
+      stillAllowed: allowed,
+      // The link is dropped only while the copy it doubles still holds those
+      // bytes under its published name (R-2).
+      publicationHolds: () => _matchesSync(File(published), read.bytes, null),
+    );
   } on FileSystemException {
     // Leave it; the sweep treats it as a leftover and finds the target taken.
   }
@@ -258,6 +274,7 @@ Future<DropResult> _dropAside(
   Future<void> Function(String path)? afterFinalRead,
   bool late = true,
   bool Function()? stillAllowed,
+  bool Function()? publicationHolds,
 }) => dropVerified(
   aside,
   _dropName(target),
@@ -265,6 +282,7 @@ Future<DropResult> _dropAside(
   (f) => _matchesSync(f, bytes, identity),
   stillRedundant: stillRedundant,
   stillAllowed: stillAllowed,
+  publicationHolds: publicationHolds,
   beforeRename: beforeAsideDelete,
   beforeFinalCheck: beforeFinalCheck,
   afterFinalRead: afterFinalRead,
@@ -327,6 +345,13 @@ String _asideName(String target) =>
 /// name) and [afterFinalRead] (after the re-check's read) are for tests. Known
 /// gap: between the last check and the unlink (microseconds) a writer that
 /// follows the file to its new name, or writes it in place, is not detected.
+///
+/// For a page file (a [target] ending in `.canvas`) the length and SHA-256 of
+/// [tmp] are taken before anything is displaced, and the aside is dropped only
+/// if, synchronously right before the unlink, the target still holds exactly
+/// that (R-2). Otherwise the aside is kept and the outcome is
+/// [ReplaceOutcome.supersededKept]: a later file at the target, even one that
+/// contains this write, is not proof that it landed.
 ///
 /// [stillAllowed], when given, is asked once, synchronously, immediately before
 /// the OS call that publishes [tmp] (after [beforePublish], with no await
@@ -460,6 +485,11 @@ Future<ReplaceResult> _replaceIfUnchanged(
     }
     return ReplaceResult(ok ? ReplaceOutcome.replaced : ReplaceOutcome.changed);
   }
+  // R-2: what a page file publishes, taken from the finished file before
+  // anything is displaced (a failure here moves nothing). The aside is dropped
+  // only while the target still holds exactly this. Read without blocking: the
+  // check before the unlink is the synchronous one.
+  final ContentIdentity? publishing = target.endsWith('.canvas') ? await ContentIdentity.ofFile(tmp.path) : null;
   var aside = File(_asideName(target));
   // The compare and the move aside, tried again from the compare while another
   // process holds the file (nothing has moved yet, so each try starts clean).
@@ -593,7 +623,16 @@ Future<ReplaceResult> _replaceIfUnchanged(
               return false;
             }
           },
+    // R-2: the target must still hold exactly what was published, read
+    // synchronously right before the unlink; a throw counts as false.
+    publicationHolds: publishing == null ? null : () => ContentIdentity.ofFileSync(target) == publishing,
   );
+  // The publication can't be confirmed (replaced, gone, unreadable, not
+  // downloaded): the version set aside may be the only durable copy (0128), so
+  // the call is not a replacement. That takes precedence over the aside's own
+  // trouble; the verified aside is a conflict copy of the target, a changed or
+  // late file a recovered one.
+  final unconfirmed = drop.publicationHeld == false;
   final kept = <String>[];
   switch (drop.kind) {
     case DropKind.deleted || DropKind.vanished:
@@ -601,10 +640,14 @@ Future<ReplaceResult> _replaceIfUnchanged(
     case DropKind.failed:
       kept.add(drop.file!.path);
     case DropKind.keep:
-      kept.add(await _keepAsConflictCopy(drop.file!, target, 'recovered', allowed: holds) ?? drop.file!.path);
+      final label = unconfirmed && drop.asideVerified ? 'conflict' : 'recovered';
+      kept.add(await _keepAsConflictCopy(drop.file!, target, label, allowed: holds) ?? drop.file!.path);
   }
   if (drop.late != null) {
     kept.add(await _keepAsConflictCopy(File(drop.late!), target, 'recovered', allowed: holds) ?? drop.late!);
+  }
+  if (unconfirmed) {
+    return ReplaceResult(ReplaceOutcome.supersededKept, kept.firstOrNull, kept.skip(1).toList());
   }
   if (kept.isEmpty) return const ReplaceResult(ReplaceOutcome.replaced);
   return ReplaceResult(ReplaceOutcome.replaced, kept.first, kept.sublist(1));

@@ -15,7 +15,7 @@ import 'package:noted_core/src/storage/dataless.dart' show hasStub, isDataless;
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, verifiedSuffix;
 
-import 'running_probe.dart' show LockIdentity;
+import 'running_probe.dart' show LockGate, LockIdentity;
 
 /// What happened to a page file given to [ClosedWriter.replacePage].
 enum PageReplace {
@@ -31,8 +31,11 @@ enum PageReplace {
   refused,
 
   /// Another writer put a file at the page's path while the replacement was
-  /// under way. That file is untouched; the page's previous bytes are kept as
-  /// a conflict copy beside it. The caller may retry later.
+  /// under way, or the published file no longer held exactly the new text when
+  /// the aside was about to be dropped (R-2). That file is untouched; the
+  /// page's previous bytes are kept as a conflict copy beside it. The write
+  /// may or may not be in the page: it is not counted as landed. The caller
+  /// may retry later.
   busy,
 }
 
@@ -52,8 +55,9 @@ enum PageReplace {
 ///
 /// It never creates a folder, never deletes or renames anything but its own
 /// temporary file and aside (the aside is deleted only after being renamed to a
-/// fresh name and found, twice, to still hold the page's previous bytes; in any
-/// doubt it stays for Noted's sweep), and never follows a link out of the folders: the page file
+/// fresh name and found, twice, to still hold the page's previous bytes, while
+/// the page still holds the new text; in any doubt it stays for Noted's
+/// sweep), and never follows a link out of the folders: the page file
 /// must itself be a plain file (not a link) whose real folder is one of the
 /// given folders' real paths. The invariant test checks that no other file in
 /// the server (or the core it imports) calls a file-writing API.
@@ -192,6 +196,12 @@ final class ClosedWriter {
   /// [stillRedundant] (rollover, task 8) is asked synchronously right before the
   /// verified aside is unlinked; false or a throw keeps it as a conflict copy,
   /// and the answer is still [PageReplace.done].
+  ///
+  /// Right after that, with nothing awaited before the unlink, the page's path
+  /// is read again synchronously and must hold exactly [text] (R-2): not a
+  /// link, a stub or a file that is not downloaded, not the running-lock file,
+  /// and the same type, size and time before and after the read. Otherwise the
+  /// aside is left for Noted and the answer is [PageReplace.busy].
   Future<PageReplace> replacePage(
     String path, {
     required List<int> expected,
@@ -287,12 +297,15 @@ final class ClosedWriter {
       // A file is at the page's path: it stays, and so does the aside.
       if (!published) return PageReplace.busy;
       tmp = null;
+      // R-2: the aside may be the only copy of the previous bytes while the
+      // page's path does not hold exactly what was published.
+      bool stillPublished() => _holdsSync(path, text);
       // The aside is dropped only if, renamed to a name no one else knows, it
       // still holds the previous bytes (a sync client may have written into or
       // replaced it). In doubt it stays, as a conflict copy for Noted's sweep.
       try {
         final drop = '${aside.path}.$pid-${_suffix()}-${_suffix()}$verifiedSuffix';
-        await dropVerified(
+        final dropped = await dropVerified(
           aside,
           drop,
           (f) async => !isDataless(f.path) && _same(await f.readAsBytes(), expected),
@@ -312,9 +325,15 @@ final class ClosedWriter {
                     return false;
                   }
                 },
+          publicationHolds: stillPublished,
         );
+        // Not confirmed: the aside stays for Noted, and the write is not
+        // counted as landed.
+        if (dropped.publicationHeld == false) return PageReplace.busy;
       } on Object {
-        // Published; the aside stays as a conflict copy.
+        // Published; the aside stays as a conflict copy. Done only if the
+        // publication is still there.
+        return stillPublished() ? PageReplace.done : PageReplace.busy;
       }
       return PageReplace.done;
     } on Object {
@@ -327,6 +346,36 @@ final class ClosedWriter {
           // Left behind at worst; it is not a page file.
         }
       }
+    }
+  }
+
+  // Whether the page file at [path] holds exactly [text] now (R-2), read
+  // synchronously: a plain file (never through a link), not a stub or a file
+  // that is not downloaded, not the running-lock file (POSIX, checked before
+  // the read), and the same type, size and time before and after the read. Any
+  // doubt or error is false.
+  bool _holdsSync(String path, List<int> text) {
+    try {
+      if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return false;
+      if (isDataless(path) || hasStub(path)) return false;
+      if (!Platform.isWindows) {
+        final lock = LockGate.lockPath(dataDir);
+        if (FileSystemEntity.typeSync(lock) != FileSystemEntityType.notFound &&
+            FileSystemEntity.identicalSync(path, File(lock).resolveSymbolicLinksSync())) {
+          return false;
+        }
+      }
+      final f = File(path);
+      final before = f.statSync();
+      if (before.type != FileSystemEntityType.file || before.size != text.length) return false;
+      final bytes = f.readAsBytesSync();
+      final after = f.statSync();
+      if (after.type != FileSystemEntityType.file || after.size != before.size || after.modified != before.modified) {
+        return false;
+      }
+      return _same(bytes, text);
+    } on Object {
+      return false;
     }
   }
 

@@ -177,6 +177,10 @@ class _SyncingStore extends PageStore {
   /// before the notebook hears of it; it may throw.
   Future<void> Function()? afterWrite;
 
+  /// Run once, in the next replace's aside cleanup (before the aside is
+  /// renamed): the file already holds the page.
+  Future<void> Function(String path)? beforeAsideDeleteOnce;
+
   @override
   Future<ReplaceResult> saveIfUnchanged(
     NotedPage page,
@@ -200,6 +204,8 @@ class _SyncingStore extends PageStore {
     final p = pauseBeforeWrite;
     pauseBeforeWrite = null;
     if (p != null) await p();
+    final a = beforeAsideDeleteOnce;
+    beforeAsideDeleteOnce = null;
     final r = await super.saveIfUnchanged(
       page,
       expectedText,
@@ -208,7 +214,7 @@ class _SyncingStore extends PageStore {
       beforePublish: beforePublish,
       beforeRestore: beforeRestore,
       onPublishStamp: onPublishStamp,
-      beforeAsideDelete: beforeAsideDelete,
+      beforeAsideDelete: a ?? beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
       stillAllowed: stillAllowed, stillRedundant: stillRedundant,
@@ -1822,6 +1828,33 @@ void main() {
       String text(String id) => ((saved.node(id)! as BoxRecord).data!.decode()! as Map)['text']! as String;
       expect(text('ba'), 'ai');
       expect(text('bx'), 'sync');
+    });
+
+    test('R-2: a closed page put back to its older version during the append\'s cleanup: the append lands once, nothing is lost', () async {
+      final store = _SyncingStore(pages);
+      final nb = make(store: store);
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      nb.current!.insertBox(box('bx', text: 'kept'));
+      await nb.flush();
+      final code = await issue('ba');
+      await nb.createPage(); // a is closed now
+      final file = File('${pages.path}/$a.canvas');
+      final older = file.readAsStringSync();
+      store.beforeAsideDeleteOnce = (_) async => file.writeAsStringSync(older);
+
+      final r = await nb.handleAiLink(req('ba', code, content: ' tail', mode: AiLinkMode.append));
+
+      expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+      final saved = readPage(file.readAsStringSync());
+      String text(String id) => ((saved.node(id)! as BoxRecord).data!.decode()! as Map)['text']! as String;
+      expect(text('ba'), 'old tail', reason: 'in the file, once');
+      expect(text('bx'), 'kept');
+      expect(
+        (jsonDecode(r.encode()) as Map)['revision'],
+        boxContentRevision((saved.node('ba')! as BoxRecord).data!.decode()),
+      );
     });
 
     // 0117, 0124: the code or the Writer permission withdrawn after the gate,
@@ -4803,6 +4836,32 @@ void main() {
         expect(t.nb.trouble.isTrouble, isFalse);
         expect(rec.listSync(), isEmpty, reason: 'the AI still has the text');
       });
+
+      // R-2 (2026-12-20): unlike the replacements after the write returned
+      // (above), here the older version lands at the page while the write is
+      // still cleaning up its aside, the only copy of the version it replaced.
+      for (final mode in ['replace', 'append']) {
+        test('R-2: the older version put back during the $mode\'s cleanup: nothing is lost, and the write is answered only as it is in the file', () async {
+          final t = await openTwo();
+          final older = fileOf(t.a).readAsStringSync();
+          t.store.beforeAsideDeleteOnce = (_) async => fileOf(t.a).writeAsStringSync(older);
+          final r = await write(t.nb, t.code, mode, ' tail', expect: mode == 'replace' ? t.read : null);
+          final want = mode == 'replace' ? ' tail' : 'old tail';
+          // The write is tried again on the page as the file holds it, and is
+          // answered with the revision the file holds: once, never twice.
+          expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+          expect(json(r)['revision'], savedRevision(t.a));
+          expect(savedText(t.a), want);
+          expect(dataOf(t.nb, 'ba')['text'], want);
+          expect(savedText(t.a, 'bb'), 'b-old');
+          // The kept copy of the replaced version is merged and goes.
+          await until(() => pages.listSync().length == 1, what: 'the kept copy to be merged');
+          final after = await reloaded(t.nb, t.a);
+          expect(textOn(after, 'ba'), want);
+          expect(textOn(after, 'bb'), 'b-old');
+          expect((after.node('ba')! as BoxRecord).isConflicted, isFalse);
+        });
+      }
 
       test('an error after the replace landed: the file is read, and the write is answered and shown as landed', () async {
         final t = await openTwo();

@@ -730,6 +730,197 @@ void suite() {
     });
   });
 
+  // R-2 (area-data-integrity 2026-12-20): a page file's verified aside is
+  // dropped only while the target still holds exactly what was published.
+  // A is the page before, P the publication, T the target at the drop.
+  group('R-2: the publication is re-checked before a page\'s aside goes', () {
+    const a = [1, 2, 3];
+    const pub = [7, 8];
+    String t() => p('a.canvas');
+    File tmpPage() => File(p('a.tmp'))..writeAsBytesSync(pub);
+    void seedPage() => File(t()).writeAsBytesSync(a);
+    List<String> copies(String label) => names().where((n) => n.contains('-$label-')).toList();
+    Future<ReplaceResult> save({
+      Future<void> Function(String aside)? atDrop,
+      Future<void> Function(String drop)? afterFinalRead,
+      bool Function()? stillRedundant,
+      bool byIdentity = false,
+    }) => replaceIfUnchanged(
+      tmpPage(),
+      t(),
+      byIdentity ? null : a,
+      identity: byIdentity ? ContentIdentity.ofBytes(a) : null,
+      beforeAsideDelete: atDrop,
+      afterFinalRead: afterFinalRead,
+      stillRedundant: stillRedundant,
+    );
+    Future<void> Function(String) older() => (_) async => File(t()).writeAsBytesSync(a);
+
+    test('exact publication (control): the aside is dropped, replaced', () async {
+      seedPage();
+      final r = await save();
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(r.keptPath, isNull);
+      expect(names(), ['a.canvas']);
+      expect(File(t()).readAsBytesSync(), pub);
+    });
+
+    for (final byIdentity in [false, true]) {
+      test('older replacement (${byIdentity ? 'identity' : 'bytes'}): the verified aside is a conflict copy, superseded', () async {
+        seedPage();
+        final r = await save(atDrop: older(), byIdentity: byIdentity);
+        expect(r.outcome, ReplaceOutcome.supersededKept);
+        expect(r.keptPath, contains('-conflict-'));
+        expect(File(r.keptPath!).readAsBytesSync(), a);
+        expect(File(t()).readAsBytesSync(), a, reason: 'the rival is untouched');
+        expect(names(), hasLength(2));
+      });
+    }
+
+    test('newer file containing the edit: still not proof, superseded', () async {
+      seedPage();
+      final r = await save(atDrop: (_) async => File(t()).writeAsBytesSync([7, 8, 9]));
+      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(File(r.keptPath!).readAsBytesSync(), a);
+      expect(File(t()).readAsBytesSync(), [7, 8, 9]);
+    });
+
+    test('missing target: the aside is kept, superseded', () async {
+      seedPage();
+      final r = await save(atDrop: (_) async => File(t()).deleteSync());
+      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(File(r.keptPath!).readAsBytesSync(), a);
+      expect(File(t()).existsSync(), isFalse);
+    });
+
+    test('unreadable target (a folder): the aside is kept, superseded', () async {
+      seedPage();
+      final r = await save(atDrop: (_) async {
+        File(t()).deleteSync();
+        Directory(t()).createSync();
+      });
+      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(File(r.keptPath!).readAsBytesSync(), a);
+      expect(Directory(t()).existsSync(), isTrue);
+    });
+
+    test('target not downloaded: the aside is kept, superseded', () async {
+      seedPage();
+      addTearDown(() => debugDatalessPaths = null);
+      final r = await save(atDrop: (_) async => debugMarkDataless(t()));
+      debugDatalessPaths = null;
+      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(File(r.keptPath!).readAsBytesSync(), a);
+      expect(File(t()).readAsBytesSync(), pub);
+    });
+
+    test('same size, time put back: the content decides, superseded', () async {
+      seedPage();
+      final r = await save(atDrop: (_) async {
+        final f = File(t());
+        final time = f.lastModifiedSync();
+        f.writeAsBytesSync([9, 9]);
+        f.setLastModifiedSync(time);
+      });
+      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(File(r.keptPath!).readAsBytesSync(), a);
+      expect(File(t()).readAsBytesSync(), [9, 9]);
+    });
+
+    test('replaced after the last awaited seam (afterFinalRead): superseded', () async {
+      seedPage();
+      final r = await save(afterFinalRead: (_) async => File(t()).writeAsBytesSync(a));
+      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(File(r.keptPath!).readAsBytesSync(), a);
+    });
+
+    test('aside changed, exact target (control): a -recovered- copy, replaced', () async {
+      seedPage();
+      final r = await save(atDrop: (aside) async => File(aside).writeAsBytesSync([5, 5, 5, 5]));
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(r.keptPath, contains('-recovered-'));
+      expect(File(r.keptPath!).readAsBytesSync(), [5, 5, 5, 5]);
+    });
+
+    test('aside changed and target replaced: the target row wins, a -recovered- copy, superseded', () async {
+      seedPage();
+      final r = await save(atDrop: (aside) async {
+        File(aside).writeAsBytesSync([5, 5, 5, 5]);
+        File(t()).writeAsBytesSync(a);
+      });
+      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(r.keptPath, contains('-recovered-'));
+      expect(File(r.keptPath!).readAsBytesSync(), [5, 5, 5, 5]);
+      expect(File(t()).readAsBytesSync(), a);
+    });
+
+    test('aside missing, exact target (control): replaced, nothing kept', () async {
+      seedPage();
+      final r = await save(atDrop: (aside) async => File(aside).deleteSync());
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(r.keptPath, isNull);
+    });
+
+    test('aside missing and target replaced: superseded with nothing to keep', () async {
+      seedPage();
+      final r = await save(atDrop: (aside) async {
+        File(aside).deleteSync();
+        File(t()).writeAsBytesSync(a);
+      });
+      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(r.keptPath, isNull);
+      expect(r.alsoKept, isEmpty);
+    });
+
+    test('rename fails (exact target, control): replaced, the verified aside stays for the sweep', () async {
+      seedPage();
+      final r = await save(atDrop: (_) async => throw const FileSystemException('injected'));
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(r.keptPath, endsWith(verifiedSuffix));
+    });
+
+    test('rename fails and target replaced (interrupted cleanup): superseded; the sweep keeps it as a conflict copy', () async {
+      seedPage();
+      final r = await save(atDrop: (_) async {
+        File(t()).writeAsBytesSync(a);
+        throw const FileSystemException('injected');
+      });
+      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(r.keptPath, endsWith(verifiedSuffix));
+      expect(File(r.keptPath!).readAsBytesSync(), a);
+      final swept = await sweepAsideFiles(dir);
+      expect(swept.single, contains('-conflict-'));
+      expect(File(swept.single).readAsBytesSync(), a);
+      expect(names().where((n) => n.contains('.cas-')), isEmpty);
+    });
+
+    test('rollover control: stillRedundant false keeps a -recovered- copy, replaced', () async {
+      seedPage();
+      final r = await save(stillRedundant: () => false);
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(copies('recovered'), hasLength(1));
+    });
+
+    test('rollover with the target replaced: superseded', () async {
+      seedPage();
+      final r = await save(stillRedundant: () => false, atDrop: older());
+      expect(r.outcome, ReplaceOutcome.supersededKept);
+      expect(File(r.keptPath!).readAsBytesSync(), a);
+    });
+
+    test('a file that is not a page (control): no publication check, replaced', () async {
+      seed();
+      final r = await replaceIfUnchanged(
+        tmpFile(),
+        p('a.bin'),
+        [1, 2, 3],
+        beforeAsideDelete: (_) async => File(p('a.bin')).writeAsBytesSync([1, 2, 3]),
+      );
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(r.keptPath, isNull);
+    });
+  });
+
   group('PageStore', () {
     test('saveIfUnchanged passes the seams through', () async {
       final store = PageStore(dir);

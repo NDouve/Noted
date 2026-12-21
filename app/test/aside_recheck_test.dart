@@ -293,6 +293,61 @@ void main() {
     );
   }
 
+  // R-2 (2026-12-20): the page's path is put back to an older version while the
+  // save cleans up its aside. The aside is the only copy of the version that
+  // save replaced, so it is kept, merged, and the save tried again.
+  for (final interrupted in [false, true]) {
+    test(
+      '13. save of the open page: an older version lands at the page during the cleanup'
+      '${interrupted ? ', and the cleanup stops' : ''}; nothing is lost, after a restart too',
+      () async {
+        final id = nb.currentId!;
+        final c = nb.current!;
+        final note = modules.codecs.codecFor('noted.note')!;
+        final mine = c.createBoxAt(const Bounds(10, 10, 0, 0));
+        c.commit(mine.id, note.decode(doc('mine'), 1));
+        await nb.flush();
+        final older = File(pathOf(id)).readAsStringSync();
+        final displaced = c.createBoxAt(const Bounds(400, 10, 0, 0));
+        c.commit(displaced.id, note.decode(doc('displaced'), 1));
+        await nb.flush();
+        store.beforeAsideDeleteOnce = (_) async {
+          File(pathOf(id)).writeAsStringSync(older);
+          if (interrupted) throw const FileSystemException('cleanup stopped');
+        };
+        final second = c.createBoxAt(const Bounds(10, 300, 0, 0));
+        c.commit(second.id, note.decode(doc('second'), 1));
+        await nb.flush();
+        final all = {mine.id, displaced.id, second.id};
+        if (!interrupted) {
+          await until(
+            () => nodeIds(nb.current!.page).containsAll(all) && names().every((n) => n == '$id.canvas'),
+          );
+          await nb.flush();
+          expect(nodeIds(onDisk(id)), all, reason: 'the attempted edit and the displaced box are saved');
+        }
+        // A restart: the page as saved, and no leftovers once it settles.
+        nb.dispose();
+        nb = Notebook(
+          SwapStore(dir),
+          modules,
+          saveDelay: const Duration(hours: 1),
+          watchFiles: false,
+          recoveryDirectory: Directory('${root.path}${sep}rec'),
+        );
+        await nb.load();
+        if (nb.currentId != id) await nb.open(id);
+        await until(
+          () => nodeIds(nb.current!.page).containsAll(all) && names().every((n) => n == '$id.canvas'),
+        );
+        await nb.flush();
+        expect(nodeIds(onDisk(id)), all);
+        expect(names(), ['$id.canvas']);
+        expect(hasConflicts(onDisk(id)), isFalse);
+      },
+    );
+  }
+
   // 0190, R-2: the original is deleted only while the copy is read and holds the
   // page. A copy that is not downloaded is not read, so the original is kept.
   test('12. delete the original while the copy is not downloaded: the original is kept', () async {

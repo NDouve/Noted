@@ -20194,7 +20194,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (denied != null) return _WriteOutcome(landed: false, denied: denied);
     if (held || (result?.refused ?? false)) return const _WriteOutcome(landed: false, held: true);
     if (pathMoved) return const _WriteOutcome(landed: false, pathMoved: true);
-    if (!result!.replaced) return const _WriteOutcome(landed: false);
+    if (!result!.replaced) {
+      // A page copy kept by a write that did not land (R-2: the publication
+      // was replaced before the aside's drop, so the displaced version is a
+      // conflict copy): merged now, as below. The attempted page stays with
+      // the caller, which rereads and tries again; nothing is recorded.
+      if (!_disposed) {
+        for (final kept in [if (result.keptPath != null) result.keptPath!, ...result.alsoKept]) {
+          if (kept.endsWith('.canvas')) _spawnOutside(() => unawaited(checkFile(kept, nested: true)));
+        }
+      }
+      return const _WriteOutcome(landed: false);
+    }
     onPublishedStamp?.call(pubStamp);
     if (atPath == null) {
       final key = _key(publishedAt ?? st.pathFor(page.id));
