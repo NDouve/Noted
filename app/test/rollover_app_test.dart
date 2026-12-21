@@ -407,6 +407,36 @@ void main() {
       expect(found, isTrue, reason: 'every removed entry is in a file on disk');
       expect(strays(p2), isNotEmpty, reason: 'the old bytes are kept');
     });
+
+    test('R-2: the archive put back while the live publication is read for the drop: the set-aside is kept', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      final archiveBefore = fileOf(p1).readAsStringSync();
+      String same(String path) => File(path).absolute.path.replaceAll('\\', '/').toLowerCase();
+      final live = same(fileOf(p2).path);
+      var restored = false;
+      addTearDown(() => storedReadObserver = null);
+      nb.asideFinalReadHookForTest = (path) async {
+        if (!path.contains(p2)) return;
+        nb.asideFinalReadHookForTest = null;
+        // The next read of the live page is the publication's.
+        storedReadObserver = (path) {
+          if (same(path) != live) return;
+          storedReadObserver = null;
+          fileOf(p1).writeAsStringSync(archiveBefore);
+          restored = true;
+        };
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(restored, isTrue, reason: 'the archive was put back during the publication read');
+      expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '$r');
+      await nb.flush();
+      var found = fileOf(p2).readAsStringSync().contains('"three"');
+      for (final s in strays(p2)) {
+        found = found || File(s).readAsStringSync().contains('"three"');
+      }
+      expect(found, isTrue, reason: 'every removed entry is in a file on disk');
+      expect(strays(p2), isNotEmpty, reason: 'the old bytes are kept');
+    });
   });
 
   group('crash and resume', () {

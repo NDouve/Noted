@@ -4945,6 +4945,31 @@ void main() {
       expect(dataOf(again, 'ba')['text'], 'closed new');
     });
 
+    for (final closed in [false, true]) {
+      test('R-6: ${closed ? 'closed' : 'open'} page: sync keeps the replace but adds a box before the publication is confirmed: never stale', () async {
+        final t = await withBox();
+        if (closed) await t.nb.createPage();
+        final read = savedRevision(t.a);
+        addTearDown(() => t.nb.asideFinalReadHookForTest = null);
+        t.nb.asideFinalReadHookForTest = (_) async {
+          t.nb.asideFinalReadHookForTest = null;
+          final disk = readPage(fileOf(t.a).readAsStringSync());
+          fileOf(t.a).writeAsStringSync(writePage(disk.insertNode(box('bz', text: 'synced'))));
+        };
+        final r = await write(t.nb, t.code, 'replace', 'new', expect: read);
+        expect(t.nb.asideFinalReadHookForTest, isNull, reason: 'the file changed after the publication');
+        expect(savedText(t.a), 'new', reason: 'the replace is in the file');
+        expect(readPage(fileOf(t.a).readAsStringSync()).node('bz'), isNotNull);
+        if (r is AiLinkError) {
+          expect(r.wireCode, isNot('stale'), reason: r.message);
+          expect(r.code, AiLinkCode.saveFailed);
+          expect(r.message, aiPublicationUnsureText);
+        } else {
+          expect(json(r)['revision'], savedRevision(t.a));
+        }
+      });
+    }
+
     test('closed page: a replace after an append the AI never saw is stale with the file\'s revision, and writes nothing', () async {
       final t = await withBox();
       await t.nb.createPage();
@@ -5332,6 +5357,27 @@ void main() {
         expect(savedText(t.a), 'old');
       });
     }
+
+    test('R-4: closed page: the file cannot be read from the publication\'s final check to the reread: unsure, started, and the retry is a duplicate', () async {
+      final t = await page(true);
+      final path = fileOf(t.a).path;
+      addTearDown(() {
+        t.nb.asideFinalReadHookForTest = null;
+        debugUnmarkDataless(path);
+      });
+      t.nb.asideFinalReadHookForTest = (_) async {
+        t.nb.asideFinalReadHookForTest = null;
+        debugMarkDataless(path);
+      };
+      final first = await append(t.nb, t.code);
+      expect(t.nb.asideFinalReadHookForTest, isNull, reason: 'the file went away after the publication');
+      expectError(first, AiLinkCode.saveFailed, aiPublicationUnsureText);
+      expect(states(), ['started'], reason: 'the try stays started until the file tells');
+      debugUnmarkDataless(path);
+      expect(copies(savedText(t.a)), 1, reason: 'the publication had landed');
+      expectDuplicate(await append(t.nb, t.code), revision: savedRevision(t.a));
+      expect(copies(savedText(t.a)), 1);
+    });
 
     test('a bad id, and an id with a replace, are refused', () async {
       final t = await page(false);

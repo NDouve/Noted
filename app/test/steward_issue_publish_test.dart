@@ -804,6 +804,41 @@ void main() {
       expect(log, isNot(contains('steward_code')), reason: 'no ok line for a dud');
     });
 
+    test('R-5: a replacement Writer whose publication cannot be confirmed at the final check, the file intact: the new alias is saved and usable', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final first = codesOf(await ask(code, one(p2, box))).single;
+      expect(first['code'], isA<String>(), reason: '$first');
+      // The publication's final check fails once (no file identity); the next
+      // read of a stored file puts identity back.
+      addTearDown(() {
+        nb.asideFinalReadHookForTest = null;
+        storedReadObserver = null;
+        noFileStampsForTest = false;
+      });
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p2)) return;
+        nb.syncHook = null;
+        nb.asideFinalReadHookForTest = (_) async {
+          nb.asideFinalReadHookForTest = null;
+          noFileStampsForTest = true;
+          storedReadObserver = (_) {
+            storedReadObserver = null;
+            noFileStampsForTest = false;
+          };
+        };
+      };
+      final args = one(p2, box);
+      final second = codesOf(await ask(code, args)).single;
+      expect(nb.asideFinalReadHookForTest, isNull, reason: 'the final check was failed');
+      expect(second['code'], isA<String>(), reason: 'the replacement alias is saved: $second');
+      await nb.flush();
+      final token = service.aliases!.read().named(args['alias']! as String)!.code;
+      expect(await write(token, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the new Writer works');
+      expect(refused(await write(first['code']! as String, box, AiLinkMode.append)), isTrue, reason: 'the old one is retired');
+    });
+
     test('a recorded yes followed by a superseded publish and conflict on the retry: no code for the box; the older build\'s Writer still accepted after the housekeeping and after a reload', () async {
       await boot();
       final code = await connected();

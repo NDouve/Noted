@@ -212,6 +212,66 @@ void main() {
     );
   }
 
+  // Discovery round (design t2-uncertain): a publication that cannot be
+  // confirmed is never taken as landed or as lost.
+  test(
+    '15. save of the open page: another device changes the published file at '
+    'the final check: unconfirmed, and checkFile merges it with no watcher',
+    () async {
+      final id = nb.currentId!;
+      final c = nb.current!;
+      final mine = c.createBoxAt(const Bounds(10, 10, 0, 0));
+      c.commit(mine.id, modules.codecs.codecFor('noted.note')!.decode(doc('mine'), 1));
+      await nb.flush();
+      final theirBox = noteBox('from the other device', at: const Bounds(400, 10, 200, 40));
+      var fired = false;
+      nb.asideFinalReadHookForTest = (_) async {
+        nb.asideFinalReadHookForTest = null;
+        fired = true;
+        File(pathOf(id)).writeAsStringSync(writePage(onDisk(id).insertNode(theirBox)));
+      };
+      addTearDown(() => nb.asideFinalReadHookForTest = null);
+      final second = c.createBoxAt(const Bounds(10, 300, 0, 0));
+      c.commit(second.id, modules.codecs.codecFor('noted.note')!.decode(doc('also mine'), 1));
+      await nb.flush();
+      expect(fired, isTrue);
+      await until(
+        () =>
+            nodeIds(nb.current!.page).containsAll({mine.id, second.id, theirBox.id}) &&
+            names().every((n) => n == '$id.canvas'),
+      );
+      await nb.flush();
+      expect(nodeIds(onDisk(id)), {mine.id, second.id, theirBox.id});
+      expect(names(), ['$id.canvas']);
+    },
+  );
+
+  test(
+    '16. a closed page renamed: the published file cannot be read at the final '
+    'check or after: unsure, the title is in the file once, the old bytes are kept',
+    () async {
+      final id = nb.currentId!;
+      await nb.createPage(); // [id] is closed now
+      final path = pathOf(id);
+      nb.asideFinalReadHookForTest = (_) async {
+        nb.asideFinalReadHookForTest = null;
+        debugMarkDataless(path);
+      };
+      addTearDown(() {
+        nb.asideFinalReadHookForTest = null;
+        debugUnmarkDataless(path);
+      });
+      await expectLater(
+        nb.rename(id, 'Renamed'),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('may have been saved'))),
+      );
+      expect(nb.asideFinalReadHookForTest, isNull, reason: 'the hook ran');
+      debugUnmarkDataless(path);
+      expect(onDisk(id).meta.title, 'Renamed', reason: 'the publication had landed');
+      expect(names().where((n) => n != '$id.canvas' && n.startsWith(id)), isNotEmpty, reason: 'the old bytes are kept');
+    },
+  );
+
   for (final atCheck in [false, true]) {
     test('10. delete the original: a source swapped by another device is kept '
         '(${atCheck ? 're-check' : 'before the delete'})', () async {

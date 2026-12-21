@@ -544,6 +544,50 @@ void main() {
     });
   });
 
+  // Discovery R-3: the publication's final check fails once (no file
+  // identity) while the file holds the published page; the next read of any
+  // stored file puts identity back.
+  test('R-3: an unconfirmed publication of a steward create and append on a closed page: one ID, one append', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final page = nb.currentId!;
+    final other = await nb.createPage(binderPath: binderPath);
+    await nb.open(other);
+    final file = File('$binderPath/$page.canvas');
+    void failFinalCheckOnce() {
+      nb.asideFinalReadHookForTest = (_) async {
+        nb.asideFinalReadHookForTest = null;
+        noFileStampsForTest = true;
+        storedReadObserver = (_) {
+          storedReadObserver = null;
+          noFileStampsForTest = false;
+        };
+      };
+    }
+
+    addTearDown(() {
+      nb.asideFinalReadHookForTest = null;
+      storedReadObserver = null;
+      noFileStampsForTest = false;
+    });
+    final before = readPage(file.readAsStringSync()).nodes.length;
+    failFinalCheckOnce();
+    final made = await tool(code, 'create_box', {'page_id': page, 'content': 'one'});
+    expect(made, isA<AiLinkStewardDone>(), reason: made is AiLinkError ? made.message : '$made');
+    expect(nb.asideFinalReadHookForTest, isNull, reason: 'the final check was failed');
+    final boxId = (made as AiLinkStewardDone).result['box']! as String;
+    final created = readPage(file.readAsStringSync());
+    expect(created.nodes, hasLength(before + 1), reason: 'one box created');
+    expect(created.nodes.where((n) => n.id == boxId), hasLength(1));
+    failFinalCheckOnce();
+    final appended = await tool(code, 'edit_box', {'page_id': page, 'box_id': boxId, 'content': 'two', 'mode': 'append'});
+    expect(appended.ok, isTrue, reason: appended is AiLinkError ? appended.message : '$appended');
+    expect(nb.asideFinalReadHookForTest, isNull, reason: 'the final check was failed');
+    final after = readPage(file.readAsStringSync());
+    expect(after.nodes, hasLength(before + 1));
+    expect((after.node(boxId)! as BoxRecord).snapshotText, 'one\ntwo', reason: 'appended once');
+  });
+
   test('reload equivalence: an edit through the open page and through the closed page give the same box', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);
