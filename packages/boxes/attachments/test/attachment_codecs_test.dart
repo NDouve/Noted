@@ -341,6 +341,18 @@ void main() {
       expect(store.folder[attachmentFileName(contentHash(other), 'txt')], other);
     });
 
+    test('converting to the folder throws when the store answers that it kept the bytes embedded', () async {
+      final embedded = AttachmentRef(name: 'a.txt', size: bytes.length, hash: hash).embedded(bytes);
+      final store = _StillEmbeddedStore();
+      await expectLater(
+        convertAttachment(embedded, AttachmentStorage.folder, store, []),
+        throwsA(isA<FileSystemException>()),
+      );
+      // The file is whole in the folder under this box's name: only the
+      // answer's embedded bytes tell the conversion it did not go there.
+      expect(store.folder[attachmentFileName(hash, 'txt')], bytes);
+    });
+
     test('converting to the folder throws for a reference whose size differs from its bytes', () async {
       final embedded = AttachmentRef(name: 'a.txt', size: bytes.length - 1, hash: hash).embedded(bytes);
       final store = PageFolderFakeStore();
@@ -446,4 +458,18 @@ class _OtherFileStore extends PageFolderFakeStore {
     required String extension,
     AttachmentStorage? storage,
   }) => super.putInPageFolder(other, extension: extension, storage: storage);
+}
+
+// Stores the file in the page folder but answers with the bytes still
+// embedded (discovery R-5).
+class _StillEmbeddedStore extends PageFolderFakeStore {
+  @override
+  Future<StoredAttachment> putInPageFolder(
+    Uint8List bytes, {
+    required String extension,
+    AttachmentStorage? storage,
+  }) async {
+    final s = await super.putInPageFolder(bytes, extension: extension, storage: storage);
+    return StoredAttachment(hash: s.hash, fileName: s.fileName, embedded: bytes);
+  }
 }
