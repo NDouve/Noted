@@ -3220,8 +3220,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// The folders an export must not write into: every storage location (the
   /// default folder, the standalone folders, the default page folder) and
   /// binder folder, the recovery folder, the cache, the app folder (where
-  /// `binders.json` is) and the folders of the app-wide templates and of the
-  /// attachments of deleted pages. Everything below them is refused too.
+  /// `binders.json` is), the folders of the app-wide templates and of the
+  /// attachments of deleted pages, and the folder of the working copies in use.
+  /// Everything below them is refused too.
   List<String> get exportRefusedFolders => [
     store.directory.path,
     newPageFolderPath,
@@ -3232,6 +3233,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _cacheDir.path,
     _appDir.path,
     _deletedAssetsDir.path,
+    ?workingCopies?.root.path,
   ];
 
   /// The binders, in the order of the list.

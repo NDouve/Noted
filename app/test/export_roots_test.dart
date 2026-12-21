@@ -13,6 +13,7 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/export/export_roots.dart';
 import 'package:noted/src/export/export_targets.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/working_copies.dart';
 import 'support/notebook_folder.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -65,6 +66,29 @@ void main() {
       expect(check.refuses('$local${sep}Noted${sep}mcp${sep}x.txt'), isTrue);
       expect(check.refuses('$local${sep}Noted${sep}x.txt'), isTrue);
     }
+  });
+
+  test('the folder of the working copies in use is refused, wherever it is', () async {
+    final dir = Directory.systemTemp.createTempSync('noted_export_roots3');
+    final sep = Platform.pathSeparator;
+    final copies = Directory('${dir.path}${sep}home$sep.local${sep}share${sep}Noted${sep}open')
+      ..createSync(recursive: true);
+    final nb = Notebook(
+      PageStore(Directory('${dir.path}/data/pages')..createSync(recursive: true)),
+      buildModules(),
+      bindersFile: File('${dir.path}/data/app/binders.json'),
+      workingCopies: WorkingCopies(copies, legacyRoot: Directory('${dir.path}/legacy')),
+    );
+    addTearDown(() => deleteTestFolder(dir, notebooks: [nb]));
+    // An empty XDG value is no folder: the copies then use the home folder.
+    final roots = exportRefusedRoots(
+      nb,
+      environment: {'HOME': '${dir.path}${sep}home', 'XDG_DATA_HOME': ''},
+      platform: 'linux',
+    );
+    final check = ExportTargetCheck(roots: () => roots);
+    expect(check.refuses('${copies.path}${sep}x.txt'), isTrue);
+    expect(check.refuses('${dir.path}${sep}home${sep}x.txt'), isFalse);
   });
 
   test('the .noted folder in the home folder is refused on Linux and macOS', () async {
