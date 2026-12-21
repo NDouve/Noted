@@ -631,17 +631,33 @@ void main() {
       await attachBytes(nb, 'a.txt', bytes);
       await attachBytes(nb, 'b.txt', second);
       await nb.flush();
+      List<String> boxIds(Notebook n) => [for (final b in n.current!.page.nodes.whereType<BoxRecord>()) b.id]..sort();
+      List<String> entries() => [
+        if (rec.existsSync())
+          for (final f in rec.listSync(recursive: true).whereType<File>())
+            if (f.path.endsWith('.entry')) f.path,
+      ];
+      final ids = boxIds(nb);
+      expect(ids, hasLength(2));
+      // Discovery R-4: counted from here, so the setup's own save is not one.
+      final setupAttempts = store.attempts;
+      final setupEntries = entries();
       duringSecondPublish((first) async {
         File(first).deleteSync();
         store.failWith = accessDenied();
       });
       final r = await nb.convertAttachments(a, AttachmentStorage.folder);
       await nb.flush();
-      expect(store.attempts, greaterThan(0));
-      store.failWith = null;
-      await nb.flush();
-      expect(r.changed + r.failed, 2);
-      await noLostCopy(a);
+      expect(r.changed, 2, reason: 'the removed file was stored again');
+      expect(r.failed, 0);
+      expect(store.attempts, greaterThan(setupAttempts), reason: 'the converted page reached the failing store');
+      expect(entries().where((e) => !setupEntries.contains(e)), isNotEmpty, reason: 'the failed save kept a recovery entry');
+      // Closed while its save still fails: only the entry holds the conversion.
+      opened.remove(nb);
+      nb.dispose();
+      final back = await noLostCopy(a);
+      expect(boxIds(opened.last), ids, reason: 'the replay restored both boxes');
+      expect(back.where((e) => e.isEmbedded), isEmpty, reason: 'the replay restored the converted form');
     });
   });
 
