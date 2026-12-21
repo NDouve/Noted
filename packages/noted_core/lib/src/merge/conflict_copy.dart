@@ -181,9 +181,12 @@ RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
     isConflict = !(bothRev ? sameBoxVersion(o, c) : sameBoxContent(o, c));
   } else if (bothRev && sameBoxVersion(o, c)) {
     // The same version: the same revision and the same content.
-  } else if (c.baseRev != null && c.baseRev == o.rev) {
+  } else if (bothRev && o.rev == c.rev) {
+    // The same revision with other content (0199): never ancestry, recorded.
+    isConflict = true;
+  } else if (c.ancestorRev != null && c.ancestorRev == o.rev) {
     r = c; // the copy is newer
-  } else if (o.baseRev != null && o.baseRev == c.rev) {
+  } else if (o.ancestorRev != null && o.ancestorRev == c.rev) {
     // the original is newer
   } else if (!bothRev && sameBoxContent(o, c)) {
     // No revisions to go by, but the content is the same.
@@ -415,7 +418,7 @@ String? verifyConflictCopyMerge(
     bool covered(BoxRecord x) =>
         isVersion(x) ||
         d.conflicts.any((k) => k.node == _recordedForm(x, forRecovery)) ||
-        (x.rev != null && d.baseRev == x.rev);
+        (x.rev != null && d.ancestorRev == x.rev);
     // A hold the copy has (held or pinned) must still be a hold in the result
     // (N5): otherwise the copy is kept.
     if ((c.layout == null || c.layout!.pinned) && d.layout != null && !d.layout!.pinned) {
@@ -469,7 +472,7 @@ String? consumedCopyHeld(
 
   String? holds(BoxRecord c, BoxRecord d) {
     final same = sameBoxVersion(d, c);
-    final derived = c.rev != null && d.baseRev == c.rev;
+    final derived = c.rev != null && d.ancestorRev == c.rev;
     final recorded = d.conflicts.any((k) => k.node == _recordedForm(c, false) || k.node == _recordedForm(c, true));
     if (!same && !derived && !recorded) return 'box ${c.id} holds an older version';
     for (final x in c.conflicts) {
@@ -551,7 +554,7 @@ bool sameBoxVersion(BoxRecord a, BoxRecord b) =>
 /// rev on a sealed box is "changed after sealing", not a newer version that
 /// replaces it.
 bool _derivedFrom(BoxRecord x, BoxRecord m) =>
-    x.rev != null && m.rev != null && x.baseRev == m.rev && !m.isSealed;
+    x.rev != null && m.rev != null && x.ancestorRev == m.rev && !m.isSealed;
 
 /// Whether the recorded [node] is [m]'s version (by the revision guards, not
 /// by raw text).
