@@ -185,6 +185,28 @@ void main() {
     );
   }
 
+  // The page as it is after a restart.
+  Future<void> restart(WidgetTester t) async {
+    await t.pumpWidget(const SizedBox());
+    await real(t, () async {
+      final id = nb.currentId!;
+      await nb.flush();
+      nb.dispose();
+      nb = make();
+      await nb.load();
+      await nb.open(id);
+    });
+    await show(t);
+  }
+
+  Future<List<CopyState>> copiesOf(WidgetTester t, (BoxRecord, FileData) f) =>
+      real(t, () async {
+        final found = await (nb.attachments! as WorkingCopyStore).copies(
+          copySourceOf(f.$2.ref, f.$1.id)!,
+        );
+        return [for (final e in found) e.state];
+      });
+
   Future<Uint8List?> bytesOf(FileData d) async =>
       d.ref.bytes ?? await nb.attachments!.read(d.ref.file!);
 
@@ -239,7 +261,7 @@ void main() {
         expect(await real(t, () => bytesOf(files().last.$2)), edited);
         await expectBothSurvive(t);
         await show(t);
-        for (var i = 0; i < 10; i++) {
+        for (var i = 0; i < 40; i++) {
           await t.pump(const Duration(milliseconds: 50));
           await t.runAsync(
             // no-fixed-wait: a negative check, the label must stay away.
@@ -272,6 +294,182 @@ void main() {
     },
   );
 
+  testWidgets(
+    'an import changes nothing but the page it adds a box to, in one undo step',
+    (t) async {
+      await begin(t);
+      final original = files().single.$1.toRaw().text;
+      final stored = File(
+        '${pages.path}/${nb.currentId}.assets/${contentHash(good)}.txt',
+      );
+      final copy = opened.single;
+      final time = copy.lastModifiedSync();
+      await import(t);
+      expect(files().first.$1.toRaw().text, original, reason: 'the original box');
+      expect(stored.readAsBytesSync(), good, reason: 'the original file');
+      expect(copy.existsSync(), isTrue, reason: 'the working copy stays');
+      expect(copy.readAsBytesSync(), edited);
+      expect(copy.lastModifiedSync(), time);
+
+      nb.current!.undo();
+      expect(
+        [for (final (box, _) in files()) box.toRaw().text],
+        [original],
+        reason: 'one undo step takes the whole import back',
+      );
+      nb.current!.redo();
+      expect(files(), hasLength(2));
+
+      // The other app may save the copy again: a later edit, not lost.
+      final later = Uint8List.fromList(edited)..[20] ^= 0xff;
+      copy.writeAsBytesSync(later, flush: true);
+      await show(t);
+      await until(t, () => label.evaluate().isNotEmpty, 'the later edit');
+      expect(await real(t, () => bytesOf(files().last.$2)), edited);
+      await expectBothSurvive(t, later);
+      await finish(t);
+    },
+  );
+
+  for (final restarted in [false, true]) {
+    testWidgets(
+      'an edit is listed and imported after the file is renamed${restarted ? ' and Noted restarts' : ''}',
+      (t) async {
+        await begin(t);
+        final (box, file) = files().single;
+        final ref = file.ref;
+        nb.current!.commit(
+          box.id,
+          file.copyWith(
+            ref: AttachmentRef(
+              name: 'Report.txt',
+              size: ref.size,
+              hash: ref.hash,
+              file: ref.file,
+            ),
+          ),
+        );
+        if (restarted) {
+          await restart(t);
+        } else {
+          await show(t);
+        }
+        expect(files().single.$2.ref.name, 'Report.txt');
+        await until(t, () => label.evaluate().isNotEmpty, 'the edited copy');
+        await t.tap(label);
+        await until(
+          t,
+          () => find.text('Import as new version').evaluate().isNotEmpty,
+          'the list',
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('edited-copies-dialog')),
+            matching: find.text('Notes.txt'),
+          ),
+          findsOneWidget,
+        );
+        await t.tap(find.text('Import as new version'));
+        await until(t, () => files().length == 2, 'the new box');
+        expect(files().last.$2.ref.name, 'Notes.txt');
+        expect(await real(t, () => bytesOf(files().last.$2)), edited);
+        await expectBothSurvive(t);
+        await finish(t);
+      },
+    );
+  }
+
+  testWidgets(
+    'deleting the box keeps the working copy, and undo shows the edit again',
+    (t) async {
+      await begin(t);
+      nb.current!.delete(files().single.$1.id);
+      await until(t, () => label.evaluate().isEmpty, 'the box to go');
+      await real(t, () => nb.flush());
+      expect(opened.single.readAsBytesSync(), edited);
+      nb.current!.undo();
+      await until(t, () => label.evaluate().isNotEmpty, 'the edited copy');
+      await import(t);
+      await expectBothSurvive(t);
+      await finish(t);
+    },
+  );
+
+  testWidgets(
+    'deleting the page keeps the working copy, and undo shows the edit again',
+    (t) async {
+      await begin(t);
+      final id = nb.currentId!;
+      await t.pumpWidget(const SizedBox());
+      final deleted = await real(t, () => nb.delete(id));
+      expect(nb.currentId, isNot(id));
+      expect(opened.single.readAsBytesSync(), edited);
+      await real(t, () async {
+        await nb.undoDelete(deleted);
+        await nb.open(id);
+      });
+      expect(opened.single.readAsBytesSync(), edited);
+      await show(t);
+      await import(t);
+      await expectBothSurvive(t);
+      await finish(t);
+    },
+  );
+
+  // A copied box, however it was made, with what it takes to show it.
+  final copiedBoxes = <String, Future<void> Function(WidgetTester t, BoxRecord box)>{
+    'a duplicate of the box': (t, box) async {
+      nb.current!.insertBox(
+        BoxRecord.unsealedCopy(box, newId: newId())
+            .withBounds(const Bounds(40, 300, 280, 64)),
+      );
+    },
+    'a copy of the box on another page': (t, box) async {
+      await real(t, () async => nb.open(await nb.createPage()));
+      nb.current!.insertBox(BoxRecord.unsealedCopy(box, newId: newId()));
+    },
+    'a page made from a template': (t, box) async {
+      await real(t, () async {
+        final made = await nb.savePageAsTemplate(nb.currentId!, name: 'File');
+        await nb.createPageFromTemplate(made);
+      });
+    },
+  };
+  for (final MapEntry(key: what, value: copy) in copiedBoxes.entries) {
+    testWidgets('$what starts with no copies; the edit stays with the original', (t) async {
+      // Embedded, so a copied box has its file on any page.
+      await begin(t, storage: AttachmentStorage.embedded);
+      final id = nb.currentId!;
+      final (box, file) = files().single;
+      await t.pumpWidget(const SizedBox());
+      await copy(t, box);
+      final (_, copied) = files().last;
+      expect(copied.ref.hash, file.ref.hash);
+      expect(await copiesOf(t, files().last), isEmpty);
+      final samePage = nb.currentId == id;
+      await show(t);
+      if (samePage) {
+        await until(t, () => label.evaluate().isNotEmpty, 'the edited copy');
+      }
+      for (var i = 0; i < 40; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+        await t.runAsync(
+          // no-fixed-wait: a negative check, no label may appear.
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+      }
+      expect(label, samePage ? findsOneWidget : findsNothing);
+
+      await t.pumpWidget(const SizedBox());
+      if (!samePage) await real(t, () => nb.open(id));
+      expect(files().first.$1.id, box.id);
+      expect(await copiesOf(t, files().first), [CopyState.edited]);
+      await show(t);
+      await until(t, () => label.evaluate().isNotEmpty, 'the edited copy');
+      await expectBothSurvive(t);
+      await finish(t);
+    });
+  }
   testWidgets('importing again after an undo reuses the stored file', (
     t,
   ) async {
