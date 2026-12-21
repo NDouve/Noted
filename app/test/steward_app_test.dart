@@ -546,8 +546,10 @@ void main() {
 
   // Discovery R-3: the publication's final check fails once (no file
   // identity) while the file holds the published page; the next read of any
-  // stored file puts identity back.
-  test('R-3: an unconfirmed publication of a steward create and append on a closed page: one ID, one append', () async {
+  // stored file puts identity back. Verification R-3: nothing read later
+  // confirms it, so each answer is the unsure one, and the file holds the
+  // change once.
+  test('R-3: an unconfirmed publication of a steward create and append on a closed page: unsure each time, one ID, one append', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);
     final page = nb.currentId!;
@@ -570,18 +572,20 @@ void main() {
       storedReadObserver = null;
       noFileStampsForTest = false;
     });
-    final before = readPage(file.readAsStringSync()).nodes.length;
+    final beforeIds = {for (final n in readPage(file.readAsStringSync()).nodes) n.id};
+    final before = beforeIds.length;
     failFinalCheckOnce();
     final made = await tool(code, 'create_box', {'page_id': page, 'content': 'one'});
-    expect(made, isA<AiLinkStewardDone>(), reason: made is AiLinkError ? made.message : '$made');
+    expect(made, isA<AiLinkError>(), reason: '$made');
+    expect((made as AiLinkError).message, aiPublicationUnsureText);
     expect(nb.asideFinalReadHookForTest, isNull, reason: 'the final check was failed');
-    final boxId = (made as AiLinkStewardDone).result['box']! as String;
     final created = readPage(file.readAsStringSync());
     expect(created.nodes, hasLength(before + 1), reason: 'one box created');
-    expect(created.nodes.where((n) => n.id == boxId), hasLength(1));
+    final boxId = created.nodes.map((n) => n.id).singleWhere((id) => !beforeIds.contains(id));
     failFinalCheckOnce();
     final appended = await tool(code, 'edit_box', {'page_id': page, 'box_id': boxId, 'content': 'two', 'mode': 'append'});
-    expect(appended.ok, isTrue, reason: appended is AiLinkError ? appended.message : '$appended');
+    expect(appended, isA<AiLinkError>(), reason: '$appended');
+    expect((appended as AiLinkError).message, aiPublicationUnsureText);
     expect(nb.asideFinalReadHookForTest, isNull, reason: 'the final check was failed');
     final after = readPage(file.readAsStringSync());
     expect(after.nodes, hasLength(before + 1));

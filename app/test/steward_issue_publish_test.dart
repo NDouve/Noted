@@ -15,6 +15,7 @@ import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'package:noted_mcp/noted_mcp.dart';
 
@@ -838,6 +839,60 @@ void main() {
       expect(await write(token, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the new Writer works');
       expect(refused(await write(first['code']! as String, box, AiLinkMode.append)), isTrue, reason: 'the old one is retired');
     });
+
+    // Verification R-5 (V-5): the page is unreadable from the publication's
+    // final check through the app's reread and the reconciliation read, so the
+    // answer is Not confirmed; the pending plan keeps the mark until the page
+    // can be read, then the file decides.
+    for (final holds in [true, false]) {
+      final what = holds
+          ? 'the page holds the replacement: its alias is saved, the old Writer retired'
+          : 'the page lacks the replacement: it is tombstoned, the old Writer stays';
+      test('V-5: a replacement Writer unconfirmed and its page unreadable through the reconciliation; once readable, $what', () async {
+        await boot();
+        final code = await connected();
+        final box = await makeAi(code, page: p2);
+        final first = codesOf(await ask(code, one(p2, box))).single;
+        expect(first['code'], isA<String>(), reason: '$first');
+        await nb.flush();
+        final original = File('$binderPath/$p2.canvas').readAsStringSync();
+        String? marked;
+        addTearDown(() {
+          nb.asideFinalReadHookForTest = null;
+          if (marked != null) debugUnmarkDataless(marked!);
+        });
+        nb.syncHook = (point, path) async {
+          if (point != 'closed-update-read' || !path.contains(p2)) return;
+          nb.syncHook = null;
+          nb.asideFinalReadHookForTest = (_) async {
+            nb.asideFinalReadHookForTest = null;
+            if (!holds) File(path).writeAsStringSync(original); // sync put the older page back
+            debugMarkDataless(marked = path);
+          };
+        };
+        final args = one(p2, box);
+        final alias = args['alias']! as String;
+        final second = codesOf(await ask(code, args)).single;
+        expect(marked, isNotNull, reason: 'the page went unreadable after the publication');
+        expect(second['message'], contains('Not confirmed'), reason: '$second');
+        expect(service.aliases!.read().named(alias), isNull, reason: 'nothing settled yet');
+        expect(nb.aiBoxIssuing(box), isTrue, reason: 'the pending plan keeps the mark while the page is unreadable');
+        debugUnmarkDataless(marked!);
+        await realIoUntil(() => !nb.aiBoxIssuing(box), 'the pending plan to be settled once the page is readable');
+        final saved = service.aliases!.read().named(alias)?.code;
+        if (holds) {
+          expect(saved, allOf(isNotNull, isNot(first['code'])), reason: 'the replacement alias is saved');
+          expect(await write(saved!, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the new Writer works');
+          expect(refused(await write(first['code']! as String, box, AiLinkMode.append)), isTrue, reason: 'the old one is retired');
+        } else {
+          expect(saved, isNull, reason: 'no alias for a code the page lacks');
+          final revoked = (await settingsOf(p2, box)).access?.revoked ?? const <String>{};
+          expect(revoked, hasLength(1), reason: 'the undelivered replacement is tombstoned');
+          expect(revoked, isNot(contains(parseAiToken(first['code']! as String)!.id)));
+          expect(await write(first['code']! as String, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the old Writer stays live');
+        }
+      });
+    }
 
     test('a recorded yes followed by a superseded publish and conflict on the retry: no code for the box; the older build\'s Writer still accepted after the housekeeping and after a reload', () async {
       await boot();

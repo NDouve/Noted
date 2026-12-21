@@ -1409,6 +1409,33 @@ void main() {
         expect(verifiedText(verified().single), 'old');
       });
 
+      // Verification R-2 (V-2): the publication confirmed, then the aside's
+      // final read fails on a lock; during the wait before the retry the page
+      // is put back to its older version, and the lock outlasts the retry's
+      // reads. The first verdict must not stand.
+      test('V-2: the page put back during a lock retry of the aside: unconfirmed, the aside stays', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        RandomAccessFile? hold;
+        addTearDown(() => hold?.closeSync());
+        w.afterFinalRead = (path) async {
+          if (hold != null) return;
+          hold = File(path).openSync()..lockSync(FileLock.exclusive);
+        };
+        var stamps = 0;
+        w.stampOf = (p) {
+          // Right after the first try's publication check: the put back lands
+          // in the wait before the retry.
+          if (p == f.path && ++stamps == 2) Timer.run(() => older(f));
+          return publicationStamp(p);
+        };
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+        expect(f.readAsStringSync(), 'old', reason: 'the page was put back');
+        hold?.closeSync();
+        hold = null;
+        expect(verified(), hasLength(1));
+        expect(verifiedText(verified().single), 'old');
+      }, skip: Platform.isWindows ? false : 'needs a read that fails (lock, Windows)');
+
       test('R-1 control: the real identity, nothing changes: done, the aside goes', () async {
         final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
         expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.done);

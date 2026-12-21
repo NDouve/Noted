@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
+import 'package:noted_core/src/storage/drop_verified.dart' show DropKind, dropVerified;
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'support/coordination_support.dart';
 import 'support/page_save.dart';
@@ -815,6 +816,35 @@ void suite() {
       stillRedundant: stillRedundant,
     );
     Future<void> Function(String) older() => (_) async => File(t()).writeAsBytesSync(a);
+
+    // Verification R-2 (V-2): the publication confirmed in the first try, then
+    // the drop's final read throws; the page is put back during the wait, and
+    // the retry's reads keep failing. The first try's verdict must not stand.
+    test('V-2: a retry that never reaches the publication check: unconfirmed, the file kept', () async {
+      final aside = File(p('a.aside'))..writeAsBytesSync(a);
+      var published = true;
+      var finalReads = 0;
+      var reads = 0;
+      final r = await dropVerified(
+        aside,
+        p('a.drop'),
+        (f) async {
+          if (++reads > 1) throw const FileSystemException('held');
+          return true;
+        },
+        (f) {
+          finalReads++;
+          Timer.run(() => published = false);
+          throw const FileSystemException('held');
+        },
+        publicationHolds: () => published,
+      );
+      expect(finalReads, 1);
+      expect(published, isFalse, reason: 'the page was put back during the wait');
+      expect(r.kind, DropKind.keep);
+      expect(r.publicationHeld, isNot(isTrue));
+      expect(File(p('a.drop')).readAsBytesSync(), a);
+    });
 
     test('exact publication (control): the aside is dropped, replaced', () async {
       seedPage();

@@ -74,7 +74,8 @@ class DropResult {
 /// path first, before the drop's own final read and [stillRedundant], with
 /// nothing awaited from there to the unlink. False, or a throw, keeps the file:
 /// while the publication can't be confirmed the aside may be the only durable
-/// copy of the version it holds. It must not await.
+/// copy of the version it holds. It must not await. A retry of the final read
+/// starts unconfirmed: leaving it before its own check counts as false.
 ///
 /// [publicationPath] and [stampOf] (R-1, R-2 of the discovery review), when
 /// given with [publicationHolds], bracket each publication read with the
@@ -173,6 +174,13 @@ Future<DropResult> dropVerified(
     // the drop's read (a lock held for a moment) redoes the whole check, up to
     // the retry count, before the file is kept.
     for (var attempt = 1;; attempt++) {
+      // Verification R-2: a verdict holds only for its own try. A retry (after
+      // an awaited wait) starts unconfirmed, so a way out of it before its own
+      // publication check never reuses the earlier try's answer.
+      if (attempt > 1) {
+        asked = true;
+        publication = publicationHolds == null ? null : false;
+      }
       final first = await _retryIo(drop.stat);
       if (first.type == FileSystemEntityType.notFound) {
         return DropResult(DropKind.vanished, late: lateOf(), publicationHeld: held());

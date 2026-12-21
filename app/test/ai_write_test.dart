@@ -1830,7 +1830,9 @@ void main() {
       expect(text('bx'), 'sync');
     });
 
-    test('R-2: a closed page put back to its older version during the append\'s cleanup: the append lands once, nothing is lost', () async {
+    // Verification R-4: the write is not tried again in the same request; the
+    // answer is the unsure one, and the AI's retry lands once.
+    test('R-2: a closed page put back to its older version during the append\'s cleanup: unsure, nothing is lost, and the retry lands once', () async {
       final store = _SyncingStore(pages);
       final nb = make(store: store);
       await nb.load();
@@ -1843,16 +1845,23 @@ void main() {
       final file = File('${pages.path}/$a.canvas');
       final older = file.readAsStringSync();
       store.beforeAsideDeleteOnce = (_) async => file.writeAsStringSync(older);
+      String text(NotedPage p, String id) => ((p.node(id)! as BoxRecord).data!.decode()! as Map)['text']! as String;
 
       final r = await nb.handleAiLink(req('ba', code, content: ' tail', mode: AiLinkMode.append));
 
-      expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+      expect(r, isA<AiLinkError>(), reason: '$r');
+      expect((r as AiLinkError).message, aiPublicationUnsureText);
+      final put = readPage(file.readAsStringSync());
+      expect(text(put, 'ba'), 'old', reason: 'the older version is what the file holds');
+      expect(text(put, 'bx'), 'kept');
+
+      final again = await nb.handleAiLink(req('ba', code, content: ' tail', mode: AiLinkMode.append));
+      expect(again.ok, isTrue, reason: again is AiLinkError ? again.message : '');
       final saved = readPage(file.readAsStringSync());
-      String text(String id) => ((saved.node(id)! as BoxRecord).data!.decode()! as Map)['text']! as String;
-      expect(text('ba'), 'old tail', reason: 'in the file, once');
-      expect(text('bx'), 'kept');
+      expect(text(saved, 'ba'), 'old tail', reason: 'in the file, once');
+      expect(text(saved, 'bx'), 'kept');
       expect(
-        (jsonDecode(r.encode()) as Map)['revision'],
+        (jsonDecode(again.encode()) as Map)['revision'],
         boxContentRevision((saved.node('ba')! as BoxRecord).data!.decode()),
       );
     });
@@ -4866,9 +4875,18 @@ void main() {
           final t = await openTwo();
           final older = fileOf(t.a).readAsStringSync();
           t.store.beforeAsideDeleteOnce = (_) async => fileOf(t.a).writeAsStringSync(older);
+          if (mode == 'replace') {
+            // A replace is not tried again in the same request (verification
+            // R-4): the answer is unsure, and the AI's retry follows.
+            final first = await write(t.nb, t.code, mode, ' tail', expect: t.read);
+            expect(first, isA<AiLinkError>(), reason: '$first');
+            expect((first as AiLinkError).message, aiPublicationUnsureText);
+            expect(savedText(t.a), 'old', reason: 'the older version is what the file holds');
+            expect(savedText(t.a, 'bb'), 'b-old');
+          }
           final r = await write(t.nb, t.code, mode, ' tail', expect: mode == 'replace' ? t.read : null);
           final want = mode == 'replace' ? ' tail' : 'old tail';
-          // The write is tried again on the page as the file holds it, and is
+          // The write is made on the page as the file holds it, and is
           // answered with the revision the file holds: once, never twice.
           expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
           expect(json(r)['revision'], savedRevision(t.a));
@@ -4969,6 +4987,38 @@ void main() {
         }
       });
     }
+
+    // Verification R-4 (V-4): the original bytes are back when the publication
+    // is checked, and the request's own replacement returns at the next
+    // reread. No second round after an unconfirmed publication, so the
+    // request is never refused as stale against its own write.
+    test('V-4: closed page: the original back at the check, the replace back at the next reread: unsure, never stale', () async {
+      final t = await withBox();
+      await t.nb.createPage();
+      final read = savedRevision(t.a);
+      final original = fileOf(t.a).readAsStringSync();
+      addTearDown(() {
+        t.nb.asideFinalReadHookForTest = null;
+        t.nb.syncHook = null;
+      });
+      String? candidate;
+      t.nb.asideFinalReadHookForTest = (_) async {
+        t.nb.asideFinalReadHookForTest = null;
+        candidate = fileOf(t.a).readAsStringSync();
+        fileOf(t.a).writeAsStringSync(original);
+        t.nb.syncHook = (point, p) async {
+          if (point != 'closed-reread') return;
+          t.nb.syncHook = null;
+          fileOf(t.a).writeAsStringSync(candidate!);
+        };
+      };
+      final r = await write(t.nb, t.code, 'replace', 'new', expect: read);
+      expect(candidate, isNotNull, reason: 'the publication was checked');
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).wireCode, isNot('stale'), reason: r.message);
+      expect(r.code, AiLinkCode.saveFailed);
+      expect(r.message, aiPublicationUnsureText);
+    });
 
     test('closed page: a replace after an append the AI never saw is stale with the file\'s revision, and writes nothing', () async {
       final t = await withBox();
@@ -5377,6 +5427,77 @@ void main() {
       expect(copies(savedText(t.a)), 1, reason: 'the publication had landed');
       expectDuplicate(await append(t.nb, t.code), revision: savedRevision(t.a));
       expect(copies(savedText(t.a)), 1);
+    });
+
+    // Verification R-3 (V-3): the publication's final check fails once (no file
+    // identity) with the published page in the file; then sync puts the older
+    // page back over it. An unconfirmed publication is never taken as landed,
+    // so the same id tried again restores the append.
+    test('V-3: closed page: an unconfirmed publication later displaced: unsure, started, and the retry restores the append', () async {
+      final t = await page(true);
+      final before = fileOf(t.a).readAsStringSync();
+      addTearDown(() {
+        t.nb.asideFinalReadHookForTest = null;
+        storedReadObserver = null;
+        noFileStampsForTest = false;
+      });
+      t.nb.asideFinalReadHookForTest = (_) async {
+        t.nb.asideFinalReadHookForTest = null;
+        noFileStampsForTest = true;
+        storedReadObserver = (_) {
+          storedReadObserver = null;
+          noFileStampsForTest = false;
+        };
+      };
+      final first = await append(t.nb, t.code);
+      noFileStampsForTest = false;
+      storedReadObserver = null;
+      expect(t.nb.asideFinalReadHookForTest, isNull, reason: 'the final check was failed');
+      expectError(first, AiLinkCode.saveFailed, aiPublicationUnsureText);
+      expect(states(), ['started'], reason: 'never landed on an unconfirmed publication');
+      // Sync renames the older page over the publication.
+      File('${fileOf(t.a).path}.older')
+        ..writeAsStringSync(before)
+        ..renameSync(fileOf(t.a).path);
+      expectLanded(await append(t.nb, t.code));
+      expect(copies(savedText(t.a)), 1, reason: 'the append is in the file again, once');
+    });
+
+    // Verification R-4 (V-4): the original bytes are back when the publication
+    // is checked, and the published candidate returns at the next reread,
+    // unreadable for now. No second round after an unconfirmed publication:
+    // the try stays started and is never voided.
+    test('V-4: closed page: the original back at the check, the candidate back unreadable at the next reread: unsure, started, never voided', () async {
+      final t = await page(true);
+      final path = fileOf(t.a).path;
+      final original = fileOf(t.a).readAsStringSync();
+      addTearDown(() {
+        t.nb.asideFinalReadHookForTest = null;
+        t.nb.syncHook = null;
+        debugUnmarkDataless(path);
+      });
+      String? candidate;
+      t.nb.asideFinalReadHookForTest = (_) async {
+        t.nb.asideFinalReadHookForTest = null;
+        candidate = fileOf(t.a).readAsStringSync();
+        fileOf(t.a).writeAsStringSync(original);
+        t.nb.syncHook = (point, p) async {
+          if (point != 'closed-reread') return;
+          t.nb.syncHook = null;
+          fileOf(t.a).writeAsStringSync(candidate!);
+          debugMarkDataless(path);
+        };
+      };
+      final first = await append(t.nb, t.code);
+      expect(candidate, isNotNull, reason: 'the publication was checked');
+      expectError(first, AiLinkCode.saveFailed, aiPublicationUnsureText);
+      expect(states(), ['started'], reason: 'never voided while the outcome is unknown');
+      // No second round ran; sync brings the candidate back before the retry.
+      t.nb.syncHook = null;
+      debugUnmarkDataless(path);
+      fileOf(t.a).writeAsStringSync(candidate!);
+      expectDuplicate(await append(t.nb, t.code), revision: savedRevision(t.a));
+      expect(copies(savedText(t.a)), 1, reason: 'the candidate held the entry: never appended twice');
     });
 
     test('a bad id, and an id with a replace, are refused', () async {

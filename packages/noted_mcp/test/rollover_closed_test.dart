@@ -443,7 +443,36 @@ void main() {
       expect(strays(livePage), hasLength(1));
     });
 
-    test('2d: after a race and a crash every removed entry is in a file on disk', () async {
+    // Verification R-1 (V-1): the older archive renamed over its path while
+    // the drop's own archive read is under way (on POSIX the open handle still
+    // gives the copy): the read's identity bracket sees the replace.
+    test('V-1: the archive replaced during the drop\'s archive read itself: the set-aside is kept', () async {
+      final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
+      var replaced = false;
+      addTearDown(() => ClosedWriter.archiveReadHookForTest = null);
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'live-writer') return;
+          w.afterFinalRead = (p) async {
+            // The next archive read is stillRedundant's, inside the drop.
+            ClosedWriter.archiveReadHookForTest = (path) {
+              ClosedWriter.archiveReadHookForTest = null;
+              final older = File('$path.older')..writeAsStringSync(archiveBefore);
+              older.renameSync(path);
+              replaced = true;
+            };
+          };
+        },
+      );
+      expect(replaced, isTrue, reason: 'the archive was replaced during its read');
+      expect(out.isError, isFalse, reason: out.text);
+      final kept = strays(livePage);
+      expect(kept, hasLength(1), reason: 'the old live bytes stay as a conflict copy');
+      final keptBox = readPage(File(kept.single).readAsStringSync()).node(_log)! as BoxRecord;
+      expect(texts(keptBox), ['one', 'two', 'three']);
+    });
+
+    test('2d:after a race and a crash every removed entry is in a file on disk', () async {
       final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
       await roll(
         seam: (step, w) async {

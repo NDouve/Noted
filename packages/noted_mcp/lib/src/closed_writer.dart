@@ -484,7 +484,9 @@ final class ClosedWriter {
 
   /// Whether the archive page file at [path] holds the rollover copy now
   /// (task 8): read directly, synchronously, outside any lock or coordination;
-  /// a lock, a missing file or any error is false (it fails closed).
+  /// a lock, a missing file or any error is false (it fails closed). The read
+  /// is bracketed by the file's identity (verification R-1): a file replaced
+  /// while it was read, or no identity, is false.
   static bool archiveHoldsFileSync(
     String path, {
     required String pageId,
@@ -494,8 +496,11 @@ final class ClosedWriter {
     required String rollover,
   }) {
     try {
+      final before = publicationStamp(path);
+      if (before == null) return false;
       final bytes = File(path).readAsBytesSync();
       archiveReadHookForTest?.call(path);
+      if (publicationStamp(path) != before) return false;
       return archiveHoldsBytes(bytes, pageId: pageId, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover);
     } on Object {
       return false;
