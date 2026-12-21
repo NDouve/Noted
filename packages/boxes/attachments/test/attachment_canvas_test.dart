@@ -1858,8 +1858,12 @@ void main() {
       await settle(t);
       final f = files().single;
       c.commit('b', f.copyWith(ref: AttachmentRef(name: 'Final.pdf', size: f.ref.size, hash: f.ref.hash, file: f.ref.file)));
+      final looks = s.looks;
+      c.select('b');
       await t.pump();
-      expect(find.text('2 edited copies'), findsOneWidget, reason: 'the rename hides nothing, not even while looking');
+      expect(find.text('Final.pdf'), findsOneWidget);
+      expect(find.text('2 edited copies'), findsOneWidget);
+      expect(s.looks, looks, reason: 'the same copies: the line never goes away for a new look');
       await settle(t);
       await tapLine(t, label);
       for (final (id, name) in [('copy-1', 'Draft.pdf'), ('copy-2', 'Plan.pdf')]) {
