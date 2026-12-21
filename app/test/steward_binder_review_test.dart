@@ -222,6 +222,8 @@ void main() {
         final code = await nb.connectBinderSteward(binderPath, 'Mine');
         expect((await tool(code, 'add_inbox_entry', {'text': 'Entry', 'type': 'finding'})).ok, isTrue);
         final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single;
+        final healthy = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+        nb.current!.insertBox(healthy);
         final away = await nb.createPage(binderPath: binderPath);
         await nb.open(home);
         await nb.flush();
@@ -237,8 +239,45 @@ void main() {
         expect(before, contains('recover me'));
         final left = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry.id)!;
         expect(left.status, isNot('filed'));
+        // Not stuck on the damaged box: the user picks another, and it files once.
+        // (A document that is not an object never reaches the closure: the box
+        // doesn't decode, so that refusal keeps the marker, as any other failure.)
+        if (!e.key.startsWith('children')) return;
+        expect(left.filing, isNull);
+        await nb.fileStewardEntry(binderPath, entry.id, page: home, box: healthy.id);
+        final done = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry.id)!;
+        expect(done.status, 'filed');
+        expect(pageFile(away).readAsStringSync(), before);
       });
     }
+  });
+
+  test('R-3: an ordinary failed publish (a box in conflict) keeps the filing marker', () async {
+    final code = await nb.connectBinderSteward(binderPath, 'Mine');
+    expect((await tool(code, 'add_inbox_entry', {'text': 'Entry', 'type': 'finding'})).ok, isTrue);
+    final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single;
+    final away = await nb.createPage(binderPath: binderPath);
+    await nb.open(home);
+    await nb.flush();
+    final target = rawBox('noted.note', 1, {'document': {'type': 'page', 'children': <Object?>[]}});
+    writeInto(away, [target]);
+    await nb.reopenForTest(binderPath);
+
+    addTearDown(() => NotebookSteward.fileStepHookForTest = null);
+    NotebookSteward.fileStepHookForTest = (step) async {
+      if (step != 'i') return;
+      final p = disk(away);
+      final b = p.node(target.id)! as BoxRecord;
+      pageFile(away).writeAsStringSync(
+        writePage(p.replaceNode(b.withConflicts([BoxConflict.other(node: b.toRaw(), at: 1)]))),
+      );
+    };
+    await expectLater(
+      nb.fileStewardEntry(binderPath, entry.id, page: away, box: target.id),
+      throwsA(isA<NotebookException>().having((x) => x.message, 'message', isNot(contains('Pick another')))),
+    );
+    final left = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry.id)!;
+    expect(left.filing, isNotNull);
   });
 
   group('Codex R-4: the binder file during a write', () {
