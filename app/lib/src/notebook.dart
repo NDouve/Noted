@@ -4922,21 +4922,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         StoredRefused() => null,
       };
       if (file == null) return false;
-      final read = BytesBuilder(copy: false);
+      // One byte past the expected length shows a larger file.
+      final read = Uint8List(identity.length + 1);
+      var got = 0;
       try {
-        final max = identity.length + 1;
-        final buffer = Uint8List(64 * 1024);
-        while (read.length < max) {
-          final want = max - read.length;
-          final n = file.readIntoSync(buffer, 0, want < buffer.length ? want : buffer.length);
+        while (got < read.length) {
+          final n = file.readIntoSync(read, got);
           if (n <= 0) break;
-          read.add(Uint8List.fromList(Uint8List.sublistView(buffer, 0, n)));
+          got += n;
         }
       } finally {
         file.closeSync();
       }
-      if (read.length != identity.length) return false;
-      return ContentIdentity.ofBytes(read.takeBytes()) == identity;
+      if (got != identity.length) return false;
+      return ContentIdentity.ofBytes(Uint8List.sublistView(read, 0, got)) == identity;
     } on Object {
       return false;
     }
