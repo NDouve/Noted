@@ -605,6 +605,16 @@ void _sameRevTests() {
       expect(r.conflictedIds, isEmpty);
     });
 
+    test('mine edited and reverted (new rev, base content), theirs same rev other content: theirs is taken (0203)', () {
+      final reverted = edit(edit(b, 'mine'), 'two');
+      expect(reverted.rev, isNot(b.rev));
+      final mine = base.replaceNode(reverted);
+      final theirs = base.replaceNode(theirsB('foreign'));
+      final r = merge(base, mine, theirs);
+      expect(dataOf(r.page.node('b')), 'foreign');
+      expect(r.conflictedIds, isEmpty);
+    });
+
     test('mine unchanged, only the snapshot text differs: theirs is taken', () {
       final theirs = base.replaceNode(theirsB('two', text: 'other text'));
       final r = merge(base, base, theirs);
