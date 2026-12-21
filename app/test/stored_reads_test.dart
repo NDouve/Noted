@@ -115,6 +115,8 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.archiveHoldsFileSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'app/lib/src/notebook.dart::Notebook._stewardRollover::readAsBytes': (count: 1, reason: _failClosed),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.replacePage::readAsBytesSync': (count: 1, reason: _mcp),
+  // R-2: the page re-read before the aside goes, behind isDataless and hasStub.
+  'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter._holdsSync::readAsBytesSync': (count: 1, reason: _failClosed),
 
   // A binder .zip: the zip a share builds in its own temp folder, read back by
   // the same share (compacted, finished) and by its publish.

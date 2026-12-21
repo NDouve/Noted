@@ -487,9 +487,8 @@ Future<ReplaceResult> _replaceIfUnchanged(
   }
   // R-2: what a page file publishes, taken from the finished file before
   // anything is displaced (a failure here moves nothing). The aside is dropped
-  // only while the target still holds exactly this. Read without blocking: the
-  // check before the unlink is the synchronous one.
-  final ContentIdentity? publishing = target.endsWith('.canvas') ? await ContentIdentity.ofFile(tmp.path) : null;
+  // only while the target still holds exactly this.
+  final ContentIdentity? publishing = target.endsWith('.canvas') ? ContentIdentity.ofFileSync(tmp.path) : null;
   var aside = File(_asideName(target));
   // The compare and the move aside, tried again from the compare while another
   // process holds the file (nothing has moved yet, so each try starts clean).

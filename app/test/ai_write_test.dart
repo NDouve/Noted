@@ -3129,6 +3129,27 @@ void main() {
       expect(t.nb.heldAiWrites, isEmpty);
     });
 
+    // R-2 (2026-12-20): the replay's write is not marked landed while the file
+    // does not hold it; the entry retires only once it does, and lands once.
+    test('2b. the older version put back during the replay\'s cleanup: no early landed mark, the append lands once', () async {
+      final t = await kept(mode: AiLinkMode.append);
+      await folderBack(t.nb, t.file, t.bytes);
+      t.store.beforeAsideDeleteOnce = (_) async => t.file.writeAsBytesSync(t.bytes);
+
+      // The page kept beside it is merged, and that copy waits in recovery for
+      // its own re-check (R-1); run it now instead of after copyRetireAfter.
+      await replayAll(t.nb, retires: false);
+      for (var i = 0; i < 50 && t.nb.consumedCopiesForTest.isNotEmpty; i++) {
+        await t.nb.recheckConsumedCopiesForTest();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      await replayAll(t.nb);
+
+      expect(textIn(t.file.readAsBytesSync()), 'oldnew');
+      expect(entryFiles(), isEmpty);
+      expect(t.nb.heldAiWrites, isEmpty);
+    });
+
     group('3. the code part', () {
       test('an expired code holds the entry', () async {
         final t = await kept();

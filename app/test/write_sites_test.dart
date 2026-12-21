@@ -644,7 +644,7 @@ const List<Site> uncoordinatedCallers = [
   ),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await dropVerified(',
+    'final dropped = await dropVerified(',
     1,
     'the MCP server registers no coordinator (invariant 4), so its call is direct',
   ),
