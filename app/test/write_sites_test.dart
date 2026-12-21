@@ -352,11 +352,21 @@ const List<Site> writeSites = [
     1,
     _private,
   ),
+  // A working copy's own new folder in this device's app data. An existing
+  // working copy is never written to.
+  ('app/lib/src/working_copies.dart', 'await tmp.create(exclusive: true);', 1, _private),
   (
-    'app/lib/src/page_attachments.dart',
-    'await file.writeAsBytes(bytes, flush: true);',
+    'app/lib/src/working_copies.dart',
+    'final out = await tmp.open(mode: FileMode.writeOnlyAppend);',
     1,
-    _systemTemp,
+    _private,
+  ),
+  ('app/lib/src/working_copies.dart', 'await out.writeFrom(source.current);', 1, _private),
+  (
+    'app/lib/src/working_copies.dart',
+    'await File(\'\${own.path}\${_sep}ready\').create(exclusive: true);',
+    1,
+    _private,
   ),
   (
     'app/lib/src/recovery_lock.dart',

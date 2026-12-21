@@ -24,6 +24,12 @@ const String _emptyDir =
 const String _primitive = 'the checked primitive itself';
 
 const List<Site> deleteSites = [
+  (
+    'app/lib/src/working_copies.dart',
+    'if (await tmp.exists()) await tmp.delete();',
+    1,
+    '$_unique, in a working copy\'s own new folder; an opened copy is never deleted',
+  ),
   ('app/lib/src/ai/ai_link_server.dart', 'file.deleteSync();', 1, _private),
   ('app/lib/src/app_commands.dart', 'invoke: () => a.delete(p),', 1, _call),
   (
@@ -447,6 +453,7 @@ const List<String> _marks = [_coordinatedMark, _tempMark, _outsideMark, _gapMark
 
 const String _appState = '$_outsideMark: app-private state';
 const String _appTemp = '$_outsideMark: its temp in app-private state, renamed over an app-private file';
+const String _workingCopy = '$_outsideMark: a new file in a working copy\'s own new folder, app-private state';
 const String _freshTemp =
     '$_tempMark: a unique name made for this call, published or removed by it';
 
@@ -576,8 +583,10 @@ const List<Site> writeSites = [
   ),
   ('app/lib/src/onedrive_sync.dart', 'await file.parent.create(recursive: true);', 1, _appState),
   ('app/lib/src/onedrive_sync.dart', 'await tmp.writeAsString(jsonEncode(root.toJson()), flush: true);', 1, _appTemp),
-  ('app/lib/src/page_attachments.dart', 'await dir.create(recursive: true);', 1, '$_outsideMark: a folder in the system temp, for opening an embedded file'),
-  ('app/lib/src/page_attachments.dart', 'await file.writeAsBytes(bytes, flush: true);', 1, '$_outsideMark: a copy in the system temp, for opening an embedded file'),
+  ('app/lib/src/working_copies.dart', 'await _folder(key).create(recursive: true);', 1, _appState),
+  ('app/lib/src/working_copies.dart', 'await tmp.create(exclusive: true);', 1, _workingCopy),
+  ('app/lib/src/working_copies.dart', 'final out = await tmp.open(mode: FileMode.writeOnlyAppend);', 1, _workingCopy),
+  ('app/lib/src/working_copies.dart', 'await File(\'\${own.path}\${_sep}ready\').create(exclusive: true);', 1, _workingCopy),
   ('app/lib/src/install_id.dart', 'dir.createSync(recursive: true);', 1, _appState),
   ('app/lib/src/install_id.dart', 'final out = tmp.openSync(mode: FileMode.write);', 1, _appState),
   ('app/lib/src/recovery_lock.dart', 'file.parent.createSync(recursive: true);', 1, _appState),
@@ -899,6 +908,7 @@ void main() {
     for (final file in [
       'app/lib/src/attachment_copy.dart',
       'app/lib/src/page_attachments.dart',
+      'app/lib/src/working_copies.dart',
       'packages/noted_core/lib/src/template/template.dart',
       'app/lib/src/notebook.dart',
       'app/lib/src/export/export_write.dart',

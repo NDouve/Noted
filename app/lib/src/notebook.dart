@@ -30,6 +30,7 @@ import 'recovery_store.dart';
 import 'save_trouble.dart';
 import 'search_scope.dart';
 import 'storage_check.dart';
+import 'working_copies.dart';
 
 part 'notebook_inbox.dart';
 part 'notebook_steward.dart';
@@ -1108,6 +1109,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     this.cacheDirectory,
     this.attachmentPicker,
     this.attachmentOpener,
+    this.workingCopies,
     this.recoveryLock,
     this.busyReadWindow = const Duration(seconds: 10),
     this.leaveSaveLimit = const Duration(seconds: 5),
@@ -1759,6 +1761,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// Opens an attachment with the system's default app.
   final FileOpener? attachmentOpener;
+
+  /// The copies other apps open in place of attachments. Null: attachments
+  /// can't be opened.
+  final WorkingCopies? workingCopies;
 
   // This app's own folder (beside binders.json), or a temporary one.
   Directory get _appDir =>
@@ -4320,6 +4326,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     onNotice: _notices.add,
     picker: attachmentPicker,
     opener: attachmentOpener,
+    workingCopies: workingCopies,
     watch: watchFiles,
     readOnly: _pullOnly(loc),
     // Read at each use: a binder folder can be held after the store is made.
