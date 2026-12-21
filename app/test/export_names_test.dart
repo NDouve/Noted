@@ -6,7 +6,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/export/export_names.dart';
-import 'package:noted/src/page_attachments.dart' show safeOpenFileName;
+import 'package:noted/src/page_attachments.dart' show legacyOpenFileName, safeOpenFileName;
 
 void main() {
   test('an ordinary name is kept', () {
@@ -77,8 +77,23 @@ void main() {
 
   test('safeOpenFileName keeps its own rules', () {
     expect(safeOpenFileName('CON .txt'), 'CON .txt');
-    expect(safeOpenFileName('a\u0001b.txt'), 'a\u0001b.txt');
+    expect(safeOpenFileName('a\u0001b.txt'), 'a_b.txt');
     expect(safeOpenFileName('CON.txt'), 'file.txt');
+  });
+
+  test('the limits of a working copy\'s name change neither exports nor the old rule', () {
+    // Longer than a working copy's name may be, within an export's cap.
+    final long = '${'a' * 150}.pdf';
+    // A zero-width space: replaced for a working copy only.
+    for (final n in [long, 'a\u200Bb.txt']) {
+      expect(safeOpenFileName(n), isNot(n));
+      expect(legacyOpenFileName(n), n);
+      expect(safeExportFileName(n), n);
+    }
+    expect(legacyOpenFileName('a\u0001b.txt'), 'a\u0001b.txt');
+    expect(legacyOpenFileName('CON .txt'), 'CON .txt');
+    expect(legacyOpenFileName('CON.txt'), 'file.txt');
+    expect(legacyOpenFileName(r'a/b\c:d.txt'), 'a_b_c_d.txt');
   });
 
   test('the suggested name is <page title> - <box>.<ext>, made safe', () {

@@ -6,7 +6,7 @@ import 'dart:convert';
 
 import 'package:noted_core/noted_core.dart';
 
-import '../page_attachments.dart' show safeOpenFileName;
+import '../page_attachments.dart' show legacyOpenFileName;
 
 /// The longest name Noted writes for an export, in UTF-8 bytes: 255 less the
 /// room of the longest name derived from it. The worst case is the probe's link
@@ -36,7 +36,7 @@ final List<RegExp> _ownNames = [
 /// [name] as a file name Noted may write for an export. It replaces path
 /// separators, control characters and direction marks, treats a stem that is
 /// a device name after trimming dots and spaces as one (`CON .txt`), falls
-/// back to `file.<extension>` where [safeOpenFileName] does, puts ` (export)`
+/// back to `file.<extension>` where [legacyOpenFileName] does, puts ` (export)`
 /// before the extension of a name Noted uses itself, and caps the name at
 /// [exportNameMaxBytes] UTF-8 bytes with its extension kept.
 String safeExportFileName(String name) {
@@ -47,7 +47,7 @@ String safeExportFileName(String name) {
     final ext = normalizedExtension(n);
     n = ext.isEmpty ? 'file' : 'file.$ext';
   }
-  n = safeOpenFileName(n);
+  n = legacyOpenFileName(n);
   if (_ownNames.any((r) => r.hasMatch(n))) {
     final i = n.lastIndexOf('.');
     n = i <= 0 ? '$n (export)' : '${n.substring(0, i)} (export)${n.substring(i)}';

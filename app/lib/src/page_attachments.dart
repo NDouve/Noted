@@ -65,8 +65,9 @@ String safeOpenFileName(String name) {
 }
 
 /// The name an earlier version (before working copies) opened a file from:
-/// that version's rule exactly, so its files are found. Never used for a new
-/// file ([safeOpenFileName]).
+/// that version's rule exactly, so its files are found. Exports build their
+/// names on it too (`safeExportFileName`), so it must not change. A new working
+/// copy gets its name from [safeOpenFileName] instead.
 String legacyOpenFileName(String name) {
   final safe = name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
   if (safe.isEmpty ||
