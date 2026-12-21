@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:convert';
+import 'dart:io' show FileSystemException;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
@@ -173,6 +174,8 @@ void main() {
     List<CanvasNode> nodes = const [],
     String? device,
     BoxModule<ImageData?> image = const ImageModule(),
+    Brightness brightness = Brightness.light,
+    bool readOnly = false,
   }) async {
     t.view.physicalSize = const Size(1200, 800);
     t.view.devicePixelRatio = 1;
@@ -188,9 +191,9 @@ void main() {
     c = CanvasController(page, modules, deviceName: device, onChanged: (_) => saves++);
     await t.pumpWidget(
       MaterialApp(
-        theme: notedThemeData(Brightness.light),
+        theme: notedThemeData(brightness),
         home: Scaffold(
-          body: PageCanvas(controller: c, attachments: store),
+          body: PageCanvas(controller: c, attachments: store, readOnly: readOnly),
         ),
       ),
     );
@@ -1647,6 +1650,213 @@ void main() {
       await t.pump();
       expect(t.takeException(), isNull);
       expect(alt, findsNothing);
+    });
+  });
+
+  // Another app saved to a working copy: the box says so, and only an explicit
+  // import brings the edit in.
+  group('edited copies', () {
+    late WorkingCopyFakeStore s;
+    final edit = Uint8List.fromList(utf8.encode('edited in another app'));
+    final edit2 = Uint8List.fromList(utf8.encode('edited again'));
+    final label = find.byKey(const ValueKey('edited-copies'));
+    final file = '${contentHash(pdf)}.pdf';
+
+    BoxRecord fileBox(String id, {Bounds at = const Bounds(40, 40, 280, 64), AttachmentRef? ref}) => _box(
+      const FileCodec(),
+      id,
+      FileData(
+        ref: ref ?? AttachmentRef(name: 'Plan.pdf', size: pdf.length, hash: contentHash(pdf), file: file),
+      ),
+      at,
+    );
+
+    setUp(() {
+      store = s = WorkingCopyFakeStore()..folder[file] = pdf;
+    });
+
+    Future<void> settle(WidgetTester t) async {
+      await t.pump();
+      await t.pump();
+    }
+
+    // Past the wait in which a tap on the box could be a double click.
+    Future<void> tapLine(WidgetTester t, Finder button) async {
+      await t.tap(button);
+      await t.pump(const Duration(milliseconds: 400));
+      await t.pumpAndSettle();
+    }
+
+    Future<void> import(WidgetTester t, String copyId) async {
+      await tapLine(t, label);
+      await t.tap(find.byKey(ValueKey('import-copy-$copyId')));
+      await t.pumpAndSettle();
+      await t.runAsync(() => Future<void>.value());
+      await t.pumpAndSettle();
+    }
+
+    // The same page, built anew.
+    Future<void> showAgain(WidgetTester t) async {
+      await t.pumpWidget(const SizedBox());
+      await t.pumpWidget(
+        MaterialApp(
+          theme: notedThemeData(Brightness.light),
+          home: Scaffold(body: PageCanvas(controller: c, attachments: s)),
+        ),
+      );
+    }
+
+    List<FileData> files() => [for (final b in boxes()) data(b)! as FileData];
+
+    for (final brightness in Brightness.values) {
+      testWidgets('the box names its copies and the list tells them apart, ${brightness.name}', (t) async {
+        s
+          ..plantEdit('b', contentHash(pdf), 'copy-1', edit)
+          ..plantEdit('b', contentHash(pdf), 'copy-2', edit2);
+        await pump(t, nodes: [fileBox('b'), fileBox('c', at: const Bounds(40, 200, 280, 64))], brightness: brightness);
+        await settle(t);
+        expect(find.text('2 edited copies'), findsOneWidget, reason: 'only on the box the copies are from');
+        final box = t.getRect(find.byKey(const ValueKey('file-box')).first);
+        expect(box.contains(t.getRect(label).topLeft) && box.contains(t.getRect(label).bottomRight - const Offset(1, 1)), isTrue);
+        await tapLine(t, label);
+        for (final (id, bytes) in [('copy-1', edit), ('copy-2', edit2)]) {
+          final row = find.byKey(ValueKey('edited-copy-$id'));
+          expect(find.descendant(of: row, matching: find.text(id)), findsOneWidget);
+          expect(find.descendant(of: row, matching: find.textContaining('2026')), findsOneWidget);
+          expect(find.descendant(of: row, matching: find.textContaining(formatByteSize(bytes.length))), findsOneWidget);
+          expect(find.descendant(of: row, matching: find.text('Import as new version')), findsOneWidget);
+        }
+        expect(t.takeException(), isNull);
+        await t.tap(find.byKey(const ValueKey('edited-copies-close')));
+        await t.pumpAndSettle();
+        expect(boxes(), hasLength(2), reason: 'closing the list imports nothing');
+        expect(s.snapshots, 0);
+      });
+    }
+
+    testWidgets('importing adds a file box beside the original as one undo step; undo and redo follow', (t) async {
+      s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+      final original = fileBox('b');
+      await pump(t, nodes: [original, fileBox('c', at: const Bounds(344, 40, 280, 64))]);
+      await settle(t);
+      await import(t, 'copy-1');
+      expect(boxes(), hasLength(3));
+      expect(c.page.node('b')!.toRaw().text, original.toRaw().text, reason: 'the original is untouched');
+      final added = boxes().last;
+      final ref = (data(added)! as FileData).ref;
+      expect(ref.hash, contentHash(edit));
+      expect(ref.name, 'Plan.pdf');
+      expect(s.folder[ref.file], edit);
+      expect(s.folder[file], pdf);
+      expect((added.bounds.width, added.bounds.height), (280, 64));
+      expect((added.bounds.x, added.bounds.y), (344, 128), reason: 'beside the original, below the box there');
+      expect(c.selectedId, added.id);
+      expect(s.copyBytes, contains('copy-1'), reason: 'the working copy stays');
+      expect(label, findsNothing, reason: 'its bytes are on the page now');
+
+      c.undo();
+      await settle(t);
+      expect(boxes(), hasLength(2));
+      expect(label, findsOneWidget);
+      c.redo();
+      await settle(t);
+      expect(boxes(), hasLength(3));
+      expect(label, findsNothing);
+    });
+
+    testWidgets('an edit of an embedded file is imported embedded', (t) async {
+      s.storage = AttachmentStorage.embedded;
+      s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+      await pump(t, nodes: [fileBox('b', ref: AttachmentRef(name: 'Plan.pdf', size: pdf.length, hash: contentHash(pdf), bytes: pdf))]);
+      await settle(t);
+      await import(t, 'copy-1');
+      expect([for (final f in files()) f.ref.bytes], [pdf, edit]);
+    });
+
+    testWidgets('the original deleted or changed while the copy is read: nothing is added, and the user is told', (t) async {
+      s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+      await pump(t, nodes: [fileBox('b')]);
+      await settle(t);
+      s.duringSnapshot = () => c.delete('b');
+      await import(t, 'copy-1');
+      expect(boxes(), isEmpty);
+      expect(s.folder.keys, [file], reason: 'the edit was not stored either');
+      expect(s.notices.single, contains('was kept'));
+    });
+
+    testWidgets('a copy that changed after it was listed is not imported', (t) async {
+      s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+      await pump(t, nodes: [fileBox('b')]);
+      await settle(t);
+      s.copyBytes['copy-1'] = edit2;
+      await import(t, 'copy-1');
+      expect(boxes(), hasLength(1));
+      expect(s.notices.single, contains('was not imported'));
+      expect(s.snapshots, 1, reason: 'read once');
+    });
+
+    testWidgets('a store that can\'t keep the edit adds no box', (t) async {
+      s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+      await pump(t, nodes: [fileBox('b')]);
+      await settle(t);
+      s.failPut = true;
+      await import(t, 'copy-1');
+      expect(boxes(), hasLength(1));
+      expect(s.notices.single, contains('It was kept'));
+      expect(label, findsOneWidget);
+    });
+
+    testWidgets('a read-only page lists the copies without an import', (t) async {
+      s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+      await pump(t, nodes: [fileBox('b')], readOnly: true);
+      await settle(t);
+      await tapLine(t, label);
+      expect(find.byKey(const ValueKey('edited-copy-copy-1')), findsOneWidget);
+      expect(find.text('Import as new version'), findsNothing);
+    });
+
+    testWidgets('delete and undo, moving to embedded, and switching the type off keep the copies', (t) async {
+      s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+      await pump(t, nodes: [fileBox('b')]);
+      await settle(t);
+      c.delete('b');
+      await settle(t);
+      expect(label, findsNothing);
+      c.undo();
+      await settle(t);
+      expect(label, findsOneWidget);
+
+      await t.runAsync(() => convertPageAttachments(c, s, AttachmentStorage.embedded));
+      await settle(t);
+      expect(files().single.ref.isEmbedded, isTrue);
+      expect(label, findsOneWidget);
+
+      c.modules.setEnabled(FileCodec.id, false);
+      await showAgain(t);
+      await settle(t);
+      expect(label, findsNothing);
+      c.modules.setEnabled(FileCodec.id, true);
+      await showAgain(t);
+      await settle(t);
+      expect(label, findsOneWidget);
+      expect(s.copyBytes['copy-1'], edit);
+    });
+
+    testWidgets('a copy that can\'t be judged says so and Retry looks again; a deleted one is missing', (t) async {
+      s.failLook = const FileSystemException('locked');
+      await pump(t, nodes: [fileBox('b')]);
+      await settle(t);
+      expect(find.text('Checking copy…'), findsOneWidget);
+      s
+        ..failLook = null
+        ..plantEdit('b', contentHash(pdf), 'copy-1', edit);
+      await tapLine(t, find.byKey(const ValueKey('copy-retry')));
+      expect(find.text('1 edited copy'), findsOneWidget);
+      s.found[('b', contentHash(pdf))] = [const CopyEdit(id: 'copy-1', state: CopyState.missing)];
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(t);
+      expect(find.text('Copy missing'), findsOneWidget, reason: 'coming back to the window looks again');
     });
   });
 }

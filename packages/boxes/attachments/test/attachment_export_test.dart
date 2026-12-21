@@ -124,6 +124,18 @@ void main() {
       expect(f.name, 'Notes.txt');
     });
 
+    test('an edited working copy is never exported or looked at', () async {
+      final bytes = Uint8List.fromList([9, 8, 7]);
+      final store = WorkingCopyFakeStore();
+      final ref = inFolder('Notes.txt', bytes);
+      store.folder[ref.file!] = bytes;
+      store.plantEdit('b', ref.hash, 'copy-1', Uint8List.fromList([1, 1]));
+      final data = FileData(ref: ref);
+      expect((await file.export(data, ExportFormat.original, contextOf(store)))!.bytes, bytes);
+      expect(const FileCodec().snapshotText(data), isNot(contains('edited')));
+      expect((store.looks, store.snapshots), (0, 0));
+    });
+
     test('an absent file, a short one and a damaged one give nothing', () async {
       final bytes = Uint8List.fromList([9, 8, 7, 6]);
       final ref = inFolder('Notes.txt', bytes);
