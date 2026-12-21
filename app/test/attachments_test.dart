@@ -18,6 +18,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/scripted_coordinator.dart';
 import 'support/notebook_folder.dart';
+import 'support/trouble_world.dart' show FailStore, accessDenied;
 
 /// A store whose page [failId] can't be written (and from then on its folder is
 /// [unwritable]), so Undo of that page fails.
@@ -373,7 +374,7 @@ void main() {
 
     // After a restart, every box holds its bytes embedded or names a folder
     // file that holds them.
-    Future<List<AttachmentRef>> noLostCopy(String a) async {
+    Future<List<AttachmentRef>> noLostCopy(String a, {Directory? at}) async {
       final fresh = make();
       await fresh.load();
       await fresh.open(a);
@@ -383,7 +384,7 @@ void main() {
           expect(contentHash(ref.bytes!), ref.hash);
           continue;
         }
-        final f = File('${assets(pages, a).path}/${ref.file}');
+        final f = File('${assets(at ?? pages, a).path}/${ref.file}');
         expect(f.existsSync() && contentHash(f.readAsBytesSync()) == ref.hash, isTrue, reason: '"${ref.name}" lost its only copy');
       }
       return all;
@@ -506,6 +507,122 @@ void main() {
       await nb.undoDelete(deleted);
       await nb.flush();
       expect((await noLostCopy(a)).where((e) => !e.isEmbedded), isEmpty);
+    });
+
+    // The first box keeps its embedded bytes: no false success.
+    void firstStaysEmbedded(Notebook nb) => expect(refs(nb).firstWhere((e) => e.hash == hash).bytes, bytes, reason: 'no false success');
+
+    test('the first file replaced and its aside name taken (the damaged file can\'t be set aside): its box stays embedded, the foreign bytes stay', () async {
+      final (nb, a) = await twoEmbedded();
+      var occupied = false;
+      duringSecondPublish((first) async {
+        File(first).writeAsBytesSync(foreign);
+        // Sync puts other bytes at the aside as it is made: the set-aside is refused.
+        attachmentAfterSetAsideHook = (aside) {
+          occupied = true;
+          File(aside).writeAsBytesSync([4, 4, 4]);
+        };
+      });
+      addTearDown(() => attachmentAfterSetAsideHook = null);
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      attachmentAfterSetAsideHook = null;
+      await nb.flush();
+      expect(occupied, isTrue);
+      expect(r.changed, 1);
+      expect(r.failed, 1);
+      firstStaysEmbedded(nb);
+      expect(asset(pages, a).readAsBytesSync(), [4, 4, 4], reason: 'what sync left is put back, never replaced');
+      await noLostCopy(a);
+    });
+
+    test('the first file removed and the folder\'s coordination refusing the retry: its box stays embedded', () async {
+      final (nb, a) = await twoEmbedded();
+      final c = ScriptedCoordinator();
+      registerScripted(root, c);
+      final secondFile = File('${assets(pages, a).path}/${contentHash(second)}.txt');
+      duringSecondPublish((first) async {
+        File(first).deleteSync();
+        // Once the second file is published, the folder refuses every write.
+        c.refuse = (w) => secondFile.existsSync() && w.intents.any((i) => i.path.contains('.assets'));
+      });
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      c.refuse = null;
+      await nb.flush();
+      expect(c.calls.any((w) => w.intents.any((i) => i.path.contains('.assets'))), isTrue);
+      expect(r.changed, 1);
+      expect(r.failed, 1);
+      firstStaysEmbedded(nb);
+      expect(asset(pages, a).existsSync(), isFalse, reason: 'a refusal writes nothing');
+      await noLostCopy(a);
+    });
+
+    test('the first file cut short (a partial fill by sync): its box stays embedded and the partial file is left alone', () async {
+      final (nb, a) = await twoEmbedded();
+      duringSecondPublish((first) async => File(first).writeAsBytesSync(bytes.sublist(0, 3)));
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      await nb.flush();
+      expect(r.changed, 1);
+      expect(r.failed, 1);
+      firstStaysEmbedded(nb);
+      expect(asset(pages, a).readAsBytesSync(), bytes.sublist(0, 3));
+      await noLostCopy(a);
+    });
+
+    test('the page moved to a binder while the files are stored: nothing is committed to it and no box loses its copy', () async {
+      final (nb, a) = await twoEmbedded();
+      await nb.createPage();
+      await nb.open(a);
+      final binder = await nb.addBinder(extra.path);
+      Future<void>? moving;
+      duringSecondPublish((first) async {
+        File(first).deleteSync();
+        moving = nb.moveToLocation(a, binderPath: binder.path).then((_) {}, onError: (Object _) {});
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      await moving;
+      await nb.flush();
+      expect(r.changed, 0);
+      final at = File('${extra.path}/$a.canvas').existsSync() ? extra : pages;
+      expect((await noLostCopy(a, at: at)).where((e) => !e.isEmbedded), isEmpty);
+    });
+
+    test('the app quit while the files are stored: nothing is committed, and a fresh notebook over the folder finds every copy', () async {
+      final (nb, a) = await twoEmbedded();
+      Future<bool>? exiting;
+      duringSecondPublish((first) async {
+        File(first).deleteSync();
+        // Marks the notebook as exiting before its first await.
+        exiting = nb.prepareToExit();
+      });
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      expect(await exiting, isTrue);
+      opened.remove(nb);
+      nb.dispose();
+      expect(r.changed, 0);
+      expect((await noLostCopy(a)).where((e) => !e.isEmbedded), isEmpty);
+    });
+
+    test('the page\'s save failing while the files are stored, then replayed: no box loses its copy', () async {
+      final store = FailStore(pages);
+      final nb = make(store: store);
+      await nb.load();
+      final a = nb.currentId!;
+      await nb.setAttachmentStorage(a, AttachmentStorage.embedded);
+      await attachBytes(nb, 'a.txt', bytes);
+      await attachBytes(nb, 'b.txt', second);
+      await nb.flush();
+      duringSecondPublish((first) async {
+        File(first).deleteSync();
+        store.failWith = accessDenied();
+      });
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      await nb.flush();
+      expect(store.attempts, greaterThan(0));
+      store.failWith = null;
+      await nb.flush();
+      expect(r.changed + r.failed, 2);
+      await noLostCopy(a);
     });
   });
 
