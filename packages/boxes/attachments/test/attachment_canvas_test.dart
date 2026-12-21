@@ -1806,6 +1806,41 @@ void main() {
       expect(label, findsOneWidget);
     });
 
+    testWidgets('a picture for an export has no copies line and looks at none', (t) async {
+      s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+      final data = FileData(
+        ref: AttachmentRef(name: 'Plan.pdf', size: pdf.length, hash: contentHash(pdf), file: file),
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          theme: notedThemeData(Brightness.light),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => const FileModule().hostBuild(
+                context,
+                BoxBinding(
+                  boxId: 'b',
+                  data: data,
+                  bounds: const Rect.fromLTWH(0, 0, 280, 64),
+                  readOnly: true,
+                  autoHeight: false,
+                  autofocus: false,
+                  commit: (_) => fail('an offscreen view never commits'),
+                  requestBounds: (_) {},
+                  attachments: s,
+                  offscreen: true,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await settle(t);
+      expect(find.byKey(const ValueKey('file-box-size')), findsOneWidget);
+      expect(label, findsNothing);
+      expect(s.looks, 0);
+    });
+
     testWidgets('a read-only page lists the copies without an import', (t) async {
       s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
       await pump(t, nodes: [fileBox('b')], readOnly: true);
