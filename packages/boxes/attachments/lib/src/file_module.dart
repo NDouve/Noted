@@ -346,10 +346,15 @@ class _FileBoxState extends State<_FileBox> {
           // Keyed: a press that rebuilds the line (a file found missing) still counts.
           Flexible(
             key: const ValueKey('edited-copies-place'),
-            child: FileLineButton(
-              key: const ValueKey('edited-copies'),
-              label: editedCopiesLabel(edits.length),
-              onPressed: _showEdits,
+            // Its text, not its edge, lines up with the name.
+            child: Transform.translate(
+              offset: Offset(-NotedMetrics.of(context).space2, 0),
+              child: FileLineButton(
+                key: const ValueKey('edited-copies'),
+                label: editedCopiesLabel(edits.length),
+                short: editedCopiesShortLabel(edits.length),
+                onPressed: _showEdits,
+              ),
             ),
           ),
       ],
@@ -399,13 +404,17 @@ class _FileBoxState extends State<_FileBox> {
     // A name that is not an attachment name never finds a file: say so, and
     // offer nothing to open.
     if (attachmentNameInvalid(ref)) {
-      return Center(
-        child: Text(
-          'File not found: $label',
-          key: const ValueKey('file-box-not-found'),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: type.small,
+      return Tooltip(
+        message: 'File not found: $label',
+        excludeFromSemantics: true,
+        child: Center(
+          child: Text(
+            'File not found: $label',
+            key: const ValueKey('file-box-not-found'),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: type.small,
+          ),
         ),
       );
     }

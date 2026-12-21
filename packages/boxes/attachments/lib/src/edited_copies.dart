@@ -14,7 +14,11 @@ import 'attachment_ref.dart';
 import 'file_module.dart' show newFileBoxSize;
 
 /// The label of the button that lists [count] copies edited in another app.
-String editedCopiesLabel(int count) => count == 1 ? '1 edited copy' : '$count edited copies';
+String editedCopiesLabel(int count) =>
+    count == 1 ? '1 edited copy, not imported' : '$count edited copies, not imported';
+
+/// [editedCopiesLabel] where there is no room for it.
+String editedCopiesShortLabel(int count) => '$count not imported';
 
 /// Shown when the page or the file box changed while a copy was imported.
 const String importCopyStoppedNotice =
@@ -45,34 +49,94 @@ CopySource? copySourceOf(AttachmentRef ref, String boxId) {
   );
 }
 
-/// The hashes of the files in the file boxes of [c]'s page: a copy that holds
-/// one of these was imported already.
-Set<String> fileBoxHashes(CanvasController c) => {
-  for (final n in c.page.nodes)
-    if (n is BoxRecord && n.typeId == FileCodec.id)
-      if (c.modules.codecs.resolve(n) case LiveBox(data: FileData(:final ref))) ref.hash,
-};
-
-/// A small text button for the line under a file's name.
+/// A small text button for the line under a file's name, as high as the text
+/// it stands in for. Where [label] doesn't fit, [short] is shown; [label] then
+/// stays the tooltip and what a screen reader says.
 class FileLineButton extends StatelessWidget {
-  const FileLineButton({super.key, required this.label, required this.onPressed});
+  const FileLineButton({super.key, required this.label, this.short, required this.onPressed});
 
   final String label;
+  final String? short;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    final m = NotedMetrics.of(context);
-    return TextButton(
+    final side = NotedMetrics.of(context).space2;
+    final style = NotedTypography.of(context).small;
+    Widget button(String shown) => TextButton(
       style: TextButton.styleFrom(
-        padding: EdgeInsets.symmetric(horizontal: m.space2),
+        padding: EdgeInsets.symmetric(horizontal: side),
         minimumSize: Size.zero,
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.standard,
+        foregroundColor: Theme.of(context).colorScheme.primary,
+        textStyle: style,
       ),
       onPressed: onPressed,
-      child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      child: Text(shown, semanticsLabel: label, maxLines: 1, overflow: TextOverflow.ellipsis),
+    );
+    final short = this.short;
+    if (short == null) return button(label);
+    return Tooltip(
+      message: label,
+      excludeFromSemantics: true,
+      child: LayoutBuilder(
+        builder: (context, box) =>
+            button(_fits(context, label, style, box.maxWidth - 2 * side) ? label : short),
+      ),
     );
   }
+}
+
+// Whether [text] in [style] fits on one line of [width].
+bool _fits(BuildContext context, String text, TextStyle style, double width) {
+  final painter = TextPainter(
+    text: TextSpan(text: text, style: DefaultTextStyle.of(context).style.merge(style)),
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+    maxLines: 1,
+  )..layout();
+  final fits = painter.width <= width;
+  painter.dispose();
+  return fits;
+}
+
+// A file name on one line, with all of it as the tooltip when it is cut off.
+class _FileName extends StatelessWidget {
+  const _FileName(this.name, {required this.style});
+
+  final String name;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final text = Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
+      return _fits(context, name, style, box.maxWidth) ? text : Tooltip(message: name, child: text);
+    },
+  );
+}
+
+// When each copy was saved, to the second where two show the same minute.
+List<String> _savedAt(BuildContext context, List<CopyEdit> edits) {
+  final l = MaterialLocalizations.of(context);
+  final day = MediaQuery.alwaysUse24HourFormatOf(context);
+  String at(DateTime t, {bool seconds = false}) {
+    var time = l.formatTimeOfDay(TimeOfDay.fromDateTime(t), alwaysUse24HourFormat: day);
+    // After the minutes, before any AM or PM.
+    if (seconds) {
+      final s = t.second.toString().padLeft(2, '0');
+      time = time.replaceFirstMapped(RegExp(r'\d(?=\D*$)'), (m) => '${m[0]}:$s');
+    }
+    return '${l.formatShortDate(t)}, $time';
+  }
+
+  final times = [for (final e in edits) e.modified?.toLocal()];
+  final minutes = [for (final t in times) t == null ? '' : at(t)];
+  return [
+    for (final (i, t) in times.indexed)
+      t == null ? '' : at(t, seconds: minutes.where((m) => m == minutes[i]).length > 1),
+  ];
 }
 
 /// Lists the edited copies [edits] of the file [name]. Answers the one to
@@ -88,10 +152,14 @@ Future<CopyEdit?> showEditedCopies(
   builder: (context) {
     final m = NotedMetrics.of(context);
     final type = NotedTypography.of(context);
-    final quiet = type.small.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
-    final l = MaterialLocalizations.of(context);
-    String when(DateTime t) =>
-        '${l.formatShortDate(t)}, ${l.formatTimeOfDay(TimeOfDay.fromDateTime(t), alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context))}';
+    final saved = _savedAt(context, edits);
+    // All of it: a name is cut off only where it doesn't fit.
+    String full(String name) => cleanNameForDisplay(name, maxLength: 1 << 20);
+    final shown = cleanNameForDisplay(name);
+    final intro = Text(
+      '"$shown" was saved in another app. The file on this page has not changed.',
+      style: type.body,
+    );
     return AlertDialog(
       key: const ValueKey('edited-copies-dialog'),
       title: const Text('Edited copies'),
@@ -101,16 +169,13 @@ Future<CopyEdit?> showEditedCopies(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              '"${cleanNameForDisplay(name)}" was saved in another app. The file on this page has not changed.',
-              style: type.body,
-            ),
+            if (shown == full(name)) intro else Tooltip(message: full(name), child: intro),
             SizedBox(height: m.space2),
             Flexible(
               child: ListView(
                 shrinkWrap: true,
                 children: [
-                  for (final e in edits)
+                  for (final (i, e) in edits.indexed)
                     Padding(
                       key: ValueKey('edited-copy-${e.id}'),
                       padding: EdgeInsets.symmetric(vertical: m.space1),
@@ -120,20 +185,12 @@ Future<CopyEdit?> showEditedCopies(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
+                                _FileName(full(e.name ?? name), style: type.body),
                                 Text(
-                                  cleanNameForDisplay(e.name ?? name),
+                                  [if (saved[i].isNotEmpty) saved[i], formatByteSize(e.length ?? 0)].join(' · '),
                                   overflow: TextOverflow.ellipsis,
                                   style: type.body,
                                 ),
-                                Text(
-                                  [
-                                    if (e.modified case final t?) when(t.toLocal()),
-                                    formatByteSize(e.length ?? 0),
-                                  ].join(' · '),
-                                  overflow: TextOverflow.ellipsis,
-                                  style: type.body,
-                                ),
-                                Text(e.id, overflow: TextOverflow.ellipsis, style: quiet),
                               ],
                             ),
                           ),
