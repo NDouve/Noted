@@ -286,6 +286,70 @@ void main() {
     );
   }
 
+  Future<void> doubleTap(WidgetTester t) async {
+    final name = find.byKey(const ValueKey('file-box-name'));
+    await t.tap(name);
+    await t.pump(const Duration(milliseconds: 100));
+    await t.tap(name);
+  }
+
+  testWidgets('a damaged copy of before is not named once the file was good again', (t) async {
+    await begin(t);
+    final file = storedFile(files().single.$2);
+    Future<void> refused() async {
+      notices.clear();
+      await doubleTap(t);
+      await until(t, () => notices.any((n) => n.contains("can't be opened")), 'the file to be refused');
+    }
+
+    file.writeAsBytesSync(Uint8List.fromList(good)..[20] ^= 0xff, flush: true);
+    await refused();
+    expect(notices.last, contains('.damaged-'));
+    file.writeAsBytesSync(good, flush: true);
+    await doubleTap(t);
+    await until(t, () => opened.length == 2, 'the file to be opened');
+    file.deleteSync();
+    await refused();
+    expect(notices.last, allOf(contains('damaged'), isNot(contains('.damaged-'))));
+    await finish(t);
+  });
+
+  for (final now in ['moved aside', 'moved aside in the recovery folder', 'kept aside before', 'gone']) {
+    testWidgets(
+      'an older damaged copy with a later time is not named when the damaged file is $now',
+      (t) async {
+        await begin(t);
+        final file = storedFile(files().single.$2);
+        String aside(Uint8List bytes) =>
+            '${file.uri.pathSegments.last}.damaged-${contentHash(bytes).substring(0, 12)}';
+        final older = Uint8List.fromList(good)..[30] ^= 0xff;
+        final bad = Uint8List.fromList(good)..[20] ^= 0xff;
+        File('${file.parent.path}/${aside(older)}')
+          ..writeAsBytesSync(older, flush: true)
+          ..setLastModifiedSync(DateTime.now().add(const Duration(days: 1)));
+        if (now == 'kept aside before') File('${file.parent.path}/${aside(bad)}').writeAsBytesSync(bad, flush: true);
+        final recovery = now.endsWith('recovery folder');
+        now == 'gone' || recovery ? file.deleteSync() : file.writeAsBytesSync(bad, flush: true);
+        if (recovery) {
+          final dir = nb.attachments!.recoveryFolder!..createSync(recursive: true);
+          File('${dir.path}/${file.uri.pathSegments.last}').writeAsBytesSync(bad, flush: true);
+        }
+        notices.clear();
+        await doubleTap(t);
+        await until(t, () => notices.any((n) => n.contains("can't be opened")), 'the file to be refused');
+        expect(notices.last, isNot(contains(aside(older))));
+        expect(
+          notices.last,
+          now == 'gone'
+              ? isNot(contains('.damaged-'))
+              : contains('"${aside(bad)}" in the ${recovery ? 'recovery' : "page's"} folder'),
+        );
+        expect(File('${file.parent.path}/${aside(older)}').readAsBytesSync(), older);
+        await finish(t);
+      },
+    );
+  }
+
   for (final storage in AttachmentStorage.values) {
     testWidgets(
       'import with ${storage.name} storage: a new box, undone and redone in one step, there after a restart',

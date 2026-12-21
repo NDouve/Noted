@@ -22,6 +22,9 @@ typedef FilePicker = Future<List<IncomingFile>> Function({required bool imagesOn
 /// Opens a file with the system's default app.
 typedef FileOpener = Future<void> Function(File file);
 
+// A damaged copy kept beside its file, and which of the two folders it is in.
+typedef _Aside = ({String? name, bool recovery});
+
 final RegExp _reservedDeviceName = RegExp(r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$', caseSensitive: false);
 
 // Path and reserved characters, control characters, and those that reorder or
@@ -207,6 +210,10 @@ class PageAttachments extends ChangeNotifier
   // Damaged files already reported while this page is open (by path), so a
   // damaged file whose aside name is taken is said once, not at every read.
   final Set<String> _damagedReported = {};
+
+  // The damaged copy the last check that found a file moved aside, by the name
+  // of that file.
+  final Map<String, _Aside> _setAside = {};
 
   /// The assets folder.
   Directory get folder => Directory('${pageFolder.path}${Platform.pathSeparator}${assetsFolderName(pageId)}');
@@ -660,6 +667,7 @@ class PageAttachments extends ChangeNotifier
     // The name was checked above, so it is a hash name.
     final hash = attachmentNameHash(fileName)!;
     VerifiedAttachment? first;
+    _Aside? aside;
     for (final d in _places(pageFolderOnly: pageFolderOnly)) {
       final f = _in(d, fileName);
       // A file that is not downloaded (or only its `.<name>.icloud` stub) is
@@ -677,6 +685,7 @@ class PageAttachments extends ChangeNotifier
         filesChanged();
       }
       if (type == FileSystemEntityType.notFound) continue;
+      if (aside == null) _setAside.remove(fileName);
       VerifiedAttachment out;
       if (type != FileSystemEntityType.file) {
         // A link or a folder is never trusted (the same rule as in the writer).
@@ -708,7 +717,10 @@ class PageAttachments extends ChangeNotifier
               out = const VerifiedAttachment(AttachmentState.damaged);
               break;
             }
-            if (r.leftAt != fileName) filesChanged();
+            if (r.leftAt != fileName) {
+              _setAside[fileName] = aside ??= (name: r.leftAt, recovery: d.path != folder.path);
+              filesChanged();
+            }
             if (r.name == null && r.leftAt == fileName) {
               // The aside name is taken: the damaged file stays, and the verified
               // kept copy (a `.kept-<n>` beside it) is served, said once per open.
@@ -910,6 +922,7 @@ class PageAttachments extends ChangeNotifier
     var sawSyncing = false;
     var sawNotDownloaded = false;
     var sawAny = false;
+    String? damagedHash;
     await for (final f in _candidates(s.fileName!)) {
       sawAny = true;
       final c = await checkAttachmentFile(f, s.hash, s.size);
@@ -926,44 +939,50 @@ class PageAttachments extends ChangeNotifier
         sawNotDownloaded = true;
         _meetPath(f.path);
       }
-      if (c.state == AttachmentState.damaged) sawDamaged = true;
+      if (c.state == AttachmentState.damaged) {
+        sawDamaged = true;
+        damagedHash ??= c.found?.sha256;
+      }
       if (c.state == AttachmentState.syncing) sawSyncing = true;
     }
     // Blame the saved copy only when a copy was read and did not match; a
     // locked, unreadable or changing file may be fine in a moment. A check just
     // before may have set the damaged one aside; this notice takes the place of
     // the one that said so, so it names it too.
-    final aside = sawSyncing ? null : await _damagedAside(s.fileName!);
+    final aside = sawSyncing ? null : _setAside[s.fileName!] ?? await _damagedAside(s.fileName!, damagedHash);
+    final kept = aside?.name;
     notify(
       sawNotDownloaded && requestDownload != null
           ? downloadingOpenNotice
           : !sawSyncing && (sawDamaged || (!sawAny && aside != null))
-          ? aside == null
+          ? kept == null
                 ? _damagedOpenNotice
-                : '$_damagedOpenNotice It was kept as "$aside".'
+                : '$_damagedOpenNotice It was kept as "$kept" in ${aside!.recovery ? 'the recovery folder' : 'the page\'s folder'}.'
           : _openLaterNotice,
     );
     return null;
   }
 
-  // The name of the newest damaged copy of [fileName] that was set aside.
-  Future<String?> _damagedAside(String fileName) async {
-    String? name;
-    DateTime? newest;
+  // A damaged copy of [fileName] set aside earlier, or null. It has a name only
+  // when it holds the bytes with [hash]: any other may be of older damage.
+  Future<_Aside?> _damagedAside(String fileName, String? hash) async {
+    final same = hash == null ? null : damagedCopyName(fileName, hash);
+    _Aside? other;
     for (final d in _places()) {
+      final recovery = d.path != folder.path;
       try {
         if (!d.existsSync()) continue;
         await for (final e in d.list(followLinks: false)) {
           final n = e.path.split(_sep).last;
           if (e is! File || !n.startsWith('$fileName$damagedMarker')) continue;
-          final at = e.statSync().modified;
-          if (newest == null || at.isAfter(newest)) (name, newest) = (n, at);
+          if (n == same) return (name: n, recovery: recovery);
+          other ??= (name: null, recovery: recovery);
         }
       } on FileSystemException catch (e) {
         debugPrint('Looking for a damaged copy failed: ${e.osError ?? e.message}');
       }
     }
-    return name;
+    return other;
   }
 
   // The bytes of [f], opened only when the stream is listened to.
