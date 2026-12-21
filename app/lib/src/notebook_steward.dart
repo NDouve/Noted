@@ -1925,6 +1925,8 @@ extension NotebookSteward on Notebook {
         if (codec == null) return null;
         final json = codec.encode(live);
         if (json is! Map) return null;
+        // Content of a shape it doesn't recognize is never replaced: refused.
+        if (unrecognizedDocumentShape(json.cast<String, Object?>()) != null) return null;
         final doc = json['document'] is Map
             ? Map<String, Object?>.from(json['document']! as Map)
             : <String, Object?>{'type': 'page'};

@@ -211,6 +211,21 @@ void main() {
       expect(stewardNoteWriteRefusal({'document': {'type': 'page'}}, append), isNull);
     });
 
+    test('an append to a document that is not an object is refused, the record kept', () {
+      final d = <String, Object?>{
+        'document': [{'type': 'paragraph', 'data': {'delta': [{'insert': 'recover me'}]}}],
+      };
+      final before = jsonEncode(d);
+      const append = StewardWrite(content: 'two', mode: StewardWriteMode.append, code: _a);
+      expect(stewardNoteWriteRefusal(d, append), isNotNull);
+      expect(() => applyStewardNoteWrite(d, append), throwsFormatException);
+      expect(jsonEncode(d), before);
+      const replace = StewardWrite(content: 'two', mode: StewardWriteMode.replace, code: _a);
+      expect(stewardNoteWriteRefusal(d, replace), isNull);
+      expect(stewardNoteWriteRefusal({'document': null}, append), isNull);
+      expect(stewardNoteWriteRefusal(<String, Object?>{}, append), isNull);
+    });
+
     test('an append after a user edit keeps the box the user\'s: a later replace is refused', () {
       final d = stewardNewNoteData('one', code: _a);
       // The user edits the steward's box.

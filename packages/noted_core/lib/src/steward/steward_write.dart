@@ -4,7 +4,7 @@
 
 import 'dart:convert';
 
-import '../ai/ai_box.dart' show aiBoxTypeId;
+import '../ai/ai_box.dart' show aiBoxTypeId, unrecognizedDocumentShape;
 import '../ai/ai_code_format.dart' show aiKeyHash;
 import '../ai/box_settings.dart';
 import '../format/flow/flow_data.dart';
@@ -174,14 +174,13 @@ bool _emptyParagraph(Object? block) {
   return true;
 }
 
-/// Why [applyStewardNoteWrite] would lose data: an append to a document whose
-/// `children` is there but isn't a list would replace it. Null otherwise (a
-/// missing `children`, a list, or a replace, which replaces by request).
+/// Why [applyStewardNoteWrite] would lose data: an append to a `document` that
+/// isn't an object, or whose `children` isn't a list ([unrecognizedDocumentShape]),
+/// would replace it. Null otherwise (an absent shape, or a replace, which
+/// replaces by request).
 String? stewardNoteWriteRefusal(Map<String, Object?> data, StewardWrite write) {
   if (write.mode != StewardWriteMode.append) return null;
-  final doc = data['document'];
-  if (doc is! Map || !doc.containsKey('children') || doc['children'] is List) return null;
-  return 'The box\'s content has a shape this write does not recognize; it was left unchanged.';
+  return unrecognizedDocumentShape(data);
 }
 
 /// The note data [data] (`{"document": {...}, "settings"?: ...}`) after the

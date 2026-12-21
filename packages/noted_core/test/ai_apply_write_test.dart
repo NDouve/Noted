@@ -136,6 +136,21 @@ void main() {
     expect(kids(applyAiWrite(odd, w(AiWriteMode.append, 'x'))).take(3), [odd['document'] is Map ? kids(odd)[0] : null, 'stray', 3]);
   });
 
+  test('a document that is not an object is refused for append and replace-AI-text, not rebuilt (R-3)', () {
+    final damaged = {
+      'document': [para('recover me')],
+    };
+    final before = jsonEncode(damaged);
+    for (final mode in [AiWriteMode.append, AiWriteMode.replaceAiText]) {
+      expect(aiWriteRefusal(damaged, w(mode, 'x')), isNotNull);
+      expect(() => applyAiWrite(damaged, w(mode, 'x')), throwsFormatException);
+    }
+    expect(jsonEncode(damaged), before);
+    expect(aiWriteRefusal(damaged, w(AiWriteMode.replace, 'x')), isNull);
+    expect(aiWriteRefusal({'document': null}, w(AiWriteMode.append, 'x')), isNull);
+    expect(aiWriteRefusal(<String, Object?>{}, w(AiWriteMode.append, 'x')), isNull);
+  });
+
   test('written markdown uses the importer: images and unsafe links are gone', () {
     final out = applyAiWrite(box([]), w(AiWriteMode.append, '![i](http://x/y.png)\n\n[a](file:///x)'));
     expect(jsonEncode(out), isNot(contains('image')));

@@ -205,6 +205,42 @@ void main() {
     });
   });
 
+  group('R-3: File never replaces content of a shape it does not recognize', () {
+    final damages = <String, Map<String, Object?>>{
+      'children is not a list': {
+        'document': {
+          'type': 'page',
+          'children': {'type': 'paragraph', 'data': {'delta': [{'insert': 'recover me'}]}},
+        },
+      },
+      'document is not an object': {
+        'document': [{'type': 'paragraph', 'data': {'delta': [{'insert': 'recover me'}]}}],
+      },
+    };
+    for (final e in damages.entries) {
+      test('a note box whose ${e.key}: refused, the page file unchanged, the entry still in the inbox', () async {
+        final code = await nb.connectBinderSteward(binderPath, 'Mine');
+        expect((await tool(code, 'add_inbox_entry', {'text': 'Entry', 'type': 'finding'})).ok, isTrue);
+        final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single;
+        final away = await nb.createPage(binderPath: binderPath);
+        await nb.open(home);
+        await nb.flush();
+        final damaged = rawBox('noted.note', 1, e.value);
+        writeInto(away, [damaged]);
+        await nb.reopenForTest(binderPath);
+        final before = pageFile(away).readAsStringSync();
+        await expectLater(
+          nb.fileStewardEntry(binderPath, entry.id, page: away, box: damaged.id),
+          throwsA(isA<NotebookException>().having((x) => x.message, 'message', contains("couldn't be changed"))),
+        );
+        expect(pageFile(away).readAsStringSync(), before);
+        expect(before, contains('recover me'));
+        final left = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry.id)!;
+        expect(left.status, isNot('filed'));
+      });
+    }
+  });
+
   group('Codex R-4: the binder file during a write', () {
     for (final migrated in [false, true]) {
       test('a revocation synced into the binder file during a write refuses it (${migrated ? 'migrated box' : 'new steward'})', () async {
