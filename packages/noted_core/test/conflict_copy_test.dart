@@ -694,6 +694,40 @@ void main() {
       expect(verifyMerge(original, original, copy), isNotNull);
     });
 
+    // A box whose base revision is its own revision proves no ancestry (R-4).
+    BoxRecord selfBased(BoxRecord b, String data) => b.withContent(
+      data: RawJson.encode(data),
+      dataVersion: b.dataVersion,
+      snapshotText: 'snap:$data',
+      newRev: b.rev!,
+    );
+
+    test('a self-referential base revision is no ancestry: the copy\'s content is recorded', () {
+      final original = pageOf([selfBased(a, 'mine')]);
+      final copy = pageOf([sameRev(a, 'theirs')]);
+      expect((original.node('a')! as BoxRecord).baseRev, (original.node('a')! as BoxRecord).rev);
+      final m = merge(original, copy);
+      expect(m.conflictedIds, {'a'});
+      final x = m.page.node('a')! as BoxRecord;
+      expect(dataOf(x), 'mine');
+      expect(x.conflicts.single.node, copy.node('a')!.toRaw());
+      // The other way round: the copy carries the self-reference.
+      final m2 = merge(pageOf([sameRev(a, 'theirs')]), pageOf([selfBased(a, 'mine')]));
+      expect(m2.conflictedIds, {'a'});
+      expect(dataOf(m2.page.node('a')), 'theirs');
+    });
+
+    test('a self-referential base revision does not let verify or the consumed-copy recheck pass', () {
+      final original = pageOf([selfBased(a, 'mine')]);
+      final copy = pageOf([sameRev(a, 'theirs')]);
+      // The original put back without the copy's version recorded.
+      expect(verifyMerge(original, original, copy), isNotNull);
+      expect(consumedCopyHeld(original, copy, topOfChain: false), isNotNull);
+      final disk = readPage(writePage(merge(original, copy).page));
+      expect(verifyMerge(disk, original, copy), isNull);
+      expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
+    });
+
     test('same rev and same content records nothing', () {
       final original = pageOf([a]);
       final copy = pageOf([a.withBounds(const Bounds(3, 3, 100, 50))]);

@@ -1181,7 +1181,10 @@ final class ClosedAccess {
       if (now != expectRevision) return _Deny(AiLinkCode.stale, aiStaleText(now));
     }
     // Only `document` changes: the box's settings and every other key stay.
-    final next = applyAiWrite(json, AiWrite(connectionId: codeId, content: content, mode: mode));
+    final aiWrite = AiWrite(connectionId: codeId, content: content, mode: mode);
+    // A children field of an unknown shape is kept as it is: refused, not rewritten.
+    if (aiWriteRefusal(json, aiWrite) != null) return AiLinkCode.notWritable;
+    final next = applyAiWrite(json, aiWrite);
     final device = _computerName();
     final String? spliced;
     try {
@@ -2333,7 +2336,10 @@ final class ClosedAccess {
         final why = stewardEditRefusal(json, c.code.id, mode, confirmedHere: c.confirmedAt(page.id, boxId), steward: c.ref);
         if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
         if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
-        final next = applyStewardNoteWrite(json, StewardWrite(content: content, mode: mode, code: stewardWriteCode(settingsOfData(json), c.ref, c.code.id)));
+        final noteWrite = StewardWrite(content: content, mode: mode, code: stewardWriteCode(settingsOfData(json), c.ref, c.code.id));
+        // A children field of an unknown shape is kept as it is: refused, not rewritten.
+        if (stewardNoteWriteRefusal(json, noteWrite) != null) return _error(AiLinkCode.notWritable);
+        final next = applyStewardNoteWrite(json, noteWrite);
         final String? out;
         try {
           out = spliceBoxContent(

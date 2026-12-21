@@ -1918,13 +1918,22 @@ extension NotebookSteward on Notebook {
         );
       }
       final blocks = stewardEntryBlocks(entry);
+      // Set only when the closure refused the box's shape: nothing was
+      // published, so the marker can go (any other failure may have landed).
+      var shapeRefused = false;
       final ok = await _stewardPublishBox(binderPath, target.page, target.box, (
         live,
       ) {
+        shapeRefused = false;
         final codec = modules.codecs.codecFor('noted.note');
         if (codec == null) return null;
         final json = codec.encode(live);
         if (json is! Map) return null;
+        // Content of a shape it doesn't recognize is never replaced: refused.
+        if (unrecognizedDocumentShape(json.cast<String, Object?>()) != null) {
+          shapeRefused = true;
+          return null;
+        }
         final doc = json['document'] is Map
             ? Map<String, Object?>.from(json['document']! as Map)
             : <String, Object?>{'type': 'page'};
@@ -1939,6 +1948,17 @@ extension NotebookSteward on Notebook {
         }, 1);
       });
       if (!ok) {
+        if (shapeRefused) {
+          await _stewardInboxWrite(
+            binderPath,
+            (d) => d.findEntry(entryId)?.filing == null
+                ? null
+                : d.withoutFiling(entryId),
+          );
+          throw const NotebookException(
+            "The note box couldn't be changed. Pick another.",
+          );
+        }
         throw const NotebookException("The note box couldn't be changed.");
       }
       await fileStepHookForTest?.call('ii');
