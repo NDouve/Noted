@@ -503,6 +503,7 @@ void main() {
       void expectWorkingCopy(File stored) {
         expect(FileSystemEntity.identicalSync(opened.single, stored.path), isFalse);
         expect(opened.single, endsWith('f.bin'));
+        expect(File(opened.single).readAsBytesSync(), good);
         File(opened.single).writeAsBytesSync(bad);
         expect(stored.readAsBytesSync(), good);
       }
