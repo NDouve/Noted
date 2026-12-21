@@ -234,6 +234,7 @@ void main() {
     ValueNotifier<Set<String>>? disallowed,
     Brightness brightness = Brightness.light,
     bool readOnly = false,
+    ValueNotifier<bool>? shown,
   }) async {
     t.view.physicalSize = const Size(1200, 800);
     t.view.devicePixelRatio = 1;
@@ -253,10 +254,11 @@ void main() {
       MaterialApp(
         theme: notedThemeData(brightness),
         home: Scaffold(
-          body: ValueListenableBuilder(
-            valueListenable: off,
-            builder: (context, types, _) =>
-                PageCanvas(controller: c, attachments: store, readOnly: readOnly, disallowedTypes: types),
+          body: ListenableBuilder(
+            listenable: Listenable.merge([off, shown]),
+            builder: (context, _) => shown?.value ?? true
+                ? PageCanvas(controller: c, attachments: store, readOnly: readOnly, disallowedTypes: off.value)
+                : const SizedBox(),
           ),
         ),
       ),
@@ -1893,6 +1895,24 @@ void main() {
         });
       }
     }
+
+    testWidgets('the page closed under the open list: importing adds and stores nothing, and the user is told', (t) async {
+      s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+      final shown = ValueNotifier(true);
+      await pump(t, nodes: [fileBox('b')], shown: shown);
+      await settle(t);
+      await tapLine(t, label);
+      shown.value = false;
+      await t.pumpAndSettle();
+      expect(find.byType(PageCanvas), findsNothing);
+      await t.tap(find.byKey(const ValueKey('import-copy-copy-1')));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(s.notices.single, contains('was kept'));
+      expect(boxes(), hasLength(1));
+      expect(s.folder.keys, [file]);
+      expect(s.copyBytes, contains('copy-1'));
+    });
 
     for (final wait in ['read', 'stored']) {
       testWidgets('file boxes switched off for the page while the copy is $wait: nothing is added, and the user is told', (t) async {

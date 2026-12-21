@@ -281,7 +281,6 @@ final class EditImport {
 /// copy all stay. Whatever stops it is told to the user, and nothing is added.
 Future<void> importEditedCopy(EditImport from, CopyEdit edit) async {
   final store = from._store;
-  final c = from._canvas.controller;
   if (from._box == null) {
     store.notify(importCopyStoppedNotice);
     return;
@@ -320,6 +319,8 @@ Future<void> importEditedCopy(EditImport from, CopyEdit edit) async {
     store.notify(importCopyStoppedNotice);
     return;
   }
+  // Only now: the canvas is known to be there still.
+  final c = from._canvas.controller;
   const codec = FileCodec();
   final box = commitBox(
     createBox(codec, _beside(c, beside.bounds), device: c.deviceName),
