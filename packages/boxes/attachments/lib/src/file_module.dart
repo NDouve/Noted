@@ -280,23 +280,25 @@ class _FileBoxState extends State<_FileBox> {
     final s = _source;
     final canvas = _canvas;
     final edits = _edits();
-    if (s == null || edits.isEmpty) return;
+    final ref = box.data?.ref;
+    if (s == null || ref == null || edits.isEmpty) return;
+    // Before the list opens: the box may be another one when it closes.
+    final from = canvas == null ? null : EditImport.capture(canvas, s.$1, s.$2, ref);
     final edit = await showEditedCopies(
       context,
       name: s.$2.name,
       edits: edits,
-      canImport: canvas?.captureImportTarget(null) != null,
+      canImport: from != null,
     );
-    if (edit == null || canvas == null || !canvas.mounted) return;
-    await importEditedCopy(canvas, s.$2.boxId, s.$1, s.$2, edit);
+    if (edit == null || from == null) return;
+    await importEditedCopy(from, edit);
     if (mounted) await _look();
   }
 
   @override
   Widget build(BuildContext context) {
     final changes = box.attachments?.changes;
-    // The page says which copies were imported.
-    final page = _copies?.any((e) => e.state == CopyState.edited) ?? false ? _canvas?.controller : null;
+    final page = _page;
     return changes == null && page == null
         ? _content(context)
         : ListenableBuilder(

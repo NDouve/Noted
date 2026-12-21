@@ -164,38 +164,74 @@ Future<CopyEdit?> showEditedCopies(
   },
 );
 
-/// Adds the edited copy [edit] to [canvas]'s page as a new file box beside
-/// [boxId], in one undo step. The box it came from, its file and the working
-/// copy all stay. Whatever stops it is told to the user, and nothing is added.
-Future<void> importEditedCopy(
-  PageCanvasState canvas,
-  String boxId,
-  WorkingCopyStore store,
-  CopySource source,
-  CopyEdit edit,
-) async {
-  final target = canvas.captureImportTarget(null);
-  BoxRecord? record() {
-    final n = canvas.controller.page.node(boxId);
-    return n is BoxRecord ? n : null;
+/// The page and the file box an edited copy is imported from, as they were
+/// when the user was shown its copies. Whatever is imported later goes beside
+/// that box only while it is still the same.
+final class EditImport {
+  EditImport._(this._canvas, this._target, this._store, this._source, this._from, this._asShown);
+
+  /// Takes box [source] is from on [canvas]'s page, where it shows [ref]. Null
+  /// on a page that can't be changed.
+  static EditImport? capture(
+    PageCanvasState canvas,
+    WorkingCopyStore store,
+    CopySource source,
+    AttachmentRef ref,
+  ) {
+    final target = canvas.captureImportTarget(null);
+    if (target == null) return null;
+    final c = canvas.controller;
+    final n = c.page.node(source.boxId);
+    final from = n is BoxRecord && !c.disallowedTypes.contains(n.typeId) ? n : null;
+    // The page may be a frame ahead of what the box shows. A box of a newer
+    // version, or of another type, resolves to no file.
+    final asShown =
+        from != null &&
+        switch (c.modules.codecs.resolve(from)) {
+          LiveBox(data: FileData(ref: final now)) => now == ref,
+          _ => false,
+        };
+    return EditImport._(canvas, target, store, source, from, asShown);
   }
 
-  final c = canvas.controller;
-  final from = record();
-  if (target == null || !identical(target.store, store) || from == null) {
+  final PageCanvasState _canvas;
+  final ImportTarget _target;
+  final WorkingCopyStore _store;
+  final CopySource _source;
+  final BoxRecord? _from;
+  final bool _asShown;
+
+  // The box as it is now, while the page, the box's type, version, content and
+  // revision are the ones the user saw and file boxes may be added; else null.
+  BoxRecord? get _box {
+    final from = _from;
+    if (from == null || !_asShown || !_target.holds || !identical(_target.store, _store)) return null;
+    final c = _canvas.controller;
+    if (c.disallowedTypes.contains(FileCodec.id) || c.modules.moduleFor(FileCodec.id) == null) return null;
+    final now = c.page.node(_source.boxId);
+    return now is BoxRecord &&
+            now.typeId == from.typeId &&
+            now.dataVersion == from.dataVersion &&
+            now.rev == from.rev &&
+            now.data == from.data
+        ? now
+        : null;
+  }
+}
+
+/// Adds the edited copy [edit] to the page of [from] as a new file box beside
+/// the one it came from, in one undo step. That box, its file and the working
+/// copy all stay. Whatever stops it is told to the user, and nothing is added.
+Future<void> importEditedCopy(EditImport from, CopyEdit edit) async {
+  final store = from._store;
+  final c = from._canvas.controller;
+  if (from._box == null) {
     store.notify(importCopyStoppedNotice);
     return;
   }
-  // The same page and box, still open to changes and to file boxes.
-  bool holds() =>
-      target.holds &&
-      record()?.rev == from.rev &&
-      c.modules.moduleFor(FileCodec.id) != null &&
-      !(canvas.captureImportTarget(null)?.disallowed.contains(FileCodec.id) ?? true);
-
   final IncomingFile file;
   try {
-    file = await store.snapshot(source, edit);
+    file = await store.snapshot(from._source, edit);
   } on FileSystemException {
     store.notify(importCopyChangedNotice);
     return;
@@ -204,7 +240,7 @@ Future<void> importEditedCopy(
     store.notify(importCopyChangedNotice);
     return;
   }
-  if (!holds()) {
+  if (from._box == null) {
     store.notify(importCopyStoppedNotice);
     return;
   }
@@ -222,18 +258,24 @@ Future<void> importEditedCopy(
     store.notify(importCopyFailedNotice);
     return;
   }
-  if (!holds()) {
+  final beside = from._box;
+  if (beside == null) {
     store.notify(importCopyStoppedNotice);
     return;
   }
   const codec = FileCodec();
   final box = commitBox(
-    createBox(codec, _beside(c, from.bounds), device: c.deviceName),
+    createBox(codec, _beside(c, beside.bounds), device: c.deviceName),
     codec,
     FileData(ref: ref),
     device: c.deviceName,
   ).withFixedHeight(true);
   c.insertBox(box);
+  // A refused box is not on the page, and nothing says so but this.
+  if (c.page.node(box.id) == null) {
+    store.notify(importCopyStoppedNotice);
+    return;
+  }
   c.select(box.id);
 }
 
