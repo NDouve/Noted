@@ -2477,8 +2477,14 @@ void main() {
         addTearDown(() => noFileStampsForTest = false);
         final (n, x, _) = await parkedEntry(null, mineOf: mineMoved);
         nb = n;
+        final parked = entries().single;
         await nb.load();
+        expect(entries(), isNot(contains(parked)), reason: 'the parked entry is retired');
+        // With no file identity every publication keeps the old file aside
+        // (0128): each such copy is merged, and its entry retires at the re-check.
+        expect(await nb.recheckConsumedCopiesForTest(), isEmpty);
         expect(entries(), isEmpty);
+        expect(extra.listSync().map((f) => f.path.split(RegExp(r'[\\/]')).last), [pageFile(extra, x).path.split(RegExp(r'[\\/]')).last]);
         expect(pageFile(extra, x).readAsStringSync(), contains('Mine'));
       });
 
@@ -2492,8 +2498,10 @@ void main() {
         );
         nb = n;
         page = x;
+        final parked = entries().single;
         await nb.load();
-        expect(entries(), hasLength(1));
+        // Besides it, the entries of copies kept aside with no file identity (0128).
+        expect(entries(), contains(parked));
         expect(nb.landedTextCount, 1);
       });
 

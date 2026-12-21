@@ -160,6 +160,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_core/lib/src/storage/exclusive_move.dart::_moveWindows::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_move.dart::syncRootOf::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_publish.dart::_moveWindows::open': (count: 1, reason: _notFile),
+  'packages/noted_core/lib/src/storage/exclusive_publish.dart::_stampWindows::open': (count: 1, reason: _notFile),
   // The `open()` callbacks (is the client still waiting), not files.
   'app/lib/src/ai/ai_link_authority.dart::AiLinkAuthority._approveCode::open': (count: 1, reason: _notFile),
   'app/lib/src/ai/ai_link_authority.dart::AiLinkAuthority._askShown::open': (count: 2, reason: _notFile),
