@@ -4847,6 +4847,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     );
   }
 
+  /// A test seam: runs synchronously in the check of the folder files, after
+  /// every file was hashed and before the final sweep.
+  @visibleForTesting
+  static void Function()? attachmentBeforeSweepForTest;
+
   // The names in [expected] whose file in the assets folder [folder] does not
   // hold its identity right now: checked without an await (a conversion
   // commits in the same synchronous block). Every file is hashed afresh,
@@ -4875,6 +4880,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       stamps[name] = fileStamp(path);
       if (copyHeldSync(path, e.value, isPlaceholder: _isPlaceholder) != CopyHeld.held) failed.add(name);
     }
+    attachmentBeforeSweepForTest?.call();
     // The stamp sweep: a file replaced while the others were read fails.
     for (final e in stamps.entries) {
       if (fileStamp('$folder${Platform.pathSeparator}${e.key}') != e.value) failed.add(e.key);
