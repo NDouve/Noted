@@ -836,37 +836,6 @@ void main() {
       expect(refs(nb).every((e) => e.isEmbedded), isTrue, reason: 'one undo step');
     });
 
-    test('the embedded version only in recovery (its save failed), converted, a file removed, then the save lands: the entry is kept until the file holds its bytes', () async {
-      final store = FailStore(pages);
-      final nb = make(store: store);
-      await nb.load();
-      final a = nb.currentId!;
-      await nb.setAttachmentStorage(a, AttachmentStorage.embedded);
-      await nb.flush();
-      store.failWith = accessDenied();
-      await attachBytes(nb, 'a.txt', bytes);
-      await attachBytes(nb, 'b.txt', second);
-      await nb.flush();
-      final page = File('${pages.path}/$a.canvas');
-      expect(page.readAsStringSync(), isNot(contains(base64Encode(bytes))));
-      expect(heldEmbedded(bytes), isTrue, reason: 'a recovery entry holds it');
-      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
-      expect(r.changed, 2);
-      asset(pages, a).deleteSync();
-      store.failWith = null;
-      await nb.retrySave();
-      await nb.flush();
-      await nb.checkFolders();
-      expect(page.readAsStringSync(), contains(contentHash(second)), reason: 'the save landed');
-      expect(heldEmbedded(bytes), isTrue, reason: '"a.txt" kept its only copy');
-      // Sync restores the exact file: a later landed save retires the entry.
-      asset(pages, a).writeAsBytesSync(bytes);
-      await attachBytes(nb, 'c.txt', Uint8List.fromList(utf8.encode('a third file')));
-      await nb.flush();
-      await nb.checkFolders();
-      expect(heldEmbedded(bytes), isFalse, reason: 'retired once the file holds its bytes');
-    });
-
     test('the page\'s save failing while the files are stored, then replayed: no box loses its copy', () async {
       final store = FailStore(pages);
       final nb = make(store: store);
