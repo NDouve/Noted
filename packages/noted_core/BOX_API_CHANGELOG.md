@@ -15,6 +15,8 @@ Versions are listed newest first.
 
 Host-only (not the Box API), same task: in noted_core `nextBoxConflict` (the record shown next: the first other version, else the first deletion), `conflictsAllReadable` (every recorded entry reads as a plain deletion or a version node, never both; `keepMine`, `keepOther`, `placeBoth`, `keepBox`, `deleteBox` and `acceptMerged` return the page unchanged otherwise), `deleteBoxAllowed` and the optional `conflict` of `deleteBox` (a plain deletion, the only record left). No module-facing change.
 
+Host-only (not the Box API), run 2026-12-20-01, task 1 (attachments R-1, R-6): `convertPageAttachments(stillCurrent:, failedDestinations:)` in noted_canvas. `stillCurrent` is asked after every wait; a no commits nothing. `failedDestinations` checks the folder files again just before the commit; a move to the folder without it moves no box. No module-facing member changed; no version bump.
+
 Host-only (not the Box API), run 2026-12-19-03, task 2 (mobile recovery reservations): `BinderStore.create` gains an optional `beforeOsCall`, run inside the publish's coordination grant just before the file system call; a `FileSystemException` it throws is rethrown unchanged and the temporary file is removed. No module-facing change, no version bump.
 
 ## 0.24 — 2026-12-16

@@ -4813,13 +4813,73 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// the folder and are listed in the result.
   Future<AttachmentConversion> convertAttachments(String id, AttachmentStorage to) async {
     _assertWritable(_loc[id] ?? _standalone);
+    const none = AttachmentConversion(changed: 0, overLimit: []);
     if (currentId != id) await open(id);
+    // A cancelled leave or a newer open returns with another page on screen:
+    // its controller and store are never taken for page [id].
+    if (currentId != id) return none;
     final c = _current;
     final store = _attachments;
-    if (c == null || store == null || c.readOnly) {
-      return const AttachmentConversion(changed: 0, overLimit: []);
+    final session = _session;
+    final loc = _loc[id] ?? _standalone;
+    if (c == null || store == null || session == null || c.readOnly) return none;
+    final folder = store.folder.path;
+    // The page is still this conversion's: the same objects, editable, and not
+    // being left, closed or disposed.
+    bool still() =>
+        !_disposed &&
+        !_exiting &&
+        _leaving == 0 &&
+        identical(_current, c) &&
+        identical(_attachments, store) &&
+        identical(_session, session) &&
+        c.page.id == id &&
+        (_loc[id] ?? _standalone) == loc &&
+        !_isLocked(loc) &&
+        !c.readOnly;
+    return convertPageAttachments(
+      c,
+      store,
+      to,
+      skipTypes: disallowedBoxTypesFor(id),
+      stillCurrent: still,
+      failedDestinations: (expected) => _failedAttachmentDestinations(folder, expected),
+    );
+  }
+
+  // The names in [expected] whose file in the assets folder [folder] does not
+  // hold its identity right now: checked without an await (a conversion
+  // commits in the same synchronous block). Every file is hashed afresh,
+  // whether or not it has a stamp; a stamp taken before the hash that differs
+  // afterwards (the file changed while it was read) fails it too. A folder
+  // that is not a downloaded plain folder fails every name.
+  static Set<String> _failedAttachmentDestinations(String folder, Map<String, ContentIdentity> expected) {
+    bool folderHeld;
+    try {
+      folderHeld =
+          FileSystemEntity.typeSync(folder, followLinks: false) == FileSystemEntityType.directory &&
+          !_isPlaceholder(folder);
+    } on Object {
+      folderHeld = false;
     }
-    return convertPageAttachments(c, store, to, skipTypes: disallowedBoxTypesFor(id));
+    if (!folderHeld) return expected.keys.toSet();
+    final failed = <String>{};
+    final stamps = <String, FileStamp?>{};
+    for (final e in expected.entries) {
+      final name = e.key;
+      if (!isAttachmentFileName(name)) {
+        failed.add(name);
+        continue;
+      }
+      final path = '$folder${Platform.pathSeparator}$name';
+      stamps[name] = fileStamp(path);
+      if (copyHeldSync(path, e.value, isPlaceholder: _isPlaceholder) != CopyHeld.held) failed.add(name);
+    }
+    // The stamp sweep: a file replaced while the others were read fails.
+    for (final e in stamps.entries) {
+      if (fileStamp('$folder${Platform.pathSeparator}${e.key}') != e.value) failed.add(e.key);
+    }
+    return failed;
   }
 
   Directory _assetsDir(String loc, String id) =>

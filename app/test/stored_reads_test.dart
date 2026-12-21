@@ -150,6 +150,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/menu_bar.dart::AppMenuBarState._topMenu::open': (count: 2, reason: _notFile),
   'packages/noted_canvas/lib/src/page_canvas.dart::PageCanvasState._takeFindRequest::open': (count: 1, reason: _notFile),
   'packages/noted_canvas/lib/src/page_canvas.dart::PageCanvasState.openFind::open': (count: 1, reason: _notFile),
+  'packages/noted_canvas/lib/src/attachment_convert.dart::_RecordingStore.open::open': (count: 1, reason: _notFile),
   'packages/boxes/attachments/lib/src/file_module.dart::_FileBoxState._content::open': (count: 1, reason: _notFile),
   'packages/boxes/code/lib/src/text_file_module.dart::_TextFileBoxState._openCopy::open': (count: 1, reason: _notFile),
   'app/lib/src/storage_check.dart::freeSpaceBytes::open': (count: 1, reason: _notFile),
