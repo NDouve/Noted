@@ -645,12 +645,13 @@ void main() {
         if (f.uri.pathSegments.last.startsWith('$a-recovered-')) f.path,
     ];
 
-    // Discovery R-1: the conversion's check passed, then sync removes a folder
-    // file before the delayed save publishes the folder references.
-    Future<(Notebook, String)> convertedThenRemoved() async {
+    // Two embedded boxes saved, then converted; the save waits ([saveDelay]).
+    // [before] runs first, with the page open.
+    Future<(Notebook, String)> convertedNotSaved({Future<void> Function(Notebook nb, String a)? before}) async {
       final nb = make(saveDelay: const Duration(hours: 1));
       await nb.load();
       final a = nb.currentId!;
+      await before?.call(nb, a);
       await nb.setAttachmentStorage(a, AttachmentStorage.embedded);
       await attachBytes(nb, 'a.txt', bytes);
       await attachBytes(nb, 'b.txt', second);
@@ -658,11 +659,137 @@ void main() {
       expect(File('${pages.path}/$a.canvas').readAsStringSync(), contains(base64Encode(bytes)));
       final r = await nb.convertAttachments(a, AttachmentStorage.folder);
       expect(r.changed, 2);
+      return (nb, a);
+    }
+
+    // Discovery R-1: the conversion's check passed, then sync removes a folder
+    // file before the delayed save publishes the folder references.
+    Future<(Notebook, String)> convertedThenRemoved() async {
+      final (nb, a) = await convertedNotSaved();
       asset(pages, a).deleteSync();
       await nb.flush();
       await nb.checkFolders();
       return (nb, a);
     }
+
+    // Changed at the save's final read of the set-aside previous version.
+    final atFinalRead = <String, void Function(File f)>{
+      'replaced by bytes of the same length': (f) => f.writeAsBytesSync(foreign),
+      'replaced by a folder': (f) {
+        f.deleteSync();
+        Directory(f.path).createSync();
+      },
+      'turned into a placeholder': (f) => Notebook.placeholderMarksForTest = {fileStamp(f.path)!},
+    };
+    for (final e in atFinalRead.entries) {
+      test('a folder file ${e.key} at the save\'s final read: the previous version is kept beside the page', () async {
+        final (nb, a) = await convertedNotSaved();
+        var done = false;
+        nb.asideFinalReadHookForTest = (_) async {
+          if (done) return;
+          done = true;
+          e.value(asset(pages, a));
+        };
+        await nb.flush();
+        nb.asideFinalReadHookForTest = null;
+        expect(done, isTrue);
+        await nb.checkFolders();
+        expect(recoveredCopies(a), isNotEmpty);
+        expect(heldEmbedded(bytes), isTrue);
+        if (e.key.contains('same length')) expect(asset(pages, a).readAsBytesSync(), foreign, reason: 'the foreign bytes stay');
+      });
+    }
+
+    // The later actions on a converted page: the proof is rebuilt from the
+    // versions each save replaces and publishes.
+    test('an edit after the conversion, then the file removed: the save keeps the previous version', () async {
+      final (nb, a) = await convertedNotSaved();
+      await attachBytes(nb, 'c.txt', Uint8List.fromList(utf8.encode('a third file')));
+      asset(pages, a).deleteSync();
+      await nb.flush();
+      await nb.checkFolders();
+      expect(recoveredCopies(a), isNotEmpty);
+      expect(heldEmbedded(bytes), isTrue);
+    });
+
+    test('undo before the save, the file removed, saved, then redo: only the redo\'s save needs the file and keeps the previous version', () async {
+      final (nb, a) = await convertedNotSaved();
+      nb.current!.undo();
+      asset(pages, a).deleteSync();
+      await nb.flush();
+      await nb.checkFolders();
+      expect(recoveredCopies(a), isEmpty, reason: 'an embedded page proves nothing');
+      expect(refs(nb).every((r) => r.isEmbedded), isTrue);
+      nb.current!.redo();
+      await nb.flush();
+      await nb.checkFolders();
+      expect(recoveredCopies(a), isNotEmpty);
+      expect(heldEmbedded(bytes), isTrue);
+    });
+
+    test('the page moved in the tree after the conversion, the file removed: the save keeps the previous version', () async {
+      late String b;
+      final (nb, a) = await convertedNotSaved(
+        before: (nb, a) async {
+          b = await nb.createPage();
+          await nb.open(a);
+        },
+      );
+      asset(pages, a).deleteSync();
+      expect(await nb.move(a, parentId: b), isTrue);
+      await nb.flush();
+      await nb.checkFolders();
+      expect(recoveredCopies(a), isNotEmpty);
+      expect(heldEmbedded(bytes), isTrue);
+    });
+
+    test('the page closed after the conversion, the file removed: the leaving save keeps the previous version', () async {
+      late String b;
+      final (nb, a) = await convertedNotSaved(
+        before: (nb, a) async {
+          b = await nb.createPage();
+          await nb.open(a);
+        },
+      );
+      asset(pages, a).deleteSync();
+      await nb.open(b);
+      await nb.flush();
+      await nb.checkFolders();
+      expect(nb.currentId, b);
+      expect(recoveredCopies(a), isNotEmpty);
+      expect(heldEmbedded(bytes), isTrue);
+    });
+
+    test('quitting after the conversion, the file removed: the exit save keeps the previous version', () async {
+      final (nb, a) = await convertedNotSaved();
+      asset(pages, a).deleteSync();
+      expect(await nb.prepareToExit(), isTrue);
+      expect(heldEmbedded(bytes), isTrue);
+      opened.remove(nb);
+      nb.dispose();
+      final fresh = make();
+      await fresh.load();
+      await fresh.checkFolders();
+      await fresh.flush();
+      expect(heldEmbedded(bytes), isTrue);
+    });
+
+    test('two boxes with the same bytes: one folder file, proved once, and the save retires the previous version', () async {
+      final nb = make(saveDelay: const Duration(hours: 1));
+      await nb.load();
+      final a = nb.currentId!;
+      await nb.setAttachmentStorage(a, AttachmentStorage.embedded);
+      await attachBytes(nb, 'a.txt', bytes);
+      await attachBytes(nb, 'a copy.txt', bytes);
+      await nb.flush();
+      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
+      expect(r.changed, 2);
+      await nb.flush();
+      await nb.checkFolders();
+      expect(assets(pages, a).listSync().whereType<File>(), hasLength(1));
+      expect(recoveredCopies(a), isEmpty);
+      expect(heldEmbedded(bytes), isFalse);
+    });
 
     test('a folder file removed after the conversion, before the delayed save (discovery R-1): the embedded version survives reconciliation and a restart', () async {
       final (nb, a) = await convertedThenRemoved();
