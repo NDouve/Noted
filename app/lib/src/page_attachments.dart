@@ -909,7 +909,9 @@ class PageAttachments extends ChangeNotifier
     var sawDamaged = false;
     var sawSyncing = false;
     var sawNotDownloaded = false;
+    var sawAny = false;
     await for (final f in _candidates(s.fileName!)) {
+      sawAny = true;
       final c = await checkAttachmentFile(f, s.hash, s.size);
       if (c.state == AttachmentState.ok) {
         try {
@@ -928,15 +930,40 @@ class PageAttachments extends ChangeNotifier
       if (c.state == AttachmentState.syncing) sawSyncing = true;
     }
     // Blame the saved copy only when a copy was read and did not match; a
-    // locked, unreadable or changing file may be fine in a moment.
+    // locked, unreadable or changing file may be fine in a moment. A check just
+    // before may have set the damaged one aside; this notice takes the place of
+    // the one that said so, so it names it too.
+    final aside = sawSyncing ? null : await _damagedAside(s.fileName!);
     notify(
       sawNotDownloaded && requestDownload != null
           ? downloadingOpenNotice
-          : sawDamaged && !sawSyncing
-          ? _damagedOpenNotice
+          : !sawSyncing && (sawDamaged || (!sawAny && aside != null))
+          ? aside == null
+                ? _damagedOpenNotice
+                : '$_damagedOpenNotice It was kept as "$aside".'
           : _openLaterNotice,
     );
     return null;
+  }
+
+  // The name of the newest damaged copy of [fileName] that was set aside.
+  Future<String?> _damagedAside(String fileName) async {
+    String? name;
+    DateTime? newest;
+    for (final d in _places()) {
+      try {
+        if (!d.existsSync()) continue;
+        await for (final e in d.list(followLinks: false)) {
+          final n = e.path.split(_sep).last;
+          if (e is! File || !n.startsWith('$fileName$damagedMarker')) continue;
+          final at = e.statSync().modified;
+          if (newest == null || at.isAfter(newest)) (name, newest) = (n, at);
+        }
+      } on FileSystemException catch (e) {
+        debugPrint('Looking for a damaged copy failed: ${e.osError ?? e.message}');
+      }
+    }
+    return name;
   }
 
   // The bytes of [f], opened only when the stream is listened to.

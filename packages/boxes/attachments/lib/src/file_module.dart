@@ -381,10 +381,8 @@ class _FileBoxState extends State<_FileBox> {
       // Verified next: a damaged file is not handed to another program.
       final state = await verifyAttachment(ref, store);
       if (copySource != null) {
-        // On a page that can't be written a verified kept copy may be all there
-        // is; the store opens it, or says why not. Elsewhere the check put it
-        // back, or told the user the file is damaged.
-        if (state == AttachmentState.damaged && !box.readOnly) return;
+        // Whatever the check found, or set aside: a verified kept copy may be
+        // all there is. The store opens it, or says why not.
         await copySource.$1.openCopy(copySource.$2);
         if (mounted) await _look();
         return;
