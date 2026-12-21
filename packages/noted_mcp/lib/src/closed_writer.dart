@@ -478,6 +478,10 @@ final class ClosedWriter {
     }
   }
 
+  /// A test seam: called with the path right after [archiveHoldsFileSync] read
+  /// the archive's bytes, before the identity is taken again.
+  static void Function(String path)? archiveReadHookForTest;
+
   /// Whether the archive page file at [path] holds the rollover copy now
   /// (task 8): read directly, synchronously, outside any lock or coordination;
   /// a lock, a missing file or any error is false (it fails closed).
@@ -490,7 +494,9 @@ final class ClosedWriter {
     required String rollover,
   }) {
     try {
-      return archiveHoldsBytes(File(path).readAsBytesSync(), pageId: pageId, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover);
+      final bytes = File(path).readAsBytesSync();
+      archiveReadHookForTest?.call(path);
+      return archiveHoldsBytes(bytes, pageId: pageId, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover);
     } on Object {
       return false;
     }
