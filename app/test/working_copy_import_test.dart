@@ -218,6 +218,74 @@ void main() {
     expect(opened.single.readAsBytesSync(), edit ?? edited);
   }
 
+  // The stored file of [d].
+  File storedFile(FileData d) => root
+      .listSync(recursive: true)
+      .whereType<File>()
+      .singleWhere((f) => f.path.endsWith(d.ref.file!));
+
+  final says = find.descendant(of: label, matching: find.byTooltip('1 edited copy, not imported'));
+
+  testWidgets(
+    'an imported copy whose stored file is gone after a restart, or found damaged on coming back, is shown again',
+    (t) async {
+      await begin(t);
+      await import(t);
+      final file = storedFile(files().last.$2);
+      file.deleteSync();
+      await restart(t);
+      await until(t, () => says.evaluate().isNotEmpty, 'the copy to be shown again');
+
+      file.writeAsBytesSync(edited, flush: true);
+      Future<void> comeBack() async {
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await t.pump();
+      }
+
+      await comeBack();
+      await until(t, () => label.evaluate().isEmpty, 'the whole file to count again');
+      file.writeAsBytesSync(Uint8List.fromList(edited)..[20] ^= 0xff, flush: true);
+      notices.clear();
+      await comeBack();
+      await until(t, () => says.evaluate().isNotEmpty, 'the copy to be shown again');
+      await until(t, () => notices.isNotEmpty, 'the damage to be told');
+      expect(notices.single, contains('is damaged'));
+      await expectBothSurvive(t);
+      await finish(t);
+    },
+  );
+
+  for (final kept in [true, false]) {
+    testWidgets(
+      'opening a box whose file is damaged ${kept ? 'opens the good copy kept beside it' : 'without a good copy opens nothing'}; the user learns where the damaged one is',
+      (t) async {
+        await begin(t);
+        final file = storedFile(files().single.$2);
+        final bad = Uint8List.fromList(good)..[20] ^= 0xff;
+        file.writeAsBytesSync(bad, flush: true);
+        if (kept) File('${file.path}.kept-1').writeAsBytesSync(good, flush: true);
+        notices.clear();
+        final name = find.byKey(const ValueKey('file-box-name'));
+        await t.tap(name);
+        await t.pump(const Duration(milliseconds: 100));
+        await t.tap(name);
+        await until(
+          t,
+          () => kept ? opened.length == 2 : notices.any((n) => n.contains("can't be opened")),
+          'the file to be opened, or refused',
+        );
+        final aside = '${file.uri.pathSegments.last}.damaged-${contentHash(bad).substring(0, 12)}';
+        if (kept) expect(opened.last.readAsBytesSync(), good);
+        if (!kept) expect(opened, hasLength(1));
+        // The last notice is the one that stays on the screen.
+        expect(notices.last, allOf(contains(aside), isNot(contains('Try again'))));
+        expect(File('${file.parent.path}/$aside').readAsBytesSync(), bad);
+        await finish(t);
+      },
+    );
+  }
+
   for (final storage in AttachmentStorage.values) {
     testWidgets(
       'import with ${storage.name} storage: a new box, undone and redone in one step, there after a restart',

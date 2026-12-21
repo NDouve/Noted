@@ -250,7 +250,24 @@ class WorkingCopyFakeStore extends PageFolderFakeStore implements WorkingCopySto
   /// Thrown by every look while set.
   FileSystemException? failLook;
 
-  void plantEdit(String boxId, String hash, String id, Uint8List bytes, {String? name}) {
+  /// Runs in [putInPageFolder] and [put] once the file is stored.
+  void Function()? duringPut;
+
+  @override
+  Future<StoredAttachment> put(Uint8List bytes, {required String extension, AttachmentStorage? storage}) async {
+    final stored = await super.put(bytes, extension: extension, storage: storage);
+    duringPut?.call();
+    return stored;
+  }
+
+  /// The stored file [fileName] goes away, or gets other bytes, and the store
+  /// says its files changed.
+  void lose(String fileName, {Uint8List? now}) {
+    now == null ? folder.remove(fileName) : folder[fileName] = now;
+    notifyListeners();
+  }
+
+  void plantEdit(String boxId, String hash, String id, Uint8List bytes, {String? name, DateTime? modified}) {
     copyBytes[id] = bytes;
     (found[(boxId, hash)] ??= []).add(
       CopyEdit(
@@ -259,7 +276,7 @@ class WorkingCopyFakeStore extends PageFolderFakeStore implements WorkingCopySto
         state: CopyState.edited,
         length: bytes.length,
         hash: contentHash(bytes),
-        modified: DateTime(2026, 12, 21, 9, 30),
+        modified: modified ?? DateTime(2026, 12, 21, 9, 30),
       ),
     );
   }

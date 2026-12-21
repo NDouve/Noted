@@ -108,6 +108,61 @@ class _CountingImageModule extends BoxModule<ImageData?> {
   Future<(ImageData?, Size)?> createFromFile(IncomingFile file, AttachmentStore store) => _image.createFromFile(file, store);
 }
 
+/// The file codec, counting its decodes.
+class _CountingFileCodec extends BoxCodec<FileData?> {
+  int decodes = 0;
+  static const _file = FileCodec();
+
+  @override
+  String get typeId => _file.typeId;
+  @override
+  int get dataVersion => _file.dataVersion;
+  @override
+  BoxApiVersion get apiVersion => _file.apiVersion;
+  @override
+  BoxSizing get sizing => _file.sizing;
+  @override
+  FileData? create() => _file.create();
+  @override
+  FileData? decode(Object? json, int storedVersion) {
+    decodes++;
+    return _file.decode(json, storedVersion);
+  }
+
+  @override
+  Object? encode(FileData? data) => _file.encode(data);
+  @override
+  String snapshotText(FileData? data) => _file.snapshotText(data);
+  @override
+  AiExposure aiExposure(FileData? data) => _file.aiExposure(data);
+  @override
+  List<String> folderFiles(FileData? data) => _file.folderFiles(data);
+  @override
+  MergeResult<FileData?> merge(FileData? base, FileData? mine, FileData? theirs) => _file.merge(base, mine, theirs);
+  @override
+  Set<BoxPermission> get permissions => _file.permissions;
+}
+
+/// The file module with a [_CountingFileCodec].
+class _CountingFileModule extends BoxModule<FileData?> {
+  static const _file = FileModule();
+
+  @override
+  final _CountingFileCodec codec = _CountingFileCodec();
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<FileData?> box) => _file.buildEditor(context, box);
+  @override
+  Widget buildView(BuildContext context, BoxContext<FileData?> box) => _file.buildView(context, box);
+}
+
+/// A controller that takes no new box, and doesn't say so.
+class _RefusingController extends CanvasController {
+  _RefusingController(super.page, super.modules);
+
+  @override
+  void insertBox(BoxRecord box, {bool autofocus = false}) {}
+}
+
 /// A store that answers a page-folder store of the file [answerFor]'s key
 /// with its value: another file's name and hash.
 class _OtherNameStore extends PageFolderFakeStore {
@@ -174,6 +229,9 @@ void main() {
     List<CanvasNode> nodes = const [],
     String? device,
     BoxModule<ImageData?> image = const ImageModule(),
+    BoxModule<FileData?> file = const FileModule(),
+    CanvasController Function(NotedPage page, ModuleRegistry modules)? controller,
+    ValueNotifier<Set<String>>? disallowed,
     Brightness brightness = Brightness.light,
     bool readOnly = false,
   }) async {
@@ -182,18 +240,24 @@ void main() {
     addTearDown(t.view.reset);
     final modules = ModuleRegistry()
       ..register(image)
-      ..register(const FileModule(), isDefault: true);
+      ..register(file, isDefault: true);
     var page = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0));
     for (final n in nodes) {
       page = page.insertNode(n);
     }
     saves = 0;
-    c = CanvasController(page, modules, deviceName: device, onChanged: (_) => saves++);
+    c = controller?.call(page, modules) ??
+        CanvasController(page, modules, deviceName: device, onChanged: (_) => saves++);
+    final off = disallowed ?? ValueNotifier(const {});
     await t.pumpWidget(
       MaterialApp(
         theme: notedThemeData(brightness),
         home: Scaffold(
-          body: PageCanvas(controller: c, attachments: store, readOnly: readOnly),
+          body: ValueListenableBuilder(
+            valueListenable: off,
+            builder: (context, types, _) =>
+                PageCanvas(controller: c, attachments: store, readOnly: readOnly, disallowedTypes: types),
+          ),
         ),
       ),
     );
@@ -1708,6 +1772,263 @@ void main() {
 
     List<FileData> files() => [for (final b in boxes()) data(b)! as FileData];
 
+    // What the box says about its copies, whatever fits on the line.
+    Finder says(String text) => find.descendant(of: label, matching: find.byTooltip(text));
+
+    Future<void> comeBack(WidgetTester t) async {
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(t);
+    }
+
+    final editFile = '${contentHash(edit)}.pdf';
+    final wrong = Uint8List.fromList([for (final b in edit) b ^ 1]);
+
+    // The edit was imported: its box is beside the original.
+    Future<void> showImported(WidgetTester t) async {
+      s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+      await pump(t, nodes: [fileBox('b')]);
+      await settle(t);
+      await import(t, 'copy-1');
+      expect(boxes(), hasLength(2));
+      expect(label, findsNothing);
+      s.notices.clear();
+    }
+
+    testWidgets('an imported copy is shown again once the file of its box is gone, and not when it is back', (t) async {
+      await showImported(t);
+      s.lose(editFile);
+      await settle(t);
+      expect(says('1 edited copy, not imported'), findsOneWidget);
+      s.arrive(editFile, edit);
+      await settle(t);
+      expect(label, findsNothing);
+    });
+
+    testWidgets('an imported copy is shown again when the file of its box is damaged, told once', (t) async {
+      await showImported(t);
+      s.lose(editFile, now: wrong);
+      await settle(t);
+      expect(label, findsOneWidget);
+      s.lose(editFile, now: wrong);
+      await settle(t);
+      expect(s.notices.where((n) => n.contains('is damaged')), hasLength(1));
+    });
+
+    testWidgets('damage nobody reported is found on coming back to the window', (t) async {
+      await showImported(t);
+      s.folder[editFile] = wrong;
+      await comeBack(t);
+      expect(label, findsOneWidget);
+    });
+
+    testWidgets('a file that is still arriving doesn\'t count as the import', (t) async {
+      await showImported(t);
+      s.lose(editFile, now: Uint8List.sublistView(edit, 0, 5));
+      await settle(t);
+      expect(label, findsOneWidget);
+    });
+
+    testWidgets('a box whose embedded bytes are damaged doesn\'t count as the import; a whole one does', (t) async {
+      s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+      AttachmentRef embedded(Uint8List bytes) =>
+          AttachmentRef(name: 'Plan.pdf', size: edit.length, hash: contentHash(edit), bytes: bytes);
+      const at = Bounds(40, 200, 280, 64);
+      await pump(t, nodes: [fileBox('b'), fileBox('c', at: at, ref: embedded(wrong))]);
+      await settle(t);
+      expect(label, findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+      await pump(t, nodes: [fileBox('b'), fileBox('c', at: at, ref: embedded(edit))]);
+      await settle(t);
+      expect(label, findsNothing);
+    });
+
+    // The box the list was opened from is another one, by the revision it had
+    // or by a new one: importing stops at every wait.
+    final other = Uint8List.fromList(utf8.encode('%PDF-1.7 other'));
+    BoxRecord changed(String what) {
+      final now = c.page.node('b')! as BoxRecord;
+      final ref = AttachmentRef(
+        name: 'Plan.pdf',
+        size: other.length,
+        hash: contentHash(other),
+        file: '${contentHash(other)}.pdf',
+      );
+      return BoxRecord.create(
+        id: 'b',
+        typeId: what == 'type' ? ImageCodec.id : now.typeId,
+        dataVersion: what == 'version' ? 99 : now.dataVersion,
+        bounds: now.bounds,
+        data: what == 'attachment'
+            ? RawJson.encode(const FileCodec().encode(FileData(ref: ref)))
+            : RawJson.trusted(now.data!.text), // read from the file anew
+        snapshotText: now.snapshotText,
+        rev: what == 'revision' ? 'r2' : now.rev!,
+      ).withFixedHeight(true);
+    }
+
+    for (final what in ['attachment', 'type', 'version', 'revision']) {
+      for (final wait in ['the list is open', 'the copy is read', 'the copy is stored']) {
+        testWidgets('another $what on the box while $wait: nothing is added, and the user is told', (t) async {
+          s
+            ..folder['${contentHash(other)}.pdf'] = other
+            ..plantEdit('b', contentHash(pdf), 'copy-1', edit);
+          await pump(t, nodes: [fileBox('b')]);
+          await settle(t);
+          void change() => c.applyExternal(c.page.replaceNode(changed(what)), save: false);
+          if (wait == 'the copy is read') s.duringSnapshot = change;
+          if (wait == 'the copy is stored') s.duringPut = change;
+          await tapLine(t, label);
+          if (wait == 'the list is open') {
+            change();
+            await t.pumpAndSettle();
+          }
+          await t.tap(find.byKey(const ValueKey('import-copy-copy-1')));
+          await t.pumpAndSettle();
+          expect(boxes(), hasLength(1));
+          expect(s.notices, contains(contains('was kept')));
+          expect(s.folder.containsKey(editFile), wait == 'the copy is stored');
+          expect(s.snapshots, wait == 'the list is open' ? 0 : 1);
+          expect(s.copyBytes, contains('copy-1'));
+        });
+      }
+    }
+
+    for (final wait in ['read', 'stored']) {
+      testWidgets('file boxes switched off for the page while the copy is $wait: nothing is added, and the user is told', (t) async {
+        s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+        final off = ValueNotifier<Set<String>>(const {});
+        await pump(t, nodes: [fileBox('b')], disallowed: off);
+        await settle(t);
+        void switchOff() => c.disallowedTypes = off.value = const {FileCodec.id};
+        wait == 'read' ? s.duringSnapshot = switchOff : s.duringPut = switchOff;
+        final selected = c.selectedId;
+        await import(t, 'copy-1');
+        expect(boxes(), hasLength(1));
+        expect(s.folder.containsKey(editFile), wait == 'stored', reason: 'checked before the edit is stored too');
+        expect(s.notices.single, contains('was kept'));
+        expect(c.selectedId, selected);
+      });
+    }
+
+    testWidgets('a box the page didn\'t take is not selected or called imported', (t) async {
+      s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+      await pump(t, nodes: [fileBox('b')], controller: _RefusingController.new);
+      await settle(t);
+      final selected = c.selectedId;
+      await import(t, 'copy-1');
+      expect(boxes(), hasLength(1));
+      expect(s.notices.single, contains('was kept'));
+      expect(c.selectedId, selected);
+      expect(label, findsOneWidget);
+    });
+
+    testWidgets('dragging a box reads no attachment, however many boxes show copies', (t) async {
+      s
+        ..plantEdit('b', contentHash(pdf), 'copy-1', edit)
+        ..plantEdit('c', contentHash(pdf), 'copy-2', edit2);
+      final module = _CountingFileModule();
+      await pump(
+        t,
+        file: module,
+        nodes: [
+          fileBox('b'),
+          fileBox('c', at: const Bounds(40, 200, 280, 64)),
+          fileBox(
+            'd',
+            at: const Bounds(40, 360, 280, 64),
+            ref: AttachmentRef(name: 'Big.pdf', size: other.length, hash: contentHash(other), bytes: other),
+          ),
+        ],
+      );
+      await settle(t);
+      expect(label, findsNWidgets(2));
+      c.beginGesture('d');
+      await t.pump();
+      final before = module.codec.decodes;
+      for (var i = 1; i <= 5; i++) {
+        c.updateGesture('d', Bounds(40.0 + 10 * i, 360, 280, 64));
+        await t.pump();
+      }
+      expect(module.codec.decodes, before);
+      c.endGesture('d');
+      await settle(t);
+      expect(label, findsNWidgets(2));
+    });
+
+    for (final (width, shown) in [(700.0, '2 edited copies, not imported'), (280.0, '2 not imported')]) {
+      testWidgets('a box $width wide says "$shown", and all of it as its tooltip and to a screen reader', (t) async {
+        final semantics = t.ensureSemantics();
+        s
+          ..plantEdit('b', contentHash(pdf), 'copy-1', edit)
+          ..plantEdit('b', contentHash(pdf), 'copy-2', edit2);
+        await pump(t, nodes: [fileBox('b', at: Bounds(40, 40, width, 64))]);
+        await settle(t);
+        expect(find.descendant(of: label, matching: find.text(shown)), findsOneWidget);
+        expect(says('2 edited copies, not imported'), findsOneWidget);
+        expect(find.bySemanticsLabel(RegExp('2 edited copies, not imported')), findsOneWidget);
+        expect(t.takeException(), isNull);
+        semantics.dispose();
+      });
+    }
+
+    testWidgets('the copies line takes the place of the size without moving the name, under its left edge', (t) async {
+      final name = find.byKey(const ValueKey('file-box-name'));
+      await pump(t, nodes: [fileBox('b')]);
+      await settle(t);
+      final before = t.getRect(name);
+      final size = t.getRect(find.byKey(const ValueKey('file-box-size')));
+      s.plantEdit('b', contentHash(pdf), 'copy-1', edit);
+      await comeBack(t);
+      final text = t.getRect(find.descendant(of: label, matching: find.byType(Text)));
+      expect(t.getRect(name), before);
+      expect((text.left, text.top, text.height), (size.left, size.top, size.height));
+    });
+
+    testWidgets('the list has no internal ids, and tells copies saved in the same minute apart by the second', (t) async {
+      s
+        ..plantEdit('b', contentHash(pdf), 'copy-1', edit, modified: DateTime(2026, 12, 21, 9, 30, 5))
+        ..plantEdit('b', contentHash(pdf), 'copy-2', edit2, modified: DateTime(2026, 12, 21, 9, 30, 41))
+        ..plantEdit('b', contentHash(pdf), 'copy-3', other, modified: DateTime(2026, 12, 21, 9, 31, 7));
+      await pump(t, nodes: [fileBox('b')]);
+      await settle(t);
+      await tapLine(t, label);
+      expect(find.textContaining('copy-'), findsNothing);
+      Finder at(String id, String time) =>
+          find.descendant(of: find.byKey(ValueKey('edited-copy-$id')), matching: find.textContaining(time));
+      expect(at('copy-1', ' 9:30:05 AM'), findsOneWidget);
+      expect(at('copy-2', ' 9:30:41 AM'), findsOneWidget);
+      expect(at('copy-3', ' 9:31 AM'), findsOneWidget);
+    });
+
+    testWidgets('a name that is cut off has all of it as its tooltip', (t) async {
+      final long = '${'Quarterly plan ' * 12}end.pdf';
+      s
+        ..plantEdit('b', contentHash(pdf), 'copy-1', edit, name: long)
+        ..plantEdit('b', contentHash(pdf), 'copy-2', edit2, name: 'P.pdf');
+      await pump(
+        t,
+        nodes: [
+          fileBox('b', ref: AttachmentRef(name: long, size: pdf.length, hash: contentHash(pdf), file: file)),
+          fileBox(
+            'c',
+            at: const Bounds(40, 200, 280, 64),
+            ref: AttachmentRef(name: long, size: pdf.length, hash: contentHash(pdf), file: '../x.pdf'),
+          ),
+        ],
+      );
+      await settle(t);
+      expect(find.byTooltip('File not found: $long'), findsOneWidget);
+      await tapLine(t, label);
+      Finder row(String id, Finder what) => find.descendant(of: find.byKey(ValueKey('edited-copy-$id')), matching: what);
+      expect(row('copy-1', find.byTooltip(long)), findsOneWidget);
+      expect(row('copy-2', find.byTooltip('P.pdf')), findsNothing, reason: 'all of it is there to read');
+      expect(
+        find.ancestor(of: find.textContaining('was saved in another app'), matching: find.byTooltip(long)),
+        findsOneWidget,
+      );
+    });
+
     for (final brightness in Brightness.values) {
       testWidgets('the box names its copies and the list tells them apart, ${brightness.name}', (t) async {
         s
@@ -1715,13 +2036,13 @@ void main() {
           ..plantEdit('b', contentHash(pdf), 'copy-2', edit2);
         await pump(t, nodes: [fileBox('b'), fileBox('c', at: const Bounds(40, 200, 280, 64))], brightness: brightness);
         await settle(t);
-        expect(find.text('2 edited copies'), findsOneWidget, reason: 'only on the box the copies are from');
+        expect(says('2 edited copies, not imported'), findsOneWidget, reason: 'only on the box the copies are from');
         final box = t.getRect(find.byKey(const ValueKey('file-box')).first);
         expect(box.contains(t.getRect(label).topLeft) && box.contains(t.getRect(label).bottomRight - const Offset(1, 1)), isTrue);
         await tapLine(t, label);
         for (final (id, bytes) in [('copy-1', edit), ('copy-2', edit2)]) {
           final row = find.byKey(ValueKey('edited-copy-$id'));
-          expect(find.descendant(of: row, matching: find.text(id)), findsOneWidget);
+
           expect(find.descendant(of: row, matching: find.textContaining('2026')), findsOneWidget);
           expect(find.descendant(of: row, matching: find.textContaining(formatByteSize(bytes.length))), findsOneWidget);
           expect(find.descendant(of: row, matching: find.text('Import as new version')), findsOneWidget);
@@ -1862,7 +2183,7 @@ void main() {
       c.select('b');
       await t.pump();
       expect(find.text('Final.pdf'), findsOneWidget);
-      expect(find.text('2 edited copies'), findsOneWidget);
+      expect(says('2 edited copies, not imported'), findsOneWidget);
       expect(s.looks, looks, reason: 'the same copies: the line never goes away for a new look');
       await settle(t);
       await tapLine(t, label);
@@ -1914,7 +2235,7 @@ void main() {
         ..failLook = null
         ..plantEdit('b', contentHash(pdf), 'copy-1', edit);
       await tapLine(t, find.byKey(const ValueKey('copy-retry')));
-      expect(find.text('1 edited copy'), findsOneWidget);
+      expect(says('1 edited copy, not imported'), findsOneWidget);
       s.found[('b', contentHash(pdf))] = [const CopyEdit(id: 'copy-1', state: CopyState.missing)];
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
