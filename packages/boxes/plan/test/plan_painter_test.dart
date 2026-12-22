@@ -837,7 +837,7 @@ void main() {
               data,
               scene: scene,
               viewport: viewport,
-              marks: const PlanMarks(selected: {'w0', 'w1', 's0', 'o0', 'r', 'p'}, hovered: 's1'),
+              marks: const PlanMarks(selected: {'w0', 'w1', 's0', 'o0', 'r', 'p'}),
             ),
           );
           expect(PlanPainter.pieces, lessThan(20000));

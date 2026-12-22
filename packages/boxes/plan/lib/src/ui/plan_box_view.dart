@@ -7,14 +7,20 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
 import '../../plan_model.dart';
+import 'active_plan.dart';
+import 'plan_controls.dart';
 import 'plan_frame.dart';
+import 'plan_keys.dart';
 import 'plan_look.dart';
+import 'plan_machine.dart';
 import 'plan_module.dart';
 import 'plan_navigation.dart';
+import 'plan_overlay.dart';
 import 'plan_painter.dart';
 import 'plan_scene.dart';
 import 'plan_summary.dart';
@@ -43,12 +49,21 @@ class PlanBoxView extends StatefulWidget {
 }
 
 class PlanBoxViewState extends State<PlanBoxView> {
-  late PlanScene _scene = PlanScene(widget.box.data);
-  final PlanTexts _texts = PlanTexts();
+  // What shows while the plan isn't edited.
+  late PlanScene _still = PlanScene(widget.box.data);
+  PlanScene get _scene => _plan?.scene ?? _still;
+
+  final PlanTexts _texts = PlanTexts(), _overlayTexts = PlanTexts();
   PlanFrame? _frame;
 
   CanvasController? _canvas;
   bool _inFocusView = false;
+
+  /// There while the plan is edited.
+  ActivePlan? _plan;
+
+  // The field that has got the keyboard.
+  PlanTextEntry? _entry;
 
   late final PlanViewController _view = PlanViewController(
     onMoved: (place) => widget.module.keepPlace(widget.box.boxId, place),
@@ -56,11 +71,12 @@ class PlanBoxViewState extends State<PlanBoxView> {
   late final PlanNavigation _navigation = PlanNavigation(
     _view,
     // Without a tool there is nothing else for a drag to do.
-    dragPans: (_) => !widget.editing,
+    dragPans: (event) => _plan?.input.pans(event) ?? !widget.editing,
   );
 
   final FocusNode _root = FocusNode(debugLabel: 'Plan', canRequestFocus: false, skipTraversal: true);
   late final FocusNode _surface = FocusNode(debugLabel: 'Plan drawing')..addListener(_onFocus);
+  final FocusNode _field = FocusNode(debugLabel: 'Plan text');
   late final AppLifecycleListener _lifecycle;
   bool _spaceHeld = false;
 
@@ -71,34 +87,52 @@ class PlanBoxViewState extends State<PlanBoxView> {
   PlanViewController get view => _view;
   @visibleForTesting
   FocusNode get surfaceFocus => _surface;
+  @visibleForTesting
+  ActivePlan? get plan => _plan;
 
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(onInactive: _letGoOfSpace);
+    _lifecycle = AppLifecycleListener(
+      onInactive: () {
+        _letGoOfSpace();
+        _plan?.input.suspend();
+      },
+    );
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     // None off screen, nor in a preview.
-    _canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    if (!identical(canvas, _canvas)) {
+      _endPlan();
+      _canvas?.removeListener(_canvasChanged);
+      _canvas = canvas?..addListener(_canvasChanged);
+    }
     _syncFocusView();
   }
 
   @override
   void didUpdateWidget(PlanBoxView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // An edit of another box hands over the same plan, read again.
-    if (widget.box.data != _scene.data) _scene = PlanScene(widget.box.data);
+    if (!identical(oldWidget.module, widget.module)) _endPlan(oldWidget.module);
     _syncFocusView();
+    _plan?.load(widget.box.data);
+    // An edit of another box hands over the same plan, read again.
+    if (_plan == null && widget.box.data != _still.data) _still = PlanScene(widget.box.data);
   }
 
   @override
   void dispose() {
+    _canvas?.removeListener(_canvasChanged);
+    _endPlan();
     _lifecycle.dispose();
     _view.dispose();
     _texts.dispose();
+    _overlayTexts.dispose();
+    _field.dispose();
     _surface.dispose();
     _root.dispose();
     super.dispose();
@@ -107,6 +141,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
   // A read-only page and a sealed box have Focus view too: the module's view is
   // in it then.
   void _syncFocusView() {
+    _syncPlan();
     final now = widget.editing || (_canvas != null && _canvas!.focusViewId == widget.box.boxId);
     if (now == _inFocusView) return;
     _inFocusView = now;
@@ -127,6 +162,73 @@ class PlanBoxViewState extends State<PlanBoxView> {
     }
   }
 
+  void _syncPlan() {
+    final canvas = _canvas;
+    if (!widget.editing || canvas == null) return _endPlan();
+    if (_plan != null) return;
+    final module = widget.module;
+    final plan = _plan = ActivePlan(
+      boxId: widget.box.boxId,
+      codec: module.codec,
+      data: widget.box.data,
+      view: _view,
+      navigation: _navigation,
+      canvas: canvas,
+      pencilOnly: module.pencilOnly,
+      onAnnounce: _announce,
+    )..addListener(_planChanged);
+    _afterFrame(() {
+      if (!identical(plan, _plan)) return;
+      module.active.enter(plan);
+      if (plan.notice case final notice?) _announce(notice.text);
+    });
+  }
+
+  void _endPlan([PlanModule? module]) {
+    final plan = _plan, active = (module ?? widget.module).active;
+    if (plan == null) return;
+    _plan = null;
+    _still = plan.scene;
+    plan.removeListener(_planChanged);
+    // Others listen to it, and a name may still be open: nothing can change
+    // while the tree is built.
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      plan.leave();
+      active.leave(plan);
+      plan.dispose();
+    });
+  }
+
+  // What Focus view's end or a page that turns read-only does is done at once,
+  // not at the next build.
+  void _canvasChanged() {
+    final canvas = _canvas, plan = _plan;
+    if (canvas == null || plan == null) return;
+    if (canvas.focusViewId != widget.box.boxId || canvas.readOnly) plan.leave();
+  }
+
+  void _planChanged() {
+    setState(() {});
+    final text = _plan!.text;
+    if (text != null && !identical(text, _entry)) {
+      _afterFrame(() {
+        if (identical(text, _plan?.text)) _field.requestFocus();
+      });
+    }
+    _entry = text;
+    // Its field goes with the next frame.
+    if (text == null && _field.hasFocus) {
+      _afterFrame(() {
+        if (_inFocusView && _plan?.text == null) _surface.requestFocus();
+      });
+    }
+  }
+
+  void _announce(String words) {
+    if (!mounted || !SemanticsBinding.instance.semanticsEnabled || !MediaQuery.supportsAnnounceOf(context)) return;
+    SemanticsService.sendAnnouncement(View.of(context), words, TextDirection.ltr);
+  }
+
   void _afterFrame(VoidCallback run) {
     SchedulerBinding.instance
       ..addPostFrameCallback((_) {
@@ -135,7 +237,10 @@ class PlanBoxViewState extends State<PlanBoxView> {
       ..scheduleFrame();
   }
 
-  void _moved() => setState(() {});
+  void _moved() {
+    setState(() {});
+    _plan?.input.refresh();
+  }
 
   void _edit() => _canvas?.enterFocusView(widget.box.boxId);
 
@@ -147,13 +252,34 @@ class PlanBoxViewState extends State<PlanBoxView> {
     // After the press was told to all: a text field that hears it lets the focus
     // go, this request with it.
     scheduleMicrotask(() {
-      if (mounted && _inFocusView) _surface.requestFocus();
+      // An open field keeps the keyboard until the press is over.
+      if (mounted && _inFocusView && _plan?.text == null) _surface.requestFocus();
     });
-    _navigation.down(event);
+    final plan = _plan;
+    plan == null ? _navigation.down(event) : plan.input.down(event);
+  }
+
+  void _onMove(PointerMoveEvent event) {
+    final plan = _plan;
+    plan == null ? _navigation.move(event) : plan.input.move(event);
+  }
+
+  void _onUp(PointerUpEvent event) {
+    final plan = _plan;
+    plan == null ? _navigation.up(event) : plan.input.up(event);
+  }
+
+  void _onCancel(PointerCancelEvent event) {
+    final plan = _plan;
+    plan == null ? _navigation.up(event) : plan.input.cancel(event);
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (!_surface.hasPrimaryFocus || event.logicalKey != LogicalKeyboardKey.space) return KeyEventResult.ignored;
+    if (!_surface.hasPrimaryFocus) return KeyEventResult.ignored;
+    final plan = _plan;
+    if (event.logicalKey != LogicalKeyboardKey.space || (plan != null && plan.input.isTyping && !_spaceHeld)) {
+      return plan == null ? KeyEventResult.ignored : planKey(plan, event);
+    }
     final held = event is! KeyUpEvent;
     if (held != _spaceHeld) setState(() => _spaceHeld = held);
     return KeyEventResult.handled;
@@ -161,7 +287,9 @@ class PlanBoxViewState extends State<PlanBoxView> {
 
   // The key's release goes to what has the focus then.
   void _onFocus() {
-    if (!_surface.hasPrimaryFocus) _letGoOfSpace();
+    if (_surface.hasPrimaryFocus) return;
+    _letGoOfSpace();
+    _plan?.input.loseKeys();
   }
 
   void _letGoOfSpace() {
@@ -217,12 +345,51 @@ class PlanBoxViewState extends State<PlanBoxView> {
     } else {
       viewport = PlanViewport.fitted(size, _scene.content);
     }
+    if (_plan case final plan?) {
+      plan
+        ..look = look
+        ..isTouch = NotedMetrics.of(context).touch;
+      return _frame = plan.frame;
+    }
     final last = _frame;
     if (last != null && identical(last.scene, _scene) && last.viewport == viewport && last.look == look) return last;
     return _frame = PlanFrame(scene: _scene, viewport: viewport, marks: const PlanMarks(), look: look, texts: _texts);
   }
 
+  // The field and the notice are beside the drawing's one node for assistive
+  // technology, not in it.
   Widget _drawing(PlanFrame frame, {required bool hasStatus}) {
+    final plan = _plan, text = plan?.text, notice = plan?.notice;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _surfaceOf(frame, hasStatus: hasStatus),
+        if (text != null) PlanTextField(key: ObjectKey(text), plan: plan!, entry: text, frame: frame, focus: _field),
+        if (notice != null) PlanNoticeCard(plan: plan!, notice: notice),
+      ],
+    );
+  }
+
+  String? _nothing({required bool hasStatus}) {
+    if (!isPlanEmpty(_scene.data)) return 'Nothing in this plan can be shown';
+    if (_plan case final plan?) {
+      if (plan.tool != PlanTool.select) return null;
+      return 'Pick the Wall tool, then ${NotedMetrics.of(context).touch ? 'tap' : 'click'} where a wall starts.';
+    }
+    return _canEdit && hasStatus ? 'Nothing is drawn yet. Select Edit plan to draw.' : 'Nothing is drawn yet';
+  }
+
+  MouseCursor get _cursor => _spaceHeld
+      ? SystemMouseCursors.grab
+      : switch (_plan?.tool) {
+          null => widget.editing ? MouseCursor.defer : SystemMouseCursors.grab,
+          PlanTool.select => MouseCursor.defer,
+          PlanTool.pan => SystemMouseCursors.grab,
+          PlanTool.zoom => SystemMouseCursors.zoomIn,
+          _ => SystemMouseCursors.precise,
+        };
+
+  Widget _surfaceOf(PlanFrame frame, {required bool hasStatus}) {
     Widget drawing = RepaintBoundary(
       child: CustomPaint(
         key: planSurfaceKey,
@@ -230,23 +397,19 @@ class PlanBoxViewState extends State<PlanBoxView> {
         painter: PlanPainter(frame, showGrid: _inFocusView),
       ),
     );
-    if (_scene.shapes.isEmpty) {
+    final plan = _plan, nothing = _scene.shapes.isEmpty ? _nothing(hasStatus: hasStatus) : null;
+    if (nothing != null || plan != null) {
       drawing = Stack(
         fit: StackFit.expand,
         children: [
           drawing,
-          IgnorePointer(
-            child: ExcludeSemantics(
-              child: _Nothing(
-                frame.look,
-                !isPlanEmpty(_scene.data)
-                    ? 'Nothing in this plan can be shown'
-                    : _canEdit && hasStatus
-                    ? 'Nothing is drawn yet. Select Edit plan to draw.'
-                    : 'Nothing is drawn yet',
+          if (nothing != null) IgnorePointer(child: ExcludeSemantics(child: _Nothing(frame.look, nothing))),
+          if (plan != null)
+            RepaintBoundary(
+              child: IgnorePointer(
+                child: CustomPaint(size: Size.infinite, painter: PlanOverlayPainter(plan, frame, _overlayTexts)),
               ),
             ),
-          ),
         ],
       );
     }
@@ -254,14 +417,16 @@ class PlanBoxViewState extends State<PlanBoxView> {
       drawing = Listener(
         behavior: HitTestBehavior.opaque,
         onPointerDown: _onDown,
-        onPointerMove: _navigation.move,
-        onPointerUp: _navigation.up,
-        onPointerCancel: _navigation.up,
+        onPointerMove: _onMove,
+        onPointerUp: _onUp,
+        onPointerCancel: _onCancel,
+        onPointerHover: (event) => _plan?.input.hover(event),
         onPointerSignal: _navigation.signal,
         onPointerPanZoomStart: _navigation.trackpadStart,
         onPointerPanZoomUpdate: _navigation.trackpadUpdate,
         child: MouseRegion(
-          cursor: _spaceHeld || !widget.editing ? SystemMouseCursors.grab : MouseCursor.defer,
+          cursor: _cursor,
+          onExit: (_) => _plan?.input.leave(),
           child: drawing,
         ),
       );

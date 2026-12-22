@@ -4,11 +4,13 @@
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import '../../plan_model.dart';
+import 'active_plan.dart';
 import 'plan_box_view.dart';
 import 'plan_scene.dart';
 import 'plan_viewport.dart' show PlanPlaceInView;
@@ -19,7 +21,13 @@ const Size newPlanBoxSize = Size(480, 360);
 /// The Plan box module (`noted.plan`): floor plans. The box on the page is the
 /// plan fitted and read-only; it is worked in in Focus view.
 final class PlanModule extends BoxModule<PlanData> {
-  PlanModule({@visibleForTesting this.codec = const PlanCodec()});
+  PlanModule({@visibleForTesting this.codec = const PlanCodec(), this.pencilOnly});
+
+  /// Whether only a pen draws, and a finger pans. Null is no.
+  final ValueListenable<bool>? pencilOnly;
+
+  /// The plan that is edited in Focus view.
+  final PlanInFocus active = PlanInFocus();
 
   @override
   final BoxCodec<PlanData> codec;

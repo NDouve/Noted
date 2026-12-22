@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
+import 'package:noted_box_plan/src/ui/plan_controls.dart';
 import 'package:noted_box_plan/src/ui/plan_frame.dart';
 import 'package:noted_box_plan/src/ui/plan_look.dart';
 import 'package:noted_box_plan/src/ui/plan_painter.dart';
@@ -177,6 +178,63 @@ void main() {
       }, skip: skip);
     }
 
+    for (final (size, touch) in [('wide', false), ('phone', true)]) {
+      final window = touch ? const Size(390, 800) : const Size(1200, 800);
+      final kind = touch ? PointerDeviceKind.touch : PointerDeviceKind.mouse;
+      Future<PlanWorld> open(WidgetTester t) async {
+        final w = PlanWorld(t, _flat);
+        await w.pump(window: window, brightness: brightness, field: false, touch: touch);
+        await w.enter();
+        return w;
+      }
+
+      testWidgets('a wall that is drawn, $size, $look', (t) async {
+        final w = await open(t);
+        w.plan.setTool(PlanTool.wall);
+        await t.tapAt(w.place(const PlanPoint(0, 3)), kind: kind);
+        final press = await t.startGesture(w.place(const PlanPoint(2, 3)), kind: kind);
+        await press.moveTo(w.place(const PlanPoint(4.98, 2.63)));
+        await w.settle();
+        await matches('draw_snap_${size}_$look');
+        w.plan.input.type('3');
+        await w.settle();
+        await matches('draw_typed_${size}_$look');
+        await press.cancel();
+      }, skip: skip);
+
+      testWidgets('a selection with its handles, $size, $look', (t) async {
+        final w = await open(t);
+        w.plan.select(['h']);
+        await w.settle();
+        await matches('selected_wall_${size}_$look');
+        w.plan.select([_flat.symbols.first.id, _flat.symbols[1].id, _flat.symbols[2].id]);
+        await w.settle();
+        await matches('selected_items_${size}_$look');
+      }, skip: skip);
+
+      testWidgets('a door that is refused, $size, $look', (t) async {
+        final w = await open(t);
+        w.plan.setTool(PlanTool.door);
+        final press = await t.startGesture(w.place(const PlanPoint(1.4, 0)), kind: kind);
+        await press.up();
+        await w.settle();
+        if (!touch) w.plan.input.refresh();
+        await w.settle();
+        await matches('refused_${size}_$look');
+      }, skip: skip);
+
+      testWidgets('a name that is typed, $size, $look', (t) async {
+        final w = await open(t);
+        w.plan
+          ..setTool(PlanTool.room)
+          ..nameRoomAt(const PlanPoint(9.2, 4.2));
+        await w.settle();
+        await t.enterText(find.byKey(planTextKey), 'Balcony');
+        await w.settle();
+        await matches('name_${size}_$look');
+      }, skip: skip);
+    }
+
     testWidgets('zoomed in Focus view, $look', (t) async {
       final w = PlanWorld(t, _flat);
       await w.pump(window: const Size(1200, 800), brightness: brightness, field: false);
@@ -202,7 +260,7 @@ void main() {
       await matches('page_small_$look');
     }, skip: skip);
 
-    testWidgets('selected and hovered items, $look', (t) async {
+    testWidgets('selected items, $look', (t) async {
       final scene = PlanScene(_flat), texts = PlanTexts();
       addTearDown(texts.dispose);
       t.view.physicalSize = const Size(800, 600);
@@ -221,7 +279,6 @@ void main() {
                   viewport: PlanViewport.fitted(const Size(800, 600), scene.content),
                   marks: PlanMarks(
                     selected: {'w', 'd1', 'r3', 'pin1', _flat.symbols.first.id, _flat.symbols[8].id},
-                    hovered: 's2',
                   ),
                   look: PlanLook.of(context, onCanvas: true),
                   texts: texts,

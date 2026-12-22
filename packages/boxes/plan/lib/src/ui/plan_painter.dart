@@ -47,8 +47,7 @@ final class PlanPainter extends CustomPainter {
 
     final marks = PlanStrokes(area), lines = PlanStrokes(area);
     for (final shape in frame.shapes) {
-      final isSelected = frame.marks.isSelected(shape);
-      if (isSelected || frame.marks.isHovered(shape)) _mark(canvas, marks, shape);
+      if (frame.marks.isSelected(shape)) _mark(canvas, marks, shape);
     }
     marks.paint(canvas);
     final pins = <PinShape>[];
@@ -113,7 +112,7 @@ final class PlanPainter extends CustomPainter {
     lines.paint(canvas);
   }
 
-  /// Behind an item that is selected or under the pointer.
+  /// Behind an item that is selected.
   void _mark(Canvas canvas, PlanStrokes lines, PlanShape shape) {
     void line(PlanPoint a, PlanPoint b, double width) =>
         lines.line(_view.toScreen(a), _view.toScreen(b), PlanPen(_look.accentSoft, width));

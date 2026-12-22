@@ -20,10 +20,10 @@ const double planSignSize = 14;
 /// The width of the marker of an entry this version can't use.
 const double planMarkerSize = 14;
 
-/// What is selected and what the pointer is over.
+/// What is selected.
 @immutable
 final class PlanMarks {
-  const PlanMarks({this.selected = const {}, this.places = const {}, this.hovered});
+  const PlanMarks({this.selected = const {}, this.places = const {}});
 
   /// Ids of items.
   final Set<String> selected;
@@ -31,22 +31,20 @@ final class PlanMarks {
   /// Entries this version can't use have no id.
   final Set<PlanPlace> places;
 
-  final String? hovered;
+  int get length => selected.length + places.length;
+  bool get isEmpty => length == 0;
 
   bool isSelected(PlanShape shape) =>
       shape is UnusableShape ? places.contains(shape.place) : selected.contains(shape.id);
-
-  bool isHovered(PlanShape shape) => shape is! UnusableShape && shape.id == hovered;
 
   @override
   bool operator ==(Object other) =>
       other is PlanMarks &&
       setEquals(other.selected, selected) &&
-      setEquals(other.places, places) &&
-      other.hovered == hovered;
+      setEquals(other.places, places);
 
   @override
-  int get hashCode => Object.hash(selected.length, places.length, hovered);
+  int get hashCode => Object.hash(selected.length, places.length);
 }
 
 /// The laid-out texts of a plan, the [limit] used last.

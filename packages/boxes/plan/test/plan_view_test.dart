@@ -131,7 +131,9 @@ void main() {
       w.outside(PlanData.empty());
       await w.settle();
       await w.enter();
-      expect(find.text('Nothing is drawn yet'), findsOneWidget);
+      expect(find.text('Pick the Wall tool, then click where a wall starts.'), findsOneWidget);
+      await w.key(LogicalKeyboardKey.keyW);
+      expect(find.textContaining('where a wall starts'), findsNothing);
     });
   });
 

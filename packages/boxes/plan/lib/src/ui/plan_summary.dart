@@ -5,6 +5,8 @@
 import '../../plan_model.dart';
 import '../model/plan_limits.dart' show groupedCount;
 import '../model/plan_snapshot.dart' show roomName;
+import 'plan_machine.dart' show PlanTool;
+import 'plan_scene.dart';
 
 /// A part of the status line.
 typedef PlanStatus = ({String text, bool isProblem});
@@ -82,6 +84,40 @@ String planSummary(PlanData data) {
 /// Whether nothing was drawn yet.
 bool isPlanEmpty(PlanData data) => PlanList.values.every((list) => data.itemsOf(list).isEmpty);
 
+/// What assistive technology says for [shape].
+String shapeLabel(PlanShape shape, PlanData data) {
+  final labels = data.labels;
+  return switch (shape) {
+    WallShape(:final wall) => 'Wall, ${labels.length(wall.length)}',
+    OpeningShape(:final opening) =>
+      '${opening.kind == OpeningKind.door ? 'Door' : 'Window'}, ${labels.length(opening.width)}',
+    RoomShape(:final name, :final face) => switch (face?.area) {
+      final area? => 'Room $name, ${labels.area(area)}',
+      null => 'Room $name',
+    },
+    SymbolShape(:final symbol, :final label) => [symbolName(symbol.kind), if (label.isNotEmpty) label].join(', '),
+    PinShape() => 'Pin',
+    UnusableShape() => 'Item that needs repair',
+  };
+}
+
+/// What [shape] is, inside a sentence.
+String shapeKind(PlanShape shape) => switch (shape) {
+  WallShape() => 'wall',
+  OpeningShape(:final opening) => opening.kind.name,
+  RoomShape() => 'room name',
+  SymbolShape(:final symbol) => symbolName(symbol.kind).toLowerCase(),
+  PinShape() => 'pin',
+  UnusableShape() => 'item',
+};
+
+String symbolName(SymbolKind kind) => '${kind.id[0].toUpperCase()}${kind.id.substring(1)}';
+
+String toolName(PlanTool tool) => '${tool.name[0].toUpperCase()}${tool.name.substring(1)}';
+
 String _items(int count) => _count(count, 'item');
+
+/// `1 wall`, `1,000 walls`.
+String countOf(int count, String word) => _count(count, word);
 
 String _count(int count, String word) => '${groupedCount(count)} $word${count == 1 ? '' : 's'}';

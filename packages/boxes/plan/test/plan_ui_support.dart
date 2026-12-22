@@ -87,6 +87,10 @@ final class PlanWorld {
   PlanViewport get viewport => state.frame!.viewport;
   BoxRecord? get record => c.page.node(id) as BoxRecord?;
   String get status => t.widget<Text>(find.byKey(planStatusKey)).textSpan!.toPlainText();
+  ActivePlan get plan => state.plan!;
+
+  /// What the page holds.
+  PlanData get saved => module.codec.decode(record!.data!.decode(), 1);
   bool get hasFocus => state.surfaceFocus.hasPrimaryFocus;
 
   Offset get middle => t.getCenter(surface);
