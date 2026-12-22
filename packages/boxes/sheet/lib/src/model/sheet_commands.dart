@@ -125,7 +125,7 @@ final class SheetCommands {
   SheetOutcome clear(CellRange range) {
     final cells = <int, SheetCell?>{};
     _visit(range, (row, column, cell) {
-      if (cell.content != null || cell.cached != null) cells[placeOf(row, column)] = cell.withContent(null);
+      if (cell.content != null || cell.cached != null) cells[placeOf(row, column)] = cell.withValue(null);
     });
     return _put(range.sheet, cells);
   }

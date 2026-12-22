@@ -68,7 +68,7 @@ final class SheetCell {
 
   /// This cell with another value. Its style and unknown keys stay, and
   /// [cached] goes. Null when nothing is left.
-  SheetCell? withContent(CellContent? content) =>
+  SheetCell? withValue(CellContent? content) =>
       of(content: content, style: style, unknownStyle: unknownStyle, extra: extra);
 
   /// This cell with a formula whose references followed a change elsewhere.

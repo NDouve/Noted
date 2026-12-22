@@ -23,7 +23,7 @@ void main() {
 
   /// The draft committed over [now], and where it went.
   SheetChanged commit(SheetData now, {SheetDraft? from, String text = 'typed'}) =>
-      changed((from ?? draft).commit(SheetCommands(now), text));
+      changed((from ?? draft).commitDraft(SheetCommands(now), text));
 
   void expectRecovered(SheetData now, SheetChanged commit, {String name = 'Recovered text'}) {
     final sheet = commit.data.sheets.last;
@@ -113,20 +113,20 @@ void main() {
   test('a recovery is never refused', () {
     const limits = SheetLimits(sheets: 1, cells: 1, encodedBytes: 10, textLength: 3);
     final now = changed(SheetCommands(data).deleteSheet(0)).data;
-    final done = changed(draft.commit(SheetCommands(now, limits: limits), 'typed'));
+    final done = changed(draft.commitDraft(SheetCommands(now, limits: limits), 'typed'));
     expectRecovered(now, done);
   });
 
   test('a commit to its cell over a cap is refused, unless the host asks for it', () {
     const limits = SheetLimits(textLength: 3);
     final commands = SheetCommands(data, limits: limits);
-    expect(refusalOf(draft.commit(commands, 'typed')), SheetRefusalReason.textTooLong);
-    expect(contentAt(changed(draft.commit(commands, 'typed', forced: true)).data, 'B2'), 'TextValue(typed)');
+    expect(refusalOf(draft.commitDraft(commands, 'typed')), SheetRefusalReason.textTooLong);
+    expect(contentAt(changed(draft.commitDraft(commands, 'typed', forced: true)).data, 'B2'), 'TextValue(typed)');
   });
 
   test('a draft nobody typed in changes nothing, whatever happened outside', () {
     final now = changed(SheetCommands(data).commitText(at(data, 'B2'), 'outside')).data;
-    expect(draft.commit(SheetCommands(now), '2'), isA<SheetUnchanged>());
-    expect(draft.commit(SheetCommands(now), ''), isA<SheetUnchanged>());
+    expect(draft.commitDraft(SheetCommands(now), '2'), isA<SheetUnchanged>());
+    expect(draft.commitDraft(SheetCommands(now), ''), isA<SheetUnchanged>());
   });
 }

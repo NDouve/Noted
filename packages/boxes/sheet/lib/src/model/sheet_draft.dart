@@ -65,7 +65,7 @@ final class SheetDraft {
   /// With its cell gone the text goes, as it was typed, to the first cell of a
   /// new sheet named [recoveredSheetName], whatever the caps. [forced] is as
   /// for [SheetCommands.commitText].
-  SheetOutcome commit(SheetCommands commands, String text, {bool forced = false}) {
+  SheetOutcome commitDraft(SheetCommands commands, String text, {bool forced = false}) {
     if (text == startText) return const SheetUnchanged();
     final data = commands.data;
     if (locate(data) case final at?) return commands.commitText(at, text, forced: forced);

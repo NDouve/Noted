@@ -131,7 +131,7 @@ void expectSame(SheetData data, Naive naive, String reason) {
       return ('type "$text"', commands.commitText(CellAddress(sheet, r, c), text));
     case 1:
       final cells = range();
-      eachIn(cells, (r, c) => mine.put(r, c, mine.cells[(r, c)]?.withContent(null)));
+      eachIn(cells, (r, c) => mine.put(r, c, mine.cells[(r, c)]?.withValue(null)));
       return ('clear', commands.clear(cells));
     case 2:
       final cells = range(), bold = random.random.nextBool();

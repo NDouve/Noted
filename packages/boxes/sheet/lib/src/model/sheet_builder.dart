@@ -188,7 +188,7 @@ final class SheetBuilder {
     _filled += (cell.isFilled ? 1 : 0) - (old != null && old.isFilled ? 1 : 0);
     // What the file showed for a formula may still go.
     int least(SheetCell? cell) =>
-        cell == null ? 0 : (cell.cached == null ? cell : cell.withContent(cell.content)!).bytes;
+        cell == null ? 0 : (cell.cached == null ? cell : cell.withValue(cell.content)!).bytes;
     _bytes += least(cell) - least(old);
     if (_filled > limits.cells) {
       return _refuse(SheetRefusalReason.tooManyCells, 'more than ${groupedCount(limits.cells)} filled cells');
@@ -258,7 +258,7 @@ final class SheetBuilder {
         final content = cell.content;
         if (content is! FormulaContent) continue;
         if (isSupportedFormula(Formula.of(content), names)) {
-          if (cell.cached != null) cells[column] = cell.withContent(content)!;
+          if (cell.cached != null) cells[column] = cell.withValue(content)!;
         } else {
           _report._add(SheetLoss.unsupportedFormulas, _cellName(parts.name, row, column), null, 1);
         }

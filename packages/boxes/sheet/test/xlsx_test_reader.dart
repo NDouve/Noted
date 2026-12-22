@@ -65,10 +65,10 @@ Xml readXml(Uint8List bytes) {
     final match = _token.matchAsPrefix(source, at) ?? (throw FormatException('Not XML', source, at));
     at = match.end;
     if (match[5] case final text?) {
-      if (RegExp('[\u0000-\u0008\u000b-\u001f\ufffe\uffff]').hasMatch(text))
       if (RegExp('[\u0000-\u0008\u000b-\u001f\ufffe\uffff]').hasMatch(text)) {
-      open.last.text += _unescaped(text);
+        throw const FormatException('Not XML text.');
       }
+      open.last.text += _unescaped(text);
     } else if (match[2] case final name?) {
       if (match[1] == '/') {
         if (open.removeLast().name != name) throw FormatException('$name closes another element.');
