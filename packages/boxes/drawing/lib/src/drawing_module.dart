@@ -49,6 +49,11 @@ final class DrawingModule extends BoxModule<DrawingData> {
   @override
   BoxFrameStyle get frameStyle => BoxFrameStyle.framelessUntilSelected;
 
+  /// Strokes are in page coordinates, so Focus view zooms to the box and the
+  /// tools work unchanged.
+  @override
+  FocusLayout get focusLayout => FocusLayout.scale;
+
   @override
   List<Command> commands(CommandHost host) => drawingCommands(this, host);
 
