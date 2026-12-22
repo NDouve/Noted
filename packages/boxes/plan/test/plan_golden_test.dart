@@ -3,9 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
@@ -14,6 +16,7 @@ import 'package:noted_box_plan/src/ui/plan_detail_controls.dart';
 import 'package:noted_box_plan/src/ui/plan_frame.dart';
 import 'package:noted_box_plan/src/ui/plan_look.dart';
 import 'package:noted_box_plan/src/ui/plan_painter.dart';
+import 'package:noted_box_plan/src/ui/plan_picture.dart';
 import 'package:noted_box_plan/src/ui/plan_scene.dart';
 import 'package:noted_box_plan/src/ui/plan_viewport.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -153,6 +156,50 @@ void main() {
 
   Future<void> matches(String name) =>
       expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/plan_$name.png'));
+
+  // The picture as the host makes it, in the pixels of the file. A symbol or a
+  // word is less than what may differ in all of it, so the legend and a part of
+  // the drawing are compared by themselves too.
+  group('an export', () {
+    ui.Image part(WidgetTester t, Rect area) {
+      final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(pictureBoundaryKey));
+      final scale = exportRasterSize(boundary.size, 2).scale;
+      final whole = boundary.toImageSync(pixelRatio: scale), recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawImage(whole, -area.topLeft * scale, Paint());
+      final image = recorder.endRecording().toImageSync((area.width * scale).round(), (area.height * scale).round());
+      whole.dispose();
+      return image;
+    }
+
+    PlanData hiding(PlanData plan, List<PlanLayer> layers) => decoded({
+      ...plan.json,
+      'layers': {
+        for (final layer in layers) layer.name: {'visible': false},
+      },
+    });
+
+    for (final (name, plan, size) in [
+      ('scaled', _flat, newPlanBoxSize),
+      ('unscaled', _broken, newPlanBoxSize),
+      ('hidden', hiding(_flat, [PlanLayer.electrical, PlanLayer.furniture]), newPlanBoxSize),
+      ('tall', _flat, const Size(260, 760)),
+      ('wide', _flat, const Size(1100, 240)),
+      ('small', _flat, const Size(260, 200)),
+    ]) {
+      testWidgets('that is $name', (t) async {
+        await pumpPicture(t, plan, size: size);
+        final whole = t.getSize(find.byType(PlanPicture)), drawing = t.getSize(find.byKey(planPictureKey));
+        Future<void> matches(String what, Rect area) async {
+          final image = part(t, area);
+          addTearDown(image.dispose);
+          await expectLater(image, matchesGoldenFile('goldens/plan_export_$what.png'));
+        }
+
+        await matches(name, Offset.zero & whole);
+        await matches('${name}_legend', Rect.fromLTRB(0, drawing.height, whole.width, whole.height));
+      }, skip: skip);
+    }
+  });
 
   for (final brightness in Brightness.values) {
     final look = brightness.name;
