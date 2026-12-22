@@ -23,6 +23,14 @@ enum PlanPattern {
 
   final List<double> lengths;
 
+  /// How often a closed line has to hold the pattern for it to be made out.
+  static const int least = 5;
+
+  double get period => lengths.fold(0, (sum, length) => sum + length);
+
+  /// Whether the pattern can be made out on a line of [length].
+  bool readsOn(double length) => length >= least * period;
+
   /// A layer is told by its pattern, not by a color.
   static PlanPattern of(PlanLayer layer) => switch (layer) {
     PlanLayer.structure => solid,

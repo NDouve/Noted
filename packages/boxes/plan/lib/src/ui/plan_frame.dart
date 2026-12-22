@@ -376,12 +376,11 @@ final class _Labels {
           shape,
           lines,
           (size) => [
-            if (shape.symbol.kind == SymbolKind.rectangle && size.width < box.width && size.height < box.height - 6)
-              box.center,
+            if (shape.symbol.kind == SymbolKind.rectangle && _isInside(shape, box.center, size)) box.center,
             box.bottomCenter + Offset(0, size.height / 2 + _gap),
             box.topCenter - Offset(0, size.height / 2 + _gap),
-            box.centerRight + Offset(size.width / 2, 0),
-            box.centerLeft - Offset(size.width / 2, 0),
+            box.centerRight + Offset(size.width / 2 + _gap, 0),
+            box.centerLeft - Offset(size.width / 2 + _gap, 0),
           ],
           hasSign: shape.needsRepair,
           isSelected: isSelected,
@@ -407,6 +406,16 @@ final class _Labels {
       case OpeningShape() || PinShape() || UnusableShape():
         return null;
     }
+  }
+
+  /// Whether a text of [size] at [center] is clear of the sides of [shape], which
+  /// can be turned.
+  bool _isInside(SymbolShape shape, Offset center, Size size) {
+    final box = Rect.fromCenter(center: center, width: size.width + 2 * _gap, height: size.height + 2 * _gap);
+    return [box.topLeft, box.topRight, box.bottomLeft, box.bottomRight].every((corner) {
+      final unit = shape.unitAt(_viewport.toPlan(corner));
+      return unit.dx.abs() <= 0.5 && unit.dy.abs() <= 0.5;
+    });
   }
 
   /// The label in the first of [centers] with room, which are for its size. A

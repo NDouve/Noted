@@ -185,8 +185,8 @@ final class PlanPainter extends CustomPainter {
     }
     final hinge = _view.toScreen(shape.hinge), latch = _view.toScreen(shape.latch);
     final open = _view.toScreen(leafEnd) - hinge, closed = latch - hinge;
-    // Finer for a longer arc, and never without end.
-    final steps = (length / 6).clamp(4, 48).toInt();
+    // Within 0.05 pixels of round, and never without end.
+    final steps = (2.5 * math.sqrt(length)).ceil().clamp(4, 96);
     lines
       ..line(hinge, hinge + open, _pen(shape, 2.5))
       ..path([
@@ -200,10 +200,13 @@ final class PlanPainter extends CustomPainter {
     if (size < 2) return lines.dot(_view.toScreen(shape.symbol.at), PlanPen(_color(shape), 2));
     List<Offset> onScreen(List<Offset> line) => [for (final point in line) _view.toScreen(shape.at(point))];
     final shapeLines = symbolLines(shape.symbol.kind);
-    // Too small for a pattern or a detail to be made out.
+    // Too small for a detail to be made out.
     final isSmall = size < 10;
-    for (final line in shapeLines.outline) {
-      lines.path(onScreen(line), _pen(shape, _line, isSmall ? PlanPattern.solid : PlanPattern.of(shape.symbol.layer)));
+    final outline = shapeLines.outline.map(onScreen).toList(), pattern = PlanPattern.of(shape.symbol.layer);
+    // One pattern for all of it, or none: its shape tells the layer then.
+    final reads = !isSmall && outline.every((line) => pattern.readsOn(_lengthOf(line)));
+    for (final line in outline) {
+      lines.path(line, _pen(shape, _line, reads ? pattern : PlanPattern.solid));
     }
     if (isSmall) return;
     for (final line in shapeLines.details) {
@@ -211,9 +214,26 @@ final class PlanPainter extends CustomPainter {
     }
   }
 
+  static double _lengthOf(List<Offset> line) {
+    var length = 0.0;
+    for (var i = 1; i < line.length; i++) {
+      length += (line[i] - line[i - 1]).distance;
+    }
+    return length;
+  }
+
   /// A crossed square where the entry can be read, and the line of a wall.
   void _unusable(PlanStrokes lines, UnusableShape shape) {
     final points = [for (final point in shape.points) _view.toScreen(point)];
+    // Without the mark it is as any other wall.
+    if (!shape.needsRepair) {
+      final pen = _pen(shape, frame.wallWidth);
+      lines.path(points, pen);
+      for (final point in points) {
+        lines.dot(point, pen);
+      }
+      return;
+    }
     lines.path(points, _pen(shape, 2));
     final box = Rect.fromCenter(center: points.first, width: planMarkerSize, height: planMarkerSize);
     final pen = PlanPen(_color(shape), _line);

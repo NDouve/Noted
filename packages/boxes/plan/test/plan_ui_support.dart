@@ -2,6 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -222,4 +226,28 @@ Future<void> _pumpAlone(
       ),
     ),
   );
+}
+
+/// Keeps the lines and the texts that are painted on it.
+final class PaintedCanvas implements Canvas {
+  final List<({Offset a, Offset b, double width})> lines = [];
+  final List<Rect> texts = [];
+
+  double get longest => lines.fold(0, (most, line) => math.max(most, (line.b - line.a).distance));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    final arguments = invocation.positionalArguments;
+    if (invocation.memberName == #drawRawPoints && arguments[0] == ui.PointMode.lines) {
+      final points = arguments[1] as Float32List, width = (arguments[2] as Paint).strokeWidth;
+      for (var i = 0; i + 3 < points.length; i += 4) {
+        lines.add((a: Offset(points[i], points[i + 1]), b: Offset(points[i + 2], points[i + 3]), width: width));
+      }
+    }
+    if (invocation.memberName == #drawParagraph) {
+      final paragraph = arguments[0] as ui.Paragraph, at = arguments[1] as Offset;
+      texts.add(at & Size(paragraph.longestLine, paragraph.height));
+    }
+    return null;
+  }
 }

@@ -89,6 +89,12 @@ final class SymbolShape extends PlanShape {
 
   /// The point of the plan at [unit], in a square from -0.5 to 0.5.
   PlanPoint at(Offset unit) => symbol.at + _across * unit.dx + _up * unit.dy;
+
+  /// The other way round; not finite for a symbol without a size.
+  Offset unitAt(PlanPoint point) {
+    final from = point - symbol.at;
+    return Offset(from.dot(_across) / _across.dot(_across), from.dot(_up) / _up.dot(_up));
+  }
 }
 
 /// A named room: over its closed face, or at the place its name was left.
@@ -254,7 +260,8 @@ final class PlanScene {
           final side = swing == WallSide.left ? PlanPoint(-along.y, along.x) : PlanPoint(along.y, -along.x);
           leafEnd = (opening.hinge == WallEnd.b ? far : near) + side;
         }
-        final around = _around([near, far, ?leafEnd]);
+        final hinge = opening.hinge == WallEnd.b ? far : near, latch = opening.hinge == WallEnd.b ? near : far;
+        final around = _around([near, far, ?leafEnd, if (leafEnd != null) ..._arcReach(hinge, latch, leafEnd)]);
         if (around == null) continue;
         onWalls.add(
           OpeningShape._(opening, near, far, leafEnd, bounds: around, needsRepair: repairs.contains(opening.id)),
@@ -281,6 +288,16 @@ final class PlanScene {
         ),
       );
     }
+  }
+
+  /// Where the arc from [latch] to [leafEnd] about [hinge] is farthest to the
+  /// right, the left, up and down, if that isn't at an end of it.
+  static Iterable<PlanPoint> _arcReach(PlanPoint hinge, PlanPoint latch, PlanPoint leafEnd) {
+    final closed = latch - hinge, open = leafEnd - hinge, radius = closed.length;
+    return [
+      for (final way in const [PlanPoint(1, 0), PlanPoint(-1, 0), PlanPoint(0, 1), PlanPoint(0, -1)])
+        if (way.dot(closed) > 0 && way.dot(open) > 0) hinge + way * radius,
+    ];
   }
 
   static List<WallStretch> _solidOf(PlanWall wall, List<PlanOpening> openings) {

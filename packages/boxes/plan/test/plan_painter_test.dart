@@ -762,6 +762,135 @@ void main() {
       expect(opening(window('o', 'w', 1, 1)).leafEnd, isNull);
     });
 
+    test('a door has its arc in its bounds', () {
+      OpeningShape on(List<num> end, {String hinge = 'a', String swing = 'left'}) => PlanScene(
+        planOf(
+          walls: [wall('w', 0, 0, end[0], end[1])],
+          openings: [door('d', 'w', 0, 1, hinge: hinge, swing: swing)],
+        ),
+      ).shapes.whereType<OpeningShape>().single;
+      final side = math.sqrt1_2;
+      // Up from its hinge, between its two ends.
+      final bounds = on([3, 3]).bounds;
+      expect(bounds.left, near(-side));
+      expect(bounds.right, near(side));
+      expect(bounds.top, near(0));
+      expect(bounds.bottom, near(1));
+      final down = on([-3, -3]).bounds;
+      expect(down.top, near(-1));
+      final right = on([3, 3], swing: 'right').bounds;
+      expect(right.right, near(1));
+      expect(right.top, near(-side));
+      final left = on([3, 3], hinge: 'b').bounds;
+      expect(left.left, near(side - 1));
+      expect(left.right, near(side));
+      expect(on([4, 0]).bounds, const Rect.fromLTRB(0, 0, 1, 1));
+    });
+
+    test('the arc of a door is round at any size', () {
+      final data = planOf(walls: [wall('w', 0, 0, 4, 0)], openings: [door('d', 'w', 1, 1)]);
+      for (final scale in [10.0, 30.0, 67.0, 150.0, 400.0, 1200.0]) {
+        final view = PlanViewport(size: const Size(6000, 6000), center: const PlanPoint(1, 0), scale: scale);
+        final painted = PaintedCanvas(), hinge = view.toScreen(const PlanPoint(1, 0));
+        PlanPainter(_frame(data, viewport: view), showGrid: false).paint(painted, view.size);
+        bool isOn(Offset point) => ((point - hinge).distance - scale).abs() < 0.01;
+        final arc = painted.lines.where((line) => isOn(line.a) && isOn(line.b)).toList();
+        expect(arc, isNotEmpty);
+        for (final (:a, :b, width: _) in arc) {
+          // Less than a tenth of a pixel of an export from round.
+          expect(scale - ((a + b) / 2 - hinge).distance, lessThan(0.051), reason: '$scale');
+        }
+      }
+    });
+
+    test('a symbol has the pattern of its layer from where each outline holds five of it', () {
+      // The share of an outline that is painted.
+      double share(String kind, String layer, double pixels) {
+        final data = planOf(
+          symbols: [
+            {...symbol('s', kind, layer, 0, 0), 'size': [1, 1]},
+          ],
+        );
+        final view = PlanViewport(size: _size, center: const PlanPoint(0, 0), scale: pixels);
+        final painted = PaintedCanvas();
+        PlanPainter(_frame(data, viewport: view), showGrid: false).paint(painted, view.size);
+        final all = painted.lines.where((line) => line.width == 1.5);
+        final drawn = all.fold(0.0, (sum, line) => sum + (line.b - line.a).distance);
+        final whole = symbolLines(SymbolKind.values.firstWhere((other) => other.id == kind)).outline.fold(0.0, (
+          sum,
+          line,
+        ) {
+          for (var i = 1; i < line.length; i++) {
+            sum += (line[i] - line[i - 1]).distance * pixels;
+          }
+          return sum;
+        });
+        return drawn / whole;
+      }
+
+      for (final (kind, layer, solid, broken) in [
+        // 50 pixels round a circle and round a square, 82.5, and 22.5.
+        ('outlet', 'electrical', 15.0, 17.0),
+        ('light', 'electrical', 26.0, 28.0),
+        ('rectangle', 'electrical', 12.4, 12.6),
+        ('rectangle', 'plumbing', 20.5, 20.7),
+        ('toilet', 'plumbing', 30.0, 40.0),
+        ('rectangle', 'furniture', 9.9, 10.1),
+      ]) {
+        expect(share(kind, layer, solid), closeTo(1, 0.01), reason: '$kind $solid');
+        expect(share(kind, layer, broken), lessThan(0.85), reason: '$kind $broken');
+      }
+    });
+
+    test('the label of a symbol is clear of the symbol', () {
+      var beside = 0, inside = 0;
+      for (final kind in ['table', 'rectangle', 'chair']) {
+        for (final angle in [0, 30, 45, 90]) {
+          for (final blocked in [false, true]) {
+            final data = planOf(
+              walls: [
+                // Above and below it, so only its sides have room.
+                if (blocked) ...[wall('up', -1.2, 1.25, 1.2, 1.25), wall('down', -1.2, -1.25, 1.2, -1.25)],
+              ],
+              symbols: [
+                {
+                  ...symbol('s', kind, 'furniture', 0, 0, angle: angle),
+                  'size': [2, 1.4],
+                  'label': 'Table',
+                },
+              ],
+            );
+            for (final scale in [40.0, 50.0, 60.0, 80.0]) {
+              final frame = _frame(
+                data,
+                viewport: PlanViewport(size: _size, center: const PlanPoint(0, 0), scale: scale),
+              );
+              final label = frame.labels.where((label) => label.shape is SymbolShape).firstOrNull;
+              if (label == null) continue;
+              final shape = label.shape as SymbolShape, painted = label.rect.inflate(2);
+              for (final line in symbolLines(shape.symbol.kind).outline) {
+                for (var i = 1; i < line.length; i++) {
+                  expect(
+                    clipSegment(
+                      frame.viewport.toScreen(shape.at(line[i - 1])),
+                      frame.viewport.toScreen(shape.at(line[i])),
+                      painted,
+                    ),
+                    isNull,
+                    reason: '$kind at $angle, $scale',
+                  );
+                }
+              }
+              if (label.rect.center.dx != _size.width / 2) beside++;
+              if (label.rect.contains(_size.center(Offset.zero))) inside++;
+            }
+          }
+        }
+      }
+      expect(beside, greaterThan(0));
+      expect(inside, greaterThan(0));
+    });
+
     test('a turned and mirrored symbol is where its corners are', () {
       final shape =
           PlanScene(planOf(symbols: [symbol('s', 'chair', 'furniture', 2, 1, angle: 90, mirrored: true)])).shapes.single
@@ -769,6 +898,9 @@ void main() {
       // Its back is to the left, its right side was flipped to the lower side.
       expectPoint(shape.at(const Offset(0, 0.5)), 1.75, 1);
       expectPoint(shape.at(const Offset(0.5, 0)), 2, 0.75);
+      final unit = shape.unitAt(shape.at(const Offset(0.2, -0.4)));
+      expect(unit.dx, near(0.2));
+      expect(unit.dy, near(-0.4));
     });
 
     test('a wall is broken where its openings are', () {
