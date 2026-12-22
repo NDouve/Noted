@@ -318,7 +318,7 @@ void main() {
       expect(change.data.rooms.single.name, 'Kitchen');
       expect(change.data.rooms.single.at, was);
       expect(change.note, contains('Kitchen isn\'t on a closed room any more.'));
-      expect(codec.snapshotText(change.data), contains('Kitchen (not on a closed room)'));
+      expect(codec.snapshotText(change.data), contains('Kitchen (not in a closed room)'));
       return change.data;
     }
 

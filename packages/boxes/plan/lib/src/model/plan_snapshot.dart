@@ -36,7 +36,7 @@ String planSnapshot(PlanData data) {
     text.list('Names without a room', 1500, [
       for (final room in data.rooms)
         if (!analysis.faceOfRoom.containsKey(room.id)) room,
-    ], (_, room) => '${roomName(room)} (not on a closed room)');
+    ], (_, room) => '${roomName(room)} (not in a closed room)');
   } else {
     text.list('Room names', 1500, data.rooms, (_, room) => roomName(room));
   }
@@ -86,9 +86,15 @@ String _title(String word) => word[0].toUpperCase() + word.substring(1);
 /// Characters that end a line or don't print.
 final RegExp controlCharacters = RegExp('[\u0000-\u001f\u007f-\u009f\u2028\u2029]');
 
+/// Halves of a UTF-16 pair without the other half: text layout throws on one.
+final RegExp _halfCharacters = RegExp(r'[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]');
+
 /// A stored text on one line, cut to the longest an edit allows. Another
 /// program may have written it.
-String oneLine(String text) => cutText(text, PlanLimits.textLength).replaceAll(controlCharacters, ' ').trim();
+String oneLine(String text) => cutText(
+  text,
+  PlanLimits.textLength,
+).replaceAll(_halfCharacters, '\ufffd').replaceAll(controlCharacters, ' ').trim();
 
 final class _Snapshot {
   final StringBuffer _text = StringBuffer();

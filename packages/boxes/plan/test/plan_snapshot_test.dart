@@ -41,7 +41,7 @@ Units: metric. Scaled.
 Rooms (centerline area, perimeter):
 - Kitchen: 12.00 m², 14.00 m
 Names without a room:
-- Attic (not on a closed room)
+- Attic (not in a closed room)
 Walls:
 - 1: 4.00 m
 - 2: 3.00 m
@@ -127,9 +127,9 @@ Items that need repair: 3''');
     );
     final lines = const LineSplitter().convert(codec.snapshotText(data));
     expect(lines, hasLength(2 + 4 + 2 + 2));
-    expect(lines, contains('- A Pins: 5     B (not on a closed room)'));
-    expect(lines, contains('- ${'x' * 100} (not on a closed room)'));
-    expect(lines, contains('- Room without a name (not on a closed room)'));
+    expect(lines, contains('- A Pins: 5     B (not in a closed room)'));
+    expect(lines, contains('- ${'x' * 100} (not in a closed room)'));
+    expect(lines, contains('- Room without a name (not in a closed room)'));
     expect(lines, contains('- Bed: C Walls:'));
   });
 
