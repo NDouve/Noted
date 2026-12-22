@@ -214,7 +214,8 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
     // The app that loses the focus takes nothing from the user.
     final state = WidgetsBinding.instance.lifecycleState;
     if (state != null && state != AppLifecycleState.resumed) return;
-    if (_entry != null && identical(_plan.text, _entry)) _plan.commitText();
+    // What was refused has been said, as when a menu opens over the field.
+    if (_entry != null && _entry!.problem == null && identical(_plan.text, _entry)) _plan.commitText();
   }
 
   void _onChanged(String text) {

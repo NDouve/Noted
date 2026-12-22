@@ -427,11 +427,12 @@ final class ActivePlan extends ChangeNotifier {
   // Ends what is open before something else is done.
   bool _ready() {
     input.settle();
-    return _commitOrRecall();
+    return commitOrRecall();
   }
 
-  // What is refused holds up what the user asked for, so it is shown again.
-  bool _commitOrRecall() {
+  /// Writes what is typed before something else is done. What is refused holds
+  /// that up, so the user is brought back to it.
+  bool commitOrRecall() {
     if (commitText()) return true;
     _text?._recall?.call();
     return false;
@@ -928,7 +929,7 @@ final class ActivePlan extends ChangeNotifier {
 
   /// Sets a wall's length from a typed one: its `a` stays.
   bool setWallLength(String id, String length) {
-    if (!_commitOrRecall()) return false;
+    if (!commitOrRecall()) return false;
     return _setWallLength(id, length) is PlanChanged;
   }
 
@@ -1151,7 +1152,7 @@ final class ActivePlan extends ChangeNotifier {
   /// Goes to [tab], unless what is typed in this one is refused: the keyboard
   /// goes back to that.
   void showDetailsTab(PlanDetailsTab tab) {
-    if (tab == _details.tab || ((_text?.isInPanel ?? false) && !_commitOrRecall())) return;
+    if (tab == _details.tab || ((_text?.isInPanel ?? false) && !commitOrRecall())) return;
     _details.tab = tab;
     _tell();
   }

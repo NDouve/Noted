@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -53,6 +54,67 @@ int _steps(PlanWorld w) {
     steps++;
   }
   return steps;
+}
+
+/// A press on the drawing, on the wall opposite the selected one.
+enum _Press {
+  tap('tap'),
+  drag('drag'),
+  hold('long press');
+
+  const _Press(this.words);
+
+  final String words;
+
+  Future<void> on(PlanWorld w) async {
+    final t = w.t, at = w.place(const PlanPoint(2, 3));
+    expect(t.getRect(w.surface).contains(at), isTrue);
+    final finger = await t.createGesture();
+    // Apart, so that two are no double tap.
+    final now = Duration(seconds: _seconds += 5);
+    await finger.down(at, timeStamp: now);
+    if (this == drag) await finger.moveBy(const Offset(0, 60), timeStamp: now + const Duration(milliseconds: 50));
+    final held = Duration(milliseconds: this == hold ? 700 : 100);
+    await t.pump(held);
+    await finger.up(timeStamp: now + held);
+    await w.settle();
+  }
+
+  static int _seconds = 0;
+}
+
+bool _hasKeyboard(WidgetTester t, String field) =>
+    t.widget<TextField>(find.byKey(planFieldKey(field))).focusNode!.hasPrimaryFocus;
+
+/// A plan with "abc" refused in a field that is out of view on a phone, and has
+/// no keyboard any more.
+Future<PlanWorld> _refused(WidgetTester t, {required Size window, required double keyboard}) async {
+  final w = await _open(t, window: window, touch: keyboard > 0, data: _named, select: ['s']);
+  w.plan.showsDetails = true;
+  await w.settle();
+  t.view.viewInsets = FakeViewPadding(bottom: keyboard);
+  await w.settle();
+  await t.ensureVisible(find.byKey(planFieldKey('y')));
+  await _type(w, 'y', 'abc');
+  FocusManager.instance.primaryFocus!.unfocus();
+  await w.settle();
+  await t.ensureVisible(find.byKey(planFieldKey('length')));
+  await w.settle();
+  expect(w.plan.text!.problem, isNotNull);
+  expect(_hasKeyboard(t, 'y'), isFalse);
+  return w;
+}
+
+/// The field has the keyboard and shows why, which was said once, and nothing
+/// else happened.
+void _expectRecalled(PlanWorld w, List<String> said) {
+  final t = w.t, problem = w.plan.text!.problem!;
+  expect((_shown(w, 'y'), _hasKeyboard(t, 'y')), ('abc', true));
+  expect(said.where((text) => text == problem), hasLength(1));
+  final message = t.getRect(find.text(problem)), panel = t.getRect(find.byKey(planDetailsKey));
+  expect(message.top >= panel.top && message.bottom <= panel.bottom, isTrue, reason: '$message in $panel');
+  expect(w.plan.selection.selected, {'s'});
+  expect(w.c.canUndo, isFalse);
 }
 
 void main() {
@@ -167,6 +229,107 @@ void main() {
       await t.tap(find.byKey(planDetailsTabKey(PlanDetailsTab.items)));
       await w.settle();
       expect(w.plan.detailsTab, PlanDetailsTab.items);
+    });
+
+    group('goes back to a refused field after a press on the drawing:', () {
+      for (final (where, window, keyboard) in [
+        ('wide', const Size(1200, 800), 0.0),
+        ('at 320 px with the keyboard up', const Size(320, 800), 300.0),
+      ]) {
+        for (final press in _Press.values) {
+          testWidgets('a ${press.words}, $where', (t) async {
+            final said = announced(t);
+            final w = await _refused(t, window: window, keyboard: keyboard);
+            for (var i = 0; i < 2; i++) {
+              said.clear();
+              await press.on(w);
+              _expectRecalled(w, said);
+              expect(t.takeException(), isNull);
+            }
+            // The way out: what is typed is dropped, then the drawing has the
+            // keyboard, and the same press works.
+            await w.key(LogicalKeyboardKey.escape);
+            expect(w.plan.text, isNull);
+            await w.key(LogicalKeyboardKey.escape);
+            expect(w.hasFocus, isTrue);
+            await press.on(w);
+            expect(w.plan.selection.selected, isNot({'s'}));
+          });
+        }
+
+        testWidgets('Close gets out, $where', (t) async {
+          final w = await _refused(t, window: window, keyboard: keyboard);
+          await _Press.tap.on(w);
+          await t.tap(find.byKey(planDetailsCloseKey));
+          await w.settle();
+          expect((w.plan.showsDetails, w.plan.text), (false, null));
+          expect(w.c.canUndo, isFalse);
+        });
+
+        testWidgets('a finger that stays and a second one take no focus and move the view, $where', (t) async {
+          final said = announced(t);
+          final w = await _refused(t, window: window, keyboard: keyboard);
+          said.clear();
+          final before = w.viewport, at = w.place(const PlanPoint(2, 1.5));
+          final first = await t.startGesture(at - const Offset(20, 0));
+          await t.pump(const Duration(seconds: 2));
+          expect(_hasKeyboard(t, 'y'), isFalse);
+          final second = await t.startGesture(at + const Offset(20, 0), pointer: 8);
+          await second.moveBy(const Offset(40, 0));
+          await w.settle();
+          await first.up();
+          await second.up();
+          await w.settle();
+          expect(w.viewport.scale, greaterThan(before.scale));
+          expect(_hasKeyboard(t, 'y'), isFalse);
+          expect(said, isEmpty);
+          expect(_shown(w, 'y'), 'abc');
+        });
+      }
+
+      testWidgets('the Pan tool and the wheel still move the view', (t) async {
+        final w = await _open(t, data: _named, select: ['s']);
+        w.plan
+          ..setTool(PlanTool.pan)
+          ..select(['s']);
+        await w.settle();
+        await _type(w, 'y', 'abc');
+        FocusManager.instance.primaryFocus!.unfocus();
+        await w.settle();
+        final before = w.viewport.toScreen(const PlanPoint(0, 0));
+        await t.dragFrom(w.middle, const Offset(50, 30), kind: PointerDeviceKind.mouse);
+        await w.settle();
+        final after = w.viewport.toScreen(const PlanPoint(0, 0));
+        expect((after - before - const Offset(50, 30)).distance, lessThan(1e-6));
+        final scale = w.viewport.scale;
+        await w.wheel(w.middle, -100);
+        expect(w.viewport.scale, greaterThan(scale));
+        expect((_hasKeyboard(t, 'y'), _shown(w, 'y')), (false, 'abc'));
+      });
+
+      testWidgets('a secondary click and the eraser', (t) async {
+        final said = announced(t);
+        final w = await _refused(t, window: const Size(1200, 800), keyboard: 0);
+        said.clear();
+        final at = w.place(const PlanPoint(2, 3));
+        final eraser = await t.createGesture(kind: PointerDeviceKind.invertedStylus);
+        await eraser.down(at);
+        await eraser.up();
+        await w.settle();
+        _expectRecalled(w, said);
+        expect(w.plan.notice, isNull);
+        FocusManager.instance.primaryFocus!.unfocus();
+        await w.settle();
+        said.clear();
+        await w.click(at, buttons: kSecondaryButton);
+        expect(w.canvas.currentState!.contextMenuOpen.value, isTrue);
+        // The menu has the keyboard until it is closed.
+        await w.key(LogicalKeyboardKey.escape);
+        await t.pump(const Duration(milliseconds: 400));
+        await w.settle();
+        expect(w.canvas.currentState!.contextMenuOpen.value, isFalse);
+        _expectRecalled(w, said);
+      });
     });
 
     testWidgets('is a sheet on a phone that covers nothing, with the keyboard up too', (t) async {

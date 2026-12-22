@@ -452,7 +452,7 @@ final class PlanMachine extends ChangeNotifier {
     }
     if (press.isDrag && plan.text != null) {
       suspend();
-      plan.commitText();
+      plan.commitOrRecall();
     } else if (press.isDrag) {
       _dragTo(at, press.aim);
       _press = null;
@@ -560,13 +560,13 @@ final class PlanMachine extends ChangeNotifier {
   // The menu acts on the selection, so what it was opened on is in it.
   void _selectUnder(Offset at, PlanAim aim) {
     final shape = plan.hits.at(at, aim);
-    if (shape == null || plan.selection.isSelected(shape) || !plan.commitText()) return;
+    if (shape == null || plan.selection.isSelected(shape) || !plan.commitOrRecall()) return;
     plan.selectShapes([shape]);
   }
 
   void _erase(Offset at) {
     final shape = plan.hits.at(at, PlanAim.fine);
-    if (shape == null || !plan.commitText()) return;
+    if (shape == null || !plan.commitOrRecall()) return;
     _endLine();
     plan.selectShapes([shape]);
     plan.offerDelete();
@@ -580,7 +580,7 @@ final class PlanMachine extends ChangeNotifier {
     _tapTime = isDouble ? null : time;
     _tapAt = at;
     // A press beside a field ends it, and does what it does.
-    if (!plan.commitText()) return;
+    if (!plan.commitOrRecall()) return;
     switch (plan.tool) {
       case PlanTool.select:
         _tapSelect(press, at, isDouble: isDouble);
