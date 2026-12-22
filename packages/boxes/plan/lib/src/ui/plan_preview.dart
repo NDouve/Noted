@@ -85,6 +85,13 @@ final class SymbolPreview extends PlanPreview {
       directionOf(angle + 90) * (kind.height * unit.dy);
 }
 
+/// A pin that would be placed, or waits for its page.
+final class PinPreview extends PlanPreview {
+  const PinPreview(this.at);
+
+  final PlanSnap at;
+}
+
 /// The rectangle that selects what is whole inside it.
 final class MarqueePreview extends PlanPreview {
   const MarqueePreview(this.from, this.to);

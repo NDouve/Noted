@@ -12,27 +12,34 @@ import 'package:noted_box_plan/src/ui/plan_viewport.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'plan_pages.dart';
+
 export 'package:noted_box_plan/src/ui/plan_box_view.dart';
+export 'plan_pages.dart';
 
 const Key outsideKey = ValueKey('outside');
 
 /// A page with one Plan box, and a text field beside the canvas.
 final class PlanWorld {
   /// The details are closed unless [details], so the drawing has the window.
+  /// Without [picks] the app gives the module no page picker.
   PlanWorld(
     this.t,
     PlanData data, {
     Size size = newPlanBoxSize,
     bool sealed = false,
     bool details = false,
+    bool picks = true,
+    String pageId = 'p',
     this.toolbar = ToolbarStyle.contextual,
   }) {
+    module = PlanModule(pickPage: picks ? (_, _) => pages.choose() : null);
     if (!details) module.details.isOpen = false;
     var box = commitBox(createBox(module.codec, Bounds(40, 40, size.width, size.height)), module.codec, data);
     if (sealed) box = box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward'));
     id = box.id;
     c = CanvasController(
-      NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(box),
+      NotedPage.create(PageMeta.create(id: pageId, title: '', order: 0)).insertNode(box),
       ModuleRegistry()..register(module, isDefault: true),
     );
     addTearDown(c.dispose);
@@ -40,7 +47,8 @@ final class PlanWorld {
 
   final WidgetTester t;
   final ToolbarStyle toolbar;
-  final PlanModule module = PlanModule();
+  final PlanPages pages = PlanPages();
+  late final PlanModule module;
   late final CanvasController c;
   late final String id;
   final GlobalKey<PageCanvasState> canvas = GlobalKey();

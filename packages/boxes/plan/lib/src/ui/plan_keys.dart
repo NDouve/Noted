@@ -18,6 +18,7 @@ final Map<LogicalKeyboardKey, PlanTool> planToolKeys = {
   LogicalKeyboardKey.keyR: PlanTool.room,
   LogicalKeyboardKey.keyS: PlanTool.symbol,
   LogicalKeyboardKey.keyM: PlanTool.measure,
+  LogicalKeyboardKey.keyI: PlanTool.pin,
   LogicalKeyboardKey.keyH: PlanTool.pan,
   LogicalKeyboardKey.keyZ: PlanTool.zoom,
 };
@@ -72,7 +73,7 @@ KeyEventResult planKeyBeside(
       if (!isRepeat) toDrawing();
     default:
       final tool = planToolKeys[key];
-      if (tool == null || shift) return KeyEventResult.ignored;
+      if (tool == null || shift || !plan.offers(tool)) return KeyEventResult.ignored;
       if (!isRepeat) plan.setTool(tool);
       // Something refused in a field has the keyboard then.
       if (plan.text == null) toDrawing();
@@ -140,7 +141,7 @@ bool _plain(ActivePlan plan, KeyEvent event, {required bool shift}) {
     }
   }
   final tool = planToolKeys[key];
-  if (tool == null || shift) return false;
+  if (tool == null || shift || !plan.offers(tool)) return false;
   if (!isRepeat) plan.setTool(tool);
   return true;
 }

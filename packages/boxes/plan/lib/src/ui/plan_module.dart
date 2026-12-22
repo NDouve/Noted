@@ -20,13 +20,20 @@ import 'plan_viewport.dart' show PlanPlaceInView;
 /// The size of a new Plan box, in page units.
 const Size newPlanBoxSize = Size(480, 360);
 
+/// Asks the user for one of [host]'s pages; null when none is picked.
+typedef PickPlanPage = Future<LinkablePage?> Function(BuildContext context, NotedLinkHost host);
+
 /// The Plan box module (`noted.plan`): floor plans. The box on the page is the
 /// plan fitted and read-only; it is worked in in Focus view.
 final class PlanModule extends BoxModule<PlanData> {
-  PlanModule({@visibleForTesting this.codec = const PlanCodec(), this.pencilOnly});
+  PlanModule({@visibleForTesting this.codec = const PlanCodec(), this.pencilOnly, this.pickPage});
 
   /// Whether only a pen draws, and a finger pans. Null is no.
   final ValueListenable<bool>? pencilOnly;
+
+  /// What asks for the page of a pin. Without it there is no Pin tool, and a pin
+  /// keeps its page.
+  final PickPlanPage? pickPage;
 
   /// The plan that is edited in Focus view.
   final PlanInFocus active = PlanInFocus();

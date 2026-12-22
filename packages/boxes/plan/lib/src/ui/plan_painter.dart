@@ -225,13 +225,8 @@ final class PlanPainter extends CustomPainter {
 
   void _pin(Canvas canvas, PinShape shape) {
     final tip = _view.toScreen(shape.pin.at);
-    final height = frame.pinHeight, radius = height * 0.34;
-    final head = tip - Offset(0, height - radius);
-    // From where the sides touch the head, over its top.
-    final path = Path()
-      ..moveTo(tip.dx, tip.dy)
-      ..arcTo(Rect.fromCircle(center: head, radius: radius), math.pi * 0.86, math.pi * 1.28, false)
-      ..close();
+    final height = frame.pinHeight;
+    final (path, head: head, radius: radius) = pinOutline(tip, height);
     canvas
       ..drawPath(
         path,

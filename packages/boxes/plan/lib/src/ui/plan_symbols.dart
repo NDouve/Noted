@@ -18,6 +18,17 @@ final class SymbolShapeLines {
 
 SymbolShapeLines symbolLines(SymbolKind kind) => _lines[kind]!;
 
+/// A pin of [height] with its point at [tip], on the screen.
+(Path, {Offset head, double radius}) pinOutline(Offset tip, double height) {
+  final radius = height * 0.34, head = tip - Offset(0, height - radius);
+  // From where the sides touch the head, over its top.
+  final path = Path()
+    ..moveTo(tip.dx, tip.dy)
+    ..arcTo(Rect.fromCircle(center: head, radius: radius), math.pi * 0.86, math.pi * 1.28, false)
+    ..close();
+  return (path, head: head, radius: radius);
+}
+
 final Map<SymbolKind, SymbolShapeLines> _lines = {
   // A round plate with two slots.
   SymbolKind.outlet: SymbolShapeLines(

@@ -8,7 +8,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart' show BoxCodec, BoxRecord, RawJson;
+import 'package:noted_core/noted_core.dart'
+    show BoxCodec, BoxRecord, NotedLinkKind, RawJson, notedPageLink, parseNotedLink;
 
 import '../../plan_model.dart';
 import '../model/plan_geometry.dart' show directionOf, normalizeAngle;
@@ -153,6 +154,7 @@ final class ActivePlan extends ChangeNotifier {
     PlanDetails? details,
     this._pencilOnly,
     this._onAnnounce,
+    this._choosePage,
   }) : _live = LiveRecord(codec),
        _details = details ?? PlanDetails(),
        _scene = PlanScene(data) {
@@ -174,6 +176,7 @@ final class ActivePlan extends ChangeNotifier {
   final CanvasController _canvas;
   final ValueListenable<bool>? _pencilOnly;
   final void Function(String words)? _onAnnounce;
+  final Future<LinkablePage?> Function()? _choosePage;
   final PlanTexts _texts = PlanTexts();
 
   PlanScene _scene;
@@ -323,10 +326,14 @@ final class ActivePlan extends ChangeNotifier {
 
   // The plan changed under the user.
   void _loaded(PlanData data) {
-    final wasBusy = input.isBusy;
+    final wasBusy = input.isBusy, wasAsking = input.isAskingPage;
     _take(data);
     input.reset();
-    var dropped = wasBusy ? 'The plan changed, so what you were drawing was dropped.' : null;
+    var dropped = wasAsking
+        ? 'The plan changed, so the page you were choosing isn\'t linked.'
+        : wasBusy
+        ? 'The plan changed, so what you were drawing was dropped.'
+        : null;
     if (_text case final entry? when entry.isNumber || !_isThere(entry.target) || !_isShown(entry)) {
       _endText();
       dropped = 'The plan changed, so what you were typing was dropped.';
@@ -494,7 +501,7 @@ final class ActivePlan extends ChangeNotifier {
   /// Picks [tool]. What was under way is dropped, and a name that was typed is
   /// kept.
   void setTool(PlanTool tool) {
-    if (!_ready()) return;
+    if (!offers(tool) || !_ready()) return;
     _notice = null;
     _assigning = null;
     input.reset();
@@ -716,6 +723,88 @@ final class ActivePlan extends ChangeNotifier {
         done: '${symbolName(_symbolKind)} added',
       ),
     );
+  }
+
+  /// Whether there is a list of pages to pick from.
+  bool get canChoosePage => _choosePage != null && notedLinkHost != null;
+
+  /// Whether the plan has [tool]: a pin needs a page.
+  bool offers(PlanTool tool) => tool != PlanTool.pin || canChoosePage;
+
+  /// The page the user picks; null for none.
+  Future<LinkablePage?> choosePage() async {
+    try {
+      return await _choosePage?.call();
+    } on Object catch (e) {
+      debugPrint('Noted: picking a page for a pin failed: ${e.runtimeType}');
+      return null;
+    }
+  }
+
+  /// Whether the plan is still in Focus view on its page, for what took time.
+  bool get isInFocus => !_isDisposed && _canvas.focusViewId == boxId && _canvas.canFocusView(boxId);
+
+  /// Whether a pin can go at [at]; else says why, before the user picks a page.
+  bool canPin(PlanPoint at) {
+    if (!canDrawOn(PlanLayer.structure)) return false;
+    // Any page does.
+    if (PlanCommands(data).addPin(at, notedPageLink('0' * 16)) case final PlanRefused outcome) {
+      _refused(outcome);
+      return false;
+    }
+    return true;
+  }
+
+  /// Adds a pin that links to [page]. The plan keeps the page's id, and never
+  /// its title.
+  bool addPin(PlanPoint at, LinkablePage page) =>
+      _created(edit((commands) => commands.addPin(at, notedPageLink(page.id)), done: 'Pin added'));
+
+  /// Links the pin with [id] to [page].
+  bool setPinPage(String id, LinkablePage page) =>
+      _changes((commands) => commands.changePin(id, href: notedPageLink(page.id)), done: 'Page changed');
+
+  /// The one selected item, when it is a pin.
+  PlanPin? get selectedPin => switch (selectedItem) {
+    final PlanPin pin => pin,
+    _ => null,
+  };
+
+  /// Asks for another page for the selected pin.
+  Future<void> changePage() async {
+    if (!canChoosePage || input.isAskingPage || !_ready()) return;
+    final pin = selectedPin;
+    if (pin == null || !_takesEdits([pin.id])) return;
+    await input.changePage(pin.id);
+  }
+
+  bool _isOpeningLink = false;
+
+  /// What is said of a pin whose page didn't open, whatever the reason: it may
+  /// be one the user must not learn (0253).
+  static const String linkNotice = 'This page isn\'t available.';
+
+  /// Opens the page of the selected pin.
+  Future<void> openLink() async {
+    // It leaves Focus view, so a name is written first.
+    if (_isOpeningLink || !_ready()) return;
+    final pin = selectedPin;
+    if (pin == null) return;
+    _isOpeningLink = true;
+    try {
+      final link = parseNotedLink(pin.href);
+      // Without a messenger: its notices tell the reasons apart.
+      if (link != null && link.kind == NotedLinkKind.page && await openNotedLink(link.href)) {
+        // The page is under this view.
+        if (isInFocus && link.id == _canvas.page.id) _canvas.leaveFocusView(boxId);
+      }
+      // Another page takes this one away with the next frame. The wait is the
+      // same for every reason.
+      await SchedulerBinding.instance.endOfFrame;
+    } finally {
+      _isOpeningLink = false;
+    }
+    if (isInFocus) refuse(linkNotice);
   }
 
   // The new item is selected, so what is done next is done to it.
@@ -1087,6 +1176,23 @@ final class ActivePlan extends ChangeNotifier {
     return asks;
   }
 
+  bool _asksPin = false;
+
+  // Opens the panel at the selected pin, with the keyboard on its first button.
+  void _showPin() {
+    _details.tab = PlanDetailsTab.selection;
+    showsDetails = true;
+    _asksPin = true;
+    _tell();
+  }
+
+  /// Whether the buttons of the pin were asked for since the last call.
+  bool takePinRequest() {
+    final asks = _asksPin;
+    _asksPin = false;
+    return asks;
+  }
+
   // Names, labels and numbers -------------------------------------------------------
 
   PlanTextEntry? _text;
@@ -1095,10 +1201,16 @@ final class ActivePlan extends ChangeNotifier {
   PlanTextEntry? get text => _text;
 
   /// Opens a field for the one selected item: a room's name, a symbol's label
-  /// or a wall's length. False for anything else.
+  /// or a wall's length. A pin has its details for that, where its page can be
+  /// opened. False for anything else.
   bool editSelection() {
     if (_selection.length != 1 || _selection.selected.isEmpty) return false;
     final id = _selection.selected.first;
+    if (data[id] is PlanPin) {
+      if (!_ready()) return false;
+      _showPin();
+      return true;
+    }
     final target = switch (data[id]) {
       PlanRoom() => RoomName(id),
       PlanSymbol() => SymbolLabel(id),

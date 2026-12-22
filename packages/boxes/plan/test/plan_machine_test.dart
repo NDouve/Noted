@@ -663,6 +663,7 @@ void main() {
         (LogicalKeyboardKey.keyR, PlanTool.room),
         (LogicalKeyboardKey.keyS, PlanTool.symbol),
         (LogicalKeyboardKey.keyM, PlanTool.measure),
+        (LogicalKeyboardKey.keyI, PlanTool.pin),
         (LogicalKeyboardKey.keyH, PlanTool.pan),
         (LogicalKeyboardKey.keyZ, PlanTool.zoom),
         (LogicalKeyboardKey.keyV, PlanTool.select),
@@ -671,7 +672,6 @@ void main() {
         expect(rig.key(key), KeyEventResult.handled);
         expect(rig.plan.tool, tool);
       }
-      expect(PlanRig(furnished).key(LogicalKeyboardKey.keyI), KeyEventResult.ignored, reason: 'pins come later');
     });
 
     test('plus, minus and 0 in the Zoom tool', () {

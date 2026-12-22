@@ -17,10 +17,12 @@ import 'package:noted_box_plan/src/ui/plan_viewport.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'plan_pages.dart';
 import 'plan_test_support.dart';
 
 export 'package:noted_box_plan/src/ui/live_record.dart' show LiveState;
 export 'package:noted_box_plan/src/ui/plan_preview.dart';
+export 'plan_pages.dart';
 
 const PlanLook _look = PlanLook(
   background: Color(0xffffffff),
@@ -67,6 +69,7 @@ final class PlanRig {
       canvas: canvas,
       pencilOnly: pencilOnly,
       onAnnounce: said.add,
+      choosePage: pages.choose,
     )..look = _look;
     view.layout(const Size(800, 600), plan.scene.content);
     addTearDown(() {
@@ -81,6 +84,8 @@ final class PlanRig {
   late final ActivePlan plan;
   late final PlanNavigation navigation;
   final PlanViewController view = PlanViewController();
+
+  final PlanPages pages = PlanPages();
 
   /// What assistive technology was told.
   final List<String> said = [];

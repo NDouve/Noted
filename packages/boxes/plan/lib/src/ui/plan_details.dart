@@ -12,6 +12,7 @@ import 'plan_details_state.dart';
 import 'plan_item_list.dart';
 import 'plan_numbers.dart';
 import 'plan_overlay.dart' show typedLengthUnit;
+import 'plan_pins.dart';
 import 'plan_summary.dart';
 
 /// The key of the details panel, beside the drawing or below it.
@@ -155,7 +156,10 @@ class PlanDetailsPanel extends StatelessWidget {
         final PlanOpening opening => _opening(opening),
         final PlanRoom room => _room(room),
         final PlanSymbol symbol => _symbol(symbol),
-        PlanPin(:final id) => _place(id, 'X', 'Y'),
+        final PlanPin pin => [
+          PlanPinDetails(key: ValueKey(('plan-pin', pin.id)), plan: plan, pin: pin),
+          ..._place(pin.id, 'X', 'Y'),
+        ],
         UnusableItem() => [
           PlanDetailText(problemText(PlanProblemKind.unusableItem), isProblem: true),
           PlanDetailButton(text: 'Delete', onPressed: plan.deleteSelection),

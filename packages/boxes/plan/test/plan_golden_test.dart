@@ -307,6 +307,56 @@ void main() {
       }, skip: skip);
     }
 
+    for (final (size, touch) in [('wide', false), ('phone', true)]) {
+      Future<PlanWorld> open(WidgetTester t) async {
+        final w = PlanWorld(t, _flat, details: true);
+        await w.pump(
+          window: touch ? const Size(390, 800) : const Size(1200, 800),
+          brightness: brightness,
+          field: false,
+          touch: touch,
+        );
+        await w.enter();
+        return w;
+      }
+
+      testWidgets('a pin that would be placed, $size, $look', (t) async {
+        final w = await open(t);
+        w.plan
+          ..showsDetails = false
+          ..setTool(PlanTool.pin);
+        await w.settle();
+        final press = await t.startGesture(
+          w.place(const PlanPoint(4.98, 2.63)),
+          kind: touch ? PointerDeviceKind.touch : PointerDeviceKind.mouse,
+        );
+        await w.settle();
+        await matches('pin_tool_${size}_$look');
+        await press.cancel();
+      }, skip: skip);
+
+      testWidgets('a selected pin, $size, $look', (t) async {
+        final w = await open(t);
+        w.plan
+          ..showsDetails = true
+          ..select(['pin2']);
+        await t.pumpAndSettle();
+        await matches('pin_page_${size}_$look');
+        w.pages.all = [garden];
+        w.plan
+          ..select(['h'])
+          ..showDetailsTab(PlanDetailsTab.items);
+        await t.pumpAndSettle();
+        w.plan
+          ..select(['pin2'])
+          ..showDetailsTab(PlanDetailsTab.selection);
+        await t.pumpAndSettle();
+        w.plan.openLink();
+        await t.pumpAndSettle();
+        await matches('pin_no_page_${size}_$look');
+      }, skip: skip);
+    }
+
     testWidgets('a tool that a phone keeps under More, $look', (t) async {
       final w = PlanWorld(t, _broken);
       await w.pump(window: const Size(390, 800), brightness: brightness, field: false, touch: true);

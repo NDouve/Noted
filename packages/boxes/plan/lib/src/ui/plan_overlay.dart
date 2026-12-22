@@ -181,6 +181,14 @@ final class PlanOverlayPainter extends CustomPainter {
         canvas.drawPath(path, _stroke(_look.accent, 2));
         _spot(canvas, at);
         _bubble(canvas, size, _view.toScreen(at.point), [?snapName(at.kind)]);
+      case PinPreview(:final at):
+        final (path, head: _, radius: _) = pinOutline(_view.toScreen(at.point), frame.pinHeight);
+        _spot(canvas, at);
+        canvas
+          ..drawPath(path, Paint()..color = _look.background)
+          ..drawPath(path, Paint()..color = _look.accent.withValues(alpha: 0.15))
+          ..drawPath(path, _stroke(_look.accent, 2));
+        _bubble(canvas, size, _view.toScreen(at.point), [?snapName(at.kind)]);
       case MarqueePreview(:final area):
         PlanStrokes(Offset.zero & _view.size)
           ..path([

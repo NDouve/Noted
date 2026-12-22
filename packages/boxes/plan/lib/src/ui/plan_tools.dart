@@ -32,6 +32,8 @@ abstract final class PlanCommandIds {
   static const String selectSeveral = '$_prefix.selectSeveral';
   static const String selectAll = '$_prefix.selectAll';
   static const String editText = '$_prefix.editText';
+  static const String openLink = '$_prefix.openLink';
+  static const String changePage = '$_prefix.changePage';
   static const String duplicate = '$_prefix.duplicate';
   static const String rotateLeft = '$_prefix.rotateLeft';
   static const String rotateRight = '$_prefix.rotateRight';
@@ -67,6 +69,7 @@ const Map<PlanTool, (String, IconData)> _tools = {
   PlanTool.room: ('Room name', Icons.label_outline_rounded),
   PlanTool.symbol: ('Symbol', Icons.category_outlined),
   PlanTool.measure: ('Measure', Icons.straighten_rounded),
+  PlanTool.pin: ('Pin to a page', Icons.push_pin_outlined),
   PlanTool.pan: ('Pan the plan', Icons.back_hand_outlined),
   PlanTool.zoom: ('Zoom the plan', Icons.loupe_rounded),
 };
@@ -139,12 +142,16 @@ List<Command> planCommands(PlanModule module, CommandHost host) {
       listenable: canvas,
       invoke: () => insertPlanBox(canvas, host.viewCentre),
     ),
-    for (final MapEntry(key: tool, value: (label, icon)) in _tools.entries)
+    for (final MapEntry(key: tool, value: (label, icon)) in _tools.entries.where(
+      // A pin needs a page.
+      (entry) => entry.key != PlanTool.pin || module.pickPage != null,
+    ))
       command(
         PlanCommandIds.tool(tool),
         label,
         icon,
         (plan) => plan.setTool(tool),
+        when: (plan) => plan.offers(tool),
         checked: (plan) => plan.tool == tool,
         key: toolKeys[tool],
         menu: [
@@ -206,6 +213,21 @@ List<Command> planCommands(PlanModule module, CommandHost host) {
       (plan) => plan.editSelection(),
       when: (plan) => plan.selectedItem is PlanRoom || plan.selectedItem is PlanSymbol || plan.selectedItem is PlanWall,
     ),
+    command(
+      PlanCommandIds.openLink,
+      'Open link',
+      Icons.open_in_new_rounded,
+      (plan) => plan.openLink(),
+      when: (plan) => plan.selectedPin != null,
+    ),
+    if (module.pickPage != null)
+      command(
+        PlanCommandIds.changePage,
+        'Change page',
+        Icons.find_in_page_outlined,
+        (plan) => plan.changePage(),
+        when: (plan) => plan.selectedPin != null && plan.canChoosePage,
+      ),
     command(
       PlanCommandIds.duplicate,
       'Duplicate items',

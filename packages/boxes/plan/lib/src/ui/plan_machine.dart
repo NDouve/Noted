@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:noted_canvas/noted_canvas.dart' show LinkablePage;
 
 import '../../plan_model.dart';
 import '../model/plan_geometry.dart' show footOf, joinDistance, openingSlack;
@@ -28,12 +29,13 @@ enum PlanTool {
   room,
   symbol,
   measure,
+  pin,
   pan,
   zoom;
 
   /// Whether a finger draws with it, or places something.
   bool get draws => switch (this) {
-    wall || door || window || room || symbol || measure => true,
+    wall || door || window || room || symbol || measure || pin => true,
     select || pan || zoom => false,
   };
 
@@ -132,6 +134,14 @@ final class _End extends _Drag {
   PlanSnap? to;
 }
 
+/// The page the user is asked for: of a new pin at [at], or of one that is
+/// there.
+final class _PageRequest {
+  _PageRequest(this.at);
+
+  final PlanSnap? at;
+}
+
 /// The handles of a selection.
 enum PlanHandle { a, b, turn }
 
@@ -174,6 +184,7 @@ final class PlanMachine extends ChangeNotifier {
   OpeningPreview? _opening;
   PlanFace? _face;
   PlanShape? _hovered;
+  _PageRequest? _request;
 
   final Set<LogicalKeyboardKey> _arrows = {};
 
@@ -204,8 +215,11 @@ final class PlanMachine extends ChangeNotifier {
   /// Whether the last pointer was a finger, which hides what is under it.
   PlanAim get aim => _aim;
 
+  /// Whether the user is picking the page of a pin.
+  bool get isAskingPage => _request != null;
+
   /// Whether something would be lost.
-  bool get isBusy => _drag != null || _anchor != null || (_opening?.isPending ?? false);
+  bool get isBusy => _drag != null || _anchor != null || (_opening?.isPending ?? false) || isAskingPage;
 
   PlanPreview? get preview {
     switch (_drag) {
@@ -251,6 +265,11 @@ final class PlanMachine extends ChangeNotifier {
         return candidate == null
             ? null
             : SymbolPreview(plan.symbolKind, candidate, angle: plan.symbolAngle, mirrored: plan.symbolMirrored);
+      case PlanTool.pin:
+        return switch (_request?.at ?? candidate) {
+          null => null,
+          final at => PinPreview(at),
+        };
       case PlanTool.select || PlanTool.pan || PlanTool.zoom:
         return null;
     }
@@ -286,13 +305,20 @@ final class PlanMachine extends ChangeNotifier {
     _face = null;
     _hovered = null;
     _pointer = null;
+    _request = null;
     _arrows.clear();
     _tapTime = null;
     notifyListeners();
   }
 
+  @override
+  void dispose() {
+    _request = null;
+    super.dispose();
+  }
+
   /// Drops what the pointer or a held key does. A line keeps the end it has,
-  /// and the number typed for it.
+  /// and the number typed for it; a pin whose page is being picked stays.
   void suspend() {
     final press = _press;
     _press = null;
@@ -322,6 +348,8 @@ final class PlanMachine extends ChangeNotifier {
     if (_typed != null) {
       _typed = null;
       _isRefused = false;
+    } else if (_request != null) {
+      _request = null;
     } else if (_press != null || _drag != null) {
       suspend();
     } else if (_anchor != null) {
@@ -511,7 +539,7 @@ final class PlanMachine extends ChangeNotifier {
         _opening = _openingAt(at, aim);
       case PlanTool.room:
         _face = plan.scene.faceAt(plan.view.viewport.toPlan(at));
-      case PlanTool.symbol:
+      case PlanTool.symbol || PlanTool.pin:
         _candidate = _snap(plan.view.viewport.toPlan(at), at, aim);
       case PlanTool.pan || PlanTool.zoom:
         break;
@@ -575,6 +603,9 @@ final class PlanMachine extends ChangeNotifier {
       case PlanTool.symbol:
         _pointAt(at, press.aim);
         placeSymbol();
+      case PlanTool.pin:
+        _pointAt(at, press.aim);
+        placePin();
       case PlanTool.zoom:
         plan.zoomBy(press.adds ? 1 / ActivePlan.zoomStep : ActivePlan.zoomStep, at);
       case PlanTool.pan:
@@ -717,6 +748,8 @@ final class PlanMachine extends ChangeNotifier {
             nameFace(plan.view.viewport.toPlan(_pointer!));
           case PlanTool.symbol:
             placeSymbol();
+          case PlanTool.pin:
+            placePin();
           case PlanTool.select || PlanTool.pan || PlanTool.zoom:
             break;
         }
@@ -956,6 +989,32 @@ final class PlanMachine extends ChangeNotifier {
     if (_candidate case final at?) plan.addSymbol(at.point);
   }
 
+  // Pins --------------------------------------------------------------------------
+
+  /// Asks for the page of a pin where the preview is, and adds it when one is
+  /// picked.
+  Future<void> placePin() async {
+    final at = _candidate;
+    if (at == null || isAskingPage || !plan.canPin(at.point)) return;
+    await _askPage(at, (page) => plan.addPin(at.point, page));
+  }
+
+  /// Asks for another page for the pin with [id].
+  Future<void> changePage(String id) => _askPage(null, (page) => plan.setPinPage(id, page));
+
+  // What drops a preview drops the request, and a page that is picked after that
+  // goes nowhere.
+  Future<void> _askPage(PlanSnap? at, void Function(LinkablePage page) write) async {
+    final request = _request = _PageRequest(at);
+    notifyListeners();
+    final page = await plan.choosePage();
+    if (!identical(request, _request)) return;
+    _request = null;
+    // The page may be closed with no frame since.
+    if (page != null && plan.isInFocus) write(page);
+    notifyListeners();
+  }
+
   // Handles ---------------------------------------------------------------------
 
   /// Where the handles of the selection are, on the screen.
@@ -1073,7 +1132,7 @@ final class PlanMachine extends ChangeNotifier {
     _raw = to;
     _aim = PlanAim.fine;
     switch (plan.tool) {
-      case PlanTool.wall || PlanTool.measure || PlanTool.symbol:
+      case PlanTool.wall || PlanTool.measure || PlanTool.symbol || PlanTool.pin:
         final radius = plan.data.units.grid / 4 * plan.view.viewport.scale;
         _isRefused = false;
         _candidate = PlanSnap(to, PlanSnapKind.grid);
@@ -1119,6 +1178,8 @@ final class PlanMachine extends ChangeNotifier {
         }
       case PlanTool.symbol:
         _candidate == null ? _step(const PlanPoint(0, 0)) : placeSymbol();
+      case PlanTool.pin:
+        _candidate == null ? _step(const PlanPoint(0, 0)) : placePin();
       case PlanTool.select:
         return plan.editSelection();
       case PlanTool.pan || PlanTool.zoom:

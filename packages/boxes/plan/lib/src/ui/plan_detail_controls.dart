@@ -421,10 +421,11 @@ class PlanDetailSwitch extends StatelessWidget {
 
 /// A command of the panel.
 class PlanDetailButton extends StatelessWidget {
-  const PlanDetailButton({super.key, required this.text, required this.onPressed});
+  const PlanDetailButton({super.key, required this.text, required this.onPressed, this.focusNode});
 
   final String text;
   final VoidCallback onPressed;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -434,6 +435,7 @@ class PlanDetailButton extends StatelessWidget {
       child: Align(
         alignment: AlignmentDirectional.centerStart,
         child: OutlinedButton(
+          focusNode: focusNode,
           onPressed: onPressed,
           style: OutlinedButton.styleFrom(
             minimumSize: Size(0, metrics.controlSize),

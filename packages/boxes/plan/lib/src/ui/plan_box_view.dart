@@ -240,6 +240,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
       details: module.details,
       pencilOnly: module.pencilOnly,
       onAnnounce: _announce,
+      choosePage: module.pickPage == null ? null : _choosePage,
     )..addListener(_planChanged);
     _afterFrame(() {
       if (!identical(plan, _plan)) return;
@@ -292,6 +293,11 @@ class PlanBoxViewState extends State<PlanBoxView> {
         if (_inFocusView && _overlayText == null) _surface.requestFocus();
       });
     }
+  }
+
+  Future<LinkablePage?> _choosePage() async {
+    final pick = widget.module.pickPage, host = notedLinkHost;
+    return pick == null || host == null || !mounted ? null : pick(context, host);
   }
 
   void _announce(String words) {

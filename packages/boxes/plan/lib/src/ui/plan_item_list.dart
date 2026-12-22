@@ -9,6 +9,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import '../../plan_model.dart';
 import '../model/plan_limits.dart' show groupedCount;
 import 'active_plan.dart';
+import 'plan_pins.dart';
 import 'plan_summary.dart';
 
 /// The key of the list of all items.
@@ -44,13 +45,34 @@ class PlanItemList extends StatefulWidget {
   State<PlanItemList> createState() => _PlanItemListState();
 }
 
-class _PlanItemListState extends State<PlanItemList> {
+class _PlanItemListState extends State<PlanItemList> with PinPageTitles {
   final ScrollController _scroll = ScrollController();
   final FocusNode _focus = FocusNode(debugLabel: 'Plan items');
   PlanPlace? _cursor;
   double _extent = 1;
+  PlanData? _titled;
 
   ActivePlan get _plan => widget.plan;
+
+  @override
+  void initState() {
+    super.initState();
+    _readTitles();
+  }
+
+  @override
+  void didUpdateWidget(PlanItemList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _readTitles();
+  }
+
+  // Once for each change of the plan, not for each row.
+  void _readTitles() {
+    final data = _plan.data;
+    if (identical(data, _titled)) return;
+    _titled = data;
+    if (data.pins.isNotEmpty) readTitles();
+  }
 
   @override
   void dispose() {
@@ -154,7 +176,7 @@ class _PlanItemListState extends State<PlanItemList> {
     final layer = layerOf(item, place.list);
     final state = layer == null ? null : data.layer(layer);
     return _Entry(
-      title: itemTitle(item, data),
+      title: [itemTitle(item, data), if (item is PlanPin) titleOf(item)].where((part) => part.isNotEmpty).join(', '),
       measure: itemMeasure(item, data),
       icon: switch (item) {
         PlanWall() => Icons.horizontal_rule_rounded,
