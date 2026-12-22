@@ -14,6 +14,7 @@ import 'plan_frame.dart';
 import 'plan_hits.dart';
 import 'plan_look.dart';
 import 'plan_machine.dart';
+import 'plan_painter.dart' show paintPlanImage, planImageOutline;
 import 'plan_preview.dart';
 import 'plan_scene.dart';
 import 'plan_strokes.dart';
@@ -45,7 +46,7 @@ final class PlanOverlayPainter extends CustomPainter {
       ..save()
       ..clipRect(Offset.zero & size);
     final input = plan.input, preview = input.preview;
-    if (preview is! DragPreview && preview is! MarqueePreview) {
+    if (preview is! DragPreview && preview is! MarqueePreview && preview is! ImagePreview) {
       if (input.hovered case final shape? when !frame.marks.isSelected(shape)) _hover(canvas, shape);
       _handles(canvas);
     }
@@ -204,6 +205,20 @@ final class PlanOverlayPainter extends CustomPainter {
           ..paint(canvas);
       case DragPreview():
         _drag(canvas, size, preview);
+      case ImagePreview(:final image, :final shift):
+        final by = _view.toScreen(shift) - _view.toScreen(const PlanPoint(0, 0));
+        final outline = planImageOutline(_view, image).shift(by);
+        canvas
+          ..save()
+          ..translate(by.dx, by.dy);
+        if (plan.picture?.picture case final picture?) {
+          // Over the drawing, which must still be seen.
+          paintPlanImage(canvas, _view, image, picture, opacity: math.min(image.opacity, PlanImage.newOpacity));
+        }
+        canvas
+          ..restore()
+          ..drawPath(outline, _stroke(_look.accent, 2));
+        _bubble(canvas, size, outline.getBounds().center, [labels.length(shift.length)]);
     }
   }
 

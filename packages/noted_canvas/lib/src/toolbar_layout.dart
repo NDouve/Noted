@@ -372,7 +372,7 @@ const ToolbarLayout planTools = [
   // A dropdown: its symbols are between dividers in the More menu.
   ['noted.plan.symbol'],
   ...planItemTools,
-  ['noted.plan.snapping', 'noted.plan.layers', 'noted.plan.units'],
+  ['noted.plan.snapping', 'noted.plan.layers', 'noted.plan.units', 'noted.plan.image'],
   ['noted.plan.zoomOut', 'noted.plan.zoomIn', 'noted.plan.fit'],
 ];
 

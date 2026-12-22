@@ -251,6 +251,8 @@ class PlanBoxViewState extends State<PlanBoxView> {
       pencilOnly: module.pencilOnly,
       onAnnounce: _announce,
       choosePage: module.pickPage == null ? null : _choosePage,
+      files: () => mounted ? widget.box.attachments : null,
+      picture: _image,
     )..addListener(_planChanged);
     _afterFrame(() {
       if (!identical(plan, _plan)) return;
@@ -546,6 +548,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
           PlanTool.select => MouseCursor.defer,
           PlanTool.pan => SystemMouseCursors.grab,
           PlanTool.zoom => SystemMouseCursors.zoomIn,
+          PlanTool.moveImage => SystemMouseCursors.move,
           _ => SystemMouseCursors.precise,
         };
 
@@ -612,6 +615,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
       showsAreas: frame.shapes.any((shape) => shape is RoomShape && shape.face?.area != null),
       hiddenLabels: frame.hiddenLabels,
       tool: _plan?.toolInUse,
+      isEdited: _plan != null,
     );
     return DecoratedBox(
       decoration: BoxDecoration(

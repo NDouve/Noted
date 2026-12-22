@@ -16,6 +16,14 @@ sealed class PlanPreview {
   const PlanPreview();
 }
 
+/// The tracing image, moved by [shift].
+final class ImagePreview extends PlanPreview {
+  const ImagePreview(this.image, this.shift);
+
+  final PlanImage image;
+  final PlanPoint shift;
+}
+
 /// Where a wall, a measure or a symbol would begin.
 final class SpotPreview extends PlanPreview {
   const SpotPreview(this.at);

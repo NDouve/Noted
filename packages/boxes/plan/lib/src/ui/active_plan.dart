@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
+import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart'
     show BoxCodec, BoxRecord, NotedLinkKind, RawJson, notedPageLink, parseNotedLink;
@@ -19,6 +20,7 @@ import 'live_record.dart';
 import 'plan_details_state.dart';
 import 'plan_frame.dart';
 import 'plan_hits.dart';
+import 'plan_image_loader.dart';
 import 'plan_look.dart';
 import 'plan_machine.dart';
 import 'plan_navigation.dart';
@@ -88,9 +90,19 @@ final class SelectionNumber extends PlanTextTarget {
   final PlanChange change;
 }
 
-/// The real length of [ActivePlan.scaleLine].
+/// A number of the tracing image, in the details panel.
+final class ImageNumber extends PlanTextTarget {
+  const ImageNumber(this.number);
+
+  final PlanImageNumber number;
+}
+
+/// The real length of [ActivePlan.scaleLine], for the whole plan or for its
+/// tracing image alone.
 final class ScaleLength extends PlanTextTarget {
-  const ScaleLength();
+  const ScaleLength({this.ofImage = false});
+
+  final bool ofImage;
 }
 
 /// The one field that has something typed in it that isn't written: over the
@@ -126,14 +138,14 @@ final class PlanTextEntry {
 
   bool get isNumber => switch (target) {
     NewRoomName() || RoomName() || SymbolLabel() => false,
-    WallLength() || ItemNumber() || SelectionNumber() || ScaleLength() => true,
+    WallLength() || ItemNumber() || SelectionNumber() || ImageNumber() || ScaleLength() => true,
   };
 
   String get label => switch (target) {
     NewRoomName() || RoomName() => 'Room name',
     SymbolLabel() => 'Label',
     WallLength() => 'Wall length',
-    ItemNumber() || SelectionNumber() || ScaleLength() => '',
+    ItemNumber() || SelectionNumber() || ImageNumber() || ScaleLength() => '',
   };
 }
 
@@ -155,6 +167,8 @@ final class ActivePlan extends ChangeNotifier {
     this._pencilOnly,
     this._onAnnounce,
     this._choosePage,
+    this._files,
+    this.picture,
   }) : _live = LiveRecord(codec),
        _details = details ?? PlanDetails(),
        _scene = PlanScene(data) {
@@ -177,6 +191,13 @@ final class ActivePlan extends ChangeNotifier {
   final ValueListenable<bool>? _pencilOnly;
   final void Function(String words)? _onAnnounce;
   final Future<LinkablePage?> Function()? _choosePage;
+
+  // Null where the page keeps no files.
+  final AttachmentStore? Function()? _files;
+
+  /// The picture of the tracing image on the screen.
+  final PlanImageLoader? picture;
+
   final PlanTexts _texts = PlanTexts();
 
   PlanScene _scene;
@@ -249,6 +270,7 @@ final class ActivePlan extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    _imageRequest = null;
     _endText();
     input.dispose();
     _texts.dispose();
@@ -346,6 +368,7 @@ final class ActivePlan extends ChangeNotifier {
     _dropQuestion();
     _scene = PlanScene(data);
     _prune(old);
+    if (!offers(_tool)) _tool = PlanTool.select;
     _offerRemoval();
   }
 
@@ -728,8 +751,13 @@ final class ActivePlan extends ChangeNotifier {
   /// Whether there is a list of pages to pick from.
   bool get canChoosePage => _choosePage != null && notedLinkHost != null;
 
-  /// Whether the plan has [tool]: a pin needs a page.
-  bool offers(PlanTool tool) => tool != PlanTool.pin || canChoosePage;
+  /// Whether the plan has [tool]: a pin needs a page, and an image is moved when
+  /// there is one.
+  bool offers(PlanTool tool) => switch (tool) {
+    PlanTool.pin => canChoosePage,
+    PlanTool.moveImage => data.image != null,
+    _ => true,
+  };
 
   /// The page the user picks; null for none.
   Future<LinkablePage?> choosePage() async {
@@ -1018,6 +1046,18 @@ final class ActivePlan extends ChangeNotifier {
     null => null,
   };
 
+  bool _scalesImage = false;
+
+  /// Whether the typed length scales the tracing image alone.
+  bool get scalesImage => _scalesImage && data.image != null;
+  set scalesImage(bool value) {
+    if (value == scalesImage) return;
+    // What is typed is for the other one.
+    if (_text?.target is ScaleLength) _endText();
+    _scalesImage = value;
+    _tell();
+  }
+
   /// Scales the whole plan, so that [scaleLine] has the typed [length].
   bool setScale(String length) {
     if (!_ready()) return false;
@@ -1031,22 +1071,195 @@ final class ActivePlan extends ChangeNotifier {
   /// What a scale needs first.
   static const String scaleHint = 'Measure a line, or select a wall, whose length you know.';
 
-  PlanOutcome? _setScale(String typed) {
+  PlanOutcome? _setScale(String typed, {bool ofImage = false}) {
     final line = scaleLine;
     if (line == null) return null;
     final outcome = _edit((commands) {
       final meters = parseLength(typed, data.units);
       return meters == null
           ? const PlanRefused(PlanRefusalReason.invalidLength)
+          : ofImage
+          ? commands.scaleImage(line.$1, line.$2, meters)
           : commands.setScale(line.$1, line.$2, meters);
-    }, done: 'Scale set');
+    }, done: ofImage ? 'Image scaled and locked' : 'Scale set');
     // Everything has another size.
     if (outcome is PlanChanged) {
       input.reset();
-      fit();
+      if (!ofImage) fit();
     }
     return outcome;
   }
+
+  // The tracing image ------------------------------------------------------------
+
+  Object? _imageRequest;
+
+  /// Whether the page keeps files, so an image can be added or replaced.
+  bool get canAddImage => _files?.call() != null;
+
+  /// Whether an image is picked, read or stored now.
+  bool get isAddingImage => _imageRequest != null;
+
+  /// Asks for an image, and puts it under the plan in the middle of the view.
+  Future<void> addImage() => _pickImage(replaces: false);
+
+  /// Asks for another image for the place of this one.
+  Future<void> replaceImage() async {
+    if (_isImageOpen(mustShow: false)) await _pickImage(replaces: true);
+  }
+
+  Future<void> _pickImage({required bool replaces}) async {
+    final store = _files?.call();
+    if (store == null || isAddingImage || !_ready()) return;
+    PlanOutcome place(PlanCommands commands, Map<String, Object?> file, int width, int height) {
+      if (replaces) return commands.replaceImage(file, width: width, height: height);
+      final shown = view.viewport;
+      final pixel = math.min(shown.size.width / width, shown.size.height / height) * _imageShare / shown.scale;
+      return commands.placeImage(
+        file,
+        width: width,
+        height: height,
+        at: shown.center + PlanPoint(-width * pixel / 2, height * pixel / 2),
+        metersPerPixel: pixel,
+      );
+    }
+
+    // What an image as large as this one would be refused for, before one is
+    // picked.
+    final old = data.image;
+    if (_isImageRefused(place(PlanCommands(data), const _NoFile().json, old?.width ?? 1, old?.height ?? 1))) return;
+    final request = _imageRequest = Object(), started = data;
+    bool isStill() {
+      if (!identical(request, _imageRequest) || !isInFocus) return false;
+      switch (_live.check(_canvas, boxId, data)) {
+        case LiveState.blocked:
+          refuse('This plan can\'t be changed now.');
+          return false;
+        case LiveState.changed:
+          _loaded(_live.outside!);
+        case LiveState.same:
+          break;
+      }
+      if (data == started) return true;
+      _say(PlanNotice('The plan changed, so the image wasn\'t ${replaces ? 'replaced' : 'added'}.'));
+      return false;
+    }
+
+    _tell();
+    try {
+      final files = await store.pick(imagesOnly: true);
+      if (files.isEmpty || !isStill()) return;
+      final file = files.first, header = await imageHeaderSize(file.bytes);
+      if (!isStill()) return;
+      if (header != null && header.$1 * header.$2 > PlanLimits.imagePixels) {
+        return refuse('This image has more than 100 megapixels. Use a smaller one.');
+      }
+      final size = header == null ? null : await imageSize(file.bytes);
+      if (!isStill()) return;
+      if (size == null) return refuse('This file isn\'t an image that can be shown.');
+      final (width, height) = size;
+      if (_isImageRefused(place(PlanCommands(data), _NoFile(file.name).json, width, height))) return;
+      final ref = await storeIncomingOrNotify(file, store);
+      if (ref == null || !isStill()) return;
+      final done = _changes(
+        (commands) => place(commands, ref.toJson(), width, height),
+        done: replaces ? 'Image replaced' : 'Image added',
+      );
+      if (done && files.length > 1) {
+        _say(PlanNotice('A plan has one tracing image: the first of the ${files.length} files.'));
+      }
+    } on Object catch (e) {
+      debugPrint('Noted: adding a tracing image failed: ${e.runtimeType}');
+      if (identical(request, _imageRequest) && isInFocus) refuse('The image couldn\'t be added.');
+    } finally {
+      if (identical(request, _imageRequest)) {
+        _imageRequest = null;
+        _tell();
+      }
+    }
+  }
+
+  /// How much of the view a new image takes.
+  static const double _imageShare = 0.8;
+
+  bool _isImageRefused(PlanOutcome outcome) {
+    if (outcome is PlanRefused) _refused(outcome);
+    return outcome is PlanRefused;
+  }
+
+  /// Takes the image away, also one that is locked or can't be read.
+  bool removeImage() => _act((commands) => commands.removeImage(), done: 'Image removed');
+
+  /// Shows, hides, locks or unlocks the image.
+  bool setImage({bool? visible, bool? locked}) => _act(
+    (commands) => commands.showImage(visible: visible, locked: locked),
+    done: switch ((visible, locked)) {
+      (true, _) => 'Image shown',
+      (false, _) => 'Image hidden',
+      (_, true) => 'Image locked',
+      _ => 'Image unlocked',
+    },
+  );
+
+  /// Whether the image can be moved; else says why, with a way to change that.
+  bool canMoveImage() =>
+      _isImageOpen() && !_isImageRefused(PlanCommands(data).changeImage(at: data.image!.at));
+
+  // A hidden image can be replaced, and shows then.
+  bool _isImageOpen({bool mustShow = true}) {
+    final image = data.image;
+    if (image == null) return false;
+    if (image.isLocked) {
+      _say(
+        PlanNotice(
+          refusalMessage(PlanRefusalReason.imageLocked),
+          isProblem: true,
+          actionLabel: 'Unlock',
+          action: () => setImage(locked: false),
+        ),
+      );
+    } else if (mustShow && !image.isVisible) {
+      _say(
+        PlanNotice(
+          'The tracing image is hidden.',
+          isProblem: true,
+          actionLabel: 'Show',
+          action: () => setImage(visible: true),
+        ),
+      );
+    } else {
+      return true;
+    }
+    return false;
+  }
+
+  /// Moves the image by [shift], in meters.
+  bool moveImage(PlanPoint shift) => _act(
+    (commands) => switch (data.image) {
+      null => const PlanRefused(PlanRefusalReason.noImage),
+      final image => commands.changeImage(at: image.at + shift),
+    },
+    done: 'Image moved',
+  );
+
+  PlanOutcome? _setImageNumber(PlanImageNumber number, String typed) => _edit((commands) {
+    final at = data.image?.at;
+    if (at == null) return const PlanRefused(PlanRefusalReason.noImage);
+    switch (number) {
+      case PlanImageNumber.x:
+        return commands.changeImage(at: PlanPoint(parsePlace(typed, data.units)!, at.y));
+      case PlanImageNumber.y:
+        return commands.changeImage(at: PlanPoint(at.x, parsePlace(typed, data.units)!));
+      case PlanImageNumber.angle:
+        final degrees = parseAngle(typed);
+        return degrees == null
+            ? const PlanRefused(PlanRefusalReason.invalidAngle)
+            : commands.changeImage(angle: degrees);
+      case PlanImageNumber.opacity:
+        // One that can't be read is as wrong as 0.
+        return commands.showImage(opacity: parseOpacity(typed) ?? 0);
+    }
+  }, done: 'Image changed');
 
   bool removeUnwritable() => _changes((commands) => commands.removeUnwritable());
 
@@ -1159,9 +1372,10 @@ final class ActivePlan extends ChangeNotifier {
   bool _asksScale = false;
 
   /// Opens the panel where the scale is set, with the keyboard in its field when
-  /// there is a line to set it from.
-  void askScale() {
-    if (!_ready()) return;
+  /// there is a line to set it from; with [ofImage] for the tracing image alone.
+  void askScale({bool ofImage = false}) {
+    if (!_ready() || (ofImage && !_isImageOpen())) return;
+    _scalesImage = ofImage;
     _details.tab = PlanDetailsTab.plan;
     showsDetails = true;
     if (scaleLine == null) return refuse(scaleHint);
@@ -1280,6 +1494,13 @@ final class ActivePlan extends ChangeNotifier {
       final value? => number == PlanNumber.angle ? angleLabel(value) : placeLabel(value, data.labels),
       null => '',
     },
+    ImageNumber(:final number) => switch ((data.image, number)) {
+      (null, _) => '',
+      (final image?, PlanImageNumber.x) => placeLabel(image.at.x, data.labels),
+      (final image?, PlanImageNumber.y) => placeLabel(image.at.y, data.labels),
+      (final image?, PlanImageNumber.angle) => angleLabel(image.angle),
+      (final image?, PlanImageNumber.opacity) => opacityLabel(image.opacity),
+    },
   };
 
   /// The user typed in the panel's field for [target]. It is the open field from
@@ -1326,6 +1547,7 @@ final class ActivePlan extends ChangeNotifier {
     SymbolLabel(:final id) => data[id] is PlanSymbol,
     WallLength(:final id) => data[id] is PlanWall,
     ItemNumber(:final id) => data[id] != null,
+    ImageNumber() => data.image != null,
     SelectionNumber() || ScaleLength() => true,
   };
 
@@ -1366,7 +1588,8 @@ final class ActivePlan extends ChangeNotifier {
       WallLength(:final id) => _setWallLength(id, typed),
       ItemNumber(:final id, :final number) => _setNumber(id, number, typed),
       SelectionNumber(:final change) => _changeSelection(change, typed),
-      ScaleLength() => _setScale(typed),
+      ImageNumber(:final number) => _setImageNumber(number, typed),
+      ScaleLength(:final ofImage) => _setScale(typed, ofImage: ofImage),
     };
     // A change elsewhere may have dropped it.
     if (!identical(_text, entry)) return _text == null;
@@ -1384,6 +1607,7 @@ final class ActivePlan extends ChangeNotifier {
   static bool _isPlace(PlanTextTarget target) => switch (target) {
     ItemNumber(:final number) => number.isPlace,
     SelectionNumber(:final change) => change != PlanChange.turn,
+    ImageNumber(:final number) => number == PlanImageNumber.x || number == PlanImageNumber.y,
     _ => false,
   };
 
@@ -1410,6 +1634,7 @@ final class ActivePlan extends ChangeNotifier {
   /// Focus view is left, or the plan can't be edited any more. What is under
   /// way is dropped and a name is written.
   void leave() {
+    _imageRequest = null;
     input.reset();
     if (_text?.isNumber ?? false) _endText();
     commitText(isForced: true);
@@ -1442,6 +1667,16 @@ final class ActivePlan extends ChangeNotifier {
       '${data.labels.area(area)}, ${data.labels.length(math.max(0, perimeter))} around',
     _ => 'no area, a loop of walls is inside it',
   };
+}
+
+/// The JSON of a file that isn't stored yet, to ask whether an image can be
+/// placed: a reference is as long as this one.
+final class _NoFile {
+  const _NoFile([this.name = '']);
+
+  final String name;
+
+  Map<String, Object?> get json => {'name': name, 'size': 0, 'hash': '0' * 64, 'file': '0' * 70};
 }
 
 /// The plan that is edited, if any. It tells its listeners when that, or what

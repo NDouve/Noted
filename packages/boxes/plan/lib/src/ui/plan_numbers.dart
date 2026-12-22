@@ -4,6 +4,7 @@
 
 import '../../plan_model.dart';
 import '../model/plan_geometry.dart' show normalizeAngle;
+import '../model/plan_units.dart' show fixed;
 import 'plan_preview.dart' show degreesOf;
 
 /// A number of an item that can be typed.
@@ -42,6 +43,18 @@ double? numberOf(PlanItem? item, PlanNumber number) => switch ((item, number)) {
   (PlanSymbol(:final height), PlanNumber.height) => height,
   _ => null,
 };
+
+/// A number of the tracing image that can be typed.
+enum PlanImageNumber { x, y, angle, opacity }
+
+/// An opacity from 0 to 1 as a label: `35 %`.
+String opacityLabel(double opacity) => '${fixed(opacity * 100, 1).replaceFirst(RegExp(r'\.0$'), '')} %';
+
+/// A typed percentage as an opacity; null when it isn't one.
+double? parseOpacity(String text) {
+  final percent = double.tryParse(text.trim().replaceFirst(RegExp(r'\s*%$'), ''));
+  return percent == null || !percent.isFinite ? null : percent / 100;
+}
 
 /// [meters] as a label that may be below 0.
 String placeLabel(double meters, PlanLabels labels) => meters < 0 && labels.length(-meters) != labels.length(0)

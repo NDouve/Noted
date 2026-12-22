@@ -8,6 +8,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import '../../plan_model.dart';
 import 'active_plan.dart';
 import 'plan_detail_controls.dart';
+import 'plan_image_details.dart';
 import 'plan_details_state.dart';
 import 'plan_item_list.dart';
 import 'plan_numbers.dart';
@@ -345,11 +346,12 @@ class PlanDetailsPanel extends StatelessWidget {
       ListenableBuilder(listenable: plan.input, builder: (context, _) => _scale()),
       const PlanDetailHeading('Layers'),
       for (final layer in PlanLayer.values) _LayerRow(plan: plan, layer: layer),
+      PlanImageDetails(plan: plan, onLeave: onLeave),
     ];
   }
 
   Widget _scale() {
-    final line = plan.scaleLine;
+    final line = plan.scaleLine, hasImage = plan.data.image != null, isOfImage = plan.scalesImage;
     if (line == null) return const PlanDetailText(ActivePlan.scaleHint);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -358,8 +360,27 @@ class PlanDetailsPanel extends StatelessWidget {
           plan.input.measured != null ? 'Measured line' : 'Selected wall',
           plan.data.labels.length(line.$1.distanceTo(line.$2)),
         ),
-        _field('scale', 'Its real length', const ScaleLength(), asksFocus: true),
-        const PlanDetailText('This scales the whole plan.'),
+        if (hasImage)
+          PlanDetailChoice<bool>(
+            label: 'Scale',
+            value: isOfImage,
+            choices: const {false: 'Whole plan', true: 'Image only'},
+            onChosen: (value) => plan.scalesImage = value,
+          ),
+        _field(
+          'scale',
+          'Its real length',
+          ScaleLength(ofImage: isOfImage),
+          item: isOfImage ? 'image' : '',
+          asksFocus: true,
+        ),
+        PlanDetailText(
+          isOfImage
+              ? 'This scales the image alone, and locks it.'
+              : hasImage
+              ? 'This scales the whole plan with its image, and locks the image.'
+              : 'This scales the whole plan.',
+        ),
       ],
     );
   }

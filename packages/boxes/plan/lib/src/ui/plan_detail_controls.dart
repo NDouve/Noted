@@ -437,7 +437,9 @@ class PlanDetailButton extends StatelessWidget {
   const PlanDetailButton({super.key, required this.text, required this.onPressed, this.focusNode});
 
   final String text;
-  final VoidCallback onPressed;
+
+  /// Null when it can't be pressed now.
+  final VoidCallback? onPressed;
   final FocusNode? focusNode;
 
   @override

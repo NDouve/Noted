@@ -302,7 +302,8 @@ void main() {
 
   for (final style in ToolbarStyle.values) {
     testWidgets('every tool can be picked by touch on a phone, ${style.value}', (t) async {
-      final w = PlanWorld(t, furnished, toolbar: style);
+      // The Move image tool is there with an image.
+      final w = PlanWorld(t, PlanData.read({...furnished.json, 'image': tracing()}), toolbar: style);
       await w.pump(window: const Size(390, 800), touch: true, field: false);
       await w.enter();
       for (final tool in PlanTool.values.reversed) {

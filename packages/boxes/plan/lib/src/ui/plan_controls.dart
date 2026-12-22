@@ -40,7 +40,7 @@ class PlanTextField extends StatelessWidget {
       RoomName(:final id) => data.analysis.faceOfRoom[id]?.labelPoint ?? _itemAt(data[id]),
       SymbolLabel(:final id) || WallLength(:final id) => _itemAt(data[id]),
       // In the panel.
-      ItemNumber() || SelectionNumber() || ScaleLength() => const PlanPoint(0, 0),
+      ItemNumber() || SelectionNumber() || ImageNumber() || ScaleLength() => const PlanPoint(0, 0),
     };
   }
 

@@ -41,8 +41,15 @@ List<PlanStatus> partsThatFit(List<PlanStatus> parts, bool Function(List<PlanSta
 }
 
 /// What the status line says. It begins with [tool] unless that is Select: the
-/// toolbar of a phone doesn't show every tool.
-List<PlanStatus> planStatus(PlanData data, {required bool showsAreas, required int hiddenLabels, String? tool}) {
+/// toolbar of a phone doesn't show every tool. While it [isEdited] it says what
+/// a plan over a tracing image needs next.
+List<PlanStatus> planStatus(
+  PlanData data, {
+  required bool showsAreas,
+  required int hiddenLabels,
+  String? tool,
+  bool isEdited = false,
+}) {
   final analysis = data.analysis;
   return [
     if (tool != null) (text: tool, kind: PlanStatusKind.tool),
@@ -54,6 +61,8 @@ List<PlanStatus> planStatus(PlanData data, {required bool showsAreas, required i
           : 'Imperial',
       kind: PlanStatusKind.fact,
     ),
+    if (isEdited && !data.scaled && data.image != null)
+      (text: 'Set the scale from a known length', kind: PlanStatusKind.fact),
     if (!analysis.isChecked) (text: 'Too large to check', kind: PlanStatusKind.problem),
     if (data.hasUnwritableField) (text: 'This plan can\'t be saved', kind: PlanStatusKind.problem),
     if (data.unwritableCount > 0 || !data.isImageWritable)
@@ -225,6 +234,7 @@ String symbolName(SymbolKind kind) => '${kind.id[0].toUpperCase()}${kind.id.subs
 /// What [tool] is called; [symbol] is what the Symbol tool places.
 String toolName(PlanTool tool, SymbolKind symbol) => switch (tool) {
   PlanTool.room => 'Room name',
+  PlanTool.moveImage => 'Move image',
   PlanTool.symbol => symbolToPlace(symbol),
   _ => '${tool.name[0].toUpperCase()}${tool.name.substring(1)}',
 };

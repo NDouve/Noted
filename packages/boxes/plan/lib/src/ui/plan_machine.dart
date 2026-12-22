@@ -31,12 +31,13 @@ enum PlanTool {
   measure,
   pin,
   pan,
-  zoom;
+  zoom,
+  moveImage;
 
   /// Whether a finger draws with it, or places something.
   bool get draws => switch (this) {
     wall || door || window || room || symbol || measure || pin => true,
-    select || pan || zoom => false,
+    select || pan || zoom || moveImage => false,
   };
 
   /// Whether it draws a line from one point to the next.
@@ -82,7 +83,7 @@ final class _Press {
   bool hasAnchored = false;
 }
 
-/// A drag in the Select tool.
+/// A drag in the Select or the Move image tool.
 sealed class _Drag {
   const _Drag();
 }
@@ -107,6 +108,17 @@ final class _Move extends _Drag {
 
   PlanPoint shift = const PlanPoint(0, 0);
   PlanSnap? snap;
+}
+
+final class _MoveImage extends _Drag {
+  _MoveImage(this.image, this.grabbed);
+
+  final PlanImage image;
+
+  /// Where the pointer took it.
+  final PlanPoint grabbed;
+
+  PlanPoint shift = const PlanPoint(0, 0);
 }
 
 final class _Turn extends _Drag {
@@ -232,6 +244,8 @@ final class PlanMachine extends ChangeNotifier {
       case final _End drag:
         final to = drag.to;
         return to == null ? null : DragPreview(drag.ghost, shift: to.point - drag.start, snap: to, end: drag.other);
+      case _MoveImage(:final image, :final shift):
+        return ImagePreview(image, shift);
       case null:
         break;
     }
@@ -270,7 +284,7 @@ final class PlanMachine extends ChangeNotifier {
           null => null,
           final at => PinPreview(at),
         };
-      case PlanTool.select || PlanTool.pan || PlanTool.zoom:
+      case PlanTool.select || PlanTool.pan || PlanTool.zoom || PlanTool.moveImage:
         return null;
     }
   }
@@ -541,7 +555,7 @@ final class PlanMachine extends ChangeNotifier {
         _face = plan.scene.faceAt(plan.view.viewport.toPlan(at));
       case PlanTool.symbol || PlanTool.pin:
         _candidate = _snap(plan.view.viewport.toPlan(at), at, aim);
-      case PlanTool.pan || PlanTool.zoom:
+      case PlanTool.pan || PlanTool.zoom || PlanTool.moveImage:
         break;
     }
     notifyListeners();
@@ -608,7 +622,7 @@ final class PlanMachine extends ChangeNotifier {
         placePin();
       case PlanTool.zoom:
         plan.zoomBy(press.adds ? 1 / ActivePlan.zoomStep : ActivePlan.zoomStep, at);
-      case PlanTool.pan:
+      case PlanTool.pan || PlanTool.moveImage:
         break;
     }
   }
@@ -647,8 +661,16 @@ final class PlanMachine extends ChangeNotifier {
       if (_anchor == null) _press = null;
       return;
     }
-    if (plan.tool != PlanTool.select) return;
     final from = plan.view.viewport.toPlan(at);
+    if (plan.tool == PlanTool.moveImage) {
+      if (plan.canMoveImage()) {
+        _drag = _MoveImage(plan.data.image!, from);
+      } else {
+        _press = null;
+      }
+      return;
+    }
+    if (plan.tool != PlanTool.select) return;
     final handle = _handleAt(at, press.aim);
     if (handle != null) return _dragHandle(handle, from);
     final shape = plan.hits.at(at, press.aim);
@@ -709,6 +731,8 @@ final class PlanMachine extends ChangeNotifier {
           drag.snap = snap;
           drag.shift = snap.point - reference;
         }
+      case final _MoveImage drag:
+        drag.shift = raw - drag.grabbed;
       case final _Turn drag:
         drag.degrees = _turned(degreesOf(drag.center, raw) - drag.from);
       case final _End drag:
@@ -750,13 +774,15 @@ final class PlanMachine extends ChangeNotifier {
             placeSymbol();
           case PlanTool.pin:
             placePin();
-          case PlanTool.select || PlanTool.pan || PlanTool.zoom:
+          case PlanTool.select || PlanTool.pan || PlanTool.zoom || PlanTool.moveImage:
             break;
         }
       case final _Marquee drag:
         plan.selectShapes(plan.hits.within(MarqueePreview(drag.from, drag.to).area), adds: press.adds);
       case final _Move drag:
         plan.moveBy(drag.shift.x, drag.shift.y);
+      case final _MoveImage drag:
+        plan.moveImage(drag.shift);
       case final _Turn drag:
         plan.rotate(drag.degrees);
       case final _End drag:
@@ -1067,24 +1093,38 @@ final class PlanMachine extends ChangeNotifier {
 
   // Keys ------------------------------------------------------------------------
 
-  /// An arrow key: moves the selection, or what is about to be drawn, or the
-  /// view. The moves of a held key are one.
+  /// An arrow key: moves the selection, the tracing image in its tool, what is
+  /// about to be drawn, or the view. The moves of a held key are one.
   void arrow(LogicalKeyboardKey key, int x, int y, {required bool isLarge, required bool isRepeat}) {
     final times = isLarge ? 10 : 1;
     if (plan.tool.draws) return _step(PlanPoint(x.toDouble(), y.toDouble()) * (plan.data.units.grid * times));
-    if (plan.tool != PlanTool.select || plan.selection.isEmpty) {
+    final isImage = plan.tool == PlanTool.moveImage;
+    if (!isImage && (plan.tool != PlanTool.select || plan.selection.isEmpty)) {
       plan.view.panBy(Offset(-x * 16.0 * times, y * 16.0 * times));
       return;
     }
     if (_press != null) return;
     if (_drag == null) {
       // Refused once, not for each repeat.
-      if (isRepeat || !plan.canMove()) return;
-      _drag = _Move(PlanGhost.of(plan.scene, plan.selection.selected), grabbed: const PlanPoint(0, 0), reference: null);
+      if (isRepeat || !(isImage ? plan.canMoveImage() : plan.canMove())) return;
+      _drag = isImage
+          ? _MoveImage(plan.data.image!, const PlanPoint(0, 0))
+          : _Move(
+              PlanGhost.of(plan.scene, plan.selection.selected),
+              grabbed: const PlanPoint(0, 0),
+              reference: null,
+            );
     }
     _arrows.add(key);
-    final drag = _drag! as _Move;
-    drag.shift = drag.shift + PlanPoint(x.toDouble(), y.toDouble()) * (plan.nudge * times);
+    final by = PlanPoint(x.toDouble(), y.toDouble()) * (plan.nudge * times);
+    switch (_drag) {
+      case final _Move drag:
+        drag.shift = drag.shift + by;
+      case final _MoveImage drag:
+        drag.shift = drag.shift + by;
+      case _Marquee() || _Turn() || _End() || null:
+        break;
+    }
     notifyListeners();
   }
 
@@ -1097,10 +1137,11 @@ final class PlanMachine extends ChangeNotifier {
   void settle() {
     final drag = _drag;
     if (drag != null && _press != null) return suspend();
-    if (drag is! _Move) return;
+    if (drag is! _Move && drag is! _MoveImage) return;
     _drag = null;
     _arrows.clear();
-    plan.moveBy(drag.shift.x, drag.shift.y);
+    if (drag is _Move) plan.moveBy(drag.shift.x, drag.shift.y);
+    if (drag is _MoveImage) plan.moveImage(drag.shift);
     notifyListeners();
   }
 
@@ -1148,7 +1189,7 @@ final class PlanMachine extends ChangeNotifier {
         _opening = _openingAt(at, PlanAim.fine);
       case PlanTool.room:
         _face = plan.scene.faceAt(to);
-      case PlanTool.select || PlanTool.pan || PlanTool.zoom:
+      case PlanTool.select || PlanTool.pan || PlanTool.zoom || PlanTool.moveImage:
         break;
     }
     notifyListeners();
@@ -1182,7 +1223,7 @@ final class PlanMachine extends ChangeNotifier {
         _candidate == null ? _step(const PlanPoint(0, 0)) : placePin();
       case PlanTool.select:
         return plan.editSelection();
-      case PlanTool.pan || PlanTool.zoom:
+      case PlanTool.pan || PlanTool.zoom || PlanTool.moveImage:
         return false;
     }
     return true;

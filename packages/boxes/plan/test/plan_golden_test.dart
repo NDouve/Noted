@@ -223,14 +223,16 @@ void main() {
       List<Uint8List> files = const [],
       Size window = const Size(1200, 800),
       bool inFocusView = true,
+      bool details = false,
+      bool touch = false,
     }) async {
       final store = FakeStore();
       addTearDown(() => store.cacheDirectory.deleteSync(recursive: true));
       for (final bytes in files) {
         store.folder[fileNameOf(bytes)] = bytes;
       }
-      final w = PlanWorld(t, plan, store: store);
-      await w.pump(window: window, brightness: brightness, field: false);
+      final w = PlanWorld(t, plan, store: store, details: details);
+      await w.pump(window: window, brightness: brightness, field: false, touch: touch);
       if (inFocusView) await w.enter();
       await loadFiles(t);
       await t.pumpAndSettle();
@@ -257,6 +259,38 @@ void main() {
           inFocusView: false,
         );
         await matches('image_turned_$look');
+      }, skip: skip);
+
+      for (final (size, touch) in [('wide', false), ('phone', true)]) {
+        testWidgets('in the details, $size, $look', (t) async {
+          final w = await open(
+            t,
+            over(scan),
+            brightness,
+            files: [scan],
+            window: touch ? const Size(390, 800) : const Size(1200, 800),
+            details: true,
+            touch: touch,
+          );
+          w.plan
+            ..showsDetails = true
+            ..showDetailsTab(PlanDetailsTab.plan);
+          await t.pumpAndSettle();
+          final field = find.byKey(planFieldKey('image-angle'));
+          await Scrollable.ensureVisible(t.element(field), alignment: 0.5);
+          await t.pumpAndSettle();
+          await matches('image_details_${size}_$look');
+        }, skip: skip);
+      }
+
+      testWidgets('that is moved, $look', (t) async {
+        final w = await open(t, over(scan), brightness, files: [scan]);
+        w.plan.setTool(PlanTool.moveImage);
+        final press = await t.startGesture(w.place(const PlanPoint(3, 3)), kind: PointerDeviceKind.mouse);
+        await press.moveTo(w.place(const PlanPoint(3.8, 2.6)));
+        await w.settle();
+        await matches('image_moved_$look');
+        await press.cancel();
       }, skip: skip);
 
       // The words are less than what may differ, so what is around them is

@@ -59,6 +59,15 @@ abstract final class PlanCommandIds {
   static String decimals(int count) => '$_prefix.units.decimals$count';
   static const String acceptScale = '$_prefix.acceptScale';
   static const String setScale = '$_prefix.setScale';
+
+  /// The menu of the tracing image, and what is in it with [PlanTool.moveImage].
+  static const String image = '$_prefix.image';
+  static const String addImage = '$_prefix.addImage';
+  static const String scaleImage = '$_prefix.scaleImage';
+  static const String showImage = '$_prefix.showImage';
+  static const String lockImage = '$_prefix.lockImage';
+  static const String replaceImage = '$_prefix.replaceImage';
+  static const String removeImage = '$_prefix.removeImage';
 }
 
 const Map<PlanTool, (String, IconData)> _tools = {
@@ -72,6 +81,7 @@ const Map<PlanTool, (String, IconData)> _tools = {
   PlanTool.pin: ('Pin to a page', Icons.push_pin_outlined),
   PlanTool.pan: ('Pan the plan', Icons.back_hand_outlined),
   PlanTool.zoom: ('Zoom the plan', Icons.loupe_rounded),
+  PlanTool.moveImage: ('Move image', Icons.open_with_rounded),
 };
 
 /// The module's commands (Box API 0.4). Each does what the plan that is edited
@@ -374,6 +384,65 @@ List<Command> planCommands(PlanModule module, CommandHost host) {
       'Set scale from a known length',
       Icons.square_foot_rounded,
       (plan) => plan.askScale(),
+    ),
+    command(
+      PlanCommandIds.image,
+      'Tracing image',
+      Icons.image_outlined,
+      (_) {},
+      menu: [
+        PlanCommandIds.addImage,
+        PlanCommandIds.tool(PlanTool.moveImage),
+        PlanCommandIds.scaleImage,
+        PlanCommandIds.showImage,
+        PlanCommandIds.lockImage,
+        PlanCommandIds.replaceImage,
+        PlanCommandIds.removeImage,
+      ],
+    ),
+    command(
+      PlanCommandIds.addImage,
+      'Add image',
+      Icons.add_photo_alternate_outlined,
+      (plan) => plan.addImage(),
+      when: (plan) => plan.canAddImage && !plan.data.hasImage,
+    ),
+    command(
+      PlanCommandIds.scaleImage,
+      'Scale image',
+      Icons.straighten_rounded,
+      (plan) => plan.askScale(ofImage: true),
+      when: (plan) => plan.data.image != null,
+    ),
+    command(
+      PlanCommandIds.showImage,
+      'Show image',
+      Icons.visibility_outlined,
+      (plan) => plan.setImage(visible: !plan.data.image!.isVisible),
+      when: (plan) => plan.data.image != null,
+      checked: (plan) => plan.data.image?.isVisible ?? false,
+    ),
+    command(
+      PlanCommandIds.lockImage,
+      'Lock image',
+      Icons.lock_outline_rounded,
+      (plan) => plan.setImage(locked: !plan.data.image!.isLocked),
+      when: (plan) => plan.data.image != null,
+      checked: (plan) => plan.data.image?.isLocked ?? false,
+    ),
+    command(
+      PlanCommandIds.replaceImage,
+      'Replace image',
+      Icons.image_search_rounded,
+      (plan) => plan.replaceImage(),
+      when: (plan) => plan.canAddImage && plan.data.image != null,
+    ),
+    command(
+      PlanCommandIds.removeImage,
+      'Remove image',
+      Icons.hide_image_outlined,
+      (plan) => plan.removeImage(),
+      when: (plan) => plan.data.hasImage,
     ),
   ];
 }
