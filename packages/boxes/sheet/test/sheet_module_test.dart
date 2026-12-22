@@ -76,8 +76,10 @@ void main() {
     module.showsSheet('some box', 'id-Other');
     final other = await module.export(data, ExportFormat.csv, context);
     expect(utf8.decode(other!.bytes), contains('other'));
-    final book = await module.export(data, sheetXlsxFormat, context);
-    expect(readXlsx(book!.bytes).map((sheet) => sheet.name), ['Main', 'Other']);
+    expect(other.notice, 'Only "Other" is in the file. Left out: Main.');
+    final book = await module.export(data, ExportFormat.xlsx, context);
+    expect(book!.notice, isNull, reason: 'nothing is left out');
+    expect(readXlsx(book.bytes).map((sheet) => sheet.name), ['Main', 'Other']);
   });
 
   test('formulas over the limit: no CSV and no picture, with the reason', () async {

@@ -19,6 +19,7 @@ import 'package:noted/src/import/convert.dart' show runInIsolate;
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_sheet/noted_box_sheet.dart' show SheetCodec;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -327,6 +328,29 @@ void main() {
       final w = await withBox(t, _NoticeModule());
       expect(await export(t, w, 'n', 'xlsx'), allOf(startsWith('Exported '), endsWith('.xlsx. One sheet left out.')));
       expect(await export(t, w, 'n', 'jpeg'), endsWith('.jpg. One sheet left out.'));
+      await w.close(t);
+    });
+
+    testWidgets('comes from a Sheet box whose CSV leaves a sheet out', (t) async {
+      final w = await open(t);
+      final data = const SheetCodec().decode({
+        'v': 1,
+        'sheets': [
+          for (final name in ['Costs', 'Notes'])
+            {
+              'id': name,
+              'name': name,
+              'rows': [
+                [name],
+              ],
+            },
+        ],
+      }, 1);
+      await insert(t, w, _box(const SheetCodec(), 's', data, const Bounds(100, 100, 400, 200)));
+      expect(
+        await export(t, w, 's', 'csv'),
+        allOf(startsWith('Exported '), endsWith('.csv. Only "Costs" is in the file. Left out: Notes.')),
+      );
       await w.close(t);
     });
 

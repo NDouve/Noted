@@ -2,8 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:typed_data';
-
 import 'package:flutter/widgets.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -17,13 +15,6 @@ import 'sheet_tools.dart';
 
 /// The size of a new Sheet box, in page units.
 const Size newSheetBoxSize = Size(640, 360);
-
-/// The Excel workbook format.
-// after merge: ExportFormat.xlsx
-const ExportFormat sheetXlsxFormat = ExportFormat('xlsx', 'Excel workbook (.xlsx)', 'xlsx');
-
-// after merge: ExportedFile('', bytes, notice: notice)
-ExportedFile _exported(Uint8List bytes, String? notice) => ExportedFile('', bytes);
 
 /// The Sheet box module (`noted.sheet`): a narrow spreadsheet. On by default
 /// and switchable, like drawing.
@@ -110,7 +101,7 @@ final class SheetModule extends BoxModule<SheetData> {
       SheetBoxView(module: this, box: box, editable: false);
 
   @override
-  List<ExportFormat> exportFormats(SheetData data) => const [ExportFormat.png, ExportFormat.csv, sheetXlsxFormat];
+  List<ExportFormat> exportFormats(SheetData data) => const [ExportFormat.png, ExportFormat.csv, ExportFormat.xlsx];
 
   /// PNG: the part of the shown sheet that fits the box. CSV: that sheet. xlsx:
   /// the whole box.
@@ -122,14 +113,14 @@ final class SheetModule extends BoxModule<SheetData> {
         throw const ExportRefused('The formulas take too many calculations, so there is no image.');
       }
       final bytes = await context.renderView();
-      return bytes == null ? null : _exported(bytes, null);
+      return bytes == null ? null : ExportedFile('', bytes);
     }
-    if (format != ExportFormat.csv && format != sheetXlsxFormat) return null;
+    if (format != ExportFormat.csv && format != ExportFormat.xlsx) return null;
     final results = await _calculate(data);
     final made = format == ExportFormat.csv ? sheetToCsv(data, sheet, results) : sheetToXlsx(data, results);
     final bytes = made.bytes;
     if (bytes == null) throw ExportRefused(made.notice ?? "This box can't be exported.");
-    return _exported(bytes, made.notice);
+    return ExportedFile('', bytes, notice: made.notice);
   }
 
   // All results, or null over the limit; other work runs between the slices.

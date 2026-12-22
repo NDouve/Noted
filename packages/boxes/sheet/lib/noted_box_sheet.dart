@@ -6,5 +6,5 @@
 library;
 
 export 'sheet_model.dart';
-export 'src/ui/sheet_module.dart' show SheetModule, newSheetBoxSize, sheetXlsxFormat;
+export 'src/ui/sheet_module.dart' show SheetModule, newSheetBoxSize;
 export 'src/ui/sheet_tools.dart' show SheetCommandIds, SheetTool, insertSheetBox;

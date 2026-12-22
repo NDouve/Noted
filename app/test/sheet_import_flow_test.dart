@@ -3,9 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // "As a sheet" in the import: when it is offered, the delimiter question, the
-// box it makes, the report dialog, and the notice after an export. Until the
-// app has the Sheet module, a stand-in takes its place
-// (support/fake_sheet_module.dart).
+// box it makes and what its grid shows, and the report dialog.
 
 import 'dart:async';
 import 'dart:convert';
@@ -24,7 +22,6 @@ import 'package:noted_box_sheet/sheet_model.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' hide foldText;
 
-import 'support/fake_sheet_module.dart';
 import 'support/sheet_import.dart';
 import 'support/shell_world.dart';
 
@@ -157,9 +154,8 @@ void main() {
       importPicker = pickImportSources;
     });
 
-    Future<ShellWorld> open(WidgetTester t, {bool sheet = true}) async {
+    Future<ShellWorld> open(WidgetTester t) async {
       final w = await ShellWorld.open(t, size: const Size(1440, 900));
-      if (sheet) registerSheet(w.nb.current!.modules);
       sub = w.nb.attachmentNotices.listen(notices.add);
       addTearDown(sub.cancel);
       return w;
@@ -241,6 +237,35 @@ void main() {
       expect(dataIn(boxes(w).single).filled, 4);
       await w.close(t);
     });
+
+    for (final (name, bytes, cells) in [
+      ('a.csv', utf8.encode('name,cost\ntea,2.5\n'), ['A1, name', 'B2, 2.5']),
+      ('m.xlsx', sheetFixture('multi-sheet-1900.xlsx'), ['A1, Energy sample']),
+    ]) {
+      testWidgets('$name is shown in the grid, and one undo takes it back', (t) async {
+        final semantics = t.ensureSemantics();
+        final w = await open(t);
+        start(t, w, {name: bytes});
+        await choose(t, name);
+        await until(t, () => done() || report.evaluate().isNotEmpty);
+        await t.pumpAndSettle();
+        if (report.evaluate().isNotEmpty) {
+          await t.tap(find.byKey(const ValueKey('sheet-report-close')));
+          await t.pumpAndSettle();
+        }
+        for (final cell in cells) {
+          expect(find.semantics.byLabel(cell), findsOne, reason: cell);
+        }
+        final c = w.nb.current!;
+        expect(c.canUndo, isTrue);
+        c.undo();
+        await t.pump();
+        expect((boxes(w).length, c.canUndo), (0, false));
+        expect(find.semantics.byLabel(cells.first), findsNothing);
+        semantics.dispose();
+        await w.close(t);
+      });
+    }
 
     testWidgets('Use for all asks again for a CSV two delimiters fit, and uses the one chosen', (t) async {
       final w = await open(t);
