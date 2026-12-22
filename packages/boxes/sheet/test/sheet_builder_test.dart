@@ -154,6 +154,20 @@ void main() {
       expect(fill(limits, (builder, i) => builder.addCell(i, 0, TextValue('x' * 98)), most: 8).$2, isNull);
     });
 
+    test('the work of cells that are replaced, and of what a file showed', () {
+      const limits = SheetLimits(encodedBytes: 1000);
+      final text = TextValue('x' * 98);
+      // The box never has more than one of them: the count is what was read.
+      final (added, reason) = fill(limits, (builder, i) => builder.addCell(0, 0, text));
+      expect(reason, SheetRefusalReason.tooLarge);
+      expect(added, inInclusiveRange(9, 11));
+      final (shown, why) = fill(
+        limits,
+        (builder, i) => builder.addCell(i % 5, 0, const FormulaContent('=SIN(1)'), cached: TextValue('x' * 1000)),
+      );
+      expect((shown, why), (16, SheetRefusalReason.tooLarge));
+    });
+
     test('sheets, styles, text, formulas and places', () {
       expect(fill(const SheetLimits(sheets: 3), (builder, i) => builder.startSheet('s$i')), (
         2,
