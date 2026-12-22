@@ -5,6 +5,7 @@
 import 'json_value.dart';
 import 'plan_data.dart';
 import 'plan_geometry.dart';
+import 'plan_limits.dart';
 
 enum PlanLayer {
   /// Walls, openings, rooms and pins.
@@ -274,6 +275,85 @@ PlanSymbol? _symbol(Map<String, Object?> json, String id) {
 PlanPin? _pin(Map<String, Object?> json, String id) {
   final at = _point(json['at']), href = json['href'];
   return at == null || href is! String ? null : PlanPin._(json, id, at, href);
+}
+
+/// The tracing image: a picture under the drawing. It is no item and on no
+/// layer. Its [file] stays the JSON it is: this library knows no attachments.
+final class PlanImage {
+  PlanImage._(
+    this.json,
+    this.width,
+    this.height,
+    this.at,
+    this.metersPerPixel,
+    this.angle,
+    this.opacity, {
+    required this.isLocked,
+    required this.isVisible,
+  });
+
+  /// The opacity of a new one.
+  static const double newOpacity = 0.35;
+
+  /// Unmodifiable.
+  final Map<String, Object?> json;
+
+  /// The image file, as an image box writes it.
+  Map<String, Object?> get file => json['file']! as Map<String, Object?>;
+
+  /// The size of the picture in pixels.
+  final int width;
+  final int height;
+
+  /// Its top left corner.
+  final PlanPoint at;
+
+  final double metersPerPixel;
+
+  /// Counter-clockwise about [at], in degrees.
+  final double angle;
+
+  final double opacity;
+  final bool isLocked;
+  final bool isVisible;
+
+  /// The longer side, in meters.
+  double get longerSide => (width > height ? width : height) * metersPerPixel;
+
+  /// From the top left one clockwise, as the picture is seen.
+  late final List<PlanPoint> corners = () {
+    final across = directionOf(angle) * (width * metersPerPixel);
+    final down = directionOf(angle - 90) * (height * metersPerPixel);
+    return [at, at + across, at + across + down, at + down];
+  }();
+}
+
+/// Reads the tracing image; null when it can't be used.
+PlanImage? readImage(Object? json) {
+  if (json is! Map<String, Object?>) return null;
+  final file = json['file'];
+  if (file is! Map || file['name'] is! String || file['hash'] is! String || file['size'] is! int) return null;
+  final width = json['width'], height = json['height'];
+  const most = PlanLimits.imagePixels;
+  // Each side first: the product of two huge ones is any number.
+  if (width is! int || height is! int || width < 1 || height < 1 || width > most || height > most) return null;
+  if (width * height > most) return null;
+  final at = _point(json['at']), pixel = _number(json['metersPerPixel']);
+  final angle = _number(_or(json, 'angle', 0)), opacity = _number(_or(json, 'opacity', PlanImage.newOpacity));
+  final isLocked = _or(json, 'locked', false), isVisible = _or(json, 'visible', true);
+  if (at == null || pixel == null || pixel <= 0 || angle == null || opacity == null) return null;
+  if (opacity < 0 || opacity > 1 || isLocked is! bool || isVisible is! bool) return null;
+  return PlanImage._(
+    json,
+    width,
+    height,
+    at,
+    pixel,
+    angle % 360,
+    opacity,
+    isLocked: isLocked,
+    isVisible: isVisible,
+  );
 }
 
 Object? _or(Map<String, Object?> json, String key, Object absent) => json.containsKey(key) ? json[key] : absent;

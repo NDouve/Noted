@@ -124,14 +124,21 @@ final class PlanData {
   /// The joints, rooms and problems, worked out once.
   late final PlanAnalysis analysis = PlanAnalysis(this, _walls);
 
-  /// The bytes of the encoded data. Throws for a number JSON can't write.
+  /// Whether there is a tracing image, one that can't be used too.
+  bool get hasImage => json.containsKey('image');
+
+  /// The tracing image; null when there is none, or none that can be used.
+  late final PlanImage? image = readImage(json['image']);
+
+  /// The bytes of the encoded data, without those of an embedded image file:
+  /// the host limits these. Throws for a number JSON can't write.
   late final int encodedBytes = () {
     var bytes = 1 + json.length;
     json.forEach((key, value) {
       bytes += jsonBytes(key) + 1;
       final items = PlanList.values.asNameMap()[key];
       if (items == null) {
-        bytes += jsonBytes(value);
+        bytes += jsonBytes(key == 'image' ? _withoutFileData(value) : value);
         return;
       }
       final list = _lists[items]!;
@@ -144,22 +151,37 @@ final class PlanData {
     return bytes;
   }();
 
+  static Object? _withoutFileData(Object? image) => switch (image) {
+    final Map<String, Object?> map when map['file'] is Map<String, Object?> => switch (map['file']) {
+      final Map<String, Object?> file when file['data'] is String => changedJson(map, {
+        'file': changedJson(file, const {'data': null}),
+      }),
+      _ => image,
+    },
+    _ => image,
+  };
+
   /// How many items hold a number JSON can't write, usable ones too: it can be
   /// under a key this version doesn't know. `PlanCommands.removeUnwritable`
   /// takes them out.
   late final int unwritableCount = [for (final items in _lists.values) ...items.where((item) => !item.isWritable)]
       .length;
 
-  /// Whether the plan itself, outside its items, holds such a number. Nothing
-  /// can take that out.
+  /// Whether the tracing image holds none, one that can't be used too.
+  /// `PlanCommands.removeUnwritable` takes it out else.
+  late final bool isImageWritable = isJsonWritable(json['image']);
+
+  /// Whether the plan itself, outside its items and its image, holds such a
+  /// number. Nothing can take that out.
   late final bool hasUnwritableField = json.entries.any(
-    (field) => !PlanList.values.asNameMap().containsKey(field.key) && !isJsonWritable(field.value),
+    (field) =>
+        field.key != 'image' && !PlanList.values.asNameMap().containsKey(field.key) && !isJsonWritable(field.value),
   );
 
   /// Whether the plan can be saved. One that can't takes no edit.
-  bool get isWritable => unwritableCount == 0 && !hasUnwritableField;
+  bool get isWritable => unwritableCount == 0 && isImageWritable && !hasUnwritableField;
 
-  /// This plan without the items JSON can't write. It is read again: an item
+  /// This plan without the items, and the image, JSON can't write. It is read again: an item
   /// that repeated the id of one that is gone is usable now.
   PlanData withoutUnwritable() => PlanData._read(
     Map.unmodifiable(
@@ -173,8 +195,18 @@ final class PlanData {
               [] => null,
               final kept => List<Object?>.unmodifiable(kept),
             },
+        if (!isImageWritable) 'image': null,
       }),
     ),
+  );
+
+  /// This plan with the file of its tracing [image] kept another way: under the
+  /// name [file] in the page's folder, or as [data], its bytes in base64.
+  /// Nothing else changes, whatever is locked.
+  PlanData withImageFile({String? file, String? data}) => change(
+    keys: {
+      'image': freezeJson(changedJson(image!.json, {'file': changedJson(image!.file, {'file': file, 'data': data})})),
+    },
   );
 
   /// This plan with other [lists] and other top-level [keys], a null taking a

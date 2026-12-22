@@ -418,6 +418,13 @@ void main() {
         'setScale': () => c.setScale(at, to, 1),
         // The image's scale would be too large a number.
         'setScale far': () => c.setScale(const PlanPoint(0, 0), const PlanPoint(1, 0), 10),
+        'placeImage': () =>
+            c.placeImage(tracing()['file']! as Map<String, Object?>, width: 4, height: 3, at: at, metersPerPixel: 1),
+        'replaceImage': () => c.replaceImage(tracing()['file']! as Map<String, Object?>, width: 4, height: 3),
+        'changeImage': () => c.changeImage(at: at),
+        'showImage': () => c.showImage(opacity: 0.5),
+        'scaleImage': () => c.scaleImage(at, to, 10),
+        'removeImage': c.removeImage,
       };
     }
 
@@ -435,10 +442,7 @@ void main() {
     }, 1);
 
     final image = {
-      'image': {
-        'at': [0, 0],
-        'metersPerPixel': 1e308,
-      },
+      'image': tracing(more: {'width': 1, 'height': 1, 'at': [0, 0], 'metersPerPixel': 1e308}),
     };
 
     test('stops every edit until its items are removed, in one step', () {
@@ -483,6 +487,8 @@ void main() {
         plan(walls: [far]),
         plan(walls: [far, 5], more: image),
         plan(more: {'later': huge}),
+        plan(more: {'image': tracing()}),
+        plan(walls: [far], more: {'image': tracing(more: {'later': huge})}),
       ]) {
         final all = {...commandsOn(data), 'removeUnwritable': edit(data).removeUnwritable};
         all.forEach((name, run) {
@@ -548,9 +554,6 @@ void main() {
     test('outside the items is never dropped', () {
       for (final more in <Map<String, Object?>>[
         {'later': huge},
-        {
-          'image': {'metersPerPixel': huge},
-        },
         {
           'display': {'decimals': huge},
         },

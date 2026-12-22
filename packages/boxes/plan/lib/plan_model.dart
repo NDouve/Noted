@@ -11,7 +11,7 @@ export 'src/model/plan_commands.dart';
 export 'src/model/plan_data.dart' hide changedJson;
 export 'src/model/plan_edit.dart';
 export 'src/model/plan_geometry.dart' show PlanPoint;
-export 'src/model/plan_items.dart' hide readItem;
+export 'src/model/plan_items.dart' hide readImage, readItem;
 export 'src/model/plan_limits.dart' show PlanLimits, PlanRefusalReason;
 export 'src/model/plan_snap.dart';
 export 'src/model/plan_snapshot.dart' show snapshotBytes;

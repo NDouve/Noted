@@ -86,6 +86,20 @@ Map<String, Object?> pin(String id, num x, num y) => {
   'href': pageLink,
 };
 
+/// The hash of no file there is.
+final String noHash = 'ab' * 32;
+
+/// A picture of 400 by 300 pixels, 4 by 3 meters, with its top left corner at
+/// (0, 3): under [rectangle] of (0, 0, 4, 3).
+Map<String, Object?> tracing({Map<String, Object?> file = const {}, Map<String, Object?> more = const {}}) => {
+  'file': {'name': 'scan.png', 'size': 1234, 'hash': noHash, 'file': '$noHash.png', ...file},
+  'width': 400,
+  'height': 300,
+  'at': [0, 3],
+  'metersPerPixel': 0.01,
+  ...more,
+};
+
 /// Four walls around a rectangle: `s`, `e`, `n`, `w`, each id after [prefix].
 List<Map<String, Object?>> rectangle(num x, num y, num width, num height, {String prefix = ''}) => [
   wall('${prefix}s', x, y, x + width, y),

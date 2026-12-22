@@ -536,12 +536,7 @@ void main() {
     test('goes for every coordinate, offset, width, size and the image, about the first point', () {
       final data = decoded({
         ...house().json,
-        'image': {
-          'at': [2, 2],
-          'metersPerPixel': 0.01,
-          'angle': 5,
-          'x': 1,
-        },
+        'image': tracing(more: {'at': [2, 2], 'angle': 5, 'x': 1}),
       });
       final after = changed(data, edit(data).setScale(const PlanPoint(1, 0), const PlanPoint(1, 2), 4)).data;
       expect(after.scaled, isTrue);
@@ -554,10 +549,12 @@ void main() {
       });
       expect(jsonOf(after, 'p')['at'], [1, 2]);
       expect(after.json['image'], {
+        ...tracing(),
         'at': [3, 4],
         'metersPerPixel': 0.02,
         'angle': 5,
         'x': 1,
+        'locked': true,
       });
       expect(after.analysis.faceOfRoom['r']!.area, near(48));
     });
@@ -600,7 +597,8 @@ void main() {
           'image': {'at': 'x'},
         },
       );
-      expectRefused(image, PlanRefusalReason.unusableItem, scale);
+      expectRefused(image, PlanRefusalReason.unreadableImage, scale);
+      expect((scale(edit(image)) as PlanRefused).message, contains('Remove it first'));
     });
 
     test('keeps openings at their wall\'s end, at a joint and at each other', () {

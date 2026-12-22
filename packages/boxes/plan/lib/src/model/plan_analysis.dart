@@ -28,6 +28,16 @@ enum PlanProblemKind {
 
   /// Two names are for one room.
   roomsShareFace,
+
+  /// This version can't use the tracing image.
+  unreadableImage,
+
+  /// A corner of the tracing image is out of bounds.
+  imageOutOfBounds,
+  imageTooSmall;
+
+  /// Whether it is about the tracing image, which is no item.
+  bool get isOfImage => index >= unreadableImage.index;
 }
 
 /// Something that needs repair, by its kind and the items in it.
@@ -35,6 +45,8 @@ final class PlanProblem {
   const PlanProblem._(this.kind, this._id, [this._other]) : place = null;
 
   const PlanProblem._at(PlanPlace this.place) : kind = PlanProblemKind.unusableItem, _id = '', _other = null;
+
+  const PlanProblem._ofImage(this.kind) : place = null, _id = '', _other = null;
 
   /// A problem two items share, whichever comes first in the plan.
   factory PlanProblem._pair(PlanProblemKind kind, String one, String two) =>
@@ -48,8 +60,8 @@ final class PlanProblem {
   final String _id;
   final String? _other;
 
-  /// The items, empty for one this version can't use.
-  List<String> get ids => place != null ? const [] : [_id, ?_other];
+  /// The items, empty for one this version can't use and for the image.
+  List<String> get ids => place != null || kind.isOfImage ? const [] : [_id, ?_other];
 
   @override
   bool operator ==(Object other) =>
@@ -59,7 +71,7 @@ final class PlanProblem {
   int get hashCode => Object.hash(kind, _id, _other, place);
 
   @override
-  String toString() => '${kind.name} ${place ?? ids.join(' ')}';
+  String toString() => [kind.name, if (!kind.isOfImage) place ?? ids.join(' ')].join(' ');
 }
 
 /// What a plan's data comes to: its closed rooms, which name is on which, and
@@ -119,11 +131,13 @@ final class PlanAnalysis {
 
   late final Set<PlanProblem> problemSet = problems.toSet();
 
-  /// How many items need repair.
+  /// How many items need repair, the tracing image as one.
   late final int repairCount = <Object>{
     for (final problem in problems)
       ...switch (problem) {
         PlanProblem(:final place?) => [place],
+        // No item has an empty id.
+        PlanProblem(:final kind) when kind.isOfImage => const [''],
         // The wall that meets the opening's wall isn't at fault.
         PlanProblem(kind: PlanProblemKind.jointInOpening) => [problem.ids.first],
         _ => problem.ids,
@@ -158,6 +172,16 @@ final class PlanAnalysis {
       for (final pin in _data.pins) (pin.id, [pin.at]),
     ]) {
       if (points.any(isPointOutOfBounds)) yield PlanProblem._(PlanProblemKind.outOfBounds, id);
+    }
+    if (!_data.hasImage) return;
+    final image = _data.image;
+    if (image == null) {
+      yield const PlanProblem._ofImage(PlanProblemKind.unreadableImage);
+      return;
+    }
+    if (image.corners.any(isPointOutOfBounds)) yield const PlanProblem._ofImage(PlanProblemKind.imageOutOfBounds);
+    if (image.longerSide < PlanLimits.imageLength - 1e-9) {
+      yield const PlanProblem._ofImage(PlanProblemKind.imageTooSmall);
     }
   }
 

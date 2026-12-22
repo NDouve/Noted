@@ -43,7 +43,7 @@ List<PlanStatus> partsThatFit(List<PlanStatus> parts, bool Function(List<PlanSta
 /// What the status line says. It begins with [tool] unless that is Select: the
 /// toolbar of a phone doesn't show every tool.
 List<PlanStatus> planStatus(PlanData data, {required bool showsAreas, required int hiddenLabels, String? tool}) {
-  final analysis = data.analysis, unwritable = data.unwritableCount;
+  final analysis = data.analysis;
   return [
     if (tool != null) (text: tool, kind: PlanStatusKind.tool),
     (
@@ -56,7 +56,8 @@ List<PlanStatus> planStatus(PlanData data, {required bool showsAreas, required i
     ),
     if (!analysis.isChecked) (text: 'Too large to check', kind: PlanStatusKind.problem),
     if (data.hasUnwritableField) (text: 'This plan can\'t be saved', kind: PlanStatusKind.problem),
-    if (unwritable > 0) (text: '${_items(unwritable)} can\'t be saved', kind: PlanStatusKind.problem),
+    if (data.unwritableCount > 0 || !data.isImageWritable)
+      (text: '${unwritableText(data).$1} can\'t be saved', kind: PlanStatusKind.problem),
     if (analysis.repairCount case final count when count > 0)
       (text: repairText(count), kind: PlanStatusKind.repair),
     if (hiddenLabels > 0) (text: '${_count(hiddenLabels, 'label')} hidden', kind: PlanStatusKind.fact),
@@ -190,6 +191,10 @@ String problemText(PlanProblemKind kind) => switch (kind) {
   PlanProblemKind.openingsOverlap => 'This overlaps another door or window. Move it, or make it narrower.',
   PlanProblemKind.jointInOpening => 'Another wall meets this door or window. Move it along its wall.',
   PlanProblemKind.roomsShareFace => 'This room has two names. Delete one of them.',
+  PlanProblemKind.unreadableImage => 'The tracing image can\'t be read. It is kept as it is until you remove it.',
+  PlanProblemKind.imageOutOfBounds =>
+    'The tracing image is too far from the middle of the plan. Move it, or remove it.',
+  PlanProblemKind.imageTooSmall => 'The tracing image is too small. Scale it, or remove it.',
 };
 
 /// What is wrong with the item with [id].

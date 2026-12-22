@@ -57,9 +57,7 @@ final class PlanRefused extends PlanOutcome {
       isUnchecked = false,
       _message = data.hasUnwritableField
           ? 'This plan holds a number outside its items that can\'t be saved, so the plan can\'t be changed.'
-          : data.unwritableCount == 1
-          ? '1 item in this plan can\'t be saved. Remove it first.'
-          : '${groupedCount(data.unwritableCount)} items in this plan can\'t be saved. Remove them first.';
+          : '${unwritableText(data).$1} in this plan can\'t be saved. Remove ${unwritableText(data).$2} first.';
 
   final String? _message;
 
@@ -77,6 +75,15 @@ final class PlanRefused extends PlanOutcome {
           : refusalMessage(reason));
 }
 
+/// What of [data] can't be saved and can be removed, to begin a sentence with,
+/// and `it` or `them`.
+(String, String) unwritableText(PlanData data) {
+  final count = data.unwritableCount;
+  final items = '${groupedCount(count)} ${count == 1 ? 'item' : 'items'}';
+  if (data.isImageWritable) return (items, count == 1 ? 'it' : 'them');
+  return count == 0 ? ('The tracing image', 'it') : ('$items and the tracing image', 'them');
+}
+
 /// How a mirror flips a selection.
 enum PlanFlip { leftToRight, topToBottom }
 
@@ -92,8 +99,8 @@ final class _Refusal implements Exception {
 ///
 /// An edit builds its result, then compares it with [data]: it may not go over
 /// a cap or have a problem [data] didn't have. A plan that is unchecked takes
-/// only what can't add a problem: [delete], [setLayer], [setUnits] and
-/// [setDisplay]. One that can't be saved takes [removeUnwritable] only.
+/// only what can't add a problem: [delete], [setLayer], [setUnits],
+/// [setDisplay], [removeImage] and how the image shows. One that can't be saved takes [removeUnwritable] only.
 /// Coordinates and lengths are in meters.
 final class PlanCommands {
   const PlanCommands(this.data, {String Function()? newId}) : _newId = newId ?? core.newId;
@@ -508,19 +515,17 @@ final class PlanCommands {
     );
   });
 
-  /// Removes every item that can't be saved, and nothing else: an opening of a
-  /// wall that goes stays, without a wall. It can't be undone. Locks and caps
-  /// don't matter, since nothing else can change such a plan.
+  /// Removes every item, and an image, that can't be saved, and nothing else:
+  /// an opening of a wall that goes stays, without a wall. It can't be undone.
+  /// Locks and caps don't matter, since nothing else can change such a plan.
   PlanOutcome removeUnwritable() {
-    final count = data.unwritableCount;
     if (data.hasUnwritableField) return PlanRefused._unwritable(data);
-    if (count == 0) return const PlanUnchanged();
+    if (data.isWritable) return const PlanUnchanged();
+    final (what, them) = unwritableText(data);
     return PlanChanged(
       data.withoutUnwritable(),
       null,
-      note:
-          '${groupedCount(count)} ${count == 1 ? 'item' : 'items'} that couldn\'t be saved '
-          '${count == 1 ? 'was' : 'were'} removed. This can\'t be undone.',
+      note: '$what that couldn\'t be saved ${them == 'it' ? 'was' : 'were'} removed. This can\'t be undone.',
     );
   }
 
@@ -571,16 +576,14 @@ final class PlanCommands {
   PlanOutcome acceptScale() => _edit(() => _finish(data.change(keys: {'scaled': true})));
 
   /// Scales the whole plan about [first], so that [second] is [length] away.
-  /// Locks don't matter: this changes the unit, not the drawing.
+  /// Locks don't matter: this changes the unit, not the drawing. The tracing
+  /// image goes with it, and is locked then.
   PlanOutcome setScale(PlanPoint first, PlanPoint second, double length) => _edit(() {
-    final distance = first.distanceTo(second);
-    if (!distance.isFinite) throw const _Refusal(PlanRefusalReason.outOfBounds);
-    if (distance <= joinDistance) throw const _Refusal(PlanRefusalReason.samePoint);
-    if (!(length > 0) || !length.isFinite) throw const _Refusal(PlanRefusalReason.invalidLength);
+    final factor = _factorOf(first, second, length), image = data.image;
     if (PlanList.values.any((list) => data.itemsOf(list).any((item) => item is UnusableItem))) {
       throw const _Refusal(PlanRefusalReason.unusableItem);
     }
-    final factor = length / distance;
+    if (data.hasImage && image == null) throw const _Refusal(PlanRefusalReason.unreadableImage);
     PlanPoint scaled(PlanPoint point) => first + (point - first) * factor;
 
     final graph = _graph;
@@ -608,12 +611,20 @@ final class PlanCommands {
         },
         keys: {
           'scaled': true,
-          if (data.json['image'] case final Map<String, Object?> image) 'image': _scaledImage(image, scaled, factor),
+          if (image != null) 'image': _scaledImage(image, scaled, factor),
         },
       ),
       place: scaled,
     );
   });
+
+  static double _factorOf(PlanPoint first, PlanPoint second, double length) {
+    final distance = first.distanceTo(second);
+    if (!distance.isFinite) throw const _Refusal(PlanRefusalReason.outOfBounds);
+    if (distance <= joinDistance) throw const _Refusal(PlanRefusalReason.samePoint);
+    if (!(length > 0) || !length.isFinite) throw const _Refusal(PlanRefusalReason.invalidLength);
+    return length / distance;
+  }
 
   /// Where each opening starts and ends on the walls of [after]. An end that
   /// was at the wall's end, a joint or another opening's end is there again:
@@ -660,17 +671,108 @@ final class PlanCommands {
     return intervals;
   }
 
-  /// The tracing image under the scaled plan. One that can't be read can't be
-  /// scaled with the rest.
-  Map<String, Object?> _scaledImage(Map<String, Object?> image, PointChange scaled, double factor) {
-    if (image case {'at': [final num x, final num y], 'metersPerPixel': final num pixel}
-        when x.isFinite && y.isFinite && pixel.isFinite && pixel > 0) {
-      return changedJson(image, {
-        'at': _pointJson(scaled(PlanPoint(x.toDouble(), y.toDouble()))),
-        'metersPerPixel': pixel * factor,
-      });
+  // The tracing image
+
+  /// Puts the picture in [file] under the plan, unlocked, with its top left
+  /// corner at [at]. Its [width] and [height] are in pixels.
+  PlanOutcome placeImage(
+    Map<String, Object?> file, {
+    required int width,
+    required int height,
+    required PlanPoint at,
+    required double metersPerPixel,
+  }) => _edit(() {
+    if (data.hasImage) throw const _Refusal(PlanRefusalReason.imageThere);
+    return _finishImage({
+      'file': file,
+      'width': width,
+      'height': height,
+      'at': _pointJson(at),
+      'metersPerPixel': _pixelJson(metersPerPixel),
+    });
+  });
+
+  /// Puts another picture in the place of the tracing image, as wide in meters
+  /// and as opaque. It shows, whether or not the old one did.
+  PlanOutcome replaceImage(Map<String, Object?> file, {required int width, required int height}) => _edit(() {
+    final image = _image();
+    return _finishImage(
+      changedJson(image.json, {
+        'file': file,
+        'width': width,
+        'height': height,
+        'metersPerPixel': _pixelJson(image.metersPerPixel * image.width / width),
+        'visible': null,
+      }),
+    );
+  });
+
+  /// Takes the tracing image away, also one that is locked or can't be used.
+  PlanOutcome removeImage() => _edit(
+    addsNothing: true,
+    () => data.hasImage ? _finish(data.change(keys: {'image': null})) : throw const _Refusal(PlanRefusalReason.noImage),
+  );
+
+  /// Moves or turns the tracing image, about its top left corner.
+  PlanOutcome changeImage({PlanPoint? at, double? angle}) => _edit(() {
+    final image = _image(), degrees = angle == null ? null : _angleJson(angle);
+    return _finishImage(
+      changedJson(image.json, {
+        if (at != null && at.normalized != image.at) 'at': _pointJson(at),
+        if (degrees != null && degrees != image.angle) 'angle': degrees == 0 ? null : degrees,
+      }),
+    );
+  });
+
+  /// How the tracing image shows, and whether it can change. Null leaves one as
+  /// it is.
+  PlanOutcome showImage({double? opacity, bool? visible, bool? locked}) => _edit(addsNothing: true, () {
+    final image = _image(evenLocked: true);
+    if (opacity != null && !(opacity >= PlanLimits.imageOpacity && opacity <= 1)) {
+      throw const _Refusal(PlanRefusalReason.invalidOpacity);
     }
-    throw const _Refusal(PlanRefusalReason.unusableItem);
+    return _finishImage(
+      changedJson(image.json, {
+        if (opacity != null && normalize(opacity) != image.opacity)
+          'opacity': normalize(opacity) == PlanImage.newOpacity ? null : _numberJson(opacity),
+        if (visible != null && visible != image.isVisible) 'visible': visible ? null : false,
+        if (locked != null && locked != image.isLocked) 'locked': locked ? true : null,
+      }),
+    );
+  });
+
+  /// Scales the tracing image alone about [first], so that [second] is [length]
+  /// away, and locks it.
+  PlanOutcome scaleImage(PlanPoint first, PlanPoint second, double length) => _edit(() {
+    final image = _image(), factor = _factorOf(first, second, length);
+    return _finishImage(_scaledImage(image, (point) => first + (point - first) * factor, factor));
+  });
+
+  /// The tracing image, when it can change.
+  PlanImage _image({bool evenLocked = false}) {
+    final image = data.image;
+    if (image == null) {
+      throw _Refusal(data.hasImage ? PlanRefusalReason.unreadableImage : PlanRefusalReason.noImage);
+    }
+    return image.isLocked && !evenLocked ? throw const _Refusal(PlanRefusalReason.imageLocked) : image;
+  }
+
+  PlanOutcome _finishImage(Map<String, Object?> json) {
+    final image = freezeJson(json);
+    if (readImage(image) == null) throw StateError('An edit made an image no plan can use.');
+    return _finish(data.change(keys: {'image': image}));
+  }
+
+  Map<String, Object?> _scaledImage(PlanImage image, PointChange scaled, double factor) => changedJson(image.json, {
+    'at': _pointJson(scaled(image.at)),
+    'metersPerPixel': _pixelJson(image.metersPerPixel * factor),
+    'locked': true,
+  });
+
+  // Not rounded: a step is much of a pixel, and there are thousands of them.
+  static num _pixelJson(double meters) {
+    if (!meters.isFinite) throw const _Refusal(PlanRefusalReason.unwritable);
+    return meters > 0 ? jsonNumber(meters) : throw const _Refusal(PlanRefusalReason.imageTooSmall);
   }
 
   // The parts of an edit
@@ -868,6 +970,9 @@ final class PlanCommands {
     PlanProblemKind.openingsOverlap => PlanRefusalReason.openingsOverlap,
     PlanProblemKind.jointInOpening => PlanRefusalReason.jointInOpening,
     PlanProblemKind.roomsShareFace => PlanRefusalReason.faceTaken,
+    PlanProblemKind.unreadableImage => PlanRefusalReason.unreadableImage,
+    PlanProblemKind.imageOutOfBounds => PlanRefusalReason.outOfBounds,
+    PlanProblemKind.imageTooSmall => PlanRefusalReason.imageTooSmall,
   };
 
   // Values as the data holds them

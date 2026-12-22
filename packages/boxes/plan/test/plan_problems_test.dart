@@ -108,6 +108,20 @@ void main() {
           (c) => c.assignRoom('q', const PlanPoint(0.5, 0.5)),
           PlanRefusalReason.faceTaken,
         ),
+        (
+          'imageOutOfBounds',
+          () => planOf(more: {'image': tracing(more: {'at': [0, -99998]})}),
+          () => planOf(more: {'image': tracing()}),
+          (c) => c.changeImage(at: const PlanPoint(0, -99998)),
+          PlanRefusalReason.outOfBounds,
+        ),
+        (
+          'imageTooSmall',
+          () => planOf(more: {'image': tracing(more: {'metersPerPixel': 0.00001})}),
+          () => planOf(more: {'image': tracing()}),
+          (c) => c.scaleImage(const PlanPoint(0, 0), const PlanPoint(1, 0), 0.001),
+          PlanRefusalReason.imageTooSmall,
+        ),
       ];
   for (final (i, (problem, broken, whole, make, reason)) in cases.indexed) {
     test('$problem ($i): shown, no bar to other edits, and no edit makes it', () {
@@ -125,10 +139,11 @@ void main() {
     });
   }
 
-  test('every kind of problem is here or with the unusable items', () {
+  test('every kind of problem is here, or with the unusable items or the tracing image', () {
     expect({
       for (final (problem, _, _, _, _) in cases) problem.split(' ').first,
       'unusableItem',
+      'unreadableImage',
     }, PlanProblemKind.values.map((kind) => kind.name).toSet());
   });
 

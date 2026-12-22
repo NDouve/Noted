@@ -302,12 +302,11 @@ final class ActivePlan extends ChangeNotifier {
   }
 
   void _offerRemoval() {
-    final count = data.unwritableCount;
-    _offer = count == 0 || data.hasUnwritableField
+    final (what, them) = unwritableText(data);
+    _offer = data.isWritable || data.hasUnwritableField
         ? null
         : PlanNotice(
-            '${countOf(count, 'item')} can\'t be saved, so this plan can\'t be changed. '
-            'Removing ${count == 1 ? 'it' : 'them'} can\'t be undone.',
+            '$what can\'t be saved, so this plan can\'t be changed. Removing $them can\'t be undone.',
             isProblem: true,
             actionLabel: 'Remove',
             action: removeUnwritable,

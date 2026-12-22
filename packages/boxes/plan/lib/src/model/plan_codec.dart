@@ -46,6 +46,18 @@ final class PlanCodec extends BoxCodec<PlanData> {
   @override
   String snapshotText(PlanData data) => planSnapshot(data);
 
+  /// The tracing image's folder file, also of an image this version can't use:
+  /// what the page needs is copied and moved with it.
+  @override
+  List<String> folderFiles(PlanData data) => switch (data.json['image']) {
+    {'file': {'file': final String file}} when file.isNotEmpty => [file],
+    _ => const [],
+  };
+
+  /// Reads and writes the page's assets folder.
+  @override
+  Set<BoxPermission> get permissions => {const BoxPermission('attachments')};
+
   @override
   AiExposure aiExposure(PlanData data) => AiText(planSnapshot(data));
 }

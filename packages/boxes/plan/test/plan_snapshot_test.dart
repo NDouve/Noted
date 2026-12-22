@@ -72,7 +72,7 @@ Items that need repair: 3''');
     expect(codec.snapshotText(data), startsWith('Floor plan\nUnits: imperial. Unscaled.\nWalls:\n- 1: 13.12\n'));
   });
 
-  test('has no id, address or coordinate, and no word of the image', () {
+  test('has no id, address or coordinate, and no name of the image', () {
     final data = planOf(
       walls: [wall('wall-id', 11.111, 45.6, 33.333, 45.6)],
       openings: [door('opening-id', 'wall-id', 7.777, 1)],
@@ -82,17 +82,26 @@ Items that need repair: 3''');
       symbols: [symbol('symbol-id', 'bed', 'furniture', 66.666, 77.123)],
       pins: [pin('pin-id', 88.888, 99.999)],
       more: {
-        'image': {'name': 'secret.png'},
+        'image': tracing(file: {'name': 'secret.png'}, more: {'at': [22.123, 33.456]}),
         'later': 'unknown',
       },
     );
     final text = codec.snapshotText(data);
     for (final secret in [
-      '-id', 'noted:', '0123456789abcdef', 'secret', 'unknown', //
+      '-id', 'noted:', '0123456789abcdef', 'secret', 'unknown', 'png', 'abab', '22.1', '33.4', //
       '11.1', '45.6', '33.3', '7.7', '44.4', '55.5', '66.6', '77.1', '88.8', '99.9',
     ]) {
       expect(text, isNot(contains(secret)));
     }
+  });
+
+  test('the image is said to be there, and hidden or locked', () {
+    String lineOf(Map<String, Object?> image) => codec.snapshotText(planOf(more: {'image': image})).split('\n')[2];
+    expect(lineOf(tracing()), 'Tracing image');
+    expect(lineOf(tracing(more: {'locked': true})), 'Tracing image: locked');
+    expect(lineOf(tracing(more: {'locked': true, 'visible': false})), 'Tracing image: hidden, locked');
+    final unreadable = codec.snapshotText(planOf(more: {'image': <String, Object?>{}}));
+    expect(unreadable, endsWith('Tracing image\nItems that need repair: 1'));
   });
 
   test('a huge wall has a text in every unit and display', () {

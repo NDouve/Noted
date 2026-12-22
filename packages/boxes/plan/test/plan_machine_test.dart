@@ -985,9 +985,15 @@ void main() {
       expect(rig.plan.notice!.text, contains('was removed. This can\'t be undone.'));
 
       // A field that can't be saved isn't an item to remove.
-      final other = rigOf(',"image":{"at":[0,0],"metersPerPixel":1e999}');
+      final other = rigOf(',"later":1e999');
       expect(other.data.hasUnwritableField, isTrue);
       expect(other.plan.notice, isNull);
+
+      // The image is taken out with the items.
+      final both = rigOf(',"image":{"at":[0,0],"metersPerPixel":1e999}');
+      expect(both.plan.notice!.text, startsWith('1 item and the tracing image can\'t be saved'));
+      both.plan.notice!.action!();
+      expect((both.saved.hasImage, both.saved.walls.length, both.canvas.canUndo), (false, 0, false));
     });
   });
 

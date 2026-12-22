@@ -51,9 +51,17 @@ int jsonHash(Object? value) => switch (value) {
   _ => value.hashCode,
 };
 
+/// How many bytes were encoded only to count them, for the tests that count
+/// work.
+int debugJsonEncoded = 0;
+
 /// The UTF-8 bytes of [value] as JSON. Throws a [JsonUnsupportedObjectError]
 /// for a number JSON can't write.
-int jsonBytes(Object? value) => utf8Bytes(jsonEncode(value));
+int jsonBytes(Object? value) {
+  final bytes = utf8Bytes(jsonEncode(value));
+  debugJsonEncoded += bytes;
+  return bytes;
+}
 
 /// Whether JSON can write every number in [value].
 bool isJsonWritable(Object? value) => switch (value) {

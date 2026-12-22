@@ -11,7 +11,7 @@ import 'plan_limits.dart';
 const int snapshotBytes = 16 * 1024;
 
 /// The plan as plain text, the same for the same plan. It has no ids,
-/// coordinates or pin addresses: a reader may not be allowed to know what a
+/// coordinates, image name or pin addresses: a reader may not be allowed to know what a
 /// pin points at (0253).
 String planSnapshot(PlanData data) {
   final text = _Snapshot();
@@ -69,6 +69,10 @@ String planSnapshot(PlanData data) {
     final state = data.layer(layer);
     if (state.visible && !state.locked) continue;
     text.line('Layer ${layer.name}: ${[if (!state.visible) 'hidden', if (state.locked) 'locked'].join(', ')}');
+  }
+  if (data.hasImage) {
+    final states = [if (data.image?.isVisible == false) 'hidden', if (data.image?.isLocked ?? false) 'locked'];
+    text.line(['Tracing image', if (states.isNotEmpty) states.join(', ')].join(': '));
   }
   if (data.pins.isNotEmpty) text.line('Pins: ${data.pins.length}');
   if (analysis.repairCount > 0) text.line('Items that need repair: ${analysis.repairCount}');

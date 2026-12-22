@@ -33,6 +33,15 @@ abstract final class PlanLimits {
 
   static const int decimals = 4;
 
+  /// The most pixels of a tracing image.
+  static const int imagePixels = 100 * 1000 * 1000;
+
+  /// The shortest a tracing image's longer side may be, in meters.
+  static const double imageLength = 0.01;
+
+  /// The least opacity a tracing image can be given.
+  static const double imageOpacity = 0.1;
+
   static int of(PlanList list) => switch (list) {
     PlanList.walls => walls,
     PlanList.openings => openings,
@@ -115,6 +124,16 @@ enum PlanRefusalReason {
 
   /// An item with the same id would take the deleted one's place.
   repeatedId,
+
+  /// The plan has a tracing image.
+  imageThere,
+  noImage,
+
+  /// This version can't use the tracing image.
+  unreadableImage,
+  imageLocked,
+  imageTooSmall,
+  invalidOpacity,
 }
 
 /// The notice for [reason], naming the limit.
@@ -152,4 +171,11 @@ String refusalMessage(PlanRefusalReason reason) => switch (reason) {
   PlanRefusalReason.notFound => 'The item isn\'t in the plan any more.',
   PlanRefusalReason.unusableItem => 'An item needs repair. Delete it first.',
   PlanRefusalReason.repeatedId => 'Another item has the same id. Delete that one, which needs repair, first.',
+  PlanRefusalReason.imageThere => 'A plan has one tracing image. Replace it, or remove it first.',
+  PlanRefusalReason.noImage => 'The plan has no tracing image any more.',
+  PlanRefusalReason.unreadableImage => 'The tracing image can\'t be read. Remove it first.',
+  PlanRefusalReason.imageLocked => 'The tracing image is locked.',
+  PlanRefusalReason.imageTooSmall => 'The tracing image would be too small.',
+  PlanRefusalReason.invalidOpacity =>
+    'Type an opacity from ${(PlanLimits.imageOpacity * 100).round()} to 100 %.',
 };
