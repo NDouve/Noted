@@ -219,7 +219,8 @@ void main() {
     });
 
     testWidgets('that is entered and left writes nothing', (t) async {
-      final w = await _open(t, select: ['s']);
+      // More exact than the fields show.
+      final w = await _open(t, data: planOf(walls: [wall('a', 0.1234, 0.1234, 4.1239, 1.4321)]), select: ['a']);
       for (final field in ['length', 'angle', 'x', 'y']) {
         await t.tap(find.byKey(planFieldKey(field)));
         await w.settle();
@@ -472,8 +473,10 @@ void main() {
       final w = await _open(t, select: ['s']);
       await _type(w, 'length', '7');
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      // As the focus manager does on a desktop.
+      FocusManager.instance.primaryFocus!.unfocus();
       await w.settle();
-      expect(w.c.canUndo, isFalse);
+      expect((w.c.canUndo, w.plan.text?.controller.text), (false, '7'));
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await w.settle();
       expect(_shown(w, 'length'), '7');

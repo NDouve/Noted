@@ -51,9 +51,9 @@ KeyEventResult planKey(ActivePlan plan, KeyEvent event) {
 
 /// A key while a control beside the drawing has the keyboard: a button of the
 /// details panel, the list, or the notice, but no text field. It does what it
-/// does on the drawing, which [toDrawing] gives the keyboard to for a tool. The
-/// canvas would delete the box, or undo behind the plan's back. Escape goes back
-/// to the drawing from the panel ([isInPanel]), and is the canvas's elsewhere.
+/// does on the drawing, which [toDrawing] gives the keyboard to for a tool; the
+/// canvas does nothing for it while a box is edited. Escape goes back to the
+/// drawing from the panel ([isInPanel]), and is the canvas's elsewhere.
 KeyEventResult planKeyBeside(
   ActivePlan plan,
   KeyEvent event, {

@@ -73,9 +73,10 @@ const Map<PlanTool, (String, IconData)> _tools = {
 };
 
 /// The module's commands (Box API 0.4). Each does what the plan that is edited
-/// has a method for, as the keys of the drawing and the details panel do. The
-/// drawing takes its own keys, so a command's shortcut is for when something
-/// else beside it has the keyboard; none works in a text field.
+/// has a method for, as the keys of the drawing and the details panel do. Those
+/// keys are taken there (`plan_keys.dart`): the canvas runs no command by its
+/// shortcut while a box is edited, so a key does nothing twice, and nothing in a
+/// text field. A shortcut here is for the tooltip and the list of shortcuts.
 List<Command> planCommands(PlanModule module, CommandHost host) {
   final canvas = host.controller, active = module.active;
   ActivePlan? target() {
