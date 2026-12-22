@@ -9,7 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_box_plan/src/ui/plan_hits.dart';
 import 'package:noted_box_plan/src/ui/plan_index.dart';
-import 'package:noted_box_plan/src/ui/plan_overlay.dart' show typedLengthUnit;
+import 'package:noted_box_plan/src/ui/plan_frame.dart' show PlanTexts;
+import 'package:noted_box_plan/src/ui/plan_overlay.dart';
 import 'package:noted_core/noted_core.dart' show BoxRecord, BoxSeal;
 
 import 'plan_rig.dart';
@@ -1030,8 +1031,10 @@ void main() {
         expect(rig.input.refused, isNull);
         rig.click(2, 1, kind: kind);
         expect(rig.input.refused, isNotNull);
-        rig.plan.setUnits(PlanUnits.imperial);
-        expect(rig.input.refused, isNull, reason: 'it was about the plan before');
+        final notice = rig.plan.notice;
+        rig.input.reset();
+        expect(rig.plan.notice, same(notice));
+        expect(rig.input.refused, isNull, reason: 'as after a change from outside');
         rig
           ..click(2, 1, kind: kind)
           ..plan.setTool(PlanTool.select);
@@ -1059,6 +1062,64 @@ void main() {
       for (final typed in ['3 m', '30c', '5\'', '6"', '5\u2019', '6\u2033', '2 FT']) {
         expect(typedLengthUnit(typed, metric), '', reason: typed);
       }
+    });
+
+    test('a selected item has no label when only the place under the handle is left', () {
+      final data = planOf(
+        symbols: [
+          {...symbol('t', 'table', 'furniture', 4, 5.7), 'size': [7.9, 0.5], 'label': 'Counter'},
+        ],
+      );
+      final rig = PlanRig(data);
+      expect(rig.plan.frame.labels, hasLength(1));
+      rig.plan.select(['t']);
+      expect(rig.input.handles()[PlanHandle.turn]!.dy, greaterThan(55), reason: 'there is no room above');
+      expect(rig.plan.frame.labels, isEmpty);
+      expect(rig.plan.frame.hiddenLabels, 1);
+    });
+
+    test('what the overlay draws', () {
+      void Function(Canvas) drawing(PlanRig rig) {
+        final texts = PlanTexts();
+        addTearDown(texts.dispose);
+        return (canvas) => PlanOverlayPainter(rig.plan, rig.plan.frame, texts).paint(canvas, const Size(800, 600));
+      }
+
+      PaintPattern inColor(Color color) => paints
+        ..something((_, args) => args.whereType<Paint>().any((paint) => paint.color.toARGB32() == color.toARGB32()));
+
+      // A wall that isn't there yet is hollow.
+      final wall = PlanRig(PlanData.empty())
+        ..plan.setTool(PlanTool.wall)
+        ..click(1, 1)
+        ..hover(5, 1);
+      final look = wall.plan.frame.look;
+      expect(
+        drawing(wall),
+        paints
+          ..path(color: look.accent.withValues(alpha: 0.15), style: PaintingStyle.fill)
+          ..path(color: look.accent, style: PaintingStyle.stroke, strokeWidth: 1.5),
+      );
+
+      // A refused door: the ghost while the notice says why, and no second
+      // reason beside it.
+      final finger = PlanRig(furnished)
+        ..plan.setTool(PlanTool.door)
+        ..click(2, 1, kind: _touch);
+      expect(finger.input.preview, isNull);
+      expect(drawing(finger), inColor(look.error));
+      finger.plan.closeNotice();
+      expect(drawing(finger), isNot(inColor(look.error)));
+      final mouse = PlanRig(furnished)
+        ..plan.setTool(PlanTool.door)
+        ..click(2, 1)
+        ..hover(2, 1);
+      expect((mouse.input.preview! as OpeningPreview).refusal, isNotNull);
+      expect(mouse.plan.notice, isNotNull);
+      expect(drawing(mouse), inColor(look.error));
+      expect(drawing(mouse), isNot(paints..paragraph()));
+      mouse.plan.closeNotice();
+      expect(drawing(mouse), paints..paragraph());
     });
 
     test('no label is under the handle that turns a selection', () {

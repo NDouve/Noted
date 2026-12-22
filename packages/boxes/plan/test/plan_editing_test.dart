@@ -460,21 +460,20 @@ void main() {
           ),
         );
         await w.settle();
-        final text = w.plan.text;
+        final text = w.plan.text!;
         for (final key in [LogicalKeyboardKey.escape, LogicalKeyboardKey.tab]) {
           expect(await t.sendKeyEvent(key), isFalse, reason: 'the platform gets it');
           await w.settle();
           expect(w.plan.text, same(text));
-          expect(text!.controller.text, 'kana');
+          expect(text.controller.text, 'kana');
           expect(w.c.focusViewId, w.id);
         }
         expect(w.saved, furnished);
-        t.testTextInput.updateEditingValue(
-          const TextEditingValue(
-            text: 'kana',
-            selection: TextSelection.collapsed(offset: 4),
-            composing: TextRange.collapsed(4),
-          ),
+        // Nothing is composed in an empty range.
+        text.controller.value = const TextEditingValue(
+          text: 'kana',
+          selection: TextSelection.collapsed(offset: 4),
+          composing: TextRange.collapsed(4),
         );
         await w.key(LogicalKeyboardKey.escape);
         expect(w.plan.text, isNull);
@@ -618,7 +617,10 @@ void main() {
 
     testWidgets('nothing of it is left when the page is taken away', (t) async {
       final w = await _open(t);
+      final canvas = FocusManager.instance.primaryFocus!.ancestors.firstWhere((node) => node.debugLabel == 'PageCanvas');
+      expect(canvas.skipTraversal, isTrue);
       await t.pumpWidget(const MaterialApp(home: Scaffold(body: TextField())));
+      expect(canvas.skipTraversal, isFalse);
       await t.tap(find.byType(TextField));
       await t.pump();
       await t.sendKeyEvent(LogicalKeyboardKey.delete);

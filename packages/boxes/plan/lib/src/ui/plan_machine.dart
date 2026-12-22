@@ -258,20 +258,14 @@ final class PlanMachine extends ChangeNotifier {
   // A line, a door or a window that was refused, and what the user was told.
   PlanPreview? _refused;
   PlanNotice? _refusedWith;
-  PlanScene? _refusedIn;
 
-  /// What was refused, for as long as the notice says why and the plan is as it
-  /// was.
-  PlanPreview? get refused =>
-      _refusedWith != null && identical(plan.notice, _refusedWith) && identical(plan.scene, _refusedIn)
-      ? _refused
-      : null;
+  /// What was refused, for as long as the notice says why.
+  PlanPreview? get refused => _refusedWith != null && identical(plan.notice, _refusedWith) ? _refused : null;
 
   void _showRefused(PlanPreview what) {
     if (plan.notice case final notice? when notice.isProblem) {
       _refused = what;
       _refusedWith = notice;
-      _refusedIn = plan.scene;
     }
   }
 
