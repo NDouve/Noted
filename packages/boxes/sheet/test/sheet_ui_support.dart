@@ -77,7 +77,9 @@ final class SheetWorld {
   final CountingCodec codec = CountingCodec();
   late final SheetModule module;
   late final CanvasController c;
-  late final String id;
+
+  /// The box the helpers are about; a test with two sets it to the other.
+  late String id;
   final GlobalKey<PageCanvasState> canvas = GlobalKey();
   String? clipboard;
 
@@ -85,6 +87,7 @@ final class SheetWorld {
     Size window = const Size(1400, 900),
     Brightness brightness = Brightness.light,
     bool field = true,
+    bool touch = false,
     ToolbarArrangement toolbar = contextualToolbarLayout,
   }) async {
     t.view.physicalSize = window;
@@ -93,7 +96,7 @@ final class SheetWorld {
     await t.pumpWidget(
       MaterialApp(
         debugShowCheckedModeBanner: false,
-        theme: notedThemeData(brightness),
+        theme: notedThemeData(brightness, touch: touch),
         home: Scaffold(
           body: Column(
             children: [
@@ -114,7 +117,9 @@ final class SheetWorld {
     await t.pump();
   }
 
-  SheetBoxViewState get state => t.state(find.byType(SheetBoxView));
+  Finder get _view => find.byWidgetPredicate((widget) => widget is SheetBoxView && widget.box.boxId == id);
+  Finder get grid => find.descendant(of: _view, matching: find.byKey(sheetGridKey));
+  SheetBoxViewState get state => t.state(_view);
   BoxRecord get record => c.page.node(id)! as BoxRecord;
   SheetData get saved => const SheetCodec().decode(record.data!.decode(), 1);
   CommandRegistry get commands => canvas.currentState!.commands;
@@ -135,7 +140,7 @@ final class SheetWorld {
     return s.isOne ? name(s.row, s.column) : '${name(s.row, s.column)}:${name(s.toRow, s.toColumn)}';
   }
 
-  Offset _global(Offset local) => (t.renderObject(find.byKey(sheetGridKey)) as RenderBox).localToGlobal(local);
+  Offset _global(Offset local) => (t.renderObject(grid) as RenderBox).localToGlobal(local);
 
   Offset place(String name) {
     final a = at(state.data, name);

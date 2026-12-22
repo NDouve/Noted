@@ -80,6 +80,10 @@ Future<void> _loadFonts() async {
     loader.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
   }
   await loader.load();
+  final icons = File(
+    '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+  );
+  await (FontLoader('MaterialIcons')..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync())))).load();
 }
 
 void main() {
@@ -119,44 +123,44 @@ void main() {
       await w.key(LogicalKeyboardKey.f2);
       await matches('zoomed_$look');
     }, skip: skip);
+
+    testWidgets('small, with a refusal, $look', (t) async {
+      final w = SheetWorld(t, _sample, size: const Size(320, 200));
+      await w.pump(window: const Size(380, 320), brightness: brightness, field: false);
+      await w.click('A2');
+      await w.run(SheetTool.renameSheet.id);
+      await t.pump();
+      await t.enterText(find.byKey(const ValueKey('sheet-name-field')), 'Notes');
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await t.pump();
+      await matches('small_$look');
+    }, skip: skip);
+
+    testWidgets('large, $look', (t) async {
+      final w = SheetWorld(t, _sample, size: const Size(960, 640));
+      await w.pump(window: const Size(1020, 760), brightness: brightness, field: false);
+      await w.click('A6');
+      await matches('large_$look');
+    }, skip: skip);
+
+    testWidgets('Focus view on a wide window, $look', (t) async {
+      final w = SheetWorld(t, _sample);
+      await w.pump(window: const Size(1280, 720), brightness: brightness, field: false);
+      w.c.enterFocusView(w.id);
+      await t.pump();
+      await t.pump();
+      await matches('focus_wide_$look');
+    }, skip: skip);
+
+    testWidgets('Focus view on a phone, touched, $look', (t) async {
+      final w = SheetWorld(t, _sample);
+      await w.pump(window: const Size(390, 700), brightness: brightness, field: false, touch: true);
+      w.c.enterFocusView(w.id);
+      await t.pump();
+      await t.pump();
+      await t.tapAt(w.place('B3'));
+      await t.pump(const Duration(milliseconds: 400));
+      await matches('focus_phone_$look');
+    }, skip: skip);
   }
-
-  testWidgets('small, with a refusal', (t) async {
-    final w = SheetWorld(t, _sample, size: const Size(320, 200));
-    await w.pump(window: const Size(380, 320), field: false);
-    await w.click('A2');
-    await w.run(SheetTool.renameSheet.id);
-    await t.pump();
-    await t.enterText(find.byKey(const ValueKey('sheet-name-field')), 'Notes');
-    await t.testTextInput.receiveAction(TextInputAction.done);
-    await t.pump();
-    await matches('small');
-  }, skip: skip);
-
-  testWidgets('large', (t) async {
-    final w = SheetWorld(t, _sample, size: const Size(960, 640));
-    await w.pump(window: const Size(1020, 760), field: false);
-    await w.click('A6');
-    await matches('large');
-  }, skip: skip);
-
-  testWidgets('Focus view on a wide window', (t) async {
-    final w = SheetWorld(t, _sample);
-    await w.pump(window: const Size(1280, 720), field: false);
-    w.c.enterFocusView(w.id);
-    await t.pump();
-    await t.pump();
-    await matches('focus_wide');
-  }, skip: skip);
-
-  testWidgets('Focus view on a phone, touched', (t) async {
-    final w = SheetWorld(t, _sample);
-    await w.pump(window: const Size(390, 700), field: false);
-    w.c.enterFocusView(w.id);
-    await t.pump();
-    await t.pump();
-    await t.tapAt(w.place('B3'));
-    await t.pump(const Duration(milliseconds: 400));
-    await matches('focus_phone');
-  }, skip: skip);
 }

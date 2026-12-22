@@ -10,6 +10,7 @@ import '../../sheet_model.dart';
 import 'sheet_box_view.dart';
 import 'sheet_calculator.dart';
 import 'sheet_geometry.dart';
+import 'sheet_scrollbar.dart' show sheetScrollbarSize;
 import 'sheet_tabs.dart' show sheetTabsHeight;
 import 'sheet_tools.dart';
 
@@ -33,10 +34,6 @@ final class SheetModule extends BoxModule<SheetData> {
   /// The cells copied last, with their formulas and styles. A Sheet can't be in
   /// an encrypted box, so they are never encrypted content.
   SheetClip? clip;
-
-  /// Drafts whose editor went while the page couldn't be written, by box id. The
-  /// box's next editor opens them again; they are for this session only.
-  final Map<String, (SheetDraft, String)> heldDrafts = {};
 
   // The sheet each box shows, by box id, the one shown last at the end. For
   // this session only.
@@ -81,8 +78,14 @@ final class SheetModule extends BoxModule<SheetData> {
   @override
   Size? templateSize(SheetData data, Size current) {
     final sheet = data.sheets.first;
-    final width = SheetGeometry.headingWidth(sheet.usedRows) + SheetGeometry(sheet).left(sheet.usedColumns);
-    final height = (sheet.usedRows + 1) * sheetRowHeight + (data.sheets.length > 1 ? sheetTabsHeight : 0);
+    final width =
+        SheetGeometry.headingWidth(sheet.usedRows) +
+        SheetGeometry(sheet).left(sheet.usedColumns) +
+        sheetScrollbarSize;
+    final height =
+        (sheet.usedRows + 1) * sheetRowHeight +
+        sheetScrollbarSize +
+        (data.sheets.length > 1 ? sheetTabsHeight : 0);
     return Size(
       width.clamp(minTemplateSize.width, maxTemplateSize.width),
       height.clamp(minTemplateSize.height, maxTemplateSize.height),

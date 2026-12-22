@@ -172,6 +172,47 @@ void main() {
     expect(w.canvas.currentState!.view, isNot(page), reason: 'at the end it is the canvas\'s');
   });
 
+  testWidgets('the scrollbars are beside the cells, not over them', (t) async {
+    final w = SheetWorld(t, numbers(60, 9));
+    await w.pump();
+    final grid = t.getRect(w.grid);
+    expect(t.getRect(find.byKey(const ValueKey('sheet-scrollbar-vertical'))).left, grid.right);
+    final bar = t.getRect(find.byKey(const ValueKey('sheet-scrollbar-horizontal')));
+    expect(bar.top, grid.bottom);
+    // The wheel scrolls the sheet there too, up to the box's resize handle.
+    final mouse = TestPointer(1, PointerDeviceKind.mouse)..hover(Offset(grid.right - 20, bar.top + 2));
+    await t.sendEventToBinding(mouse.scroll(const Offset(0, 48)));
+    await t.pump();
+    expect(w.state.window.scroll.dy, 48);
+  });
+
+  testWidgets('touch: the tabs, Add sheet and the handles are 44 high and wide; a tap on a handle is the cell\'s', (
+    t,
+  ) async {
+    final w = SheetWorld(t, numbers(9, 5));
+    await w.pump(touch: true);
+    await t.tapAt(w.place('B2'));
+    await t.pump(const Duration(milliseconds: 400));
+    for (final key in ['sheet-tab-0', 'sheet-add', 'sheet-handle-start', 'sheet-handle-end']) {
+      final size = t.getSize(find.byKey(ValueKey(key)));
+      expect((size.width >= 44, size.height >= 44), (true, true), reason: '$key is $size');
+    }
+    // Next to the handle's dot, and on the cell below it.
+    final corner = t.getCenter(find.byKey(const ValueKey('sheet-handle-end')));
+    await t.tapAt(corner + const Offset(12, 12));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(w.selected, 'C3');
+    // 20 away from the dot is still the handle for a drag.
+    final handle = t.getCenter(find.byKey(const ValueKey('sheet-handle-end')));
+    await t.timedDragFrom(
+      handle + const Offset(20, 20),
+      w.place('D5') - w.place('C3'),
+      const Duration(milliseconds: 200),
+    );
+    await t.pump(const Duration(milliseconds: 400));
+    expect(w.selected, 'C3:D5');
+  });
+
   testWidgets('touch: a tap selects, another edits, a drag scrolls, a handle extends', (t) async {
     final w = SheetWorld(t, numbers(9, 3));
     await w.pump();

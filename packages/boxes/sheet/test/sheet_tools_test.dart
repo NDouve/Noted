@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_sheet/noted_box_sheet.dart';
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
 
 import 'model_test_support.dart';
 import 'sheet_ui_support.dart';
@@ -266,6 +267,60 @@ void main() {
       await t.pump();
       await t.pump(const Duration(milliseconds: 400));
       expect(w.cell('A3'), 'c');
+    });
+
+    testWidgets('aren\'t in the menu of a box that isn\'t the active one', (t) async {
+      final w = SheetWorld(t, table, size: const Size(400, 300));
+      final a = w.id;
+      final other = commitBox(
+        createBox(const SheetCodec(), const Bounds(500, 20, 400, 300)),
+        const SheetCodec(),
+        boxOf([
+          sheetJson([
+            for (final name in ['name', 'b', 'a']) [name, 1],
+          ]),
+          sheetJson([
+            ['x'],
+          ], name: 'Second'),
+        ]),
+      );
+      w.c.insertBox(other);
+      await w.pump();
+      await w.click('A1');
+      final before = w.json;
+      const tools = [
+        SheetTool.cut,
+        SheetTool.paste,
+        SheetTool.deleteRows,
+        SheetTool.sortAscending,
+        SheetTool.deleteSheet,
+      ];
+      // The toolbar shows some of them as text too.
+      List<int> shown() => [for (final tool in tools) find.text(tool.label).evaluate().length];
+      final inToolbar = shown();
+
+      // The strip over the other box, which doesn't make it active.
+      w.id = other.id;
+      final corner = t.getTopLeft(w.grid);
+      await w.clickAt(corner + const Offset(200, -6), buttons: kSecondaryMouseButton);
+      expect(find.text('Bring to front'), findsOneWidget, reason: 'the menu is open');
+      expect(shown(), inToolbar);
+      await w.key(LogicalKeyboardKey.escape);
+      await t.pump(const Duration(milliseconds: 400));
+
+      // On its cells, the menu acts on it.
+      await w.clickAt(w.place('A2'), buttons: kSecondaryMouseButton);
+      expect(shown(), [for (final count in inToolbar) count + 1]);
+      final row = find.text('Delete rows').last;
+      await t.ensureVisible(row);
+      await t.pump();
+      await t.tap(row, kind: PointerDeviceKind.mouse);
+      await t.pump();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(w.cell('A2'), 'a');
+      w.id = a;
+      expect(w.json, before);
     });
 
     testWidgets('insert puts an empty box in the view and gives it the keyboard', (t) async {

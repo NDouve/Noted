@@ -8,7 +8,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 
 import '../../sheet_model.dart';
 
-/// The height of the sheet tabs.
+/// The height of the sheet tabs; on touch it is the touch target's.
 const double sheetTabsHeight = 28;
 
 /// The key of the field that renames a sheet.
@@ -25,6 +25,7 @@ class SheetTabs extends StatelessWidget {
     required this.sheets,
     required this.shown,
     required this.onShow,
+    required this.name,
     this.renaming,
     this.onRename,
     this.onRenamed,
@@ -41,11 +42,14 @@ class SheetTabs extends StatelessWidget {
   /// The id of the sheet whose name is being changed.
   final String? renaming;
 
+  /// The text typed for that name.
+  final TextEditingController name;
+
   /// A sheet's name is to be changed. This and the next ones are null in a view.
   final ValueChanged<int>? onRename;
 
-  /// The renaming ended, with the new name or null for none.
-  final void Function(int sheet, String? name)? onRenamed;
+  /// The renaming ended, with [name] to be written or not.
+  final void Function({required bool write})? onRenamed;
   final void Function(int sheet, int to)? onMove;
   final VoidCallback? onAdd;
 
@@ -54,9 +58,11 @@ class SheetTabs extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final type = NotedTypography.of(context);
     final metrics = NotedMetrics.of(context);
+    // With the line above them, so the tabs themselves are a whole target.
+    final height = metrics.touch ? metrics.touchTarget + 1 : sheetTabsHeight;
     final add = onAdd;
     return Container(
-      height: sheetTabsHeight,
+      height: height,
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLow,
         border: Border(top: BorderSide(color: scheme.outlineVariant)),
@@ -70,7 +76,7 @@ class SheetTabs extends StatelessWidget {
               itemBuilder: (context, i) {
                 final sheet = sheets[i];
                 if (renaming == sheet.id && onRenamed != null) {
-                  return _NameField(key: ValueKey(sheet.id), name: sheet.name, onDone: (name) => onRenamed!(i, name));
+                  return _NameField(key: ValueKey(sheet.id), text: name, onDone: onRenamed!);
                 }
                 Widget tab = Semantics(
                   button: true,
@@ -135,7 +141,7 @@ class SheetTabs extends StatelessWidget {
           ),
           if (add != null)
             SizedBox.square(
-              dimension: sheetTabsHeight,
+              dimension: height,
               child: Tooltip(
                 message: 'Add sheet',
                 child: Semantics(
@@ -157,18 +163,16 @@ class SheetTabs extends StatelessWidget {
 }
 
 class _NameField extends StatefulWidget {
-  const _NameField({super.key, required this.name, required this.onDone});
+  const _NameField({super.key, required this.text, required this.onDone});
 
-  final String name;
-  final ValueChanged<String?> onDone;
+  final TextEditingController text;
+  final void Function({required bool write}) onDone;
 
   @override
   State<_NameField> createState() => _NameFieldState();
 }
 
 class _NameFieldState extends State<_NameField> {
-  late final TextEditingController _text = TextEditingController(text: widget.name)
-    ..selection = TextSelection(baseOffset: 0, extentOffset: widget.name.length);
   final FocusNode _focus = FocusNode(debugLabel: 'Sheet name');
   bool _done = false;
 
@@ -187,20 +191,19 @@ class _NameFieldState extends State<_NameField> {
     if (_focus.hasFocus) {
       _had = true;
     } else if (_had) {
-      _end(_text.text);
+      _end(write: true);
     }
   }
 
-  void _end(String? name) {
+  void _end({required bool write}) {
     if (_done) return;
     _done = true;
-    widget.onDone(name);
+    widget.onDone(write: write);
   }
 
   @override
   void dispose() {
     _focus.dispose();
-    _text.dispose();
     super.dispose();
   }
 
@@ -210,18 +213,18 @@ class _NameFieldState extends State<_NameField> {
     skipTraversal: true,
     onKeyEvent: (_, event) {
       if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
-      _end(null);
+      _end(write: false);
       return KeyEventResult.handled;
     },
     child: SizedBox(
       width: 140,
       child: TextField(
         key: sheetNameFieldKey,
-        controller: _text,
+        controller: widget.text,
         focusNode: _focus,
         style: NotedTypography.of(context).small.copyWith(color: Theme.of(context).colorScheme.onSurface),
         decoration: const InputDecoration(isCollapsed: true, contentPadding: EdgeInsets.all(6)),
-        onEditingComplete: () => _end(_text.text),
+        onEditingComplete: () => _end(write: true),
       ),
     ),
   );

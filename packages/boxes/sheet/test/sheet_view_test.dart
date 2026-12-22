@@ -44,6 +44,18 @@ void main() {
       expect(w.state.calculator!.isRunning, isTrue);
       expect(w.shown('B1'), '…');
       expect(w.shown('A2'), '1');
+      // The text of a copy would have the … too.
+      await t.tapAt(w.place('B1'), kind: PointerDeviceKind.mouse);
+      await t.pump();
+      await t.pump();
+      expect(w.state.calculator!.isRunning, isTrue);
+      final before = w.json;
+      for (final tool in [SheetTool.copyCells, SheetTool.cut]) {
+        w.commands[tool.id]!.run();
+        await t.pump();
+        expect((w.clipboard, w.json == before), (null, true));
+        expect(find.text("These cells can't be copied: their formulas have no results."), findsOneWidget);
+      }
       await t.pump(const Duration(seconds: 1));
       for (var i = 0; i < 100 && w.state.calculator!.isRunning; i++) {
         await t.pump(const Duration(milliseconds: 10));
@@ -82,6 +94,13 @@ void main() {
       }
       expect(w.shown('B1'), '…');
       expect(find.text(sheetOverLimitNotice), findsOneWidget);
+      await w.click('B1');
+      await w.run(SheetTool.copyCells.id);
+      expect(w.clipboard, isNull);
+      expect(w.state.notice, contains("can't be copied"));
+      await w.click('A1');
+      await w.run(SheetTool.copyCells.id);
+      expect(w.clipboard, isNotNull, reason: 'no formula is in it');
     });
 
     testWidgets('Recalculate reads the time again; undo recalculates', (t) async {

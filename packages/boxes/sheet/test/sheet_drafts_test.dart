@@ -261,18 +261,61 @@ void main() {
     expect(w.cell('B2'), 'typed');
   });
 
-  testWidgets('a page that turns read-only keeps it open, and it can be written after', (t) async {
+  testWidgets('a page that turns read-only: it is written first', (t) async {
     final w = await typing(t);
     w.c.readOnly = true;
     await t.pump();
     await t.pump();
-    expect(w.cell('B2'), 'e');
+    expect((w.cell('B2'), w.shown('B2')), ('typed', 'typed'));
     w.c.readOnly = false;
     await t.pump();
     await t.pump();
-    expect(w.state.draft, isNotNull);
-    w.c.commitOpenEditors();
-    expect(w.cell('B2'), 'typed');
+    expect((w.state.draft, w.cell('B2')), (null, 'typed'));
+  });
+
+  group('a sheet name that is typed', () {
+    Future<SheetWorld> naming(WidgetTester t) async {
+      final w = SheetWorld(t, start);
+      await w.pump();
+      await w.click('B2');
+      await w.run(SheetTool.renameSheet.id);
+      await t.enterText(find.byKey(const ValueKey('sheet-name-field')), 'Costs');
+      return w;
+    }
+
+    testWidgets('is written by commitOpenEditors (a page switch, an exit), once', (t) async {
+      final w = await naming(t);
+      w.c.commitOpenEditors();
+      expect(w.saved.sheets.single.name, 'Costs');
+      await t.pump();
+      expect(find.byKey(const ValueKey('sheet-name-field')), findsNothing);
+      expect(w.c.hasOpenEditorCommits, isFalse);
+      w.c.undo();
+      expect(w.c.canUndo, isFalse, reason: 'one step');
+    });
+
+    testWidgets('is written when the page turns read-only', (t) async {
+      final w = await naming(t);
+      w.c.readOnly = true;
+      await t.pump();
+      await t.pump();
+      expect(w.saved.sheets.single.name, 'Costs');
+    });
+
+    testWidgets('is written when its box is taken away', (t) async {
+      final w = await naming(t);
+      await t.pumpWidget(const SizedBox());
+      await t.pump();
+      expect(w.saved.sheets.single.name, 'Costs');
+    });
+
+    testWidgets('is dropped by Escape, and no commit is left', (t) async {
+      final w = await naming(t);
+      await w.key(LogicalKeyboardKey.escape);
+      expect(w.c.hasOpenEditorCommits, isFalse);
+      w.c.commitOpenEditors();
+      expect(w.saved.sheets.single.name, isNot('Costs'));
+    });
   });
 
   testWidgets('a type that is disallowed: it is written first', (t) async {

@@ -65,7 +65,7 @@ void main() {
       const Size(500, 500),
     );
     expect(size(1, 1), const Size(320, 200));
-    expect(size(12, 5), const Size(540, 312));
+    expect(size(12, 5), const Size(550, 322));
     expect(size(200, 30), const Size(960, 640));
   });
 

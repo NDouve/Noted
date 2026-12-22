@@ -47,6 +47,8 @@ const String sheetChangedNotice = 'The sheet changed. Try again.';
 /// Over the engine's work limit.
 const String sheetOverLimitNotice = "Too many calculations. Formulas aren't shown.";
 
+const String _uncopiedNotice = "These cells can't be copied: their formulas have no results.";
+
 const String _blockedNotice = "This sheet can't be changed now.";
 
 /// The rows and columns there are past the used ones.
@@ -100,8 +102,11 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   bool _barShown = false;
   bool _writing = false;
   String? _notice;
-  String? _renaming;
   String? _focusView;
+
+  // The id of the sheet whose name is being changed, and the text typed for it.
+  String? _renaming;
+  final TextEditingController _name = TextEditingController();
 
   late final AnimationController _fling = AnimationController.unbounded(vsync: this)..addListener(_flung);
   Offset _flingFrom = Offset.zero;
@@ -169,16 +174,14 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     canvas?.addListener(_canvasChanged);
     canvas?.editorFocusHeld.addListener(_focusHeld);
     _focusView = canvas?.focusViewId;
-    _afterFrame(() {
-      _takeHeldDraft();
-      _syncActive();
-    });
+    _afterFrame(_syncActive);
   }
 
   void _leaveCanvas() {
     _canvas?.removeListener(_canvasChanged);
     _canvas?.editorFocusHeld.removeListener(_focusHeld);
     _canvas?.removeEditorCommit(_hostCommit);
+    _canvas?.removeEditorCommit(_hostName);
   }
 
   @override
@@ -199,11 +202,21 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   @override
   void dispose() {
-    final draft = _draft, canvas = _canvas;
-    if (draft != null && canvas != null) {
-      // Taken away with a draft open: it is written once the frame is over.
-      final text = _text.text, data = _data, module = widget.module, id = _id;
-      SchedulerBinding.instance.addPostFrameCallback((_) => _writeLeft(module, canvas, id, draft, text, data));
+    final draft = _draft, renaming = _renaming, canvas = _canvas;
+    if (canvas != null && (draft != null || renaming != null)) {
+      // Taken away with a draft or a name open: it is written once the frame is
+      // over.
+      final text = _text.text, name = _name.text, data = _data, id = _id;
+      SchedulerBinding.instance.addPostFrameCallback(
+        (_) => _writeLeft(
+          canvas,
+          id,
+          data,
+          (commands) => draft != null
+              ? draft.commitDraft(commands, text, forced: true)
+              : _renameIn(commands, renaming!, name),
+        ),
+      );
     }
     _leaveCanvas();
     final active = widget.module.active;
@@ -212,6 +225,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     _fling.dispose();
     _texts.dispose();
     _text.dispose();
+    _name.dispose();
     _cellField.dispose();
     _barField.dispose();
     _grid.dispose();
@@ -220,42 +234,20 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   }
 
   void _writeLeft(
-    SheetModule module,
     CanvasController canvas,
     String id,
-    SheetDraft draft,
-    String text,
     SheetData data,
+    SheetOutcome Function(SheetCommands commands) change,
   ) {
     final now = switch (_live.check(canvas, id, data)) {
       LiveState.blocked => null,
       LiveState.changed => _live.outside!,
       LiveState.same => data,
     };
-    if (now == null) {
-      if (canvas.page.node(id) != null) module.heldDrafts[id] = (draft, text);
-      return;
-    }
-    if (draft.commitDraft(SheetCommands(now), text, forced: true) case SheetChanged(:final data, :final undo)) {
+    if (now == null) return;
+    if (change(SheetCommands(now)) case SheetChanged(:final data, :final undo)) {
       canvas.editBox(id, data, undo: undo);
     }
-  }
-
-  // Opens a draft an earlier editor of this box couldn't write.
-  void _takeHeldDraft() {
-    if (_draft != null || !_canEdit) return;
-    final held = widget.module.heldDrafts.remove(_id);
-    if (held == null) return;
-    final (draft, text) = held;
-    _draft = draft;
-    _text.text = text;
-    if (draft.locate(_data) case final at?) {
-      _sheet = at.sheet;
-      _sheetId = _shownSheet.id;
-      _selection = SheetSelection(at.row, at.column);
-    }
-    _canvas!.addEditorCommit(_hostCommit, boxId: _id);
-    _update();
   }
 
   void _afterFrame(VoidCallback run) {
@@ -357,7 +349,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     } else {
       _sheet = at;
     }
-    if (_data.indexOf(_renaming ?? '') < 0) _renaming = null;
+    if (_renaming != null && _data.indexOf(_renaming!) < 0) _endName();
     _calculator?.load(_data);
     _windowSize = null;
     _syncText();
@@ -373,7 +365,8 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   /// Runs [change] on the page's data and writes what comes of it. When the
   /// page has other data than the grid, that is shown first, and only a change
-  /// to [oneCell] goes on. Null when nothing could be written.
+  /// to [oneCell] or to a sheet's name goes on. Null when nothing could be
+  /// written.
   SheetOutcome? _write(SheetOutcome Function(SheetCommands commands) change, {bool oneCell = false}) {
     final canvas = _canvas;
     if (canvas == null || _writing) return null;
@@ -471,20 +464,41 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   void _rename(int sheet) {
     if (!_canEdit) return;
+    if (_renaming != null) _renamed(write: true);
     _showSheet(sheet);
-    if (_draft == null) _update(() => _renaming = _sheetId);
+    if (_draft != null) return;
+    final name = _shownSheet.name;
+    _name.value = TextEditingValue(
+      text: name,
+      selection: TextSelection(baseOffset: 0, extentOffset: name.length),
+    );
+    _update(() => _renaming = _sheetId);
+    _canvas!.addEditorCommit(_hostName, boxId: _id);
   }
 
-  void _renamed(int sheet, String? name) {
+  // The typed name ends: it is written, or left with Escape.
+  void _renamed({required bool write}) {
+    final id = _renaming;
     // A field that goes away with its box says so while the tree is locked.
-    if (!mounted || _renaming == null) return;
-    _renaming = null;
-    if (name != null && name != _data.sheets[sheet].name) {
-      final id = _data.sheets[sheet].id;
-      _write((commands) => commands.renameSheet(commands.data.indexOf(id), name));
-    }
+    if (!mounted || id == null) return;
+    _endName();
+    final name = _name.text;
+    if (write) _write((commands) => _renameIn(commands, id, name), oneCell: true);
     _update();
     if (_root.hasFocus) _grid.requestFocus();
+  }
+
+  // Nothing when the sheet is gone or has the name.
+  static SheetOutcome _renameIn(SheetCommands commands, String id, String name) {
+    final sheet = commands.data.indexOf(id);
+    return sheet < 0 ? const SheetUnchanged() : commands.renameSheet(sheet, name);
+  }
+
+  void _hostName() => _renamed(write: true);
+
+  void _endName() {
+    _renaming = null;
+    _canvas?.removeEditorCommit(_hostName);
   }
 
   // Draft --------------------------------------------------------------------
@@ -871,6 +885,11 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
       _update(() => _notice = 'Select fewer cells to copy.');
       return false;
     }
+    // Without results the text would have "…" for each formula.
+    if (_calculator?.results == null && clip.cells.values.any((cell) => cell.engineContent is FormulaContent)) {
+      _update(() => _notice = _uncopiedNotice);
+      return false;
+    }
     widget.module.clip = clip;
     unawaited(Clipboard.setData(ClipboardData(text: clip.text)));
     return true;
@@ -1165,6 +1184,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
                   _showSheet(sheet);
                 },
                 renaming: _renaming,
+                name: _name,
                 onRename: working ? _rename : null,
                 onRenamed: working ? _renamed : null,
                 onMove: working ? (sheet, to) => _write((commands) => commands.moveSheet(sheet, to)) : null,
@@ -1279,8 +1299,10 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     );
   }
 
-  Widget _gridOf(BuildContext context, Size size, bool editing) {
-    _size = size;
+  Widget _gridOf(BuildContext context, Size box, bool editing) {
+    // The scrollbars are beside the cells; a picture has none.
+    final bars = widget.box.offscreen ? 0.0 : sheetScrollbarSize;
+    final size = _size = Size(math.max(0, box.width - bars), math.max(0, box.height - bars));
     if (widget.box.offscreen && _windowSize != size) {
       _windowSize = size;
       _window = evaluateWindow(_data, windowFormulas(_data, _sheet, size), clock: widget.module.clock);
@@ -1315,18 +1337,20 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
       ),
     );
     final scrollWidth = w.geometry.left(w.columns), scrollHeight = (w.rows - w.geometry.frozen) * sheetRowHeight;
-    return ClipRect(
+    // The wheel scrolls over the scrollbars too.
+    final stack = ClipRect(
       child: Stack(
         children: [
-          Positioned.fill(
+          Positioned(
+            left: 0,
+            top: 0,
+            width: size.width,
+            height: size.height,
             child: Listener(
               onPointerDown: _onDown,
               onPointerMove: _onMove,
               onPointerUp: _onUp,
               onPointerCancel: _onUp,
-              onPointerSignal: _onSignal,
-              onPointerPanZoomStart: _onPanZoomStart,
-              onPointerPanZoomUpdate: _onPanZoomUpdate,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 excludeFromSemantics: true,
@@ -1350,29 +1374,33 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
           ),
           if (_touched && showSelection && _draft == null) ..._handles(context, w),
           if (_draft != null && !_inBar) _cellEditor(context, w, draftAt),
-          SheetScrollbar(
-            axis: Axis.vertical,
-            track: Rect.fromLTRB(size.width - sheetScrollbarSize, w.pinned, size.width, size.height),
-            view: cells.height,
-            extent: scrollHeight,
-            offset: w.scroll.dy,
-            onScroll: (delta) => _scrollBy(Offset(0, delta)),
-          ),
-          SheetScrollbar(
-            axis: Axis.horizontal,
-            track: Rect.fromLTRB(
-              w.heading,
-              size.height - sheetScrollbarSize,
-              size.width - sheetScrollbarSize,
-              size.height,
+          if (bars > 0) ...[
+            SheetScrollbar(
+              axis: Axis.vertical,
+              track: Rect.fromLTRB(size.width, w.pinned, box.width, size.height),
+              view: cells.height,
+              extent: scrollHeight,
+              offset: w.scroll.dy,
+              onScroll: (delta) => _scrollBy(Offset(0, delta)),
             ),
-            view: cells.width,
-            extent: scrollWidth,
-            offset: w.scroll.dx,
-            onScroll: (delta) => _scrollBy(Offset(delta, 0)),
-          ),
+            SheetScrollbar(
+              axis: Axis.horizontal,
+              track: Rect.fromLTRB(w.heading, size.height, size.width, box.height),
+              view: cells.width,
+              extent: scrollWidth,
+              offset: w.scroll.dx,
+              onScroll: (delta) => _scrollBy(Offset(delta, 0)),
+            ),
+          ],
         ],
       ),
+    );
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerSignal: _onSignal,
+      onPointerPanZoomStart: _onPanZoomStart,
+      onPointerPanZoomUpdate: _onPanZoomUpdate,
+      child: stack,
     );
   }
 
@@ -1412,7 +1440,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   List<Widget> _handles(BuildContext context, GridWindow w) {
     final s = _selection;
     if (s.wholeRows || s.wholeColumns) return const [];
-    const reach = 32.0;
+    final reach = NotedMetrics.of(context).touchTarget;
     final scheme = Theme.of(context).colorScheme;
     Widget handle(Key key, int row, int column, Offset corner, SheetSelection from) => Positioned(
       left: corner.dx - reach / 2,
@@ -1421,7 +1449,9 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
       height: reach,
       child: GestureDetector(
         key: key,
-        behavior: HitTestBehavior.opaque,
+        // It covers cells, and a tap is theirs; a drag is the handle's, which is
+        // asked first.
+        behavior: HitTestBehavior.translucent,
         dragStartBehavior: DragStartBehavior.down,
         onPanStart: (details) {
           // The finger moves the cell's middle, wherever it took the handle.
@@ -1435,14 +1465,16 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
           final (toRow, toColumn) = _dragged(window, box.globalToLocal(details.globalPosition) + _handleGrip);
           _select(_selection.to(toRow, toColumn));
         },
-        child: Center(
-          child: Container(
-            width: 12,
-            height: 12,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: scheme.primary,
-              border: Border.all(color: scheme.surface, width: 2),
+        child: IgnorePointer(
+          child: Center(
+            child: Container(
+              width: 12,
+              height: 12,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: scheme.primary,
+                border: Border.all(color: scheme.surface, width: 2),
+              ),
             ),
           ),
         ),
