@@ -595,6 +595,26 @@ void main() {
       }
     });
 
+    test('a selected pin has a ring too, in every size', () {
+      final scene = PlanScene(planOf(pins: [pin('p', 0, 0), pin('q', 2, 0)]));
+      for (final scale in [10.0, 100.0]) {
+        void Function(Canvas) drawing(PlanMarks marks) {
+          final frame = _frame(
+            scene.data,
+            scene: scene,
+            marks: marks,
+            viewport: PlanViewport(size: _size, center: const PlanPoint(1, 0), scale: scale),
+          );
+          return (canvas) => PlanPainter(frame, showGrid: false).paint(canvas, _size);
+        }
+
+        final ring = paints
+          ..circle(color: _look.accentSoft)
+          ..circle(color: _look.accent, style: PaintingStyle.stroke, strokeWidth: 2);
+        expect(drawing(const PlanMarks(selected: {'p'})), ring);
+        expect(drawing(const PlanMarks()), isNot(ring));
+      }
+    });
     test('a pin is smaller in a small drawing, but can be made out', () {
       double height(double scale) => _frame(
         planOf(pins: [pin('p', 0, 0)]),

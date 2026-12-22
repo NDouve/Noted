@@ -227,6 +227,17 @@ final class PlanPainter extends CustomPainter {
     final tip = _view.toScreen(shape.pin.at);
     final height = frame.pinHeight;
     final (path, head: head, radius: radius) = pinOutline(tip, height);
+    // Selected, it differs by more than its color.
+    if (frame.marks.isSelected(shape)) {
+      canvas.drawCircle(
+        head,
+        radius + height / 16 + 2,
+        Paint()
+          ..color = _look.accent
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2,
+      );
+    }
     canvas
       ..drawPath(
         path,
