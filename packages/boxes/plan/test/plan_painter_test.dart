@@ -222,6 +222,12 @@ void main() {
         }
         expect(most, PlanFrame.mostLooks, reason: 'the bound is needed');
       }
+      // A wall is asked only near its line, not in all of its rectangle.
+      final near = _frame(
+        slanted,
+        viewport: const PlanViewport(size: Size(1600, 1000), center: PlanPoint(200, 40), scale: 10),
+      );
+      expect(near.looks, lessThan(PlanFrame.mostLooks));
       // A plan at the caps that can be read doesn't come near it.
       for (final scale in [6.0, 20.0, 60.0]) {
         final frame = _frame(
@@ -301,19 +307,21 @@ void main() {
     });
 
     test('names go before symbols, symbols before lengths, a long wall before a short one', () {
-      // Everything wants the same place.
       final data = planOf(
-        walls: [wall('short', 0, 0.02, 0.6, 0.02), wall('long', -1, 0, 1.6, 0)],
+        walls: [...rectangle(0, 0, 6, 4), wall('short', 8, 0, 10, 0), wall('long', 8, 2, 13, 2)],
         rooms: [
-          room('r', 'Hall', ['x'], 0.3, 0.12),
+          room('lost', 'Attic', ['x'], 10, 3),
+          room('r', 'Hall', ['s', 'e', 'n', 'w']),
+        ],
+        symbols: [
+          {...symbol('y', 'chair', 'furniture', 11, 0.8), 'label': 'Chair'},
         ],
       );
-      final labels = _frame(
-        data,
-        viewport: const PlanViewport(size: Size(120, 60), center: PlanPoint(0.3, 0.1), scale: 40),
-      ).labels;
-      expect(text(labels.first), startsWith('Hall'));
-      expect(labels.map(text), isNot(contains('0.60')));
+      // The order they get their place in.
+      final ids = [for (final label in _frame(data).labels) label.shape.id];
+      expect(ids, hasLength(9));
+      expect(ids.take(3), ['r', 'lost', 'y']);
+      expect(ids.indexOf('long'), lessThan(ids.indexOf('short')));
     });
 
     test('a selected item\'s label always shows', () {
@@ -411,6 +419,12 @@ void main() {
       );
       expect(pieces.labels, isEmpty);
       expect(pieces.hiddenLabels, 6);
+      final alone = _frame(
+        planOf(walls: [wall('w', 0, 0, 1, 0)], more: {'scaled': true}),
+        viewport: const PlanViewport(size: _size, center: PlanPoint(0, 0), scale: 24),
+      );
+      expect(alone.labels, isEmpty);
+      expect(alone.hiddenLabels, 1);
       // And by a table it could be the table's.
       final table = _frame(
         planOf(
@@ -680,6 +694,7 @@ void main() {
             window('c', 'w', 9.5, 3),
             window('b', 'w', 2, 2),
             window('a', 'w', 1, 2),
+            window('in', 'w', 1.2, 0.5),
             window('z', 'w', -1, 1.5),
           ],
         ),
