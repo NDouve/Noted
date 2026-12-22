@@ -307,7 +307,7 @@ const ToolbarLayout _insertTools = [
 /// The commands that act on the active Sheet box: in the toolbar while there is
 /// one, and in its context menu.
 const ToolbarLayout sheetTools = [
-  ['noted.sheet.cut', 'noted.sheet.copy', 'noted.sheet.paste'],
+  ['noted.sheet.cut', 'noted.sheet.copyCells', 'noted.sheet.paste'],
   [
     'noted.sheet.bold',
     'noted.sheet.alignLeft',

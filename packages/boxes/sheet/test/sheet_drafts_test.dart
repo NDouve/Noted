@@ -1,0 +1,277 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The draft over a cell: what writes it, what drops it, and that it is never
+// lost nor written over a cell it wasn't typed over.
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_sheet/noted_box_sheet.dart';
+
+import 'model_test_support.dart';
+import 'sheet_ui_support.dart';
+
+final SheetData start = box([
+  ['a', 'b', 'c'],
+  ['d', 'e', 'f'],
+  ['g', 'h', 'i'],
+]);
+
+SheetData edited(SheetData data, SheetOutcome Function(SheetCommands c) change) =>
+    changed(change(SheetCommands(data))).data;
+
+void main() {
+  Future<SheetWorld> typing(WidgetTester t, {SheetData? data, String text = 'typed', String cell = 'B2'}) async {
+    final w = SheetWorld(t, data ?? start);
+    await w.pump();
+    await w.click(cell);
+    await w.type(text);
+    expect(w.state.draft, isNotNull);
+    return w;
+  }
+
+  group('ends', () {
+    testWidgets('with Enter, Tab and an arrow, which move on, as one step', (t) async {
+      final w = await typing(t);
+      expect(w.cell('B2'), 'e', reason: 'nothing is written while typing');
+      await w.key(LogicalKeyboardKey.enter);
+      expect((w.cell('B2'), w.selected), ('typed', 'B3'));
+      await w.type('two');
+      await w.key(LogicalKeyboardKey.tab);
+      expect((w.cell('B3'), w.selected), ('two', 'C3'));
+      await w.type('three');
+      await w.key(LogicalKeyboardKey.arrowUp);
+      expect((w.cell('C3'), w.selected), ('three', 'C2'));
+      w.c.undo();
+      await t.pump();
+      expect((w.cell('C3'), w.cell('B3')), ('i', 'two'));
+    });
+
+    testWidgets('with an arrow only after typing: F2 and a double click keep it for the caret', (t) async {
+      final w = await typing(t);
+      await w.key(LogicalKeyboardKey.enter);
+      await w.key(LogicalKeyboardKey.f2);
+      expect(w.draftText, 'h');
+      await w.key(LogicalKeyboardKey.arrowLeft);
+      expect(w.state.draft, isNotNull);
+      expect(w.selected, 'B3');
+    });
+
+    testWidgets('with Escape, which writes nothing', (t) async {
+      final w = await typing(t);
+      await w.key(LogicalKeyboardKey.escape);
+      expect(w.state.draft, isNull);
+      expect((w.cell('B2'), w.c.canUndo), ('e', false));
+      await w.key(LogicalKeyboardKey.arrowDown);
+      expect(w.selected, 'B3', reason: 'the grid has the keyboard');
+    });
+
+    testWidgets('with a click on another cell, and with the loss of the keyboard', (t) async {
+      final w = await typing(t);
+      await w.click('A1');
+      expect((w.cell('B2'), w.selected), ('typed', 'A1'));
+      await w.type('first');
+      await t.tap(find.byKey(outsideKey), kind: PointerDeviceKind.mouse);
+      await t.pump();
+      await t.pump();
+      expect(w.cell('A1'), 'first');
+      expect(find.byKey(sheetFormulaFieldKey), findsNothing);
+    });
+
+    testWidgets('with the page: a box taken away writes it', (t) async {
+      final w = await typing(t);
+      await t.pumpWidget(const SizedBox());
+      expect(w.cell('B2'), 'typed');
+    });
+
+    testWidgets('with commitOpenEditors (a page switch, an exit)', (t) async {
+      final w = await typing(t);
+      w.c.commitOpenEditors();
+      expect(w.cell('B2'), 'typed');
+      expect(w.c.hasOpenEditorCommits, isFalse);
+      await t.pump();
+      expect(w.state.draft, isNull);
+    });
+
+    testWidgets('a text typed in a new, still empty box is there after the keyboard goes', (t) async {
+      final w = SheetWorld(t, const SheetCodec().create());
+      await w.pump();
+      await w.click('A1');
+      await w.type('kept');
+      await t.tap(find.byKey(outsideKey), kind: PointerDeviceKind.mouse);
+      await t.pump();
+      await t.pump();
+      expect(w.cell('A1'), 'kept');
+    });
+  });
+
+  testWidgets('the formula bar and the cell share it; Alt+Enter breaks the line', (t) async {
+    final w = await typing(t);
+    final bar = find.byKey(sheetFormulaFieldKey);
+    expect(t.widget<TextField>(bar).controller!.text, 'typed');
+    await w.key(LogicalKeyboardKey.enter, alt: true);
+    expect(w.draftText, 'typed\n');
+    await w.key(LogicalKeyboardKey.escape);
+    await t.tap(bar, kind: PointerDeviceKind.mouse);
+    await t.pump();
+    await t.enterText(bar, '=1+2');
+    await w.key(LogicalKeyboardKey.enter);
+    expect((w.cell('B2'), w.shown('B2')), ('=1+2', '3'));
+  });
+
+  testWidgets('a formula that can\'t be read is kept and shows its error', (t) async {
+    final w = await typing(t, text: '=1+');
+    await w.key(LogicalKeyboardKey.enter);
+    expect((w.cell('B2'), w.shown('B2')), ('=1+', '#ERROR!'));
+  });
+
+  group('and an outside change', () {
+    testWidgets('to another cell of the sheet: the grid shows it, the draft stays on its cell', (t) async {
+      final w = await typing(t);
+      w.outside(edited(start, (c) => c.commitText(at(start, 'A3'), 'theirs')));
+      await t.pump();
+      expect((w.shown('A3'), w.draftText), ('theirs', 'typed'));
+      await w.key(LogicalKeyboardKey.enter);
+      expect((w.cell('A3'), w.cell('B2')), ('theirs', 'typed'));
+    });
+
+    testWidgets('that moves its row: the draft follows it', (t) async {
+      final w = await typing(t);
+      w.outside(edited(start, (c) => c.insertRows(0, 0, 2)));
+      await t.pump();
+      await w.key(LogicalKeyboardKey.enter);
+      expect((w.cell('B4'), w.cell('B2')), ('typed', ''));
+    });
+
+    testWidgets('that takes its row: it goes to "Recovered text", and the bar says so', (t) async {
+      final w = await typing(t);
+      w.outside(edited(start, (c) => c.deleteRows(0, 1, 1)));
+      await t.pump();
+      expect(find.text('Goes to "Recovered text"'), findsOneWidget);
+      await w.key(LogicalKeyboardKey.enter);
+      expect((w.cell('B2'), w.cell('Recovered text!A1')), ('h', 'typed'));
+      expect(w.state.sheet, 1);
+    });
+
+    testWidgets('that takes its sheet', (t) async {
+      final two = boxOf([
+        sheetJson([
+          ['x'],
+        ]),
+        sheetJson([
+          ['y'],
+        ], name: 'Other'),
+      ]);
+      final w = await typing(t, data: two, cell: 'A1');
+      w.outside(edited(two, (c) => c.deleteSheet(0)));
+      await t.pump();
+      expect(w.draftText, 'typed');
+      await w.key(LogicalKeyboardKey.enter);
+      expect(w.saved.sheets.map((s) => s.name), ['Other', 'Recovered text']);
+      expect(w.cell('Other!A1'), 'y');
+    });
+
+    testWidgets('that the grid hasn\'t shown yet: the write is on the page\'s data', (t) async {
+      final w = await typing(t);
+      w.outside(edited(start, (c) => c.commitText(at(start, 'A3'), 'theirs')));
+      w.c.commitOpenEditors();
+      expect((w.cell('A3'), w.cell('B2')), ('theirs', 'typed'));
+      await t.pump();
+      // Any other command stops, once the new data shows.
+      w.outside(edited(w.saved, (c) => c.commitText(at(start, 'A3'), 'again')));
+      w.state.run(SheetTool.deleteRows);
+      expect(w.saved.sheets.single.usedRows, 3);
+      await t.pump();
+      expect(find.text(sheetChangedNotice), findsOneWidget);
+      expect(w.shown('A3'), 'again');
+    });
+  });
+
+  testWidgets('Undo writes it first and takes that back; Redo leaves it open', (t) async {
+    final w = await typing(t);
+    w.c.undo();
+    await t.pump();
+    expect((w.cell('B2'), w.state.draft), ('e', null));
+    await w.click('A1');
+    await w.type('other');
+    w.c.redo();
+    await t.pump();
+    expect(w.cell('B2'), 'typed');
+    expect(w.draftText, 'other');
+    await w.key(LogicalKeyboardKey.enter);
+    expect((w.cell('A1'), w.cell('B2')), ('other', 'typed'));
+  });
+
+  group('and a delete by sync', () {
+    for (final focusView in [false, true]) {
+      testWidgets(focusView ? 'in Focus view' : 'on the page', (t) async {
+        final w = await typing(t);
+        if (focusView) {
+          w.c.enterFocusView(w.id);
+          await t.pump();
+          await t.pump();
+        }
+        w.c.applyExternal(w.c.page.removeNode(w.id), save: false);
+        expect(w.c.page.node(w.id), isNotNull, reason: 'the edit wins over the delete');
+        expect(w.cell('B2'), 'typed');
+        expect(w.record.conflicts.single.deleted, isTrue);
+        await t.pump();
+      });
+    }
+  });
+
+  testWidgets('Focus view keeps it, both ways', (t) async {
+    final w = await typing(t);
+    final state = w.state;
+    w.c.enterFocusView(w.id);
+    await t.pump();
+    await t.pump();
+    expect(w.state, same(state));
+    expect((w.draftText, w.cell('B2')), ('typed', 'e'));
+    await t.tap(find.byKey(const ValueKey('leave-focus-view')), kind: PointerDeviceKind.mouse);
+    await t.pump();
+    await t.pump();
+    expect(w.c.focusViewId, isNull);
+    expect((w.draftText, w.cell('B2')), ('typed', 'e'));
+    await w.key(LogicalKeyboardKey.enter);
+    expect(w.cell('B2'), 'typed');
+  });
+
+  testWidgets('a page that turns read-only keeps it open, and it can be written after', (t) async {
+    final w = await typing(t);
+    w.c.readOnly = true;
+    await t.pump();
+    await t.pump();
+    expect(w.cell('B2'), 'e');
+    w.c.readOnly = false;
+    await t.pump();
+    await t.pump();
+    expect(w.state.draft, isNotNull);
+    w.c.commitOpenEditors();
+    expect(w.cell('B2'), 'typed');
+  });
+
+  testWidgets('a type that is disallowed: it is written first', (t) async {
+    final w = await typing(t);
+    w.c.disallowedTypes = {SheetCodec.id};
+    await t.pump();
+    expect(find.byType(SheetBoxView), findsNothing);
+    expect(w.cell('B2'), 'typed');
+  });
+
+  testWidgets('over a cap: Enter keeps it with the reason; the host\'s commit writes it', (t) async {
+    final w = await typing(t);
+    final long = 'x' * 32768;
+    await t.enterText(find.byKey(sheetCellEditorKey), long);
+    await w.key(LogicalKeyboardKey.enter);
+    expect(find.text('A cell holds 32,767 characters.'), findsOneWidget);
+    expect((w.cell('B2'), w.draftText), ('e', long));
+    await w.click('A1');
+    expect(w.selected, 'B2', reason: 'the draft stays where it is');
+    w.c.commitOpenEditors();
+    expect(w.cell('B2'), long);
+  });
+}

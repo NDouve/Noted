@@ -1,0 +1,100 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The module: files, sizes and exports.
+
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_sheet/noted_box_sheet.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+
+import 'model_test_support.dart';
+import 'xlsx_test_reader.dart';
+
+final class _Store extends Fake implements AttachmentStore {
+  final List<String> notices = [];
+  @override
+  void notify(String message) => notices.add(message);
+}
+
+SheetData heavy() => box([
+  for (var row = 0; row < 12000; row++)
+    [
+      1,
+      {'f': '=SUM(A1:A12000)+SUMIF(A1:A12000,1)'},
+    ],
+]);
+
+void main() {
+  final module = SheetModule(clock: () => DateTime(2024, 2, 29));
+  const context = ExportContext(size: Size(640, 360));
+  final data = boxOf([
+    sheetJson([
+      [
+        'a',
+        2,
+        {'f': '=B1*2'},
+      ],
+    ]),
+    sheetJson([
+      ['other'],
+    ], name: 'Other'),
+  ]);
+
+  IncomingFile file(String name, List<int> bytes) => IncomingFile(name, Uint8List.fromList(bytes));
+
+  test('a sheet file makes a box; another is refused with the reason', () async {
+    final store = _Store();
+    final good = file('Costs.noted-sheet.json', encodeSheetFile(data));
+    expect((module.fileAffinity(good), module.fileAffinity(file('a.json', const []))), (2, 0));
+    final made = await module.createFromFile(good, store);
+    expect((made!.$1, made.$2), (data, newSheetBoxSize));
+    expect(await module.createFromFile(file('x.noted-sheet.json', utf8.encode('{}')), store), isNull);
+    expect(store.notices, ['"x.noted-sheet.json" is not a sheet file.']);
+  });
+
+  test('a template\'s box fits the used range, within its bounds', () {
+    Size? size(int rows, int columns) => module.templateSize(
+      box([
+        for (var row = 0; row < rows; row++) [for (var column = 0; column < columns; column++) 1],
+      ]),
+      const Size(500, 500),
+    );
+    expect(size(1, 1), const Size(320, 200));
+    expect(size(12, 5), const Size(540, 312));
+    expect(size(200, 30), const Size(960, 640));
+  });
+
+  test('CSV is the sheet that shows, with results; xlsx is the whole box', () async {
+    expect(module.exportFormats(data).map((f) => f.id), ['png', 'csv', 'xlsx']);
+    final first = await module.export(data, ExportFormat.csv, context);
+    expect(utf8.decode(first!.bytes), contains('a,2,4'));
+    module.showsSheet('some box', 'id-Other');
+    final other = await module.export(data, ExportFormat.csv, context);
+    expect(utf8.decode(other!.bytes), contains('other'));
+    final book = await module.export(data, sheetXlsxFormat, context);
+    expect(readXlsx(book!.bytes).map((sheet) => sheet.name), ['Main', 'Other']);
+  });
+
+  test('formulas over the limit: no CSV and no picture, with the reason', () async {
+    await expectLater(module.export(heavy(), ExportFormat.csv, context), throwsA(isA<ExportRefused>()));
+    await expectLater(
+      module.export(
+        box([
+          for (var row = 0; row < 60000; row++)
+            [
+              1,
+              if (row < 14) {'f': '=SUMIF(A1:A60000,${row + 1})'},
+            ],
+        ]),
+        ExportFormat.png,
+        context,
+      ),
+      throwsA(isA<ExportRefused>()),
+    );
+  });
+}

@@ -1,0 +1,193 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The grid's keys, pointer and touch.
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_sheet/noted_box_sheet.dart';
+
+import 'model_test_support.dart';
+import 'sheet_ui_support.dart';
+
+SheetData numbers(int rows, int columns) => box([
+  for (var row = 0; row < rows; row++)
+    [for (var column = 0; column < columns; column++) row * 10 + column],
+]);
+
+void main() {
+  Future<SheetWorld> open(WidgetTester t, SheetData data) async {
+    final w = SheetWorld(t, data);
+    await w.pump();
+    await w.click('B2');
+    return w;
+  }
+
+  testWidgets('a click selects and gives the box the keyboard; the bar and the tabs come', (t) async {
+    final w = SheetWorld(t, numbers(3, 3));
+    await w.pump();
+    expect(find.byKey(sheetFormulaFieldKey), findsNothing);
+    await w.click('B2');
+    expect(w.selected, 'B2');
+    expect(w.c.editingId, w.id);
+    expect(find.byKey(sheetFormulaFieldKey), findsOneWidget);
+    expect(find.byKey(const ValueKey('sheet-tab-0')), findsOneWidget);
+  });
+
+  testWidgets('arrows, Tab and Enter move; Shift goes back or extends', (t) async {
+    final w = await open(t, numbers(3, 3));
+    await w.key(LogicalKeyboardKey.arrowDown);
+    await w.key(LogicalKeyboardKey.arrowRight);
+    expect(w.selected, 'C3');
+    await w.key(LogicalKeyboardKey.arrowUp);
+    await w.key(LogicalKeyboardKey.arrowLeft);
+    expect(w.selected, 'B2');
+    await w.key(LogicalKeyboardKey.tab);
+    await w.key(LogicalKeyboardKey.enter);
+    expect(w.selected, 'C3');
+    await w.key(LogicalKeyboardKey.tab, shift: true);
+    await w.key(LogicalKeyboardKey.enter, shift: true);
+    expect(w.selected, 'B2');
+    await w.key(LogicalKeyboardKey.arrowRight, shift: true);
+    await w.key(LogicalKeyboardKey.arrowDown, shift: true);
+    expect(w.selected, 'B2:C3');
+  });
+
+  testWidgets('Ctrl and an arrow goes to the edge of the data; Home, End, Page Up and Down', (t) async {
+    final w = await open(
+      t,
+      box([
+        1,
+        [1, 1, 2, 3, null, 5],
+        [1, 1],
+        5,
+        [1, 1],
+      ]),
+    );
+    await w.key(LogicalKeyboardKey.arrowRight, ctrl: true);
+    expect(w.selected, 'D2');
+    await w.key(LogicalKeyboardKey.arrowRight, ctrl: true);
+    expect(w.selected, 'F2');
+    await w.key(LogicalKeyboardKey.home);
+    expect(w.selected, 'A2');
+    await w.key(LogicalKeyboardKey.end);
+    expect(w.selected, 'F2');
+    await w.key(LogicalKeyboardKey.home, ctrl: true);
+    expect(w.selected, 'A1');
+    await w.key(LogicalKeyboardKey.end, ctrl: true);
+    expect(w.selected, 'F9');
+    await w.key(LogicalKeyboardKey.home);
+    await w.key(LogicalKeyboardKey.arrowRight);
+    await w.key(LogicalKeyboardKey.arrowUp, ctrl: true);
+    expect(w.selected, 'B3');
+    await w.key(LogicalKeyboardKey.pageDown);
+    final row = w.state.selection.row;
+    expect(row, greaterThan(8));
+    expect(w.state.window.shows(row, 1), isTrue);
+    await w.key(LogicalKeyboardKey.pageUp);
+    expect(w.selected, 'B3');
+  });
+
+  testWidgets('Delete clears the selection as one step; Ctrl+A takes everything', (t) async {
+    final w = await open(t, numbers(3, 3));
+    await w.key(LogicalKeyboardKey.keyA, ctrl: true);
+    await w.key(LogicalKeyboardKey.delete);
+    expect(w.saved.filled, 0);
+    await w.key(LogicalKeyboardKey.keyZ, ctrl: true);
+    expect(w.saved.filled, 9);
+    await w.key(LogicalKeyboardKey.keyY, ctrl: true);
+    expect(w.saved.filled, 0);
+    w.c.undo();
+    await t.pump();
+    expect(w.c.canUndo, isFalse, reason: 'one step');
+  });
+
+  testWidgets('the selection moves past the used rows and the sheet grows with it', (t) async {
+    final w = await open(t, numbers(3, 3));
+    final rows = w.state.window.rows;
+    for (var i = 0; i < 8; i++) {
+      await w.key(LogicalKeyboardKey.pageDown);
+    }
+    expect(w.state.selection.row, greaterThan(rows));
+    expect(w.state.window.rows, w.state.selection.row + 2);
+  });
+
+  testWidgets('a drag, a Shift+click and the headings select', (t) async {
+    final w = await open(t, numbers(9, 3));
+    await w.drag(w.place('A2'), w.place('C4'));
+    expect(w.selected, 'A2:C4');
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await w.click('B6');
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    expect(w.selected, 'A2:B6');
+    await w.clickAt(w.local(w.state.window.x(1) + 50, 10));
+    expect(w.state.selection.range(0), const CellRange(0, 0, 1, maxRows - 1, 1));
+    await w.clickAt(w.local(10, w.state.window.y(2) + 10));
+    expect(w.state.selection.range(0), const CellRange(0, 2, 0, 2, maxColumns - 1));
+    await w.clickAt(w.local(5, 5));
+    expect(w.state.selection.range(0), const CellRange(0, 0, 0, maxRows - 1, maxColumns - 1));
+  });
+
+  testWidgets('dragging a heading\'s border sets the width, one step', (t) async {
+    final w = await open(t, numbers(3, 3));
+    final edge = w.local(w.state.window.x(1) + 99, 10);
+    await w.drag(edge, edge + const Offset(40, 0));
+    expect(w.saved.sheets.single.widths, {1: 140.0});
+    w.c.undo();
+    await t.pump();
+    expect(w.saved.sheets.single.widths, isEmpty);
+    expect(w.c.canUndo, isFalse);
+  });
+
+  testWidgets('a double click edits the cell of the first click, even on an idle box', (t) async {
+    final w = SheetWorld(t, numbers(9, 3));
+    await w.pump();
+    final at = w.place('B5');
+    await t.tapAt(at, kind: PointerDeviceKind.mouse);
+    await t.pump(const Duration(milliseconds: 50));
+    await t.tapAt(at, kind: PointerDeviceKind.mouse);
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(sheetCellEditorKey), findsOneWidget);
+    expect(w.selected, 'B5');
+    expect(w.draftText, '41');
+  });
+
+  testWidgets('the wheel scrolls the box, and the canvas at its end', (t) async {
+    final w = await open(t, numbers(3, 3));
+    final at = w.place('B2'), page = w.canvas.currentState!.view;
+    final mouse = TestPointer(1, PointerDeviceKind.mouse)..hover(at);
+    await t.sendEventToBinding(mouse.scroll(const Offset(0, 48)));
+    await t.pump();
+    expect(w.state.window.scroll.dy, 48);
+    expect(w.canvas.currentState!.view, page);
+    await t.sendEventToBinding(mouse.scroll(const Offset(0, -500)));
+    await t.sendEventToBinding(mouse.scroll(const Offset(0, -50)));
+    await t.pump();
+    expect(w.state.window.scroll.dy, 0);
+  });
+
+  testWidgets('touch: a tap selects, another edits, a drag scrolls, a handle extends', (t) async {
+    final w = SheetWorld(t, numbers(9, 3));
+    await w.pump();
+    await t.tapAt(w.place('B2'));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(w.selected, 'B2');
+    expect(find.byKey(sheetCellEditorKey), findsNothing);
+    final handle = find.byKey(const ValueKey('sheet-handle-end'));
+    await t.timedDragFrom(t.getCenter(handle), w.place('C4') - w.place('B2'), const Duration(milliseconds: 200));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(w.selected, 'B2:C4');
+    await t.timedDragFrom(w.place('B4'), const Offset(0, -80), const Duration(milliseconds: 200));
+    await t.pumpAndSettle();
+    expect(w.state.window.scroll.dy, greaterThan(20));
+    expect(w.selected, 'B2:C4');
+    await t.tapAt(w.place('B16'));
+    await t.pump(const Duration(milliseconds: 400));
+    await t.tapAt(w.place('B16'));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(sheetCellEditorKey), findsOneWidget);
+  });
+}
