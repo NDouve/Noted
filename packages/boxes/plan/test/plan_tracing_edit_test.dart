@@ -178,7 +178,7 @@ void main() {
       unawaited(w.plan.addImage());
       gate.complete();
       await added(t);
-      expect(store.puts, 1);
+      expect((store.picks, store.puts), (1, 1));
       await t.pumpWidget(const SizedBox());
 
       await open(t, _walls(), details: true, files: false);
@@ -239,6 +239,8 @@ void main() {
           expect(plan.isAddingImage, isFalse);
           final record = w.record;
           if (record != null) expect(w.saved.hasImage, isFalse);
+          // Nor does the page take it and the plan on the screen show it.
+          expect(plan.data.hasImage, isFalse);
           expect((w.c.canUndo, images.alive.length), (false, count));
           if (change.$2 case final words?) expect(plan.notice!.text, words);
         });

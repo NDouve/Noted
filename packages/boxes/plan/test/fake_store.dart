@@ -99,8 +99,11 @@ class FakeStore extends ChangeNotifier implements AttachmentStore {
   /// Holds `pick` until completed (a picker that is still open).
   Completer<void>? pickGate;
 
+  int picks = 0;
+
   @override
   Future<List<IncomingFile>> pick({required bool imagesOnly}) async {
+    picks++;
     await pickGate?.future;
     return toPick;
   }
