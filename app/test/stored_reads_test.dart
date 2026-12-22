@@ -114,6 +114,8 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.archiveHoldsFileSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'app/lib/src/notebook.dart::Notebook._stewardRollover::readAsBytes': (count: 1, reason: _failClosed),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.replacePage::readAsBytesSync': (count: 1, reason: _mcp),
+  // R-2: the page re-read before the aside goes, behind isDataless and hasStub.
+  'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter._holdsSync::readAsBytesSync': (count: 1, reason: _failClosed),
 
   // A binder .zip: the zip a share builds in its own temp folder, read back by
   // the same share (compacted, finished) and by its publish.
@@ -158,6 +160,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_core/lib/src/storage/exclusive_move.dart::_moveWindows::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_move.dart::syncRootOf::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_publish.dart::_moveWindows::open': (count: 1, reason: _notFile),
+  'packages/noted_core/lib/src/storage/exclusive_publish.dart::_stampWindows::open': (count: 1, reason: _notFile),
   // The `open()` callbacks (is the client still waiting), not files.
   'app/lib/src/ai/ai_link_authority.dart::AiLinkAuthority._approveCode::open': (count: 1, reason: _notFile),
   'app/lib/src/ai/ai_link_authority.dart::AiLinkAuthority._askShown::open': (count: 2, reason: _notFile),

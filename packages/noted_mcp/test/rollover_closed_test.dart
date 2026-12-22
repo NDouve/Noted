@@ -8,6 +8,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/src/storage/drop_verified.dart' show noStampsHere;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'closed_test.dart' show token;
@@ -443,7 +445,89 @@ void main() {
       expect(strays(livePage), hasLength(1));
     });
 
-    test('2d: after a race and a crash every removed entry is in a file on disk', () async {
+    // Verification R-1 (V-1): the older archive renamed over its path while
+    // the drop's own archive read is under way (on POSIX the open handle still
+    // gives the copy): the read's identity bracket sees the replace.
+    test('V-1: the archive replaced during the drop\'s archive read itself: the set-aside is kept', () async {
+      final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
+      var replaced = false;
+      addTearDown(() => ClosedWriter.archiveReadHookForTest = null);
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'live-writer') return;
+          w.afterFinalRead = (p) async {
+            // The next archive read is stillRedundant's, inside the drop.
+            ClosedWriter.archiveReadHookForTest = (path) {
+              ClosedWriter.archiveReadHookForTest = null;
+              final older = File('$path.older')..writeAsStringSync(archiveBefore);
+              older.renameSync(path);
+              replaced = true;
+            };
+          };
+        },
+      );
+      expect(replaced, isTrue, reason: 'the archive was replaced during its read');
+      expect(out.isError, isFalse, reason: out.text);
+      final kept = strays(livePage);
+      expect(kept, hasLength(1), reason: 'the old live bytes stay as a conflict copy');
+      final keptBox = readPage(File(kept.single).readAsStringSync()).node(_log)! as BoxRecord;
+      expect(texts(keptBox), ['one', 'two', 'three']);
+    });
+
+    // Verification 2, R-1 (VR-1): the identity brackets the validation too.
+    test('VR-1: the archive replaced while its bytes are validated, after the read: the set-aside is kept', () async {
+      final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
+      var replaced = false;
+      addTearDown(() => ClosedWriter.archiveValidatedHookForTest = null);
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'live-writer') return;
+          w.afterFinalRead = (p) async {
+            // The next archive check is stillRedundant's, inside the drop.
+            ClosedWriter.archiveValidatedHookForTest = (path) {
+              ClosedWriter.archiveValidatedHookForTest = null;
+              final older = File('$path.older')..writeAsStringSync(archiveBefore);
+              older.renameSync(path);
+              replaced = true;
+            };
+          };
+        },
+      );
+      expect(replaced, isTrue, reason: 'the archive was replaced during its validation');
+      expect(out.isError, isFalse, reason: out.text);
+      final kept = strays(livePage);
+      expect(kept, hasLength(1), reason: 'the old live bytes stay as a conflict copy');
+      final keptBox = readPage(File(kept.single).readAsStringSync()).node(_log)! as BoxRecord;
+      expect(texts(keptBox), ['one', 'two', 'three']);
+    });
+
+    test('a volume with no file stamps: the rollover lands and leaves no conflict copy', () async {
+      debugFileIdError = 87;
+      addTearDown(() => debugFileIdError = null);
+      final out = await roll();
+      expect(out.isError, isFalse, reason: out.text);
+      expect(texts(liveBox()), ['']);
+      expect(copies(), hasLength(1));
+      expect(strays(livePage), isEmpty);
+      expect(strays(archivePage), isEmpty);
+    });
+
+    test('the archive\'s identity in doubt at the drop: the set-aside is kept', () async {
+      addTearDown(() => debugFileIdError = null);
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'live-writer') return;
+          // The live page's own answers stay clear; only the archive's fail.
+          w.stampOf = (_) => noStampsHere;
+          w.afterFinalRead = (_) async => debugFileIdError = 5;
+        },
+      );
+      expect(debugFileIdError, 5);
+      expect(out.isError, isFalse, reason: out.text);
+      expect(strays(livePage), hasLength(1));
+    });
+
+    test('2d:after a race and a crash every removed entry is in a file on disk', () async {
       final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
       await roll(
         seam: (step, w) async {

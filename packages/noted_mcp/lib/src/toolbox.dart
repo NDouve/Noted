@@ -97,7 +97,7 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     AiLinkCode.notWritable when e.message == sealedBoxText => sealedBoxText,
     AiLinkCode.notWritable => 'This box does not take writes from an AI right now. Nothing was changed.',
     // The app's own words where "nothing was changed" would be untrue.
-    AiLinkCode.saveFailed when const {aiKeptText, aiReplaceUnsureText, aiEntryUnsureText}.contains(e.message) => e.message,
+    AiLinkCode.saveFailed when const {aiKeptText, aiReplaceUnsureText, aiEntryUnsureText, aiPublicationUnsureText}.contains(e.message) => e.message,
     AiLinkCode.saveFailed => 'Noted could not save the change. Nothing was changed.',
     // The revision in the text is the app's or the closed path's own, shown
     // only when it is a content revision (16 hex characters).
@@ -110,6 +110,7 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     AiLinkCode.busy when e.message == storeUnreadableText => storeUnreadableText,
     AiLinkCode.busy when e.message == lockUnusableText => lockUnusableText,
     AiLinkCode.busy when e.message == openNotedOnceText => openNotedOnceText,
+    AiLinkCode.busy when e.message == aiPublicationUnsureText => aiPublicationUnsureText,
     AiLinkCode.busy =>
       'Noted is busy (it may still be starting, or cannot read its codes for a moment). Nothing was changed. Try again in a moment.',
     AiLinkCode.badRequest => e.message,

@@ -99,6 +99,15 @@ class _FlakyFile implements File {
   RandomAccessFile openSync({FileMode mode = FileMode.read}) => _f.openSync(mode: mode);
 
   @override
+  Future<int> length() => _f.length();
+
+  @override
+  Stream<List<int>> openRead([int? start, int? end]) => _f.openRead(start, end);
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) => _f.open(mode: mode);
+
+  @override
   Future<DateTime> lastModified() => _f.lastModified();
 
   @override

@@ -1101,6 +1101,11 @@ const String aiKeptText = "Noted kept the change on screen but couldn't save it;
 const String aiReplaceUnsureText =
     "The page couldn't be saved, and Noted can't tell whether the change was written. Read the box again before another try.";
 
+/// The text when a write was published but the page could not be confirmed to
+/// hold it: it may have been saved. `busy` from the server while Noted is
+/// closed, `save_failed` from the app. The same text on both sides of the link.
+const String aiPublicationUnsureText = 'The change may have been saved. Read the box before retrying.';
+
 /// `save_failed` for an entry whose earlier try never said how it ended, on a
 /// box that has changed since.
 const String aiEntryUnsureText =
