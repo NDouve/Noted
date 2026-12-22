@@ -93,6 +93,7 @@ void main() {
           _keptEdit(w);
           switch (what) {
             case _Open.drag:
+              expect(plan.input.preview, isNull);
               expect(_placeOf(w.saved), const PlanPoint(2, 2.5));
               await mouse!.moveBy(const Offset(9, 9));
               await mouse.up();
@@ -245,6 +246,32 @@ void main() {
       });
     }
 
+    testWidgets('Escape drops a number and keeps the line, then a drag and keeps the selection', (t) async {
+      final w = await _open(t);
+      await _begin(w, _Open.number);
+      await w.key(LogicalKeyboardKey.escape);
+      expect((w.plan.tool, w.plan.input.isAnchored), (PlanTool.wall, true));
+      w.plan.setTool(PlanTool.select);
+      final mouse = await _begin(w, _Open.drag);
+      await w.key(LogicalKeyboardKey.escape);
+      expect(w.plan.selection.selected, {'chair'});
+      await mouse!.up();
+    });
+
+    testWidgets('leaving Focus view writes a name before anything else happens', (t) async {
+      final w = await _open(t);
+      await _begin(w, _Open.label);
+      w.c.leaveFocusView();
+      expect(_labelOf(w.saved), 'Armchair');
+    });
+
+    testWidgets('undo with nothing to undo drops a number too', (t) async {
+      final w = await _open(t);
+      await _begin(w, _Open.number);
+      w.plan.undo();
+      expect((w.plan.input.isAnchored, w.plan.input.isTyping), (false, false));
+    });
+
     testWidgets('a pointer that is cancelled drops a drag', (t) async {
       final w = await _open(t);
       final mouse = await _begin(w, _Open.drag);
@@ -351,6 +378,20 @@ void main() {
       await w.settle();
       expect(_labelOf(w.saved), 'Armchair');
       expect(find.byKey(planTextKey), findsNothing);
+      expect(w.hasFocus, isTrue);
+    });
+
+    testWidgets('a field that was opened from elsewhere gives the keyboard to the plan', (t) async {
+      final w = await _open(t);
+      await t.tap(find.byKey(outsideKey));
+      await w.settle();
+      w.plan
+        ..select(['chair'])
+        ..editSelection();
+      await w.settle();
+      await t.enterText(find.byKey(planTextKey), 'Armchair');
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await w.settle();
       expect(w.hasFocus, isTrue);
     });
 
