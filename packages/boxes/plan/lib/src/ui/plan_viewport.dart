@@ -26,11 +26,12 @@ final class PlanViewport {
   const PlanViewport({required this.size, required this.center, required this.scale});
 
   /// Shows all of [content], a rectangle in the plan. Null is an empty plan,
-  /// with its origin in the middle.
-  factory PlanViewport.fitted(Size size, Rect? content) {
+  /// with its origin in the middle. There are [leastSpace] pixels around it, or
+  /// a quarter of a small view.
+  factory PlanViewport.fitted(Size size, Rect? content, {double leastSpace = 8}) {
     if (content == null) return PlanViewport(size: size, center: const PlanPoint(0, 0), scale: defaultPlanScale);
     // Room for the lengths beside the outer walls.
-    final space = (size.shortestSide * 0.12).clamp(8.0, 56.0);
+    final space = (size.shortestSide * 0.12).clamp(math.max(8.0, math.min(leastSpace, size.shortestSide / 4)), 56.0);
     final scale = math.min(
       math.max(1, size.width - 2 * space) / math.max(1e-6, content.width),
       math.max(1, size.height - 2 * space) / math.max(1e-6, content.height),

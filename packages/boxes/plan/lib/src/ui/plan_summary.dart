@@ -58,7 +58,7 @@ List<PlanStatus> planStatus(PlanData data, {required bool showsAreas, required i
     if (data.hasUnwritableField) (text: 'This plan can\'t be saved', kind: PlanStatusKind.problem),
     if (unwritable > 0) (text: '${_items(unwritable)} can\'t be saved', kind: PlanStatusKind.problem),
     if (analysis.repairCount case final count when count > 0)
-      (text: '${_items(count)} ${count == 1 ? 'needs' : 'need'} repair', kind: PlanStatusKind.repair),
+      (text: repairText(count), kind: PlanStatusKind.repair),
     if (hiddenLabels > 0) (text: '${_count(hiddenLabels, 'label')} hidden', kind: PlanStatusKind.fact),
     // A room is smaller inside its walls.
     if (showsAreas) (text: 'Centerline areas', kind: PlanStatusKind.fact),
@@ -219,6 +219,8 @@ String toolName(PlanTool tool, SymbolKind symbol) => switch (tool) {
 };
 
 String symbolToPlace(SymbolKind kind) => 'Symbol: ${symbolName(kind)}';
+
+String repairText(int count) => '${_items(count)} ${count == 1 ? 'needs' : 'need'} repair';
 
 String _items(int count) => _count(count, 'item');
 

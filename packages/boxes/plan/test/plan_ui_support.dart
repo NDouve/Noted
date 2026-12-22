@@ -161,35 +161,59 @@ List<String> announced(WidgetTester t) {
   return said;
 }
 
-/// Shows [data] in the module's view without a page, as an export and a
-/// preview do.
-Future<PlanBoxViewState> pumpView(
+/// Shows [data] in the module's view without a page, as a preview does.
+Future<PlanBoxViewState> pumpView(WidgetTester t, PlanData data, {Size size = const Size(480, 360)}) async {
+  await _pumpAlone(t, data, size, offscreen: false, textScale: 1);
+  return t.state(find.byType(PlanBoxView));
+}
+
+/// Around the picture that [pumpPicture] shows.
+const Key pictureBoundaryKey = ValueKey('picture-boundary');
+
+/// Shows the picture of [data] in a box of [size], as the host does to export
+/// it.
+Future<void> pumpPicture(WidgetTester t, PlanData data, {Size size = newPlanBoxSize, double textScale = 1}) async {
+  t.view.physicalSize = const Size(6000, 6000);
+  t.view.devicePixelRatio = 1;
+  addTearDown(t.view.reset);
+  await _pumpAlone(t, data, size, offscreen: true, textScale: textScale);
+}
+
+Future<void> _pumpAlone(
   WidgetTester t,
-  PlanData data, {
-  Size size = const Size(480, 360),
-  bool offscreen = true,
+  PlanData data,
+  Size size, {
+  required bool offscreen,
+  required double textScale,
 }) async {
   final module = PlanModule();
   await t.pumpWidget(
     MaterialApp(
       theme: notedThemeData(Brightness.light),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
+        child: child!,
+      ),
       home: Center(
         child: SizedBox.fromSize(
           size: size,
-          child: Material(
-            child: Builder(
-              builder: (context) => module.hostBuild(
-                context,
-                BoxBinding(
-                  boxId: 'b',
-                  data: data,
-                  bounds: Offset.zero & size,
-                  readOnly: true,
-                  autoHeight: false,
-                  autofocus: false,
-                  commit: (_) {},
-                  requestBounds: (_) {},
-                  offscreen: offscreen,
+          child: RepaintBoundary(
+            key: pictureBoundaryKey,
+            child: Material(
+              child: Builder(
+                builder: (context) => module.hostBuild(
+                  context,
+                  BoxBinding(
+                    boxId: 'b',
+                    data: data,
+                    bounds: Offset.zero & size,
+                    readOnly: true,
+                    autoHeight: false,
+                    autofocus: false,
+                    commit: (_) {},
+                    requestBounds: (_) {},
+                    offscreen: offscreen,
+                  ),
                 ),
               ),
             ),
@@ -198,5 +222,4 @@ Future<PlanBoxViewState> pumpView(
       ),
     ),
   );
-  return t.state(find.byType(PlanBoxView));
 }

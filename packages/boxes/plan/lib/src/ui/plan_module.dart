@@ -13,6 +13,7 @@ import '../../plan_model.dart';
 import 'active_plan.dart';
 import 'plan_box_view.dart';
 import 'plan_details_state.dart';
+import 'plan_picture.dart';
 import 'plan_scene.dart';
 import 'plan_tools.dart';
 import 'plan_viewport.dart' show PlanPlaceInView;
@@ -73,7 +74,19 @@ final class PlanModule extends BoxModule<PlanData> {
       PlanBoxView(module: this, box: box, editing: true);
 
   @override
-  Widget buildView(BuildContext context, BoxContext<PlanData> box) => PlanBoxView(module: this, box: box);
+  Widget buildView(BuildContext context, BoxContext<PlanData> box) =>
+      box.offscreen ? PlanPicture(data: box.data, size: box.bounds.size) : PlanBoxView(module: this, box: box);
+
+  @override
+  List<ExportFormat> exportFormats(PlanData data) => const [ExportFormat.png];
+
+  /// The host's picture of what is saved, whatever the plan on the screen is at.
+  @override
+  Future<ExportedFile?> export(PlanData data, ExportFormat format, ExportContext context) async {
+    if (format != ExportFormat.png) return null;
+    final png = await context.renderView();
+    return png == null ? null : ExportedFile('', png, notice: planPictureNotice(data, context.size));
+  }
 
   static const Size minTemplateSize = Size(320, 240);
   static const Size maxTemplateSize = Size(960, 640);

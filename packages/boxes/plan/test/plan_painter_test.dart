@@ -919,9 +919,8 @@ void main() {
       expect(large.width, closeTo(640, 1));
     });
 
-    test('its boxes fill Focus view, and it exports nothing yet', () {
+    test('its boxes fill Focus view', () {
       expect(module.focusLayout, FocusLayout.fill);
-      expect(module.exportFormats(PlanData.empty()), isEmpty);
       expect(module.codec.typeId, 'noted.plan');
     });
   });

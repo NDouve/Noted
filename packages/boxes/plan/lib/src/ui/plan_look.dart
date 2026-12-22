@@ -35,8 +35,13 @@ final class PlanLook {
   });
 
   /// A box on the page is on `surface`; a plan that is worked in is a canvas.
-  factory PlanLook.of(BuildContext context, {required bool onCanvas}) {
-    final scheme = Theme.of(context).colorScheme;
+  factory PlanLook.of(BuildContext context, {required bool onCanvas}) =>
+      PlanLook.from(Theme.of(context), onCanvas: onCanvas, scaler: MediaQuery.textScalerOf(context));
+
+  factory PlanLook.from(ThemeData theme, {required bool onCanvas, required TextScaler scaler}) {
+    final scheme = theme.colorScheme;
+    final colors = theme.extension<NotedColors>() ?? NotedColors.forBrightness(theme.brightness);
+    final typography = theme.extension<NotedTypography>() ?? NotedTypography.withColor(scheme.onSurface);
     return PlanLook(
       background: onCanvas ? scheme.surfaceContainerLowest : scheme.surface,
       text: scheme.onSurface,
@@ -44,9 +49,9 @@ final class PlanLook {
       error: scheme.error,
       accent: scheme.primary,
       accentSoft: scheme.primaryContainer,
-      grid: NotedColors.of(context).paperLine,
-      small: NotedTypography.of(context).small,
-      scaler: MediaQuery.textScalerOf(context),
+      grid: colors.paperLine,
+      small: typography.small,
+      scaler: scaler,
     );
   }
 

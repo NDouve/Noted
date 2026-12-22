@@ -115,7 +115,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // None off screen, nor in a preview.
+    // None in a preview.
     final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
     if (!identical(canvas, _canvas)) {
       _endPlan();

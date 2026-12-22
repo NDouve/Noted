@@ -206,7 +206,7 @@ void main() {
       expect(find.textContaining('Kitchen: 12.00 m²'), findsOneWidget);
     });
 
-    testWidgets('off screen there is the drawing and no control', (t) async {
+    testWidgets('without a page there is the drawing and no control', (t) async {
       final state = await pumpView(t, _room);
       expect(state.frame!.shapes, isNotEmpty);
       expect(find.byKey(planStatusKey), findsOneWidget);
