@@ -6,6 +6,7 @@
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show OffsetLayer;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_sheet/noted_box_sheet.dart';
@@ -194,6 +195,72 @@ void main() {
     await t.sendEventToBinding(mouse.scroll(const Offset(0, 48)));
     await t.pump();
     expect(w.state.window.scroll.dy, 48);
+  });
+
+  group('beside the scrollbars', () {
+    final data = box([
+      ['a', 'b', 'c'],
+      [1, 2, 3],
+    ], more: {'header': true});
+
+    /// The colour on the screen at [at].
+    Future<Color> colorAt(WidgetTester t, Offset at) async => (await t.runAsync(() async {
+      final layer = t.binding.renderViews.single.debugLayer! as OffsetLayer;
+      final image = await layer.toImage(Rect.fromLTWH(at.dx.floorToDouble(), at.dy.floorToDouble(), 1, 1));
+      final bytes = (await image.toByteData())!;
+      image.dispose();
+      return Color.fromARGB(bytes.getUint8(3), bytes.getUint8(0), bytes.getUint8(1), bytes.getUint8(2));
+    }))!;
+
+    // F1 is in the header row, and past the cells' right edge by 10.
+    testWidgets('a cell editor that goes past the cells is over the bands', (t) async {
+      final w = SheetWorld(t, data);
+      await w.pump();
+      await w.click('F1');
+      await w.key(LogicalKeyboardKey.f2);
+      final grid = t.getRect(w.grid);
+      expect(w.state.window.scroll.dx, 10, reason: 'it was brought in view');
+      final mouse = TestPointer(1, PointerDeviceKind.mouse)..hover(grid.center);
+      await t.sendEventToBinding(mouse.scroll(const Offset(-10, 0)));
+      await t.pump();
+      final field = t.getRect(find.byKey(sheetCellEditorKey));
+      expect((field.right, field.top), (grid.right + 10, grid.top + 24));
+      final accent = GridLook.of(t.element(w.grid)).accent;
+      expect(await colorAt(t, Offset(grid.right + 4, field.top + 1)), accent);
+    });
+
+    testWidgets('a handle that goes past the cells is over the bands', (t) async {
+      final w = SheetWorld(t, data);
+      await w.pump();
+      await t.tapAt(w.place('F1') - const Offset(20, 0));
+      await t.pump(const Duration(milliseconds: 400));
+      final grid = t.getRect(w.grid);
+      final handle = t.getCenter(find.byKey(const ValueKey('sheet-handle-end')));
+      expect(handle, grid.topRight + const Offset(0, 48));
+      final accent = GridLook.of(t.element(w.grid)).accent;
+      expect(await colorAt(t, handle + const Offset(2, -2)), accent);
+    });
+
+    testWidgets('a header row that comes or goes keeps the draft\'s field, text and caret', (t) async {
+      final w = SheetWorld(t, data);
+      await w.pump();
+      await w.click('B2');
+      await w.type('typed');
+      final field = find.descendant(of: find.byKey(sheetCellEditorKey), matching: find.byType(EditableText));
+      final state = t.state<EditableTextState>(field);
+      state.widget.controller.selection = const TextSelection.collapsed(offset: 2);
+      for (final header in [false, true]) {
+        final change = SheetCommands(w.saved).setHeader(0, header: header) as SheetChanged;
+        w.outside(change.data);
+        await t.pump();
+        await t.pump();
+        expect(w.state.window.geometry.frozen, header ? 1 : 0);
+        expect(t.state(field), same(state));
+        expect(state.widget.focusNode.hasFocus, isTrue);
+        final value = state.widget.controller.value;
+        expect((value.text, value.selection), ('typed', const TextSelection.collapsed(offset: 2)));
+      }
+    });
   });
 
   testWidgets('touch: the tabs, Add sheet and the handles are 44 high and wide; a tap on a handle is the cell\'s', (

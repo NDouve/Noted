@@ -1372,10 +1372,11 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
               ),
             ),
           ),
+          // Under the handles and the cell editor, which may reach over them.
+          if (bars > 0) ..._besideBars(context, w, box),
           if (_touched && showSelection && _draft == null) ..._handles(context, w),
           if (_draft != null && !_inBar) _cellEditor(context, w, draftAt),
           if (bars > 0) ...[
-            ..._besideBars(context, w, box),
             SheetScrollbar(
               axis: Axis.vertical,
               track: Rect.fromLTRB(size.width, w.pinned, box.width, size.height),
@@ -1434,6 +1435,9 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     final cell = here ? w.rectOf(at.row, at.column, at.row, at.column) : const Rect.fromLTWH(-2000, 0, 100, 24);
     final room = here ? math.max(cell.width, w.size.width - cell.left) : cell.width;
     return Positioned(
+      // The number of bands before it changes with the header row, and the field
+      // must keep its text and caret.
+      key: const ValueKey('sheet-cell-editor-place'),
       left: cell.left,
       top: cell.top,
       child: ConstrainedBox(
