@@ -53,56 +53,89 @@ BoxRecord _box(String id, Bounds at, List<String> lines) => commitBox(
   }),
 );
 
+// The note shown.
+BoxRecord _note() => _box('n', const Bounds(80, 60, 320, 40), [
+  'Shopping for the week',
+  'Milk, bread and a dozen eggs from the market on Saturday morning, before the queue gets long.',
+  'Ask about the late delivery.',
+]);
+
+// Another writer's version of the note, so the conflict tag shows.
+BoxRecord _conflicted(BoxRecord note) => note.withConflict(
+  BoxConflict.other(node: _box('n', const Bounds(80, 60, 320, 40), ['Buy milk']).toRaw(), at: 1),
+);
+
 void main() {
   setUpAll(_loadFonts);
 
+  Future<void> golden(
+    WidgetTester t,
+    String name,
+    BoxRecord note, {
+    required Brightness brightness,
+    required Size size,
+    bool readOnly = false,
+  }) async {
+    t.view.physicalSize = size;
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final c = CanvasController(
+      NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0))
+          .insertNode(note)
+          .insertNode(_box('m', const Bounds(80, 300, 300, 40), ['Hidden note'])),
+      ModuleRegistry()..register(const NoteModule(), alwaysOn: true, isDefault: true),
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: notedThemeData(brightness),
+        localizationsDelegates: noteLocalizationsDelegates,
+        home: Scaffold(
+          body: PageCanvas(controller: c, readOnly: readOnly, boxTypeName: (_) => 'Note'),
+        ),
+      ),
+    );
+    await t.pump();
+    expect(c.enterFocusView('n'), isTrue);
+    await t.pumpAndSettle();
+    // The page's issues open by themselves; put away, the tag and the issues
+    // icon stay.
+    if (note.isConflicted) {
+      await t.tap(find.text('Silence'));
+      await t.pumpAndSettle();
+    }
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/focus_view_note_$name.png'));
+  }
+
+  const wide = Size(1000, 520);
+  const phone = Size(390, 520);
+  final skip = !Platform.isLinux;
+
   for (final b in Brightness.values) {
-    for (final (name, size) in [
-      ('wide', const Size(1000, 520)),
-      ('phone', const Size(390, 520)),
-    ]) {
-      testWidgets('a note, ${b.name}, $name', (t) async {
-        t.view.physicalSize = size;
-        t.view.devicePixelRatio = 1;
-        addTearDown(t.view.reset);
-        // Another writer's version of the note, so the conflict tag shows.
-        final other = _box('n', const Bounds(80, 60, 320, 40), ['Buy milk']);
-        final note = _box('n', const Bounds(80, 60, 320, 40), [
-          'Shopping for the week',
-          'Milk, bread and a dozen eggs from the market on Saturday morning, before the queue gets long.',
-          'Ask about the late delivery.',
-        ]).withConflict(BoxConflict.other(node: other.toRaw(), at: 1));
-        final c = CanvasController(
-          NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0))
-              .insertNode(note)
-              .insertNode(
-                _box('m', const Bounds(80, 300, 300, 40), ['Hidden note']),
-              ),
-          ModuleRegistry()
-            ..register(const NoteModule(), alwaysOn: true, isDefault: true),
-        );
-        await t.pumpWidget(
-          MaterialApp(
-            debugShowCheckedModeBanner: false,
-            theme: notedThemeData(b),
-            localizationsDelegates: noteLocalizationsDelegates,
-            home: Scaffold(
-              body: PageCanvas(controller: c, boxTypeName: (_) => 'Note'),
-            ),
-          ),
-        );
-        await t.pump();
-        c.enterFocusView('n');
-        await t.pumpAndSettle();
-        // The page's issues open by themselves; put away, the tag and the
-        // issues icon stay.
-        await t.tap(find.text('Silence'));
-        await t.pumpAndSettle();
-        await expectLater(
-          find.byType(MaterialApp),
-          matchesGoldenFile('goldens/focus_view_note_${b.name}_$name.png'),
-        );
-      }, skip: !Platform.isLinux);
+    for (final (name, size) in [('wide', wide), ('phone', phone)]) {
+      testWidgets(
+        'a note, ${b.name}, $name',
+        (t) => golden(t, '${b.name}_$name', _conflicted(_note()), brightness: b, size: size),
+        skip: skip,
+      );
     }
   }
+
+  testWidgets(
+    'a note on a read-only page',
+    (t) => golden(t, 'read_only', _note(), brightness: Brightness.light, size: wide, readOnly: true),
+    skip: skip,
+  );
+
+  testWidgets(
+    'a note with a label tag and a conflict, phone',
+    (t) => golden(
+      t,
+      'label_conflict_phone',
+      _conflicted(_note().withLabel(BoxLabel.snapshot)),
+      brightness: Brightness.light,
+      size: phone,
+    ),
+    skip: skip,
+  );
 }

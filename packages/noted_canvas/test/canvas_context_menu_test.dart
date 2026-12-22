@@ -380,9 +380,9 @@ void main() {
       await w.rebuild(readOnly: true);
       await w.rightClick(w.at(const Offset(720, 120)));
       expect(w.menu, findsOneWidget);
-      // The selection stays on a; only Find on page and Fit all are listed.
+      // The selection stays on a; nothing that changes the page is listed.
       expect(w.c.selectedId, 'a');
-      expect(w.entries(), [CanvasCommands.find, CanvasCommands.fitAll]);
+      expect(w.entries(), [CanvasCommands.find, CanvasCommands.fitAll, CanvasCommands.focusView]);
       await w.rebuild(readOnly: false);
       await t.pump();
       await t.pump();
@@ -1001,12 +1001,12 @@ void main() {
   });
 
   group('read-only', () {
-    testWidgets('both targets list Find on page and Fit all only; nothing selects on open or choose', (t) async {
+    testWidgets('both targets list Find on page and Fit all, a box also Focus view; nothing selects on open or choose', (t) async {
       await setUpWorld(t, readOnly: true, withStore: true, pen: true);
       await w.rightClick(w.at(overlapPoint));
       expect(w.menu, findsOneWidget);
       expect(w.c.selectedId, isNull);
-      expect(w.entries(), [CanvasCommands.find, CanvasCommands.fitAll]);
+      expect(w.entries(), [CanvasCommands.find, CanvasCommands.fitAll, CanvasCommands.focusView]);
       await w.choose(CanvasCommands.find);
       expect(w.c.selectedId, isNull);
       expect(w.state.isFindOpen, isTrue);

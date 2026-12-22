@@ -120,20 +120,9 @@ ContextMenuSpec boxContextSpec({
 }) {
   final wrappers = <Command>[];
   ContextEntry? reg(String id, {String? label, bool destructive = false}) {
-    final c = registry[id];
-    if (c == null) return null;
-    final wrapper = Command(
-      id: id,
-      label: c.label,
-      icon: c.icon,
-      shortcut: c.shortcut,
-      alternateShortcuts: c.alternateShortcuts,
-      listenable: listenable,
-      enabled: () => enabledFor(id),
-      invoke: () {},
-    );
-    wrappers.add(wrapper);
-    return ContextEntry(wrapper, label: label, destructive: destructive, onTarget: true);
+    final entry = _targetEntry(registry, id, listenable, () => enabledFor(id), label: label, destructive: destructive);
+    if (entry != null) wrappers.add(entry.command);
+    return entry;
   }
 
   final delete = reg(CanvasCommands.delete, label: 'Delete box', destructive: true);
@@ -180,16 +169,46 @@ ContextMenuSpec boxContextSpec({
   );
 }
 
+// The entry for registry command [id] on a menu's box target (see
+// [ContextEntry.onTarget]); null when the command isn't registered. The menu
+// disposes its command.
+ContextEntry? _targetEntry(
+  CommandRegistry registry,
+  String id,
+  Listenable listenable,
+  bool Function() enabled, {
+  String? label,
+  bool destructive = false,
+}) {
+  final c = registry[id];
+  if (c == null) return null;
+  final wrapper = Command(
+    id: id,
+    label: c.label,
+    icon: c.icon,
+    shortcut: c.shortcut,
+    alternateShortcuts: c.alternateShortcuts,
+    listenable: listenable,
+    enabled: enabled,
+    invoke: () {},
+  );
+  return ContextEntry(wrapper, label: label, destructive: destructive, onTarget: true);
+}
+
 /// The entries for the empty canvas. [paste] is a point command; the rest come
 /// from [registry] and are left out when their module is off. A placeholder
 /// ("coming later") is never shown. On a [readOnly] page (either target) only
-/// Find on page and Fit all are listed.
+/// Find on page and Fit all are listed, and for a box target Focus view, on
+/// while [focusView] says so ([listenable] refreshes it).
 ContextMenuSpec canvasContextSpec({
   required CommandRegistry registry,
   required Command paste,
   bool readOnly = false,
   Set<String> hidden = const {},
   Set<String> notAllowed = const {},
+  Listenable? listenable,
+  bool Function()? focusView,
+  bool inFocusView = false,
 }) {
   ContextEntry? reg(String id, {String? label}) {
     final c = registry[id];
@@ -202,12 +221,22 @@ ContextMenuSpec canvasContextSpec({
   final find = reg(CanvasCommands.find);
   final fit = reg(CanvasCommands.fitAll);
   if (readOnly) {
+    final focus = listenable == null || focusView == null
+        ? null
+        : _targetEntry(
+            registry,
+            CanvasCommands.focusView,
+            listenable,
+            focusView,
+            label: inFocusView ? leaveFocusViewLabel : null,
+          );
     return ContextMenuSpec(
       groups: [
         [?find, ?fit],
+        if (focus != null) [focus],
       ],
       ring: [find, fit, null, null, null, null],
-      points: [paste],
+      points: [paste, ?focus?.command],
     );
   }
   final select = reg(CanvasCommands.select);

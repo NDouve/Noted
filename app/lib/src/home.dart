@@ -795,7 +795,8 @@ class _HomeState extends State<Home> {
   }
 
   // The desktop shell's band over the canvas: the breadcrumb and the title on
-  // the canvas colour, then the notices as full-width bands (ui-spec §1).
+  // the canvas colour (ui-spec §1). The notices follow it as full-width bands
+  // ([_pageBands]), which stay in Focus view.
   Widget _canvasHeader(CanvasController current, NotedMetrics m) {
     final scheme = Theme.of(context).colorScheme;
     return Column(
@@ -822,7 +823,6 @@ class _HomeState extends State<Home> {
             ),
           ),
         ),
-        ..._pageBands(),
       ],
     );
   }
@@ -877,6 +877,7 @@ class _HomeState extends State<Home> {
               roots: () => exportRefusedRoots(notebook, settings: widget.settings),
             ),
       header: desktopShell ? _canvasHeader(current, NotedMetrics.of(context)) : null,
+      notices: desktopShell ? _pageBands() : const [],
       footer: desktopShell ? StatusStrip(notebook: notebook) : null,
       overlayPanel: overlay
           ? (context, registry) => ContextPanelOverlay(
@@ -979,7 +980,8 @@ class _HomeState extends State<Home> {
                         ),
                         _OffInFocusView(page: page, child: const Divider(height: 1)),
                         ..._pageBands(),
-                        Expanded(child: _pageCanvas(current, inline: inline, overlay: overlay)),
+                        // Keyed: a band that comes or goes never moves the canvas.
+                        Expanded(key: const ValueKey('page-canvas-slot'), child: _pageCanvas(current, inline: inline, overlay: overlay)),
                       ],
                     ),
             ),

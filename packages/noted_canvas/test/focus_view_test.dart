@@ -64,6 +64,32 @@ class _DraftState extends State<_Draft> {
   );
 }
 
+// A tool that records where each of its updates was, in page coordinates.
+class _TraceTool extends CanvasTool {
+  final List<Offset> at = [];
+  @override
+  String get id => 'test.trace';
+  @override
+  String get label => id;
+  @override
+  IconData get icon => Icons.gesture;
+  @override
+  ToolSession? start(ToolContext context, ToolPointer pointer) => _Trace(at);
+}
+
+class _Trace extends ToolSession {
+  _Trace(this.at);
+  final List<Offset> at;
+  @override
+  void update(ToolPointer pointer) => at.add(pointer.position);
+  @override
+  void end() {}
+  @override
+  void cancel() {}
+  @override
+  void paint(Canvas canvas, double scale) {}
+}
+
 class _DrawModule extends BoxModule<String> {
   const _DrawModule(this.tools);
   @override
@@ -84,6 +110,9 @@ class _DrawModule extends BoxModule<String> {
 class _GrowModule extends BoxModule<String> {
   _GrowModule();
   BoxContext<String>? last;
+  final _TraceTool trace = _TraceTool();
+  @override
+  List<CanvasTool> get tools => [trace];
   @override
   BoxCodec<String> get codec => const TCodec('test.grow');
   @override
@@ -127,6 +156,7 @@ void main() {
     WidgetTester t, {
     List<CanvasNode>? nodes,
     bool chrome = false,
+    List<Widget> notices = const [],
     CanvasController? controller,
     Size size = const Size(1200, 800),
   }) async {
@@ -163,6 +193,7 @@ void main() {
               tools: tools,
               boxTypeName: (id) => id == 'test.draft' ? 'Draft box' : null,
               header: chrome ? field('header') : null,
+              notices: notices,
               footer: chrome ? field('footer') : null,
               sidePanel: chrome ? (_, _) => field('panel') : null,
             ),
@@ -700,6 +731,44 @@ void main() {
       },
     );
 
+    testWidgets('a tool held at the edge of a box that fills the area doesn\'t pan', (t) async {
+      await pump(t, nodes: [tbox('g', 'test.grow', at, 'x')]);
+      await enter(t, 'g');
+      tools.select(grow.trace);
+      await t.pump();
+      final g = await t.startGesture(area(t).center, kind: PointerDeviceKind.mouse);
+      final edge = area(t).bottomRight - const Offset(4, 4);
+      await g.moveTo(edge);
+      for (var i = 0; i < 20; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(grow.trace.at, isNotEmpty);
+      final there = const Offset(100, 100) + (edge - area(t).topLeft);
+      expect(grow.trace.at.last, within(distance: 0.01, from: there));
+      await g.up();
+      await t.pump();
+    });
+
+    testWidgets('a notice stays, and one that comes or goes moves nothing', (t) async {
+      final s = await typing(t);
+      final full = area(t);
+      for (final notices in [
+        const <Widget>[SizedBox(height: 40, child: Text('save trouble'))],
+        const <Widget>[SizedBox(height: 40, child: Text('save trouble')), SizedBox(height: 30, child: Text('read only'))],
+        const <Widget>[],
+      ]) {
+        await pump(t, chrome: true, notices: notices, controller: c);
+        expect(find.text('save trouble'), notices.isEmpty ? findsNothing : findsOneWidget);
+        expect(find.text('read only'), notices.length == 2 ? findsOneWidget : findsNothing);
+        expect(find.byKey(const ValueKey('header')), findsNothing);
+        expect(area(t).top, full.top + [0, 40, 70][notices.length]);
+        expect(stateOf(t, 'a'), same(s));
+        expect(s.text.text, 'typed');
+        expect(t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue);
+        expect(textOf('a'), 'alpha');
+      }
+    });
+
     testWidgets('a background click and a multi-select click do nothing', (
       t,
     ) async {
@@ -833,6 +902,41 @@ void main() {
       await t.pump();
       expect(c.focusViewId, 'a');
       expect(cmd().checked, isTrue);
+    });
+
+    testWidgets('is in a read-only page\'s context menu for a box, and enters and leaves', (t) async {
+      await pump(t);
+      c.readOnly = true;
+      await t.pump();
+      final entry = find.byKey(const ValueKey('context-canvas.focusView'));
+      Future<void> menuAt(Offset p) async {
+        await t.tapAt(p, buttons: kSecondaryMouseButton, kind: PointerDeviceKind.mouse);
+        await t.pump();
+        await t.pump();
+      }
+
+      Offset on(Offset p) => area(t).topLeft + key.currentState!.view!.toScreen(p);
+      await menuAt(on(const Offset(450, 350)));
+      expect(find.byKey(const ValueKey('context-canvas.fitAll')), findsOneWidget);
+      expect(entry, findsNothing, reason: 'the empty page has no box to show');
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      await menuAt(on(const Offset(510, 410)));
+      expect(t.widget<GestureDetector>(entry).onTap, isNull, reason: 'no module runs this box');
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      final page = c.page;
+      await menuAt(on(const Offset(110, 410)));
+      await t.tap(entry);
+      await t.pumpAndSettle();
+      expect(c.focusViewId, 'd');
+      await menuAt(area(t).center);
+      expect(find.descendant(of: entry, matching: find.text('Leave Focus view')), findsOneWidget);
+      await t.tap(entry);
+      await t.pumpAndSettle();
+      expect(c.focusViewId, isNull);
+      expect(identical(c.page, page), isTrue);
+      expect(saved, isEmpty);
     });
 
     testWidgets('is in the box\'s context menu and enters', (t) async {

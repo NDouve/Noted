@@ -86,6 +86,7 @@ class PageCanvas extends StatefulWidget {
     this.sidePanel,
     this.overlayPanel,
     this.header,
+    this.notices = const [],
     this.footer,
     this.contextMenuStyle = ContextMenuStyle.list,
     this.onExportBox,
@@ -114,9 +115,14 @@ class PageCanvas extends StatefulWidget {
   final Widget Function(BuildContext context, CommandRegistry registry)? sidePanel;
 
   /// Host only. A band between the toolbar and the canvas viewport, in the
-  /// canvas column (left of [sidePanel]): the host's page title and notices.
-  /// Null shows none.
+  /// canvas column (left of [sidePanel]): the host's page title. Offstage in
+  /// Focus view. Null shows none.
   final Widget? header;
+
+  /// Host only. Full-width bands under [header] that say something is wrong
+  /// with the page. They stay in Focus view, and one that comes or goes never
+  /// moves the canvas in the tree.
+  final List<Widget> notices;
 
   /// Host only. A strip under the canvas, in the canvas column (left of
   /// [sidePanel]): the host's status. Null shows none.
@@ -1054,16 +1060,17 @@ class PageCanvasState extends State<PageCanvas>
           key: PageCanvas.focusStripKey,
           decoration: BoxDecoration(
             color: scheme.surface,
-            border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+            border: Border(bottom: BorderSide(color: scheme.outline)),
           ),
           child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: m.space4, vertical: m.space1),
+            // The name lines up with the text of a box that fills the area.
+            padding: EdgeInsets.symmetric(horizontal: m.space2, vertical: m.space1),
             child: Row(
               children: [
                 Expanded(
                   child: Text(
                     widget.boxTypeName?.call(box.typeId) ?? 'Box',
-                    style: type.label.copyWith(color: scheme.onSurfaceVariant),
+                    style: type.body.copyWith(color: scheme.onSurfaceVariant),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -1073,8 +1080,8 @@ class PageCanvasState extends State<PageCanvas>
                   onPressed: _c.leaveFocusView,
                   style: TextButton.styleFrom(
                     minimumSize: Size(m.controlSize, m.controlSize),
-                    padding: EdgeInsets.symmetric(horizontal: m.space2),
-                    textStyle: type.body,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    textStyle: type.bodyStrong,
                   ),
                   icon: Icon(Icons.fullscreen_exit_rounded, size: m.icon),
                   label: const Text(leaveFocusViewLabel),
@@ -1339,7 +1346,7 @@ class PageCanvasState extends State<PageCanvas>
   void _setView(CanvasView Function(CanvasGeometry g, CanvasView v) f) {
     final g = _geometry;
     final v = _view;
-    if (g == null || v == null || _filled) return;
+    if (g == null || v == null) return;
     setState(() => _view = f(g, v));
   }
 
@@ -1761,6 +1768,9 @@ class PageCanvasState extends State<PageCanvas>
             readOnly: _readOnly,
             hidden: _placeholderIds,
             notAllowed: _notAllowedIds,
+            listenable: c,
+            focusView: node == null || target.off ? null : () => _c.canFocusView(id!),
+            inFocusView: _focusOn,
           )
         : boxContextSpec(
             registry: _commands,
@@ -1980,14 +1990,15 @@ class PageCanvasState extends State<PageCanvas>
   /// image caption, the title, the find bar): it keeps Shift+F10 and the Menu
   /// key.
   final GlobalKey _headerKey = GlobalKey();
+  final GlobalKey _noticesKey = GlobalKey();
 
-  // Whether the focus is inside the host's header (its page title).
+  // Whether the focus is inside the host's header (its page title) or notices.
   bool _headerOwnsFocus() {
     final ctx = FocusManager.instance.primaryFocus?.context;
     if (ctx == null) return false;
     var inside = false;
     ctx.visitAncestorElements((e) {
-      if (e.widget.key == _headerKey) {
+      if (e.widget.key == _headerKey || e.widget.key == _noticesKey) {
         inside = true;
         return false;
       }
@@ -2150,6 +2161,10 @@ class PageCanvasState extends State<PageCanvas>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (header != null) KeyedSubtree(key: _headerKey, child: _aside(header)),
+        KeyedSubtree(
+          key: _noticesKey,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: widget.notices),
+        ),
         KeyedSubtree(key: const ValueKey('focus-strip-slot'), child: _focusStrip(scheme)),
         Expanded(key: const ValueKey('canvas-area-slot'), child: _canvasArea(scheme)),
       ],
