@@ -15,14 +15,13 @@ final class CellAddress {
 
   /// The address of a [key].
   factory CellAddress.ofKey(int key) =>
-      CellAddress(key ~/ maxColumns ~/ maxRows, key ~/ maxColumns % maxRows, key % maxColumns);
+      CellAddress(sheetOfKey(key), rowOfKey(key), key ~/ maxRows % maxColumns);
 
   final int sheet;
   final int row;
   final int column;
 
-  /// The address as one number, in sheet, row, column order. It is built
-  /// without bit shifts, which the web cuts to 32 bits.
+  /// The address as one number: see [cellKey].
   int get key => cellKey(sheet, row, column);
 
   @override
@@ -36,7 +35,41 @@ final class CellAddress {
   String toString() => '$sheet!${columnLetters(column)}${row + 1}';
 }
 
-int cellKey(int sheet, int row, int column) => (sheet * maxRows + row) * maxColumns + column;
+/// The address of a cell as one number, for hash tables. The order of two keys
+/// says nothing about their cells.
+///
+/// A hash table places a number by its low bits and takes the next free place,
+/// so neighbouring cells need low bits that are far apart. The high part is the
+/// sheet and the column; the low part is the row, mixed with both. The mix can
+/// be undone, so no two cells share a key. It is built without bit shifts,
+/// which the web cuts to 32 bits, and stays below 2^53.
+int cellKey(int sheet, int row, int column) {
+  final mixed = (row * _rowMix + column * _columnMix + sheet * _sheetMix) % maxRows;
+  // The product's high bits, which depend on the whole row, go lowest.
+  return (sheet * maxColumns + column) * maxRows + mixed % _half * _half + mixed ~/ _half;
+}
+
+/// The sheet of a [cellKey].
+int sheetOfKey(int key) => key ~/ maxRows ~/ maxColumns;
+
+/// The row of a [cellKey].
+int rowOfKey(int key) {
+  final low = key % maxRows, place = key ~/ maxRows;
+  final mixed = low % _half * _half + low ~/ _half;
+  return (mixed - place % maxColumns * _columnMix - place ~/ maxColumns * _sheetMix) % maxRows * _rowUnmix % maxRows;
+}
+
+/// The square root of [maxRows].
+const int _half = 1024;
+
+/// Odd numbers that spread rows, columns and sheets, chosen by the probes that
+/// address_test counts.
+const int _rowMix = 980501;
+const int _columnMix = 648055;
+const int _sheetMix = 402653;
+
+/// `_rowMix * _rowUnmix % maxRows` is 1.
+const int _rowUnmix = 928061;
 
 /// A rectangle of cells, its edges included.
 final class CellRange {

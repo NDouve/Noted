@@ -138,7 +138,7 @@ final class SheetCalculation {
       rethrow;
     }
     if (finished && _status == CalculationStatus.running) {
-      _result = _graph.result();
+      _result = CalculationResult._(_graph.values);
       _status = CalculationStatus.done;
     }
     return _status;
@@ -239,22 +239,27 @@ final class _ColumnIndex<T> {
   _ColumnIndex(this._rowOf);
 
   final int Function(T entry) _rowOf;
-  final Map<int, List<T>> _entries = {};
-  late final List<int> _columns = _entries.keys.toList()..sort();
 
-  static int _columnKey(int sheet, int column) => sheet * maxColumns + column;
+  /// The filled columns by the [cellKey] of their first cell, each with its
+  /// place among all columns.
+  final Map<int, (int, List<T>)> _filled = {};
+  late final List<(int, List<T>)> _columns = _filled.values.toList()..sort((a, b) => a.$1.compareTo(b.$1));
+
+  static int _placeOf(int sheet, int column) => sheet * maxColumns + column;
 
   /// Adds an entry below the earlier ones of its column.
-  void add(int sheet, int column, T entry) => (_entries[_columnKey(sheet, column)] ??= []).add(entry);
+  void add(int sheet, int column, T entry) =>
+      (_filled[cellKey(sheet, 0, column)] ??= (_placeOf(sheet, column), [])).$2.add(entry);
 
   int get length => _columns.length;
 
-  /// The place of the first filled column of [range] or after it.
-  int firstColumn(CellRange range) => _firstAtLeast(_columns, _columnKey(range.sheet, range.left), (key) => key);
+  /// The place in the filled columns of the first one of [range] or after it.
+  int firstColumn(CellRange range) =>
+      _firstAtLeast(_columns, _placeOf(range.sheet, range.left), (column) => column.$1);
 
   /// The entries of the filled column at [place], or null past [range].
   List<T>? columnAt(int place, CellRange range) =>
-      place < length && _columns[place] <= _columnKey(range.sheet, range.right) ? _entries[_columns[place]] : null;
+      place < length && _columns[place].$1 <= _placeOf(range.sheet, range.right) ? _columns[place].$2 : null;
 
   /// The place in [entries] of the first one in or below the top of [range].
   int firstRow(List<T> entries, CellRange range) => _firstAtLeast(entries, range.top, _rowOf);
@@ -303,8 +308,8 @@ final class _Graph {
       resultAt: (key) => _nodes[key]!.value!,
       filledRows: (sheet) => _filledRows?[sheet] ?? const FormulaLimits().populatedCells,
     );
-    for (final key in _changed.toList()..sort()) {
-      final cell = CellAddress.ofKey(key);
+    // The index takes each column from the top down.
+    for (final cell in _changed.map(CellAddress.ofKey).toList()..sort((a, b) => a.row.compareTo(b.row))) {
       _changedIndex.add(cell.sheet, cell.column, cell.row);
     }
   }
@@ -335,11 +340,13 @@ final class _Graph {
 
   Iterable<_FormulaNode> get formulas => _nodes.values;
 
-  CalculationResult result() => CalculationResult._({for (final node in _nodes.values) node.key: node.value!});
+  /// The values so far. Each goes in as its formula is finished, so the last
+  /// slice has no more to do than the others.
+  final Map<int, CellValue> values = {};
 
   /// Finds every formula, and yields when a slice is spent.
   Iterable<void> scan(FormulaLimits limits) sync* {
-    final index = _ColumnIndex<_FormulaNode>((node) => node.key ~/ maxColumns % maxRows);
+    final index = _ColumnIndex<_FormulaNode>((node) => rowOfKey(node.key));
     final filledRows = List.filled(_source.sheetCount, 0);
     var populated = 0;
     for (var sheet = 0; sheet < _source.sheetCount; sheet++) {
@@ -451,7 +458,7 @@ final class _Graph {
     // Split into tokens, then parsed.
     _meter.charge(node.content.source.length * 2);
     final formula = node.formula = Formula.of(node.content);
-    final home = node.key ~/ maxColumns ~/ maxRows;
+    final home = sheetOfKey(node.key);
     node.dirty =
         formula.isVolatile || _changed.contains(node.key) || !(_previous?._values.containsKey(node.key) ?? false);
     for (final reference in formula.references) {
@@ -516,7 +523,7 @@ final class _Graph {
       }
       if (node.next < column.length) {
         final member = column[node.next];
-        if (member.key ~/ maxColumns % maxRows <= range.bottom) {
+        if (rowOfKey(member.key) <= range.bottom) {
           node.next++;
           return member;
         }
@@ -536,12 +543,13 @@ final class _Graph {
       node.value = _previous!._values[node.key];
     } else {
       try {
-        node.value = _evaluator.evaluate(node.formula, node.key ~/ maxColumns ~/ maxRows);
+        node.value = _evaluator.evaluate(node.formula, sheetOfKey(node.key));
       } on EvaluationPaused {
         return false;
       }
       evaluated++;
     }
+    values[node.key] = node.value!;
     return true;
   }
 }

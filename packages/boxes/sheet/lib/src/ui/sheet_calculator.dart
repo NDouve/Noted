@@ -12,7 +12,7 @@ final class SheetCalculator {
   SheetCalculator({required this.clock, required this.onChanged});
 
   /// The work units of one slice.
-  static const int slice = 40000;
+  static const int slice = 20000;
 
   final DateTime Function() clock;
 
