@@ -822,6 +822,7 @@ void main() {
     test('a page that can\'t be changed takes nothing', () {
       final rig = PlanRig(furnished)..click(2, 2.5);
       rig.canvas.readOnly = true;
+      expect(rig.live, LiveState.blocked);
       expect(rig.plan.deleteSelection(), isFalse);
       expect(rig.plan.notice!.text, 'This plan can\'t be changed now.');
       expect(rig.saved['chair'], isNotNull);
@@ -830,6 +831,7 @@ void main() {
     test('a type that isn\'t allowed takes nothing', () {
       final rig = PlanRig(furnished)..click(2, 2.5);
       rig.canvas.disallowedTypes = {PlanCodec.id};
+      expect(rig.live, LiveState.blocked);
       expect(rig.plan.deleteSelection(), isFalse);
       expect(rig.saved['chair'], isNotNull);
     });
@@ -841,6 +843,7 @@ void main() {
         rig.canvas.page.replaceNode(box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward'))),
         save: false,
       );
+      expect(rig.live, LiveState.blocked);
       expect(rig.plan.deleteSelection(), isFalse);
       expect(rig.saved['chair'], isNotNull);
     });
@@ -955,9 +958,14 @@ void main() {
     test('a view millions of meters out writes nothing out of bounds', () {
       final rig = PlanRig(furnished)..plan.setTool(PlanTool.wall);
       rig.view.panBy(const Offset(-1e12, 0));
-      rig.input
-        ..down(rig.pointer().down(const Offset(790, 300), timeStamp: rig.now))
-        ..enter();
+      final center = rig.view.viewport.center;
+      expect(center.x, PlanLimits.coordinate);
+      rig
+        ..click(center.x - 1, center.y)
+        ..hover(center.x + 1, center.y);
+      expect(lineOf(rig).isRefused, isTrue);
+      rig.click(center.x + 1, center.y);
+      expect(rig.plan.notice!.text, startsWith('A plan reaches'));
       expect(rig.saved.walls, hasLength(4));
     });
   });

@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
+import 'package:noted_box_plan/src/ui/live_record.dart';
 import 'package:noted_box_plan/src/ui/plan_keys.dart';
 import 'package:noted_box_plan/src/ui/plan_look.dart';
 import 'package:noted_box_plan/src/ui/plan_navigation.dart';
@@ -18,6 +19,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'plan_test_support.dart';
 
+export 'package:noted_box_plan/src/ui/live_record.dart' show LiveState;
 export 'package:noted_box_plan/src/ui/plan_preview.dart';
 
 const PlanLook _look = PlanLook(
@@ -92,6 +94,9 @@ final class PlanRig {
 
   /// What the page holds.
   PlanData get saved => const PlanCodec().decode((canvas.page.node(id)! as BoxRecord).data!.decode(), 1);
+
+  /// Whether the page takes an edit of the plan.
+  LiveState get live => LiveRecord(const PlanCodec()).check(canvas, id, data);
 
   /// How many undo steps there are, which this undoes.
   int undoAll() {
