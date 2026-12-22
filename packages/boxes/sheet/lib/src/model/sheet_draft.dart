@@ -1,0 +1,83 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:noted_core/noted_core.dart' show newId;
+
+import '../engine/address.dart';
+import '../engine/value.dart';
+
+import 'sheet_cell.dart';
+import 'sheet_commands.dart';
+import 'sheet_data.dart';
+import 'sheet_edit.dart';
+import 'sheet_names.dart';
+import 'sheet_rows.dart';
+import 'typed_input.dart';
+
+/// The name of the sheet that takes a draft whose cell is gone.
+const String recoveredSheetName = 'Recovered text';
+
+/// Where a draft was begun: its cell, and the cells its row had then. The text
+/// itself is the editor's.
+final class SheetDraft {
+  SheetDraft._(this.sheet, this.row, this.column, this._cells, this.startText);
+
+  /// A draft over the cell at [at].
+  factory SheetDraft.begin(SheetData data, CellAddress at) {
+    final sheet = data.sheets[at.sheet];
+    final cells = sheet.rowAt(at.row);
+    return SheetDraft._(sheet.id, at.row, at.column, cells, editTextOf(cells?[at.column]));
+  }
+
+  /// The sheet's id.
+  final String sheet;
+  final int row;
+  final int column;
+  final SheetRow? _cells;
+
+  /// The text of the cell when the draft was begun.
+  final String startText;
+
+  /// The draft's cell in [data]: the one it was begun on if its row is the
+  /// same, else that column of the only row with the same cells. Null when
+  /// there is none, so the draft never goes over a cell it wasn't typed over.
+  CellAddress? locate(SheetData data) {
+    final at = data.indexOf(sheet);
+    if (at < 0) return null;
+    final target = data.sheets[at];
+    if (target.rowAt(row) == _cells) return CellAddress(at, row, column);
+    // A blank row is like every other one.
+    if (_cells == null) return null;
+    int? found;
+    var several = false;
+    target.visitRows(0, maxRows - 1, (row, cells) {
+      if (cells != _cells) return true;
+      several = found != null;
+      found = row;
+      return !several;
+    });
+    return found == null || several ? null : CellAddress(at, found!, column);
+  }
+
+  /// Writes the draft's [text] to its cell in [data].
+  ///
+  /// With its cell gone the text goes, as it was typed, to the first cell of a
+  /// new sheet named [recoveredSheetName], whatever the caps. [forced] is as
+  /// for [SheetCommands.commitText].
+  SheetOutcome commit(SheetCommands commands, String text, {bool forced = false}) {
+    if (text == startText) return const SheetUnchanged();
+    final data = commands.data;
+    if (locate(data) case final at?) return commands.commitText(at, text, forced: forced);
+    // An emptied cell leaves no text to keep.
+    if (text.isEmpty) return const SheetUnchanged();
+    final cell = SheetCell.of(content: TextValue(text));
+    final recovered = Worksheet(
+      id: newId(),
+      name: freeSheetName(recoveredSheetName, data.sheets.map((sheet) => sheet.name)),
+      chunks: ChunkBuilder.change(const [], {0: cell}),
+    );
+    final (after, undo) = SheetEdit([PutSheet(data.sheets.length, recovered)]).applyTo(data);
+    return SheetChanged(after, undo, at: CellAddress(data.sheets.length, 0, 0));
+  }
+}
