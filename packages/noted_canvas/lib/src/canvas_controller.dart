@@ -115,13 +115,17 @@ class CanvasController extends ChangeNotifier {
     }
     if (setEquals(_disallowed, value)) return;
     var next = value;
-    final shown = _focusViewId == null ? null : _page.node(_focusViewId!);
-    if (shown is BoxRecord && value.contains(shown.typeId) && !_disallowed.contains(shown.typeId)) {
-      // The box in Focus view stops being editable: what was typed in it goes
-      // in the page now, because [commit] refuses once the set applies.
+    final stops = {
+      for (final id in _draftBoxes)
+        if (_page.node(id) case BoxRecord(:final typeId) when value.contains(typeId) && !_disallowed.contains(typeId)) id,
+    };
+    if (stops.isNotEmpty) {
+      // The box in Focus view, or one with an open editor, stops being
+      // editable: what was typed in it goes in the page now, because [commit]
+      // refuses once the set applies.
       _disallowedNext = value;
       try {
-        commitOpenEditors();
+        _commitEditorsOf(stops);
       } finally {
         next = _disallowedNext!;
         _disallowedNext = null;
@@ -586,7 +590,11 @@ class CanvasController extends ChangeNotifier {
     return true;
   }
 
-  final List<VoidCallback> _editorCommits = [];
+  // The registered commits in order, each with the id of its box if it gave one.
+  final Map<VoidCallback, String?> _editorCommits = {};
+
+  // The box in Focus view and those with an open editor.
+  Set<String> get _draftBoxes => {?_focusViewId, ..._editorCommits.values.nonNulls};
 
   /// Registers [commit] for [commitOpenEditors] (additive Box API member): a
   /// module calls it while one of its inline editors holds a draft that isn't
@@ -596,11 +604,15 @@ class CanvasController extends ChangeNotifier {
   /// plaintext doesn't reach the page model (invariant 3), and its own commits
   /// are sealed as they are made.
   ///
+  /// [boxId] is the box the draft is in. With it the draft is also committed
+  /// when an outside change deletes that box ([applyExternal]) or its type is
+  /// disallowed; without it only while that box is in Focus view.
+  ///
   /// Listeners are told only when this is the first registration (so
   /// [hasOpenEditorCommits] turned true), never for a later one.
-  void addEditorCommit(VoidCallback commit) {
-    if (_editorCommits.contains(commit)) return;
-    _editorCommits.add(commit);
+  void addEditorCommit(VoidCallback commit, {String? boxId}) {
+    if (_editorCommits.containsKey(commit)) return;
+    _editorCommits[commit] = boxId;
     if (_editorCommits.length == 1) _notify();
   }
 
@@ -610,7 +622,9 @@ class CanvasController extends ChangeNotifier {
   /// last registration goes, one notification is scheduled after the frame
   /// (skipped if the controller is disposed by then).
   void removeEditorCommit(VoidCallback commit) {
-    if (!_editorCommits.remove(commit) || _editorCommits.isNotEmpty) return;
+    if (!_editorCommits.containsKey(commit)) return;
+    _editorCommits.remove(commit);
+    if (_editorCommits.isNotEmpty) return;
     SchedulerBinding.instance.addPostFrameCallback((_) => _notify());
     SchedulerBinding.instance.scheduleFrame();
   }
@@ -638,9 +652,18 @@ class CanvasController extends ChangeNotifier {
   /// it before it captures the page for saving and closes the page (a
   /// keyboard page switch, a close, an exit), so a draft typed and not yet
   /// submitted isn't lost with the view.
-  void commitOpenEditors() {
+  void commitOpenEditors() => _runCommits(List.of(_editorCommits.keys));
+
+  // The same for the editors of [boxes] only. One that didn't say which box it
+  // is in may be in the one in Focus view.
+  void _commitEditorsOf(Set<String> boxes) => _runCommits([
+    for (final MapEntry(key: commit, value: id) in _editorCommits.entries)
+      if (boxes.contains(id ?? _focusViewId)) commit,
+  ]);
+
+  void _runCommits(List<VoidCallback> commits) {
     if (_disposed || _readOnly) return;
-    for (final c in List.of(_editorCommits)) {
+    for (final c in commits) {
       // One module's throwing commit loses only its own draft; it never stops
       // the others, nor the page switch or exit that asked.
       try {
@@ -974,12 +997,13 @@ class CanvasController extends ChangeNotifier {
   /// changed become stale. [save] says whether the
   /// merged page differs from what is on disk and must be written.
   ///
-  /// When [page] no longer has the box in Focus view and an editor holds a
-  /// draft, the draft is committed first and merged with [page], so the box is
-  /// kept with what was typed and flagged (0020).
+  /// When [page] no longer has a box in which an editor holds a draft
+  /// ([addEditorCommit] with its id, or the box in Focus view), the draft is
+  /// committed first and merged with [page], so the box is kept with what was
+  /// typed and flagged (0020).
   void applyExternal(NotedPage page, {bool save = true}) {
     if (_disposed) return;
-    final kept = _withFocusDraft(page);
+    final kept = _withDrafts(page);
     if (kept != null) {
       page = kept;
       save = true;
@@ -1006,15 +1030,19 @@ class CanvasController extends ChangeNotifier {
     _notify();
   }
 
-  // [page] merged with the drafts open now, when it deletes the box in Focus
-  // view; null when there is nothing to keep.
-  NotedPage? _withFocusDraft(NotedPage page) {
-    final id = _focusViewId;
-    if (id == null || _readOnly || page.node(id) != null || !hasOpenEditorCommits) return null;
+  // [page] merged with the drafts open in the boxes it deletes; null when there
+  // is nothing to keep.
+  NotedPage? _withDrafts(NotedPage page) {
+    if (_readOnly || !hasOpenEditorCommits) return null;
+    final gone = {
+      for (final id in _draftBoxes)
+        if (_page.node(id) != null && page.node(id) == null) id,
+    };
+    if (gone.isEmpty) return null;
     final before = _page;
     _holdChanged = true;
     try {
-      commitOpenEditors();
+      _commitEditorsOf(gone);
     } finally {
       _holdChanged = false;
     }
@@ -1028,7 +1056,7 @@ class CanvasController extends ChangeNotifier {
     return mergePage(before, _page, page, codecs, theirsTime: _clock()).page;
   }
 
-  // True while [_withFocusDraft] commits: the page it makes is told, not the
+  // True while [_withDrafts] commits: the page it makes is told, not the
   // one in between.
   bool _holdChanged = false;
 
