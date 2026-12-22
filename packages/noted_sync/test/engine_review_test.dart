@@ -378,15 +378,15 @@ void _cases(RemoteKind kind) {
       h.engine = h.newEngine(
         onStep: (s) {
           // The publication's identity can't be read during the final check.
-          if (s == 'replaceBeforeFinalCheck') noFileStampsForTest = true;
-          if (s == 'published') noFileStampsForTest = false;
+          if (s == 'replaceBeforeFinalCheck') stampDoubtForTest = true;
+          if (s == 'published') stampDoubtForTest = false;
         },
       );
       final RoundResult first;
       try {
         first = await h.round();
       } finally {
-        noFileStampsForTest = false;
+        stampDoubtForTest = false;
       }
       expect(h.read('p0.canvas'), 'v2');
       expect(changedRel(h, first), contains('p0.canvas'), reason: 'the open page hears of it now');
