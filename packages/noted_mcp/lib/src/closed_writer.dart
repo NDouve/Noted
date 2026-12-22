@@ -481,15 +481,20 @@ final class ClosedWriter {
   }
 
   /// A test seam: called with the path right after [archiveHoldsFileSync] read
-  /// the archive's bytes, before the identity is taken again.
+  /// the archive's bytes, before they are validated.
   static void Function(String path)? archiveReadHookForTest;
+
+  /// A test seam: called with the path right after [archiveHoldsFileSync]
+  /// validated those bytes, before the identity is taken again.
+  static void Function(String path)? archiveValidatedHookForTest;
 
   /// Whether the archive page file at [path] holds the rollover copy now
   /// (task 8): read directly, synchronously, outside any lock or coordination;
   /// a lock, a missing file or any error is false (it fails closed). The read
-  /// is bracketed by the file's identity (verification R-1): a file replaced
-  /// while it was read, or an identity in doubt, is false. On a volume that
-  /// gives no identity, both times, the bytes decide.
+  /// and the check of its bytes are bracketed by the file's identity
+  /// (verification R-1, VR-1): a file replaced meanwhile, or an identity in
+  /// doubt, is false. On a volume that gives no identity, both times, the bytes
+  /// decide.
   static bool archiveHoldsFileSync(
     String path, {
     required String pageId,
@@ -503,8 +508,9 @@ final class ClosedWriter {
       if (before == null) return false;
       final bytes = File(path).readAsBytesSync();
       archiveReadHookForTest?.call(path);
-      if (publicationStamp(path) != before) return false;
-      return archiveHoldsBytes(bytes, pageId: pageId, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover);
+      final holds = archiveHoldsBytes(bytes, pageId: pageId, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover);
+      archiveValidatedHookForTest?.call(path);
+      return holds && publicationStamp(path) == before;
     } on Object {
       return false;
     }

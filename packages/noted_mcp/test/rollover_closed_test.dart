@@ -474,6 +474,33 @@ void main() {
       expect(texts(keptBox), ['one', 'two', 'three']);
     });
 
+    // Verification 2, R-1 (VR-1): the identity brackets the validation too.
+    test('VR-1: the archive replaced while its bytes are validated, after the read: the set-aside is kept', () async {
+      final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
+      var replaced = false;
+      addTearDown(() => ClosedWriter.archiveValidatedHookForTest = null);
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'live-writer') return;
+          w.afterFinalRead = (p) async {
+            // The next archive check is stillRedundant's, inside the drop.
+            ClosedWriter.archiveValidatedHookForTest = (path) {
+              ClosedWriter.archiveValidatedHookForTest = null;
+              final older = File('$path.older')..writeAsStringSync(archiveBefore);
+              older.renameSync(path);
+              replaced = true;
+            };
+          };
+        },
+      );
+      expect(replaced, isTrue, reason: 'the archive was replaced during its validation');
+      expect(out.isError, isFalse, reason: out.text);
+      final kept = strays(livePage);
+      expect(kept, hasLength(1), reason: 'the old live bytes stay as a conflict copy');
+      final keptBox = readPage(File(kept.single).readAsStringSync()).node(_log)! as BoxRecord;
+      expect(texts(keptBox), ['one', 'two', 'three']);
+    });
+
     test('a volume with no file stamps: the rollover lands and leaves no conflict copy', () async {
       debugFileIdError = 87;
       addTearDown(() => debugFileIdError = null);
