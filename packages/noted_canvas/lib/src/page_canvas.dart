@@ -1791,7 +1791,9 @@ class PageCanvasState extends State<PageCanvas>
             enabledFor: (commandId) => _boxEntryOn(id!, commandId),
             managed: c.page.meta.isManaged,
             inFocusView: _focusOn,
-            tools: _toolsFor(target.typeId),
+            // They act on the box that is worked in, so another box's menu
+            // doesn't have them.
+            tools: _c.editingId == id || _focusOn ? _toolsFor(target.typeId) : const [],
           );
     // The point commands the spec didn't take are not needed.
     for (final p in [boxesHere, paste]) {
