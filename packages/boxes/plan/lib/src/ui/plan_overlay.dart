@@ -189,7 +189,7 @@ final class PlanOverlayPainter extends CustomPainter {
 
   /// What is typed, with a caret; [now] while nothing is.
   static String _typed(String name, String text, String now, {required bool isOpen}) =>
-      '$name: ${text.isEmpty && !isOpen ? now : text}${isOpen ? '▏' : ''}';
+      '$name: ${text.isEmpty && !isOpen ? now : text}${isOpen ? '|' : ''}';
 
   void _lineOf(Canvas canvas, LinePreview preview) {
     final from = _view.toScreen(preview.from), to = preview.to;

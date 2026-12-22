@@ -991,10 +991,12 @@ final class PlanMachine extends ChangeNotifier {
     if (_arrows.remove(key) && _arrows.isEmpty) settle();
   }
 
-  /// Writes a move the arrow keys have under way.
+  /// Writes a move the arrow keys have under way, and drops a drag: something
+  /// else is done now.
   void settle() {
     final drag = _drag;
-    if (_press != null || drag is! _Move) return;
+    if (drag != null && _press != null) return suspend();
+    if (drag is! _Move) return;
     _drag = null;
     _arrows.clear();
     plan.moveBy(drag.shift.x, drag.shift.y);

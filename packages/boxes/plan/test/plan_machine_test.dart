@@ -464,6 +464,22 @@ void main() {
       }
     });
 
+    test('Delete in the middle of a drag ends the drag', () {
+      final rig = PlanRig(furnished);
+      final mouse = rig.pointer();
+      rig
+        ..down(mouse, 2, 2.5)
+        ..move(mouse, 3, 2.5)
+        ..key(LogicalKeyboardKey.delete);
+      expect(rig.input.preview, isNull);
+      rig
+        ..move(mouse, 3, 3)
+        ..up(mouse);
+      expect(rig.saved['chair'], isNull);
+      expect(rig.plan.notice, isNull);
+      expect(rig.undoAll(), 1);
+    });
+
     test('a drag back to where it began writes nothing', () {
       final rig = PlanRig(furnished);
       final mouse = rig.pointer();
