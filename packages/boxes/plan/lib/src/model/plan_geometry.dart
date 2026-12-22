@@ -162,15 +162,35 @@ PlanPoint pointInside(List<PlanPoint> ring) {
   return best;
 }
 
+/// How many ids were compared, for the tests that count work.
+int debugIdComparisons = 0;
+
+/// Where in the cyclic list [ids] the rotation that comes first starts. A file
+/// can hold any list, so this is linear for one that repeats itself too.
+int leastRotationStart(List<String> ids) {
+  final count = ids.length;
+  var one = 0, two = 1, same = 0;
+  while (one < count && two < count && same < count) {
+    debugIdComparisons++;
+    final order = ids[(one + same) % count].compareTo(ids[(two + same) % count]);
+    if (order == 0) {
+      same++;
+      continue;
+    }
+    // No start in the part that was the same can come first either.
+    if (order > 0) {
+      one += same + 1;
+    } else {
+      two += same + 1;
+    }
+    if (one == two) two++;
+    same = 0;
+  }
+  return math.min(one, two);
+}
+
 /// The rotation of the cyclic list [ids] that comes first.
 List<String> leastRotation(List<String> ids) {
-  var best = 0;
-  for (var start = 1; start < ids.length; start++) {
-    for (var i = 0; i < ids.length; i++) {
-      final order = ids[(start + i) % ids.length].compareTo(ids[(best + i) % ids.length]);
-      if (order < 0) best = start;
-      if (order != 0) break;
-    }
-  }
-  return List.unmodifiable([...ids.skip(best), ...ids.take(best)]);
+  final start = leastRotationStart(ids);
+  return List.unmodifiable([...ids.skip(start), ...ids.take(start)]);
 }

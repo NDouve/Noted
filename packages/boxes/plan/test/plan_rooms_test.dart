@@ -6,6 +6,7 @@ import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/plan_model.dart';
+import 'package:noted_box_plan/src/model/plan_geometry.dart' show debugIdComparisons, leastRotation;
 
 import 'plan_test_support.dart';
 
@@ -29,6 +30,51 @@ String? nameAt(PlanData data, double x, double y) {
 }
 
 void main() {
+  group('the first rotation of a key', () {
+    /// By trying each start.
+    List<String> simple(List<String> ids) {
+      List<String> from(int start) => [...ids.skip(start), ...ids.take(start)];
+      bool isBefore(List<String> a, List<String> b) {
+        for (var i = 0; i < a.length; i++) {
+          if (a[i] != b[i]) return a[i].compareTo(b[i]) < 0;
+        }
+        return false;
+      }
+
+      var best = ids;
+      for (var start = 1; start < ids.length; start++) {
+        if (isBefore(from(start), best)) best = from(start);
+      }
+      return best;
+    }
+
+    test('is the one a simple search finds', () {
+      final random = math.Random(1);
+      for (var i = 0; i < 5000; i++) {
+        final letters = 1 + random.nextInt(3);
+        var ids = [for (var n = random.nextInt(12); n > 0; n--) 'abc'[random.nextInt(letters)]];
+        // Lists that repeat themselves are where a search goes wrong.
+        if (random.nextBool()) ids = [...ids, ...ids, ...ids];
+        expect(leastRotation(ids), simple(ids), reason: '$ids');
+      }
+    });
+
+    test('takes no more than three comparisons an id', () {
+      const count = 20000;
+      for (final (what, face) in [
+        ('one id', List.filled(count, 'a')),
+        ('one id and another', [...List.filled(count - 1, 'a'), 'b']),
+        ('the lowest last', [...List.filled(count - 1, 'b'), 'a']),
+        ('two in turn', [for (var i = 0; i < count; i++) i.isEven ? 'a' : 'b']),
+        ('falling', [for (var i = 0; i < count; i++) '${count * 2 - i}']),
+      ]) {
+        debugIdComparisons = 0;
+        planOf(rooms: [room('r', 'A', face)]);
+        expect(debugIdComparisons, inInclusiveRange(1, 3 * count), reason: what);
+      }
+    });
+  });
+
   group('faces', () {
     test('a key is counter-clockwise from its least rotation, however the walls run', () {
       final data = planOf(walls: rectangle(0, 0, 4, 3));

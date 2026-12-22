@@ -422,13 +422,10 @@ final class _FaceFinder {
     if (corners.length < 3) return null;
     final area = signedArea(corners);
     if (area < 1e-9) return null;
-    final key = leastRotation(ids);
     // The corners turn with the key.
-    var turn = 0;
-    while (Iterable<int>.generate(ids.length).any((i) => ids[(turn + i) % ids.length] != key[i])) {
-      turn++;
-    }
-    return PlanFace._(key, List.unmodifiable([...corners.skip(turn), ...corners.take(turn)]), area);
+    final start = leastRotationStart(ids);
+    List<T> turned<T>(List<T> list) => List.unmodifiable([...list.skip(start), ...list.take(start)]);
+    return PlanFace._(turned(ids), turned(corners), area);
   }
 
   void _markAmbiguous(List<(PlanFace, int)> faces, List<int> parts) {
