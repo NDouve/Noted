@@ -462,7 +462,10 @@ void main() {
         w.c.leaveFocusView();
         return NotedLinkResult.pageGone;
       };
+      final plan = w.plan;
       await _run(w, PlanCommandIds.openLink);
+      expect(w.pages.opened, [pageLink]);
+      expect(plan.notice, isNull);
       expect(find.text('This page isn\'t available.'), findsNothing);
       expect(t.takeException(), isNull);
     });
@@ -514,9 +517,13 @@ void main() {
       await w.key(LogicalKeyboardKey.escape);
       await t.tap(find.byKey(planChangePageKey));
       await w.settle();
+      // Renamed since the panel read them.
+      w.pages.all = [
+        const LinkablePage('00000000000000aa', ['Pages', 'Orchard']),
+      ];
       await w.pages.pick(garden);
       await w.settle();
-      expect(find.descendant(of: find.byKey(planPinPageKey), matching: find.text('Garden')), findsOneWidget);
+      expect(find.descendant(of: find.byKey(planPinPageKey), matching: find.text('Orchard')), findsOneWidget);
     });
 
     testWidgets('that the app can\'t give says no more', (t) async {

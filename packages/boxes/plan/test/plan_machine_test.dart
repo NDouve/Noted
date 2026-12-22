@@ -1126,6 +1126,28 @@ void main() {
       expect(drawing(mouse), isNot(paints..paragraph()));
       mouse.plan.closeNotice();
       expect(drawing(mouse), paints..paragraph());
+
+      // A pin that has no page yet is hollow too, and stays while one is picked.
+      final pin = PlanRig(furnished)
+        ..plan.setTool(PlanTool.pin)
+        ..hover(3, 2);
+      final ghost = paints
+        // Past the mark of the snap.
+        ..something(
+          (_, args) => args.whereType<Paint>().any(
+            (paint) => paint.style == PaintingStyle.fill && paint.color.toARGB32() == look.background.toARGB32(),
+          ),
+        )
+        ..path(color: look.accent.withValues(alpha: 0.15), style: PaintingStyle.fill)
+        ..path(color: look.accent, style: PaintingStyle.stroke, strokeWidth: 2);
+      expect(drawing(pin), ghost);
+      pin
+        ..click(3, 2)
+        ..hover(1, 1);
+      expect(drawing(pin), ghost);
+      pin.key(LogicalKeyboardKey.escape);
+      pin.input.leave();
+      expect(drawing(pin), isNot(ghost));
     });
 
     test('no label is under the handle that turns a selection', () {
