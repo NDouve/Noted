@@ -1,0 +1,260 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:math' as math;
+
+import 'package:flutter/rendering.dart';
+
+import '../../plan_model.dart';
+import 'plan_frame.dart';
+import 'plan_look.dart';
+import 'plan_scene.dart';
+import 'plan_strokes.dart';
+import 'plan_symbols.dart';
+import 'plan_viewport.dart';
+
+/// Lines of the grid closer than this are left out.
+const double closestGridLines = 8;
+
+/// Paints one view of a plan.
+final class PlanPainter extends CustomPainter {
+  PlanPainter(this.frame, {required this.showGrid});
+
+  /// How many items, and straight pieces of lines, the last paint drew, for the
+  /// tests that count work.
+  static int painted = 0;
+  static int pieces = 0;
+
+  static const double _line = 1.5;
+
+  final PlanFrame frame;
+  final bool showGrid;
+
+  PlanLook get _look => frame.look;
+  PlanViewport get _view => frame.viewport;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    painted = pieces = 0;
+    if (size.isEmpty) return;
+    final area = Offset.zero & size;
+    canvas
+      ..save()
+      ..clipRect(area)
+      ..drawRect(area, Paint()..color = _look.background);
+    if (showGrid) _grid(canvas, size);
+
+    final marks = PlanStrokes(area), lines = PlanStrokes(area);
+    for (final shape in frame.shapes) {
+      final isSelected = frame.marks.isSelected(shape);
+      if (isSelected || frame.marks.isHovered(shape)) _mark(canvas, marks, shape);
+    }
+    marks.paint(canvas);
+    final pins = <PinShape>[];
+    for (final shape in frame.shapes) {
+      painted++;
+      switch (shape) {
+        case WallShape():
+          _wall(lines, shape);
+        case OpeningShape():
+          _opening(lines, shape);
+        case SymbolShape():
+          _symbol(lines, shape);
+        case UnusableShape():
+          _unusable(lines, shape);
+        case PinShape():
+          pins.add(shape);
+        case RoomShape():
+          break;
+      }
+    }
+    lines.paint(canvas);
+    for (final pin in pins) {
+      _pin(canvas, pin);
+    }
+    for (final label in frame.labels) {
+      _label(canvas, label);
+    }
+    pieces += marks.pieces + lines.pieces;
+    canvas.restore();
+  }
+
+  Color _color(PlanShape shape) => frame.marks.isSelected(shape)
+      ? _look.accent
+      : shape.needsRepair
+      ? _look.error
+      : _look.text;
+
+  PlanPen _pen(PlanShape shape, double width, [PlanPattern pattern = PlanPattern.solid]) =>
+      PlanPen(_color(shape), width, shape.needsRepair ? PlanPattern.problem : pattern);
+
+  void _grid(Canvas canvas, Size size) {
+    final units = frame.scene.data.units;
+    var step = units.grid;
+    // To half a meter and a meter, or a foot and ten, and on.
+    for (var i = 0; step * _view.scale < closestGridLines; i++) {
+      step *= i.isEven == (units == PlanUnits.metric) ? 5 : 2;
+    }
+    final area = _view.planRect(Offset.zero & size);
+    final lines = PlanStrokes(Offset.zero & size), pen = PlanPen(_look.grid, 1);
+    for (var i = (area.left / step).ceil(); i * step <= area.right; i++) {
+      final x = _view.toScreen(PlanPoint(i * step, 0)).dx;
+      lines.line(Offset(x, 0), Offset(x, size.height), pen);
+    }
+    for (var i = (area.top / step).ceil(); i * step <= area.bottom; i++) {
+      final y = _view.toScreen(PlanPoint(0, i * step)).dy;
+      lines.line(Offset(0, y), Offset(size.width, y), pen);
+    }
+    pieces += lines.pieces;
+    lines.paint(canvas);
+  }
+
+  /// Behind an item that is selected or under the pointer.
+  void _mark(Canvas canvas, PlanStrokes lines, PlanShape shape) {
+    void line(PlanPoint a, PlanPoint b, double width) =>
+        lines.line(_view.toScreen(a), _view.toScreen(b), PlanPen(_look.accentSoft, width));
+    switch (shape) {
+      case WallShape(:final wall):
+        line(wall.a, wall.b, frame.wallWidth + 10);
+      case OpeningShape(:final near, :final far):
+        line(near, far, frame.wallWidth + 10);
+      case SymbolShape():
+        final corners = [
+          for (final corner in const [Offset(-0.5, -0.5), Offset(0.5, -0.5), Offset(0.5, 0.5), Offset(-0.5, 0.5)])
+            _view.toScreen(shape.at(corner)),
+        ];
+        canvas
+          ..drawPath(Path()..addPolygon(corners, true), Paint()..color = _look.accentSoft)
+          ..drawPath(
+            Path()..addPolygon(corners, true),
+            Paint()
+              ..color = _look.accentSoft
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 10
+              ..strokeJoin = StrokeJoin.round,
+          );
+      case RoomShape(:final face?):
+        canvas.drawPath(
+          Path()..addPolygon([for (final point in face.points) _view.toScreen(point)], true),
+          Paint()..color = _look.accentSoft,
+        );
+      case RoomShape():
+        break;
+      case PinShape(:final pin):
+        canvas.drawCircle(
+          _view.toScreen(pin.at) - const Offset(0, planPinHeight * 0.65),
+          planPinHeight * 0.65,
+          Paint()..color = _look.accentSoft,
+        );
+      case UnusableShape(:final points):
+        canvas.drawCircle(_view.toScreen(points.first), 14, Paint()..color = _look.accentSoft);
+    }
+  }
+
+  void _wall(PlanStrokes lines, WallShape shape) {
+    final wall = shape.wall, pen = _pen(shape, frame.wallWidth);
+    for (final (:from, :to) in shape.solid) {
+      lines.line(_view.toScreen(wall.pointAt(from)), _view.toScreen(wall.pointAt(to)), pen);
+    }
+    // Round ends close the corners.
+    if (shape.needsRepair) return;
+    lines
+      ..dot(_view.toScreen(wall.a), pen)
+      ..dot(_view.toScreen(wall.b), pen);
+  }
+
+  void _opening(PlanStrokes lines, OpeningShape shape) {
+    final near = _view.toScreen(shape.near), far = _view.toScreen(shape.far);
+    final length = (far - near).distance;
+    if (length == 0) return;
+    final pen = _pen(shape, _line);
+    final across = Offset(near.dy - far.dy, far.dx - near.dx) / length * (frame.wallWidth / 2);
+    lines
+      ..line(near - across, near + across, pen)
+      ..line(far - across, far + across, pen);
+    final leafEnd = shape.leafEnd;
+    if (leafEnd == null) {
+      // Two panes.
+      lines
+        ..line(near - across, far - across, pen)
+        ..line(near + across, far + across, pen);
+      return;
+    }
+    final hinge = _view.toScreen(shape.hinge), latch = _view.toScreen(shape.latch);
+    final open = _view.toScreen(leafEnd) - hinge, closed = latch - hinge;
+    // Finer for a longer arc, and never without end.
+    final steps = (length / 6).clamp(4, 48).toInt();
+    lines
+      ..line(hinge, hinge + open, _pen(shape, 2.5))
+      ..path([
+        for (var i = 0; i <= steps; i++)
+          hinge + closed * math.cos(i / steps * math.pi / 2) + open * math.sin(i / steps * math.pi / 2),
+      ], pen);
+  }
+
+  void _symbol(PlanStrokes lines, SymbolShape shape) {
+    final size = math.max(shape.symbol.width, shape.symbol.height) * _view.scale;
+    if (size < 2) return lines.dot(_view.toScreen(shape.symbol.at), PlanPen(_color(shape), 2));
+    List<Offset> onScreen(List<Offset> line) => [for (final point in line) _view.toScreen(shape.at(point))];
+    final shapeLines = symbolLines(shape.symbol.kind);
+    // Too small for a pattern or a detail to be made out.
+    final isSmall = size < 10;
+    for (final line in shapeLines.outline) {
+      lines.path(onScreen(line), _pen(shape, _line, isSmall ? PlanPattern.solid : PlanPattern.of(shape.symbol.layer)));
+    }
+    if (isSmall) return;
+    for (final line in shapeLines.details) {
+      lines.path(onScreen(line), PlanPen(_color(shape), 1));
+    }
+  }
+
+  /// A crossed square where the entry can be read, and the line of a wall.
+  void _unusable(PlanStrokes lines, UnusableShape shape) {
+    final points = [for (final point in shape.points) _view.toScreen(point)];
+    lines.path(points, _pen(shape, 2));
+    final box = Rect.fromCenter(center: points.first, width: planMarkerSize, height: planMarkerSize);
+    final pen = PlanPen(_color(shape), _line);
+    lines
+      ..path([box.topLeft, box.topRight, box.bottomRight, box.bottomLeft, box.topLeft], pen)
+      ..line(box.topLeft, box.bottomRight, pen)
+      ..line(box.topRight, box.bottomLeft, pen);
+  }
+
+  void _pin(Canvas canvas, PinShape shape) {
+    final tip = _view.toScreen(shape.pin.at);
+    const radius = planPinHeight * 0.34;
+    final head = tip - const Offset(0, planPinHeight - radius);
+    // From where the sides touch the head, over its top.
+    final path = Path()
+      ..moveTo(tip.dx, tip.dy)
+      ..arcTo(Rect.fromCircle(center: head, radius: radius), math.pi * 0.86, math.pi * 1.28, false)
+      ..close();
+    canvas
+      ..drawPath(
+        path,
+        Paint()
+          ..color = _look.background
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3,
+      )
+      ..drawPath(path, Paint()..color = _color(shape))
+      ..drawCircle(head, radius * 0.4, Paint()..color = _look.background);
+  }
+
+  void _label(Canvas canvas, PlacedLabel label) {
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(label.rect, const Radius.circular(4)),
+      Paint()..color = label.isSelected ? _look.accentSoft : _look.background,
+    );
+    var y = label.rect.top;
+    for (final line in label.lines) {
+      line.paint(canvas, Offset(label.rect.center.dx - line.width / 2, y));
+      y += line.height;
+    }
+  }
+
+  @override
+  bool shouldRepaint(PlanPainter oldDelegate) =>
+      !identical(oldDelegate.frame, frame) || oldDelegate.showGrid != showGrid;
+}

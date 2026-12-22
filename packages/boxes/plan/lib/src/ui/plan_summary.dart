@@ -1,0 +1,76 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import '../../plan_model.dart';
+import '../model/plan_limits.dart' show groupedCount;
+import '../model/plan_snapshot.dart' show roomName;
+
+/// A part of the status line.
+typedef PlanStatus = ({String text, bool isProblem});
+
+/// What the status line says, what matters most first.
+List<PlanStatus> planStatus(PlanData data, {required bool showsAreas, required int hiddenLabels}) {
+  final analysis = data.analysis, unwritable = data.unwritableCount;
+  return [
+    (
+      text: !data.scaled
+          ? 'Unscaled'
+          : data.units == PlanUnits.metric
+          ? 'Metric'
+          : 'Imperial',
+      isProblem: false,
+    ),
+    if (!analysis.isChecked) (text: 'Too large to check', isProblem: true),
+    if (data.hasUnwritableField) (text: 'This plan can\'t be saved', isProblem: true),
+    if (unwritable > 0) (text: '${_items(unwritable)} can\'t be saved', isProblem: true),
+    if (analysis.repairCount case final count when count > 0)
+      (text: '${_items(count)} ${count == 1 ? 'needs' : 'need'} repair', isProblem: true),
+    if (hiddenLabels > 0) (text: '${_count(hiddenLabels, 'label')} hidden', isProblem: false),
+    // A room is smaller inside its walls.
+    if (showsAreas) (text: 'Centerline areas', isProblem: false),
+  ];
+}
+
+/// The most rooms a summary names.
+const int _mostNamed = 10;
+
+/// What assistive technology says for the whole drawing.
+String planSummary(PlanData data) {
+  if (isPlanEmpty(data)) return 'Floor plan, empty';
+  final analysis = data.analysis;
+  final doors = data.openings.where((opening) => opening.kind == OpeningKind.door).length;
+  final windows = data.openings.length - doors;
+  final counts = [
+    for (final (count, word) in [
+      (data.walls.length, 'wall'),
+      (doors, 'door'),
+      (windows, 'window'),
+      (data.symbols.length, 'symbol'),
+      (data.pins.length, 'pin'),
+    ])
+      if (count > 0) _count(count, word),
+  ];
+  final rooms = [
+    for (final room in data.rooms.take(_mostNamed))
+      '${roomName(room)}${switch (analysis.faceOfRoom[room.id]) {
+        PlanFace(:final area?) => ', centerline area ${data.labels.area(area)}',
+        PlanFace() => ', no area',
+        null => analysis.isChecked ? ', not on a closed room' : '',
+      }}',
+    if (data.rooms.length > _mostNamed) '${groupedCount(data.rooms.length - _mostNamed)} more rooms',
+  ];
+  return [
+    'Floor plan, ${data.scaled ? data.units.name : 'unscaled'}',
+    if (counts.isNotEmpty) counts.join(', '),
+    ...rooms,
+    for (final part in planStatus(data, showsAreas: false, hiddenLabels: 0).skip(1)) part.text,
+  ].join('. ');
+}
+
+/// Whether nothing was drawn yet.
+bool isPlanEmpty(PlanData data) => PlanList.values.every((list) => data.itemsOf(list).isEmpty);
+
+String _items(int count) => _count(count, 'item');
+
+String _count(int count, String word) => '${groupedCount(count)} $word${count == 1 ? '' : 's'}';
