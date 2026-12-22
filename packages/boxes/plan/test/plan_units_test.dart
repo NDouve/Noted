@@ -109,6 +109,29 @@ void main() {
       expect(const PlanLabels(units: PlanUnits.imperial, feetInches: true, scaled: false).length(1.524), '5.00');
     });
 
+    test('of any length and area is a text', () {
+      for (final units in PlanUnits.values) {
+        for (final feetInches in [false, true]) {
+          for (final scaled in [false, true]) {
+            for (var decimals = 0; decimals <= PlanLimits.decimals; decimals++) {
+              final labels = PlanLabels(units: units, feetInches: feetInches, scaled: scaled, decimals: decimals);
+              for (final huge in [1e14, 1e18, 1e21, 1e200, double.maxFinite, double.infinity, double.nan]) {
+                expect(labels.length(huge), isNot(matches('Infinity|NaN')));
+                expect(labels.length(-huge), isNot(matches('Infinity|NaN')));
+                expect(labels.area(huge), isNot(matches('Infinity|NaN')));
+              }
+            }
+          }
+        }
+      }
+      const labels = PlanLabels(units: PlanUnits.imperial, feetInches: true);
+      expect(labels.length(3.048e13), '100000000000000\'');
+      expect(labels.length(double.infinity), '?\'');
+      expect(const PlanLabels().length(double.nan), '? m');
+      expect(const PlanLabels().length(1e200), '1e+200 m');
+      expect(angleLabel(double.infinity), '?°');
+    });
+
     test('of an angle', () {
       expect(angleLabel(30), '30.0°');
       expect(angleLabel(12.25), '12.3°');

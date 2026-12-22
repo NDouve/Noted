@@ -98,7 +98,10 @@ final class PlanLabels {
   }
 
   static String _feetInches(double meters) {
-    final eighths = _roundHalfUp(meters / metersPerInch * 8).toInt();
+    final count = _roundHalfUp(meters / metersPerInch * 8);
+    // A file can hold any length, and past this a double holds no inches.
+    if (!(count.abs() < 1e15)) return '${fixed(meters / metersPerFoot, 0)}\'';
+    final eighths = count.toInt();
     final feet = eighths ~/ 96, inches = eighths % 96 ~/ 8, rest = eighths % 8;
     if (rest == 0) return '$feet\' $inches"';
     final common = rest.gcd(8);
@@ -110,8 +113,12 @@ final class PlanLabels {
 /// `30.0°`.
 String angleLabel(double degrees) => '${fixed(degrees, 1)}°';
 
-/// [value] with [decimals], half away from zero.
+/// [value] with [decimals], half away from zero; `?` when it is no finite
+/// number.
 String fixed(double value, int decimals) {
+  if (!value.isFinite) return '?';
+  // Written with an exponent, and too large to round.
+  if (value.abs() >= 1e21) return value.toStringAsFixed(decimals);
   final factor = math.pow(10, decimals).toDouble();
   final rounded = _roundHalfUp(value.abs() * factor) / factor;
   return (value < 0 && rounded != 0 ? -rounded : rounded).toStringAsFixed(decimals);

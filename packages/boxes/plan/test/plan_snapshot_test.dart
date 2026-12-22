@@ -95,6 +95,25 @@ Items that need repair: 3''');
     }
   });
 
+  test('a huge wall has a text in every unit and display', () {
+    for (final units in PlanUnits.values) {
+      for (final feetInches in [false, true]) {
+        for (final far in [1e200, 1e308]) {
+          final data = planOf(
+            walls: [wall('a', -far, 0, far, 0)],
+            openings: [window('o', 'a', 0, far)],
+            more: {
+              'units': units.name,
+              'scaled': true,
+              'display': {'feetInches': feetInches},
+            },
+          );
+          expect(codec.snapshotText(data), contains('Walls:\n- 1: '));
+        }
+      }
+    }
+  });
+
   test('a stored name with line ends or too long can\'t add a line', () {
     final data = planOf(
       rooms: [
