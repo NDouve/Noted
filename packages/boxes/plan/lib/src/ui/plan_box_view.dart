@@ -80,6 +80,10 @@ class PlanBoxViewState extends State<PlanBoxView> {
   late final AppLifecycleListener _lifecycle;
   bool _spaceHeld = false;
 
+  // The canvas around a plan in Focus view: its Delete removes the box.
+  FocusNode? _canvasFocus;
+  bool _canvasSkipped = false;
+
   /// What was drawn last.
   @visibleForTesting
   PlanFrame? get frame => _frame;
@@ -127,6 +131,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
   @override
   void dispose() {
     _canvas?.removeListener(_canvasChanged);
+    _letGoOfCanvas();
     _endPlan();
     _lifecycle.dispose();
     _view.dispose();
@@ -149,17 +154,70 @@ class PlanBoxViewState extends State<PlanBoxView> {
     _spaceHeld = false;
     if (now) {
       _view.restart(widget.module.placeOf(widget.box.boxId));
-      // Without the keyboard here the canvas's Delete would take the box away.
       _afterFrame(() {
-        if (_inFocusView) _surface.requestFocus();
+        if (!_inFocusView) return;
+        _holdCanvas();
+        _surface.requestFocus();
       });
-    } else if (_root.hasFocus) {
+    } else {
+      _letGoOfCanvas();
+      if (!_root.hasFocus) return;
       // Back to the canvas, whose keys act on the box again.
-      final canvas = _root.ancestors.where((node) => node.canRequestFocus && node is! FocusScopeNode).firstOrNull;
+      final canvas = _focusAround;
       _afterFrame(() {
         if (!_inFocusView) canvas?.requestFocus();
       });
     }
+  }
+
+  FocusNode? get _focusAround =>
+      _root.ancestors.where((node) => node.canRequestFocus && node is! FocusScopeNode).firstOrNull;
+
+  // While the plan is in Focus view the canvas has no keyboard of its own: Tab
+  // goes past it, a focus that lands on it comes here, and Delete does nothing
+  // in what the app puts beside the plan.
+  void _holdCanvas() {
+    if (_canvasFocus != null) return;
+    final canvas = _canvasFocus = _focusAround;
+    if (canvas == null) return;
+    _canvasSkipped = canvas.skipTraversal;
+    canvas.skipTraversal = true;
+    FocusManager.instance
+      ..addListener(_focusMoved)
+      ..addEarlyKeyEventHandler(_keyBeside);
+  }
+
+  void _letGoOfCanvas() {
+    final canvas = _canvasFocus;
+    if (canvas == null) return;
+    _canvasFocus = null;
+    canvas.skipTraversal = _canvasSkipped;
+    FocusManager.instance
+      ..removeListener(_focusMoved)
+      ..removeEarlyKeyEventHandler(_keyBeside);
+  }
+
+  bool get _isShown => _inFocusView && _canvas?.focusViewId == widget.box.boxId;
+
+  // On the canvas, or on nothing of the page: what had the focus is gone, or a
+  // press was beside every control.
+  void _focusMoved() {
+    final now = FocusManager.instance.primaryFocus;
+    if (now == null || !_isShown) return;
+    for (final node in _root.ancestors) {
+      if (identical(node, now)) return (_plan?.text != null ? _field : _surface).requestFocus();
+      if (node is FocusScopeNode) return;
+    }
+  }
+
+  KeyEventResult _keyBeside(KeyEvent event) {
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.delete && key != LogicalKeyboardKey.backspace) return KeyEventResult.ignored;
+    final canvas = _canvasFocus;
+    if (canvas == null || !_isShown || !canvas.hasFocus || _root.hasFocus) return KeyEventResult.ignored;
+    final at = FocusManager.instance.primaryFocus?.context;
+    final isText = at?.widget is EditableText || at?.findAncestorWidgetOfExactType<EditableText>() != null;
+    return isText ? KeyEventResult.ignored : KeyEventResult.handled;
   }
 
   void _syncPlan() {
@@ -275,7 +333,6 @@ class PlanBoxViewState extends State<PlanBoxView> {
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (!_surface.hasPrimaryFocus) return KeyEventResult.ignored;
     final plan = _plan;
     if (event.logicalKey != LogicalKeyboardKey.space || (plan != null && plan.input.isTyping && !_spaceHeld)) {
       return plan == null ? KeyEventResult.ignored : planKey(plan, event);

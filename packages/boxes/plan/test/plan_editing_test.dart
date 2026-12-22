@@ -508,6 +508,162 @@ void main() {
     });
   });
 
+  group('no key deletes the box', () {
+    Future<void> press(PlanWorld w) async {
+      for (final key in [LogicalKeyboardKey.delete, LogicalKeyboardKey.backspace]) {
+        await w.key(key);
+        expect(w.record, isNotNull);
+      }
+    }
+
+    bool onCanvas() => FocusManager.instance.primaryFocus!.debugLabel == 'PageCanvas';
+
+    for (final tool in [PlanTool.select, PlanTool.wall, PlanTool.room]) {
+      for (final isBack in [false, true]) {
+        testWidgets('out of the plan with ${isBack ? 'Shift+' : ''}Tab, ${tool.name}', (t) async {
+          final w = await _open(t);
+          w.plan.setTool(tool);
+          final field = t.widget<EditableText>(
+            find.descendant(of: find.byKey(outsideKey), matching: find.byType(EditableText)),
+          );
+          final fit = Focus.of(
+            t.element(find.descendant(of: find.byKey(planFitButtonKey), matching: find.byType(Icon))),
+          );
+          var fields = 0, fits = 0, plans = 0;
+          for (var i = 0; i < 26; i++) {
+            if (isBack) await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+            await w.key(LogicalKeyboardKey.tab);
+            if (isBack) await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+            expect(onCanvas(), isFalse);
+            if (field.focusNode.hasPrimaryFocus) fields++;
+            if (fit.hasPrimaryFocus) fits++;
+            if (w.hasFocus) {
+              plans++;
+            } else {
+              await press(w);
+            }
+          }
+          expect((fields > 0, fits > 0, plans > 0), (true, true, true), reason: 'all are reached, round and round');
+          w.plan.clearSelection();
+          await press(w);
+          expect(w.saved, furnished);
+        });
+      }
+    }
+
+    testWidgets('a focus that lands on the canvas, or on nothing, goes to the plan', (t) async {
+      final w = await _open(t);
+      w.canvas.currentState!.focusCanvas();
+      await t.pump();
+      expect(w.hasFocus, isTrue);
+      await press(w);
+      FocusManager.instance.primaryFocus!.unfocus();
+      await w.settle();
+      expect(w.hasFocus, isTrue);
+      await t.tap(find.byKey(outsideKey));
+      await w.settle();
+      FocusManager.instance.primaryFocus!.unfocus();
+      await w.settle();
+      expect(w.hasFocus, isTrue);
+      // An open field keeps the keyboard.
+      w.plan
+        ..select(['chair'])
+        ..editSelection();
+      await w.settle();
+      w.canvas.currentState!.focusCanvas();
+      await w.settle();
+      await t.sendKeyEvent(LogicalKeyboardKey.keyW);
+      expect(w.hasFocus, isFalse);
+      expect(onCanvas(), isFalse);
+      expect(w.plan.text, isNotNull);
+      expect(w.plan.tool, PlanTool.select);
+    });
+
+    testWidgets('a control that goes while it has the focus gives it to the plan', (t) async {
+      final w = PlanWorld(t, furnished), shows = ValueNotifier(true);
+      addTearDown(shows.dispose);
+      final node = FocusNode();
+      addTearDown(node.dispose);
+      await w.pump(
+        notices: [
+          ValueListenableBuilder(
+            valueListenable: shows,
+            builder: (_, show, _) =>
+                show ? TextButton(focusNode: node, onPressed: () {}, child: const Text('Beside')) : const SizedBox(),
+          ),
+        ],
+      );
+      await w.enter();
+      // The app's notices are in the canvas's focus, so its Delete would hear
+      // them.
+      node.requestFocus();
+      await w.settle();
+      expect(node.hasPrimaryFocus, isTrue);
+      await press(w);
+      shows.value = false;
+      await w.settle();
+      expect(w.hasFocus, isTrue);
+      await press(w);
+    });
+
+    testWidgets('after Focus view the canvas has its keys again', (t) async {
+      final w = await _open(t);
+      w.c.leaveFocusView();
+      await w.settle();
+      expect(onCanvas(), isTrue);
+      expect(FocusManager.instance.primaryFocus!.skipTraversal, isFalse);
+      await w.key(LogicalKeyboardKey.delete);
+      expect(w.record, isNull);
+    });
+
+    testWidgets('nothing of it is left when the page is taken away', (t) async {
+      final w = await _open(t);
+      await t.pumpWidget(const MaterialApp(home: Scaffold(body: TextField())));
+      await t.tap(find.byType(TextField));
+      await t.pump();
+      await t.sendKeyEvent(LogicalKeyboardKey.delete);
+      expect(t.takeException(), isNull);
+      expect(w.record, isNotNull);
+    });
+  });
+
+  testWidgets('Shift and a click zoom out in the Zoom tool', (t) async {
+    final w = await _open(t);
+    w.plan.setTool(PlanTool.zoom);
+    final at = w.place(const PlanPoint(2, 2)), before = w.viewport;
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await w.click(at);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    expect(w.viewport.scale, closeTo(before.scale / 1.25, 1e-9));
+    expect(w.place(const PlanPoint(2, 2)).dx, closeTo(at.dx, 1e-6));
+    await w.click(at);
+    expect(w.viewport.scale, closeTo(before.scale, 1e-9));
+  });
+
+  testWidgets('Ctrl and a click select for the menu on macOS, and draw nothing', (t) async {
+    final w = await _open(t);
+    Future<void> open(PlanPoint at) async {
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await w.click(w.place(at));
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      // The canvas's own menu, which has the keyboard until it closes.
+      expect(find.byKey(const ValueKey('context-menu')), findsOneWidget);
+      await w.key(LogicalKeyboardKey.escape);
+      expect(find.byKey(const ValueKey('context-menu')), findsNothing);
+      expect(w.hasFocus, isTrue);
+    }
+
+    await open(const PlanPoint(2, 2.5));
+    expect(w.plan.selection.selected, {'chair'});
+    await open(const PlanPoint(4.4, 1.5));
+    expect(w.plan.selection.selected, {'chair'}, reason: 'a plain click clears it');
+    w.plan.setTool(PlanTool.wall);
+    await open(const PlanPoint(4.4, 1.5));
+    expect(w.plan.input.isAnchored, isFalse);
+    await w.click(w.place(const PlanPoint(4.4, 1.5)));
+    expect(w.plan.input.isAnchored, isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
   group('what the user is told', () {
     testWidgets('a notice shows, is announced once, and goes with its button', (t) async {
       final said = <String>[];

@@ -41,6 +41,7 @@ final class PlanWorld {
     bool field = true,
     bool touch = false,
     double textScale = 1,
+    List<Widget> notices = const [],
   }) async {
     t.view.physicalSize = window;
     t.view.devicePixelRatio = 1;
@@ -60,7 +61,12 @@ final class PlanWorld {
               Expanded(
                 child: ListenableBuilder(
                   listenable: c,
-                  builder: (_, _) => PageCanvas(key: canvas, controller: c, disallowedTypes: c.disallowedTypes),
+                  builder: (_, _) => PageCanvas(
+                    key: canvas,
+                    controller: c,
+                    disallowedTypes: c.disallowedTypes,
+                    notices: notices,
+                  ),
                 ),
               ),
             ],
