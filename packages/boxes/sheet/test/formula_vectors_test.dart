@@ -15,9 +15,10 @@ import 'sheet_test_support.dart';
 const Map<String, CellValue> disputedVectors = {};
 
 void main() {
-  final files = Directory('test/fixtures/formula-vectors').listSync().whereType<File>().where(
-    (file) => file.path.endsWith('.json'),
-  );
+  final files = Directory('test/fixtures/formula-vectors')
+      .listSync()
+      .whereType<File>()
+      .where((file) => file.path.endsWith('.json'));
   final vectors = [
     for (final file in files)
       for (final vector in jsonDecode(file.readAsStringSync()) as List<Object?>) vector! as Map<String, Object?>,
