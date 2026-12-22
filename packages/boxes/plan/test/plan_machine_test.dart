@@ -550,6 +550,26 @@ void main() {
       expect(rig.plan.scene.shapes, isEmpty);
     });
 
+    test('an unusable entry is selected by its place only while the list is as it was', () {
+      Map<String, Object?> odd(String id, num x) => {
+        'id': id,
+        'a': [x, 1],
+        'b': ['x', 1],
+      };
+      final rig = PlanRig(planOf(walls: [odd('one', 1), odd('two', 3)]));
+      rig.plan.selectShapes([rig.plan.scene.shapes.first]);
+      expect(rig.plan.selection.places, hasLength(1));
+      rig.outside(planOf(walls: [odd('one', 1), odd('two', 3)], symbols: [symbol('c', 'chair', 'furniture', 5, 5)]));
+      expect(rig.plan.deleteSelection(), isFalse, reason: 'the change shows first');
+      expect(rig.plan.selection.places, hasLength(1), reason: 'the list is the same');
+      final other = planOf(walls: [odd('two', 3), odd('one', 1)]);
+      rig.outside(other);
+      expect(rig.plan.deleteSelection(), isFalse);
+      expect(rig.plan.selection.isEmpty, isTrue);
+      expect(rig.plan.deleteSelection(), isFalse);
+      expect(rig.saved, other);
+    });
+
     test('a double click opens the field for a label and for a length', () {
       final rig = PlanRig(furnished)..doubleClick(2, 2.5);
       rig.plan.text!.controller.text = 'Armchair';
@@ -779,6 +799,43 @@ void main() {
       rig.plan.notice!.action!();
       expect(rig.saved['chair'], isNull);
       expect(rig.undoAll(), 1);
+    });
+
+    test('what the eraser offers to delete is what goes', () {
+      PlanRig offered() {
+        final rig = PlanRig(furnished)..click(2, 2.5, kind: PointerDeviceKind.invertedStylus);
+        expect(rig.plan.notice!.actionLabel, 'Delete');
+        return rig;
+      }
+
+      // Another selection: the question goes, and its button, pressed before the
+      // next frame, does nothing.
+      var rig = offered();
+      var delete = rig.plan.notice!.action!;
+      rig.plan.select(['lamp']);
+      expect(rig.plan.notice, isNull);
+      delete();
+      expect(rig.saved, furnished);
+
+      // The same selection again isn't what was asked about.
+      rig.plan.select(['chair']);
+      delete();
+      expect(rig.saved, furnished);
+
+      // An edit of the plan.
+      rig = offered();
+      delete = rig.plan.notice!.action!;
+      expect(rig.plan.setUnits(PlanUnits.imperial), isTrue);
+      expect(rig.plan.notice, isNull);
+      delete();
+      expect(rig.saved['chair'], isNotNull);
+
+      // One from outside that no frame has shown yet.
+      rig = offered();
+      rig.outside(planOf(walls: rectangle(1, 1, 4, 3), symbols: [symbol('chair', 'bed', 'furniture', 6, 5)]));
+      rig.plan.notice!.action!();
+      expect(rig.saved['chair'], isNotNull);
+      expect(rig.plan.notice!.text, 'The plan changed. Try again.');
     });
 
     test('the second button selects what is under it, and moves nothing', () {

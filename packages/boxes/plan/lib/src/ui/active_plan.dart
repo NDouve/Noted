@@ -210,6 +210,9 @@ final class ActivePlan extends ChangeNotifier {
   PlanNotice? _notice;
   PlanNotice? _offer;
 
+  // What a notice offers to delete.
+  PlanMarks? _doomed;
+
   /// What the user is told; what can't be saved is offered for removal while
   /// there is nothing else.
   PlanNotice? get notice => _notice ?? _offer;
@@ -229,6 +232,7 @@ final class ActivePlan extends ChangeNotifier {
   }
 
   void _say(PlanNotice notice) {
+    _doomed = null;
     _notice = notice;
     announce(notice.text);
     _tell();
@@ -236,6 +240,13 @@ final class ActivePlan extends ChangeNotifier {
 
   /// Says why something wasn't done.
   void refuse(String why) => _say(PlanNotice(why, isProblem: true));
+
+  // Another selection, or another plan: the question isn't about it.
+  void _dropQuestion() {
+    if (_doomed == null) return;
+    _doomed = null;
+    _notice = null;
+  }
 
   void _offerRemoval() {
     final count = data.unwritableCount;
@@ -276,6 +287,7 @@ final class ActivePlan extends ChangeNotifier {
 
   void _take(PlanData data) {
     final old = this.data;
+    _dropQuestion();
     _scene = PlanScene(data);
     _prune(old);
     _offerRemoval();
@@ -422,6 +434,7 @@ final class ActivePlan extends ChangeNotifier {
     _notice = null;
     _assigning = null;
     input.reset();
+    _doomed = null;
     if (tool != PlanTool.select) _selection = const PlanMarks();
     if (tool != _tool) announce('${toolName(tool)} tool');
     _tool = tool;
@@ -516,6 +529,7 @@ final class ActivePlan extends ChangeNotifier {
 
   void _setSelection(PlanMarks next) {
     if (next == _selection) return;
+    _dropQuestion();
     _selection = next;
     if (next.length == 1) {
       final shape = _scene.shapes.where(next.isSelected).firstOrNull;
@@ -618,24 +632,30 @@ final class ActivePlan extends ChangeNotifier {
 
   bool deleteSelection() {
     if (!_ready() || _selection.isEmpty) return false;
-    final marks = _selection;
-    return _changes(
-      (commands) => commands.delete(marks.selected, places: marks.places),
-      done: '${countOf(marks.length, 'item')} deleted',
-    );
+    return _delete(_selection);
   }
 
-  /// Asks whether to delete the selection.
+  bool _delete(PlanMarks marks) => _changes(
+    (commands) => commands.delete(marks.selected, places: marks.places),
+    done: '${countOf(marks.length, 'item')} deleted',
+  );
+
+  /// Asks whether to delete the selection. The question goes when that, or the
+  /// plan, changes.
   void offerDelete() {
-    final shape = _scene.shapes.where(_selection.isSelected).firstOrNull;
+    final marks = _selection, shape = _scene.shapes.where(marks.isSelected).firstOrNull;
     if (shape == null) return;
     _say(
       PlanNotice(
-        _selection.length == 1 ? 'Delete this ${shapeKind(shape)}?' : 'Delete ${_selection.length} items?',
+        marks.length == 1 ? 'Delete this ${shapeKind(shape)}?' : 'Delete ${marks.length} items?',
         actionLabel: 'Delete',
-        action: deleteSelection,
+        action: () {
+          // A name that is open is written first, which changes the plan.
+          if (_ready() && identical(_doomed, marks)) _delete(marks);
+        },
       ),
     );
+    _doomed = marks;
   }
 
   bool duplicate() {
