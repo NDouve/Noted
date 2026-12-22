@@ -96,6 +96,9 @@ String contextPointId(String name) => 'canvas.context.$name';
 /// menu: never registered, no shortcut).
 const String contextPickId = 'canvas.pickOverlappingBox';
 
+/// What the button above a box in Focus view, and its menu entry, say.
+const String leaveFocusViewLabel = 'Leave Focus view';
+
 /// The width of the conventional list.
 const double contextMenuWidth = 248;
 
@@ -104,7 +107,8 @@ const double contextMenuWidth = 248;
 /// enablement is [enabledFor] (read for the menu's target, not the selection,
 /// and refreshed by [listenable]); choosing one selects the target and runs the
 /// registry command (see [ContextEntry.onTarget]). A disallowed box (0166) gets
-/// Delete only, with no heading.
+/// Delete only, with no heading. Focus view is in the list only, named for what
+/// it does while the box is shown in it ([inFocusView]).
 ContextMenuSpec boxContextSpec({
   required CommandRegistry registry,
   required Command boxesHere,
@@ -112,6 +116,7 @@ ContextMenuSpec boxContextSpec({
   required Listenable listenable,
   required bool Function(String commandId) enabledFor,
   bool managed = false,
+  bool inFocusView = false,
 }) {
   final wrappers = <Command>[];
   ContextEntry? reg(String id, {String? label, bool destructive = false}) {
@@ -160,11 +165,13 @@ ContextMenuSpec boxContextSpec({
           reg(CanvasCommands.layoutReturn),
         ]
       : const <ContextEntry?>[];
+  final focusView = reg(CanvasCommands.focusView, label: inFocusView ? leaveFocusViewLabel : null);
   return ContextMenuSpec(
     groups: [
       [?front, ?forward, ?backward, ?back],
       if (layout.isNotEmpty) [for (final e in layout) ?e],
       [here],
+      [?focusView],
       if (labels.isNotEmpty) labels,
       [?delete],
     ],

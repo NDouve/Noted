@@ -144,6 +144,7 @@ void main() {
         CanvasCommands.sendBackward,
         CanvasCommands.sendToBack,
         'canvas.pickOverlappingBox',
+        CanvasCommands.focusView,
         for (final l in boxLabelChoices) CanvasCommands.labelOf(l),
         CanvasCommands.delete,
       ]);
@@ -476,12 +477,12 @@ void main() {
       w.c.select('a');
       await t.pump();
       await w.shiftF10();
-      // One box: Pick overlapping box and Bring... are off; the label entries
-      // and Delete are enabled.
-      expect(w.focused(), 'Label: None');
+      // One box: Pick overlapping box and Bring... are off; Focus view, the
+      // label entries and Delete are enabled.
+      expect(w.focused(), 'Focus view');
       await t.sendKeyEvent(LogicalKeyboardKey.tab);
       await t.pump();
-      expect(w.focused(), 'Label: DIGEST');
+      expect(w.focused(), 'Label: None');
       await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
       await t.sendKeyEvent(LogicalKeyboardKey.tab);
       await t.sendKeyEvent(LogicalKeyboardKey.tab);
