@@ -320,20 +320,21 @@ void main() {
         return w;
       }
 
-      testWidgets('a pin that would be placed, $size, $look', (t) async {
-        final w = await open(t);
-        w.plan
-          ..showsDetails = false
-          ..setTool(PlanTool.pin);
-        await w.settle();
-        final press = await t.startGesture(
-          w.place(const PlanPoint(4.98, 2.63)),
-          kind: touch ? PointerDeviceKind.touch : PointerDeviceKind.mouse,
-        );
-        await w.settle();
-        await matches('pin_tool_${size}_$look');
-        await press.cancel();
-      }, skip: skip);
+      // On a phone only, for its status line. The ghost is less than what may
+      // differ here: 'what the overlay draws' has it.
+      if (touch) {
+        testWidgets('a pin that would be placed, $size, $look', (t) async {
+          final w = await open(t);
+          w.plan
+            ..showsDetails = false
+            ..setTool(PlanTool.pin);
+          await w.settle();
+          final press = await t.startGesture(w.place(const PlanPoint(4.98, 2.63)));
+          await w.settle();
+          await matches('pin_tool_${size}_$look');
+          await press.cancel();
+        }, skip: skip);
+      }
 
       testWidgets('a selected pin, $size, $look', (t) async {
         final w = await open(t);
