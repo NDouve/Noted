@@ -84,9 +84,6 @@ final class PlanAnalysis {
       if (rooms case [final room]) room.id: ?walls.faceOf(room.face),
   };
 
-  /// The rooms on [face]: none, its one name, or names that need repair.
-  List<PlanRoom> roomsOn(PlanFace face) => _roomsByKey[keyText(face.key)] ?? const [];
-
   late final List<PlanProblem> problems = List.unmodifiable(_problems());
 
   late final Set<PlanProblem> problemSet = problems.toSet();

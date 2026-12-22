@@ -260,7 +260,16 @@ void main() {
     });
 
     /// Kitchen is on no room after [run], and is drawn where it was.
-    PlanData loses(PlanData data, PlanOutcome Function(PlanCommands commands) run) {
+    PlanData loses(PlanData plan, PlanOutcome Function(PlanCommands commands) run) {
+      // The place in the data is an old one while the room has a face.
+      final rooms = [
+        for (final room in plan.rooms)
+          {
+            ...room.json,
+            'at': [50, 50],
+          },
+      ];
+      final data = decoded({...plan.json, 'rooms': rooms});
       final was = data.analysis.faceOfRoom.values.single.labelPoint;
       final change = changed(data, run(edit(data)));
       expect(change.data.analysis.faceOfRoom, isEmpty);

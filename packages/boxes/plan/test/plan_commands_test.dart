@@ -7,6 +7,7 @@ import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/plan_model.dart';
+import 'package:noted_box_plan/src/model/plan_joints.dart';
 
 import 'plan_test_support.dart';
 
@@ -730,6 +731,19 @@ void main() {
       final copies = planOf(walls: [for (final id in change.created) change.data[id]!.json]);
       expect(jointsOf(copies).length, jointsOf(data).length);
       expect(copies.analysis.faces, hasLength(data.analysis.faces.length));
+    });
+
+    test('or the change is refused: a joint can'
+        't be on two walls that part', () {
+      // No turn or scale does this; the check is what holds if one ever would.
+      final data = planOf(walls: [wall('a', 0, 0, 4, 0), wall('b', 2, -2, 2, 2), wall('t', 2, 0, 3, 3)]);
+      final graph = data.analysis.walls;
+      final all = {for (var joint = 0; joint < graph.joints.length; joint++) joint};
+      expect(moveJoints(graph, all, (point) => point * 3), isNotNull);
+      expect(
+        moveJoints(graph, all, (point) => point.x == 2 && point.y != 0 ? const PlanPoint(9, 9) + point : point),
+        isNull,
+      );
     });
 
     test('of ends stored a step apart, which become one', () {

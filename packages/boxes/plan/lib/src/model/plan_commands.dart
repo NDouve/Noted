@@ -154,7 +154,7 @@ final class PlanCommands {
   /// Names the closed room around [inside].
   PlanOutcome nameRoom(PlanPoint inside, String name) => _edit(() {
     _open(PlanLayer.structure);
-    final face = _freeFace(inside);
+    final face = _nameableFace(inside);
     return _add(PlanList.rooms, {'name': _textJson(name), 'face': face.key, 'at': _pointJson(face.labelPoint)});
   });
 
@@ -164,18 +164,17 @@ final class PlanCommands {
   /// Puts a room's name on the closed room around [inside].
   PlanOutcome assignRoom(String id, PlanPoint inside) => _edit(() {
     final room = _item<PlanRoom>(id);
-    final face = _freeFace(inside, room);
+    final face = _nameableFace(inside);
     return _change(room, {'face': face.key, 'at': _pointJson(face.labelPoint)});
   });
 
-  /// The face around [inside], when it can take a name and has none but
-  /// [room]'s.
-  PlanFace _freeFace(PlanPoint inside, [PlanRoom? room]) {
+  /// The face around [inside], when it can take a name. That it has another one
+  /// is a problem [_finish] finds.
+  PlanFace _nameableFace(PlanPoint inside) {
     if (!_graph.findsRooms) throw const _Refusal(PlanRefusalReason.tooManyCrossings);
     final face = _graph.faceAt(inside);
     if (face == null) throw const _Refusal(PlanRefusalReason.notClosed);
     if (face.ambiguous) throw const _Refusal(PlanRefusalReason.ambiguousFace);
-    if (data.analysis.roomsOn(face).any((other) => other != room)) throw const _Refusal(PlanRefusalReason.faceTaken);
     return face;
   }
 

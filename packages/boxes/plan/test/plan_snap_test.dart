@@ -54,9 +54,9 @@ void main() {
   });
 
   test('noise doesn\'t decide between two walls as near', () {
-    // 0.1 + 0.2 and 0.3 are a hair apart as doubles.
-    final data = planOf(walls: [wall('b', 0.3, 0.05, 0.3, 1), wall('a', 0.30000000000000004, -0.05, 0.3, -1)]);
-    expect(snap(data, 0.3, 0, kinds: {PlanSnapKind.endpoint}).wall, 'a');
+    // As doubles 0.4 is further from 0.3 than 0.2 is.
+    final data = planOf(walls: [wall('b', 0, 0.2, 1, -1), wall('a', 0, 0.4, 1, 2)]);
+    expect(snap(data, 0, 0.3, kinds: {PlanSnapKind.endpoint}, radius: 0.2).wall, 'a');
   });
 
   test('the grid is the plan\'s own', () {
