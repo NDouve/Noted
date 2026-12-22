@@ -731,6 +731,35 @@ void main() {
       },
     );
 
+    testWidgets('a notice that comes during a stroke in a scaled box fits the view only after it', (t) async {
+      await pump(t, chrome: true);
+      await enter(t, 'd');
+      tools.select(pen);
+      await t.pump();
+      final canvas = key.currentState!;
+      final before = canvas.view;
+      final g = await t.startGesture(area(t).center, kind: PointerDeviceKind.mouse);
+      await t.pump();
+      expect(pen.started, 1);
+      await pump(
+        t,
+        chrome: true,
+        notices: const [SizedBox(height: 200, child: Text('save trouble'))],
+        controller: c,
+      );
+      expect(canvas.view, before, reason: 'the ink stays under the pointer');
+      await g.moveBy(const Offset(5, 5));
+      await t.pump();
+      expect(canvas.view, before);
+      await g.up();
+      await t.pump();
+      final after = canvas.view;
+      expect(after, isNot(before));
+      canvas.fitAll();
+      await t.pump();
+      expect(canvas.view, after, reason: 'it was fitted to the smaller area');
+    });
+
     testWidgets('a tool held at the edge of a box that fills the area doesn\'t pan', (t) async {
       await pump(t, nodes: [tbox('g', 'test.grow', at, 'x')]);
       await enter(t, 'g');

@@ -1009,6 +1009,17 @@ class PageCanvasState extends State<PageCanvas>
   /// What the view was last fitted to (a box that keeps its own size).
   (String, Size, Bounds)? _fitKey;
 
+  /// The view should be fitted again, but a tool or a pointer is at work: it
+  /// waits until that ends, so nothing moves under a stroke.
+  bool _fitWaits = false;
+
+  bool get _handsBusy => _session != null || _c.isInteracting || _touches.isNotEmpty || _middlePointer != null;
+
+  // Lays the canvas out again once the hands are off it, if a fit waits.
+  void _fitAfter() {
+    if (_fitWaits && !_handsBusy && mounted) setState(() {});
+  }
+
   // Follows [CanvasController.focusViewId]: keeps the page's view and puts it
   // back, and drops what belongs to the other layout.
   void _syncFocusView() {
@@ -2317,10 +2328,12 @@ class PageCanvasState extends State<PageCanvas>
           final CanvasView view;
           if (fill != null) {
             view = CanvasView(1, -g.child.topLeft);
-          } else if (shown != null && _fitKey != (focusId!, size, shown)) {
+          } else if (shown != null && _fitKey != (focusId!, size, shown) && (_fitKey == null || !_handsBusy)) {
             _fitKey = (focusId, size, shown);
+            _fitWaits = false;
             view = _fitted(g, shown.rect);
           } else {
+            _fitWaits = shown != null && _fitKey != (focusId!, size, shown);
             view = g.clamp(_view ?? g.initial(content));
           }
           _view = view;
@@ -2378,12 +2391,14 @@ class PageCanvasState extends State<PageCanvas>
                     _upWasPalm = _palmPointers.remove(e.pointer);
                     _touchEnd(e);
                     _toolUp(e);
+                    _fitAfter();
                   },
                   onPointerCancel: (e) {
                     if (e.pointer == _middlePointer) _middlePointer = null;
                     _palmPointers.remove(e.pointer);
                     _touchEnd(e);
                     if (e.pointer == _sessionPointer) _cancelSession();
+                    _fitAfter();
                   },
                   onPointerHover: (e) {
                     if (e.kind == PointerDeviceKind.mouse) {
