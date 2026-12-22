@@ -340,8 +340,6 @@ const ToolbarLayout sheetTools = [
 const ToolbarLayout planItemTools = [
   [
     'noted.plan.editText',
-    'noted.plan.openLink',
-    'noted.plan.changePage',
     'noted.plan.duplicate',
     'noted.plan.rotateLeft',
     'noted.plan.rotateRight',
@@ -351,6 +349,8 @@ const ToolbarLayout planItemTools = [
     'noted.plan.flipSwing',
     'noted.plan.assignRoom',
     'noted.plan.delete',
+    'noted.plan.openLink',
+    'noted.plan.changePage',
   ],
   ['noted.plan.selectAll', 'noted.plan.selectSeveral', 'noted.plan.details'],
 ];
