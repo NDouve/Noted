@@ -149,6 +149,9 @@ void main() {
       );
       expect(part.shapes.length, lessThan(100));
       expect(part.shapes, isNotEmpty);
+      PlanIndex.looks = 0;
+      scene.index.any(const Rect.fromLTRB(8, 7, 10, 9), (_) => false);
+      expect(PlanIndex.looks, lessThan(scene.shapes.length / 10));
     });
 
     test('the index finds what a look at each entry finds, and stops', () {

@@ -241,8 +241,9 @@ void main() {
     w.state.view.panBy(const Offset(-1e12, 1e300));
     await w.settle();
     expect(w.viewport.center, const PlanPoint(PlanLimits.coordinate, PlanLimits.coordinate));
+    final before = w.state.view.viewport;
     w.state.view.zoomBy(double.nan);
     w.state.view.zoomBy(double.infinity);
-    expect(w.viewport.scale.isFinite, isTrue);
+    expect(w.state.view.viewport, before);
   });
 }

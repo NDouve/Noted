@@ -74,7 +74,8 @@ class PlanBoxViewState extends State<PlanBoxView> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _canvas = widget.box.offscreen ? null : context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    // None off screen, nor in a preview.
+    _canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
     _syncFocusView();
   }
 
@@ -294,20 +295,19 @@ class PlanBoxViewState extends State<PlanBoxView> {
               ),
             ),
             if (_canEdit) _editButton(context, isNarrow: width < 280),
-            if (!widget.box.offscreen)
-              Visibility(
-                visible: _inFocusView,
-                maintainState: true,
-                child: IconButton(
-                  key: planFitButtonKey,
-                  tooltip: 'Show the whole plan',
-                  iconSize: metrics.icon,
-                  constraints: BoxConstraints.tightFor(width: metrics.controlSize, height: metrics.controlSize),
-                  padding: EdgeInsets.zero,
-                  icon: const Icon(Icons.fit_screen_rounded),
-                  onPressed: _view.fit,
-                ),
+            Visibility(
+              visible: _inFocusView,
+              maintainState: true,
+              child: IconButton(
+                key: planFitButtonKey,
+                tooltip: 'Show the whole plan',
+                iconSize: metrics.icon,
+                constraints: BoxConstraints.tightFor(width: metrics.controlSize, height: metrics.controlSize),
+                padding: EdgeInsets.zero,
+                icon: const Icon(Icons.fit_screen_rounded),
+                onPressed: _view.fit,
               ),
+            ),
           ],
         ),
       ),

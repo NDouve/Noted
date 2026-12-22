@@ -32,6 +32,9 @@ final class PlanIndex {
   /// How many entries one rectangle of a level covers.
   static const int _width = 8;
 
+  /// How many rectangles were looked at, for the tests that count work.
+  static int looks = 0;
+
   final List<Rect> _bounds;
   final List<int> _order = [];
 
@@ -53,6 +56,8 @@ final class PlanIndex {
     return false;
   }
 
-  static bool _touches(Rect a, Rect b) =>
-      a.left <= b.right && b.left <= a.right && a.top <= b.bottom && b.top <= a.bottom;
+  static bool _touches(Rect a, Rect b) {
+    looks++;
+    return a.left <= b.right && b.left <= a.right && a.top <= b.bottom && b.top <= a.bottom;
+  }
 }

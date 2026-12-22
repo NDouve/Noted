@@ -69,6 +69,16 @@ void main() {
       expect(w.hasFocus, isTrue);
     });
 
+    testWidgets('Tab doesn\'t get into the box, which would count as edited', (t) async {
+      final w = PlanWorld(t, _room);
+      await w.pump();
+      for (var i = 0; i < 30; i++) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pump();
+        expect(w.c.editingId, isNull);
+      }
+    });
+
     testWidgets('the wheel is the canvas\'s', (t) async {
       final w = PlanWorld(t, _room);
       await w.pump();
