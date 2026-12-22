@@ -34,6 +34,8 @@ dependencies:
     path: ../packages/boxes/steward
   noted_box_code:
     path: ../packages/boxes/code
+  noted_box_sheet:
+    path: ../packages/boxes/sheet
   file_selector: ^1.1.0
   # Files dropped onto the canvas (Apache-2.0). 0.9 needs cross_file 0.4,
   # which appflowy_editor (through file_picker) does not allow yet.
