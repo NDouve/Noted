@@ -4,10 +4,12 @@
 
 import 'dart:math' as math;
 
+import 'address.dart';
 import 'decimal.dart';
 import 'evaluator.dart';
 import 'functions.dart';
 import 'limits.dart';
+import 'numbers.dart';
 import 'value.dart';
 
 const int _many = FormulaLimits.arguments;
@@ -36,10 +38,6 @@ const List<SheetFunction> mathFunctions = [
   SheetFunction('RANK.EQ', 2, 3, _rank),
 ];
 
-/// Work per number for the functions that sort: about the comparisons a sort
-/// makes for each at the populated-cells cap, and a bound on what they hold.
-const int _sortWork = 16;
-
 typedef _Totals = ({int count, double sum, double least, double greatest});
 
 /// The numbers of all arguments together. Referenced text and booleans don't
@@ -50,8 +48,8 @@ _Totals _totals(Arguments a, {bool skipErrors = false}) {
   var least = double.infinity;
   var greatest = double.negativeInfinity;
   for (var i = 0; i < a.length; i++) {
-    if (a.reference(i) case final range?) {
-      final summary = a.evaluator.summary(range);
+    if (a.isReference(i)) {
+      final summary = a.summary(a.range(i));
       if (!skipErrors && summary.firstError != null) throw FormulaFailure(summary.firstError!);
       count += summary.count;
       sum += summary.sum;
@@ -69,20 +67,25 @@ _Totals _totals(Arguments a, {bool skipErrors = false}) {
 }
 
 /// Calls [visit] for each number of the arguments, as [_totals] counts them.
+/// It changes only what the call keeps.
 void _eachNumber(Arguments a, void Function(double number) visit) {
   for (var i = 0; i < a.length; i++) {
-    if (a.reference(i) case final range?) {
-      a.evaluator.visit(range, (row, column, value) {
-        if (value is ErrorValue) throw FormulaFailure(value.error);
-        final number = numericOf(value);
-        if (number != null) visit(number);
-        return true;
-      });
+    if (a.isReference(i)) {
+      _eachInRange(a, a.range(i), visit);
     } else {
-      visit(a.number(i));
+      final number = a.number(i);
+      a.once(() => visit(number));
     }
   }
 }
+
+void _eachInRange(Arguments a, CellRange range, void Function(double number) visit) =>
+    a.visit(range, (row, column, value) {
+      if (value is ErrorValue) throw FormulaFailure(value.error);
+      final number = numericOf(value);
+      if (number != null) visit(number);
+      return true;
+    });
 
 CellValue _whole(int value) => NumberValue(value.toDouble());
 
@@ -110,8 +113,8 @@ CellValue _count(Arguments a) => _whole(_totals(a, skipErrors: true).count);
 CellValue _countA(Arguments a) {
   var count = 0;
   for (var i = 0; i < a.length; i++) {
-    if (a.reference(i) case final range?) {
-      count += a.evaluator.summary(range).filled;
+    if (a.isReference(i)) {
+      count += a.summary(a.range(i)).filled;
       continue;
     }
     try {
@@ -125,7 +128,7 @@ CellValue _countA(Arguments a) {
 
 CellValue _countBlank(Arguments a) {
   final range = a.range(0);
-  return _whole(range.cells - a.evaluator.summary(range).visible);
+  return _whole(range.cells - a.summary(range).visible);
 }
 
 CellValue _round(Arguments a) => _rounded(a, Rounding.half);
@@ -160,13 +163,10 @@ CellValue _sqrt(Arguments a) {
 }
 
 CellValue _median(Arguments a) {
-  final numbers = <double>[];
-  _eachNumber(a, (number) {
-    a.meter.charge(_sortWork);
-    numbers.add(number);
-  });
-  if (numbers.isEmpty) return const ErrorValue(FormulaError.number);
-  numbers.sort();
+  final numbers = a.keep(NumberList.new);
+  _eachNumber(a, (number) => numbers.add(number, a.meter));
+  if (numbers.length == 0) return const ErrorValue(FormulaError.number);
+  a.once(() => numbers.sort(a.meter));
   final middle = numbers.length ~/ 2;
   // Halved first, so two large numbers don't overflow.
   return NumberValue(numbers.length.isOdd ? numbers[middle] : numbers[middle - 1] / 2 + numbers[middle] / 2);
@@ -182,54 +182,59 @@ CellValue _variance(Arguments a) {
   return variance == null ? const ErrorValue(FormulaError.divisionByZero) : CellValue.number(variance);
 }
 
-/// The sample variance, from a running mean; null under two numbers.
+/// A sample variance, from a running mean.
+final class _Variance {
+  int _count = 0;
+  double _mean = 0;
+  double _squares = 0;
+
+  void add(double number) {
+    _count++;
+    final before = number - _mean;
+    _mean += before / _count;
+    _squares += before * (number - _mean);
+  }
+
+  /// Null under two numbers.
+  double? get value => _count < 2 ? null : _squares / (_count - 1);
+}
+
 double? _varianceOf(Arguments a) {
-  var count = 0;
-  var mean = 0.0;
-  var squares = 0.0;
-  _eachNumber(a, (number) {
-    count++;
-    final before = number - mean;
-    mean += before / count;
-    squares += before * (number - mean);
-  });
-  return count < 2 ? null : squares / (count - 1);
+  final variance = a.keep(_Variance.new);
+  _eachNumber(a, variance.add);
+  return variance.value;
 }
 
 CellValue _large(Arguments a) => _ranked(a, fromEnd: true);
 CellValue _small(Arguments a) => _ranked(a, fromEnd: false);
 
 CellValue _ranked(Arguments a, {required bool fromEnd}) {
-  final numbers = <double>[];
-  a.evaluator.visit(a.range(0), (row, column, value) {
-    if (value is ErrorValue) throw FormulaFailure(value.error);
-    if (numericOf(value) case final number?) {
-      a.meter.charge(_sortWork);
-      numbers.add(number);
-    }
-    return true;
-  });
+  final numbers = a.keep(NumberList.new);
+  _eachInRange(a, a.range(0), (number) => numbers.add(number, a.meter));
   final position = a.integer(1);
   if (position < 1 || position > numbers.length) return const ErrorValue(FormulaError.number);
-  numbers.sort();
+  a.once(() => numbers.sort(a.meter));
   return NumberValue(numbers[fromEnd ? numbers.length - position : position - 1]);
 }
 
+/// How the numbers of a range lie around one.
+final class _Standing {
+  bool found = false;
+  int less = 0;
+  int greater = 0;
+}
+
 CellValue _rank(Arguments a) {
-  final range = a.range(1);
+  a.shape(1);
   final number = a.number(0);
-  var found = false;
-  var less = 0;
-  var greater = 0;
-  a.evaluator.visit(range, (row, column, value) {
-    if (value is ErrorValue) throw FormulaFailure(value.error);
-    final other = numericOf(value);
-    if (other == null) return true;
-    if (other == number) found = true;
-    if (other < number) less++;
-    if (other > number) greater++;
-    return true;
+  final standing = a.keep(_Standing.new);
+  _eachInRange(a, a.range(1), (other) {
+    if (other == number) standing.found = true;
+    if (other < number) standing.less++;
+    if (other > number) standing.greater++;
   });
   final ascending = a.length > 2 && a.number(2) != 0;
-  return found ? _whole((ascending ? less : greater) + 1) : const ErrorValue(FormulaError.notAvailable);
+  return standing.found
+      ? _whole((ascending ? standing.less : standing.greater) + 1)
+      : const ErrorValue(FormulaError.notAvailable);
 }

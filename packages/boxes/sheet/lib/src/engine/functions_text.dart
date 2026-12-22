@@ -41,6 +41,9 @@ final class _Builder {
   final StringBuffer _text = StringBuffer();
   int _fields = 0;
 
+  /// The next position in the range being added.
+  int next = 0;
+
   void add(String field) {
     if (_fields++ > 0) _write(_delimiter);
     _write(field);
@@ -68,49 +71,52 @@ final class _Builder {
 }
 
 CellValue _concat(Arguments a) {
-  final builder = _Builder(a.meter);
+  final builder = a.keep(() => _Builder(a.meter));
   _join(a, 0, builder, ignoreEmpty: true);
   return builder.finish();
 }
 
 CellValue _textJoin(Arguments a) {
-  final builder = _Builder(a.meter, a.text(0));
-  _join(a, 2, builder, ignoreEmpty: a.logical(1));
+  final delimiter = a.text(0);
+  final ignoreEmpty = a.logical(1);
+  final builder = a.keep(() => _Builder(a.meter, delimiter));
+  _join(a, 2, builder, ignoreEmpty: ignoreEmpty);
   return builder.finish();
 }
 
 /// Adds the arguments from [first] on, ranges row by row.
 void _join(Arguments a, int first, _Builder builder, {required bool ignoreEmpty}) {
   for (var i = first; i < a.length; i++) {
-    final range = a.reference(i);
-    if (range == null) {
+    if (!a.isReference(i)) {
       final text = a.scalar(i).text;
-      if (text.isNotEmpty || !ignoreEmpty) builder.add(text);
+      if (text.isNotEmpty || !ignoreEmpty) a.once(() => builder.add(text));
       continue;
     }
-    var next = 0;
-    a.evaluator.visit(range, (row, column, value) {
+    final range = a.range(i);
+    a.once(() => builder.next = 0);
+    a.visit(range, (row, column, value) {
       if (value is ErrorValue) throw FormulaFailure(value.error);
       final position = _positionIn(range, row, column);
-      if (!ignoreEmpty) builder.addEmpty(position - next);
-      next = position + 1;
-      if (value.text.isNotEmpty || !ignoreEmpty) builder.add(value.text);
+      if (!ignoreEmpty) builder.addEmpty(position - builder.next);
+      builder.next = position + 1;
+      final text = value.text;
+      if (text.isNotEmpty || !ignoreEmpty) builder.add(text);
       return true;
     });
-    if (!ignoreEmpty) builder.addEmpty(range.cells - next);
+    if (!ignoreEmpty) a.once(() => builder.addEmpty(range.cells - builder.next));
   }
 }
 
 int _positionIn(CellRange range, int row, int column) => (row - range.top) * range.columns + column - range.left;
 
 CellValue _left(Arguments a) {
-  final text = a.text(0);
+  final text = a.text(0, passes: 2);
   final count = a.length > 1 ? a.integer(1) : 1;
   return count < 0 ? _wrong : textResult(scalarSlice(text, 0, _upTo(count)));
 }
 
 CellValue _right(Arguments a) {
-  final text = a.text(0);
+  final text = a.text(0, passes: 2);
   final count = a.length > 1 ? a.integer(1) : 1;
   if (count < 0) return _wrong;
   final length = scalarLength(text);
@@ -118,7 +124,7 @@ CellValue _right(Arguments a) {
 }
 
 CellValue _mid(Arguments a) {
-  final text = a.text(0);
+  final text = a.text(0, passes: 2);
   final start = a.integer(1);
   final count = a.integer(2);
   return start < 1 || count < 0 ? _wrong : textResult(scalarSlice(text, _upTo(start - 1), _upTo(count)));
@@ -129,18 +135,18 @@ int _upTo(int count) => count < 1 << 30 ? count : 1 << 30;
 
 CellValue _len(Arguments a) => NumberValue(scalarLength(a.text(0)).toDouble());
 
-CellValue _trim(Arguments a) => textResult(trimSpaces(a.text(0)).replaceAll(RegExp(' +'), ' '));
+CellValue _trim(Arguments a) => textResult(trimSpaces(a.text(0, passes: 2)).replaceAll(RegExp(' +'), ' '));
 
-CellValue _upper(Arguments a) => textResult(a.text(0).toUpperCase());
+CellValue _upper(Arguments a) => textResult(a.text(0, passes: 2).toUpperCase());
 
-CellValue _lower(Arguments a) => textResult(a.text(0).toLowerCase());
+CellValue _lower(Arguments a) => textResult(a.text(0, passes: 2).toLowerCase());
 
 final RegExp _letter = RegExp(r'^\p{L}$', unicode: true);
 
 CellValue _proper(Arguments a) {
   final result = StringBuffer();
   var inWord = false;
-  for (final scalar in a.text(0).runes) {
+  for (final scalar in a.text(0, passes: 4).runes) {
     final character = String.fromCharCode(scalar);
     result.write(inWord ? character.toLowerCase() : character.toUpperCase());
     inWord = _letter.hasMatch(character);
@@ -154,16 +160,13 @@ int? _startOf(Arguments a, String text) {
   return start < 1 || start > scalarLength(text) + 1 ? null : start - 1;
 }
 
-/// What a literal search may cost where the text almost matches everywhere.
-void _chargeSearch(Arguments a, String text, String needle) => a.meter.charge(text.length * needle.length ~/ 64);
-
 CellValue _find(Arguments a) {
   final needle = a.text(0);
-  final text = a.text(1);
+  // Read for its length, the start, the search and the place.
+  final text = a.text(1, passes: 4);
   final start = _startOf(a, text);
   if (start == null) return _wrong;
-  _chargeSearch(a, text, needle);
-  final found = text.indexOf(needle, scalarSlice(text, 0, start).length);
+  final found = LiteralPattern(needle, a.meter).find(text, scalarSlice(text, 0, start).length);
   return found < 0 ? _wrong : NumberValue(scalarLength(text.substring(0, found)) + 1);
 }
 
@@ -172,22 +175,23 @@ CellValue _search(Arguments a) {
   final text = a.text(1);
   final start = _startOf(a, text);
   if (start == null) return _wrong;
-  final found = WildcardPattern(needle).find(text, start, a.meter);
+  final pattern = a.keep(() => WildcardPattern(needle, a.meter));
+  final found = a.once(() => pattern.find(text, start, a.meter));
   return found == null ? _wrong : NumberValue(found + 1);
 }
 
 CellValue _substitute(Arguments a) {
-  final text = a.text(0);
+  final text = a.text(0, passes: 2);
   final old = a.text(1);
   final replacement = a.text(2);
   final occurrence = a.length > 3 ? a.integer(3) : null;
   if (occurrence != null && occurrence < 1) return _wrong;
   if (old.isEmpty) return textResult(text);
-  _chargeSearch(a, text, old);
+  final pattern = LiteralPattern(old, a.meter);
   final builder = _Builder(a.meter);
   var from = 0;
   var seen = 0;
-  for (var at = text.indexOf(old); at >= 0; at = text.indexOf(old, at + old.length)) {
+  for (var at = pattern.find(text, 0); at >= 0; at = pattern.find(text, at + old.length)) {
     seen++;
     if (occurrence != null && seen != occurrence) continue;
     builder
@@ -207,24 +211,24 @@ CellValue _text(Arguments a) {
   final format = a.text(1);
   switch (format) {
     case 'yyyy-mm-dd':
-      return TextValue(toDate(value).dateText);
+      return TextValue(a.evaluator.toDate(value).dateText);
     case 'yyyy-mm-dd hh:mm:ss':
-      final date = toDate(value);
+      final date = a.evaluator.toDate(value);
       return TextValue('${date.dateText} ${date.timeText}');
     case '0%':
-      return TextValue('${fixedDecimal(toNumber(value), 0, shift: 2)}%');
+      return TextValue('${fixedDecimal(a.evaluator.toNumber(value), 0, shift: 2)}%');
     case '0.0%':
-      return TextValue('${fixedDecimal(toNumber(value), 1, shift: 2)}%');
+      return TextValue('${fixedDecimal(a.evaluator.toNumber(value), 1, shift: 2)}%');
   }
   final match = _numberFormat.firstMatch(format);
-  return match == null ? _wrong : TextValue(fixedDecimal(toNumber(value), match[1]?.length ?? 0));
+  return match == null ? _wrong : TextValue(fixedDecimal(a.evaluator.toNumber(value), match[1]?.length ?? 0));
 }
 
 CellValue _value(Arguments a) {
   final value = a.scalar(0);
   if (numericOf(value) case final number?) return NumberValue(number);
   if (value is! TextValue) return _wrong;
-  a.meter.charge(value.value.length);
+  a.meter.charge(value.value.length * 2);
   final text = trimSpaces(value.value);
   final percent = text.endsWith('%');
   final number = percent && !text.endsWith(' %')

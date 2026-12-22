@@ -42,6 +42,12 @@ final class WorkLimitExceeded implements Exception {
   const WorkLimitExceeded();
 }
 
+/// Thrown inside a formula when its slice is spent. The evaluator keeps what
+/// is finished, so evaluating the formula again goes on from there.
+final class EvaluationPaused implements Exception {
+  const EvaluationPaused();
+}
+
 /// Counts the work of one calculation.
 final class WorkMeter {
   WorkMeter(this.limit);
@@ -57,5 +63,10 @@ final class WorkMeter {
   void charge([int units = 1]) {
     work += units;
     if (work > limit) throw const WorkLimitExceeded();
+  }
+
+  /// Ends the slice here if it is spent.
+  void pause() {
+    if (sliceSpent) throw const EvaluationPaused();
   }
 }

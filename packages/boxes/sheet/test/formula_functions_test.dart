@@ -205,7 +205,8 @@ void main() {
   test('lookups', () {
     final cells = {
       'A1': 5, 'A3': 1, 'A4': 9, 'A5': 1, 'B1': 'five', 'B2': 'gap', 'B3': 'one', 'B5': 'uno', //
-      'C1': 1, 'C2': 'x', 'D1': 9, 'D2': 5, 'D3': 5, 'D4': 2, 'E1': 'a?', 'E2': 'ab',
+      'C1': 1, 'C2': 'x', 'D1': 9, 'D2': 5, 'D3': 5, 'D4': 2, 'E1': 'a?', 'E2': 'ab', //
+      'F1': 3, 'F2': 1, 'F3': '=1/0', 'F4': '=#N/A',
     };
     check({
       '=XLOOKUP(A9,A1:A5,B1:B5)': 'gap',
@@ -221,6 +222,9 @@ void main() {
       '=XLOOKUP(1,A1:A5,B1:B5,,3)': '#VALUE!',
       '=MATCH(5,A1:A5)': '#N/A',
       '=MATCH(1,C1:C2)': '#N/A',
+      '=MATCH(5,F1:F4)': '#DIV/0!',
+      '=MATCH(5,F1:F4,-1)': '#DIV/0!',
+      '=VLOOKUP("x",F1:F4,1)': '#DIV/0!',
       '=MATCH(5,D1:D4,-1)': 3,
       '=MATCH(4,D1:D4,-1)': 3,
       '=MATCH(10,D1:D4,-1)': '#N/A',
@@ -256,6 +260,25 @@ void main() {
       '=IFERROR(#CYCLE!,1)': '#CYCLE!',
       '=1/0+#N/A': '#DIV/0!',
       '=#N/A+1/0': '#N/A',
+      for (final operator in ['+', '-', '*', '/', '^']) '="a"${operator}1/0': '#VALUE!',
+      '=1/0*"a"': '#DIV/0!',
+      '="a"%/#REF!': '#VALUE!',
+      '="a"&1/0': '#DIV/0!',
+      '="a"=1/0': '#DIV/0!',
+      '=SUM("a",1/0)': '#VALUE!',
+      '=AND("a",1/0)': '#VALUE!',
+      '=MOD("a",1/0)': '#VALUE!',
+      '=DATE("a",1/0,1)': '#VALUE!',
+      '=NETWORKDAYS(1,"a",1/0)': '#VALUE!',
+      '=RANK.EQ("a",#REF!)': '#VALUE!',
+      '=MATCH(1/0,Gone!A1:A2,0)': '#DIV/0!',
+      '=VLOOKUP(1/0,#REF!,1)': '#DIV/0!',
+      '=XLOOKUP(1/0,Gone!A1,A1)': '#DIV/0!',
+      '=XLOOKUP(1,Gone!A1,A1)': '#REF!',
+      '=COUNTIFS(A1,1/0,Gone!A1,1)': '#DIV/0!',
+      '=COUNTIFS(A1,1/0,A1:A2,1)': '#VALUE!',
+      '=SUMIF(A1,1/0,Gone!A1)': '#DIV/0!',
+      '=TEXTJOIN(1/0,"a",1)': '#DIV/0!',
       '=OR(TRUE,1/0)': '#DIV/0!',
       '=+"text"': 'text',
       '=-"text"': '#VALUE!',

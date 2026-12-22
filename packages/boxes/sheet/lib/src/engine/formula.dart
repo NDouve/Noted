@@ -133,6 +133,9 @@ enum BinaryOperator {
 
   final String symbol;
   final int precedence;
+
+  /// Whether it takes numbers.
+  bool get isNumeric => precedence > 1;
 }
 
 /// One end of a reference: a cell, or a column when [row] is null.

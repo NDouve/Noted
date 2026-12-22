@@ -43,23 +43,30 @@ CellValue _or(Arguments a) {
   return BooleanValue(counts.yes > 0);
 }
 
-/// How many true and false values the arguments have. All are evaluated, so
-/// an error is never passed over.
-({int yes, int no}) _logicals(Arguments a) {
-  var yes = 0;
-  var no = 0;
+/// How many true and false values the arguments have.
+final class _Logicals {
+  int yes = 0;
+  int no = 0;
+
+  void add({required bool value}) => value ? yes++ : no++;
+}
+
+/// All arguments are evaluated, so an error is never passed over.
+_Logicals _logicals(Arguments a) {
+  final counts = a.keep(_Logicals.new);
   for (var i = 0; i < a.length; i++) {
-    if (a.reference(i) case final range?) {
-      a.evaluator.visit(range, (row, column, value) {
-        if (value is! TextValue) toLogical(value) ? yes++ : no++;
+    if (a.isReference(i)) {
+      a.visit(a.range(i), (row, column, value) {
+        if (value is! TextValue) counts.add(value: a.evaluator.toLogical(value));
         return true;
       });
     } else {
-      a.logical(i) ? yes++ : no++;
+      final value = a.logical(i);
+      a.once(() => counts.add(value: value));
     }
   }
-  if (yes + no == 0) throw const FormulaFailure(FormulaError.value);
-  return (yes: yes, no: no);
+  if (counts.yes + counts.no == 0) throw const FormulaFailure(FormulaError.value);
+  return counts;
 }
 
 CellValue _not(Arguments a) => BooleanValue(!a.logical(0));

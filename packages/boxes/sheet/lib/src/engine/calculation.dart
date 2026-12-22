@@ -11,6 +11,7 @@ import 'limits.dart';
 import 'source.dart';
 import 'text.dart';
 import 'value.dart';
+import 'walk.dart';
 
 enum CalculationStatus {
   running,
@@ -100,13 +101,19 @@ final class SheetCalculation {
   /// How many formulas were evaluated, not taken from an earlier result.
   int get evaluated => _graph.evaluated;
 
-  /// Runs until about [budget] work units are used. One function call isn't
-  /// split, so a slice can pass its budget by the work of one call.
+  /// Runs until [budget] work units are used, or a little more: between two
+  /// pauses it does the work on one cell or one text at most, or on one
+  /// formula's source. That passes the budget by less than [stepOverrun].
+  ///
+  /// Slicing doesn't change [work] or where a limit ends the calculation.
   CalculationStatus step(int budget) {
     if (_status != CalculationStatus.running) return _status;
     _meter.sliceEnd = _meter.work + math.max(1, budget);
     return _advance();
   }
+
+  /// The most units a [step] can use past its budget.
+  static const int stepOverrun = 8 * FormulaLimits.textLength;
 
   /// Runs to the end without a pause.
   CalculationStatus run() {
@@ -210,6 +217,9 @@ final class _FormulaNode extends _Node {
   CellValue? value;
 }
 
+/// What a rectangle costs beside the edges of the formulas in it.
+const int _rangeWork = 30;
+
 /// Shared by every formula that reads the same rectangle, so the edges are
 /// formula to rectangle and rectangle to the formulas inside.
 final class _RangeNode extends _Node {
@@ -291,6 +301,7 @@ final class _Graph {
       now: DateValue.of(now.year, now.month, now.day, now.hour * 3600 + now.minute * 60 + now.second),
       meter: _meter,
       resultAt: (key) => _nodes[key]!.value!,
+      filledRows: (sheet) => _filledRows?[sheet] ?? const FormulaLimits().populatedCells,
     );
     for (final key in _changed.toList()..sort()) {
       final cell = CellAddress.ofKey(key);
@@ -313,6 +324,10 @@ final class _Graph {
   /// where they are found as they are read.
   _ColumnIndex<_FormulaNode>? _index;
 
+  /// The rows with a cell on each sheet, once [scan] has counted them; null in
+  /// a window, which takes the most there can be.
+  List<int>? _filledRows;
+
   final List<_Node> _path = [];
   final List<_Node> _waiting = [];
   int _discovered = 0;
@@ -322,32 +337,38 @@ final class _Graph {
 
   CalculationResult result() => CalculationResult._({for (final node in _nodes.values) node.key: node.value!});
 
-  /// Finds every formula, in blocks of rows, and yields when a slice is spent.
+  /// Finds every formula, and yields when a slice is spent.
   Iterable<void> scan(FormulaLimits limits) sync* {
-    const block = 256;
     final index = _ColumnIndex<_FormulaNode>((node) => node.key ~/ maxColumns % maxRows);
+    final filledRows = List.filled(_source.sheetCount, 0);
     var populated = 0;
     for (var sheet = 0; sheet < _source.sheetCount; sheet++) {
-      final rows = _source.rowCount(sheet);
-      for (var top = 0; top < rows; top += block) {
-        visitPopulated(_source, _meter, CellRange(sheet, top, 0, top + block - 1, maxColumns - 1), (
-          row,
-          column,
-          content,
-        ) {
-          if (content is BlankValue) return true;
-          if (++populated > limits.populatedCells) throw const WorkLimitExceeded();
-          if (content is FormulaContent) {
-            if (_nodes.length == limits.formulas) throw const WorkLimitExceeded();
-            final key = cellKey(sheet, row, column);
-            index.add(sheet, column, _nodes[key] = _FormulaNode(key, content));
-          }
-          return true;
-        });
-        if (_meter.sliceSpent) yield null;
+      var last = -1;
+      bool visit(int row, int column, CellContent content) {
+        if (row != last) filledRows[sheet]++;
+        last = row;
+        if (content is BlankValue) return true;
+        if (++populated > limits.populatedCells) throw const WorkLimitExceeded();
+        if (content is FormulaContent) {
+          if (_nodes.length == limits.formulas) throw const WorkLimitExceeded();
+          final key = cellKey(sheet, row, column);
+          index.add(sheet, column, _nodes[key] = _FormulaNode(key, content));
+        }
+        return true;
+      }
+
+      // It meets every row with a cell, so no other row is counted.
+      final walk = RangeWalk(
+        CellRange(sheet, 0, 0, maxRows - 1, maxColumns - 1),
+        rowCount: _source.rowCount(sheet),
+        filledRows: 0,
+      );
+      while (!walk.advance(_source, _meter, visit)) {
+        yield null;
       }
     }
     _index = index;
+    _filledRows = filledRows;
   }
 
   /// The formula in a cell; null for any other cell.
@@ -420,13 +441,15 @@ final class _Graph {
       case _FormulaNode():
         _readFormula(node);
       case _RangeNode():
+        _meter.charge(_rangeWork);
         node.dirty = _changed.isNotEmpty && _changedIndex.touches(node.range, _meter);
         if (_index == null) _readMembers(node);
     }
   }
 
   void _readFormula(_FormulaNode node) {
-    _meter.charge(node.content.source.length);
+    // Split into tokens, then parsed.
+    _meter.charge(node.content.source.length * 2);
     final formula = node.formula = Formula.of(node.content);
     final home = node.key ~/ maxColumns ~/ maxRows;
     node.dirty =
@@ -449,13 +472,18 @@ final class _Graph {
   void _readMembers(_RangeNode node) {
     final sheet = node.range.sheet;
     final members = node.members = [];
-    visitPopulated(_source, _meter, node.range, (row, column, content) {
-      if (content is FormulaContent) {
-        final key = cellKey(sheet, row, column);
-        members.add(_nodes[key] ??= _FormulaNode(key, content));
-      }
-      return true;
-    });
+    // Nothing pauses in a window.
+    RangeWalk(node.range, rowCount: _source.rowCount(sheet), filledRows: const FormulaLimits().populatedCells).advance(
+      _source,
+      _meter,
+      (row, column, content) {
+        if (content is FormulaContent) {
+          final key = cellKey(sheet, row, column);
+          members.add(_nodes[key] ??= _FormulaNode(key, content));
+        }
+        return true;
+      },
+    );
   }
 
   _Node? _nextDependency(_Node node) {

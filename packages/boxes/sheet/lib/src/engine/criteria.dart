@@ -12,16 +12,19 @@ import 'value.dart';
 /// The condition of `COUNTIF`, `SUMIFS` and the like: a value, or a text such
 /// as `">=5"` or `"a*"`.
 final class Criterion {
-  Criterion._(this._operator, this._value, {String? text}) : _text = text == null ? null : WildcardPattern(text);
+  Criterion._(this._operator, CellValue value, WorkMeter meter, {String? text})
+    : _key = ComparisonKey(value, meter),
+      _text = text == null ? null : WildcardPattern(text, meter);
 
-  factory Criterion(CellValue value) {
+  factory Criterion(CellValue value, WorkMeter meter) {
     if (value is! TextValue) {
-      return Criterion._(BinaryOperator.equal, value is BlankValue ? const TextValue('') : value);
+      return Criterion._(BinaryOperator.equal, value is BlankValue ? const TextValue('') : value, meter);
     }
     final text = value.value;
     final operator = _operators.where((operator) => text.startsWith(operator.symbol)).firstOrNull;
     final operand = operator == null ? text : text.substring(operator.symbol.length);
-    return Criterion._(operator ?? BinaryOperator.equal, _typed(operand), text: operand);
+    meter.charge(text.length);
+    return Criterion._(operator ?? BinaryOperator.equal, _typed(operand), meter, text: operand);
   }
 
   /// The longer signs first.
@@ -38,7 +41,7 @@ final class Criterion {
 
   /// The value to compare with, read from the text where it spells a number,
   /// a boolean or a date.
-  final CellValue _value;
+  final ComparisonKey _key;
 
   /// The text to match cells that hold text, when the criterion is one.
   final WildcardPattern? _text;
@@ -47,41 +50,48 @@ final class Criterion {
     final number = parseDecimal(text);
     if (number != null && number.isFinite) return NumberValue(number);
     if (DateValue.tryParse(text) case final date?) return date;
-    return switch (text.toUpperCase()) {
-      'TRUE' => const BooleanValue(true),
-      'FALSE' => const BooleanValue(false),
-      _ => TextValue(text),
-    };
+    if (booleanOf(text) case final boolean?) return BooleanValue(boolean);
+    return TextValue(text);
   }
 
   /// Whether a blank cell matches.
-  late final bool matchesBlank = matches(const BlankValue(), WorkMeter(1 << 20));
+  bool get matchesBlank => switch (_operator) {
+    BinaryOperator.equal => _isEmpty,
+    BinaryOperator.notEqual => !_isEmpty,
+    _ => false,
+  };
 
-  /// Whether a cell matches. A cell with an error never does.
+  bool get _isEmpty => _key.value == const TextValue('');
+
+  /// Whether a match has paused, so the next call goes on with it.
+  bool get isPaused => _text?.isPaused ?? false;
+
+  /// Whether a cell matches. A cell with an error never does. It may pause;
+  /// the same call then goes on.
   bool matches(CellValue cell, WorkMeter meter) {
-    meter.charge();
+    if (!isPaused) meter.charge();
     if (cell is ErrorValue) return false;
+    if (cell is BlankValue) return matchesBlank;
     switch (_operator) {
       case BinaryOperator.equal:
         return _equals(cell, meter);
       case BinaryOperator.notEqual:
         return !_equals(cell, meter);
       default:
-        if (cell is BlankValue) return false;
-        final order = compareSameKind(cell, _value, meter);
+        // The key comes first, so the order is the other way round.
+        final order = _key.compareTo(cell, meter);
         if (order == null) return false;
         return switch (_operator) {
-          BinaryOperator.less => order < 0,
-          BinaryOperator.lessOrEqual => order <= 0,
-          BinaryOperator.greater => order > 0,
-          _ => order >= 0,
+          BinaryOperator.less => order > 0,
+          BinaryOperator.lessOrEqual => order >= 0,
+          BinaryOperator.greater => order < 0,
+          _ => order <= 0,
         };
     }
   }
 
   bool _equals(CellValue cell, WorkMeter meter) {
-    if (cell is BlankValue) return _value == const TextValue('');
-    if (cell is TextValue) return _text?.matches(cell.value, meter) ?? _value == cell;
-    return compareSameKind(cell, _value, meter) == 0;
+    final text = _text;
+    return cell is TextValue && text != null ? text.matches(cell.value, meter) : _key.equals(cell, meter);
   }
 }

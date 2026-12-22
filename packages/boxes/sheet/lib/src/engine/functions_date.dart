@@ -92,23 +92,26 @@ CellValue _networkDays(Arguments a) {
   final end = a.date(1).day;
   final from = start < end ? start : end;
   final to = start < end ? end : start;
-  final holidays = <int>{};
+  final holidays = a.keep(() => <int>{});
   void holiday(CellValue value) {
     // A holiday that isn't a date is wrong, not the number it converts to.
     if (value is BooleanValue) throw const FormulaFailure(FormulaError.value);
     if (value is BlankValue) return;
-    final day = toDate(value).day;
-    if (day >= from && day <= to && weekdayOf(day) < 5) holidays.add(day);
+    final day = a.evaluator.toDate(value).day;
+    if (day < from || day > to || weekdayOf(day) > 4) return;
+    a.meter.charge(10); // What a set costs to grow.
+    holidays.add(day);
   }
 
   if (a.length > 2) {
-    if (a.reference(2) case final range?) {
-      a.evaluator.visit(range, (row, column, value) {
+    if (a.isReference(2)) {
+      a.visit(a.range(2), (row, column, value) {
         holiday(value);
         return true;
       });
     } else {
-      holiday(a.scalar(2));
+      final value = a.scalar(2);
+      a.once(() => holiday(value));
     }
   }
   var days = (to - from + 1) ~/ 7 * 5;

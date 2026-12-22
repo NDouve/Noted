@@ -17,108 +17,143 @@ const List<SheetFunction> criteriaFunctions = [
   SheetFunction('AVERAGEIF', 2, 3, _averageIf),
 ];
 
+/// What remembering a place costs.
+const int _setWork = 10;
+
 typedef _Condition = ({CellRange range, Criterion criterion});
 
-/// The range and criterion pairs from argument [first] on. Their number and
-/// shapes are checked before a criterion is evaluated.
-List<_Condition> _conditions(Arguments a, int first, [CellRange? values]) {
-  if ((a.length - first).isOdd) throw const FormulaFailure(FormulaError.value);
-  final ranges = [for (var i = first; i < a.length; i += 2) a.range(i)];
-  final shape = values ?? ranges.first;
-  for (final range in ranges) {
-    _requireShape(range, shape);
+/// Checks that the ranges at [indexes] have one shape, before a criterion is
+/// evaluated.
+void _requireOneShape(Arguments a, Iterable<int> indexes) {
+  CellRange? first;
+  for (final i in indexes) {
+    final range = a.shape(i);
+    if (range == null) continue;
+    first ??= range;
+    if (range.rows != first.rows || range.columns != first.columns) throw const FormulaFailure(FormulaError.value);
   }
-  return [for (final (i, range) in ranges.indexed) (range: range, criterion: Criterion(a.scalar(first + 2 * i + 1)))];
 }
 
-void _requireShape(CellRange range, CellRange shape) {
-  if (range.rows != shape.rows || range.columns != shape.columns) throw const FormulaFailure(FormulaError.value);
+_Condition _condition(Arguments a, int range, int criterion) {
+  final cells = a.range(range);
+  final value = a.scalar(criterion);
+  return (range: cells, criterion: a.keep(() => Criterion(value, a.meter)));
 }
 
-/// Whether every condition but [except] matches at a place in the ranges.
-bool _allMatch(Arguments a, List<_Condition> conditions, int row, int column, [_Condition? except]) {
-  for (final condition in conditions) {
-    if (condition == except) continue;
-    final (:range, :criterion) = condition;
-    final cell = a.evaluator.valueAt(range.sheet, range.top + row, range.left + column);
-    if (!criterion.matches(cell, a.meter)) return false;
+/// What the matching places give, and how far the place under way has come.
+final class _Matches {
+  int count = 0;
+  double sum = 0;
+
+  /// The places where a condition fails.
+  final Set<int> failed = {};
+
+  /// How many conditions the place under way has met.
+  int _met = 0;
+
+  /// Whether every condition matches at a place in the ranges. [value] is the
+  /// cell there of [visited]. It may pause; the same call then goes on.
+  bool all(Arguments a, List<_Condition> conditions, int row, int column, CellRange visited, CellValue value) {
+    while (_met < conditions.length) {
+      final (:range, :criterion) = conditions[_met];
+      final CellValue cell;
+      if (range == visited) {
+        cell = value;
+      } else {
+        if (!criterion.isPaused) a.meter.charge();
+        cell = a.evaluator.read(range.sheet, range.top + row, range.left + column);
+      }
+      if (!criterion.matches(cell, a.meter)) {
+        _met = 0;
+        return false;
+      }
+      _met++;
+      a.meter.pause();
+    }
+    _met = 0;
+    return true;
   }
-  return true;
 }
 
-/// Calls [visit] with the places in [range] that aren't blank, where every
+/// The range of a condition blank cells don't meet, so only its filled cells
+/// can match; null if there is none.
+CellRange? _narrowest(List<_Condition> conditions) =>
+    conditions.where((condition) => !condition.criterion.matchesBlank).firstOrNull?.range;
+
+/// Calls [visit] for the filled cells of [range] at whose place every
 /// condition matches.
 void _visitMatches(
   Arguments a,
   List<_Condition> conditions,
   CellRange range,
-  void Function(int row, int column) visit, [
-  _Condition? driver,
-]) {
-  a.evaluator.visit(range, (row, column, value) {
-    final matches =
-        (driver == null || driver.criterion.matches(value, a.meter)) &&
-        _allMatch(a, conditions, row - range.top, column - range.left, driver);
-    if (matches) visit(row - range.top, column - range.left);
-    return true;
-  });
-}
-
-/// A condition blank cells don't meet, so only the filled cells of its range
-/// can match; null if there is none.
-_Condition? _driver(List<_Condition> conditions) =>
-    conditions.where((condition) => !condition.criterion.matchesBlank).firstOrNull;
+  _Matches matches,
+  void Function(int row, int column) visit,
+) => a.visit(range, (row, column, value) {
+  final inRow = row - range.top;
+  final inColumn = column - range.left;
+  if (matches.all(a, conditions, inRow, inColumn, range, value)) visit(inRow, inColumn);
+  return true;
+});
 
 CellValue _countIfs(Arguments a) {
-  final conditions = _conditions(a, 0);
-  final driver = _driver(conditions);
-  var count = 0;
-  if (driver != null) {
-    _visitMatches(a, conditions, driver.range, (row, column) => count++, driver);
-  } else {
-    // Blank cells match everywhere: count the places that fail instead.
-    final failed = <int>{};
-    for (final (:range, :criterion) in conditions) {
-      a.evaluator.visit(range, (row, column, value) {
-        if (!criterion.matches(value, a.meter)) failed.add((row - range.top) * maxColumns + column - range.left);
-        return true;
-      });
-    }
-    count = conditions.first.range.cells - failed.length;
+  if (a.length.isOdd) return const ErrorValue(FormulaError.value);
+  _requireOneShape(a, [for (var i = 0; i < a.length; i += 2) i]);
+  final conditions = [for (var i = 0; i < a.length; i += 2) _condition(a, i, i + 1)];
+  final matches = a.keep(_Matches.new);
+  if (_narrowest(conditions) case final range?) {
+    _visitMatches(a, conditions, range, matches, (row, column) => matches.count++);
+    return NumberValue(matches.count.toDouble());
   }
-  return NumberValue(count.toDouble());
+  // Blank cells match everywhere: count the places that fail instead.
+  for (final (:range, :criterion) in conditions) {
+    a.visit(range, (row, column, value) {
+      if (criterion.matches(value, a.meter)) return true;
+      if (conditions.length == 1) {
+        matches.count++;
+      } else {
+        a.meter.charge(_setWork);
+        matches.failed.add((row - range.top) * maxColumns + column - range.left);
+      }
+      return true;
+    });
+  }
+  final failed = matches.count + matches.failed.length;
+  return NumberValue((conditions.first.range.cells - failed).toDouble());
 }
 
-({int count, double sum}) _selected(Arguments a, CellRange values, List<_Condition> conditions) {
-  var count = 0;
-  var sum = 0.0;
-  final driver = _driver(conditions);
-  _visitMatches(a, conditions, driver?.range ?? values, (row, column) {
+_Matches _selected(Arguments a, CellRange values, List<_Condition> conditions) {
+  final matches = a.keep(_Matches.new);
+  _visitMatches(a, conditions, _narrowest(conditions) ?? values, matches, (row, column) {
     final value = a.evaluator.valueAt(values.sheet, values.top + row, values.left + column);
     if (value is ErrorValue) throw FormulaFailure(value.error);
     final number = numericOf(value);
     if (number == null) return;
-    count++;
-    sum += number;
-  }, driver);
-  return (count: count, sum: sum);
+    matches
+      ..count += 1
+      ..sum += number;
+  });
+  return matches;
 }
 
-({int count, double sum}) _selectedIf(Arguments a) {
-  final range = a.range(0);
-  final values = a.length > 2 ? a.range(2) : range;
-  _requireShape(values, range);
-  return _selected(a, values, [(range: range, criterion: Criterion(a.scalar(1)))]);
+_Matches _selectedIf(Arguments a) {
+  final hasValues = a.length > 2;
+  _requireOneShape(a, [0, if (hasValues) 2]);
+  final condition = _condition(a, 0, 1);
+  return _selected(a, hasValues ? a.range(2) : condition.range, [condition]);
 }
 
 CellValue _sumIf(Arguments a) => CellValue.number(_selectedIf(a).sum);
 
 CellValue _sumIfs(Arguments a) {
+  if (a.length.isEven) return const ErrorValue(FormulaError.value);
+  _requireOneShape(a, [0, for (var i = 1; i < a.length; i += 2) i]);
   final values = a.range(0);
-  return CellValue.number(_selected(a, values, _conditions(a, 1, values)).sum);
+  return CellValue.number(_selected(a, values, [for (var i = 1; i < a.length; i += 2) _condition(a, i, i + 1)]).sum);
 }
 
 CellValue _averageIf(Arguments a) {
-  final (:count, :sum) = _selectedIf(a);
-  return count == 0 ? const ErrorValue(FormulaError.divisionByZero) : CellValue.number(sum / count);
+  final matches = _selectedIf(a);
+  return matches.count == 0
+      ? const ErrorValue(FormulaError.divisionByZero)
+      : CellValue.number(matches.sum / matches.count);
 }

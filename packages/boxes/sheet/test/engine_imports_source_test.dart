@@ -8,7 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('the engine imports only itself and pure Dart libraries', () {
-    const allowed = {'dart:collection', 'dart:math'};
+    const allowed = {'dart:math', 'dart:typed_data'};
     final directive = RegExp(r'''^\s*(?:import|export|part)\s+['"]([^'"]+)['"]''', multiLine: true);
     final files = Directory('lib/src/engine').listSync(recursive: true).whereType<File>().toList();
     expect(files, isNotEmpty);

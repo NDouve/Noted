@@ -121,6 +121,7 @@ final class DateValue extends CellValue {
   /// `2024-02-29` or `2024-02-29T12:00:00` (a space for the `T` also reads);
   /// null for any other text.
   static DateValue? tryParse(String text) {
+    if (text.length > 19) return null;
     final match = _iso.firstMatch(text);
     if (match == null) return null;
     int part(int group) => int.parse(match[group]!);
