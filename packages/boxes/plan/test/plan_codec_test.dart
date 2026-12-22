@@ -10,17 +10,13 @@ import 'package:noted_box_plan/plan_model.dart';
 import 'plan_test_support.dart';
 
 void main() {
-  test('a new box is empty, metric and unscaled, and nothing else is empty', () {
+  test('a new box is metric and unscaled, and the canvas never discards one as empty', () {
     final data = codec.create();
     expect(encoded(data), '{"v":1,"units":"metric"}');
-    expect(codec.isEmpty(data), isTrue);
-    expect(codec.isEmpty(reread(data)), isTrue);
+    expect(codec.isEmpty(data), isFalse);
+    expect(codec.isEmpty(reread(data)), isFalse);
     expect(codec.typeId, 'noted.plan');
     expect(codec.dataVersion, 1);
-    expect(codec.isEmpty(planOf(more: {'x': 1})), isFalse);
-    expect(codec.isEmpty(planOf(more: {'units': 'imperial'})), isFalse);
-    expect(codec.isEmpty(planOf(walls: [wall('a', 0, 0, 1, 0)])), isFalse);
-    expect(codec.isEmpty(planOf(walls: [5])), isFalse);
   });
 
   test('what is absent is the default', () {

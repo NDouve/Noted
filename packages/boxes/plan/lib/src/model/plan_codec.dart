@@ -46,10 +46,6 @@ final class PlanCodec extends BoxCodec<PlanData> {
   @override
   String snapshotText(PlanData data) => planSnapshot(data);
 
-  /// Only a box as [create] gives it.
-  @override
-  bool isEmpty(PlanData data) => data == create();
-
   @override
   AiExposure aiExposure(PlanData data) => AiText(planSnapshot(data));
 }

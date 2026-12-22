@@ -373,7 +373,7 @@ void main() {
       expect(changed(data, edit(data).delete(['y', 'd'])).note, isNull);
       expect(changed(data, edit(data).delete(['s', 'd', 'n'])).note, startsWith('2 doors and windows were deleted'));
       expect(edit(data).delete(const []), isA<PlanUnchanged>());
-      expect(codec.isEmpty(changed(data, edit(data).delete(every)).data), isTrue);
+      expect(encoded(changed(data, edit(data).delete(every)).data), encoded(codec.create()));
     });
 
     test('an id that is gone refuses the whole edit', () {
