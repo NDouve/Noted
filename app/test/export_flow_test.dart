@@ -24,6 +24,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/settle_saves.dart';
 import 'support/shell_world.dart';
+import 'support/spy_modules.dart';
 
 final Uint8List _png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -69,6 +70,18 @@ Stroke _stroke(String id) => Stroke(
   size: 12,
   points: Float64List.fromList([10, 20, 0.5, 0, 150, 20, 0.5, 10, 150, 80, 0.5, 20]),
 );
+
+/// A module with something to say about its files.
+class _NoticeModule extends SpyModule<NoteData> {
+  _NoticeModule() : super('test.notice', const NoteModule());
+
+  @override
+  List<ExportFormat> exportFormats(NoteData data) => const [ExportFormat.xlsx, ExportFormat.png];
+
+  @override
+  Future<ExportedFile?> export(NoteData data, ExportFormat format, ExportContext context) async =>
+      ExportedFile('', format.id == ExportFormat.png.id ? _png : utf8.encode('x'), notice: 'One sheet left out.');
+}
 
 void main() {
   late Directory out;
@@ -298,6 +311,29 @@ void main() {
       // 300 logical px wide is 225 pt; the height is the note's own times 0.75.
       final h = (w.nb.current!.page.node('a')!.bounds!.height * 0.75).toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
       expect(String.fromCharCodes(pdf), contains('/MediaBox [0 0 225 $h]'));
+      await w.close(t);
+    });
+  });
+
+  group('a module\'s notice about its file', () {
+    Future<ShellWorld> withBox(WidgetTester t, _NoticeModule module) async {
+      final w = await open(t);
+      w.nb.current!.modules.register(module);
+      await insert(t, w, _box(module.codec, 'n', _noteData('x'), const Bounds(100, 100, 300, 60)));
+      return w;
+    }
+
+    testWidgets('is shown with the news that the file is saved, a picture made from its PNG too', (t) async {
+      final w = await withBox(t, _NoticeModule());
+      expect(await export(t, w, 'n', 'xlsx'), allOf(startsWith('Exported '), endsWith('.xlsx. One sheet left out.')));
+      expect(await export(t, w, 'n', 'jpeg'), endsWith('.jpg. One sheet left out.'));
+      await w.close(t);
+    });
+
+    testWidgets('is not shown when the file wasn\'t saved', (t) async {
+      final w = await withBox(t, _NoticeModule());
+      pickOverride = (name, format) async => '${out.path}/gone/$name';
+      expect(await export(t, w, 'n', 'xlsx'), isNot(contains('One sheet left out.')));
       await w.close(t);
     });
   });
