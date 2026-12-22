@@ -101,7 +101,7 @@ void main() {
     await pump(t);
     tools.select(module.pen);
     await t.pump();
-    await drag(t, const [Offset(80, 150), Offset(150, 150), Offset(200, 160)]);
+    await drag(t, const [Offset(20, 150), Offset(150, 150), Offset(200, 160)]);
     expect(c.page.nodes, hasLength(2));
     expect(dataOf('shown').strokes, hasLength(3));
     expect(c.focusViewId, 'shown');

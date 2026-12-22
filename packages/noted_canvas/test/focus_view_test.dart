@@ -583,7 +583,7 @@ void main() {
       await pump(t);
       await enter(t, 'a');
       modules.codecs.setEnabled('test.draft', false);
-      moveBox('b', at); // the next notice
+      moveBox('a', beside); // the next notice
       expect(c.focusViewId, isNull);
       expect(c.canFocusView('a'), isFalse);
     });
