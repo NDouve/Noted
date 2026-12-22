@@ -1,0 +1,50 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:noted_core/noted_core.dart';
+
+import 'plan_data.dart';
+import 'plan_snapshot.dart';
+
+/// The data side of the Plan box (`noted.plan`).
+final class PlanCodec extends BoxCodec<PlanData> {
+  const PlanCodec();
+
+  static const String id = 'noted.plan';
+
+  @override
+  String get typeId => id;
+
+  @override
+  int get dataVersion => 1;
+
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+
+  /// The box keeps the size the user gives it and fits the plan in it (0005).
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+
+  @override
+  PlanData create() => PlanData.empty();
+
+  /// Throws a [FormatException] for data that isn't a version 1 plan, so the
+  /// box shows its snapshot and its data isn't touched. An item of a plan that
+  /// can't be used is kept instead: see [PlanData].
+  @override
+  PlanData decode(Object? json, int storedVersion) => PlanData.read(json);
+
+  @override
+  Object? encode(PlanData data) => data.json;
+
+  @override
+  String snapshotText(PlanData data) => planSnapshot(data);
+
+  /// Only a box as [create] gives it.
+  @override
+  bool isEmpty(PlanData data) => data == create();
+
+  @override
+  AiExposure aiExposure(PlanData data) => AiText(planSnapshot(data));
+}

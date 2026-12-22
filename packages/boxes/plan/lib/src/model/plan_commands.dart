@@ -1,0 +1,884 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert' show JsonUnsupportedObjectError;
+import 'dart:math' as math;
+
+import 'package:noted_core/noted_core.dart' as core show newId;
+import 'package:noted_core/noted_core.dart' show NotedLinkKind, parseNotedLink;
+
+import 'json_value.dart';
+import 'plan_analysis.dart';
+import 'plan_data.dart';
+import 'plan_edit.dart';
+import 'plan_geometry.dart';
+import 'plan_items.dart';
+import 'plan_joints.dart';
+import 'plan_limits.dart';
+import 'plan_snapshot.dart' show controlCharacters;
+import 'plan_units.dart';
+import 'plan_walls.dart';
+
+/// What an edit came to.
+sealed class PlanOutcome {
+  const PlanOutcome();
+}
+
+/// The changed plan and the edit that takes the change back: one undo step.
+final class PlanChanged extends PlanOutcome {
+  const PlanChanged(this.data, this.undo, {this.note, this.created = const []});
+
+  final PlanData data;
+  final PlanSwap undo;
+
+  /// What else the edit did, for the user, or null.
+  final String? note;
+
+  /// The ids of the new items.
+  final List<String> created;
+}
+
+/// There was nothing to change.
+final class PlanUnchanged extends PlanOutcome {
+  const PlanUnchanged();
+}
+
+/// Nothing was changed, because of a limit or a rule.
+final class PlanRefused extends PlanOutcome {
+  const PlanRefused(this.reason);
+
+  final PlanRefusalReason reason;
+
+  /// The notice for the user, naming the limit.
+  String get message => refusalMessage(reason);
+}
+
+/// How a mirror flips a selection.
+enum PlanFlip { leftToRight, topToBottom }
+
+/// Ends an edit from inside its helpers; never leaves [PlanCommands].
+final class _Refusal implements Exception {
+  const _Refusal(this.reason);
+
+  final PlanRefusalReason reason;
+}
+
+/// The edits on one version of a plan. Each gives a whole change or none;
+/// [data] stays as it is.
+///
+/// An edit builds its result, then compares it with [data]: it may not go
+/// further over a cap or have a problem [data] didn't have. Coordinates and
+/// lengths are in meters.
+final class PlanCommands {
+  const PlanCommands(this.data, {String Function()? newId}) : _newId = newId ?? core.newId;
+
+  final PlanData data;
+  final String Function() _newId;
+
+  WallGraph get _graph => data.analysis.walls;
+
+  // Walls
+
+  PlanOutcome addWall(PlanPoint a, PlanPoint b) => _edit(() {
+    _open(PlanLayer.structure);
+    return _add(PlanList.walls, {'a': _pointJson(a), 'b': _pointJson(b)});
+  });
+
+  /// Moves an end of a wall, and every wall end joined to it.
+  PlanOutcome moveWallEnd(String id, WallEnd end, PlanPoint to) => _edit(() {
+    final wall = _item<PlanWall>(id);
+    return _finish(_withJoints({_graph.jointOf(_graph.indexOf(wall.id)!, end): _checked(to)}));
+  });
+
+  /// Sets a wall's length: its `a` stays, its `b` moves along it.
+  PlanOutcome setWallLength(String id, double length) => _edit(() {
+    final wall = _item<PlanWall>(id);
+    if (!(length > 0) || !length.isFinite) throw const _Refusal(PlanRefusalReason.invalidLength);
+    if (wall.length == 0) throw const _Refusal(PlanRefusalReason.tinySegment);
+    final joint = _graph.jointOf(_graph.indexOf(id)!, WallEnd.b);
+    return _finish(_withJoints({joint: _checked(wall.pointAt(length))}));
+  });
+
+  // Openings
+
+  PlanOutcome addOpening(
+    OpeningKind kind,
+    String wall, {
+    required double offset,
+    double? width,
+    WallEnd hinge = WallEnd.a,
+    WallSide swing = WallSide.left,
+  }) => _edit(() {
+    _item<PlanWall>(wall);
+    return _add(PlanList.openings, {
+      'kind': kind.name,
+      'wall': wall,
+      'offset': _numberJson(offset),
+      'width': _sizeJson(width ?? kind.width),
+      if (kind == OpeningKind.door) ...{'hinge': hinge.name, 'swing': swing.name},
+    });
+  });
+
+  /// Changes what is given. A window made a door gets [hinge] and [swing], or
+  /// `a` and left.
+  PlanOutcome changeOpening(
+    String id, {
+    OpeningKind? kind,
+    String? wall,
+    double? offset,
+    double? width,
+    WallEnd? hinge,
+    WallSide? swing,
+  }) => _edit(() {
+    final old = _item<PlanOpening>(id);
+    if (wall != null) _item<PlanWall>(wall);
+    final isDoor = (kind ?? old.kind) == OpeningKind.door;
+    return _change(old, {
+      'kind': ?kind?.name,
+      'wall': ?wall,
+      if (offset != null) 'offset': _numberJson(offset),
+      if (width != null) 'width': _sizeJson(width),
+      if (isDoor) ...{
+        'hinge': (hinge ?? old.hinge ?? WallEnd.a).name,
+        'swing': (swing ?? old.swing ?? WallSide.left).name,
+      } else if (old.kind == OpeningKind.door) ...{
+        'hinge': null,
+        'swing': null,
+      },
+    });
+  });
+
+  // Rooms
+
+  /// Names the closed room around [inside].
+  PlanOutcome nameRoom(PlanPoint inside, String name) => _edit(() {
+    _open(PlanLayer.structure);
+    final face = _freeFace(inside);
+    return _add(PlanList.rooms, {'name': _textJson(name), 'face': face.key, 'at': _pointJson(face.labelPoint)});
+  });
+
+  PlanOutcome renameRoom(String id, String name) =>
+      _edit(() => _change(_item<PlanRoom>(id), {'name': _textJson(name)}));
+
+  /// Puts a room's name on the closed room around [inside].
+  PlanOutcome assignRoom(String id, PlanPoint inside) => _edit(() {
+    final room = _item<PlanRoom>(id);
+    final face = _freeFace(inside, room);
+    return _change(room, {'face': face.key, 'at': _pointJson(face.labelPoint)});
+  });
+
+  /// The face around [inside], when it can take a name and has none but
+  /// [room]'s.
+  PlanFace _freeFace(PlanPoint inside, [PlanRoom? room]) {
+    if (!_graph.findsRooms) throw const _Refusal(PlanRefusalReason.tooManyCrossings);
+    final face = _graph.faceAt(inside);
+    if (face == null) throw const _Refusal(PlanRefusalReason.notClosed);
+    if (face.ambiguous) throw const _Refusal(PlanRefusalReason.ambiguousFace);
+    if (data.analysis.roomsOn(face).any((other) => other != room)) throw const _Refusal(PlanRefusalReason.faceTaken);
+    return face;
+  }
+
+  // Symbols and pins
+
+  PlanOutcome addSymbol(
+    SymbolKind kind,
+    PlanPoint at, {
+    PlanLayer? layer,
+    double? width,
+    double? height,
+    double angle = 0,
+    bool mirrored = false,
+    String label = '',
+  }) => _edit(() {
+    final on = layer ?? kind.layer;
+    _checkSymbolLayer(on);
+    return _add(PlanList.symbols, {
+      'kind': kind.id,
+      'layer': on.name,
+      'at': _pointJson(at),
+      'size': [_sizeJson(width ?? kind.width), _sizeJson(height ?? kind.height)],
+      'angle': _angleJson(angle),
+      'mirrored': mirrored,
+      if (label.trim().isNotEmpty) 'label': _textJson(label),
+    });
+  });
+
+  /// Changes what is given; an empty [label] takes it away.
+  PlanOutcome changeSymbol(
+    String id, {
+    SymbolKind? kind,
+    PlanLayer? layer,
+    PlanPoint? at,
+    double? width,
+    double? height,
+    double? angle,
+    bool? mirrored,
+    String? label,
+  }) => _edit(() {
+    final old = _item<PlanSymbol>(id);
+    if (layer != null) _checkSymbolLayer(layer);
+    return _change(old, {
+      'kind': ?kind?.id,
+      'layer': ?layer?.name,
+      if (at != null) 'at': _pointJson(at),
+      if (width != null || height != null) 'size': [_sizeJson(width ?? old.width), _sizeJson(height ?? old.height)],
+      if (angle != null) 'angle': _angleJson(angle),
+      'mirrored': ?mirrored,
+      if (label != null) 'label': label.trim().isEmpty ? null : _textJson(label),
+    });
+  });
+
+  void _checkSymbolLayer(PlanLayer layer) {
+    if (layer == PlanLayer.structure) throw ArgumentError.value(layer, 'layer', 'holds no symbols');
+    _open(layer);
+  }
+
+  /// Adds a pin that links to a page: [href] is a `noted:page/` link.
+  PlanOutcome addPin(PlanPoint at, String href) => _edit(() {
+    _open(PlanLayer.structure);
+    return _add(PlanList.pins, {'at': _pointJson(at), 'href': _linkJson(href)});
+  });
+
+  PlanOutcome changePin(String id, {PlanPoint? at, String? href}) => _edit(
+    () =>
+        _change(_item<PlanPin>(id), {if (at != null) 'at': _pointJson(at), if (href != null) 'href': _linkJson(href)}),
+  );
+
+  // Selections
+
+  /// The box around the items with [ids], as its low and its high corner; null
+  /// when none has a place of its own.
+  (PlanPoint, PlanPoint)? boundsOf(Iterable<String> ids) {
+    final points = [
+      for (final id in ids)
+        ...switch (data[id]) {
+          PlanWall(:final a, :final b) => [a, b],
+          PlanSymbol(:final corners) => corners,
+          PlanPin(:final at) => [at],
+          final PlanRoom room when !data.analysis.faceOfRoom.containsKey(id) => [room.at],
+          _ => const <PlanPoint>[],
+        },
+    ];
+    if (points.isEmpty) return null;
+    return (
+      PlanPoint(points.map((p) => p.x).reduce(math.min), points.map((p) => p.y).reduce(math.min)),
+      PlanPoint(points.map((p) => p.x).reduce(math.max), points.map((p) => p.y).reduce(math.max)),
+    );
+  }
+
+  /// Moves the items with [ids]. An opening goes with its wall; one selected
+  /// without it slides along the wall.
+  PlanOutcome move(Iterable<String> ids, double dx, double dy) {
+    final by = PlanPoint(normalize(dx), normalize(dy));
+    return _transform(ids, (point) => point + by, slide: by);
+  }
+
+  /// Turns the items with [ids] by [degrees], counter-clockwise, around the
+  /// center of the box around them.
+  PlanOutcome rotate(Iterable<String> ids, double degrees) {
+    if (!degrees.isFinite) return const PlanRefused(PlanRefusalReason.invalidAngle);
+    final center = _centerOf(ids), across = directionOf(degrees);
+    return _transform(ids, (point) {
+      final from = point - center;
+      return center + PlanPoint(from.x * across.x - from.y * across.y, from.x * across.y + from.y * across.x);
+    }, turn: degrees);
+  }
+
+  /// Mirrors the items with [ids] about the center of the box around them.
+  PlanOutcome mirror(Iterable<String> ids, PlanFlip flip) {
+    final center = _centerOf(ids);
+    return _transform(
+      ids,
+      (point) => flip == PlanFlip.leftToRight
+          ? PlanPoint(2 * center.x - point.x, point.y)
+          : PlanPoint(point.x, 2 * center.y - point.y),
+      flip: flip,
+    );
+  }
+
+  PlanPoint _centerOf(Iterable<String> ids) => switch (boundsOf(ids)) {
+    null => const PlanPoint(0, 0),
+    (final low, final high) => (low + high) * 0.5,
+  };
+
+  PlanOutcome _transform(
+    Iterable<String> ids,
+    PointChange change, {
+    PlanPoint? slide,
+    double turn = 0,
+    PlanFlip? flip,
+  }) => _edit(() {
+    final selected = {for (final id in ids) id: _item(id)};
+    final graph = _graph;
+    final joints = _jointsOf(selected.keys.toSet());
+    final at = _moved(joints, change);
+
+    /// Whether both ends of a wall moved, so it is the wall it was elsewhere.
+    bool moved(String wall) => switch (graph.indexOf(wall)) {
+      null => false,
+      final i => WallEnd.values.every((end) => joints.contains(graph.jointOf(i, end))),
+    };
+    final after = _withJoints(at);
+    return _finish(
+      after.change(
+        lists: {
+          PlanList.openings: _mapItems<PlanOpening>(PlanList.openings, (opening) {
+            if (moved(opening.wall)) {
+              final swing = opening.swing;
+              return flip == null || swing == null ? const {} : {'swing': swing.other.name};
+            }
+            if (slide == null || !selected.containsKey(opening.id)) return const {};
+            final wall = data[opening.wall];
+            if (wall is! PlanWall || wall.length == 0) return const {};
+            return {'offset': _numberJson(opening.offset + slide.dot(wall.b - wall.a) / wall.length)};
+          }),
+          PlanList.rooms: _mapItems<PlanRoom>(PlanList.rooms, (room) {
+            if (data.analysis.faceOfRoom.containsKey(room.id)) {
+              // A mirror turns the walls' order round.
+              return flip == null || !room.face.every(selected.containsKey)
+                  ? const {}
+                  : {'face': leastRotation(room.face.reversed.toList())};
+            }
+            return selected.containsKey(room.id) ? {'at': _pointJson(change(room.at))} : const {};
+          }),
+          PlanList.symbols: _mapItems<PlanSymbol>(PlanList.symbols, (symbol) {
+            if (!selected.containsKey(symbol.id)) return const {};
+            return {
+              'at': _pointJson(change(symbol.at)),
+              if (turn != 0) 'angle': _angleJson(symbol.angle + turn),
+              if (flip != null) ...{
+                'angle': _angleJson((flip == PlanFlip.topToBottom ? 180 : 0) - symbol.angle),
+                'mirrored': !symbol.mirrored,
+              },
+            };
+          }),
+          PlanList.pins: _mapItems<PlanPin>(
+            PlanList.pins,
+            (pin) => selected.containsKey(pin.id) ? {'at': _pointJson(change(pin.at))} : const {},
+          ),
+        },
+      ),
+    );
+  });
+
+  /// The joints at the ends of the walls in [ids].
+  Set<int> _jointsOf(Set<String> ids) => {
+    for (final (i, wall) in _graph.walls.indexed)
+      if (ids.contains(wall.id))
+        for (final end in WallEnd.values) _graph.jointOf(i, end),
+  };
+
+  Map<int, PlanPoint> _moved(Set<int> joints, PointChange change) =>
+      moveJoints(_graph, joints, (point) => _checked(change(point))) ??
+      (throw const _Refusal(PlanRefusalReason.jointLost));
+
+  /// Copies the items with [ids], one grid cell away. The openings of a copied
+  /// wall come with it; one selected without its wall gets its copy next to it.
+  /// Names of rooms aren't copied.
+  PlanOutcome duplicate(Iterable<String> ids) {
+    final cell = data.units.grid;
+    final outcome = _duplicate(ids, PlanPoint(cell, -cell));
+    // A wall that runs the same way would lie on its copy.
+    return outcome is PlanRefused && outcome.reason == PlanRefusalReason.overlap
+        ? _duplicate(ids, PlanPoint(cell, cell))
+        : outcome;
+  }
+
+  PlanOutcome _duplicate(Iterable<String> ids, PlanPoint by) => _edit(() {
+    final selected = {for (final id in ids) id: _item(id)};
+    final copies = <String, String>{};
+    final created = <String>[];
+    String copyOf(String id) {
+      created.add(_freshId());
+      return copies[id] = created.last;
+    }
+
+    List<PlanItem> withCopies<T extends UsableItem>(PlanList list, Map<String, Object?>? Function(T item) changes) => [
+      ...data.itemsOf(list),
+      for (final item in data.itemsOf(list).whereType<T>())
+        if (changes(item) case final changed?) _read(list, changedJson(item.json, changed)),
+    ];
+    Map<String, Object?>? shifted(UsableItem item, PlanPoint at) =>
+        selected.containsKey(item.id) ? {'id': copyOf(item.id), 'at': _pointJson(at + by)} : null;
+
+    final graph = _graph;
+    final at = _moved(_jointsOf(selected.keys.toSet()), (point) => point + by);
+    List<num> endJson(PlanWall wall, WallEnd end) => _pointJson(at[graph.jointOf(graph.indexOf(wall.id)!, end)]!);
+
+    // The walls first: their openings need the copies' ids.
+    final walls = withCopies<PlanWall>(
+      PlanList.walls,
+      (wall) => selected.containsKey(wall.id)
+          ? {'id': copyOf(wall.id), 'a': endJson(wall, WallEnd.a), 'b': endJson(wall, WallEnd.b)}
+          : null,
+    );
+    return _finish(
+      data.change(
+        lists: {
+          PlanList.walls: walls,
+          PlanList.openings: withCopies<PlanOpening>(PlanList.openings, (opening) {
+            final wall = copies[opening.wall];
+            if (wall != null) return {'id': copyOf(opening.id), 'wall': wall};
+            return selected.containsKey(opening.id)
+                ? {'id': copyOf(opening.id), 'offset': _numberJson(opening.far)}
+                : null;
+          }),
+          PlanList.symbols: withCopies<PlanSymbol>(PlanList.symbols, (symbol) => shifted(symbol, symbol.at)),
+          PlanList.pins: withCopies<PlanPin>(PlanList.pins, (pin) => shifted(pin, pin.at)),
+        },
+      ),
+      created: created,
+    );
+  });
+
+  /// Deletes the items with [ids], the openings of deleted walls with them,
+  /// and the items this version can't use at [places].
+  PlanOutcome delete(Iterable<String> ids, {Iterable<PlanPlace> places = const []}) => _edit(() {
+    final selected = {for (final id in ids) id: _item(id)};
+    // By identity: two of them can be equal.
+    final unusable = Set<PlanItem>.identity();
+    for (final place in places) {
+      final items = data.itemsOf(place.list);
+      final item = place.index >= 0 && place.index < items.length ? items[place.index] : null;
+      if (item is! UnusableItem) throw const _Refusal(PlanRefusalReason.notFound);
+      _open(place.list == PlanList.symbols ? item.layer : PlanLayer.structure);
+      unusable.add(item);
+    }
+    bool goesWithWall(PlanItem item) => item is PlanOpening && selected.containsKey(item.wall);
+    bool isGone(PlanItem item) => switch (item) {
+      UnusableItem() => unusable.contains(item),
+      UsableItem(:final id) => selected.containsKey(id) || goesWithWall(item),
+    };
+    final openings = data.openings.where(goesWithWall).length;
+
+    final lists = {
+      for (final list in PlanList.values)
+        list: [
+          for (final item in data.itemsOf(list))
+            if (!isGone(item)) item,
+        ],
+    };
+    // The next read would give a deleted id to the item that repeats it, and a
+    // room or an opening of the first would be the other's.
+    for (final items in lists.values) {
+      for (final item in items.whereType<UnusableItem>()) {
+        final id = item.repeats;
+        if (id == null) continue;
+        final first = data[id];
+        if (first != null && isGone(first)) throw const _Refusal(PlanRefusalReason.repeatedId);
+      }
+    }
+    return _finish(
+      data.change(
+        lists: {
+          for (final MapEntry(key: list, value: items) in lists.entries)
+            if (items.length != data.itemsOf(list).length) list: items,
+        },
+      ),
+      notes: [
+        if (openings > 0)
+          '${groupedCount(openings)} ${openings == 1 ? 'door or window was' : 'doors and windows were'} deleted with '
+              'the walls.',
+      ],
+    );
+  });
+
+  // The plan
+
+  /// Null leaves one as it is.
+  PlanOutcome setLayer(PlanLayer layer, {bool? visible, bool? locked}) => _edit(() {
+    final layers = data.json['layers'] as Map<String, Object?>? ?? const {};
+    final old = layers[layer.name] ?? const <String, Object?>{};
+    // Not one this version knows how to change.
+    if (old is! Map<String, Object?>) throw const _Refusal(PlanRefusalReason.unusableItem);
+    final state = data.layer(layer);
+    if ((visible ?? state.visible) == state.visible && (locked ?? state.locked) == state.locked) {
+      return const PlanUnchanged();
+    }
+    final next = changedJson(old, {
+      if (visible != null && visible != state.visible) 'visible': visible ? null : false,
+      if (locked != null && locked != state.locked) 'locked': locked ? true : null,
+    });
+    return _finish(_withKey('layers', changedJson(layers, {layer.name: next.isEmpty ? null : next})));
+  });
+
+  PlanOutcome setUnits(PlanUnits units) => _edit(() => _finish(data.change(keys: {'units': units.name})));
+
+  /// Null leaves one as it is.
+  PlanOutcome setDisplay({int? decimals, bool? feetInches}) => _edit(() {
+    if (decimals != null && (decimals < 0 || decimals > PlanLimits.decimals)) {
+      throw const _Refusal(PlanRefusalReason.invalidDecimals);
+    }
+    final old = data.json['display'] as Map<String, Object?>? ?? const {};
+    final labels = data.labels;
+    if ((decimals ?? labels.decimals) == labels.decimals && (feetInches ?? labels.feetInches) == labels.feetInches) {
+      return const PlanUnchanged();
+    }
+    return _finish(
+      _withKey(
+        'display',
+        changedJson(old, {
+          if (decimals != null && decimals != labels.decimals) 'decimals': decimals == 2 ? null : decimals,
+          if (feetInches != null && feetInches != labels.feetInches) 'feetInches': feetInches ? true : null,
+        }),
+      ),
+    );
+  });
+
+  /// Takes the plan's meters as real ones.
+  PlanOutcome acceptScale() => _edit(() => _finish(data.change(keys: {'scaled': true})));
+
+  /// Scales the whole plan about [first], so that [second] is [length] away.
+  /// Locks don't matter: this changes the unit, not the drawing.
+  PlanOutcome setScale(PlanPoint first, PlanPoint second, double length) => _edit(() {
+    final distance = first.distanceTo(second);
+    if (!distance.isFinite) throw const _Refusal(PlanRefusalReason.outOfBounds);
+    if (distance <= joinDistance) throw const _Refusal(PlanRefusalReason.samePoint);
+    if (!(length > 0) || !length.isFinite) throw const _Refusal(PlanRefusalReason.invalidLength);
+    if (PlanList.values.any((list) => data.itemsOf(list).any((item) => item is UnusableItem))) {
+      throw const _Refusal(PlanRefusalReason.unusableItem);
+    }
+    final factor = length / distance;
+    PlanPoint scaled(PlanPoint point) => first + (point - first) * factor;
+
+    final graph = _graph;
+    final at = _moved({for (var joint = 0; joint < graph.joints.length; joint++) joint}, scaled);
+    final after = _withJoints(at);
+    final intervals = _scaledOpenings(after, at, factor);
+    return _finish(
+      after.change(
+        lists: {
+          PlanList.openings: _mapItems<PlanOpening>(PlanList.openings, (opening) {
+            final (start, end) = intervals[opening.id] ?? (opening.offset * factor, opening.far * factor);
+            final width = normalize(end) - normalize(start);
+            if (width < planStep / 2) throw const _Refusal(PlanRefusalReason.tinySegment);
+            return {'offset': _numberJson(start), 'width': _sizeJson(width)};
+          }),
+          PlanList.rooms: _mapItems<PlanRoom>(PlanList.rooms, (room) => {'at': _pointJson(scaled(room.at))}),
+          PlanList.symbols: _mapItems<PlanSymbol>(
+            PlanList.symbols,
+            (symbol) => {
+              'at': _pointJson(scaled(symbol.at)),
+              'size': [_sizeJson(symbol.width * factor), _sizeJson(symbol.height * factor)],
+            },
+          ),
+          PlanList.pins: _mapItems<PlanPin>(PlanList.pins, (pin) => {'at': _pointJson(scaled(pin.at))}),
+        },
+        keys: {
+          'scaled': true,
+          if (data.json['image'] case final Map<String, Object?> image) 'image': _scaledImage(image, scaled, factor),
+        },
+      ),
+      place: scaled,
+    );
+  });
+
+  /// Where each opening starts and ends on the walls of [after]. An end that
+  /// was at the wall's end, a joint or another opening's end is there again:
+  /// what rounding left between them would grow with the scale.
+  Map<String, (double, double)> _scaledOpenings(PlanData after, Map<int, PlanPoint> at, double factor) {
+    final graph = _graph, scaled = after.analysis.walls;
+    final onWall = <int, List<PlanOpening>>{};
+    for (final opening in data.openings) {
+      final wall = graph.indexOf(opening.wall);
+      if (wall != null && opening.width > 2 * openingSlack) (onWall[wall] ??= []).add(opening);
+    }
+    final intervals = <String, (double, double)>{};
+    onWall.forEach((index, openings) {
+      final wall = scaled.walls[index];
+      final marks = [
+        (0.0, 0.0),
+        (graph.walls[index].length, wall.length),
+        for (final station in graph.stationsOf(index))
+          if (switch (station.joint) {
+                final joint? => at[joint],
+                null => lineCrossing(wall.a, wall.b, scaled.walls[station.other].a, scaled.walls[station.other].b),
+              }
+              case final place?)
+            (station.distance, wall.a.distanceTo(place)),
+      ];
+      final ends = [
+        for (final opening in openings) ...[opening.offset, opening.far],
+      ]..sort();
+      final to = <double, double>{};
+      (double, double)? last;
+      for (final end in ends) {
+        final mark = marks.where((mark) => (mark.$1 - end).abs() <= openingSlack).firstOrNull;
+        if (mark != null) {
+          last = (end, mark.$2);
+        } else if (last == null || end - last.$1 > openingSlack) {
+          last = (end, end * factor);
+        }
+        to[end] = last.$2;
+      }
+      for (final opening in openings) {
+        intervals[opening.id] = (to[opening.offset]!, to[opening.far]!);
+      }
+    });
+    return intervals;
+  }
+
+  /// The tracing image under the scaled plan. One that can't be read can't be
+  /// scaled with the rest.
+  Map<String, Object?> _scaledImage(Map<String, Object?> image, PointChange scaled, double factor) {
+    if (image case {'at': [final num x, final num y], 'metersPerPixel': final num pixel}
+        when x.isFinite && y.isFinite && pixel.isFinite && pixel > 0) {
+      return changedJson(image, {
+        'at': _pointJson(scaled(PlanPoint(x.toDouble(), y.toDouble()))),
+        'metersPerPixel': pixel * factor,
+      });
+    }
+    throw const _Refusal(PlanRefusalReason.unusableItem);
+  }
+
+  // The parts of an edit
+
+  static PlanOutcome _edit(PlanOutcome Function() edit) {
+    try {
+      return edit();
+    } on _Refusal catch (refusal) {
+      return PlanRefused(refusal.reason);
+    }
+  }
+
+  /// The usable item with [id], when its layer can change.
+  T _item<T extends UsableItem>(String id) {
+    final item = data[id];
+    if (item is! T) {
+      final unusable =
+          item == null &&
+          PlanList.values.any((list) => data.itemsOf(list).any((item) => item is UnusableItem && _hasId(item, id)));
+      throw _Refusal(unusable ? PlanRefusalReason.unusableItem : PlanRefusalReason.notFound);
+    }
+    _open(item.layer);
+    return item;
+  }
+
+  static bool _hasId(PlanItem item, String id) => switch (item.json) {
+    {'id': final Object? its} => its == id,
+    _ => false,
+  };
+
+  void _open(PlanLayer? layer) {
+    if (layer == null) return;
+    final state = data.layer(layer);
+    if (!state.visible) throw const _Refusal(PlanRefusalReason.layerHidden);
+    if (state.locked) throw const _Refusal(PlanRefusalReason.layerLocked);
+  }
+
+  String _freshId() {
+    while (true) {
+      final id = _newId();
+      if (data[id] == null && !PlanList.values.any((list) => data.itemsOf(list).any((item) => _hasId(item, id)))) {
+        return id;
+      }
+    }
+  }
+
+  PlanOutcome _add(PlanList list, Map<String, Object?> json) {
+    final id = _freshId();
+    final item = _read(list, {'id': id, ...json});
+    return _finish(
+      data.change(
+        lists: {
+          list: [...data.itemsOf(list), item],
+        },
+      ),
+      created: [id],
+    );
+  }
+
+  PlanOutcome _change(UsableItem old, Map<String, Object?> changes) {
+    final list = switch (old) {
+      PlanWall() => PlanList.walls,
+      PlanOpening() => PlanList.openings,
+      PlanRoom() => PlanList.rooms,
+      PlanSymbol() => PlanList.symbols,
+      PlanPin() => PlanList.pins,
+    };
+    return _finish(
+      data.change(
+        lists: {
+          list: [for (final item in data.itemsOf(list)) identical(item, old) ? _changed(list, old, changes) : item],
+        },
+      ),
+    );
+  }
+
+  /// [list] with the changes [changes] gives for each usable item.
+  List<PlanItem> _mapItems<T extends UsableItem>(PlanList list, Map<String, Object?> Function(T item) changes) => [
+    for (final item in data.itemsOf(list)) item is T ? _changed(list, item, changes(item)) : item,
+  ];
+
+  /// [item] itself when the changes change nothing.
+  PlanItem _changed(PlanList list, UsableItem item, Map<String, Object?> changes) {
+    if (changes.isEmpty) return item;
+    final json = changedJson(item.json, changes);
+    return jsonEquals(json, item.json) ? item : _read(list, json);
+  }
+
+  /// The item the next read makes of [json].
+  PlanItem _read(PlanList list, Map<String, Object?> json) {
+    final item = readItem(list, freezeJson(json), {});
+    if (item is UnusableItem) throw StateError('An edit made an item no plan can use: $json');
+    return item;
+  }
+
+  /// The plan with its joints at other places; a wall with no end there stays
+  /// as it is.
+  PlanData _withJoints(Map<int, PlanPoint> at) {
+    final graph = _graph;
+    if (at.isEmpty) return data;
+    return data.change(
+      lists: {
+        PlanList.walls: _mapItems<PlanWall>(PlanList.walls, (wall) {
+          final i = graph.indexOf(wall.id)!;
+          return {
+            for (final end in WallEnd.values)
+              if (at[graph.jointOf(i, end)] case final to?) end.name: _pointJson(to),
+          };
+        }),
+      },
+    );
+  }
+
+  PlanData _withKey(String key, Map<String, Object?> value) =>
+      data.change(keys: {key: value.isEmpty ? null : freezeJson(value)});
+
+  // The checks every edit ends with
+
+  PlanOutcome _finish(
+    PlanData after, {
+    List<String> created = const [],
+    List<String> notes = const [],
+    PointChange? place,
+  }) {
+    if (after == data) return const PlanUnchanged();
+    for (final list in PlanList.values) {
+      final count = after.itemsOf(list).length;
+      if (count > PlanLimits.of(list) && count > data.itemsOf(list).length) {
+        throw _Refusal(switch (list) {
+          PlanList.walls => PlanRefusalReason.tooManyWalls,
+          PlanList.openings => PlanRefusalReason.tooManyOpenings,
+          PlanList.rooms => PlanRefusalReason.tooManyRooms,
+          PlanList.symbols => PlanRefusalReason.tooManySymbols,
+          PlanList.pins => PlanRefusalReason.tooManyPins,
+        });
+      }
+    }
+    final had = data.analysis;
+    // An edit never makes an item unusable, and a delete moves the places of
+    // the ones there are.
+    for (final problem in after.analysis.problems) {
+      if (problem.place != null || had.problemSet.contains(problem)) continue;
+      throw _Refusal(_reasonFor(problem.kind));
+    }
+    final crossings = after.analysis.walls.crossingCount;
+    if (crossings > PlanLimits.crossings && crossings > had.walls.crossingCount) {
+      throw const _Refusal(PlanRefusalReason.tooManyCrossings);
+    }
+
+    final faces = after.analysis.faceOfRoom;
+    final lost = {
+      for (final room in after.rooms)
+        if (!faces.containsKey(room.id))
+          if (had.faceOfRoom[room.id] case final face?) room.id: face.labelPoint,
+    };
+    var result = after;
+    if (lost.isNotEmpty) {
+      result = after.change(
+        lists: {
+          PlanList.rooms: [
+            for (final item in after.itemsOf(PlanList.rooms))
+              if (item is PlanRoom && lost.containsKey(item.id))
+                _changed(PlanList.rooms, item, {'at': _pointJson(place?.call(lost[item.id]!) ?? lost[item.id]!)})
+              else
+                item,
+          ],
+        },
+      );
+    }
+    _checkSize(result);
+    final note = [
+      ...notes,
+      if (lost.isNotEmpty) _lostNote([for (final id in lost.keys) data[id]! as PlanRoom]),
+    ].join(' ');
+    return PlanChanged(
+      result,
+      PlanSwap(before: data, after: result),
+      note: note.isEmpty ? null : note,
+      created: List.unmodifiable(created),
+    );
+  }
+
+  void _checkSize(PlanData after) {
+    final int bytes;
+    try {
+      bytes = after.encodedBytes;
+    } on JsonUnsupportedObjectError {
+      throw const _Refusal(PlanRefusalReason.unwritable);
+    }
+    if (bytes <= PlanLimits.encodedBytes) return;
+    try {
+      if (bytes <= data.encodedBytes) return;
+    } on JsonUnsupportedObjectError {
+      // The number that can't be saved is gone: this edit was the repair.
+      return;
+    }
+    throw const _Refusal(PlanRefusalReason.tooLarge);
+  }
+
+  static String _lostNote(List<PlanRoom> lost) {
+    const most = 3;
+    final names = [for (final room in lost.take(most)) room.name];
+    if (lost.length > most) names.add('${lost.length - most} more');
+    final list = names.length == 1 ? names.single : '${names.take(names.length - 1).join(', ')} and ${names.last}';
+    return '$list ${lost.length == 1 ? 'isn\'t' : 'aren\'t'} on a closed room any more.';
+  }
+
+  static PlanRefusalReason _reasonFor(PlanProblemKind kind) => switch (kind) {
+    PlanProblemKind.unusableItem => PlanRefusalReason.unusableItem,
+    PlanProblemKind.wallTooShort => PlanRefusalReason.tinySegment,
+    PlanProblemKind.outOfBounds => PlanRefusalReason.outOfBounds,
+    PlanProblemKind.wallsOverlap => PlanRefusalReason.overlap,
+    PlanProblemKind.openingWithoutWall => PlanRefusalReason.notFound,
+    PlanProblemKind.openingOutsideWall => PlanRefusalReason.openingOutsideWall,
+    PlanProblemKind.openingsOverlap => PlanRefusalReason.openingsOverlap,
+    PlanProblemKind.jointInOpening => PlanRefusalReason.jointInOpening,
+    PlanProblemKind.roomsShareFace => PlanRefusalReason.faceTaken,
+  };
+
+  // Values as the data holds them
+
+  static List<num> _pointJson(PlanPoint point) {
+    final at = _checked(point).normalized;
+    return [jsonNumber(at.x), jsonNumber(at.y)];
+  }
+
+  static PlanPoint _checked(PlanPoint point) =>
+      point.isFinite ? point : throw const _Refusal(PlanRefusalReason.outOfBounds);
+
+  static num _numberJson(double value) =>
+      value.isFinite ? jsonNumber(normalize(value)) : throw const _Refusal(PlanRefusalReason.invalidLength);
+
+  static num _sizeJson(double value) {
+    if (!(value > 0) || !value.isFinite) throw const _Refusal(PlanRefusalReason.invalidLength);
+    final size = normalize(value);
+    return size > 0 ? jsonNumber(size) : throw const _Refusal(PlanRefusalReason.tinySegment);
+  }
+
+  static num _angleJson(double degrees) =>
+      degrees.isFinite ? jsonNumber(normalizeAngle(degrees)) : throw const _Refusal(PlanRefusalReason.invalidAngle);
+
+  static String _textJson(String text) {
+    final typed = text.trim();
+    return typed.isEmpty || typed.length > PlanLimits.textLength || typed.contains(controlCharacters)
+        ? throw const _Refusal(PlanRefusalReason.invalidText)
+        : typed;
+  }
+
+  static String _linkJson(String href) => parseNotedLink(href)?.kind == NotedLinkKind.page
+      ? href.trim()
+      : throw const _Refusal(PlanRefusalReason.invalidLink);
+}

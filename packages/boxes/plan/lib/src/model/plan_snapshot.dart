@@ -1,0 +1,121 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'json_value.dart';
+import 'plan_data.dart';
+import 'plan_items.dart';
+import 'plan_limits.dart';
+
+/// The most UTF-8 bytes of a snapshot.
+const int snapshotBytes = 16 * 1024;
+
+/// The plan as plain text, the same for the same plan. It has no ids,
+/// coordinates or pin addresses: a reader may not be allowed to know what a
+/// pin points at (0253).
+String planSnapshot(PlanData data) {
+  final text = _Snapshot();
+  final labels = data.labels, analysis = data.analysis;
+
+  text.line('Floor plan');
+  text.line('Units: ${data.units.name}. ${data.scaled ? 'Scaled' : 'Unscaled'}.');
+  if (!analysis.walls.findsRooms) {
+    text.line(
+      'Rooms aren\'t looked for: walls cross or meet in more than ${groupedCount(PlanLimits.crossings)} places.',
+    );
+  }
+
+  text.list('Rooms (centerline area, perimeter)', 5000, [
+    for (final room in data.rooms)
+      if (analysis.faceOfRoom[room.id] case final face?)
+        if (face.area case final area?)
+          '${_named(room)}: ${labels.area(area)}, ${labels.length(face.perimeter!)}'
+        else
+          '${_named(room)}: no area, another loop of walls is inside it',
+  ]);
+  text.list('Names without a room', 1500, [
+    for (final room in data.rooms)
+      if (!analysis.faceOfRoom.containsKey(room.id)) '${_named(room)} (not on a closed room)',
+  ]);
+  text.list('Walls', 3000, [for (final (i, wall) in data.walls.indexed) '${i + 1}: ${labels.length(wall.length)}']);
+  text.list('Doors and windows', 3000, [
+    for (final opening in data.openings)
+      '${opening.kind == OpeningKind.door ? 'Door' : 'Window'}, ${labels.length(opening.width)}, '
+          '${switch (analysis.walls.indexOf(opening.wall)) {
+            null => 'without a wall',
+            final wall => 'wall ${wall + 1}',
+          }}',
+  ]);
+
+  final counts = <(PlanLayer, SymbolKind), int>{};
+  for (final symbol in data.symbols) {
+    counts.update((symbol.layer, symbol.kind), (count) => count + 1, ifAbsent: () => 1);
+  }
+  final kinds = counts.keys.toList()..sort((a, b) => a.$1 != b.$1 ? a.$1.index - b.$1.index : a.$2.index - b.$2.index);
+  text.list('Symbols', 1500, [for (final kind in kinds) '${_title(kind.$1.name)}, ${kind.$2.id}: ${counts[kind]}']);
+  text.list('Symbol labels', 1500, [
+    for (final kind in kinds)
+      for (final symbol in data.symbols)
+        if (symbol.label.isNotEmpty && symbol.layer == kind.$1 && symbol.kind == kind.$2)
+          '${_title(symbol.kind.id)}: ${oneLine(symbol.label)}',
+  ]);
+
+  for (final layer in PlanLayer.values) {
+    final state = data.layer(layer);
+    if (state.visible && !state.locked) continue;
+    text.line('Layer ${layer.name}: ${[if (!state.visible) 'hidden', if (state.locked) 'locked'].join(', ')}');
+  }
+  if (data.pins.isNotEmpty) text.line('Pins: ${data.pins.length}');
+  if (analysis.repairCount > 0) text.line('Items that need repair: ${analysis.repairCount}');
+  return text.toString();
+}
+
+String _named(PlanRoom room) {
+  final name = oneLine(room.name);
+  return name.isEmpty ? 'Room without a name' : name;
+}
+
+String _title(String word) => word[0].toUpperCase() + word.substring(1);
+
+/// Characters that end a line or don't print.
+final RegExp controlCharacters = RegExp('[\u0000-\u001f\u007f-\u009f\u2028\u2029]');
+
+/// A stored text on one line, cut to the longest an edit allows. Another
+/// program may have written it.
+String oneLine(String text) => cutText(text.replaceAll(controlCharacters, ' '), PlanLimits.textLength).trim();
+
+final class _Snapshot {
+  final StringBuffer _text = StringBuffer();
+  int _bytes = 0;
+
+  /// What the lists before this one left of their shares.
+  int _spare = 0;
+
+  void line(String line) {
+    if (_text.isNotEmpty) _text.write('\n');
+    _text.write(line);
+    _bytes += utf8Bytes(line) + 1;
+  }
+
+  /// Writes [items] under [title], as many as fit in [share] bytes and what
+  /// earlier lists left. The shares together with every other line stay under
+  /// [snapshotBytes].
+  void list(String title, int share, List<String> items) {
+    final most = _bytes + share + _spare;
+    if (items.isNotEmpty) line('$title:');
+    // '… and 2,000 more' and its line end.
+    const rest = 20;
+    for (final (i, item) in items.indexed) {
+      final size = utf8Bytes(item) + 3;
+      if (_bytes + size > most - (i == items.length - 1 ? 0 : rest)) {
+        line('… and ${groupedCount(items.length - i)} more');
+        break;
+      }
+      line('- $item');
+    }
+    _spare = most - _bytes;
+  }
+
+  @override
+  String toString() => _text.toString();
+}
