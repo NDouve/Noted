@@ -121,11 +121,12 @@ final class SheetCommands {
     return old is TextValue && old.value.length >= content.value.length ? null : SheetRefusalReason.textTooLong;
   }
 
-  /// Takes the values out of [range]. Styles and unknown keys stay.
+  /// Empties the cells of [range], unknown keys included. Styles stay.
   SheetOutcome clear(CellRange range) {
     final cells = <int, SheetCell?>{};
     _visit(range, (row, column, cell) {
-      if (cell.content != null || cell.cached != null) cells[placeOf(row, column)] = cell.withValue(null);
+      if (!cell.isFilled) return;
+      cells[placeOf(row, column)] = SheetCell.of(style: cell.style, unknownStyle: cell.unknownStyle);
     });
     return _put(range.sheet, cells);
   }

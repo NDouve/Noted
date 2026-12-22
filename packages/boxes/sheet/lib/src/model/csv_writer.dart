@@ -98,5 +98,6 @@ String _field(CellValue value, SheetCell cell) {
     return (isDate ? DateValue.fromSerial(value.value)?.text : null) ?? shortestDecimal(value.value);
   }
   final text = value is TextValue ? flowCsvGuard(value.value) : value.text;
-  return text.contains(RegExp('[,"\r\n]')) ? '"${text.replaceAll('"', '""')}"' : text;
+  // Some programs split a file at `;` or tab, whatever its name says.
+  return text.contains(RegExp('[,;"\t\r\n]')) ? '"${text.replaceAll('"', '""')}"' : text;
 }

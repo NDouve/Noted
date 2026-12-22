@@ -95,6 +95,11 @@ void main() {
     final commands = SheetCommands(mixed);
     expect(refusalOf(commands.sort(rangeOf(mixed, 'A1:A12'), 0, ShownValues(mixed))), SheetRefusalReason.notCalculated);
     expect(refusalOf(commands.sort(rangeOf(mixed, 'A1:B12'), 1, ShownValues(mixed))), isNull);
+    // Results can be on their way, or never come.
+    expect(
+      const SheetRefused(SheetRefusalReason.notCalculated, SheetLimits()).message,
+      'The formulas in that column have no results to sort by.',
+    );
   });
 
   test('one selected cell sorts the used range below the header', () {

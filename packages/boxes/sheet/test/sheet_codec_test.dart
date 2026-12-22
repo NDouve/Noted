@@ -155,6 +155,44 @@ void main() {
     expect(cellOf(again, 'C1')!.style!.alignment, SheetAlignment.left);
   });
 
+  test('a style index without a style outlives saves with edits between them', () {
+    var data = box([
+      [
+        {'v': 1, 's': 1},
+        {'s': 1},
+        {'v': 2, 's': 3},
+      ],
+    ]);
+    SheetOutcome edit(int round) {
+      final commands = SheetCommands(data);
+      final cell = CellRange(0, round + 1, 0, round + 1, 0);
+      return switch (round) {
+        0 => commands.setBold(cell, bold: true),
+        1 => commands.setAlignment(cell, SheetAlignment.right),
+        2 => commands.setAlignment(cell, SheetAlignment.left),
+        3 => commands.setFormat(cell, const SheetNumberFormat(SheetFormatKind.date)),
+        _ => commands.clear(const CellRange(0, 2, 0, 4, 0)),
+      };
+    }
+
+    for (var round = 0; round < 6; round++) {
+      if (edit(round) case SheetChanged(data: final after)) data = after;
+      for (var save = 0; save < 2; save++) {
+        final again = decoded(codec.encode(data));
+        expect(again, data, reason: 'round $round');
+        data = again;
+      }
+      expect([for (final cell in data.sheets[0].rowAt(0)!.cells) (cell.unknownStyle, cell.style)], [
+        (1, null),
+        (1, null),
+        (3, null),
+      ]);
+    }
+    expect([for (var row = 1; row < 5; row++) data.sheets[0].cellAt(row, 0)!.style!.json.keys.single], [
+      'b', 'a', 'a', 'n', //
+    ]);
+  });
+
   test('trailing blanks and rows are not written', () {
     final data = box([
       [1, null, null],

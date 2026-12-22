@@ -9,16 +9,18 @@ import '../engine/address.dart';
 import '../engine/calculation.dart';
 import '../engine/decimal.dart';
 import '../engine/formula.dart';
+import '../engine/rewrite.dart';
 import '../engine/text.dart';
 import '../engine/value.dart';
 import 'csv_writer.dart' show SheetExport;
 import 'excel_formula.dart';
 import 'json_value.dart';
 import 'sheet_cell.dart';
-import 'sheet_commands.dart';
 import 'sheet_data.dart';
+import 'sheet_edit.dart';
 import 'sheet_limits.dart';
 import 'sheet_names.dart';
+import 'sheet_rows.dart';
 import 'sheet_style.dart';
 import 'zip_writer.dart';
 
@@ -48,7 +50,7 @@ SheetExport sheetToXlsx(SheetData data, CalculationResult? results) {
   final history = box.sheets.indexWhere((sheet) => foldText(sheet.name) == 'history');
   if (history >= 0) {
     final name = freeSheetName('History_', box.sheets.map((sheet) => sheet.name));
-    if (SheetCommands(box).renameSheet(history, name) case SheetChanged(:final data)) box = data;
+    box = _renamed(box, history, name);
   }
   final writer = _Writer(box, results);
   final parts = <String, String>{
@@ -66,8 +68,30 @@ SheetExport sheetToXlsx(SheetData data, CalculationResult? results) {
   final order = parts.keys.toList().reversed;
   return SheetExport(
     storedZip({for (final name in order) name: utf8.encode(parts[name]!)}),
-    writer.notice(renamed: history >= 0 ? box.sheets[history].name : null),
+    writer.notice(renamed: history >= 0 ? (data.sheets[history].name, box.sheets[history].name) : null),
   );
+}
+
+/// [data] with the sheet at [index] named [name], whatever the caps: the box
+/// is only written. A formula this makes too long goes out as text.
+SheetData _renamed(SheetData data, int index, String name) {
+  final edit = SheetRenamed(data.sheets[index].name, name);
+  return SheetEdit([
+    for (final sheet in data.sheets)
+      PutCells(sheet.id, {
+        for (final (place, cell, source) in _formulasOf(sheet))
+          place: cell.withRewritten(rewriteFormula(source, edit, home: sheet.name)),
+      }),
+    SetSheet(data.sheets[index].id, name: name),
+  ]).applyTo(data).$1;
+}
+
+List<(int, SheetCell, String)> _formulasOf(Worksheet sheet) {
+  final formulas = <(int, SheetCell, String)>[];
+  sheet.visitStored((row, column, cell) {
+    if (cell.content case FormulaContent(:final source)) formulas.add((placeOf(row, column), cell, source));
+  });
+  return formulas;
 }
 
 const String _head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
@@ -314,7 +338,7 @@ final class _Writer {
     '</sheets><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>',
   ].join();
 
-  String? notice({String? renamed}) {
+  String? notice({(String, String)? renamed}) {
     String counted(int count, String one, String many) => count == 1 ? '1 $one' : '${groupedCount(count)} $many';
     final notices = [
       if (_asText > 0)
@@ -323,7 +347,8 @@ final class _Writer {
       if (_errors > 0) '${counted(_errors, 'error value is', 'error values are')} text in the file.',
       if (_opaque > 0) '${counted(_opaque, 'cell', 'cells')} from a newer version of Noted left blank.',
       if (_cut > 0) '${counted(_cut, 'text', 'texts')} cut to the 32,767 characters Excel holds.',
-      if (renamed != null) 'The sheet "History" is named "$renamed", because Excel keeps that name for itself.',
+      if (renamed case (final old, final name)?)
+        'The sheet "$old" is named "$name", because Excel keeps that name for itself.',
       if (results == null && _formulas)
         'The formulas have no values yet. Excel calculates them when it opens the file.',
     ];

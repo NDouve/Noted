@@ -184,8 +184,8 @@ void main() {
 
   test('many opening quotes are read in one pass', () {
     final watch = Stopwatch()..start();
-    for (final text in ['"a\t' * 300000, '"""\t' * 300000, '"\t""\t' * 200000]) {
-      parseTabbedText(text);
+    for (final (text, fields) in [('"a\t' * 300000, 300001), ('"""\t' * 300000, 150001), ('"\t""\t' * 200000, 200001)]) {
+      expect(parseTabbedText(text).single, hasLength(fields));
     }
     expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
   });

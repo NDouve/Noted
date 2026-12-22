@@ -39,8 +39,30 @@ void main() {
     });
 
     test('Delete', () {
-      expect(first(commands.clear(rangeOf(data, 'A1:B1'))), {'s': 0, 'later': 1});
-      expect(first(commands.clear(rangeOf(data, 'A1:B1')), 1), {'later': 2});
+      expect(first(commands.clear(rangeOf(data, 'A1:B1'))), {'s': 0});
+      final cleared = changed(commands.clear(rangeOf(data, 'A1:B1')));
+      expect(cellOf(cleared.data, 'B1'), isNull);
+      expect(cleared.undo.applyTo(cleared.data).$1, data);
+    });
+
+    test('Delete on a cell shown as ? empties it, and undo brings it back', () {
+      final opaque = box(
+        [
+          [
+            {'later': 1},
+            {'s': 0, 'later': 1},
+            {'s': 9, 'later': 1},
+            {'s': 0},
+          ],
+        ],
+        styles: [
+          {'b': true},
+        ],
+      );
+      final cleared = changed(SheetCommands(opaque).clear(rangeOf(opaque, 'A1:D1')));
+      expect(encoded(cleared.data), contains('"rows":[[null,{"s":0},{"s":9},{"s":0}]]'));
+      expect(cleared.undo.applyTo(cleared.data).$1, opaque);
+      expect(SheetCommands(cleared.data).clear(rangeOf(opaque, 'A1:D1')), isA<SheetUnchanged>());
     });
 
     test('a style change changes one key', () {
