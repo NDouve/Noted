@@ -14193,7 +14193,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // What the page [text] of [pageId] says of the code [codeId] of AI box
   // [boxId]. [_CodeInFile.absent] only when the page parsed and the box's
-  // settings were read; anything that stops that is [_CodeInFile.cantTell].
+  // settings were read, every member and entry that could name the code
+  // included; anything that stops that is [_CodeInFile.cantTell].
   _CodeInFile _codeInFile(String text, String pageId, String boxId, String codeId) {
     try {
       final page = readPage(text);
@@ -14208,9 +14209,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final settings = BoxSettings.read(raw);
       if (settings == null) return _CodeInFile.cantTell;
       final access = settings.access;
-      if (access == null) return settings.json['access'] == null ? _CodeInFile.absent : _CodeInFile.cantTell;
+      if (access == null) return settings.json.containsKey('access') ? _CodeInFile.cantTell : _CodeInFile.absent;
       if (access.revoked.contains(codeId)) return _CodeInFile.revoked;
-      return access.code(codeId) == null ? _CodeInFile.absent : _CodeInFile.held;
+      // [AiAccessSettings] skips what it can't read, so the stored lists are
+      // checked: an entry is another code's only with another code id.
+      List<Object?>? stored(String key) {
+        if (!access.json.containsKey(key)) return const [];
+        final v = access.json[key];
+        return v is List ? v : null;
+      }
+
+      final revoked = stored('revoked'), codes = stored('codes');
+      if (revoked == null || revoked.any((e) => e is! String) || codes == null) return _CodeInFile.cantTell;
+      if (access.code(codeId) != null) return _CodeInFile.held;
+      bool another(Object? e) {
+        final id = e is Map ? e['id'] : null;
+        return id is String && isAiCodeId(id) && id != codeId;
+      }
+
+      return codes.every(another) ? _CodeInFile.absent : _CodeInFile.cantTell;
     } on Object {
       return _CodeInFile.cantTell;
     }

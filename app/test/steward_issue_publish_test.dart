@@ -963,8 +963,9 @@ void main() {
       );
     }
 
-    // One settlement of a kept plan, run to its end: a lookup is a release
-    // point, and the read of the page shows that a settlement ran.
+    // One settlement of a kept plan, run to its end: with the page shown by no
+    // session a lookup is a release point, and the read of the page shows that a
+    // settlement ran.
     Future<void> settle(String box) async {
       var read = false;
       addTearDown(() => storedReadObserver = null);
@@ -1006,7 +1007,25 @@ void main() {
       expect(refused(await write(first, box, AiLinkMode.append)), isTrue, reason: 'the old one is retired');
     }
 
+    // [text] with box [box]'s `settings.access` changed; the replacement's entry
+    // is the last of its `codes`.
+    String editedAccess(String text, String box, void Function(Map<String, dynamic> access) edit) =>
+        editedData(text, box, (d) => edit((d['settings']! as Map)['access'] as Map<String, dynamic>));
+
+    Map<String, dynamic> lastEntry(Map<String, dynamic> access) => (access['codes'] as List).last as Map<String, dynamic>;
+
     final cantTell = <String, String Function(String text, String box)>{
+      'holds codes that are not a list': (text, box) => editedAccess(text, box, (a) => a['codes'] = 'x'),
+      'holds a null codes member': (text, box) => editedAccess(text, box, (a) => a['codes'] = null),
+      'holds this code in an entry without its hash': (text, box) => editedAccess(text, box, (a) => lastEntry(a).remove('hash')),
+      'holds this code in an entry without its box': (text, box) => editedAccess(text, box, (a) => lastEntry(a)['box'] = 1),
+      'holds this code in an entry without its page': (text, box) => editedAccess(text, box, (a) => lastEntry(a).remove('page')),
+      'holds an entry without an id': (text, box) => editedAccess(text, box, (a) => lastEntry(a).remove('id')),
+      'holds an entry whose id is not a code id': (text, box) => editedAccess(text, box, (a) => lastEntry(a)['id'] = 'x'),
+      'holds an entry that is not an object': (text, box) => editedAccess(text, box, (a) => (a['codes'] as List).last = 'x'),
+      'holds a revoked member that is not a list': (text, box) => editedAccess(text, box, (a) => a['revoked'] = 'x'),
+      'holds a revoked entry that is not text': (text, box) => editedAccess(text, box, (a) => a['revoked'] = [1]),
+      'holds a null access member': (text, box) => editedData(text, box, (d) => (d['settings']! as Map)['access'] = null),
       'is truncated': (text, box) => '{',
       'no longer has the box': (text, box) => editedJson(text, (top) => (top['nodes'] as List).removeWhere((n) => (n as Map)['id'] == box)),
       'holds the box in a version this build cannot decode': (text, box) => editedData(text, box, (d) {}, version: 99),
@@ -1050,6 +1069,24 @@ void main() {
         expect(service.aliases!.read().named(s.alias) == null, isTrue);
       });
     }
+
+    test('RV-1: readable entries of other codes do not stop the revocation', () async {
+      await boot();
+      final s = await pendingReplacement();
+      final other = newAiToken();
+      final gone = newAiToken();
+      final valid = editedAccess(s.original, s.box, (a) {
+        (a['codes'] as List).add({...lastEntry(a), 'id': other.id});
+        a['revoked'] = [gone.id];
+      });
+      s.show(valid);
+      await realIoUntil(() => !nb.aiBoxIssuing(s.box), 'the plan to be settled');
+      await ended();
+      final revoked = revokedIn(File('$binderPath/$p2.canvas').readAsStringSync(), s.box);
+      expect(revoked.difference({gone.id}), hasLength(1), reason: 'the undelivered replacement is tombstoned');
+      expect(revoked.contains(other.id), isFalse);
+      expect(service.aliases!.read().named(s.alias) == null, isTrue);
+    });
 
     test('VR-3: a revocation whose publication fails keeps the plan; the next settlement revokes the code', () async {
       await boot();
