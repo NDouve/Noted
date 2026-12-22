@@ -185,7 +185,7 @@ sealed class _Node {
   int low = -1;
 
   /// Whether it waits for the rest of its cycle.
-  bool open = false;
+  bool waiting = false;
 
   /// Whether it is in a cycle or reads one, a branch never taken included.
   bool cyclic = false;
@@ -314,7 +314,7 @@ final class _Graph {
   _ColumnIndex<_FormulaNode>? _index;
 
   final List<_Node> _path = [];
-  final List<_Node> _open = [];
+  final List<_Node> _waiting = [];
   int _discovered = 0;
   int evaluated = 0;
 
@@ -372,7 +372,7 @@ final class _Graph {
         _meter.charge();
         if (dependency.order < 0) {
           _discover(dependency);
-        } else if (dependency.open) {
+        } else if (dependency.waiting) {
           if (dependency == node) node.cyclic = true;
           node.low = math.min(node.low, dependency.order);
         } else {
@@ -381,26 +381,26 @@ final class _Graph {
         continue;
       }
       if (node.low == node.order) {
-        if (_open.last != node) {
-          for (var i = _open.length - 1; ; i--) {
-            _open[i].cyclic = true;
-            if (_open[i] == node) break;
+        if (_waiting.last != node) {
+          for (var i = _waiting.length - 1; ; i--) {
+            _waiting[i].cyclic = true;
+            if (_waiting[i] == node) break;
           }
         }
-        while (node.open) {
-          final member = _open.last;
-          // A pause leaves the member open, to be taken up again.
+        while (node.waiting) {
+          final member = _waiting.last;
+          // A pause leaves the member waiting, to be taken up again.
           while (!_finish(member)) {
             yield null;
           }
-          _open.removeLast();
-          member.open = false;
+          _waiting.removeLast();
+          member.waiting = false;
         }
       }
       _path.removeLast();
       if (_path.isEmpty) break;
       final parent = _path.last;
-      if (node.open) {
+      if (node.waiting) {
         parent.low = math.min(parent.low, node.low);
       } else {
         parent.inherit(node);
@@ -412,10 +412,10 @@ final class _Graph {
     node
       ..order = _discovered
       ..low = _discovered
-      ..open = true;
+      ..waiting = true;
     _discovered++;
     _path.add(node);
-    _open.add(node);
+    _waiting.add(node);
     switch (node) {
       case _FormulaNode():
         _readFormula(node);
