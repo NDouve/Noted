@@ -6,3 +6,4 @@
 library;
 
 export 'plan_model.dart';
+export 'src/ui/plan_module.dart';

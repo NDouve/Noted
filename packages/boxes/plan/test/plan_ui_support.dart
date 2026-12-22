@@ -1,0 +1,162 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_plan/noted_box_plan.dart';
+import 'package:noted_box_plan/src/ui/plan_box_view.dart';
+import 'package:noted_box_plan/src/ui/plan_viewport.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+export 'package:noted_box_plan/src/ui/plan_box_view.dart';
+
+const Key outsideKey = ValueKey('outside');
+
+/// A page with one Plan box, and a text field beside the canvas.
+final class PlanWorld {
+  PlanWorld(this.t, PlanData data, {Size size = newPlanBoxSize, bool sealed = false}) {
+    var box = commitBox(createBox(module.codec, Bounds(40, 40, size.width, size.height)), module.codec, data);
+    if (sealed) box = box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward'));
+    id = box.id;
+    c = CanvasController(
+      NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(box),
+      ModuleRegistry()..register(module, isDefault: true),
+    );
+    addTearDown(c.dispose);
+  }
+
+  final WidgetTester t;
+  final PlanModule module = PlanModule();
+  late final CanvasController c;
+  late final String id;
+  final GlobalKey<PageCanvasState> canvas = GlobalKey();
+
+  Future<void> pump({
+    Size window = const Size(1000, 700),
+    Brightness brightness = Brightness.light,
+    bool field = true,
+    bool touch = false,
+    double textScale = 1,
+  }) async {
+    t.view.physicalSize = window;
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: notedThemeData(brightness, touch: touch),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Column(
+            children: [
+              if (field) const SizedBox(height: 40, child: TextField(key: outsideKey)),
+              Expanded(
+                child: ListenableBuilder(
+                  listenable: c,
+                  builder: (_, _) => PageCanvas(key: canvas, controller: c, disallowedTypes: c.disallowedTypes),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await settle();
+  }
+
+  Future<void> settle() async {
+    for (var i = 0; i < 4; i++) {
+      await t.pump();
+    }
+  }
+
+  Future<void> enter() async {
+    expect(c.enterFocusView(id), isTrue);
+    await settle();
+  }
+
+  Finder get surface => find.byKey(planSurfaceKey);
+  PlanBoxViewState get state => t.state(find.byType(PlanBoxView));
+  PlanViewport get viewport => state.frame!.viewport;
+  BoxRecord? get record => c.page.node(id) as BoxRecord?;
+  String get status => t.widget<Text>(find.byKey(planStatusKey)).textSpan!.toPlainText();
+  bool get hasFocus => state.surfaceFocus.hasPrimaryFocus;
+
+  Offset get middle => t.getCenter(surface);
+
+  /// The place in the window of a point of the plan.
+  Offset place(PlanPoint point) => t.getTopLeft(surface) + viewport.toScreen(point);
+
+  /// The point of the plan under a place in the window.
+  PlanPoint under(Offset global) => viewport.toPlan(global - t.getTopLeft(surface));
+
+  Future<void> key(LogicalKeyboardKey key) async {
+    await t.sendKeyEvent(key);
+    await settle();
+  }
+
+  Future<void> click(Offset at, {int buttons = kPrimaryButton}) async {
+    await t.tapAt(at, kind: PointerDeviceKind.mouse, buttons: buttons);
+    await t.pump(const Duration(milliseconds: 400));
+    await settle();
+  }
+
+  /// Turns the wheel over [at].
+  Future<void> wheel(Offset at, double by, {PointerDeviceKind kind = PointerDeviceKind.mouse}) async {
+    await t.sendEventToBinding(PointerScrollEvent(position: at, scrollDelta: Offset(0, by), kind: kind));
+    await settle();
+  }
+
+  /// Gives the page [data] for the box, as sync does.
+  void outside(PlanData data) => c.applyExternal(
+    c.page.replaceNode(commitBox(record!, module.codec, data, device: 'other', at: 1900000000000)),
+    save: false,
+  );
+}
+
+/// Shows [data] in the module's view without a page, as an export and a
+/// preview do.
+Future<PlanBoxViewState> pumpView(
+  WidgetTester t,
+  PlanData data, {
+  Size size = const Size(480, 360),
+  bool offscreen = true,
+}) async {
+  final module = PlanModule();
+  await t.pumpWidget(
+    MaterialApp(
+      theme: notedThemeData(Brightness.light),
+      home: Center(
+        child: SizedBox.fromSize(
+          size: size,
+          child: Material(
+            child: Builder(
+              builder: (context) => module.hostBuild(
+                context,
+                BoxBinding(
+                  boxId: 'b',
+                  data: data,
+                  bounds: Offset.zero & size,
+                  readOnly: true,
+                  autoHeight: false,
+                  autofocus: false,
+                  commit: (_) {},
+                  requestBounds: (_) {},
+                  offscreen: offscreen,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  return t.state(find.byType(PlanBoxView));
+}

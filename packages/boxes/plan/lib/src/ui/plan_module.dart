@@ -1,0 +1,73 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:math' as math;
+
+import 'package:flutter/widgets.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import '../../plan_model.dart';
+import 'plan_box_view.dart';
+import 'plan_scene.dart';
+import 'plan_viewport.dart' show PlanPlaceInView;
+
+/// The size of a new Plan box, in page units.
+const Size newPlanBoxSize = Size(480, 360);
+
+/// The Plan box module (`noted.plan`): floor plans. The box on the page is the
+/// plan fitted and read-only; it is worked in in Focus view.
+final class PlanModule extends BoxModule<PlanData> {
+  PlanModule({@visibleForTesting this.codec = const PlanCodec()});
+
+  @override
+  final BoxCodec<PlanData> codec;
+
+  // Where the user left each plan in Focus view, by box id. For this session
+  // only.
+  final Map<String, PlanPlaceInView> _places = {};
+
+  /// Null for a plan that shows whole.
+  PlanPlaceInView? placeOf(String boxId) => _places[boxId];
+
+  void keepPlace(String boxId, PlanPlaceInView? place) {
+    if (place == null) {
+      _places.remove(boxId);
+    } else {
+      _places[boxId] = place;
+    }
+  }
+
+  @override
+  FocusLayout get focusLayout => FocusLayout.fill;
+
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<PlanData> box) => PlanBoxView(module: this, box: box);
+
+  @override
+  Widget buildFocusEditor(BuildContext context, BoxContext<PlanData> box) =>
+      PlanBoxView(module: this, box: box, editing: true);
+
+  @override
+  Widget buildView(BuildContext context, BoxContext<PlanData> box) => PlanBoxView(module: this, box: box);
+
+  static const Size minTemplateSize = Size(320, 240);
+  static const Size maxTemplateSize = Size(960, 640);
+
+  /// The proportions of what the plan shows, at 50 units to a meter where that
+  /// fits.
+  @override
+  Size? templateSize(PlanData data, Size current) {
+    final content = PlanScene(data).content;
+    if (content == null) return null;
+    // The labels and the status line around it.
+    const around = Size(112, 112);
+    final wide = content.width * 50 + around.width, high = content.height * 50 + around.height;
+    final share = math.min(1.0, math.min(maxTemplateSize.width / wide, maxTemplateSize.height / high));
+    return Size(
+      (wide * share).clamp(minTemplateSize.width, maxTemplateSize.width),
+      (high * share).clamp(minTemplateSize.height, maxTemplateSize.height),
+    );
+  }
+}
