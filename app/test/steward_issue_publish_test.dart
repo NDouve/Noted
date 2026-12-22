@@ -1088,6 +1088,82 @@ void main() {
       expect(service.aliases!.read().named(s.alias) == null, isTrue);
     });
 
+    // Puts [text] in place of the page while the revocation that follows a
+    // verified absence holds its read, so it writes over other bytes.
+    void replaceAtRevocationRead(String text) {
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p2)) return;
+        nb.syncHook = null;
+        File(path).writeAsStringSync(text);
+      };
+    }
+
+    for (final (what, at) in <(String, String Function(String published, String box))>[
+      ('the page holding the replacement is restored', (published, box) => published),
+      ('a page that cannot tell appears', (published, box) => editedAccess(published, box, (a) => a['codes'] = 'x')),
+    ]) {
+      test('R-1: $what during the revocation: nothing is revoked, and the valid page saves the alias', () async {
+        await boot();
+        final s = await pendingReplacement();
+        final other = at(s.published, s.box);
+        replaceAtRevocationRead(other);
+        s.show(s.original);
+        await settle(s.box);
+        expect(nb.syncHook == null, isTrue, reason: 'a revocation was tried');
+        expect(File('$binderPath/$p2.canvas').readAsStringSync() == other, isTrue, reason: 'nothing is written over it');
+        File('$binderPath/$p2.canvas').writeAsStringSync(s.published);
+        await realIoUntil(() => !nb.aiBoxIssuing(s.box), 'the plan to be settled');
+        await ended();
+        await savedAndWorking(s.box, s.alias, s.first);
+      });
+    }
+
+    test('R-1: the page changes during the revocation and still lacks the code: it is revoked once and the mark goes', () async {
+      await boot();
+      final s = await pendingReplacement();
+      replaceAtRevocationRead(typedInto(s.original, s.box));
+      s.show(s.original);
+      await settle(s.box);
+      await realIoUntil(() => !nb.aiBoxIssuing(s.box), 'the plan to be settled');
+      await ended();
+      final text = File('$binderPath/$p2.canvas').readAsStringSync();
+      expect(revokedIn(text, s.box), hasLength(1));
+      expect(text.contains('typed'), isTrue, reason: 'over the newer page');
+    });
+
+    test('R-1: with the page open, the page holding the replacement is restored during the revocation: nothing is revoked, and the alias is saved', () async {
+      await boot();
+      final s = await pendingReplacement();
+      replaceAtRevocationRead(s.published);
+      s.show(s.original);
+      await nb.open(p2);
+      // With the page open, a save is its release point.
+      final codec = nb.modules.codecs.codecFor(aiBoxTypeId)!;
+      final d = ((nb.current!.page.node(s.box)! as BoxRecord).data!.decode()! as Map).cast<String, Object?>();
+      final doc = Map<String, Object?>.from(d['document']! as Map);
+      doc['children'] = [
+        ...(doc['children']! as List),
+        {
+          'type': 'paragraph',
+          'data': {
+            'delta': [
+              {'insert': 'typed'},
+            ],
+          },
+        },
+      ];
+      expect(nb.current!.replaceBoxData({s.box: codec.decode({...d, 'document': doc}, 1)}), 1);
+      await realIoUntil(() => nb.syncHook == null, 'a revocation to be tried');
+      await ended();
+      expect(nb.current!.page.id, p2);
+      expect(revokedIn(File('$binderPath/$p2.canvas').readAsStringSync(), s.box).length, revokedIn(s.published, s.box).length, reason: 'the replacement is not tombstoned');
+      expect(nb.aiBoxIssuing(s.box), isTrue, reason: 'the plan is kept');
+      await nb.open(p1); // leaving the page settles it again
+      await realIoUntil(() => !nb.aiBoxIssuing(s.box), 'the plan to be settled');
+      await ended();
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
+
     test('VR-3: a revocation whose publication fails keeps the plan; the next settlement revokes the code', () async {
       await boot();
       final s = await pendingReplacement();

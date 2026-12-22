@@ -14090,13 +14090,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // saved (0272). An alias that can't be saved leaves a code nobody holds, which
     // is revoked with a page write of its own, whatever the request's cutoff.
     var revoke = false;
+    var absent = false; // why: the file verifiably lacks the code
     if (revoking) {
       plan.aliasProgress = landed ? AiAliasProgress.revoked : AiAliasProgress.leftOver;
     } else if (landed) {
       _confirmedInFile(plan);
       revoke = !_saveIssuedAlias(plan);
     } else if (settling && found == _CodeInFile.absent) {
-      revoke = true;
+      revoke = absent = true;
     }
     if (!landed && (revoking || found == _CodeInFile.cantTell) && plan.recordedToken != null && mark is _IssueMark) {
       _keepPlan(mark, (plan: plan, loc: loc, key: key));
@@ -14116,7 +14117,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (mark is _IssueMark) mark.stale = true;
     }
-    if (revoke) await _revokeIssued(plan, loc, pageId, key);
+    if (revoke) await _revokeIssued(plan, loc, pageId, key, ifAbsent: absent);
   }
 
   // The new code is in the page file and its alias is saved under the name the
@@ -14140,16 +14141,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return status == AiAliasSave.saved;
   }
 
-  // A code nobody holds (its alias couldn't be saved): revoked with a page write
-  // of its own, on an open page or a closed one, not tied to the request's
-  // cutoff. [AiAliasProgress.revoked] only once the write has landed.
-  Future<void> _revokeIssued(AiWriterCodePlan plan, String loc, String pageId, String key) async {
+  // A code nobody holds (its alias couldn't be saved, or a settlement found the
+  // file without it): revoked with a page write of its own, on an open page or
+  // a closed one, not tied to the request's cutoff. [AiAliasProgress.revoked]
+  // only once the write has landed. [ifAbsent] is the second reason: every page
+  // the write is made over must still verifiably lack the code (sync may have
+  // brought the publication back since it was read), else nothing is written
+  // and the plan waits for the next settlement.
+  Future<void> _revokeIssued(AiWriterCodePlan plan, String loc, String pageId, String key, {required bool ifAbsent}) async {
     final id = plan.recordedId;
     if (id == null) {
       plan.aliasProgress = AiAliasProgress.leftOver;
       return;
     }
     NotedPage? changed(NotedPage p) {
+      if (ifAbsent && _codeOnPage(p, pageId, plan.ask.box, id) != _CodeInFile.absent) return null;
       final live = _stewardLive(p, plan.ask.box, aiBoxTypeId);
       if (live == null || !live.codec.hasBoxSettings) return null;
       final data = live.codec.withBoxSettings(live.data, boxSettingsRevoke(live.codec.boxSettings(live.data), [id]));
@@ -14191,13 +14197,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // What the page [text] of [pageId] says of the code [codeId] of AI box
-  // [boxId]. [_CodeInFile.absent] only when the page parsed and the box's
-  // settings were read, every member and entry that could name the code
-  // included; anything that stops that is [_CodeInFile.cantTell].
+  // [_codeOnPage] of the page file's [text].
   _CodeInFile _codeInFile(String text, String pageId, String boxId, String codeId) {
     try {
-      final page = readPage(text);
+      return _codeOnPage(readPage(text), pageId, boxId, codeId);
+    } on Object {
+      return _CodeInFile.cantTell;
+    }
+  }
+
+  // What [page], read from the file of [pageId], says of the code [codeId] of AI
+  // box [boxId]. [_CodeInFile.absent] only when the page parsed and the box's
+  // settings were read, every member and entry that could name the code
+  // included; anything that stops that is [_CodeInFile.cantTell].
+  _CodeInFile _codeOnPage(NotedPage page, String pageId, String boxId, String codeId) {
+    try {
       final b = page.node(boxId);
       if (page.id != pageId || b is! BoxRecord) return _CodeInFile.cantTell;
       final chain = [page.meta, ..._metaChain(page.id).skip(1)];
