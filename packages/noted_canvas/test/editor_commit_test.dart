@@ -137,6 +137,40 @@ void main() {
       c.disallowedTypes = {other};
       expect((textOf('a'), textOf('o')), ('alpha', 'draft o'));
     });
+
+    test('is made before the page turns read-only, once, and nothing after', () {
+      open();
+      var told = 0;
+      c.addListener(() {
+        if (c.readOnly) told++;
+      });
+      c.readOnly = true;
+      expect([for (final id in ['a', 'b', 'o']) textOf(id)], ['draft a', 'draft b', 'draft o']);
+      expect((c.readOnly, told, saved.length), (true, 1, 3));
+      c.commit('a', 'later');
+      expect(textOf('a'), 'draft a');
+    });
+
+    test('that sets readOnly again: the newest value counts', () {
+      open();
+      var runs = 0;
+      c.addEditorCommit(() {
+        runs++;
+        c.readOnly = true;
+        c.readOnly = false;
+      }, boxId: 'a');
+      c.readOnly = true;
+      expect((c.readOnly, runs), (false, 1));
+      c.readOnly = true;
+      expect((c.readOnly, runs), (false, 2), reason: 'the guard is over after each');
+    });
+
+    test('that disposes the controller: nothing more is set', () {
+      final gone = CanvasController(tpage([]), ModuleRegistry());
+      gone.addEditorCommit(gone.dispose);
+      gone.readOnly = true;
+      expect(gone.readOnly, isFalse);
+    });
   });
 
   group('hasOpenEditorCommits (Box API 0.24)', () {

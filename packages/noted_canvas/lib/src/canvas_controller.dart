@@ -164,10 +164,28 @@ class CanvasController extends ChangeNotifier {
   /// resolution, renaming) is ignored and [onChanged] is never called, so the
   /// page is never saved. Changes made by someone else ([applyExternal]) are
   /// still shown. Switching to read-only drops any gesture or editing state in
-  /// progress. Changing it notifies the listeners.
+  /// progress; a draft of an open editor ([addEditorCommit]) goes in the page
+  /// first, because [commit] refuses once it is read-only. Changing it notifies
+  /// the listeners.
   bool get readOnly => _readOnly;
   set readOnly(bool value) {
-    if (_readOnly == value || _disposed) return;
+    if (_disposed) return;
+    // Called again by a commit below: the newest value is the one applied.
+    if (_readOnlyNext != null) {
+      _readOnlyNext = value;
+      return;
+    }
+    if (_readOnly == value) return;
+    if (value && hasOpenEditorCommits) {
+      _readOnlyNext = value;
+      try {
+        commitOpenEditors();
+      } finally {
+        value = _readOnlyNext!;
+        _readOnlyNext = null;
+      }
+      if (_disposed || _readOnly == value) return;
+    }
     _readOnly = value;
     if (value) {
       _editingId = null;
@@ -180,6 +198,8 @@ class CanvasController extends ChangeNotifier {
     }
     _notify();
   }
+
+  bool? _readOnlyNext;
 
   void _closeGestureMark() {
     final m = _gestureMark;

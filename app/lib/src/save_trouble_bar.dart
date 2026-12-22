@@ -115,6 +115,10 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
           'Discard changes',
           () => unawaited(
             _run(() async {
+              // A draft goes with the rest. Discard makes the page read-only,
+              // which commits open drafts: one committed only then would be
+              // newer than what Discard throws away, and be saved.
+              _nb.current?.commitOpenEditors();
               await _nb.discardChanges();
               return null;
             }),
