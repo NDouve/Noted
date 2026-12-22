@@ -164,9 +164,12 @@ void main() {
     expect(w.state.window.scroll.dy, 48);
     expect(w.canvas.currentState!.view, page);
     await t.sendEventToBinding(mouse.scroll(const Offset(0, -500)));
-    await t.sendEventToBinding(mouse.scroll(const Offset(0, -50)));
     await t.pump();
     expect(w.state.window.scroll.dy, 0);
+    expect(w.canvas.currentState!.view, page);
+    await t.sendEventToBinding(mouse.scroll(const Offset(0, -50)));
+    await t.pump();
+    expect(w.canvas.currentState!.view, isNot(page), reason: 'at the end it is the canvas\'s');
   });
 
   testWidgets('touch: a tap selects, another edits, a drag scrolls, a handle extends', (t) async {

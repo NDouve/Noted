@@ -240,6 +240,27 @@ void main() {
     expect(w.cell('B2'), 'typed');
   });
 
+  testWidgets('leaving a Focus view that was entered from the page keeps it', (t) async {
+    final w = SheetWorld(t, start);
+    await w.pump();
+    w.canvas.currentState!.focusCanvas();
+    w.c.select(w.id);
+    await t.pump();
+    w.c.enterFocusView(w.id);
+    await t.pump();
+    await t.pump();
+    await w.click('B2');
+    await w.type('typed');
+    await t.tap(find.byKey(const ValueKey('leave-focus-view')), kind: PointerDeviceKind.mouse);
+    await t.pump();
+    await t.pump();
+    await t.pump();
+    expect(w.c.focusViewId, isNull);
+    expect((w.draftText, w.cell('B2')), ('typed', 'e'));
+    await w.key(LogicalKeyboardKey.enter);
+    expect(w.cell('B2'), 'typed');
+  });
+
   testWidgets('a page that turns read-only keeps it open, and it can be written after', (t) async {
     final w = await typing(t);
     w.c.readOnly = true;

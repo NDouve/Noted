@@ -289,7 +289,6 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   void _focusChanged(bool focused) {
     if (focused) {
-      _focusView = _canvas?.focusViewId;
       _syncActive();
     } else {
       _blurred();
@@ -307,17 +306,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   void _blurred() {
     final canvas = _canvas;
     if (canvas == null || canvas.editorFocusHeld.value || _appAway) return;
-    if (_draft != null) {
-      if (canvas.focusViewId != _focusView) {
-        // Focus view took the focus, not the user.
-        _focusView = canvas.focusViewId;
-        _afterFrame(() {
-          if (_draft != null) (_inBar ? _barField : _cellField).requestFocus();
-        });
-        return;
-      }
-      _commitDraft();
-    }
+    _commitDraft();
     _afterFrame(_syncActive);
   }
 
