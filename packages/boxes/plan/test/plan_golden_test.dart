@@ -181,6 +181,16 @@ void main() {
     for (final (size, touch) in [('wide', false), ('phone', true)]) {
       final window = touch ? const Size(390, 800) : const Size(1200, 800);
       final kind = touch ? PointerDeviceKind.touch : PointerDeviceKind.mouse;
+      // Else a shadow is a black block.
+      Future<void> withShadows(Future<void> Function() body) async {
+        debugDisableShadows = false;
+        try {
+          await body();
+        } finally {
+          debugDisableShadows = true;
+        }
+      }
+
       Future<PlanWorld> open(WidgetTester t) async {
         final w = PlanWorld(t, _flat);
         await w.pump(window: window, brightness: brightness, field: false, touch: touch);
@@ -212,7 +222,7 @@ void main() {
         await matches('selected_items_${size}_$look');
       }, skip: skip);
 
-      testWidgets('a door that is refused, $size, $look', (t) async {
+      testWidgets('a door that is refused, $size, $look', (t) => withShadows(() async {
         final w = await open(t);
         w.plan.setTool(PlanTool.door);
         final press = await t.startGesture(w.place(const PlanPoint(1.4, 0)), kind: kind);
@@ -221,9 +231,9 @@ void main() {
         if (!touch) w.plan.input.refresh();
         await w.settle();
         await matches('refused_${size}_$look');
-      }, skip: skip);
+      }), skip: skip);
 
-      testWidgets('a name that is typed, $size, $look', (t) async {
+      testWidgets('a name that is typed, $size, $look', (t) => withShadows(() async {
         final w = await open(t);
         w.plan
           ..setTool(PlanTool.room)
@@ -232,7 +242,7 @@ void main() {
         await t.enterText(find.byKey(planTextKey), 'Balcony');
         await w.settle();
         await matches('name_${size}_$look');
-      }, skip: skip);
+      }), skip: skip);
     }
 
     testWidgets('zoomed in Focus view, $look', (t) async {

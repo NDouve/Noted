@@ -163,11 +163,19 @@ final class ActivePlan extends ChangeNotifier {
         identical(last.scene, _scene) &&
         last.viewport == view.viewport &&
         last.look == look &&
-        last.marks == _selection) {
+        last.marks == _selection &&
+        listEquals(last.keptClear, input.turnArea)) {
       return last;
     }
     _hits = null;
-    return _frame = PlanFrame(scene: _scene, viewport: view.viewport, marks: _selection, look: look, texts: _texts);
+    return _frame = PlanFrame(
+      scene: _scene,
+      viewport: view.viewport,
+      marks: _selection,
+      look: look,
+      texts: _texts,
+      keptClear: input.turnArea,
+    );
   }
 
   PlanHits get hits {

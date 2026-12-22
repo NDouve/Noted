@@ -61,9 +61,7 @@ class PlanTextField extends StatelessWidget {
         canRequestFocus: false,
         skipTraversal: true,
         onKeyEvent: _onKey,
-        child: Material(
-          elevation: 3,
-          borderRadius: BorderRadius.circular(6),
+        child: PlanPopover(
           child: TextField(
             key: planTextKey,
             controller: entry.controller,
@@ -74,7 +72,11 @@ class PlanTextField extends StatelessWidget {
             decoration: InputDecoration(
               isDense: true,
               hintText: entry.label,
-              border: const OutlineInputBorder(),
+              contentPadding: EdgeInsets.all(metrics.space2),
+              // The popover has the outline.
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
               // For assistive technology when a text hides the hint.
               semanticCounterText: '',
             ),
@@ -90,8 +92,33 @@ class PlanTextField extends StatelessWidget {
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     final key = event.logicalKey;
     if (key != LogicalKeyboardKey.escape && key != LogicalKeyboardKey.tab) return KeyEventResult.ignored;
+    // It ends or changes what an input method composes, and nothing else.
+    final value = entry.controller.value;
+    if (value.isComposingRangeValid && !value.composing.isCollapsed) return KeyEventResult.skipRemainingHandlers;
     if (event is KeyDownEvent) key == LogicalKeyboardKey.escape ? plan.escape() : plan.commitText();
     return KeyEventResult.handled;
+  }
+}
+
+/// Something that floats over the plan.
+class PlanPopover extends StatelessWidget {
+  const PlanPopover({super.key, required this.child, this.outline});
+
+  final Widget child;
+  final Color? outline;
+
+  @override
+  Widget build(BuildContext context) {
+    final metrics = NotedMetrics.of(context), colors = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border.all(color: outline ?? colors.outline),
+        borderRadius: metrics.borderLg,
+        boxShadow: metrics.shadowPopover,
+      ),
+      child: Material(type: MaterialType.transparency, child: child),
+    );
   }
 }
 
@@ -133,14 +160,9 @@ class PlanNoticeCard extends StatelessWidget {
         padding: EdgeInsets.all(metrics.space2),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 480),
-          child: Material(
+          child: PlanPopover(
             key: planNoticeKey,
-            elevation: 3,
-            color: colors.surface,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
-              side: BorderSide(color: notice.isProblem ? colors.error : colors.outlineVariant),
-            ),
+            outline: notice.isProblem ? colors.error : null,
             child: Padding(
               padding: EdgeInsets.only(left: metrics.space3),
               child: Row(

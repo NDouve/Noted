@@ -61,6 +61,12 @@ final class PlanViewport {
     return Rect.fromLTRB(a.x, a.y, b.x, b.y);
   }
 
+  /// Where the rectangle [bounds] of the plan is on the screen.
+  Rect screenRect(Rect bounds) => Rect.fromPoints(
+    toScreen(PlanPoint(bounds.left, bounds.top)),
+    toScreen(PlanPoint(bounds.right, bounds.bottom)),
+  );
+
   /// The view with the plan moved by [delta] on the screen.
   PlanViewport pannedBy(Offset delta) =>
       _at(PlanPoint(center.x - delta.dx / scale, center.y + delta.dy / scale), scale);

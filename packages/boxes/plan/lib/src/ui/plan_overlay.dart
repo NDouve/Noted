@@ -4,6 +4,7 @@
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show Listenable;
 import 'package:flutter/rendering.dart';
 
 import '../../plan_model.dart';
@@ -22,7 +23,7 @@ import 'plan_viewport.dart';
 /// Paints what follows the pointer over the plan: the item under it, the
 /// handles, and the preview. The plan itself isn't painted for a move.
 final class PlanOverlayPainter extends CustomPainter {
-  PlanOverlayPainter(this.plan, this.frame, this.texts) : super(repaint: plan.input);
+  PlanOverlayPainter(this.plan, this.frame, this.texts) : super(repaint: Listenable.merge([plan.input, plan]));
 
   /// How many were painted, for the tests that count work.
   static int paints = 0;
@@ -47,6 +48,16 @@ final class PlanOverlayPainter extends CustomPainter {
     if (preview is! DragPreview && preview is! MarqueePreview) {
       if (input.hovered case final shape? when !frame.marks.isSelected(shape)) _hover(canvas, shape);
       _handles(canvas);
+    }
+    switch (input.refused) {
+      case final OpeningPreview refused:
+        _opening(canvas, refused, isRefused: true);
+        // The notice says why it doesn't fit, here or a little beside it.
+        if (preview is OpeningPreview && preview.refusal != null) return canvas.restore();
+      case final LinePreview refused:
+        _lineOf(canvas, refused);
+      default:
+        break;
     }
     if (preview != null) _preview(canvas, size, preview);
     canvas.restore();
@@ -113,13 +124,13 @@ final class PlanOverlayPainter extends CustomPainter {
         ..line(turn.dy > box.bottom ? box.bottomCenter : box.topCenter, turn, PlanPen(_look.accent, 1))
         ..paint(canvas);
     }
-    final size = plan.isTouch ? 16.0 : 10.0;
+    final size = plan.isTouch ? 16.0 : 10.0, radius = plan.input.turnRadius;
     handles.forEach((handle, at) {
       final fill = Paint()..color = _look.background, line = _stroke(_look.accent, 2);
       if (handle == PlanHandle.turn) {
         canvas
-          ..drawCircle(at, size / 2 + 1, fill)
-          ..drawCircle(at, size / 2 + 1, line);
+          ..drawCircle(at, radius, fill)
+          ..drawCircle(at, radius, line);
       } else {
         final box = Rect.fromCenter(center: at, width: size, height: size);
         canvas
@@ -140,15 +151,16 @@ final class PlanOverlayPainter extends CustomPainter {
         final typed = plan.input.typed;
         final end = to?.point ?? from, length = from.distanceTo(end);
         final angle = angleLabel(normalizeAngle(degreesOf(from, end)));
-        final words = typed == null
-            ? [if (length > 0) '${labels.length(length)} · $angle', if (to != null) ?snapName(to.kind)]
-            : [
-                _typed('Length', typed.length, labels.length(length), isOpen: !typed.isAngle),
-                _typed('Angle', typed.angle, angle, isOpen: typed.isAngle),
-              ];
-        _bubble(canvas, size, _view.toScreen(end), words, isProblem: preview.isRefused);
+        if (typed != null) {
+          _fields(canvas, size, _view.toScreen(end), typed, labels.length(length), angle, isProblem: preview.isRefused);
+          return;
+        }
+        _bubble(canvas, size, _view.toScreen(end), [
+          if (length > 0) '${labels.length(length)} · $angle',
+          if (to != null) ?snapName(to.kind),
+        ], isProblem: preview.isRefused);
       case OpeningPreview():
-        _opening(canvas, preview);
+        _opening(canvas, preview, isRefused: preview.refusal != null);
         _bubble(canvas, size, _view.toScreen(preview.wall.pointAt(preview.offset + preview.kind.width / 2)), [
           if (preview.isPending)
             'Tap again to place'
@@ -187,20 +199,21 @@ final class PlanOverlayPainter extends CustomPainter {
     }
   }
 
-  /// What is typed, with a caret; [now] while nothing is.
-  static String _typed(String name, String text, String now, {required bool isOpen}) =>
-      '$name: ${text.isEmpty && !isOpen ? now : text}${isOpen ? '|' : ''}';
-
   void _lineOf(Canvas canvas, LinePreview preview) {
     final from = _view.toScreen(preview.from), to = preview.to;
     if (to != null) {
       final end = _view.toScreen(to.point);
-      final pen = preview.isRefused
-          ? PlanPen(_look.error, 2.5, PlanPattern.problem)
-          : PlanPen(_look.accent, preview.isMeasure ? 2 : frame.wallWidth);
-      PlanStrokes(Offset.zero & _view.size)
-        ..line(from, end, pen)
-        ..paint(canvas);
+      if (preview.isMeasure || preview.isRefused) {
+        PlanStrokes(Offset.zero & _view.size)
+          ..line(
+            from,
+            end,
+            preview.isRefused ? PlanPen(_look.error, 2.5, PlanPattern.problem) : PlanPen(_look.accent, 2),
+          )
+          ..paint(canvas);
+      } else {
+        _hollowWall(canvas, from, end);
+      }
     }
     canvas
       ..drawCircle(from, 5, Paint()..color = _look.background)
@@ -208,13 +221,24 @@ final class PlanOverlayPainter extends CustomPainter {
     if (to != null) _spot(canvas, to);
   }
 
-  void _opening(Canvas canvas, OpeningPreview preview) {
-    final color = preview.refusal == null ? _look.accent : _look.error;
-    final pen = PlanPen(
-      color,
-      preview.refusal == null ? 3 : 2.5,
-      preview.refusal == null ? PlanPattern.solid : PlanPattern.problem,
-    );
+  /// A wall that isn't there yet: its two sides, and no more than a tint of the
+  /// accent between them.
+  void _hollowWall(Canvas canvas, Offset from, Offset to) {
+    final part = clipSegment(from, to, (Offset.zero & _view.size).inflate(50));
+    if (part == null || from == to) return;
+    final a = Offset.lerp(from, to, part.$1)!, b = Offset.lerp(from, to, part.$2)!;
+    if (a == b) return;
+    final along = b - a;
+    final across = Offset(-along.dy, along.dx) / along.distance * (math.max(6, frame.wallWidth) / 2);
+    final sides = Path()..addPolygon([a - across, b - across, b + across, a + across], true);
+    canvas
+      ..drawPath(sides, Paint()..color = _look.accent.withValues(alpha: 0.15))
+      ..drawPath(sides, _stroke(_look.accent, _line));
+  }
+
+  void _opening(Canvas canvas, OpeningPreview preview, {required bool isRefused}) {
+    final color = isRefused ? _look.error : _look.accent;
+    final pen = PlanPen(color, isRefused ? 2.5 : 3, isRefused ? PlanPattern.problem : PlanPattern.solid);
     final near = _view.toScreen(preview.near), far = _view.toScreen(preview.far), length = (far - near).distance;
     if (length == 0) return;
     final across = Offset(near.dy - far.dy, far.dx - near.dx) / length * (frame.wallWidth / 2 + 3);
@@ -336,6 +360,73 @@ final class PlanOverlayPainter extends CustomPainter {
       lines.map((line) => line.width).reduce(math.max) + 2 * padding,
       lines.fold(0.0, (sum, line) => sum + line.height) + padding,
     );
+    final place = _beside(at, box, size), color = isProblem ? _look.error : _look.accent;
+    _card(canvas, place & box, color);
+    var y = place.dy + padding / 2;
+    for (final line in lines) {
+      line.paint(canvas, Offset(place.dx + padding, y));
+      y += line.height;
+    }
+  }
+
+  void _card(Canvas canvas, Rect rect, Color color) {
+    final card = RRect.fromRectAndRadius(rect, const Radius.circular(4));
+    canvas
+      ..drawRRect(card, Paint()..color = _look.background)
+      ..drawRRect(card, _stroke(color, 1));
+  }
+
+  /// The length and the angle that are typed: a field each, the open one with a
+  /// caret.
+  void _fields(
+    Canvas canvas,
+    Size size,
+    Offset at,
+    PlanTyped typed,
+    String length,
+    String angle, {
+    required bool isProblem,
+  }) {
+    TextPainter text(String words, [PlanTone tone = PlanTone.normal]) =>
+        texts.of(_look, PlanTextKind.measure, tone, words);
+    final rows = [
+      for (final (name, typed, now, unit, isOpen) in [
+        ('Length', typed.length, length, typedLengthUnit(typed.length, plan.data), !typed.isAngle),
+        ('Angle', typed.angle, angle, typed.angle.contains('°') ? '' : '°', typed.isAngle),
+      ])
+        (
+          name: text(name, PlanTone.muted),
+          value: text(typed.isEmpty && !isOpen ? now : typed),
+          // The angle's sign is part of a number.
+          unit: typed.isEmpty && !isOpen || unit.isEmpty ? null : text(unit, PlanTone.muted),
+          isOpen: isOpen,
+        ),
+    ];
+    const padding = 6.0, inner = 6.0, caret = 3.0;
+    final names = rows.map((row) => row.name.width).reduce(math.max) + padding;
+    final values = rows
+        .map((row) => row.value.width + caret + (row.unit == null ? 0 : row.unit!.width + 2) + 2 * inner)
+        .fold(72.0, math.max);
+    final high = rows.first.name.height + 6;
+    final box = Size(names + values + 2 * padding, rows.length * (high + 4) - 4 + 2 * padding);
+    final place = _beside(at, box, size);
+    _card(canvas, place & box, isProblem ? _look.error : _look.accent);
+    for (final (i, row) in rows.indexed) {
+      final top = place.dy + padding + i * (high + 4), left = place.dx + padding + names;
+      row.name.paint(canvas, Offset(place.dx + padding, top + 3));
+      canvas.drawRRect(
+        RRect.fromLTRBR(left, top, left + values, top + high, const Radius.circular(3)),
+        row.isOpen ? _stroke(isProblem ? _look.error : _look.accent, _line) : _stroke(_look.muted, 1),
+      );
+      row.value.paint(canvas, Offset(left + inner, top + 3));
+      final end = left + inner + row.value.width + 1;
+      if (row.isOpen) canvas.drawLine(Offset(end, top + 4), Offset(end, top + high - 4), _stroke(_look.text, 1));
+      row.unit?.paint(canvas, Offset(end + caret, top + 3));
+    }
+  }
+
+  /// Where a card of the size [box] goes for the point [at].
+  Offset _beside(Offset at, Size box, Size size) {
     final wanted = plan.input.aim == PlanAim.coarse
         ? at + Offset(-box.width / 2, -box.height - 48)
         : at + const Offset(16, 16);
@@ -346,18 +437,17 @@ final class PlanOverlayPainter extends CustomPainter {
     if (top < 4) top = at.dy + 24;
     left = left.clamp(4.0, math.max(4.0, size.width - box.width - 4));
     top = top.clamp(4.0, math.max(4.0, size.height - box.height - 4));
-    final rect = RRect.fromRectAndRadius(Offset(left, top) & box, const Radius.circular(4));
-    canvas
-      ..drawRRect(rect, Paint()..color = _look.background)
-      ..drawRRect(rect, _stroke(isProblem ? _look.error : _look.accent, 1));
-    var y = top + padding / 2;
-    for (final line in lines) {
-      line.paint(canvas, Offset(left + padding, y));
-      y += line.height;
-    }
+    return Offset(left, top);
   }
 
   @override
   bool shouldRepaint(PlanOverlayPainter oldDelegate) =>
       !identical(oldDelegate.plan, plan) || !identical(oldDelegate.frame, frame);
+}
+
+/// The unit a typed length is taken in when it has none of its own, for a plan
+/// that shows units; empty when one is typed.
+String typedLengthUnit(String typed, PlanData data) {
+  if (!data.scaled || RegExp('[a-zA-Z\'"\u2018-\u201d\u2032\u2033]').hasMatch(typed)) return '';
+  return data.units == PlanUnits.metric ? 'm' : 'ft';
 }

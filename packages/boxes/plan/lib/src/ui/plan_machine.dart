@@ -255,8 +255,30 @@ final class PlanMachine extends ChangeNotifier {
     }
   }
 
+  // A line, a door or a window that was refused, and what the user was told.
+  PlanPreview? _refused;
+  PlanNotice? _refusedWith;
+  PlanScene? _refusedIn;
+
+  /// What was refused, for as long as the notice says why and the plan is as it
+  /// was.
+  PlanPreview? get refused =>
+      _refusedWith != null && identical(plan.notice, _refusedWith) && identical(plan.scene, _refusedIn)
+      ? _refused
+      : null;
+
+  void _showRefused(PlanPreview what) {
+    if (plan.notice case final notice? when notice.isProblem) {
+      _refused = what;
+      _refusedWith = notice;
+      _refusedIn = plan.scene;
+    }
+  }
+
   /// Drops everything that is under way.
   void reset() {
+    _refused = null;
+    _refusedWith = null;
     _press = null;
     _drag = null;
     _anchor = null;
@@ -754,6 +776,7 @@ final class PlanMachine extends ChangeNotifier {
       if (_chainWalls > 2 && to.distanceTo(start) <= joinDistance) _endLine();
     } else if (_anchor != null) {
       _isRefused = true;
+      _showRefused(LinePreview(anchor, entry.snap, isMeasure: false, isRefused: true));
     }
     notifyListeners();
   }
@@ -916,7 +939,11 @@ final class PlanMachine extends ChangeNotifier {
       }
       return;
     }
-    if (plan.addOpening(opening.kind, opening.wall.id, opening.offset)) _opening = null;
+    if (plan.addOpening(opening.kind, opening.wall.id, opening.offset)) {
+      _opening = null;
+    } else {
+      _showRefused(opening);
+    }
     notifyListeners();
   }
 
@@ -942,13 +969,26 @@ final class PlanMachine extends ChangeNotifier {
     }
     final bounds = plan.selectionBounds;
     if (bounds == null || bounds.width == 0 && bounds.height == 0) return const {};
-    final box = plan.frame.screenRect(bounds), gap = plan.isTouch ? 44.0 : 28.0;
+    final box = view.screenRect(bounds), gap = plan.isTouch ? 44.0 : 28.0;
     final above = box.top - gap, below = box.bottom + gap;
     // Below it when there is no room above.
     return {
       PlanHandle.turn: Offset(box.center.dx, above < 12 && below < view.size.height - 12 ? below : math.max(12, above)),
     };
   }
+
+  /// What the handle that turns the selection covers, with its stem.
+  List<Rect> get turnArea {
+    final turn = handles()[PlanHandle.turn];
+    if (turn == null) return const [];
+    final box = plan.view.viewport.screenRect(plan.selectionBounds!);
+    return [
+      Rect.fromCircle(center: turn, radius: turnRadius + 3),
+      Rect.fromPoints(turn, turn.dy > box.bottom ? box.bottomCenter : box.topCenter).inflate(3),
+    ];
+  }
+
+  double get turnRadius => plan.isTouch ? 9 : 6;
 
   PlanHandle? _handleAt(Offset at, PlanAim aim) {
     final handles = this.handles();

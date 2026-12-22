@@ -114,6 +114,7 @@ final class PlanFrame {
     required this.marks,
     required this.look,
     required PlanTexts texts,
+    this.keptClear = const [],
   }) {
     final area = viewport.planRect((Offset.zero & viewport.size).inflate(_reach));
     if (!viewport.size.isEmpty) {
@@ -141,6 +142,9 @@ final class PlanFrame {
   final PlanViewport viewport;
   final PlanMarks marks;
   final PlanLook look;
+
+  /// Where no label is: under what is drawn over the plan.
+  final List<Rect> keptClear;
 
   final List<int> _entries = [];
 
@@ -189,10 +193,7 @@ final class PlanFrame {
     };
   }
 
-  Rect screenRect(Rect bounds) => Rect.fromPoints(
-    viewport.toScreen(PlanPoint(bounds.left, bounds.top)),
-    viewport.toScreen(PlanPoint(bounds.right, bounds.bottom)),
-  );
+  Rect screenRect(Rect bounds) => viewport.screenRect(bounds);
 }
 
 /// Entries by the squares of the screen they touch.
@@ -306,6 +307,9 @@ final class _Labels {
   }
 
   void place() {
+    for (final rect in frame.keptClear) {
+      _taken.add(rect, rect);
+    }
     final wanted = <(PlanShape, bool, int)>[];
     for (final shape in frame.shapes) {
       if (_order(shape) case final order?) {
@@ -426,7 +430,8 @@ final class _Labels {
       if (_isFree(rect, shape)) return at(rect);
     }
     if (!isSelected || places.isEmpty) return null;
-    return at(_pushedIn(Rect.fromCenter(center: places.first, width: size.width, height: size.height)));
+    final rect = _pushedIn(Rect.fromCenter(center: places.first, width: size.width, height: size.height));
+    return frame.keptClear.any(rect.overlaps) ? null : at(rect);
   }
 
   /// Puts a warning sign at [shape], where the least is covered.

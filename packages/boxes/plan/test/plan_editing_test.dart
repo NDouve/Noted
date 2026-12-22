@@ -443,6 +443,44 @@ void main() {
       expect(w.plan.tool, PlanTool.select);
     });
 
+    testWidgets('Escape and Tab are the input method\'s while it composes', (t) async {
+      final w = await _open(t);
+      for (final edit in [
+        () => w.plan.select(['chair']),
+        () => w.plan.select(['w']),
+      ]) {
+        edit();
+        w.plan.editSelection();
+        await w.settle();
+        t.testTextInput.updateEditingValue(
+          const TextEditingValue(
+            text: 'kana',
+            selection: TextSelection.collapsed(offset: 4),
+            composing: TextRange(start: 0, end: 4),
+          ),
+        );
+        await w.settle();
+        final text = w.plan.text;
+        for (final key in [LogicalKeyboardKey.escape, LogicalKeyboardKey.tab]) {
+          expect(await t.sendKeyEvent(key), isFalse, reason: 'the platform gets it');
+          await w.settle();
+          expect(w.plan.text, same(text));
+          expect(text!.controller.text, 'kana');
+          expect(w.c.focusViewId, w.id);
+        }
+        expect(w.saved, furnished);
+        t.testTextInput.updateEditingValue(
+          const TextEditingValue(
+            text: 'kana',
+            selection: TextSelection.collapsed(offset: 4),
+            composing: TextRange.collapsed(4),
+          ),
+        );
+        await w.key(LogicalKeyboardKey.escape);
+        expect(w.plan.text, isNull);
+      }
+    });
+
     testWidgets('a pasted text is one line of what the plan can hold', (t) async {
       final w = await _open(t);
       w.plan

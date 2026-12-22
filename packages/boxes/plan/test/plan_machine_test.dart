@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_box_plan/src/ui/plan_hits.dart';
 import 'package:noted_box_plan/src/ui/plan_index.dart';
+import 'package:noted_box_plan/src/ui/plan_overlay.dart' show typedLengthUnit;
 import 'package:noted_core/noted_core.dart' show BoxRecord, BoxSeal;
 
 import 'plan_rig.dart';
@@ -980,6 +981,117 @@ void main() {
       final other = rigOf(',"image":{"at":[0,0],"metersPerPixel":1e999}');
       expect(other.data.hasUnwritableField, isTrue);
       expect(other.plan.notice, isNull);
+    });
+  });
+
+  group('what a button does', () {
+    test('a door changes its hinge and its swing', () {
+      final rig = PlanRig(furnished)..plan.select(['d']);
+      PlanOpening door() => rig.saved['d']! as PlanOpening;
+      final before = door();
+      expect(rig.plan.flipHinge(), isTrue);
+      expect((door().hinge, door().swing), (WallEnd.b, before.swing));
+      expect(rig.plan.flipSwing(), isTrue);
+      expect((door().hinge, door().swing), (WallEnd.b, before.swing!.other));
+      expect((door().offset, door().width), (before.offset, before.width));
+      expect(rig.plan.selection.selected, {'d'});
+      expect(rig.undoAll(), 2);
+      rig.plan.select(['s']);
+      expect((rig.plan.flipHinge(), rig.plan.flipSwing()), (false, false), reason: 'no door');
+    });
+
+    test('units, labels and the scale', () {
+      final rig = PlanRig(furnished);
+      expect(rig.plan.setUnits(PlanUnits.imperial), isTrue);
+      expect(rig.saved.units, PlanUnits.imperial);
+      expect(rig.plan.setUnits(PlanUnits.imperial), isFalse, reason: 'nothing changes');
+      expect(rig.plan.setDisplay(decimals: 1), isTrue);
+      expect(rig.saved.labels.decimals, 1);
+      expect(rig.plan.setDisplay(feetInches: true), isTrue);
+      expect((rig.saved.labels.decimals, rig.saved.labels.feetInches), (1, true));
+      expect(rig.plan.setDisplay(decimals: 9), isFalse);
+      expect(rig.plan.notice!.text, 'Labels have 0 to 4 decimals.');
+      expect(rig.saved.scaled, isFalse);
+      expect(rig.plan.acceptScale(), isTrue);
+      expect(rig.saved.scaled, isTrue);
+      expect((rig.saved['s']! as PlanWall).length, 4, reason: 'its meters are real ones now');
+      expect(rig.undoAll(), 4);
+    });
+  });
+
+  group('previews', () {
+    test('a refused door shows for as long as the notice does', () {
+      for (final kind in [PointerDeviceKind.mouse, _touch]) {
+        final rig = PlanRig(furnished)
+          ..plan.setTool(PlanTool.door)
+          ..click(2, 1, kind: kind);
+        expect((rig.input.refused! as OpeningPreview).refusal, PlanRefusalReason.openingsOverlap);
+        rig.plan.closeNotice();
+        expect(rig.input.refused, isNull);
+        rig.click(2, 1, kind: kind);
+        expect(rig.input.refused, isNotNull);
+        rig.plan.setUnits(PlanUnits.imperial);
+        expect(rig.input.refused, isNull, reason: 'it was about the plan before');
+        rig
+          ..click(2, 1, kind: kind)
+          ..plan.setTool(PlanTool.select);
+        expect(rig.input.refused, isNull);
+      }
+    });
+
+    test('a refused wall shows for as long as the notice does', () {
+      final rig = PlanRig(furnished)
+        ..plan.setTool(PlanTool.wall)
+        ..tap(1, 1)
+        ..tap(5, 1);
+      final refused = rig.input.refused! as LinePreview;
+      expect((refused.from, refused.to!.point), (const PlanPoint(1, 1), const PlanPoint(5, 1)));
+      rig.tap(5, 3);
+      expect(rig.input.refused, isNull);
+    });
+
+    test('a typed length has one unit, and none on a plan without a scale', () {
+      final metric = planOf(more: {'scaled': true}), imperial = planOf(more: {'scaled': true, 'units': 'imperial'});
+      for (final typed in ['', '3', '2.5', '1/2']) {
+        expect((typedLengthUnit(typed, metric), typedLengthUnit(typed, imperial)), ('m', 'ft'));
+        expect(typedLengthUnit(typed, PlanData.empty()), '');
+      }
+      for (final typed in ['3 m', '30c', '5\'', '6"', '5\u2019', '6\u2033', '2 FT']) {
+        expect(typedLengthUnit(typed, metric), '', reason: typed);
+      }
+    });
+
+    test('no label is under the handle that turns a selection', () {
+      final data = planOf(
+        walls: rectangle(1, 1, 6, 4),
+        rooms: [
+          room('r', 'Living room', ['s', 'e', 'n', 'w']),
+        ],
+        symbols: [
+          {...symbol('t', 'table', 'furniture', 4, 2.2), 'label': 'Table'},
+          {...symbol('u', 'table', 'furniture', 4, 2.98), 'label': 'Lamp'},
+        ],
+      );
+      for (final isTouch in [false, true]) {
+        final rig = PlanRig(data);
+        rig.plan.isTouch = isTouch;
+        for (final ids in [
+          ['t'],
+          ['t', 'u'],
+          ['u'],
+        ]) {
+          rig.plan.select(ids);
+          final area = rig.input.turnArea;
+          expect(area, hasLength(2));
+          expect(area.first.contains(rig.input.handles()[PlanHandle.turn]!), isTrue);
+          for (final label in rig.plan.frame.labels) {
+            expect(area.any(label.rect.overlaps), isFalse, reason: '$ids ${label.shape.id} $isTouch');
+          }
+        }
+        rig.plan.clearSelection();
+        expect(rig.input.turnArea, isEmpty);
+        expect(rig.plan.frame.labels.map((label) => label.shape.id), containsAll(['r', 't', 'u']));
+      }
     });
   });
 
