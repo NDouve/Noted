@@ -53,6 +53,7 @@ import 'src/title_bar.dart';
 import 'src/tracker_proposals.dart';
 import 'src/webdav_sync.dart';
 import 'src/window_channel.dart';
+import 'src/working_copies.dart';
 
 /// The box modules compiled into this build (0034, stage 1).
 ///
@@ -437,6 +438,7 @@ Notebook buildAppNotebook({
     disallowedBoxTypes: (id) => notebook.disallowedBoxTypesFor(id),
     settings: settings,
   );
+  final copiesFolder = defaultWorkingCopiesDirectory();
   return notebook = Notebook(
     PageStore(pagesDirectory ?? defaultPagesDirectory()),
     buildModules(
@@ -456,6 +458,7 @@ Notebook buildAppNotebook({
     cacheDirectory: defaultCacheDirectory(),
     attachmentPicker: pickAttachments,
     attachmentOpener: openWithDefaultApp,
+    workingCopies: copiesFolder == null ? null : WorkingCopies(copiesFolder),
     recoveryLock: recoveryLock,
     folderLocks: locks,
     icloud: icloud,

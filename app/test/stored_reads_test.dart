@@ -62,6 +62,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/webdav_sync.dart::WebDavSync._scan::readAsString': (count: 1, reason: _appState),
   'packages/noted_sync/lib/src/journal.dart::JournalStore.load::readAsString': (count: 1, reason: _appState),
   'packages/noted_sync/lib/src/journal.dart::BlobStore.put::copy': (count: 1, reason: _appState),
+  'app/lib/src/working_copies.dart::WorkingCopies._nameOf::readAsString': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._listNow::readAsString': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._holderStillHolds::readAsStringSync': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._entryStillHasText::readAsStringSync': (count: 1, reason: _appState),
@@ -95,9 +96,7 @@ const Map<String, _Allowed> _allowed = {
 
   // Local cache.
   'packages/boxes/attachments/lib/src/image_module.dart::loadDisplayCopyChecked::readAsBytes': (count: 1, reason: _cache),
-  // The temporary copy an embedded file is opened from, in the system temp folder:
-  // an earlier open wrote it, and this one hashes it again before reusing it.
-  'app/lib/src/page_attachments.dart::PageAttachments.open::openRead': (count: 1, reason: _cache),
+
 
   // Deliberate hydration (a Windows placeholder; Apple returns before it).
   'app/lib/src/notebook.dart::Notebook._hydrate::openRead': (count: 1, reason: _hydrate),
@@ -145,6 +144,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.appendLog::open': (count: 1, reason: _writeOnly),
   'app/lib/src/attachment_copy.dart::_streamCopy::open': (count: 1, reason: _writeOnly),
   'app/lib/src/attachment_copy.dart::_createExclusive::open': (count: 1, reason: _writeOnly),
+  'app/lib/src/working_copies.dart::WorkingCopies.create::open': (count: 1, reason: _writeOnly),
 
   // Not a file.
   'app/lib/src/encrypted_access_service.dart::EncryptedAccessService.secureCopy::copy': (count: 1, reason: _notFile),

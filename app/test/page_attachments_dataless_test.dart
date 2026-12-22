@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/page_attachments.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
+import 'support/working_copies.dart';
 import 'package:noted/src/attachment_copy.dart' show attachmentBeforeCreateHook;
 import 'package:noted_core/src/storage/dataless.dart'
     show debugDatalessAbi, debugDatalessPaths, debugMarkDataless, debugResetDataless;
@@ -43,6 +44,7 @@ void main() {
       cacheDirectory: Directory('${root.path}/cache'),
       onNotice: notices.add,
       opener: (f) async => opened.add(f),
+      workingCopies: testCopies(root),
       watch: false,
     );
     addTearDown(() {
@@ -118,6 +120,7 @@ void main() {
       recoveryDirectory: recovery,
       onNotice: notices.add,
       opener: (f) async => opened.add(f),
+      workingCopies: testCopies(root),
       watch: false,
       requestDownload: ask,
       clock: () => clock,

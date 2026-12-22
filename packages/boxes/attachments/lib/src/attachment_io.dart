@@ -39,7 +39,7 @@ bool isContentHash(String hash) => RegExp(r'^[0-9a-f]{64}$').hasMatch(hash);
 
 /// Whether [ref]'s folder file is named by another hash than the box
 /// records: the file is then not the one the box means, whatever it holds.
-bool _namedByOtherHash(AttachmentRef ref) {
+bool namedByOtherHash(AttachmentRef ref) {
   final m = _hashFileName.firstMatch(ref.file ?? '');
   return m != null && m.group(1) != ref.hash;
 }
@@ -66,7 +66,7 @@ Future<AttachmentRead> readAttachment(AttachmentRef ref, AttachmentStore? store)
   if (file == null || store == null) return syncing;
   // Not a name this app writes: a missing file, never looked for.
   if (!isAttachmentFileName(file)) return syncing;
-  if (_namedByOtherHash(ref)) {
+  if (namedByOtherHash(ref)) {
     store.notify(_otherFileNotice(ref));
     return damaged;
   }
@@ -85,18 +85,22 @@ Future<AttachmentRead> readAttachment(AttachmentRef ref, AttachmentStore? store)
 }
 
 /// The same check as [readAttachment] without keeping the bytes, before a
-/// file is handed to another program.
-Future<AttachmentState> verifyAttachment(AttachmentRef ref, AttachmentStore? store) async {
+/// file is handed to another program. [notify] is told instead of the user.
+Future<AttachmentState> verifyAttachment(
+  AttachmentRef ref,
+  AttachmentStore? store, {
+  void Function(String message)? notify,
+}) async {
   final file = ref.file;
   if (ref.isEmbedded ||
       file == null ||
       store is! VerifyingAttachmentStore ||
       !isAttachmentFileName(file) ||
-      _namedByOtherHash(ref)) {
+      namedByOtherHash(ref)) {
     return (await readAttachment(ref, store)).state;
   }
   final v = await store.verify(file, size: ref.size);
-  if (v.state == AttachmentState.damaged || _keptAside(v)) store.notify(_folderDamagedNotice(ref, v));
+  if (v.state == AttachmentState.damaged || _keptAside(v)) (notify ?? store.notify)(_folderDamagedNotice(ref, v));
   return v.state;
 }
 

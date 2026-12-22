@@ -6,6 +6,7 @@
 // folder only if it is a name the app writes (0098). Anything else is a
 // missing file: not read, hashed, opened or set aside, wherever it points.
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -13,6 +14,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/page_attachments.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
+
+import 'support/working_copies.dart';
 
 void main() {
   temporaryNameTests();
@@ -45,6 +48,7 @@ void main() {
       cacheDirectory: Directory('${root.path}/cache'),
       recoveryDirectory: recovery,
       opener: (f) async => opened.add(f),
+      workingCopies: testCopies(root),
       watch: false,
     );
     addTearDown(() {
@@ -99,7 +103,8 @@ void main() {
     expect(await store.read(name), secret);
     expect((await store.readVerified(name, size: secret.length)).state, AttachmentState.ok);
     await store.open('Plan', fileName: name);
-    expect(opened.single.path, endsWith(name));
+    expect(opened.single.path, endsWith('Plan'));
+    expect(opened.single.readAsBytesSync(), secret);
 
     final other = '${contentHash(Uint8List(3))}.bin';
     File('${recovery.path}/p.assets/$other').writeAsBytesSync(Uint8List(3));
@@ -120,6 +125,18 @@ void temporaryNameTests() {
     test('keeps an ordinary name and replaces path characters', () {
       expect(safeOpenFileName('Plan.pdf'), 'Plan.pdf');
       expect(safeOpenFileName(r'a/b\c:d.txt'), 'a_b_c_d.txt');
+    });
+
+    test('replaces control characters and those that reorder the text', () {
+      expect(safeOpenFileName('a\nb\u202Egpj.exe'), 'a_b_gpj.exe');
+    });
+
+    test('shortens a long name before its extension, in whole characters', () {
+      final long = safeOpenFileName('${'n' * 300}.pdf');
+      expect(long, '${'n' * 86}.pdf');
+      final emoji = safeOpenFileName('${'\u{1F600}' * 100}.pdf');
+      expect(emoji, endsWith('\u{1F600}.pdf'));
+      expect(utf8.encode(emoji).length, lessThanOrEqualTo(200));
     });
 
     test('a dot name, a device name, or a trailing dot or space falls back', () {

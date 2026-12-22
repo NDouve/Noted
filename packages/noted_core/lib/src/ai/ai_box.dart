@@ -167,6 +167,31 @@ final class AiWrite {
   final AiWriteMode mode;
 }
 
+/// Why [applyAiWrite] would lose data: the `document` isn't an object or its
+/// `children` isn't a list ([unrecognizedDocumentShape]), and [write] appends
+/// or replaces only the AI's text, so the existing content would be dropped.
+/// Null when the write is fine (an absent shape, or a replace-all, which
+/// replaces by request). Callers
+/// refuse the write with this, keeping the stored record as it is.
+String? aiWriteRefusal(Map<String, Object?> boxJson, AiWrite write) {
+  if (write.mode == AiWriteMode.replace) return null;
+  return unrecognizedDocumentShape(boxJson);
+}
+
+/// Why an append to the note data [data] (`{"document": {...}}`) would lose
+/// content: a `document` that is there (not null) but isn't an object, or a
+/// document whose `children` is there but isn't a list. Null when the shape is
+/// known: an absent or null `document`, a document without `children`, or a
+/// list. Shared by every append that builds on existing blocks.
+String? unrecognizedDocumentShape(Map<String, Object?> data) {
+  const why = 'The box\'s content has a shape this write does not recognize; it was left unchanged.';
+  final doc = data['document'];
+  if (doc == null) return null;
+  if (doc is! Map) return why;
+  if (doc.containsKey('children') && doc['children'] is! List) return why;
+  return null;
+}
+
 /// An AI box's stored data after [write]: [boxJson] (`{"document": {...}}`
 /// plus the owner and any other key) with [write]'s markdown added as note
 /// blocks, each marked as AI-written (see [markAiWritten]). Neither [boxJson]
@@ -184,6 +209,8 @@ final class AiWrite {
 /// A box left with no block gets one empty paragraph. Used by the AI box's
 /// codec and by the MCP server's closed-app write, so both write the same.
 Map<String, Object?> applyAiWrite(Map<String, Object?> boxJson, AiWrite write) {
+  final refusal = aiWriteRefusal(boxJson, write);
+  if (refusal != null) throw FormatException(refusal);
   final written = [
     for (final b in markdownToNoteBlocks(write.content)) markAiWritten(b),
   ];

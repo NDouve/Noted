@@ -228,3 +228,75 @@ class PageFolderFakeStore extends FakeStore implements PageFolderAttachmentStore
   Future<VerifiedAttachment> verifyInPageFolder(String fileName, {required int size}) =>
       verify(fileName, size: size);
 }
+
+/// A [PageFolderFakeStore] whose working copies are in memory: [plantEdit]
+/// stands in for another app that saved.
+class WorkingCopyFakeStore extends PageFolderFakeStore implements WorkingCopyStore {
+  WorkingCopyFakeStore({super.storage, super.cache});
+
+  /// What a look finds, by box and attachment.
+  final Map<(String, String), List<CopyEdit>> found = {};
+
+  /// The bytes of each planted edit.
+  final Map<String, Uint8List> copyBytes = {};
+  final List<CopySource> openedCopies = [];
+
+  /// How many looks and reads there were.
+  int looks = 0, snapshots = 0;
+
+  /// Runs in a [snapshot] before its bytes are returned.
+  void Function()? duringSnapshot;
+
+  /// Thrown by every look while set.
+  FileSystemException? failLook;
+
+  /// Runs in [putInPageFolder] and [put] once the file is stored.
+  void Function()? duringPut;
+
+  @override
+  Future<StoredAttachment> put(Uint8List bytes, {required String extension, AttachmentStorage? storage}) async {
+    final stored = await super.put(bytes, extension: extension, storage: storage);
+    duringPut?.call();
+    return stored;
+  }
+
+  /// The stored file [fileName] goes away, or gets other bytes, and the store
+  /// says its files changed.
+  void lose(String fileName, {Uint8List? now}) {
+    now == null ? folder.remove(fileName) : folder[fileName] = now;
+    notifyListeners();
+  }
+
+  void plantEdit(String boxId, String hash, String id, Uint8List bytes, {String? name, DateTime? modified}) {
+    copyBytes[id] = bytes;
+    (found[(boxId, hash)] ??= []).add(
+      CopyEdit(
+        id: id,
+        name: name,
+        state: CopyState.edited,
+        length: bytes.length,
+        hash: contentHash(bytes),
+        modified: modified ?? DateTime(2026, 12, 21, 9, 30),
+      ),
+    );
+  }
+
+  @override
+  Future<void> openCopy(CopySource source) async => openedCopies.add(source);
+
+  @override
+  Future<List<CopyEdit>> copies(CopySource source) async {
+    looks++;
+    if (failLook case final e?) throw e;
+    return [...?found[(source.boxId, source.hash)]];
+  }
+
+  @override
+  Future<IncomingFile> snapshot(CopySource source, CopyEdit edit) async {
+    snapshots++;
+    final bytes = copyBytes[edit.id];
+    if (bytes == null) throw const FileSystemException('The copy changed');
+    duringSnapshot?.call();
+    return IncomingFile(edit.name ?? source.name, bytes);
+  }
+}

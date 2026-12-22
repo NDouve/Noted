@@ -19,11 +19,11 @@ void main() {
   final bytes = Uint8List.fromList(utf8.encode('payload'));
   final hash = contentHash(bytes);
 
-  Future<void> openFile(WidgetTester t, String name, {String? storedAs}) async {
+  Future<void> openFile(WidgetTester t, String name, {String? storedAs, bool workingCopies = false}) async {
     t.view.physicalSize = const Size(1200, 800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    store = FakeStore();
+    store = workingCopies ? WorkingCopyFakeStore() : FakeStore();
     final modules = ModuleRegistry()
       ..register(const ImageModule())
       ..register(const FileModule(), isDefault: true);
@@ -149,4 +149,16 @@ void main() {
       );
     },
   );
+
+  testWidgets('a working copy of a runnable file is made only after Open', (t) async {
+    await openFile(t, 'tool.jar', storedAs: '$hash.jar', workingCopies: true);
+    final copies = store as WorkingCopyFakeStore;
+    expect(find.byKey(const ValueKey('open-confirm-dialog')), findsOneWidget);
+    expect(copies.openedCopies, isEmpty);
+    await t.tap(find.byKey(const ValueKey('open-confirm-open')));
+    await t.pumpAndSettle();
+    final s = copies.openedCopies.single;
+    expect((s.boxId, s.name, s.hash, s.fileName), ('b', 'tool.jar', hash, '$hash.jar'));
+    expect(store.opened, isEmpty, reason: 'the stored file is never handed over');
+  });
 }

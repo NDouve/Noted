@@ -761,6 +761,35 @@ void main() {
       expect(readLog(data).single.result, 'not_writable');
     });
 
+    final para = {
+      'type': 'paragraph',
+      'data': {
+        'delta': [
+          {'insert': 'recover me'},
+        ],
+      },
+    };
+    for (final (shape, damaged) in <(String, Map<String, Object?>)>[
+      ('children is not a list', {'document': {'type': 'page', 'children': para}}),
+      ('document is not an object', {'document': [para]}),
+    ]) {
+    test('an append to a box whose $shape is refused and the file is unchanged (R-3)', () async {
+      writeStore(data, [writer()], allowClosed());
+      final path = aiOpenPath();
+      final p = readPage(File(path).readAsStringSync());
+      final b = p.node('aiA')! as BoxRecord;
+      File(path).writeAsStringSync(
+        writePage(p.replaceNode(b.withContent(data: RawJson.encode(damaged), dataVersion: 1, snapshotText: 'recover me', newRev: 'r-damaged'))),
+      );
+      final before = File(path).readAsStringSync();
+      final out = await toolbox().writeBox(boxId: 'aiA', code: token(idWriter), mode: 'append', content: 'must not land');
+      expect(out.isError, isTrue);
+      await expectNothingChanged(path, before);
+      expect(File(path).readAsStringSync(), contains('recover me'));
+      expect(readLog(data).single.result, 'not_writable');
+    });
+    }
+
     test('a page moved under a parent that disallows AI boxes between the load and the read is looked at again and refused', () async {
       writeStore(data, [writer()], allowClosed());
       final path = aiOpenPath();

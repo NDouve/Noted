@@ -303,3 +303,5 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0299 Active: Image alt text edits the version shown
 - 0300 Active: New binder on mobile skips folder names that recovery still holds
 - 0301 Active: CI merges one revision of main in every shard
+- 0302 Active: Attachments open in other apps from a working copy; edits come back as a new version
+- 0303 Active: Writes refuse a box of unrecognized shape; a conflict copy never counts as its own ancestor

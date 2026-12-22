@@ -18,6 +18,8 @@ import 'package:noted_box_attachments/noted_box_attachments.dart' show Attachmen
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/working_copies.dart';
+
 void main() {
   late Directory root;
   late Directory pages;
@@ -46,6 +48,7 @@ void main() {
       cacheDirectory: Directory('${root.path}/cache'),
       onNotice: notices.add,
       opener: (f) async => opened.add(f),
+      workingCopies: testCopies(root),
       watch: false,
     );
     addTearDown(() {
@@ -173,12 +176,14 @@ void main() {
       expect(asset(damagedName(name, badHash)).existsSync(), isTrue);
     });
 
-    test('a temporary copy of an embedded file left damaged is rewritten before opening', () async {
+    test('a working copy of an embedded file that changed is kept, and a new one opens', () async {
       await store.open('Report.pdf', bytes: good);
       final copy = opened.single;
       copy.writeAsBytesSync(bad);
       await store.open('Report.pdf', bytes: good);
+      expect(opened.last.path, isNot(copy.path));
       expect(opened.last.readAsBytesSync(), good);
+      expect(copy.readAsBytesSync(), bad);
     });
   });
 
@@ -481,6 +486,7 @@ void main() {
           recoveryDirectory: rec(),
           onNotice: notices.add,
           opener: (f) async => opened.add(f.path),
+          workingCopies: testCopies(root),
           watch: false,
         );
         addTearDown(() {
@@ -493,6 +499,15 @@ void main() {
         return s;
       }
 
+      // The other app got a file of its own with the good bytes, not [stored].
+      void expectWorkingCopy(File stored) {
+        expect(FileSystemEntity.identicalSync(opened.single, stored.path), isFalse);
+        expect(opened.single, endsWith('f.bin'));
+        expect(File(opened.single).readAsBytesSync(), good);
+        File(opened.single).writeAsBytesSync(bad);
+        expect(stored.readAsBytesSync(), good);
+      }
+
       test('an incomplete page-folder copy does not shadow the good recovery copy', () async {
         asset(name)
           ..createSync(recursive: true)
@@ -501,7 +516,7 @@ void main() {
           ..createSync(recursive: true)
           ..writeAsBytesSync(good);
         await withOpener().open('f.bin', fileName: name);
-        expect(FileSystemEntity.identicalSync(opened.single, recAsset(name).path), isTrue);
+        expectWorkingCopy(recAsset(name));
         expect(asset(name).lengthSync(), 50, reason: 'the incomplete copy is left alone');
       });
 
@@ -513,7 +528,7 @@ void main() {
           ..createSync(recursive: true)
           ..writeAsBytesSync(good);
         await withOpener().open('f.bin', fileName: name);
-        expect(FileSystemEntity.identicalSync(opened.single, asset(name).path), isTrue);
+        expectWorkingCopy(asset(name));
       });
 
       test('when both copies are bad nothing is opened and the user is told', () async {
@@ -538,7 +553,7 @@ void main() {
           ..createSync(recursive: true)
           ..writeAsBytesSync(good);
         await withOpener().open('f.bin', fileName: name);
-        expect(FileSystemEntity.identicalSync(opened.single, recAsset(name).path), isTrue);
+        expectWorkingCopy(recAsset(name));
       });
 
       test('a link at the page-folder name is skipped for the good recovery copy', () async {
@@ -554,8 +569,7 @@ void main() {
           return;
         }
         await withOpener().open('f.bin', fileName: name);
-        expect(FileSystemEntity.identicalSync(opened.single, recAsset(name).path), isTrue);
-        expect(opened.single, isNot(asset(name).path), reason: 'not through the link');
+        expectWorkingCopy(recAsset(name));
       });
 
       test('a copy that changes while it is read: the user is told to try again, not that it is damaged', () async {

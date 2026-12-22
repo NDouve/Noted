@@ -92,7 +92,8 @@ final class AiCodec extends BoxCodec<AiBoxData> {
   /// ([applyAiWrite], shared with the MCP server's closed-app write). The
   /// owner and every other key stay as they were.
   @override
-  AiBoxData? aiWrite(AiBoxData data, AiWrite write) => AiBoxData(applyAiWrite(data.json, write));
+  AiBoxData? aiWrite(AiBoxData data, AiWrite write) =>
+      aiWriteRefusal(data.json, write) != null ? null : AiBoxData(applyAiWrite(data.json, write));
 
   /// The note box's "only added on both sides" merge ([mergeNoteJson]) on the
   /// whole stored data, so the owner and every other key are three-way merged

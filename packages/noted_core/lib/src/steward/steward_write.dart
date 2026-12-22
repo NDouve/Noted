@@ -4,7 +4,7 @@
 
 import 'dart:convert';
 
-import '../ai/ai_box.dart' show aiBoxTypeId;
+import '../ai/ai_box.dart' show aiBoxTypeId, unrecognizedDocumentShape;
 import '../ai/ai_code_format.dart' show aiKeyHash;
 import '../ai/box_settings.dart';
 import '../format/flow/flow_data.dart';
@@ -174,6 +174,15 @@ bool _emptyParagraph(Object? block) {
   return true;
 }
 
+/// Why [applyStewardNoteWrite] would lose data: an append to a `document` that
+/// isn't an object, or whose `children` isn't a list ([unrecognizedDocumentShape]),
+/// would replace it. Null otherwise (an absent shape, or a replace, which
+/// replaces by request).
+String? stewardNoteWriteRefusal(Map<String, Object?> data, StewardWrite write) {
+  if (write.mode != StewardWriteMode.append) return null;
+  return unrecognizedDocumentShape(data);
+}
+
 /// The note data [data] (`{"document": {...}, "settings"?: ...}`) after the
 /// steward of `write.code` wrote [write]: the markdown imported as note blocks
 /// ([markdownToNoteBlocks], shared with the MCP server), appended or replacing
@@ -182,6 +191,8 @@ bool _emptyParagraph(Object? block) {
 /// other key is kept. The caller checks the rights first
 /// ([stewardEditRefusal]).
 Map<String, Object?> applyStewardNoteWrite(Map<String, Object?> data, StewardWrite write) {
+  final refusal = stewardNoteWriteRefusal(data, write);
+  if (refusal != null) throw FormatException(refusal);
   final code = write.code;
   final written = markdownToNoteBlocks(write.content);
   final doc = data['document'];

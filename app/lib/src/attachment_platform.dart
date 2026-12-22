@@ -28,13 +28,34 @@ Future<List<IncomingFile>> pickAttachments({required bool imagesOnly}) async {
   return [for (final f in files) IncomingFile(f.name, await f.readAsBytes())];
 }
 
-/// Opens [file] with the system's default app.
+/// Opens [file] with the system's default app. Throws when the system could not
+/// open it.
 Future<void> openWithDefaultApp(File file) async {
-  try {
-    await launchUrl(Uri.file(file.path));
-  } on Object catch (e) {
-    debugPrint('Opening ${file.path} failed: $e');
-  }
+  if (!await launchUrl(Uri.file(file.path))) throw FileSystemException('No app opened the file', file.path);
+}
+
+/// The folder for the working copies other apps open: `Noted/open` in this
+/// device's own app data (never the roaming one), so never synced. Null when
+/// the system names no such folder, and on iOS and Android: files then can't
+/// be opened. [platform] (`Platform.operatingSystem`) and [environment] are
+/// seams for tests.
+Directory? defaultWorkingCopiesDirectory({String? platform, Map<String, String>? environment}) {
+  final sep = Platform.pathSeparator;
+  final system = platform ?? Platform.operatingSystem;
+  // Nothing hands a file to another app there yet, so no copy is made. The
+  // native hand-off must bring with it that this folder is left out of the
+  // device's backups (iCloud and iTunes, Android's Auto Backup).
+  if (isMobilePlatform || system == 'ios' || system == 'android') return null;
+  final env = environment ?? Platform.environment;
+  final home = env['HOME'];
+  // Set to a full path, or not used.
+  String? full(String? path) => path != null && Directory(path).isAbsolute ? path : null;
+  final base = switch (system) {
+    'windows' => full(env['LOCALAPPDATA']),
+    'macos' => home == null ? null : full('$home${sep}Library${sep}Application Support'),
+    _ => full(env['XDG_DATA_HOME']) ?? (home == null ? null : full('$home$sep.local${sep}share')),
+  };
+  return base == null ? null : Directory('$base${sep}Noted${sep}open');
 }
 
 /// The folder for derived files such as image display copies: in the local
