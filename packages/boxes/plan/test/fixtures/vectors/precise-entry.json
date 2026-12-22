@@ -1,0 +1,1508 @@
+{
+  "license": "CC0-1.0",
+  "status": "PROPOSED",
+  "format": "noted-review-vectors",
+  "version": 1,
+  "family": "wall-endpoint",
+  "cases": [
+    {
+      "id": "P-TYPED-00",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "0.25 m",
+          "angleDeg": 0
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            0.25,
+            0.0
+          ],
+          "lengthM": 0.25,
+          "label": "0.25 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-01",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "0.5 m",
+          "angleDeg": 30
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            0.433013,
+            0.25
+          ],
+          "lengthM": 0.500000258,
+          "label": "0.50 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-02",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "0.75 m",
+          "angleDeg": 60
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            0.375,
+            0.649519
+          ],
+          "lengthM": 0.749999954,
+          "label": "0.75 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-03",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "1.0 m",
+          "angleDeg": 90
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            0.0,
+            1.0
+          ],
+          "lengthM": 1.0,
+          "label": "1.00 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-04",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "1.25 m",
+          "angleDeg": 120
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            -0.625,
+            1.082532
+          ],
+          "lengthM": 1.250000212,
+          "label": "1.25 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-05",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "1.5 m",
+          "angleDeg": 150
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            -1.299038,
+            0.75
+          ],
+          "lengthM": 1.499999908,
+          "label": "1.50 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-06",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "1.75 m",
+          "angleDeg": 180
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            -1.75,
+            0.0
+          ],
+          "lengthM": 1.75,
+          "label": "1.75 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-07",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "2.0 m",
+          "angleDeg": 210
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            -1.732051,
+            -1.0
+          ],
+          "lengthM": 2.000000167,
+          "label": "2.00 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-08",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "2.25 m",
+          "angleDeg": 240
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            -1.125,
+            -1.948557
+          ],
+          "lengthM": 2.249999863,
+          "label": "2.25 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-09",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "2.5 m",
+          "angleDeg": 270
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            -0.0,
+            -2.5
+          ],
+          "lengthM": 2.5,
+          "label": "2.50 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-10",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "2.75 m",
+          "angleDeg": 300
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            1.375,
+            -2.38157
+          ],
+          "lengthM": 2.750000121,
+          "label": "2.75 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-11",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "3.0 m",
+          "angleDeg": 330
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            2.598076,
+            -1.5
+          ],
+          "lengthM": 2.999999817,
+          "label": "3.00 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-12",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "3.25 m",
+          "angleDeg": 0
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            3.25,
+            0.0
+          ],
+          "lengthM": 3.25,
+          "label": "3.25 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-13",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "3.5 m",
+          "angleDeg": 30
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            3.031089,
+            1.75
+          ],
+          "lengthM": 3.500000075,
+          "label": "3.50 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-14",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "3.75 m",
+          "angleDeg": 60
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            1.875,
+            3.247595
+          ],
+          "lengthM": 3.749999771,
+          "label": "3.75 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-TYPED-15",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          1,
+          0.01
+        ],
+        "activeSnaps": [
+          "grid",
+          "angle"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "4.0 m",
+          "angleDeg": 90
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            0.0,
+            4.0
+          ],
+          "lengthM": 4.0,
+          "label": "4.00 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-IMP-00",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [
+          "grid"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "3 ft 0 in"
+        },
+        "units": "imperial"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            0.9144,
+            0.0
+          ],
+          "lengthM": 0.9144,
+          "label": "3.00 ft"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-IMP-01",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [
+          "grid"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "4 ft 1 in"
+        },
+        "units": "imperial"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            1.2446,
+            0.0
+          ],
+          "lengthM": 1.2446,
+          "label": "4.08 ft"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-IMP-02",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [
+          "grid"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "5 ft 2 in"
+        },
+        "units": "imperial"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            1.5748,
+            0.0
+          ],
+          "lengthM": 1.5748,
+          "label": "5.17 ft"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-IMP-03",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [
+          "grid"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "6 ft 3 in"
+        },
+        "units": "imperial"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            1.905,
+            0.0
+          ],
+          "lengthM": 1.905,
+          "label": "6.25 ft"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-IMP-04",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [
+          "grid"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "7 ft 4 in"
+        },
+        "units": "imperial"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            2.2352,
+            0.0
+          ],
+          "lengthM": 2.2352,
+          "label": "7.33 ft"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-IMP-05",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [
+          "grid"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "8 ft 5 in"
+        },
+        "units": "imperial"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            2.5654,
+            0.0
+          ],
+          "lengthM": 2.5654,
+          "label": "8.42 ft"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-IMP-06",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [
+          "grid"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "9 ft 6 in"
+        },
+        "units": "imperial"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            2.8956,
+            0.0
+          ],
+          "lengthM": 2.8956,
+          "label": "9.50 ft"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-IMP-07",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [
+          "grid"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "10 ft 7 in"
+        },
+        "units": "imperial"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            3.2258,
+            0.0
+          ],
+          "lengthM": 3.2258,
+          "label": "10.58 ft"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-LENGTH-DIR",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2.03,
+          0
+        ],
+        "activeSnaps": [
+          "endpoint"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [
+          {
+            "id": "a",
+            "a": [
+              2,
+              0
+            ],
+            "b": [
+              4,
+              0
+            ],
+            "visible": true,
+            "locked": false
+          }
+        ],
+        "typed": {
+          "length": "3 m"
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            3.0,
+            0.0
+          ],
+          "lengthM": 3.0,
+          "label": "3.00 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-ANGLE-ONLY",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          3,
+          4
+        ],
+        "activeSnaps": [
+          "grid"
+        ],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "angleDeg": 90
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            0.0,
+            5.0
+          ],
+          "lengthM": 5.0,
+          "label": "5.00 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-COINCIDENT-LENGTH",
+      "input": {
+        "anchor": [
+          1,
+          1
+        ],
+        "raw": [
+          1,
+          1
+        ],
+        "activeSnaps": [],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "1 m"
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            1.0,
+            1.0
+          ],
+          "b": [
+            2.0,
+            1.0
+          ],
+          "lengthM": 1.0,
+          "label": "1.00 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-FRACTION",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "5' 6 1/2\""
+        },
+        "units": "imperial"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            1.6891,
+            0.0
+          ],
+          "lengthM": 1.6891,
+          "label": "5.54 ft"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-MM",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "125 mm"
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            0.125,
+            0.0
+          ],
+          "lengthM": 0.125,
+          "label": "0.13 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-CM",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [],
+        "radiusM": 0.08,
+        "gridM": 0.1,
+        "walls": [],
+        "typed": {
+          "length": "42 cm"
+        },
+        "units": "metric"
+      },
+      "expected": {
+        "status": "ok",
+        "snap": "typed",
+        "wall": {
+          "a": [
+            0.0,
+            0.0
+          ],
+          "b": [
+            0.42,
+            0.0
+          ],
+          "lengthM": 0.42,
+          "label": "0.42 m"
+        },
+        "room": null
+      }
+    },
+    {
+      "id": "P-REJECT-00",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          0,
+          0
+        ],
+        "activeSnaps": [],
+        "typed": {},
+        "walls": [],
+        "radiusM": 0.08,
+        "units": "metric"
+      },
+      "expected": {
+        "status": "reject",
+        "reason": "tiny-segment",
+        "wall": null,
+        "room": null,
+        "unchanged": true
+      }
+    },
+    {
+      "id": "P-REJECT-01",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          0.009,
+          0
+        ],
+        "activeSnaps": [],
+        "typed": {},
+        "walls": [],
+        "radiusM": 0.08,
+        "units": "metric"
+      },
+      "expected": {
+        "status": "reject",
+        "reason": "tiny-segment",
+        "wall": null,
+        "room": null,
+        "unchanged": true
+      }
+    },
+    {
+      "id": "P-REJECT-02",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          100001,
+          0
+        ],
+        "activeSnaps": [],
+        "typed": {},
+        "walls": [],
+        "radiusM": 0.08,
+        "units": "metric"
+      },
+      "expected": {
+        "status": "reject",
+        "reason": "out-of-bounds",
+        "wall": null,
+        "room": null,
+        "unchanged": true
+      }
+    },
+    {
+      "id": "P-REJECT-03",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [],
+        "typed": {
+          "length": "0 m"
+        },
+        "walls": [],
+        "radiusM": 0.08,
+        "units": "metric"
+      },
+      "expected": {
+        "status": "reject",
+        "reason": "invalid-length",
+        "wall": null,
+        "room": null,
+        "unchanged": true
+      }
+    },
+    {
+      "id": "P-REJECT-04",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [],
+        "typed": {
+          "length": "-1 m"
+        },
+        "walls": [],
+        "radiusM": 0.08,
+        "units": "metric"
+      },
+      "expected": {
+        "status": "reject",
+        "reason": "invalid-length",
+        "wall": null,
+        "room": null,
+        "unchanged": true
+      }
+    },
+    {
+      "id": "P-REJECT-05",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [],
+        "typed": {
+          "length": "frog"
+        },
+        "walls": [],
+        "radiusM": 0.08,
+        "units": "metric"
+      },
+      "expected": {
+        "status": "reject",
+        "reason": "invalid-length",
+        "wall": null,
+        "room": null,
+        "unchanged": true
+      }
+    },
+    {
+      "id": "P-REJECT-06",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [],
+        "typed": {
+          "angleDeg": "NaN"
+        },
+        "walls": [],
+        "radiusM": 0.08,
+        "units": "metric"
+      },
+      "expected": {
+        "status": "reject",
+        "reason": "invalid-angle",
+        "wall": null,
+        "room": null,
+        "unchanged": true
+      }
+    },
+    {
+      "id": "P-REJECT-07",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [],
+        "typed": {},
+        "walls": [
+          {
+            "id": "a",
+            "a": [
+              1,
+              0
+            ],
+            "b": [
+              3,
+              0
+            ],
+            "visible": true,
+            "locked": false
+          }
+        ],
+        "radiusM": 0.08,
+        "units": "metric"
+      },
+      "expected": {
+        "status": "reject",
+        "reason": "overlap",
+        "wall": null,
+        "room": null,
+        "unchanged": true
+      }
+    },
+    {
+      "id": "P-REJECT-08",
+      "input": {
+        "anchor": [
+          0,
+          0
+        ],
+        "raw": [
+          2,
+          0
+        ],
+        "activeSnaps": [],
+        "typed": {},
+        "walls": [
+          {
+            "id": "a",
+            "a": [
+              2,
+              0
+            ],
+            "b": [
+              0,
+              0
+            ],
+            "visible": true,
+            "locked": false
+          }
+        ],
+        "radiusM": 0.08,
+        "units": "metric"
+      },
+      "expected": {
+        "status": "reject",
+        "reason": "overlap",
+        "wall": null,
+        "room": null,
+        "unchanged": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,157 @@
+{
+  "status": "PROPOSED",
+  "format": "noted-plan-test",
+  "version": 1,
+  "units": "m",
+  "scale": {
+    "referenceWall": "w1",
+    "knownLengthM": 4.0
+  },
+  "layers": [
+    {
+      "id": "structure",
+      "visible": true
+    },
+    {
+      "id": "electrical",
+      "visible": true
+    },
+    {
+      "id": "plumbing",
+      "visible": true
+    },
+    {
+      "id": "furniture",
+      "visible": true
+    }
+  ],
+  "walls": [
+    {
+      "id": "w1",
+      "a": [
+        0,
+        0
+      ],
+      "b": [
+        4,
+        0
+      ],
+      "lengthM": 4.0,
+      "layer": "structure"
+    },
+    {
+      "id": "w2",
+      "a": [
+        4,
+        0
+      ],
+      "b": [
+        4,
+        3
+      ],
+      "lengthM": 3.0,
+      "layer": "structure"
+    },
+    {
+      "id": "w3",
+      "a": [
+        4,
+        3
+      ],
+      "b": [
+        0,
+        3
+      ],
+      "lengthM": 4.0,
+      "layer": "structure"
+    },
+    {
+      "id": "w4",
+      "a": [
+        0,
+        3
+      ],
+      "b": [
+        0,
+        0
+      ],
+      "lengthM": 3.0,
+      "layer": "structure"
+    }
+  ],
+  "rooms": [
+    {
+      "id": "r1",
+      "name": "Room A",
+      "outline": [
+        [
+          0,
+          0
+        ],
+        [
+          4,
+          0
+        ],
+        [
+          4,
+          3
+        ],
+        [
+          0,
+          3
+        ]
+      ],
+      "expectedAreaM2": 12,
+      "expectedPerimeterM": 14
+    }
+  ],
+  "openings": [
+    {
+      "id": "d1",
+      "kind": "door",
+      "wall": "w1",
+      "offsetM": 1,
+      "widthM": 0.9
+    },
+    {
+      "id": "win1",
+      "kind": "window",
+      "wall": "w3",
+      "offsetM": 1,
+      "widthM": 1.2
+    }
+  ],
+  "symbols": [
+    {
+      "kind": "outlet",
+      "at": [
+        1,
+        0
+      ],
+      "layer": "electrical"
+    }
+  ],
+  "furniture": [
+    {
+      "kind": "table",
+      "at": [
+        2,
+        1
+      ],
+      "sizeM": [
+        1,
+        0.5
+      ],
+      "layer": "furniture"
+    }
+  ],
+  "pins": [
+    {
+      "at": [
+        1,
+        1
+      ],
+      "href": "noted:page/0000000000000001"
+    }
+  ]
+}

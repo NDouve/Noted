@@ -1,0 +1,153 @@
+{
+  "status": "PROPOSED",
+  "format": "noted-plan-test",
+  "version": 1,
+  "units": "m",
+  "scale": {
+    "referenceWall": "w1",
+    "knownLengthM": 5.0
+  },
+  "layers": [
+    {
+      "id": "structure",
+      "visible": true
+    },
+    {
+      "id": "electrical",
+      "visible": true
+    },
+    {
+      "id": "plumbing",
+      "visible": true
+    },
+    {
+      "id": "furniture",
+      "visible": true
+    }
+  ],
+  "walls": [
+    {
+      "id": "w1",
+      "a": [
+        0,
+        0
+      ],
+      "b": [
+        5,
+        0
+      ],
+      "lengthM": 5.0,
+      "layer": "structure"
+    },
+    {
+      "id": "w2",
+      "a": [
+        5,
+        0
+      ],
+      "b": [
+        5,
+        2
+      ],
+      "lengthM": 2.0,
+      "layer": "structure"
+    },
+    {
+      "id": "w3",
+      "a": [
+        5,
+        2
+      ],
+      "b": [
+        3,
+        2
+      ],
+      "lengthM": 2.0,
+      "layer": "structure"
+    },
+    {
+      "id": "w4",
+      "a": [
+        3,
+        2
+      ],
+      "b": [
+        3,
+        4
+      ],
+      "lengthM": 2.0,
+      "layer": "structure"
+    },
+    {
+      "id": "w5",
+      "a": [
+        3,
+        4
+      ],
+      "b": [
+        0,
+        4
+      ],
+      "lengthM": 3.0,
+      "layer": "structure"
+    },
+    {
+      "id": "w6",
+      "a": [
+        0,
+        4
+      ],
+      "b": [
+        0,
+        0
+      ],
+      "lengthM": 4.0,
+      "layer": "structure"
+    }
+  ],
+  "rooms": [
+    {
+      "id": "r1",
+      "name": "Room B",
+      "outline": [
+        [
+          0,
+          0
+        ],
+        [
+          5,
+          0
+        ],
+        [
+          5,
+          2
+        ],
+        [
+          3,
+          2
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          0,
+          4
+        ]
+      ],
+      "expectedAreaM2": 16,
+      "expectedPerimeterM": 18
+    }
+  ],
+  "openings": [],
+  "symbols": [
+    {
+      "kind": "sink",
+      "at": [
+        1,
+        1
+      ],
+      "layer": "plumbing"
+    }
+  ]
+}
