@@ -139,7 +139,7 @@ String shapeLabel(PlanShape shape, PlanData data) {
       null => 'Room $name',
     },
     SymbolShape(:final symbol, :final label) => [symbolName(symbol.kind), if (label.isNotEmpty) label].join(', '),
-    PinShape() => 'Pin',
+    PinShape(:final pin) => itemTitle(pin, data),
     UnusableShape() => 'Item that needs repair',
   };
 }
@@ -154,7 +154,8 @@ String itemTitle(PlanItem item, PlanData data) => switch (item) {
     }}',
   final PlanRoom room => roomName(room),
   PlanSymbol(:final kind, :final label) => [symbolName(kind), if (label.isNotEmpty) oneLine(label)].join(', '),
-  PlanPin() => 'Pin',
+  // As the walls are, in the order they are kept in.
+  PlanPin(:final id) => 'Pin ${data.pins.indexWhere((pin) => pin.id == id) + 1}',
   UnusableItem() => 'Item that needs repair',
 };
 

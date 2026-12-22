@@ -7,11 +7,13 @@
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_box_plan/src/ui/plan_controls.dart';
 import 'package:noted_box_plan/src/ui/plan_detail_controls.dart';
+import 'package:noted_box_plan/src/ui/plan_details.dart';
 import 'package:noted_box_plan/src/ui/plan_item_list.dart';
 import 'package:noted_box_plan/src/ui/plan_pins.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -362,6 +364,31 @@ void main() {
       expect(w.pages.opened, [pageLink]);
     });
 
+    testWidgets('has a button that shows it has the keyboard', (t) async {
+      final w = await _open(t, _pinned());
+      w.plan.select(['p']);
+      await w.settle();
+      BorderSide side(Key key) {
+        final material = find.descendant(of: find.byKey(key), matching: find.byType(Material));
+        return (t.widget<Material>(material).shape! as OutlinedBorder).side;
+      }
+
+      await w.key(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      final scheme = Theme.of(t.element(find.byKey(planOpenLinkKey))).colorScheme;
+      expect((side(planOpenLinkKey).color, side(planOpenLinkKey).width), (scheme.primary, 2));
+      expect(side(planChangePageKey).width, 1);
+      await w.key(LogicalKeyboardKey.tab);
+      await t.pumpAndSettle();
+      expect((side(planOpenLinkKey).width, side(planChangePageKey).width), (1, 2));
+    });
+
+    testWidgets('leaves Delete its place in the toolbar', (t) async {
+      final w = await _open(t, _pinned());
+      w.plan.select(['p']);
+      await w.settle();
+      expect(find.byTooltip(_command(w, PlanCommandIds.delete).tooltip), findsOneWidget);
+    });
     testWidgets('goes from the panel and by the command, once for two presses', (t) async {
       final w = await _open(t, _pinned(), details: true);
       expect(_command(w, PlanCommandIds.openLink).enabled, isFalse);
@@ -494,18 +521,67 @@ void main() {
       expect(page('Page not available'), findsOneWidget);
       // Renamed since.
       w.pages.all = [
-        const LinkablePage('0123456789abcdef', ['Pages', 'Offers\nfor us']),
+        const LinkablePage('0123456789abcdef', ['Pages', 'Offers\nfor \ud83dus']),
       ];
       w.plan.select(['p']);
       await w.settle();
-      expect(page('Offers for us'), findsOneWidget);
+      expect(page('Offers for \ufffdus'), findsOneWidget);
       w.plan.showDetailsTab(PlanDetailsTab.items);
       await w.settle();
-      expect(find.text('Pin, Offers for us'), findsOneWidget);
-      expect(find.text('Pin, Page not available'), findsOneWidget);
+      expect(find.text('Pin 1, Offers for \ufffdus'), findsOneWidget);
+      expect(find.text('Pin 2, Page not available'), findsOneWidget);
       expect(find.byKey(planItemListKey), findsOneWidget);
     });
 
+    testWidgets('of two pins to one page: they differ by their number, wherever a pin is named', (t) async {
+      final handle = t.ensureSemantics();
+      final said = announced(t);
+      final w = await _open(t, planOf(pins: [pin('p', 2, 2), pin('q', 3, 3)]), details: true);
+      w.plan.showDetailsTab(PlanDetailsTab.items);
+      await w.settle();
+      for (final name in ['Pin 1, Kitchen quotes', 'Pin 2, Kitchen quotes']) {
+        expect(find.text(name), findsOneWidget);
+        expect(find.bySemanticsLabel(name), findsOneWidget);
+      }
+      said.clear();
+      await w.click(w.place(const PlanPoint(3, 3)) - const Offset(0, 10));
+      expect(said, contains('Pin 2, selected'));
+      w.plan.showDetailsTab(PlanDetailsTab.selection);
+      await w.settle();
+      expect(find.text('Pin 2'), findsOneWidget);
+      handle.dispose();
+    });
+
+    testWidgets('that is long takes three lines at most, and Open link stays in view', (t) async {
+      final handle = t.ensureSemantics();
+      final title = List.filled(12, 'Quotes for the kitchen').join(' ');
+      for (final (width, scale) in [(360.0, 1.0), (360.0, 2.0), (1200.0, 2.0)]) {
+        final w = PlanWorld(t, _pinned(), details: true);
+        w.pages.all = [
+          LinkablePage('0123456789abcdef', ['Pages', title]),
+        ];
+        await w.pump(window: Size(width, 800), touch: width < 900, textScale: scale);
+        await w.enter();
+        w.plan
+          ..showsDetails = true
+          ..select(['p']);
+        await w.settle();
+        final text = find.descendant(of: find.byKey(planPinPageKey), matching: find.text(title));
+        final lines = t.renderObject<RenderParagraph>(
+          find.descendant(of: text, matching: find.byType(RichText)),
+        );
+        expect(lines.didExceedMaxLines, isTrue, reason: '$width $scale');
+        expect(find.byTooltip(title), findsOneWidget);
+        expect(t.getSemantics(find.byKey(planPinPageKey)).label, 'Page\n$title');
+        final button = t.getRect(find.byKey(planOpenLinkKey)), panel = t.getRect(find.byKey(planDetailsKey));
+        expect(button.bottom, lessThanOrEqualTo(panel.bottom), reason: '$width $scale');
+        // The canvas's Focus bar has no room for larger text on a phone.
+        final error = t.takeException();
+        if (width >= 900 || scale == 1) expect(error, isNull);
+        await t.pumpWidget(const SizedBox());
+      }
+      handle.dispose();
+    });
     testWidgets('is read again for a page that is changed, not for each edit', (t) async {
       final w = await _open(t, _pinned(), details: true);
       w.plan.select(['p']);

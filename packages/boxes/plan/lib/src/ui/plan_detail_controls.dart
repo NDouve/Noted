@@ -43,18 +43,30 @@ TextStyle _label(BuildContext context) =>
 
 /// A value that is only read.
 class PlanDetailValue extends StatelessWidget {
-  const PlanDetailValue(this.label, this.value, {super.key});
+  const PlanDetailValue(this.label, this.value, {super.key, this.maxLines});
 
   final String label;
   final String value;
 
+  /// How much of a long value shows; the rest is in its tooltip.
+  final int? maxLines;
+
   @override
-  Widget build(BuildContext context) => MergeSemantics(
-    child: PlanDetailRow(
-      label: label,
-      child: Text(value, style: NotedTypography.of(context).body),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final text = Text(
+      value,
+      maxLines: maxLines,
+      overflow: maxLines == null ? null : TextOverflow.ellipsis,
+      style: NotedTypography.of(context).body,
+    );
+    return MergeSemantics(
+      child: PlanDetailRow(
+        label: label,
+        // The text says all of it already.
+        child: maxLines == null || value.isEmpty ? text : Tooltip(message: value, excludeFromSemantics: true, child: text),
+      ),
+    );
+  }
 }
 
 class PlanDetailHeading extends StatelessWidget {
@@ -443,7 +455,13 @@ class PlanDetailButton extends StatelessWidget {
             padding: EdgeInsets.symmetric(horizontal: metrics.space3),
             textStyle: NotedTypography.of(context).body,
             shape: RoundedRectangleBorder(borderRadius: metrics.borderMd),
-            side: BorderSide(color: NotedColors.of(context).outlineControl),
+          ).copyWith(
+            // With the focus, the theme's outline.
+            side: WidgetStateBorderSide.resolveWith(
+              (states) => states.contains(WidgetState.focused)
+                  ? null
+                  : BorderSide(color: NotedColors.of(context).outlineControl),
+            ),
           ),
           child: Text(text),
         ),
