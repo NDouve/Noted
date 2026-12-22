@@ -1,0 +1,238 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:io';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_plan/noted_box_plan.dart';
+import 'package:noted_box_plan/src/ui/plan_frame.dart';
+import 'package:noted_box_plan/src/ui/plan_look.dart';
+import 'package:noted_box_plan/src/ui/plan_painter.dart';
+import 'package:noted_box_plan/src/ui/plan_scene.dart';
+import 'package:noted_box_plan/src/ui/plan_viewport.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+
+import 'plan_test_support.dart';
+import 'plan_ui_support.dart';
+
+// The goldens are made on Linux with `flutter test --update-goldens`; the
+// package's flutter_test_config.dart lets 0.5 % of the pixels differ.
+
+Map<String, Object?> _symbol(
+  String kind,
+  String layer,
+  num x,
+  num y,
+  num width,
+  num height, {
+  num angle = 0,
+  String? label,
+  bool mirrored = false,
+}) => {
+  ...symbol('$kind$x$y', kind, layer, x, y, angle: angle, mirrored: mirrored),
+  'size': [width, height],
+  'label': ?label,
+};
+
+/// A flat with every kind of item.
+final PlanData _flat = planOf(
+  more: {'scaled': true},
+  walls: [
+    wall('s1', 0, 0, 5, 0),
+    wall('s2', 5, 0, 8.5, 0),
+    wall('e1', 8.5, 0, 8.5, 2.6),
+    wall('e2', 8.5, 2.6, 8.5, 6),
+    wall('n1', 8.5, 6, 5, 6),
+    wall('n2', 5, 6, 0, 6),
+    wall('w', 0, 6, 0, 0),
+    wall('m1', 5, 0, 5, 2.6),
+    wall('m2', 5, 2.6, 5, 6),
+    wall('h', 5, 2.6, 8.5, 2.6),
+    // A slanted wing.
+    wall('p1', 8.5, 6, 10.5, 4),
+    wall('p2', 10.5, 4, 8.5, 2.6),
+  ],
+  openings: [
+    door('d1', 's1', 0.4, 1),
+    door('d2', 'm2', 0.5, 0.9, hinge: 'b', swing: 'right'),
+    door('d3', 'm1', 1.5, 0.8, swing: 'right'),
+    window('o1', 'n2', 1.6, 1.8),
+    window('o2', 'e1', 0.9, 0.9),
+    window('o3', 'p1', 0.8, 1.2),
+  ],
+  rooms: [
+    room('r1', 'Living room', ['s1', 'm1', 'm2', 'n2', 'w']),
+    room('r2', 'Bath', ['s2', 'e1', 'h', 'm1']),
+    room('r3', 'Bedroom', ['h', 'e2', 'n1', 'm2']),
+    room('r4', 'Old pantry', ['gone'], 1.2, -0.9),
+  ],
+  symbols: [
+    _symbol('table', 'furniture', 2.2, 1.7, 1.6, 0.9, label: 'Dining table'),
+    _symbol('chair', 'furniture', 1.8, 2.5, 0.5, 0.5),
+    _symbol('chair', 'furniture', 2.6, 2.5, 0.5, 0.5, angle: 20),
+    _symbol('chair', 'furniture', 3.4, 1.7, 0.5, 0.5, angle: 270),
+    _symbol('rectangle', 'furniture', 1.2, 5.4, 1.8, 0.7, label: 'Bookcase'),
+    _symbol('bed', 'furniture', 7.5, 4.9, 1.5, 2, angle: 0),
+    _symbol('sink', 'plumbing', 6.2, 0.4, 0.7, 0.5, angle: 180),
+    _symbol('toilet', 'plumbing', 7.7, 2.1, 0.42, 0.7),
+    _symbol('light', 'electrical', 3.6, 4.6, 0.6, 0.6, label: 'Pendant'),
+    _symbol('outlet', 'electrical', 0.35, 3.4, 0.35, 0.35),
+    _symbol('switch', 'electrical', 4.7, 2.9, 0.35, 0.35),
+    _symbol('switch', 'electrical', 5.3, 0.9, 0.35, 0.35, mirrored: true),
+  ],
+  pins: [pin('pin1', 9.2, 4.3), pin('pin2', 4.4, 5.4)],
+);
+
+/// One of each problem, beside sound walls. Not scaled, imperial.
+final PlanData _broken = planOf(
+  more: {'units': 'imperial'},
+  walls: [
+    ...rectangle(0, 0, 4, 3),
+    wall('over1', 5, 0, 8, 0),
+    wall('over2', 6, 0, 9, 0),
+    wall('t1', 5, 2, 9, 2),
+    wall('t2', 7, 2, 7, 3),
+    {
+      'id': 's',
+      'a': [5, 3.4],
+      'b': [6, 3.4],
+    },
+    {
+      'id': 'far',
+      'a': [0, 0],
+      'b': ['x', 3],
+    },
+  ],
+  openings: [
+    door('out', 's', 3.4, 1),
+    door('in', 'n', 0.5, 0.9),
+    window('one', 'w', 1, 1),
+    window('two', 'w', 1.5, 1),
+    door('joint', 't1', 1.6, 0.9),
+    window('lone', 'none', 0, 1),
+  ],
+  rooms: [
+    room('a', 'Study', ['s', 'e', 'n', 'w'], 1.2, 0.5),
+    room('b', 'Office', ['s', 'e', 'n', 'w'], 2, 2),
+  ],
+  symbols: [
+    {
+      'id': 'odd',
+      'kind': 'fountain',
+      'layer': 'plumbing',
+      'at': [2, 1],
+      'size': [1, 1],
+    },
+    {...symbol('chair', 'chair', 'furniture', 3, 1), 'label': 'Chair'},
+  ],
+);
+
+Future<void> _loadFonts() async {
+  final loader = FontLoader('Inter');
+  for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+    final file = File('../../../app/assets/fonts/Inter/Inter-$weight.ttf');
+    if (!file.existsSync()) return;
+    loader.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
+  }
+  await loader.load();
+  final icons = File(
+    '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+  );
+  await (FontLoader('MaterialIcons')..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync())))).load();
+}
+
+void main() {
+  setUpAll(_loadFonts);
+  final skip = !Platform.isLinux;
+
+  Future<void> matches(String name) =>
+      expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/plan_$name.png'));
+
+  for (final brightness in Brightness.values) {
+    final look = brightness.name;
+
+    for (final (name, plan) in [('flat', _flat), ('broken', _broken), ('empty', PlanData.empty())]) {
+      testWidgets('$name on the page, $look', (t) async {
+        final w = PlanWorld(t, plan);
+        await w.pump(window: const Size(560, 520), brightness: brightness, field: false);
+        await matches('page_${name}_$look');
+      }, skip: skip);
+
+      testWidgets('$name in Focus view on a wide window, $look', (t) async {
+        final w = PlanWorld(t, plan);
+        await w.pump(window: const Size(1200, 800), brightness: brightness, field: false);
+        await w.enter();
+        await matches('focus_wide_${name}_$look');
+      }, skip: skip);
+
+      testWidgets('$name in Focus view on a phone, $look', (t) async {
+        final w = PlanWorld(t, plan);
+        await w.pump(window: const Size(390, 800), brightness: brightness, field: false, touch: true);
+        await w.enter();
+        await matches('focus_phone_${name}_$look');
+      }, skip: skip);
+    }
+
+    testWidgets('zoomed in Focus view, $look', (t) async {
+      final w = PlanWorld(t, _flat);
+      await w.pump(window: const Size(1200, 800), brightness: brightness, field: false);
+      await w.enter();
+      final mouse = TestPointer(1, PointerDeviceKind.mouse)..hover(w.place(const PlanPoint(6, 1.6)));
+      await t.sendEventToBinding(mouse.scroll(const Offset(0, -320)));
+      await w.settle();
+      await matches('focus_wide_zoomed_$look');
+    }, skip: skip);
+
+    testWidgets('zoomed in Focus view on a phone, $look', (t) async {
+      final w = PlanWorld(t, _flat);
+      await w.pump(window: const Size(390, 800), brightness: brightness, field: false, touch: true);
+      await w.enter();
+      w.state.view.zoomBy(3, w.viewport.toScreen(const PlanPoint(6.5, 2)));
+      await w.settle();
+      await matches('focus_phone_zoomed_$look');
+    }, skip: skip);
+
+    testWidgets('small on the page, touched, $look', (t) async {
+      final w = PlanWorld(t, _flat, size: const Size(260, 200));
+      await w.pump(window: const Size(340, 380), brightness: brightness, field: false, touch: true);
+      await matches('page_small_$look');
+    }, skip: skip);
+
+    testWidgets('selected and hovered items, $look', (t) async {
+      final scene = PlanScene(_flat), texts = PlanTexts();
+      addTearDown(texts.dispose);
+      t.view.physicalSize = const Size(800, 600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: notedThemeData(brightness),
+          home: Builder(
+            builder: (context) => CustomPaint(
+              size: Size.infinite,
+              painter: PlanPainter(
+                PlanFrame(
+                  scene: scene,
+                  viewport: PlanViewport.fitted(const Size(800, 600), scene.content),
+                  marks: PlanMarks(
+                    selected: {'w', 'd1', 'r3', 'pin1', _flat.symbols.first.id, _flat.symbols[8].id},
+                    hovered: 's2',
+                  ),
+                  look: PlanLook.of(context, onCanvas: true),
+                  texts: texts,
+                ),
+                showGrid: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await matches('marks_$look');
+    }, skip: skip);
+  }
+}
