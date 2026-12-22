@@ -469,6 +469,45 @@ void main() {
       });
     }
 
+    for (final (name, end) in <(String, Future<void> Function(PlanWorld))>[
+      ('the page turns read-only', (w) async => w.c.readOnly = true),
+      ('the type is disallowed', (w) async => w.c.disallowedTypes = const {PlanCodec.id}),
+      ('Focus view is left', (w) async => w.c.leaveFocusView()),
+    ]) {
+      testWidgets('writes a name and drops a number when $name', (t) async {
+        for (final (field, text) in [('name', 'Library'), ('length', '7')]) {
+          final w = await _open(t, data: _named, select: [field == 'name' ? 'r' : 's']);
+          await _type(w, field, text);
+          await end(w);
+          await w.settle();
+          expect(w.saved.rooms.single.name, field == 'name' ? 'Library' : 'Office');
+          expect((w.saved['s']! as PlanWall).length, 4);
+          expect(t.takeException(), isNull);
+          await t.pumpWidget(const SizedBox());
+        }
+      });
+    }
+
+    testWidgets('writes a name before an undo, which takes it back', (t) async {
+      final w = await _open(t, data: _named, select: ['r']);
+      await _type(w, 'name', 'Library');
+      w.plan.undo();
+      await w.settle();
+      expect((w.saved.rooms.single.name, w.plan.text, _shown(w, 'name')), ('Office', null, 'Office'));
+      w.plan.redo();
+      await w.settle();
+      expect((w.saved.rooms.single.name, _shown(w, 'name')), ('Library', 'Library'));
+    });
+
+    testWidgets('writes a name to a box that is deleted elsewhere, which stays', (t) async {
+      final w = await _open(t, data: _named, select: ['r']);
+      await _type(w, 'name', 'Library');
+      w.c.applyExternal(w.c.page.removeNode(w.id), save: false);
+      await w.settle();
+      expect(w.saved.rooms.single.name, 'Library');
+      expect(t.takeException(), isNull);
+    });
+
     testWidgets('keeps what is typed while the app is away', (t) async {
       final w = await _open(t, select: ['s']);
       await _type(w, 'length', '7');
