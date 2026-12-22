@@ -298,9 +298,10 @@ void main() {
         final w = await _open(t);
         await _begin(w, what);
         final text = w.plan.text;
-        final one = await t.startGesture(w.middle, kind: _touch, pointer: 71);
+        final at = w.place(const PlanPoint(4.4, 1.5));
+        final one = await t.startGesture(at, kind: _touch, pointer: 71);
         await one.moveBy(const Offset(30, 0));
-        final two = await t.startGesture(w.middle + const Offset(90, 0), kind: _touch, pointer: 72);
+        final two = await t.startGesture(at + const Offset(90, 0), kind: _touch, pointer: 72);
         await two.moveBy(const Offset(20, 0));
         await one.up();
         await two.up();
