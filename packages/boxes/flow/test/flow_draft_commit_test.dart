@@ -213,7 +213,7 @@ void main() {
     expect(saved(c, id).itemsById['a']!.title, 'Design');
   });
 
-  testWidgets('a read-only canvas commits nothing', (t) async {
+  testWidgets('a page that turns read-only gets it first, as one undo step (0285), and nothing after', (t) async {
     final (c, id) = await pump(t, sampleFlow());
     await doubleTap(
       t,
@@ -224,7 +224,14 @@ void main() {
       'Typed draft',
     );
     c.readOnly = true;
+    final page = c.page;
+    expect(saved(c, id).itemsById['a']!.title, 'Typed draft');
     c.commitOpenEditors();
+    await t.pump();
+    expect(c.page, same(page));
+    c.readOnly = false;
+    c.undo();
     expect(saved(c, id).itemsById['a']!.title, 'Design');
+    expect(c.canUndo, isFalse);
   });
 }
