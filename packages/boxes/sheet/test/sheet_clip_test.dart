@@ -217,7 +217,7 @@ void main() {
       final first = cellOf(pasted, 'A2')!;
       expect(first.content, const FormulaContent('=B2*2'));
       expect(first.style!.json, {'b': true});
-      expect(first.extra, {'later': 1});
+      expect(first.extra, isEmpty);
       expect(first.cached, isNull);
       expect(contentAt(pasted, 'B2'), 'NumberValue(5)');
       expect(cellOf(pasted, 'C2'), isNull);

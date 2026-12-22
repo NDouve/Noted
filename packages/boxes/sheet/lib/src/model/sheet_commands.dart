@@ -83,8 +83,8 @@ final class SheetCommands {
 
   // Cells
 
-  /// Writes a typed [text] to the cell at [at]. The cell's style and unknown
-  /// keys stay.
+  /// Writes a typed [text] to the cell at [at]. The cell's style stays, and its
+  /// unknown keys unless the text empties it.
   ///
   /// A [forced] commit is one the host asks for (a page switch, an exit, a
   /// lock): it takes the box over a cap before it loses a text.
@@ -103,7 +103,7 @@ final class SheetCommands {
       content: read.content,
       style: old?.style,
       unknownStyle: old?.unknownStyle,
-      extra: old?.extra ?? const {},
+      extra: read.content == null ? const {} : old?.extra ?? const {},
     );
     if (read.format == null || (old?.style?.json.containsKey('n') ?? false)) return cell;
     return cell!.withStyle(styleWithFormat(old?.style, read.format));
@@ -308,22 +308,20 @@ final class SheetCommands {
 
   // Copies
 
-  /// A copy of [source] for the cell that holds [target], [rows] down and
-  /// [columns] to the right. Unknown keys of both stay, the target's own first.
-  static SheetCell? _copy(SheetCell? source, SheetCell? target, int rows, int columns) {
-    final content = switch (source?.content) {
+  /// A copy of [source], [rows] down and [columns] to the right, with its style
+  /// and unknown keys. It takes the place of all the target cell holds.
+  static SheetCell? _copy(SheetCell source, int rows, int columns) {
+    final content = switch (source.content) {
       FormulaContent(:final source) => FormulaContent(offsetFormula(source, rows, columns)),
       final other => other,
     };
     return SheetCell.of(
       content: content,
-      style: source?.style,
-      unknownStyle: source?.unknownStyle,
+      style: source.style,
+      unknownStyle: source.unknownStyle,
       // Another formula has another value.
-      cached: content == source?.content ? source?.cached : null,
-      extra: target == null || target.extra.isEmpty
-          ? source?.extra ?? const {}
-          : Map.unmodifiable({...?source?.extra, ...target.extra}),
+      cached: content == source.content ? source.cached : null,
+      extra: source.extra,
     );
   }
 
@@ -353,14 +351,13 @@ final class SheetCommands {
     _visit(CellRange(range.sheet, range.top, range.left, bottom, right), (row, column, cell) {
       final isSource = down ? row == range.top : column == range.left;
       if (isSource || sources.containsKey(down ? column : row)) return;
-      final blank = _copy(null, cell, 0, 0);
-      if (blank != cell) cells[placeOf(row, column)] = blank;
+      cells[placeOf(row, column)] = null;
     });
     for (final MapEntry(key: line, value: source) in sources.entries) {
       for (var by = 1; by <= copies; by++) {
         final row = down ? range.top + by : line, column = down ? line : range.left + by;
         final old = sheet.cellAt(row, column);
-        final copy = _copy(source, old, down ? by : 0, down ? 0 : by);
+        final copy = _copy(source, down ? by : 0, down ? 0 : by);
         if (_overLength(copy?.content, old?.content) case final reason?) return _refused(reason);
         if (copy != old) cells[placeOf(row, column)] = copy;
       }
@@ -377,13 +374,12 @@ final class SheetCommands {
     final cells = <int, SheetCell?>{};
     _visit(target, (row, column, cell) {
       if (clip.cells.containsKey(placeOf(row - at.row, column - at.column))) return;
-      final blank = _copy(null, cell, 0, 0);
-      if (blank != cell) cells[placeOf(row, column)] = blank;
+      cells[placeOf(row, column)] = null;
     });
     for (final MapEntry(key: place, value: source) in clip.cells.entries) {
       final row = at.row + rowOf(place), column = at.column + columnOf(place);
       final old = data.sheets[at.sheet].cellAt(row, column);
-      final copy = _copy(source, old, at.row - clip.row, at.column - clip.column);
+      final copy = _copy(source, at.row - clip.row, at.column - clip.column);
       if (_overLength(copy?.content, old?.content) case final reason?) return _refused(reason);
       if (copy != old) cells[placeOf(row, column)] = copy;
     }
@@ -451,7 +447,7 @@ final class SheetCommands {
       }
       for (var c = 0; c < (from?.length ?? 0); c++) {
         final source = from!.cells[c];
-        final moved = _copy(source, null, row - key.row, 0);
+        final moved = _copy(source, row - key.row, 0);
         if (_overLength(moved?.content, source.content) case final reason?) return _refused(reason);
         cells[placeOf(row, from.columnAt(c))] = moved;
       }

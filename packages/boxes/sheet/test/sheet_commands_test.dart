@@ -65,6 +65,33 @@ void main() {
       expect(SheetCommands(cleared.data).clear(rangeOf(opaque, 'A1:D1')), isA<SheetUnchanged>());
     });
 
+    test('every action that empties a cell takes its unknown keys, and undo brings them back', () {
+      final cells = box([
+        [null, {'rich': 1}, 7],
+        [{'v': 5, 'later': 1}, {'v': 5, 'later': 1}, {'v': 5, 'later': 1}],
+        [{'later': 1}, {'later': 1}, {'later': 1}],
+      ]);
+      final commands = SheetCommands(cells);
+      final blank = copyCells(ShownValues(cells), rangeOf(cells, 'A1:A1'))!;
+      for (final (outcome, gone) in [
+        (commands.commitText(at(cells, 'A2'), ''), 'A2'),
+        (commands.pasteText('\r\n\r\n', at(cells, 'A2')), 'A2'),
+        (commands.pasteText('\r\n\r\n', at(cells, 'A2')), 'A3'),
+        (commands.pasteClip(blank, at(cells, 'A3')), 'A3'),
+        (commands.fillDown(rangeOf(cells, 'A1:A3')), 'A2'),
+        (commands.fillDown(rangeOf(cells, 'A1:A3')), 'A3'),
+      ]) {
+        final done = changed(outcome);
+        expect(cellOf(done.data, gone), isNull);
+        expect(done.undo.applyTo(done.data).$1, cells);
+      }
+      // A copy brings its own keys, and a typed value leaves the cell's.
+      final filled = changed(commands.fillDown(rangeOf(cells, 'B1:C2'))).data;
+      expect(cellOf(filled, 'B2'), cellOf(cells, 'B1'));
+      expect(cellOf(filled, 'C2'), cellOf(cells, 'C1'));
+      expect(cellOf(changed(commands.commitText(at(cells, 'A3'), 'x')).data, 'A3')!.extra, {'later': 1});
+    });
+
     test('a style change changes one key', () {
       Object? style(SheetOutcome outcome) => cellOf(changed(outcome).data, 'A1')!.style!.json;
       const format = {'k': 'number', 'p': 2, 'later': 4};
