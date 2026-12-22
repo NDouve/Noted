@@ -383,12 +383,6 @@ void main() {
       expect((side(planOpenLinkKey).width, side(planChangePageKey).width), (1, 2));
     });
 
-    testWidgets('leaves Delete its place in the toolbar', (t) async {
-      final w = await _open(t, _pinned());
-      w.plan.select(['p']);
-      await w.settle();
-      expect(find.byTooltip(_command(w, PlanCommandIds.delete).tooltip), findsOneWidget);
-    });
     testWidgets('goes from the panel and by the command, once for two presses', (t) async {
       final w = await _open(t, _pinned(), details: true);
       expect(_command(w, PlanCommandIds.openLink).enabled, isFalse);

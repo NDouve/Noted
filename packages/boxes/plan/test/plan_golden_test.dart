@@ -343,6 +343,12 @@ void main() {
           ..select(['pin2']);
         await t.pumpAndSettle();
         await matches('pin_page_${size}_$look');
+        if (!touch) {
+          // The move of a few buttons is less than what may differ. One under
+          // More is there, and can't be pressed.
+          final delete = w.canvas.currentState!.commands[PlanCommandIds.delete]!;
+          expect(find.byTooltip(delete.tooltip).hitTestable(), findsOneWidget);
+        }
         w.pages.all = [garden];
         w.plan
           ..select(['h'])
