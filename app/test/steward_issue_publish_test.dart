@@ -36,6 +36,22 @@ import 'support/spy_ai_module.dart';
 const Duration kDeadline = Duration(seconds: 7);
 const Duration bound = Duration(seconds: 5);
 
+/// Fails its next [failures] saves, as a store that is busy for a moment.
+class FlakyAliasStore extends AiAliasStore {
+  FlakyAliasStore(super.dir);
+
+  int failures = 0;
+
+  @override
+  AiAliasSave save(String name, String code, {String? replacesCodeId}) {
+    if (failures > 0) {
+      failures--;
+      return AiAliasSave.busy;
+    }
+    return super.save(name, code, replacesCodeId: replacesCodeId);
+  }
+}
+
 void main() {
   late Directory root;
   late Directory data;
@@ -893,6 +909,290 @@ void main() {
         }
       });
     }
+
+    // The settlement under way is over, and so is what follows its job (all
+    // microtasks, so one turn of the event loop runs them).
+    Future<void> ended() async {
+      await nb.flush();
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    // Verification R-3 (VR-3): reading the page for the replacement code has
+    // three answers: held, verified absent, or can't tell. Only a verified
+    // absence starts a revocation; the plan outlives everything else.
+    //
+    // A replacement Writer left unconfirmed, its page unreadable through the
+    // reconciliation, so the plan is pending. [published] holds the replacement,
+    // [original] only the first Writer. The page stays unreadable until [show].
+    Future<({String box, String first, String alias, String original, String published, void Function(String) show})> pendingReplacement() async {
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final first = codesOf(await ask(code, one(p2, box))).single;
+      expect(first['code'], isA<String>(), reason: '${first['refused']}');
+      await nb.flush();
+      final file = File('$binderPath/$p2.canvas');
+      final original = file.readAsStringSync();
+      String? marked;
+      addTearDown(() {
+        nb.asideFinalReadHookForTest = null;
+        if (marked != null) debugUnmarkDataless(marked!);
+      });
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p2)) return;
+        nb.syncHook = null;
+        nb.asideFinalReadHookForTest = (_) async {
+          nb.asideFinalReadHookForTest = null;
+          debugMarkDataless(marked = path);
+        };
+      };
+      final args = one(p2, box);
+      codesOf(await ask(code, args));
+      expect(marked, isNotNull, reason: 'the page went unreadable after the publication');
+      expect(nb.aiBoxIssuing(box), isTrue, reason: 'the plan is pending');
+      await ended();
+      return (
+        box: box,
+        first: first['code']! as String,
+        alias: args['alias']! as String,
+        original: original,
+        published: file.readAsStringSync(),
+        show: (String text) {
+          file.writeAsStringSync(text);
+          debugUnmarkDataless(marked!);
+        },
+      );
+    }
+
+    // One settlement of a kept plan, run to its end: a lookup is a release
+    // point, and the read of the page shows that a settlement ran.
+    Future<void> settle(String box) async {
+      var read = false;
+      addTearDown(() => storedReadObserver = null);
+      storedReadObserver = (path) => read = read || path.contains(p2);
+      await realIoUntil(() {
+        if (!read) nb.aiBoxIssuing(box);
+        return read;
+      }, 'a settlement to read the page');
+      storedReadObserver = null;
+      await ended();
+    }
+
+    Set<String> revokedIn(String text, String box) {
+      final b = readPage(text).node(box)! as BoxRecord;
+      return BoxSettings.read(settingsOfData((b.data!.decode()! as Map).cast<String, Object?>()))?.access?.revoked ?? const <String>{};
+    }
+
+    String editedJson(String text, void Function(Map<String, dynamic> top) edit) {
+      final top = jsonDecode(text) as Map<String, dynamic>;
+      edit(top);
+      return jsonEncode(top);
+    }
+
+    // [text] with box [box]'s data map replaced.
+    String editedData(String text, String box, void Function(Map<String, Object?> data) edit, {int? version}) {
+      final page = readPage(text);
+      final b = page.node(box)! as BoxRecord;
+      final d = (b.data!.decode()! as Map).cast<String, Object?>();
+      edit(d);
+      final record = b.withContent(data: RawJson.encode(d), dataVersion: version ?? b.dataVersion, snapshotText: '', newRev: b.rev ?? 'r', device: 'PC-B', at: 99);
+      return writePage(page.replaceNode(record));
+    }
+
+    Future<void> savedAndWorking(String box, String alias, String first) async {
+      final token = service.aliases!.read().named(alias)?.code;
+      expect(token != null, isTrue, reason: 'the replacement alias is saved');
+      expect(token != first, isTrue, reason: 'it is the replacement');
+      expect(await write(token!, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the new Writer works');
+      expect(refused(await write(first, box, AiLinkMode.append)), isTrue, reason: 'the old one is retired');
+    }
+
+    final cantTell = <String, String Function(String text, String box)>{
+      'is truncated': (text, box) => '{',
+      'no longer has the box': (text, box) => editedJson(text, (top) => (top['nodes'] as List).removeWhere((n) => (n as Map)['id'] == box)),
+      'holds the box in a version this build cannot decode': (text, box) => editedData(text, box, (d) {}, version: 99),
+      'holds settings this build does not know': (text, box) => editedData(text, box, (d) => (d['settings']! as Map)['v'] = 99),
+      'holds an access member that is not an object': (text, box) => editedData(text, box, (d) => (d['settings']! as Map)['access'] = 'x'),
+      'disallows AI boxes': (text, box) => editedJson(text, (top) => (top['noted'] as Map)['boxTypes'] = {aiBoxTypeId: false}),
+      'is another page\'s': (text, box) => editedJson(text, (top) => (top['noted'] as Map)['pageId'] = 'another-page'),
+    };
+    for (final MapEntry(key: what, value: damage) in cantTell.entries) {
+      test('VR-3: a pending plan settled while the file $what: nothing is revoked, and the valid page back saves the alias', () async {
+        await boot();
+        final s = await pendingReplacement();
+        final bad = damage(s.published, s.box);
+        s.show(bad);
+        await settle(s.box);
+        expect(File('$binderPath/$p2.canvas').readAsStringSync() == bad, isTrue, reason: 'no write over a page that cannot tell');
+        expect(service.aliases!.read().named(s.alias) == null, isTrue, reason: 'nothing is decided on a page that cannot tell');
+        File('$binderPath/$p2.canvas').writeAsStringSync(s.published);
+        await realIoUntil(() => !nb.aiBoxIssuing(s.box), 'the plan to be settled');
+        await nb.flush();
+        await savedAndWorking(s.box, s.alias, s.first);
+        expect(revokedIn(File('$binderPath/$p2.canvas').readAsStringSync(), s.box).contains(parseAiToken(service.aliases!.read().named(s.alias)!.code)!.id), isFalse);
+      });
+    }
+
+    for (final (what, after) in <(String, String Function(String original, String box))>[
+      ('lacks the code', (original, box) => original),
+      ('has the box without any settings', (original, box) => editedData(original, box, (d) => d.remove('settings'))),
+    ]) {
+      test('VR-3: a truncated page, then a valid page that $what: the code is revoked once and the mark goes', () async {
+        await boot();
+        final s = await pendingReplacement();
+        s.show('{');
+        await settle(s.box);
+        File('$binderPath/$p2.canvas').writeAsStringSync(after(s.original, s.box));
+        await realIoUntil(() => !nb.aiBoxIssuing(s.box), 'the plan to be settled');
+        await nb.flush();
+        final revoked = revokedIn(File('$binderPath/$p2.canvas').readAsStringSync(), s.box);
+        expect(revoked, hasLength(1), reason: 'the undelivered replacement is tombstoned');
+        expect(revoked.contains(parseAiToken(s.first)!.id), isFalse);
+        expect(service.aliases!.read().named(s.alias) == null, isTrue);
+      });
+    }
+
+    test('VR-3: a revocation whose publication fails keeps the plan; the next settlement revokes the code', () async {
+      await boot();
+      final s = await pendingReplacement();
+      var reads = 0;
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p2)) return;
+        reads++;
+        throw const FileSystemException('the page cannot be written');
+      };
+      s.show(s.original);
+      await settle(s.box);
+      expect(reads, greaterThan(0), reason: 'a revocation was tried');
+      expect(nb.aiBoxIssuing(s.box), isTrue, reason: 'the plan is still there');
+      await ended();
+      nb.syncHook = null;
+      await realIoUntil(() => !nb.aiBoxIssuing(s.box), 'the revocation to be run again');
+      await nb.flush();
+      expect(revokedIn(File('$binderPath/$p2.canvas').readAsStringSync(), s.box), hasLength(1));
+    });
+
+    test('VR-3: a revocation that landed but cannot be read back: the next settlement finds the tombstone and writes nothing', () async {
+      await boot();
+      final s = await pendingReplacement();
+      String? marked;
+      addTearDown(() {
+        if (marked != null) debugUnmarkDataless(marked!);
+      });
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p2)) return;
+        nb.syncHook = null;
+        nb.asideFinalReadHookForTest = (_) async {
+          nb.asideFinalReadHookForTest = null;
+          debugMarkDataless(marked = path);
+        };
+      };
+      s.show(s.original);
+      await settle(s.box);
+      expect(marked, isNotNull, reason: 'the revocation was published and then unreadable');
+      expect(nb.aiBoxIssuing(s.box), isTrue, reason: 'not confirmed: the plan is kept');
+      await nb.flush();
+      debugUnmarkDataless(marked!);
+      final landed = File('$binderPath/$p2.canvas').readAsStringSync();
+      expect(revokedIn(landed, s.box), hasLength(1));
+      await realIoUntil(() => !nb.aiBoxIssuing(s.box), 'the plan to be dropped');
+      await nb.flush();
+      expect(File('$binderPath/$p2.canvas').readAsStringSync() == landed, isTrue, reason: 'no second revocation');
+    });
+
+    test('VR-3: the first reconciliation reads a truncated page: the plan is kept, and the valid page back saves the alias', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final first = codesOf(await ask(code, one(p2, box))).single;
+      await nb.flush();
+      final file = File('$binderPath/$p2.canvas');
+      String? published;
+      addTearDown(() => nb.asideFinalReadHookForTest = null);
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p2)) return;
+        nb.syncHook = null;
+        nb.asideFinalReadHookForTest = (_) async {
+          nb.asideFinalReadHookForTest = null;
+          published = File(path).readAsStringSync();
+          File(path).writeAsStringSync('{');
+        };
+      };
+      final args = one(p2, box);
+      final second = codesOf(await ask(code, args)).single;
+      expect(published != null, isTrue);
+      expect(file.readAsStringSync() == '{', isTrue, reason: 'the reconciliation read a truncated page');
+      expect(second['message'], contains('Not confirmed'));
+      expect(nb.aiBoxIssuing(box), isTrue, reason: 'the plan is kept');
+      await nb.flush();
+      file.writeAsStringSync(published!);
+      await realIoUntil(() => !nb.aiBoxIssuing(box), 'the plan to be settled');
+      await nb.flush();
+      await savedAndWorking(box, args['alias']! as String, first['code']! as String);
+    });
+
+    // The revocation started because the alias could not be saved.
+    test('VR-3: an alias that cannot be saved and a revocation that fails to publish: the plan is kept, and the next settlement saves the alias', () async {
+      late FlakyAliasStore aliases;
+      await boot(aliasStore: (dir) => aliases = FlakyAliasStore(dir));
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      await nb.flush();
+      var reads = 0;
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p2)) return;
+        // The first read is the issue's, the second the revocation's.
+        if (++reads == 2) throw const FileSystemException('the page cannot be written');
+      };
+      aliases.failures = 1;
+      final args = one(p2, box);
+      codesOf(await ask(code, args));
+      expect(reads, 2, reason: 'a revocation was tried');
+      nb.syncHook = null;
+      expect(nb.aiBoxIssuing(box), isTrue, reason: 'the plan is kept');
+      await realIoUntil(() => !nb.aiBoxIssuing(box), 'the plan to be settled');
+      await nb.flush();
+      final token = service.aliases!.read().named(args['alias']! as String)?.code;
+      expect(token != null, isTrue, reason: 'the alias is saved at the next settlement');
+      expect((await settingsOf(p2, box)).access?.revoked ?? const <String>{}, isEmpty);
+      asked.clear();
+      expect(await write(token!, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the code works, though the local approval was dropped');
+      expect(asked, isEmpty, reason: 'it was approved again');
+    });
+
+    test('VR-3: a mark released while its revocation fails is listed again with the plan', () async {
+      late FlakyAliasStore aliases;
+      await boot(aliasStore: (dir) => aliases = FlakyAliasStore(dir));
+      final code = await connected();
+      final box = await makeAi(code);
+      await nb.flush();
+      var reads = 0;
+      final reached = Completer<void>();
+      final release = Completer<void>();
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p1)) return;
+        if (++reads == 1) {
+          nb.mergeOpenFailsForTest = () => true; // the page does not take the publish in
+          return;
+        }
+        nb.syncHook = null;
+        reached.complete();
+        await release.future;
+        throw const FileSystemException('the page cannot be written');
+      };
+      aliases.failures = 1;
+      final args = one(p1, box);
+      final answer = ask(code, args);
+      await until(reached);
+      nb.mergeOpenFailsForTest = null;
+      await nb.open(p2); // leaving the page releases the stale mark
+      expect(nb.current!.page.id, p2);
+      release.complete();
+      codesOf(await answer);
+      expect(nb.aiBoxIssuing(box), isTrue, reason: 'the plan is on a listed mark');
+      await realIoUntil(() => !nb.aiBoxIssuing(box), 'the plan to be settled');
+      await nb.flush();
+      expect(service.aliases!.read().named(args['alias']! as String) != null, isTrue);
+    });
 
     test('a recorded yes followed by a superseded publish and conflict on the retry: no code for the box; the older build\'s Writer still accepted after the housekeeping and after a reload', () async {
       await boot();
