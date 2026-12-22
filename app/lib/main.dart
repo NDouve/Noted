@@ -18,6 +18,7 @@ import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_sheet/noted_box_sheet.dart' show SheetModule;
 import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_box_template/noted_box_template.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -85,6 +86,7 @@ ModuleRegistry buildModules({
       ..register(TextFileModule(draftOwner: draftOwner))
       ..register(AiModule(access: aiAccess))
       ..register(FlowModule(proposals: flowProposals))
+      ..register(SheetModule())
       ..register(EncryptedModule(access: encryptedAccess, derive: encryptedDerive))
       // The steward's box and inbox (0239); its rules merge as a note does.
       ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson), actions: steward))
