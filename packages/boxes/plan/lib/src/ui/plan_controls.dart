@@ -39,6 +39,8 @@ class PlanTextField extends StatelessWidget {
       NewRoomName(:final inside) => plan.scene.faceAt(inside)?.labelPoint ?? inside,
       RoomName(:final id) => data.analysis.faceOfRoom[id]?.labelPoint ?? _itemAt(data[id]),
       SymbolLabel(:final id) || WallLength(:final id) => _itemAt(data[id]),
+      // In the panel.
+      ItemNumber() || SelectionNumber() || ScaleLength() => const PlanPoint(0, 0),
     };
   }
 
@@ -66,7 +68,7 @@ class PlanTextField extends StatelessWidget {
             key: planTextKey,
             controller: entry.controller,
             focusNode: focus,
-            inputFormatters: const [_OneLine()],
+            inputFormatters: const [PlanOneLine()],
             textInputAction: TextInputAction.done,
             style: look.small,
             decoration: InputDecoration(
@@ -123,8 +125,8 @@ class PlanPopover extends StatelessWidget {
 }
 
 /// Keeps a text on one line and as short as the plan's data allows.
-final class _OneLine extends TextInputFormatter {
-  const _OneLine();
+final class PlanOneLine extends TextInputFormatter {
+  const PlanOneLine();
 
   @override
   TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {

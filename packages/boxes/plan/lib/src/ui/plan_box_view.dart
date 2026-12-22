@@ -14,6 +14,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import '../../plan_model.dart';
 import 'active_plan.dart';
 import 'plan_controls.dart';
+import 'plan_details.dart';
 import 'plan_frame.dart';
 import 'plan_keys.dart';
 import 'plan_look.dart';
@@ -34,6 +35,12 @@ const Key planStatusKey = ValueKey('plan-status');
 
 const Key planEditButtonKey = ValueKey('plan-edit');
 const Key planFitButtonKey = ValueKey('plan-fit');
+
+/// The key of the button under the drawing that opens and closes the details.
+const Key planDetailsButtonKey = ValueKey('plan-details-button');
+
+/// The least width of a plan with the details beside the drawing.
+const double planDetailsBreakpoint = 900;
 
 /// A Plan box: the whole plan, read-only, on the page; a view that pans and
 /// zooms in Focus view, which is worked in when it is [editing].
@@ -205,7 +212,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
     final now = FocusManager.instance.primaryFocus;
     if (now == null || !_isShown) return;
     for (final node in _root.ancestors) {
-      if (identical(node, now)) return (_plan?.text != null ? _field : _surface).requestFocus();
+      if (identical(node, now)) return (_overlayText != null ? _field : _surface).requestFocus();
       if (node is FocusScopeNode) return;
     }
   }
@@ -215,9 +222,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
     if (key != LogicalKeyboardKey.delete && key != LogicalKeyboardKey.backspace) return KeyEventResult.ignored;
     final canvas = _canvasFocus;
     if (canvas == null || !_isShown || !canvas.hasFocus || _root.hasFocus) return KeyEventResult.ignored;
-    final at = FocusManager.instance.primaryFocus?.context;
-    final isText = at?.widget is EditableText || at?.findAncestorWidgetOfExactType<EditableText>() != null;
-    return isText ? KeyEventResult.ignored : KeyEventResult.handled;
+    return _isText(FocusManager.instance.primaryFocus?.context) ? KeyEventResult.ignored : KeyEventResult.handled;
   }
 
   void _syncPlan() {
@@ -232,6 +237,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
       view: _view,
       navigation: _navigation,
       canvas: canvas,
+      details: module.details,
       pencilOnly: module.pencilOnly,
       onAnnounce: _announce,
     )..addListener(_planChanged);
@@ -265,19 +271,25 @@ class PlanBoxViewState extends State<PlanBoxView> {
     if (canvas.focusViewId != widget.box.boxId || canvas.readOnly) plan.leave();
   }
 
+  // The field over the drawing; the panel has its own.
+  PlanTextEntry? get _overlayText => switch (_plan?.text) {
+    final text? when !text.isInPanel => text,
+    _ => null,
+  };
+
   void _planChanged() {
     setState(() {});
-    final text = _plan!.text;
+    final text = _overlayText;
     if (text != null && !identical(text, _entry)) {
       _afterFrame(() {
-        if (identical(text, _plan?.text)) _field.requestFocus();
+        if (identical(text, _overlayText)) _field.requestFocus();
       });
     }
     _entry = text;
     // Its field goes with the next frame.
     if (text == null && _field.hasFocus) {
       _afterFrame(() {
-        if (_inFocusView && _plan?.text == null) _surface.requestFocus();
+        if (_inFocusView && _overlayText == null) _surface.requestFocus();
       });
     }
   }
@@ -306,13 +318,15 @@ class PlanBoxViewState extends State<PlanBoxView> {
 
   // Pointers and keys --------------------------------------------------------
 
+  // After the press was told to all: a text field that hears it lets the focus
+  // go, this request with it.
+  void _focusDrawing() => scheduleMicrotask(() {
+    // An open field keeps the keyboard until the press is over.
+    if (mounted && _inFocusView && _plan?.text == null) _surface.requestFocus();
+  });
+
   void _onDown(PointerDownEvent event) {
-    // After the press was told to all: a text field that hears it lets the focus
-    // go, this request with it.
-    scheduleMicrotask(() {
-      // An open field keeps the keyboard until the press is over.
-      if (mounted && _inFocusView && _plan?.text == null) _surface.requestFocus();
-    });
+    _focusDrawing();
     final plan = _plan;
     plan == null ? _navigation.down(event) : plan.input.down(event);
   }
@@ -324,7 +338,9 @@ class PlanBoxViewState extends State<PlanBoxView> {
 
   void _onUp(PointerUpEvent event) {
     final plan = _plan;
+    final wasOpen = plan?.text?.isInPanel ?? false;
     plan == null ? _navigation.up(event) : plan.input.up(event);
+    if (wasOpen) _focusDrawing();
   }
 
   void _onCancel(PointerCancelEvent event) {
@@ -341,6 +357,21 @@ class PlanBoxViewState extends State<PlanBoxView> {
     if (held != _spaceHeld) setState(() => _spaceHeld = held);
     return KeyEventResult.handled;
   }
+
+  // A key that no control beside the drawing took.
+  KeyEventResult _onKeyBeside(FocusNode node, KeyEvent event) {
+    final plan = _plan, at = FocusManager.instance.primaryFocus?.context;
+    if (plan == null || _surface.hasPrimaryFocus || _isText(at)) return KeyEventResult.ignored;
+    return planKeyBeside(
+      plan,
+      event,
+      isInPanel: at?.findAncestorWidgetOfExactType<PlanDetailsPanel>() != null,
+      toDrawing: _surface.requestFocus,
+    );
+  }
+
+  static bool _isText(BuildContext? at) =>
+      at?.widget is EditableText || at?.findAncestorWidgetOfExactType<EditableText>() != null;
 
   // The key's release goes to what has the focus then.
   void _onFocus() {
@@ -360,6 +391,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
     focusNode: _root,
     canRequestFocus: false,
     skipTraversal: true,
+    onKeyEvent: _onKeyBeside,
     // On the page the canvas's keys act on the box, so nothing in it takes the
     // focus. What had it stays in the tree when Focus view is left: the host
     // hears of a focus that ends only from a widget that is still there.
@@ -373,16 +405,62 @@ class PlanBoxViewState extends State<PlanBoxView> {
     ),
   );
 
+  PlanDetailsPanel? _panel;
+
+  // The same widget while nothing about it changes: it follows the plan itself,
+  // so a pan doesn't make it again.
+  PlanDetailsPanel _panelOf(ActivePlan plan, {required bool isBelow}) {
+    final last = _panel;
+    if (last != null && identical(last.plan, plan) && last.isBelow == isBelow) return last;
+    return _panel = PlanDetailsPanel(plan: plan, isBelow: isBelow, onLeave: _surface.requestFocus);
+  }
+
   Widget _content(BuildContext context, Size size) {
-    final look = PlanLook.of(context, onCanvas: _inFocusView);
+    final plan = _plan, isWide = size.width >= planDetailsBreakpoint;
+    plan?.isWide = isWide;
+    if (plan == null || !plan.showsDetails) return Stack(children: [_place('plan', Offset.zero & size, _main(context, size))]);
+    // The panel takes its room from the drawing, so it covers nothing of it: no
+    // notice, no field and no selected item.
     final metrics = NotedMetrics.of(context);
-    final small = NotedTypography.of(context).small;
-    final lineHeight = math.max(
-      metrics.controlSize,
-      look.scaler.scale(small.fontSize!) * small.height! + 2 * metrics.space1,
+    final Size main;
+    if (isWide) {
+      main = Size(size.width - metrics.detailsWidth, size.height);
+    } else {
+      final line = _lineHeight(context);
+      // With the keyboard up a field still fits, and so does a notice.
+      final most = math.max(size.height - line - 96, math.min(2 * line + metrics.space6, size.height * 0.6));
+      main = Size(size.width, size.height - math.min(math.min(360, size.height / 2), most).floorToDouble());
+    }
+    final all = Offset.zero & size;
+    return Stack(
+      children: [
+        _place('plan', Offset.zero & main, _main(context, main)),
+        _place(
+          'details',
+          isWide ? Rect.fromLTRB(main.width, 0, all.right, all.bottom) : Rect.fromLTRB(0, main.height, all.right, all.bottom),
+          _panelOf(plan, isBelow: !isWide),
+        ),
+      ],
     );
+  }
+
+  // Keyed, so nothing under way ends when the panel comes, goes or moves.
+  static Widget _place(String name, Rect rect, Widget child) =>
+      Positioned.fromRect(key: ValueKey('plan-area-$name'), rect: rect, child: child);
+
+  static double _lineHeight(BuildContext context) {
+    final metrics = NotedMetrics.of(context), small = NotedTypography.of(context).small;
+    return math.max(
+      metrics.controlSize,
+      MediaQuery.textScalerOf(context).scale(small.fontSize!) * small.height! + 2 * metrics.space1,
+    );
+  }
+
+  Widget _main(BuildContext context, Size size) {
+    final look = PlanLook.of(context, onCanvas: _inFocusView);
+    final lineHeight = _lineHeight(context);
     // A box too small for both shows the plan.
-    final hasStatus = size.height >= 3 * lineHeight && size.width >= 120;
+    final hasStatus = size.height >= (_plan == null ? 3 : 2) * lineHeight && size.width >= 120;
     final drawing = Size(size.width, hasStatus ? size.height - lineHeight : size.height);
     final frame = _frameOf(drawing, look);
     return Column(
@@ -397,6 +475,14 @@ class PlanBoxViewState extends State<PlanBoxView> {
   PlanFrame _frameOf(Size size, PlanLook look) {
     final PlanViewport viewport;
     if (_inFocusView) {
+      // The panel or the keyboard came: what is worked on stays in view.
+      final plan = _plan, before = _view.isLaidOut ? _view.viewport.size : size;
+      final shrinks = size.width < before.width || size.height < before.height;
+      if (shrinks && plan != null && plan.isSelectionInView) {
+        _afterFrame(() {
+          if (identical(plan, _plan)) plan.showSelection();
+        });
+      }
       _view.layout(size, _scene.content);
       viewport = _view.viewport;
     } else {
@@ -416,7 +502,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
   // The field and the notice are beside the drawing's one node for assistive
   // technology, not in it.
   Widget _drawing(PlanFrame frame, {required bool hasStatus}) {
-    final plan = _plan, text = plan?.text, notice = plan?.notice;
+    final plan = _plan, text = _overlayText, notice = plan?.notice;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -527,6 +613,20 @@ class PlanBoxViewState extends State<PlanBoxView> {
               ),
             ),
             if (_canEdit) _editButton(context, isNarrow: width < 280),
+            if (_plan case final plan?)
+              Semantics(
+                toggled: plan.showsDetails,
+                child: IconButton(
+                  key: planDetailsButtonKey,
+                  tooltip: 'Details',
+                  iconSize: metrics.icon,
+                  constraints: BoxConstraints.tightFor(width: metrics.controlSize, height: metrics.controlSize),
+                  padding: EdgeInsets.zero,
+                  color: plan.showsDetails ? Theme.of(context).colorScheme.primary : null,
+                  icon: const Icon(Icons.tune_rounded),
+                  onPressed: () => plan.showsDetails = !plan.showsDetails,
+                ),
+              ),
             Visibility(
               visible: _inFocusView,
               maintainState: true,

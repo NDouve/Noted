@@ -44,12 +44,45 @@ KeyEventResult planKey(ActivePlan plan, KeyEvent event) {
     return KeyEventResult.handled;
   }
   final keys = HardwareKeyboard.instance, shift = keys.isShiftPressed;
-  final isMac = defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;
-  final command = isMac ? keys.isMetaPressed : keys.isControlPressed;
-  if (command) return _command(plan, key, shift: shift, isRepeat: event is KeyRepeatEvent);
+  if (_hasCommandKey(keys)) return _command(plan, key, shift: shift, isRepeat: event is KeyRepeatEvent);
   if (keys.isControlPressed || keys.isMetaPressed || keys.isAltPressed) return KeyEventResult.ignored;
   return _plain(plan, event, shift: shift) ? KeyEventResult.handled : KeyEventResult.ignored;
 }
+
+/// A key while a control beside the drawing has the keyboard: a button of the
+/// details panel, the list, or the notice, but no text field. It does what it
+/// does on the drawing, which [toDrawing] gives the keyboard to for a tool. The
+/// canvas would delete the box, or undo behind the plan's back. Escape goes back
+/// to the drawing from the panel ([isInPanel]), and is the canvas's elsewhere.
+KeyEventResult planKeyBeside(
+  ActivePlan plan,
+  KeyEvent event, {
+  required bool isInPanel,
+  required VoidCallback toDrawing,
+}) {
+  if (event is KeyUpEvent) return KeyEventResult.ignored;
+  final key = event.logicalKey, isRepeat = event is KeyRepeatEvent;
+  final keys = HardwareKeyboard.instance, shift = keys.isShiftPressed;
+  if (_hasCommandKey(keys)) return _command(plan, key, shift: shift, isRepeat: isRepeat);
+  if (keys.isControlPressed || keys.isMetaPressed || keys.isAltPressed) return KeyEventResult.ignored;
+  switch (key) {
+    case LogicalKeyboardKey.delete || LogicalKeyboardKey.backspace:
+      if (!isRepeat) plan.deleteSelection();
+    case LogicalKeyboardKey.escape when isInPanel:
+      if (!isRepeat) toDrawing();
+    default:
+      final tool = planToolKeys[key];
+      if (tool == null || shift) return KeyEventResult.ignored;
+      if (!isRepeat) plan.setTool(tool);
+      toDrawing();
+  }
+  return KeyEventResult.handled;
+}
+
+bool _hasCommandKey(HardwareKeyboard keys) =>
+    defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS
+    ? keys.isMetaPressed
+    : keys.isControlPressed;
 
 KeyEventResult _command(ActivePlan plan, LogicalKeyboardKey key, {required bool shift, required bool isRepeat}) {
   final VoidCallback? run = switch (key) {

@@ -327,7 +327,8 @@ void main() {
       await w.pump();
       await w.enter();
       final heard = <KeyEvent>[];
-      w.state.surfaceFocus.parent!.onKeyEvent = (_, event) {
+      // The plan's own node sets its handler again with each frame.
+      w.state.surfaceFocus.parent!.parent!.onKeyEvent = (_, event) {
         heard.add(event);
         return KeyEventResult.ignored;
       };

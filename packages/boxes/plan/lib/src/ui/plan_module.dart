@@ -12,7 +12,9 @@ import 'package:noted_core/noted_core.dart';
 import '../../plan_model.dart';
 import 'active_plan.dart';
 import 'plan_box_view.dart';
+import 'plan_details_state.dart';
 import 'plan_scene.dart';
+import 'plan_tools.dart';
 import 'plan_viewport.dart' show PlanPlaceInView;
 
 /// The size of a new Plan box, in page units.
@@ -28,6 +30,9 @@ final class PlanModule extends BoxModule<PlanData> {
 
   /// The plan that is edited in Focus view.
   final PlanInFocus active = PlanInFocus();
+
+  /// How the user left the details panel.
+  final PlanDetails details = PlanDetails();
 
   @override
   final BoxCodec<PlanData> codec;
@@ -46,6 +51,9 @@ final class PlanModule extends BoxModule<PlanData> {
       _places[boxId] = place;
     }
   }
+
+  @override
+  List<Command> commands(CommandHost host) => planCommands(this, host);
 
   @override
   FocusLayout get focusLayout => FocusLayout.fill;

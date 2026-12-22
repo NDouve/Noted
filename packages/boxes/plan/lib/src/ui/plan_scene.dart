@@ -172,6 +172,13 @@ final class PlanScene {
     return smallest;
   }
 
+  /// The ids of the items with a problem.
+  late final Set<String> repairs = {
+    for (final problem in data.analysis.problems)
+      // The wall that meets the opening's wall isn't at fault.
+      ...problem.kind == PlanProblemKind.jointInOpening ? problem.ids.take(1) : problem.ids,
+  };
+
   /// What assistive technology says for it.
   late final String summary = planSummary(data);
 
@@ -180,14 +187,9 @@ final class PlanScene {
 
   void _build() {
     final analysis = data.analysis;
-    final repairs = {
-      for (final problem in analysis.problems)
-        // The wall that meets the opening's wall isn't at fault.
-        ...problem.kind == PlanProblemKind.jointInOpening ? problem.ids.take(1) : problem.ids,
-    };
     bool shows(PlanLayer? layer) => layer == null || data.layer(layer).visible;
 
-    if (shows(PlanLayer.structure)) _structure(analysis, repairs);
+    if (shows(PlanLayer.structure)) _structure(analysis);
     for (final layer in PlanLayer.values.skip(1)) {
       if (!shows(layer)) continue;
       for (final symbol in data.symbols) {
@@ -213,7 +215,7 @@ final class PlanScene {
     }
   }
 
-  void _structure(PlanAnalysis analysis, Set<String> repairs) {
+  void _structure(PlanAnalysis analysis) {
     // Each corner of a face begins its wall, with the room to the left.
     final roomLeft = <String>{}, roomRight = <String>{};
     for (final face in analysis.faces) {

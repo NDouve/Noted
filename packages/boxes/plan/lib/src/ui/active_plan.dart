@@ -11,15 +11,17 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' show BoxCodec, BoxRecord, RawJson;
 
 import '../../plan_model.dart';
-import '../model/plan_geometry.dart' show normalizeAngle;
+import '../model/plan_geometry.dart' show directionOf, normalizeAngle;
 import '../model/plan_limits.dart' show refusalMessage;
 import '../model/plan_snapshot.dart' show oneLine;
 import 'live_record.dart';
+import 'plan_details_state.dart';
 import 'plan_frame.dart';
 import 'plan_hits.dart';
 import 'plan_look.dart';
 import 'plan_machine.dart';
 import 'plan_navigation.dart';
+import 'plan_numbers.dart';
 import 'plan_scene.dart';
 import 'plan_summary.dart';
 import 'plan_viewport.dart';
@@ -70,15 +72,47 @@ final class WallLength extends PlanTextTarget {
   final String id;
 }
 
-/// The field that is open on the plan, and what is typed in it.
+/// A number of one item, in the details panel.
+final class ItemNumber extends PlanTextTarget {
+  const ItemNumber(this.id, this.number);
+
+  final String id;
+  final PlanNumber number;
+}
+
+/// How far to move or turn everything that is selected.
+final class SelectionNumber extends PlanTextTarget {
+  const SelectionNumber(this.change);
+
+  final PlanChange change;
+}
+
+/// The real length of [ActivePlan.scaleLine].
+final class ScaleLength extends PlanTextTarget {
+  const ScaleLength();
+}
+
+/// The one field that has something typed in it that isn't written: over the
+/// drawing, or in the details panel.
 final class PlanTextEntry {
   PlanTextEntry._(this.target, this.start)
-    : controller = TextEditingController.fromValue(
+    : isInPanel = false,
+      controller = TextEditingController.fromValue(
         TextEditingValue(
           text: start,
           selection: TextSelection(baseOffset: 0, extentOffset: start.length),
         ),
       );
+
+  // The panel's field has its controller for longer than this entry.
+  PlanTextEntry._inPanel(this.target, this.start, this.controller) : isInPanel = true;
+
+  final bool isInPanel;
+
+  /// Why the panel's field wasn't written, until the next character. The one
+  /// over the drawing has a notice instead.
+  String? get problem => _problem;
+  String? _problem;
 
   final PlanTextTarget target;
 
@@ -87,12 +121,16 @@ final class PlanTextEntry {
 
   final TextEditingController controller;
 
-  bool get isNumber => target is WallLength;
+  bool get isNumber => switch (target) {
+    NewRoomName() || RoomName() || SymbolLabel() => false,
+    WallLength() || ItemNumber() || SelectionNumber() || ScaleLength() => true,
+  };
 
   String get label => switch (target) {
     NewRoomName() || RoomName() => 'Room name',
     SymbolLabel() => 'Label',
     WallLength() => 'Wall length',
+    ItemNumber() || SelectionNumber() || ScaleLength() => '',
   };
 }
 
@@ -110,9 +148,11 @@ final class ActivePlan extends ChangeNotifier {
     required this.view,
     required PlanNavigation navigation,
     required this._canvas,
+    PlanDetails? details,
     this._pencilOnly,
     this._onAnnounce,
   }) : _live = LiveRecord(codec),
+       _details = details ?? PlanDetails(),
        _scene = PlanScene(data) {
     _live.own = _record;
     input = PlanMachine(this, navigation);
@@ -285,7 +325,7 @@ final class ActivePlan extends ChangeNotifier {
     _take(data);
     input.reset();
     var dropped = wasBusy ? 'The plan changed, so what you were drawing was dropped.' : null;
-    if (_text case final entry? when entry.isNumber || !_isThere(entry.target)) {
+    if (_text case final entry? when entry.isNumber || !_isThere(entry.target) || !_isShown(entry)) {
       _endText();
       dropped = 'The plan changed, so what you were typing was dropped.';
     }
@@ -385,8 +425,16 @@ final class ActivePlan extends ChangeNotifier {
   /// change that.
   bool canDrawOn(PlanLayer layer) {
     if (!_takesEdits(const [])) return false;
+    if (_isOpen(layer)) return true;
+    _sayClosed(layer);
+    return false;
+  }
+
+  bool _isOpen(PlanLayer layer) => data.layer(layer).visible && !data.layer(layer).locked;
+
+  // Why nothing on [layer] can be selected or changed, with a way to change it.
+  void _sayClosed(PlanLayer layer) {
     final state = data.layer(layer), name = layer.name;
-    if (state.visible && !state.locked) return true;
     _say(
       state.visible
           ? PlanNotice(
@@ -402,7 +450,6 @@ final class ActivePlan extends ChangeNotifier {
               action: () => setLayer(layer, visible: true),
             ),
     );
-    return false;
   }
 
   /// Whether the selection can move; else says why.
@@ -484,11 +531,18 @@ final class ActivePlan extends ChangeNotifier {
 
   PlanMarks get selection => _selection;
 
-  /// The one selected item, when it is a wall.
-  PlanWall? get selectedWall {
-    final item = _selection.length == 1 && _selection.selected.isNotEmpty ? data[_selection.selected.first] : null;
-    return item is PlanWall ? item : null;
+  /// The one selected item; null for none and for more.
+  PlanItem? get selectedItem {
+    if (_selection.length != 1) return null;
+    if (_selection.places.firstOrNull case final place?) return data.itemsOf(place.list).elementAtOrNull(place.index);
+    return data[_selection.selected.first];
   }
+
+  /// The one selected item, when it is a wall.
+  PlanWall? get selectedWall => switch (selectedItem) {
+    final PlanWall wall => wall,
+    _ => null,
+  };
 
   /// Around the selected items that have a place of their own, in meters; its
   /// top is the lowest y.
@@ -535,13 +589,48 @@ final class ActivePlan extends ChangeNotifier {
     _setSelection(PlanMarks(selected: ids, places: places));
   }
 
+  /// Selects an item from the list, in any tool: the one with [id], or the entry
+  /// at [place]. The drawing may not show it: an opening without a wall, or an
+  /// entry without a point. With [toggles] what is selected stays, and the item
+  /// goes if it is. False when it can't be selected, which the user is told.
+  bool pick({String? id, PlanPlace? place, bool toggles = false}) {
+    if (!_ready()) return false;
+    final item = place == null ? data[id!] : data.itemsOf(place.list).elementAtOrNull(place.index);
+    final layer = switch (item) {
+      null => null,
+      UsableItem(:final layer) => layer,
+      UnusableItem(:final layer) => layer ?? (place!.list == PlanList.symbols ? null : PlanLayer.structure),
+    };
+    if (item == null) return false;
+    if (layer != null && !_isOpen(layer)) {
+      _sayClosed(layer);
+      return false;
+    }
+    if (_tool != PlanTool.select) setTool(PlanTool.select);
+    dismissNotice();
+    final ids = {if (toggles) ..._selection.selected}, places = {if (toggles) ..._selection.places};
+    if (place != null) {
+      if (!places.add(place)) places.remove(place);
+    } else {
+      if (!ids.add(id!)) ids.remove(id);
+    }
+    _setSelection(PlanMarks(selected: ids, places: places));
+    showSelection();
+    return true;
+  }
+
   void _setSelection(PlanMarks next) {
     if (next == _selection) return;
     _dropQuestion();
     _selection = next;
     if (next.length == 1) {
       final shape = _scene.shapes.where(next.isSelected).firstOrNull;
-      if (shape != null) announce('${shapeLabel(shape, data)}, selected');
+      final item = selectedItem;
+      if (shape != null) {
+        announce('${shapeLabel(shape, data)}, selected');
+      } else if (item != null) {
+        announce('${itemTitle(item, data)}, selected');
+      }
     } else if (next.length > 1) {
       announce('${countOf(next.length, 'item')} selected');
     }
@@ -578,11 +667,10 @@ final class ActivePlan extends ChangeNotifier {
   // Drops what is gone, or can't be selected any more, since [old].
   void _prune(PlanData old) {
     if (_selection.isEmpty) return;
-    bool isOpen(PlanLayer layer) => data.layer(layer).visible && !data.layer(layer).locked;
     _selection = PlanMarks(
       selected: {
         for (final id in _selection.selected)
-          if (data[id] case final item? when isOpen(item.layer)) id,
+          if (data[id] case final item? when _isOpen(item.layer)) id,
       },
       places: {
         for (final place in _selection.places)
@@ -696,14 +784,36 @@ final class ActivePlan extends ChangeNotifier {
     return _act((commands) => commands.mirror(_selection.selected, flip), done: 'Mirrored');
   }
 
-  PlanOpening? get _selectedDoor {
-    final item = _selection.length == 1 && _selection.selected.isNotEmpty ? data[_selection.selected.first] : null;
-    return item is PlanOpening && item.kind == OpeningKind.door ? item : null;
-  }
+  /// The one selected item, when it is a door.
+  PlanOpening? get selectedDoor => switch (selectedItem) {
+    final PlanOpening opening when opening.kind == OpeningKind.door => opening,
+    _ => null,
+  };
+
+  /// The one selected item, when it is a name on no closed room.
+  PlanRoom? get lostRoom => switch (selectedItem) {
+    final PlanRoom room when data.analysis.isChecked && !data.analysis.faceOfRoom.containsKey(room.id) => room,
+    _ => null,
+  };
+
+  /// Makes a door of the selected window, or a window of the door.
+  bool setOpeningKind(OpeningKind kind) => switch (selectedItem) {
+    PlanOpening(:final id) => _act((commands) => commands.changeOpening(id, kind: kind), done: 'Changed'),
+    _ => false,
+  };
+
+  /// Changes what is given of the selected symbol.
+  bool changeSymbol({SymbolKind? kind, PlanLayer? layer, bool? mirrored}) => switch (selectedItem) {
+    PlanSymbol(:final id) => _act(
+      (commands) => commands.changeSymbol(id, kind: kind, layer: layer, mirrored: mirrored),
+      done: 'Symbol changed',
+    ),
+    _ => false,
+  };
 
   /// Hangs the selected door on its other side.
   bool flipHinge() {
-    final door = _selectedDoor;
+    final door = selectedDoor;
     if (door == null) return false;
     return _act(
       (commands) => commands.changeOpening(door.id, hinge: door.hinge == WallEnd.a ? WallEnd.b : WallEnd.a),
@@ -713,7 +823,7 @@ final class ActivePlan extends ChangeNotifier {
 
   /// Opens the selected door to the other side of its wall.
   bool flipSwing() {
-    final door = _selectedDoor;
+    final door = selectedDoor;
     if (door == null) return false;
     return _act((commands) => commands.changeOpening(door.id, swing: door.swing!.other), done: 'Swing changed');
   }
@@ -728,6 +838,60 @@ final class ActivePlan extends ChangeNotifier {
     final length = parseLength(typed, data.units);
     return length == null ? const PlanRefused(PlanRefusalReason.invalidLength) : commands.setWallLength(id, length);
   }, done: 'Wall changed');
+
+  PlanOutcome? _setNumber(String id, PlanNumber number, String typed) {
+    final item = data[id];
+    if (number == PlanNumber.angle) {
+      return _edit((commands) {
+        final degrees = parseAngle(typed);
+        if (degrees == null) return const PlanRefused(PlanRefusalReason.invalidAngle);
+        return switch (item) {
+          // Its `a` stays, as when its length is set.
+          PlanWall(:final a, :final length) => commands.moveWallEnd(id, WallEnd.b, a + directionOf(degrees) * length),
+          PlanSymbol() => commands.changeSymbol(id, angle: degrees),
+          _ => const PlanRefused(PlanRefusalReason.notFound),
+        };
+      }, done: 'Turned');
+    }
+    if (number.isPlace) {
+      final to = parsePlace(typed, data.units)!, from = numberOf(item, number) ?? 0;
+      return _edit(
+        (commands) => switch (number) {
+          PlanNumber.x => commands.move([id], to - from, 0),
+          PlanNumber.y => commands.move([id], 0, to - from),
+          _ => commands.changeOpening(id, offset: to),
+        },
+        done: 'Moved',
+      );
+    }
+    return _edit((commands) {
+      final length = parseLength(typed, data.units);
+      if (length == null) return const PlanRefused(PlanRefusalReason.invalidLength);
+      return switch (item) {
+        PlanOpening() => commands.changeOpening(id, width: length),
+        PlanSymbol() when number == PlanNumber.width => commands.changeSymbol(id, width: length),
+        PlanSymbol() => commands.changeSymbol(id, height: length),
+        _ => const PlanRefused(PlanRefusalReason.notFound),
+      };
+    }, done: 'Size changed');
+  }
+
+  PlanOutcome? _changeSelection(PlanChange change, String typed) {
+    final ids = _selection.selected;
+    if (change == PlanChange.turn) {
+      return _edit((commands) {
+        final degrees = parseAngle(typed);
+        return degrees == null
+            ? const PlanRefused(PlanRefusalReason.invalidAngle)
+            : commands.rotate(ids, degrees);
+      }, done: 'Turned');
+    }
+    final by = parsePlace(typed, data.units)!;
+    return _edit(
+      (commands) => change == PlanChange.right ? commands.move(ids, by, 0) : commands.move(ids, 0, by),
+      done: 'Moved',
+    );
+  }
 
   bool setLayer(PlanLayer layer, {bool? visible, bool? locked}) {
     if (!_ready()) return false;
@@ -758,23 +922,32 @@ final class ActivePlan extends ChangeNotifier {
 
   /// Scales the whole plan, so that [scaleLine] has the typed [length].
   bool setScale(String length) {
-    final line = scaleLine;
-    if (line == null) {
-      refuse('Measure a line, or select a wall, whose length you know.');
+    if (!_ready()) return false;
+    if (scaleLine == null) {
+      refuse(scaleHint);
       return false;
     }
-    final isScaled = _act((commands) {
-      final meters = parseLength(length, data.units);
+    return _setScale(length) is PlanChanged;
+  }
+
+  /// What a scale needs first.
+  static const String scaleHint = 'Measure a line, or select a wall, whose length you know.';
+
+  PlanOutcome? _setScale(String typed) {
+    final line = scaleLine;
+    if (line == null) return null;
+    final outcome = _edit((commands) {
+      final meters = parseLength(typed, data.units);
       return meters == null
           ? const PlanRefused(PlanRefusalReason.invalidLength)
           : commands.setScale(line.$1, line.$2, meters);
     }, done: 'Scale set');
     // Everything has another size.
-    if (isScaled) {
+    if (outcome is PlanChanged) {
       input.reset();
       fit();
     }
-    return isScaled;
+    return outcome;
   }
 
   bool removeUnwritable() => _changes((commands) => commands.removeUnwritable());
@@ -816,7 +989,79 @@ final class ActivePlan extends ChangeNotifier {
       ..fit();
   }
 
-  // Names, labels and lengths -------------------------------------------------------
+  // Around the selected items that are drawn, in meters.
+  Rect? get _selectedArea {
+    Rect? area;
+    for (final shape in _scene.shapes) {
+      if (_selection.isSelected(shape)) area = area?.expandToInclude(shape.bounds) ?? shape.bounds;
+    }
+    return area;
+  }
+
+  /// Whether something that is selected is in the view.
+  bool get isSelectionInView => switch (_selectedArea) {
+    null => false,
+    // A straight wall has no width.
+    final area => view.viewport.screenRect(area).inflate(1).overlaps(Offset.zero & view.viewport.size),
+  };
+
+  /// Moves the view, if it must, so that what is selected shows.
+  void showSelection() {
+    if (_selectedArea case final area? when view.isLaidOut) view.reveal(area);
+  }
+
+  // Details ---------------------------------------------------------------------
+
+  final PlanDetails _details;
+  bool _isWide = false;
+
+  /// Whether the details panel has room beside the drawing.
+  set isWide(bool value) {
+    if (value == _isWide) return;
+    _isWide = value;
+    _tell();
+  }
+
+  /// Whether the details panel shows. Until the user says, it does where it has
+  /// room beside the drawing.
+  bool get showsDetails => _details.isOpen ?? _isWide;
+  set showsDetails(bool value) {
+    if (value == showsDetails) return;
+    if (!value) endPanelText();
+    _details.isOpen = value;
+    _tell();
+  }
+
+  PlanDetailsTab get detailsTab => _details.tab;
+
+  /// Goes to [tab], unless what is typed in this one is refused.
+  void showDetailsTab(PlanDetailsTab tab) {
+    if (tab == _details.tab || ((_text?.isInPanel ?? false) && !commitText())) return;
+    _details.tab = tab;
+    _tell();
+  }
+
+  bool _asksScale = false;
+
+  /// Opens the panel where the scale is set, with the keyboard in its field when
+  /// there is a line to set it from.
+  void askScale() {
+    if (!_ready()) return;
+    _details.tab = PlanDetailsTab.plan;
+    showsDetails = true;
+    if (scaleLine == null) return refuse(scaleHint);
+    _asksScale = true;
+    _tell();
+  }
+
+  /// Whether the field for the scale was asked for since the last call.
+  bool takeScaleRequest() {
+    final asks = _asksScale;
+    _asksScale = false;
+    return asks;
+  }
+
+  // Names, labels and numbers -------------------------------------------------------
 
   PlanTextEntry? _text;
 
@@ -867,18 +1112,72 @@ final class ActivePlan extends ChangeNotifier {
 
   void _openText(PlanTextTarget target) {
     if (_text != null && !commitText()) return;
-    final start = switch (target) {
-      NewRoomName() => '',
-      // Another program may have written any text.
-      RoomName(:final id) => oneLine((data[id]! as PlanRoom).name),
-      SymbolLabel(:final id) => oneLine((data[id]! as PlanSymbol).label),
-      WallLength(:final id) => data.labels.length((data[id]! as PlanWall).length),
-    };
-    final entry = _text = PlanTextEntry._(target, start);
+    _opened(PlanTextEntry._(target, textOf(target)));
+  }
+
+  void _opened(PlanTextEntry entry) {
+    _text = entry;
     // A name must not be lost with the view; a number isn't written unasked.
     if (!entry.isNumber) _canvas.addEditorCommit(_hostCommit, boxId: boxId);
     _tell();
   }
+
+  /// What a field for [target] shows until something is typed in it.
+  String textOf(PlanTextTarget target) => switch (target) {
+    NewRoomName() || SelectionNumber() || ScaleLength() => '',
+    // Another program may have written any text.
+    RoomName(:final id) => switch (data[id]) {
+      PlanRoom(:final name) => oneLine(name),
+      _ => '',
+    },
+    SymbolLabel(:final id) => switch (data[id]) {
+      PlanSymbol(:final label) => oneLine(label),
+      _ => '',
+    },
+    WallLength(:final id) => switch (data[id]) {
+      PlanWall(:final length) => data.labels.length(length),
+      _ => '',
+    },
+    ItemNumber(:final id, :final number) => switch (numberOf(data[id], number)) {
+      final value? => number == PlanNumber.angle ? angleLabel(value) : placeLabel(value, data.labels),
+      null => '',
+    },
+  };
+
+  /// The user typed in the panel's field for [target]. It is the open field from
+  /// then on, until it is written or left; null when it can't be, because of
+  /// another one that was refused.
+  PlanTextEntry? typeInPanel(PlanTextTarget target, TextEditingController controller) {
+    if (_isDisposed) return null;
+    final open = _text;
+    if (open != null && identical(open.controller, controller)) {
+      open._problem = null;
+      _tell();
+      return open;
+    }
+    if (open != null && !commitText()) {
+      if (!open.isInPanel) return null;
+      // The user went on to this one.
+      dropText();
+    }
+    _opened(PlanTextEntry._inPanel(target, textOf(target), controller));
+    return _text;
+  }
+
+  /// The panel's fields go: a name is written and a number is dropped.
+  void endPanelText([PlanTextEntry? only]) {
+    final entry = _text;
+    if (entry == null || !entry.isInPanel || (only != null && !identical(entry, only))) return;
+    entry.isNumber ? dropText() : commitText(isForced: true);
+  }
+
+  // The panel has fields for what is selected only.
+  bool _isShown(PlanTextEntry entry) =>
+      !entry.isInPanel ||
+      switch (entry.target) {
+        RoomName(:final id) || SymbolLabel(:final id) => _selection.selected.contains(id),
+        _ => true,
+      };
 
   bool _isThere(PlanTextTarget target) => switch (target) {
     NewRoomName(:final inside) => switch (_scene.faceAt(inside)) {
@@ -888,6 +1187,8 @@ final class ActivePlan extends ChangeNotifier {
     RoomName(:final id) => data[id] is PlanRoom,
     SymbolLabel(:final id) => data[id] is PlanSymbol,
     WallLength(:final id) => data[id] is PlanWall,
+    ItemNumber(:final id) => data[id] != null,
+    SelectionNumber() || ScaleLength() => true,
   };
 
   /// Writes what is typed in the open field. False when it stays open, because
@@ -901,16 +1202,45 @@ final class ActivePlan extends ChangeNotifier {
       dropText();
       return true;
     }
+    if (_isPlace(entry.target) && parsePlace(typed, data.units) == null) {
+      _notice = null;
+      if (isForced) {
+        dropText();
+        refuse(placeMessage);
+      } else {
+        entry._problem = placeMessage;
+        announce(placeMessage);
+        _tell();
+      }
+      return _text == null;
+    }
     final outcome = switch (entry.target) {
       NewRoomName(:final inside) => _edit((c) => c.nameRoom(inside, typed), done: 'Room named', isText: true),
       RoomName(:final id) => _edit((c) => c.renameRoom(id, typed), done: 'Room renamed', isText: true),
       SymbolLabel(:final id) => _edit((c) => c.changeSymbol(id, label: typed), done: 'Label changed', isText: true),
       WallLength(:final id) => _setWallLength(id, typed),
+      ItemNumber(:final id, :final number) => _setNumber(id, number, typed),
+      SelectionNumber(:final change) => _changeSelection(change, typed),
+      ScaleLength() => _setScale(typed),
     };
     // A change elsewhere may have dropped it.
-    if (identical(_text, entry) && (isForced || (outcome != null && outcome is! PlanRefused))) dropText();
+    if (!identical(_text, entry)) return _text == null;
+    if (isForced || (outcome != null && outcome is! PlanRefused)) {
+      dropText();
+    } else if (entry.isInPanel && outcome is PlanRefused) {
+      // Said at the field, not over the drawing.
+      entry._problem = outcome.message;
+      _notice = null;
+      _tell();
+    }
     return _text == null;
   }
+
+  static bool _isPlace(PlanTextTarget target) => switch (target) {
+    ItemNumber(:final number) => number.isPlace,
+    SelectionNumber(:final change) => change != PlanChange.turn,
+    _ => false,
+  };
 
   /// Leaves the open field without writing.
   void dropText() {
@@ -925,7 +1255,7 @@ final class ActivePlan extends ChangeNotifier {
     _text = null;
     _canvas.removeEditorCommit(_hostCommit);
     // The field that shows it goes with the next frame.
-    SchedulerBinding.instance.addPostFrameCallback((_) => entry.controller.dispose());
+    if (!entry.isInPanel) SchedulerBinding.instance.addPostFrameCallback((_) => entry.controller.dispose());
   }
 
   // The host asks before a page switch, an exit, a delete, or the end of

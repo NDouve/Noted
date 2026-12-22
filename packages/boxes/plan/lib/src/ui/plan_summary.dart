@@ -4,7 +4,7 @@
 
 import '../../plan_model.dart';
 import '../model/plan_limits.dart' show groupedCount;
-import '../model/plan_snapshot.dart' show roomName;
+import '../model/plan_snapshot.dart' show oneLine, roomName;
 import 'plan_machine.dart' show PlanTool;
 import 'plan_scene.dart';
 
@@ -100,6 +100,60 @@ String shapeLabel(PlanShape shape, PlanData data) {
     UnusableShape() => 'Item that needs repair',
   };
 }
+
+/// What the list calls [item], an entry of the plan.
+String itemTitle(PlanItem item, PlanData data) => switch (item) {
+  PlanWall(:final id) => 'Wall ${_wallNumber(id, data)}',
+  PlanOpening(:final kind, :final wall) =>
+    '${kind == OpeningKind.door ? 'Door' : 'Window'} ${switch (_wallNumber(wall, data)) {
+      null => 'without a wall',
+      final number => 'on wall $number',
+    }}',
+  final PlanRoom room => roomName(room),
+  PlanSymbol(:final kind, :final label) => [symbolName(kind), if (label.isNotEmpty) oneLine(label)].join(', '),
+  PlanPin() => 'Pin',
+  UnusableItem() => 'Item that needs repair',
+};
+
+/// The number of a wall, as in the plan's text (`planSnapshot`).
+int? _wallNumber(String id, PlanData data) => switch (data.analysis.walls.indexOf(id)) {
+  null => null,
+  final index => index + 1,
+};
+
+/// The size the list gives for [item], or null.
+String? itemMeasure(PlanItem item, PlanData data) => switch (item) {
+  PlanWall(:final length) => data.labels.length(length),
+  PlanOpening(:final width) => data.labels.length(width),
+  PlanRoom(:final id) => switch (data.analysis.faceOfRoom[id]) {
+    PlanFace(:final area?) => data.labels.area(area),
+    PlanFace() => 'no area',
+    // With two names the room is there, and it is said to need repair.
+    null when problemsWith(id, data).isNotEmpty => null,
+    null => data.analysis.isChecked ? 'no room' : null,
+  },
+  PlanSymbol() || PlanPin() || UnusableItem() => null,
+};
+
+/// What is wrong, for the item that needs repair.
+String problemText(PlanProblemKind kind) => switch (kind) {
+  PlanProblemKind.unusableItem => 'This version of Noted can\'t use this item. It is kept as it is until you delete it.',
+  PlanProblemKind.wallTooShort => 'This wall is too short. Make it longer, or delete it.',
+  PlanProblemKind.outOfBounds => 'This is too far from the middle of the plan. Move it, or delete it.',
+  PlanProblemKind.wallsOverlap => 'This wall lies on another one. Move it, or delete one of them.',
+  PlanProblemKind.openingWithoutWall => 'This isn\'t on a wall any more. Delete it, and place a new one.',
+  PlanProblemKind.openingOutsideWall => 'This doesn\'t fit on its wall. Change its width or its position.',
+  PlanProblemKind.openingsOverlap => 'This overlaps another door or window. Move it, or make it narrower.',
+  PlanProblemKind.jointInOpening => 'Another wall meets this door or window. Move it along its wall.',
+  PlanProblemKind.roomsShareFace => 'This room has two names. Delete one of them.',
+};
+
+/// What is wrong with the item with [id].
+Set<PlanProblemKind> problemsWith(String id, PlanData data) => {
+  for (final problem in data.analysis.problems)
+    if (problem.ids.contains(id) && (problem.kind != PlanProblemKind.jointInOpening || problem.ids.first == id))
+      problem.kind,
+};
 
 /// What [shape] is, inside a sentence.
 String shapeKind(PlanShape shape) => switch (shape) {

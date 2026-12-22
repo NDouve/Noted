@@ -245,6 +245,66 @@ void main() {
       }), skip: skip);
     }
 
+    for (final (size, touch) in [('wide', false), ('phone', true)]) {
+      testWidgets('the details, $size, $look', (t) async {
+        final w = PlanWorld(t, _flat, details: true);
+        await w.pump(
+          window: touch ? const Size(390, 800) : const Size(1200, 800),
+          brightness: brightness,
+          field: false,
+          touch: touch,
+        );
+        await w.enter();
+        w.plan.showsDetails = true;
+        for (final (name, ids) in [
+          ('wall', ['h']),
+          ('room', ['r1']),
+          ('mixed', ['h', 'n1', _flat.symbols.first.id]),
+        ]) {
+          w.plan.select(ids);
+          await t.pumpAndSettle();
+          await matches('details_${name}_${size}_$look');
+        }
+        w.plan.showDetailsTab(PlanDetailsTab.plan);
+        await t.pumpAndSettle();
+        await matches('details_plan_${size}_$look');
+      }, skip: skip);
+
+      testWidgets('the list with repairs, $size, $look', (t) async {
+        final w = PlanWorld(t, _broken, details: true);
+        await w.pump(
+          window: touch ? const Size(390, 800) : const Size(1200, 800),
+          brightness: brightness,
+          field: false,
+          touch: touch,
+        );
+        await w.enter();
+        w.plan
+          ..showsDetails = true
+          ..showDetailsTab(PlanDetailsTab.items)
+          ..pick(id: 'over1');
+        await t.pumpAndSettle();
+        await matches('details_items_${size}_$look');
+      }, skip: skip);
+
+      testWidgets('the tabs toolbar, $size, $look', (t) async {
+        final w = PlanWorld(t, _flat, details: true, toolbar: ToolbarStyle.tabs);
+        await w.pump(
+          window: touch ? const Size(390, 800) : const Size(1200, 800),
+          brightness: brightness,
+          field: false,
+          touch: touch,
+        );
+        await w.enter();
+        await t.tap(find.text('Plan').first);
+        w.plan
+          ..showsDetails = true
+          ..select(['d1']);
+        await t.pumpAndSettle();
+        await matches('tabs_${size}_$look');
+      }, skip: skip);
+    }
+
     testWidgets('zoomed in Focus view, $look', (t) async {
       final w = PlanWorld(t, _flat);
       await w.pump(window: const Size(1200, 800), brightness: brightness, field: false);

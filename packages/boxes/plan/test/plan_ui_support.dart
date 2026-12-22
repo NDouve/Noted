@@ -18,7 +18,16 @@ const Key outsideKey = ValueKey('outside');
 
 /// A page with one Plan box, and a text field beside the canvas.
 final class PlanWorld {
-  PlanWorld(this.t, PlanData data, {Size size = newPlanBoxSize, bool sealed = false}) {
+  /// The details are closed unless [details], so the drawing has the window.
+  PlanWorld(
+    this.t,
+    PlanData data, {
+    Size size = newPlanBoxSize,
+    bool sealed = false,
+    bool details = false,
+    this.toolbar = ToolbarStyle.contextual,
+  }) {
+    if (!details) module.details.isOpen = false;
     var box = commitBox(createBox(module.codec, Bounds(40, 40, size.width, size.height)), module.codec, data);
     if (sealed) box = box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward'));
     id = box.id;
@@ -30,6 +39,7 @@ final class PlanWorld {
   }
 
   final WidgetTester t;
+  final ToolbarStyle toolbar;
   final PlanModule module = PlanModule();
   late final CanvasController c;
   late final String id;
@@ -64,6 +74,7 @@ final class PlanWorld {
                   builder: (_, _) => PageCanvas(
                     key: canvas,
                     controller: c,
+                    toolbar: toolbar.layout,
                     disallowedTypes: c.disallowedTypes,
                     notices: notices,
                   ),

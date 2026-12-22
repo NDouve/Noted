@@ -1,0 +1,68 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import '../../plan_model.dart';
+import '../model/plan_geometry.dart' show normalizeAngle;
+import 'plan_preview.dart' show degreesOf;
+
+/// A number of an item that can be typed.
+enum PlanNumber {
+  angle,
+
+  /// Of a symbol its center, of a wall its start.
+  x(isPlace: true),
+  y(isPlace: true),
+
+  /// From the start of its wall to a door or a window.
+  offset(isPlace: true),
+  width,
+  height;
+
+  const PlanNumber({this.isPlace = false});
+
+  /// It may be 0 or less, unlike a length.
+  final bool isPlace;
+}
+
+/// A change to everything that is selected.
+enum PlanChange { right, up, turn }
+
+/// The [number] of [item], in meters or degrees; null when it has none.
+double? numberOf(PlanItem? item, PlanNumber number) => switch ((item, number)) {
+  (PlanWall(:final a, :final b), PlanNumber.angle) => normalizeAngle(degreesOf(a, b)),
+  (PlanWall(:final a), PlanNumber.x) => a.x,
+  (PlanWall(:final a), PlanNumber.y) => a.y,
+  (PlanOpening(:final offset), PlanNumber.offset) => offset,
+  (PlanOpening(:final width), PlanNumber.width) => width,
+  (PlanSymbol(:final angle), PlanNumber.angle) => angle,
+  (PlanSymbol(:final at) || PlanRoom(:final at) || PlanPin(:final at), PlanNumber.x) => at.x,
+  (PlanSymbol(:final at) || PlanRoom(:final at) || PlanPin(:final at), PlanNumber.y) => at.y,
+  (PlanSymbol(:final width), PlanNumber.width) => width,
+  (PlanSymbol(:final height), PlanNumber.height) => height,
+  _ => null,
+};
+
+/// [meters] as a label that may be below 0.
+String placeLabel(double meters, PlanLabels labels) => meters < 0 && labels.length(-meters) != labels.length(0)
+    ? '-${labels.length(-meters)}'
+    : labels.length(meters.abs());
+
+/// Why a typed place wasn't taken.
+const String placeMessage = 'Type a distance, such as 2.5 m, 0 or -1.2 m.';
+
+final RegExp _zero = RegExp(
+  '^(?:0+(?:\\.0*)?|\\.0+)\\s*(?:mm|cm|m|ft|in|\'|")?(?:\\s*0+(?:\\.0*)?\\s*(?:in|"))?\$',
+  caseSensitive: false,
+);
+
+/// A typed distance in meters, which may be 0 or negative; null when it isn't
+/// one.
+double? parsePlace(String text, PlanUnits units) {
+  var typed = text.trim();
+  final isNegative = typed.startsWith('-') || typed.startsWith('\u2212');
+  if (isNegative || typed.startsWith('+')) typed = typed.substring(1).trimLeft();
+  if (_zero.hasMatch(typed)) return 0;
+  final meters = parseLength(typed, units);
+  return meters == null || !isNegative ? meters : -meters;
+}

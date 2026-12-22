@@ -150,6 +150,20 @@ final class PlanViewController extends ChangeNotifier {
 
   void zoomBy(double factor, [Offset? focal]) => scaleTo(viewport.scale * factor, focal);
 
+  /// Pans as little as shows [area] of the plan, or part of one that is larger
+  /// than the view.
+  void reveal(Rect area) {
+    final size = viewport.size, on = viewport.screenRect(area);
+    final edge = math.min(24.0, size.shortestSide / 8);
+    double shift(double low, double high, double space) {
+      if (high - low > space - 2 * edge) return high < edge || low > space - edge ? space / 2 - (low + high) / 2 : 0;
+      return low < edge ? edge - low : math.min(0, space - edge - high);
+    }
+
+    final by = Offset(shift(on.left, on.right, size.width), shift(on.top, on.bottom, size.height));
+    if (by.distance > 0.5) panBy(by);
+  }
+
   /// Shows the whole plan.
   void fit() {
     _moved = false;
