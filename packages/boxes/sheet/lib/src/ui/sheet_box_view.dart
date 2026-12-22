@@ -1375,6 +1375,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
           if (_touched && showSelection && _draft == null) ..._handles(context, w),
           if (_draft != null && !_inBar) _cellEditor(context, w, draftAt),
           if (bars > 0) ...[
+            ..._besideBars(context, w, box),
             SheetScrollbar(
               axis: Axis.vertical,
               track: Rect.fromLTRB(size.width, w.pinned, box.width, size.height),
@@ -1402,6 +1403,27 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
       onPointerPanZoomUpdate: _onPanZoomUpdate,
       child: stack,
     );
+  }
+
+  // The headings and the header row go on to the edges of [box], past the ends
+  // of the scrollbars.
+  List<Widget> _besideBars(BuildContext context, GridWindow w, Size box) {
+    final look = GridLook.of(context), line = BorderSide(color: look.line);
+    Widget band(Rect rect, Color color, Border border) => Positioned.fromRect(
+      rect: rect,
+      child: IgnorePointer(
+        child: DecoratedBox(
+          decoration: BoxDecoration(color: color, border: border),
+        ),
+      ),
+    );
+    final right = w.size.width, bottom = w.size.height;
+    return [
+      band(Rect.fromLTRB(right, 0, box.width, sheetRowHeight), look.band, Border(bottom: line)),
+      if (w.geometry.frozen > 0)
+        band(Rect.fromLTRB(right, sheetRowHeight, box.width, w.pinned), look.header, Border(bottom: line)),
+      band(Rect.fromLTRB(0, bottom, w.heading, box.height), look.band, Border(right: line)),
+    ];
   }
 
   Widget _cellEditor(BuildContext context, GridWindow w, CellAddress? at) {

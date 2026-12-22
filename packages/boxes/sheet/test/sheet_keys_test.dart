@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_sheet/noted_box_sheet.dart';
+import 'package:noted_box_sheet/src/ui/sheet_painter.dart';
 
 import 'model_test_support.dart';
 import 'sheet_ui_support.dart';
@@ -179,6 +180,15 @@ void main() {
     expect(t.getRect(find.byKey(const ValueKey('sheet-scrollbar-vertical'))).left, grid.right);
     final bar = t.getRect(find.byKey(const ValueKey('sheet-scrollbar-horizontal')));
     expect(bar.top, grid.bottom);
+    // The headings go on to the corners at the ends of the bars.
+    final look = GridLook.of(t.element(w.grid));
+    final bands = [
+      for (final e in find.descendant(of: find.byType(SheetBoxView), matching: find.byType(DecoratedBox)).evaluate())
+        if ((e.widget as DecoratedBox).decoration case BoxDecoration(:final color) when color == look.band)
+          t.getRect(find.byElementPredicate((other) => identical(other, e))),
+    ];
+    expect(bands, contains(Rect.fromLTWH(grid.right, grid.top, 10, 24)));
+    expect(bands, contains(Rect.fromLTWH(grid.left, grid.bottom, w.state.window.heading, 10)));
     // The wheel scrolls the sheet there too, up to the box's resize handle.
     final mouse = TestPointer(1, PointerDeviceKind.mouse)..hover(Offset(grid.right - 20, bar.top + 2));
     await t.sendEventToBinding(mouse.scroll(const Offset(0, 48)));
