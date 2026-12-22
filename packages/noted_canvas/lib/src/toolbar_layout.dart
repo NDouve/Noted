@@ -68,10 +68,10 @@ sealed class ToolbarArrangement {
         final out = <ToolbarTab>[];
         for (final t in tabs) {
           if (t is! Map) return null;
-          final (id, label) = (t['id'], t['label']);
+          final (id, label, enabled) = (t['id'], t['label'], t['whileEnabled'] ?? false);
           final groups = toolbarLayoutFromJson(t['groups']);
-          if (id is! String || label is! String || groups == null) return null;
-          out.add(ToolbarTab(id: id, label: label, groups: groups));
+          if (id is! String || label is! String || groups == null || enabled is! bool) return null;
+          out.add(ToolbarTab(id: id, label: label, groups: groups, whileEnabled: enabled));
         }
         return TabbedToolbarLayout(
           leading: leading,
@@ -118,6 +118,7 @@ final class ToolbarTab {
     required this.id,
     required this.label,
     required this.groups,
+    this.whileEnabled = false,
   });
 
   /// Stable: tests and a saved layout refer to the tab by it.
@@ -125,7 +126,16 @@ final class ToolbarTab {
   final String label;
   final ToolbarLayout groups;
 
-  Map<String, Object?> toJson() => {'id': id, 'label': label, 'groups': groups};
+  /// Shown only while any of the tab's own commands is enabled (the caret or
+  /// selection is in a box they act on), and chosen when it appears.
+  final bool whileEnabled;
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'label': label,
+    'groups': groups,
+    if (whileEnabled) 'whileEnabled': true,
+  };
 }
 
 /// A row of tabs above the commands of the chosen tab. [leading] (left of
@@ -269,6 +279,7 @@ const ToolbarLayout _insertTools = [
     'noted.flow.insert',
     // Acts on the focused flow box.
     'noted.flow.makeTracker',
+    'noted.sheet.insert',
     'noted.ai.insertDecisionLog',
     'noted.steward.insert',
     'noted.encrypted.insert',
@@ -293,6 +304,42 @@ const ToolbarLayout _insertTools = [
   ],
 ];
 
+/// The commands that act on the active Sheet box: in the toolbar while there is
+/// one, and in its context menu.
+const ToolbarLayout sheetTools = [
+  ['noted.sheet.cut', 'noted.sheet.copy', 'noted.sheet.paste'],
+  [
+    'noted.sheet.bold',
+    'noted.sheet.alignLeft',
+    'noted.sheet.alignCenter',
+    'noted.sheet.alignRight',
+    'noted.sheet.format',
+    'noted.sheet.moreDecimals',
+    'noted.sheet.fewerDecimals',
+  ],
+  [
+    'noted.sheet.headerRow',
+    'noted.sheet.insertRows',
+    'noted.sheet.insertColumns',
+    'noted.sheet.deleteRows',
+    'noted.sheet.deleteColumns',
+  ],
+  ['noted.sheet.fillDown', 'noted.sheet.fillRight', 'noted.sheet.sortAscending', 'noted.sheet.sortDescending'],
+  [
+    'noted.sheet.addSheet',
+    'noted.sheet.renameSheet',
+    'noted.sheet.moveSheetLeft',
+    'noted.sheet.moveSheetRight',
+    'noted.sheet.deleteSheet',
+  ],
+  ['noted.sheet.recalculate'],
+];
+
+/// The commands that act on the box being worked in, for its context menu. A
+/// box gets those of its own type (their ids start with the type's), while any
+/// of them is on.
+const ToolbarLayout boxTools = sheetTools;
+
 /// The layering commands (the selected box), for the Draw tab (OneNote keeps
 /// Arrange there) and the Contextual bar.
 const List<String> _layeringTools = [
@@ -302,8 +349,9 @@ const List<String> _layeringTools = [
   'canvas.sendToBack',
 ];
 
-/// Tabs (OneNote-style): Home, Insert, Draw and View, with Undo and Redo
-/// left of the tabs and Search all pages at the right, always visible.
+/// Tabs (OneNote-style): Home, Insert, Draw and View, and Sheet while a Sheet
+/// box is active, with Undo and Redo left of the tabs and Search all pages at
+/// the right, always visible.
 const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
   leading: [_undoRedo],
   tabs: [
@@ -327,6 +375,7 @@ const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
         ['canvas.pageBackground', 'canvas.find'],
       ],
     ),
+    ToolbarTab(id: 'sheet', label: 'Sheet', whileEnabled: true, groups: sheetTools),
   ],
   trailing: [
     ['app.search'],
@@ -336,7 +385,8 @@ const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
 /// Contextual: one bar. Tools and Undo/Redo at the left; at the right
 /// Search, Fit all, the zoom level and the page background; between them
 /// the pen's colors and widths while the pen is active, the text tools
-/// while the caret is in a note, and the insert tools otherwise.
+/// while the caret is in a note, the sheet tools while a Sheet box is active,
+/// and the insert tools otherwise.
 const ContextualToolbarLayout contextualToolbarLayout = ContextualToolbarLayout(
   leading: [_tools, _undoRedo],
   sections: [
@@ -370,6 +420,7 @@ const ContextualToolbarLayout contextualToolbarLayout = ContextualToolbarLayout(
         ['noted.note.link', 'noted.note.insertTable', 'noted.note.insertEquation'],
       ],
     ),
+    ContextualSection(id: 'sheet', whileEnabled: true, groups: sheetTools),
     ContextualSection(id: 'insert', groups: [..._insertTools, _layeringTools]),
   ],
   trailing: [

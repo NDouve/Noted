@@ -108,7 +108,8 @@ const double contextMenuWidth = 248;
 /// and refreshed by [listenable]); choosing one selects the target and runs the
 /// registry command (see [ContextEntry.onTarget]). A disallowed box (0166) gets
 /// Delete only, with no heading. Focus view is in the list only, named for what
-/// it does while the box is shown in it ([inFocusView]).
+/// it does while the box is shown in it ([inFocusView]). [tools] are the
+/// commands of the box's own type that act on it ([boxTools]), in the list only.
 ContextMenuSpec boxContextSpec({
   required CommandRegistry registry,
   required Command boxesHere,
@@ -117,6 +118,7 @@ ContextMenuSpec boxContextSpec({
   required bool Function(String commandId) enabledFor,
   bool managed = false,
   bool inFocusView = false,
+  List<List<Command>> tools = const [],
 }) {
   final wrappers = <Command>[];
   ContextEntry? reg(String id, {String? label, bool destructive = false}) {
@@ -157,6 +159,7 @@ ContextMenuSpec boxContextSpec({
   final focusView = reg(CanvasCommands.focusView, label: inFocusView ? leaveFocusViewLabel : null);
   return ContextMenuSpec(
     groups: [
+      for (final group in tools) [for (final c in group) ContextEntry(c)],
       [?front, ?forward, ?backward, ?back],
       if (layout.isNotEmpty) [for (final e in layout) ?e],
       [here],

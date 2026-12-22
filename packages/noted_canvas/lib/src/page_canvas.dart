@@ -1791,6 +1791,7 @@ class PageCanvasState extends State<PageCanvas>
             enabledFor: (commandId) => _boxEntryOn(id!, commandId),
             managed: c.page.meta.isManaged,
             inFocusView: _focusOn,
+            tools: _toolsFor(target.typeId),
           );
     // The point commands the spec didn't take are not needed.
     for (final p in [boxesHere, paste]) {
@@ -1831,6 +1832,24 @@ class PageCanvasState extends State<PageCanvas>
         closeSignal: _contextClose,
       ).then((entry) => _contextDone(session, entry)),
     );
+  }
+
+  // The groups of [boxTools] for a box of [typeId], a dropdown given as its own
+  // commands; none while all of them are off.
+  List<List<Command>> _toolsFor(String? typeId) {
+    final groups = [
+      for (final group in resolveToolbarLayout(_commands, boxTools))
+        [
+          for (final c in group)
+            if (typeId != null && c.id.startsWith('$typeId.') && !_notAllowedIds.contains(c.id))
+              if (c.menu.isEmpty) c else ...c.menu.map((id) => _commands[id]).nonNulls,
+        ],
+    ];
+    return [
+      if (groups.any((g) => g.any((c) => c.enabled)))
+        for (final g in groups)
+          if (g.isNotEmpty) g,
+    ];
   }
 
   /// Test hook: how many times the open-menu rect check has run.
