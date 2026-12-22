@@ -115,6 +115,8 @@ void main() {
         planOf(walls: [wall('w', 0, 0, 90, 0)], pins: [pin('p', 0, 0), pin('q', 90, 0)]),
         planOf(walls: [wall('w', 0, 0, 0, 90)], pins: [pin('p', 0, 0), pin('q', 0, 90)]),
         planOf(pins: [pin('p', 7, 7)]),
+        // Low, so a pin is at its largest and has the least space.
+        planOf(walls: rectangle(0, 0, 6, 1), pins: [pin('p', 0, 1), pin('q', 6, 1)]),
       ];
       for (final size in const [newPlanBoxSize, Size(300, 900), Size(1400, 200), Size(200, 160)]) {
         for (final (i, data) in plans.indexed) {
@@ -181,7 +183,9 @@ void main() {
 
     testWidgets('of a plan over the caps is drawn with bounded labels', (t) async {
       final many = planOf(
-        walls: [for (var i = 0; i < 20000; i++) wall('w$i', i % 200, i ~/ 200, i % 200 + 0.9, i ~/ 200)],
+        symbols: [
+          for (var i = 0; i < 20000; i++) {...symbol('s$i', 'bed', 'furniture', i % 200, i ~/ 200), 'label': 'Bed $i'},
+        ],
       );
       final laidOut = PlanTexts.layouts;
       await pumpPicture(t, many, size: const Size(900, 700));

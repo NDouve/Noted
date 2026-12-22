@@ -25,7 +25,7 @@ const double _space = 28;
 /// The size the picture of a [box] is laid out at. The host makes fewer pixels
 /// than the box is wide for a large one; it is laid out smaller then, so a text
 /// has the pixels it has on the screen, or is left out for want of room.
-Size _layoutSize(Size box) => box.isEmpty ? Size.zero : box * exportRasterSize(box, 1).scale;
+Size _layoutSize(Size box) => box * exportRasterSize(box, 1).scale;
 
 // The text size of this device is for its screen, not for a picture.
 PlanLook _lookOf(ThemeData theme) => PlanLook.from(theme, onCanvas: false, scaler: TextScaler.noScaling);
