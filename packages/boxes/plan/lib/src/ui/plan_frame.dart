@@ -162,6 +162,13 @@ final class PlanFrame {
   /// work.
   int looks = 0;
 
+  /// The most squares of the screen one view enters its items into. An item
+  /// after them is compared with every label instead, which counts as looks.
+  static const int mostFilled = 100000;
+
+  /// How many squares were entered, for the tests that count work.
+  int filled = 0;
+
   /// The width of a wall on the screen: about 12 cm, but never a hairline.
   double get wallWidth => (0.12 * viewport.scale).clamp(2.5, 9.0);
 
@@ -192,17 +199,33 @@ final class PlanFrame {
 
 /// Entries by the squares of the screen they touch.
 final class _Squares<T> {
-  _Squares(Size view) : _side = math.max(32, view.longestSide / 128) {
+  _Squares(this._frame) : _side = math.max(32, _frame.viewport.size.longestSide / 128) {
+    final view = _frame.viewport.size;
     _columns = (view.width / _side).floor() + 1;
     _rows = (view.height / _side).floor() + 1;
   }
 
+  /// A rectangle over more squares than this is in [_large].
+  static const int _mostOfOne = 32;
+
+  final PlanFrame _frame;
   final double _side;
   late final int _columns;
   late final int _rows;
   late final List<List<T>?> _entries = List.filled(_columns * _rows, null);
 
-  void add(Rect rect, T entry) => _any(rect, (at) {
+  /// The entries that would fill too many squares: each is tested every time.
+  final List<T> _large = [];
+
+  void add(Rect rect, T entry) {
+    final squares = (_column(rect.right) - _column(rect.left) + 1) * (_row(rect.bottom) - _row(rect.top) + 1);
+    if (squares > _mostOfOne || !_fill(rect, entry)) _large.add(entry);
+  }
+
+  /// False when no more squares are filled.
+  bool _fill(Rect rect, T entry) => !_any(rect, (at) {
+    if (_frame.filled >= PlanFrame.mostFilled) return true;
+    _frame.filled++;
     (_entries[at] ??= []).add(entry);
     return false;
   });
@@ -217,12 +240,14 @@ final class _Squares<T> {
     for (var x = _column(from.dx); x <= _column(to.dx); x++) {
       final here = clipSegment(from, to, Rect.fromLTRB(x * _side, 0, (x + 1) * _side, _rows * _side));
       if (here == null) continue;
-      add(Rect.fromPoints(Offset.lerp(from, to, here.$1)!, Offset.lerp(from, to, here.$2)!), entry);
+      final part = Rect.fromPoints(Offset.lerp(from, to, here.$1)!, Offset.lerp(from, to, here.$2)!);
+      if (!_fill(part, entry)) return _large.add(entry);
     }
   }
 
   /// Whether [test] is true for an entry that may touch [rect].
-  bool any(Rect rect, bool Function(T entry) test) => _any(rect, (at) => _entries[at]?.any(test) ?? false);
+  bool any(Rect rect, bool Function(T entry) test) =>
+      _large.any(test) || _any(rect, (at) => _entries[at]?.any(test) ?? false);
 
   int _column(double x) => (x / _side).floor().clamp(0, _columns - 1);
   int _row(double y) => (y / _side).floor().clamp(0, _rows - 1);
@@ -255,7 +280,7 @@ final class _Labels {
   late final PlanViewport _viewport = frame.viewport;
   late final Rect _view = Offset.zero & _viewport.size;
 
-  late final _Squares<Rect> _taken = _Squares(_viewport.size);
+  late final _Squares<Rect> _taken = _Squares(frame);
 
   /// What a label is clear of; a wall by its line, all else by its rectangle.
   late final _Squares<(PlanShape, Rect)> _drawn = _drawnByPlace();
@@ -266,7 +291,7 @@ final class _Labels {
   bool get _isSpent => frame.looks >= PlanFrame.mostLooks;
 
   _Squares<(PlanShape, Rect)> _drawnByPlace() {
-    final squares = _Squares<(PlanShape, Rect)>(_viewport.size);
+    final squares = _Squares<(PlanShape, Rect)>(frame);
     for (final shape in frame.shapes) {
       switch (shape) {
         case WallShape(:final wall):

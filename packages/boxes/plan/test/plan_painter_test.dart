@@ -238,6 +238,71 @@ void main() {
       }
     });
 
+    test('the squares one view enters its items into are bounded, on a large screen too', () {
+      final large = planOf(
+        symbols: [
+          for (var i = 0; i < 2000; i++)
+            {
+              ...symbol('s$i', 'rectangle', 'furniture', 0, 0),
+              'size': [500, 500],
+              'label': 'Hall',
+            },
+        ],
+      );
+      final swings = planOf(
+        walls: [for (var i = 0; i < 1000; i++) wall('w$i', 0, i * 0.02, 60, i * 0.02)],
+        openings: [for (var i = 0; i < 1000; i++) door('d$i', 'w$i', 1, 50)],
+      );
+      for (final (data, center) in [
+        (large, const PlanPoint(0, 0)),
+        (swings, const PlanPoint(30, 10)),
+        (slanted, const PlanPoint(200, 40)),
+      ]) {
+        expect(data.analysis.isChecked, isTrue);
+        final scene = PlanScene(data);
+        for (final size in const [Size(1600, 1000), Size(3840, 2160)]) {
+          for (final scale in [2.0, 10.0, 40.0]) {
+            PlanFrame at(double pan) => _frame(
+              data,
+              scene: scene,
+              viewport: PlanViewport(size: size, center: center + PlanPoint(pan, 0), scale: scale),
+            );
+            final frame = at(0);
+            printOnFailure('$size at $scale: ${frame.filled} squares, ${frame.looks} looks');
+            expect(frame.filled, lessThanOrEqualTo(PlanFrame.mostFilled));
+            expect(frame.looks, lessThanOrEqualTo(PlanFrame.mostLooks));
+            // What covers much of the screen is in no square at all.
+            if (identical(data, large)) expect(frame.filled, lessThan(PlanFrame.mostLabels));
+            expect(
+              frame.labels.length + frame.hiddenLabels,
+              frame.shapes.where((shape) => shape is! OpeningShape).length,
+            );
+            // The order is the plan's, so a small pan leaves the same labels.
+            expect([for (final label in at(0).labels) label.shape.id], [for (final label in frame.labels) label.shape.id]);
+          }
+        }
+      }
+    });
+
+    test('labels are clear of an item that covers much of the screen', () {
+      final data = planOf(
+        walls: [wall('w', -1, 0, 1, 0)],
+        symbols: [
+          for (final (id, y) in [('a', 2.5), ('b', -2.5)])
+            {
+              ...symbol(id, 'rectangle', 'furniture', 0, y),
+              'size': [8, 4.9],
+            },
+        ],
+      );
+      final frame = _frame(
+        data,
+        viewport: const PlanViewport(size: _size, center: PlanPoint(0, 0), scale: 120),
+      );
+      expect(frame.labels, isEmpty);
+      expect(frame.hiddenLabels, 1);
+    });
+
     test('a pan over the bound keeps the labels it has', () {
       final scene = PlanScene(crowded);
       var looks = 0;
