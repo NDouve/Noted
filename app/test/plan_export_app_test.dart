@@ -5,7 +5,6 @@
 // Export of a floor plan in the real window: the host's picture of it, and the
 // files it makes from that.
 
-import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -82,6 +81,14 @@ void main() {
     return (w, box.id);
   }
 
+  Future<void> until(WidgetTester t, bool Function() done) async {
+    for (var i = 0; i < 300 && !done(); i++) {
+      await t.pump(const Duration(milliseconds: 50));
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    }
+    if (!done()) fail('waited too long');
+  }
+
   /// The file and what was said of it.
   Future<(Uint8List, String)> export(WidgetTester t, ShellWorld w, ExportFormat as) async {
     format = as;
@@ -89,11 +96,7 @@ void main() {
     final command = w.canvas(t).commands[CanvasCommands.exportBox]!;
     expect(command.enabled, isTrue);
     command.run();
-    for (var i = 0; i < 300 && notices.length == said; i++) {
-      await t.pump(const Duration(milliseconds: 50));
-      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
-    }
-    expect(notices, hasLength(said + 1));
+    await until(t, () => notices.length > said);
     final files = out.listSync().whereType<File>().where((f) => f.uri.pathSegments.last.startsWith('$said '));
     return (files.single.readAsBytesSync(), notices.last);
   }
@@ -176,7 +179,7 @@ void main() {
       id: 'broken',
       typeId: PlanCodec.id,
       dataVersion: 1,
-      bounds: box.bounds!,
+      bounds: box.bounds,
       data: RawJson.encode({'v': 1, 'walls': 'none'}),
       snapshotText: 'Floor plan',
       rev: 'r1',
@@ -186,7 +189,7 @@ void main() {
       ..select('broken');
     await w.settle(t);
     w.canvas(t).commands[CanvasCommands.exportBox]!.run();
-    await w.settle(t);
+    await until(t, () => notices.isNotEmpty);
     expect(notices, ["This box can't be read. Nothing was exported."]);
     expect(out.listSync(), isEmpty);
     await w.close(t);
