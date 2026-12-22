@@ -137,7 +137,7 @@ void main() {
 
     testWidgets('goes back to a refused field when another tab or tool is pressed', (t) async {
       final said = announced(t);
-      final w = await _open(t, window: const Size(390, 800), touch: true, data: _named, select: ['s']);
+      final w = await _open(t, window: const Size(320, 800), touch: true, data: _named, select: ['s']);
       w.plan.showsDetails = true;
       await w.settle();
       t.view.viewInsets = const FakeViewPadding(bottom: 300);
@@ -146,15 +146,19 @@ void main() {
         () => t.tap(find.byKey(planDetailsTabKey(PlanDetailsTab.items))),
         () async => w.plan.setTool(PlanTool.wall),
       ]) {
-        await _type(w, 'length', 'abc');
+        await t.ensureVisible(find.byKey(planFieldKey('y')));
+        await _type(w, 'y', 'abc');
         FocusManager.instance.primaryFocus!.unfocus();
+        await w.settle();
+        // Out of view, with the message.
+        await t.ensureVisible(find.byKey(planFieldKey('length')));
         await w.settle();
         said.clear();
         await press();
         await w.settle();
         final problem = w.plan.text!.problem!;
         expect((w.plan.detailsTab, w.plan.tool), (PlanDetailsTab.selection, PlanTool.select));
-        expect(t.widget<TextField>(find.byKey(planFieldKey('length'))).focusNode!.hasPrimaryFocus, isTrue);
+        expect(t.widget<TextField>(find.byKey(planFieldKey('y'))).focusNode!.hasPrimaryFocus, isTrue);
         expect(said.where((text) => text == problem), hasLength(1));
         final message = t.getRect(find.text(problem)), panel = t.getRect(find.byKey(planDetailsKey));
         expect(message.top >= panel.top && message.bottom <= panel.bottom, isTrue, reason: '$message in $panel');
