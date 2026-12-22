@@ -24,12 +24,16 @@ sealed class PlanOutcome {
   const PlanOutcome();
 }
 
-/// The changed plan and the edit that takes the change back: one undo step.
+/// The changed plan, which can always be saved, and the edit that takes the
+/// change back: one undo step.
 final class PlanChanged extends PlanOutcome {
   const PlanChanged(this.data, this.undo, {this.note, this.created = const []});
 
   final PlanData data;
-  final PlanSwap undo;
+
+  /// Null only after [PlanCommands.removeUnwritable]: the plan before it can't
+  /// be saved again.
+  final PlanSwap? undo;
 
   /// What else the edit did, for the user, or null.
   final String? note;
@@ -45,7 +49,19 @@ final class PlanUnchanged extends PlanOutcome {
 
 /// Nothing was changed, because of a limit or a rule.
 final class PlanRefused extends PlanOutcome {
-  const PlanRefused(this.reason, {this.isUnchecked = false});
+  const PlanRefused(this.reason, {this.isUnchecked = false}) : _message = null;
+
+  /// [data] holds a number that can't be saved.
+  PlanRefused._unwritable(PlanData data)
+    : reason = PlanRefusalReason.unwritable,
+      isUnchecked = false,
+      _message = data.hasUnwritableField
+          ? 'This plan holds a number outside its items that can\'t be saved, so the plan can\'t be changed.'
+          : data.unwritableCount == 1
+          ? '1 item in this plan can\'t be saved. Remove it first.'
+          : '${groupedCount(data.unwritableCount)} items in this plan can\'t be saved. Remove them first.';
+
+  final String? _message;
 
   final PlanRefusalReason reason;
 
@@ -54,9 +70,11 @@ final class PlanRefused extends PlanOutcome {
   final bool isUnchecked;
 
   /// The notice for the user, naming the limit.
-  String get message => isUnchecked
-      ? 'This plan is too large to check. ${refusalMessage(reason)} Delete items first.'
-      : refusalMessage(reason);
+  String get message =>
+      _message ??
+      (isUnchecked
+          ? 'This plan is too large to check. ${refusalMessage(reason)} Delete items first.'
+          : refusalMessage(reason));
 }
 
 /// How a mirror flips a selection.
@@ -75,7 +93,8 @@ final class _Refusal implements Exception {
 /// An edit builds its result, then compares it with [data]: it may not go over
 /// a cap or have a problem [data] didn't have. A plan that is unchecked takes
 /// only what can't add a problem: [delete], [setLayer], [setUnits] and
-/// [setDisplay]. Coordinates and lengths are in meters.
+/// [setDisplay]. One that can't be saved takes [removeUnwritable] only.
+/// Coordinates and lengths are in meters.
 final class PlanCommands {
   const PlanCommands(this.data, {String Function()? newId}) : _newId = newId ?? core.newId;
 
@@ -280,14 +299,14 @@ final class PlanCommands {
 
   /// Turns the items with [ids] by [degrees], counter-clockwise, around the
   /// center of the box around them.
-  PlanOutcome rotate(Iterable<String> ids, double degrees) {
-    if (!degrees.isFinite) return const PlanRefused(PlanRefusalReason.invalidAngle);
+  PlanOutcome rotate(Iterable<String> ids, double degrees) => _edit(() {
+    if (!degrees.isFinite) throw const _Refusal(PlanRefusalReason.invalidAngle);
     final center = _centerOf(ids), across = directionOf(degrees);
     return _transform(ids, (point) {
       final from = point - center;
       return center + PlanPoint(from.x * across.x - from.y * across.y, from.x * across.y + from.y * across.x);
     }, turn: degrees);
-  }
+  });
 
   /// Mirrors the items with [ids] about the center of the box around them.
   PlanOutcome mirror(Iterable<String> ids, PlanFlip flip) {
@@ -439,9 +458,6 @@ final class PlanCommands {
 
   /// Deletes the items with [ids], the openings of deleted walls with them,
   /// and the items this version can't use at [places].
-  ///
-  /// When another item holds a number that can't be saved, the result isn't
-  /// `PlanData.isWritable`: it can't be saved until that one is gone too.
   PlanOutcome delete(Iterable<String> ids, {Iterable<PlanPlace> places = const []}) => _edit(addsNothing: true, () {
     final selected = {for (final id in ids) id: _item(id)};
     // By identity: two of them can be equal.
@@ -489,9 +505,24 @@ final class PlanCommands {
           '${groupedCount(openings)} ${openings == 1 ? 'door or window was' : 'doors and windows were'} deleted with '
               'the walls.',
       ],
-      isDelete: true,
     );
   });
+
+  /// Removes every item that can't be saved, and nothing else: an opening of a
+  /// wall that goes stays, without a wall. It can't be undone. Locks and caps
+  /// don't matter, since nothing else can change such a plan.
+  PlanOutcome removeUnwritable() {
+    final count = data.unwritableCount;
+    if (data.hasUnwritableField) return PlanRefused._unwritable(data);
+    if (count == 0) return const PlanUnchanged();
+    return PlanChanged(
+      data.withoutUnwritable(),
+      null,
+      note:
+          '${groupedCount(count)} ${count == 1 ? 'item' : 'items'} that couldn\'t be saved '
+          '${count == 1 ? 'was' : 'were'} removed. This can\'t be undone.',
+    );
+  }
 
   // The plan
 
@@ -644,9 +675,10 @@ final class PlanCommands {
 
   // The parts of an edit
 
-  /// Runs [edit]. Only one that [addsNothing] to check runs on an unchecked
-  /// plan.
+  /// Runs [edit], on a plan that can be saved. Only one that [addsNothing] to
+  /// check runs on an unchecked plan.
   PlanOutcome _edit(PlanOutcome Function() edit, {bool addsNothing = false}) {
+    if (!data.isWritable) return PlanRefused._unwritable(data);
     if (!addsNothing) {
       if (data.analysis.overCap case final cap?) return PlanRefused(cap, isUnchecked: true);
     }
@@ -761,7 +793,6 @@ final class PlanCommands {
     List<String> notes = const [],
     PointChange? place,
     bool Function(PlanRoom room)? keeps,
-    bool isDelete = false,
   }) {
     if (after == data) return const PlanUnchanged();
     final had = data.analysis;
@@ -800,7 +831,7 @@ final class PlanCommands {
         },
       );
     }
-    _checkSize(result, isDelete: isDelete);
+    _checkSize(result);
     final note = [
       ...notes,
       if (lost.isNotEmpty) _lostNote([for (final id in lost.keys) data[id]! as PlanRoom]),
@@ -813,15 +844,9 @@ final class PlanCommands {
     );
   }
 
-  void _checkSize(PlanData after, {required bool isDelete}) {
-    if (!after.isWritable) {
-      // Deleting is the repair, one item at a time too.
-      if (isDelete && !data.isWritable) return;
-      throw const _Refusal(PlanRefusalReason.unwritable);
-    }
-    if (after.encodedBytes <= PlanLimits.encodedBytes) return;
-    // Without the number that can't be saved this edit was the repair.
-    if (!data.isWritable || after.encodedBytes <= data.encodedBytes) return;
+  void _checkSize(PlanData after) {
+    if (!after.isWritable) throw const _Refusal(PlanRefusalReason.unwritable);
+    if (after.encodedBytes <= PlanLimits.encodedBytes || after.encodedBytes <= data.encodedBytes) return;
     throw const _Refusal(PlanRefusalReason.tooLarge);
   }
 

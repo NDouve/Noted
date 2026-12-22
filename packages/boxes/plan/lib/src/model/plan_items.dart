@@ -73,6 +73,9 @@ sealed class PlanItem {
   /// The UTF-8 bytes of [json]. Throws for a number JSON can't write.
   late final int bytes = jsonBytes(json);
 
+  /// Whether JSON can write it: a file can hold `1e999`, which it can't.
+  late final bool isWritable = isJsonWritable(json);
+
   @override
   bool operator ==(Object other) => identical(this, other) || (other is PlanItem && jsonEquals(json, other.json));
 

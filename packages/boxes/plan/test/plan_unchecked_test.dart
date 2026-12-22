@@ -209,6 +209,22 @@ void main() {
     expect(edit(whole).renameRoom('r', 'x'), isA<PlanChanged>());
   });
 
+  test('items that can\'t be saved go from an unchecked plan without checking it', () {
+    final data = codec.decode({
+      'v': 1,
+      'walls': [
+        for (final json in same(8000)) {...json, if (json['id'] != 'w7') 'later': double.infinity},
+        ...same(1001).map((json) => {...json, 'id': 'x${json['id']}'}),
+      ],
+    }, 1);
+    debugSegmentTests = debugProblemsFound = debugEndTests = 0;
+    final after = (edit(data).removeUnwritable() as PlanChanged).data;
+    expect(debugSegmentTests + debugProblemsFound + debugEndTests, 0);
+    expect(after.walls, hasLength(1002));
+    expect(after.analysis.overCap, PlanRefusalReason.tooManyWalls);
+    expect(edit(after).delete(['w7']), isA<PlanChanged>());
+  });
+
   test('an edit that would make a plan unchecked is refused with the cap it hits', () {
     // 63 openings on a wall and its copy next to it: 1,953 pairs each. A third
     // is over 4,000.

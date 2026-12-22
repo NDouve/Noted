@@ -132,7 +132,7 @@ void checkChange(PlanData before, PlanChanged change) {
   expect(again.analysis.problems, after.analysis.problems, reason: 'the same after a save');
   expect(again.analysis.faceOfRoom.keys.toSet(), after.analysis.faceOfRoom.keys.toSet());
   for (final held in [after, again]) {
-    final (undone, redo) = change.undo.applyTo(held);
+    final (undone, redo) = change.undo!.applyTo(held);
     expect(encoded(undone), bytes, reason: 'undo');
     for (final undoneAgain in [undone, reread(undone)]) {
       expect(encoded(redo.applyTo(undoneAgain).$1), changedBytes, reason: 'redo');

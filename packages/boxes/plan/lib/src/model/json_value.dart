@@ -55,6 +55,14 @@ int jsonHash(Object? value) => switch (value) {
 /// for a number JSON can't write.
 int jsonBytes(Object? value) => utf8Bytes(jsonEncode(value));
 
+/// Whether JSON can write every number in [value].
+bool isJsonWritable(Object? value) => switch (value) {
+  num() => value.isFinite,
+  List() => value.every(isJsonWritable),
+  Map() => value.values.every(isJsonWritable),
+  _ => true,
+};
+
 /// The UTF-8 bytes of [text].
 int utf8Bytes(String text) {
   var bytes = text.length;

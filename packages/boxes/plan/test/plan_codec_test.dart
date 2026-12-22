@@ -381,59 +381,206 @@ void main() {
     });
   });
 
-  test('a number JSON can\'t write is kept until its item is deleted', () {
-    // What `1e999` in a file reads as.
-    final data = codec.decode({
-      'v': 1,
-      'walls': [
-        wall('s', 0, 0, 9, 0),
-        {
-          'id': 'far',
-          'a': [double.infinity, 0],
-          'b': [0, 0],
-        },
-      ],
-    }, 1);
-    expect(data.analysis.problems.single.kind, PlanProblemKind.unusableItem);
-    final outcome = edit(data).addPin(const PlanPoint(1, 1), pageLink);
-    expect((outcome as PlanRefused).reason, PlanRefusalReason.unwritable);
-    final repaired = edit(data).delete(const [], places: [(list: PlanList.walls, index: 1)]) as PlanChanged;
-    expect(encoded(repaired.data), '{"v":1,"walls":[{"id":"s","a":[0,0],"b":[9,0]}]}');
-  });
-
-  test('two items with a number JSON can\'t write are deleted one by one', () {
-    final huge = {
-      'id': 'x',
-      'a': [double.infinity, 0],
-      'b': [1, 1],
+  group('a number JSON can\'t write', () {
+    /// What `1e999` in a file reads as.
+    const huge = double.infinity;
+    final far = {
+      'id': 'far',
+      'a': [huge, 0],
+      'b': [0, 0],
     };
-    final data = codec.decode({
+
+    /// Every command on [data], by name. They name items that [data] may have.
+    Map<String, PlanOutcome Function()> commandsOn(PlanData data) {
+      final c = edit(data);
+      const at = PlanPoint(2, 1), to = PlanPoint(9, 9);
+      return {
+        'addWall': () => c.addWall(at, to),
+        'moveWallEnd': () => c.moveWallEnd('s', WallEnd.a, const PlanPoint(-1, 0)),
+        'setWallLength': () => c.setWallLength('s', 5),
+        'addOpening': () => c.addOpening(OpeningKind.window, 'n', offset: 0),
+        'changeOpening': () => c.changeOpening('d', offset: 0),
+        'nameRoom': () => c.nameRoom(at, 'x'),
+        'renameRoom': () => c.renameRoom('r', 'x'),
+        'assignRoom': () => c.assignRoom('r', at),
+        'addSymbol': () => c.addSymbol(SymbolKind.bed, at),
+        'changeSymbol': () => c.changeSymbol('y', angle: 3),
+        'addPin': () => c.addPin(at, pageLink),
+        'changePin': () => c.changePin('p', at: to),
+        'move': () => c.move(['y'], 1, 1),
+        'rotate': () => c.rotate(['y'], 1),
+        'rotate by nothing': () => c.rotate(['y'], double.nan),
+        'mirror': () => c.mirror(['y'], PlanFlip.topToBottom),
+        'duplicate': () => c.duplicate(['y']),
+        'delete': () => c.delete(['y']),
+        'delete a wall': () => c.delete(['s']),
+        'delete a place': () => c.delete(const [], places: [(list: PlanList.walls, index: 4)]),
+        'setLayer': () => c.setLayer(PlanLayer.furniture, visible: false),
+        'setUnits': () => c.setUnits(PlanUnits.imperial),
+        'setDisplay': () => c.setDisplay(decimals: 4),
+        'acceptScale': c.acceptScale,
+        'setScale': () => c.setScale(at, to, 1),
+        // The image's scale would be too large a number.
+        'setScale far': () => c.setScale(const PlanPoint(0, 0), const PlanPoint(1, 0), 10),
+      };
+    }
+
+    PlanData plan({List<Object?> walls = const [], Map<String, Object?> more = const {}}) => codec.decode({
       'v': 1,
-      'walls': [
-        huge,
-        wall('s', 0, 0, 9, 0),
-        {...huge, 'id': 'y'},
+      'units': 'metric',
+      'walls': [...rectangle(0, 0, 4, 3), ...walls],
+      'openings': [door('d', 's', 1, 1)],
+      'rooms': [
+        room('r', 'Kitchen', ['s', 'e', 'n', 'w']),
       ],
+      'symbols': [symbol('y', 'bed', 'furniture', 1, 1)],
+      'pins': [pin('p', 1, 1)],
+      ...more,
     }, 1);
-    expect(data.isWritable, isFalse);
-    expect(() => codec.encode(data), throwsA(isA<JsonUnsupportedObjectError>()), reason: 'nothing of it is written');
 
-    const first = (list: PlanList.walls, index: 0), last = (list: PlanList.walls, index: 1);
-    final one = edit(data).delete(const [], places: [first]) as PlanChanged;
-    expect(one.data.isWritable, isFalse);
-    expect(() => codec.encode(one.data), throwsA(isA<JsonUnsupportedObjectError>()));
-    // A usable item can go as well, and nothing else is let in.
-    expect(edit(data).delete(['s']), isA<PlanChanged>());
-    expect(edit(data).setUnits(PlanUnits.imperial), isA<PlanRefused>());
+    final image = {
+      'image': {
+        'at': [0, 0],
+        'metersPerPixel': 1e308,
+      },
+    };
 
-    final both = edit(one.data).delete(const [], places: [last]) as PlanChanged;
-    expect(both.data.isWritable, isTrue);
-    const repaired = '{"v":1,"walls":[{"id":"s","a":[0,0],"b":[9,0]}]}';
-    expect(encoded(both.data), repaired);
-    // The repair can't be undone: there is nothing that could be saved.
-    final (undone, redo) = both.undo.applyTo(both.data);
-    expect(encoded(undone), repaired);
-    expect(encoded(redo.applyTo(undone).$1), repaired);
+    test('stops every edit until its items are removed, in one step', () {
+      final data = plan(
+        walls: [
+          far,
+          {...far, 'id': 'far2'},
+        ],
+      );
+      expect(data.unwritableCount, 2);
+      expect(data.hasUnwritableField, isFalse);
+      expect(data.isWritable, isFalse);
+      expect(() => codec.encode(data), throwsA(isA<JsonUnsupportedObjectError>()), reason: 'nothing of it is written');
+      commandsOn(data).forEach((name, run) {
+        final outcome = run();
+        expect(outcome, isA<PlanRefused>(), reason: name);
+        expect((outcome as PlanRefused).reason, PlanRefusalReason.unwritable, reason: name);
+        expect(outcome.message, '2 items in this plan can\'t be saved. Remove them first.', reason: name);
+      });
+
+      final change = edit(data).removeUnwritable() as PlanChanged;
+      expect(encoded(change.data), encoded(plan()));
+      expect(change.data.isWritable, isTrue);
+      expect(change.undo, isNull);
+      expect(change.note, '2 items that couldn\'t be saved were removed. This can\'t be undone.');
+      expect(edit(change.data).removeUnwritable(), isA<PlanUnchanged>());
+
+      final one = plan(walls: [far]);
+      expect((edit(one).delete(['s']) as PlanRefused).message, '1 item in this plan can\'t be saved. Remove it first.');
+      expect(
+        (edit(one).removeUnwritable() as PlanChanged).note,
+        '1 item that couldn\'t be saved was removed. This can\'t be undone.',
+      );
+    });
+
+    test('never comes out of a command', () {
+      var changes = 0;
+      for (final data in [
+        plan(),
+        plan(walls: [5], more: image),
+        plan(more: image),
+        plan(walls: [far]),
+        plan(walls: [far, 5], more: image),
+        plan(more: {'later': huge}),
+      ]) {
+        final all = {...commandsOn(data), 'removeUnwritable': edit(data).removeUnwritable};
+        all.forEach((name, run) {
+          final outcome = run();
+          if (outcome is! PlanChanged) return;
+          changes++;
+          expect(outcome.data.isWritable, isTrue, reason: name);
+          expect(() => encoded(outcome.data), returnsNormally, reason: name);
+          expect(outcome.undo == null, name == 'removeUnwritable', reason: name);
+          if (outcome.undo case final undo?) expect(encoded(undo.applyTo(outcome.data).$1), encoded(data));
+        });
+      }
+      expect(changes, greaterThan(50));
+      expect(
+        (commandsOn(plan(more: image))['setScale far']!() as PlanRefused).message,
+        'That would make a number that can\'t be saved.',
+      );
+    });
+
+    test('takes a usable item with it, whatever is locked, and leaves the openings of its wall', () {
+      final data = codec.decode({
+        'v': 1,
+        'walls': [
+          {...wall('s', 0, 0, 9, 0), 'later': huge},
+          wall('t', 0, 5, 9, 5),
+        ],
+        'openings': [door('d', 's', 1, 1), window('v', 't', 1, 1)],
+        'pins': [
+          {
+            ...pin('p', 1, 1),
+            'later': [
+              {'deep': -huge},
+            ],
+          },
+        ],
+        'layers': {
+          'structure': {'visible': false, 'locked': true},
+        },
+      }, 1);
+      expect(data['s'], isA<PlanWall>());
+      expect(data.unwritableCount, 2);
+      final after = (edit(data).removeUnwritable() as PlanChanged).data;
+      expect(after.walls.map((wall) => wall.id), ['t']);
+      expect(after.openings.map((opening) => opening.id), ['d', 'v']);
+      expect(problemsOf(after), ['openingWithoutWall d']);
+      expect(after.json.containsKey('pins'), isFalse);
+      expect(after.layer(PlanLayer.structure), (visible: false, locked: true));
+    });
+
+    test('leaves what the next read gives: a repeated id is usable once the first is gone', () {
+      final data = codec.decode({
+        'v': 1,
+        'walls': [
+          {...wall('s', 0, 0, 9, 0), 'later': huge},
+          wall('s', 0, 5, 9, 5),
+        ],
+      }, 1);
+      final after = (edit(data).removeUnwritable() as PlanChanged).data;
+      expect((after['s']! as PlanWall).a.y, 5);
+      expect(after.analysis.problems, reread(after).analysis.problems);
+    });
+
+    test('outside the items is never dropped', () {
+      for (final more in <Map<String, Object?>>[
+        {'later': huge},
+        {
+          'image': {'metersPerPixel': huge},
+        },
+        {
+          'display': {'decimals': huge},
+        },
+        {
+          'layers': {
+            'plumbing': {'later': huge},
+          },
+        },
+      ]) {
+        for (final walls in [
+          <Object?>[],
+          <Object?>[far],
+        ]) {
+          final data = plan(walls: walls, more: more);
+          expect(data.hasUnwritableField, isTrue);
+          expect(data.unwritableCount, walls.length);
+          for (final outcome in [
+            edit(data).removeUnwritable(),
+            edit(data).delete(['y']),
+          ]) {
+            expect((outcome as PlanRefused).reason, PlanRefusalReason.unwritable);
+            expect(outcome.message, contains('outside its items'));
+          }
+        }
+      }
+    });
   });
 
   test('the data can\'t be changed from outside', () {

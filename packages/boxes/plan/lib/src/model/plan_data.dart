@@ -2,8 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:convert' show JsonUnsupportedObjectError;
-
 import 'json_value.dart';
 import 'plan_analysis.dart';
 import 'plan_items.dart';
@@ -146,15 +144,38 @@ final class PlanData {
     return bytes;
   }();
 
-  /// Whether the plan can be saved. A file can hold a number JSON can't write,
-  /// `1e999`: an item with one is unusable, and it has to go first.
-  late final bool isWritable = () {
-    try {
-      return encodedBytes > 0;
-    } on JsonUnsupportedObjectError {
-      return false;
-    }
-  }();
+  /// How many items hold a number JSON can't write, usable ones too: it can be
+  /// under a key this version doesn't know. `PlanCommands.removeUnwritable`
+  /// takes them out.
+  late final int unwritableCount = [for (final items in _lists.values) ...items.where((item) => !item.isWritable)]
+      .length;
+
+  /// Whether the plan itself, outside its items, holds such a number. Nothing
+  /// can take that out.
+  late final bool hasUnwritableField = json.entries.any(
+    (field) => !PlanList.values.asNameMap().containsKey(field.key) && !isJsonWritable(field.value),
+  );
+
+  /// Whether the plan can be saved. One that can't takes no edit.
+  bool get isWritable => unwritableCount == 0 && !hasUnwritableField;
+
+  /// This plan without the items JSON can't write. It is read again: an item
+  /// that repeated the id of one that is gone is usable now.
+  PlanData withoutUnwritable() => PlanData._read(
+    Map.unmodifiable(
+      changedJson(json, {
+        for (final MapEntry(key: list, value: items) in _lists.entries)
+          if (items.any((item) => !item.isWritable))
+            list.name: switch ([
+              for (final item in items)
+                if (item.isWritable) item.json,
+            ]) {
+              [] => null,
+              final kept => List<Object?>.unmodifiable(kept),
+            },
+      }),
+    ),
+  );
 
   /// This plan with other [lists] and other top-level [keys], a null taking a
   /// key away. Every other key stays as it is, in its place. The caller keeps

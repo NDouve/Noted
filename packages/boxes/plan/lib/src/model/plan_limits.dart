@@ -65,7 +65,7 @@ enum PlanRefusalReason {
   tooManyProblems,
   tooLarge,
 
-  /// The data holds a number JSON can't write.
+  /// The data holds a number JSON can't write, or would.
   unwritable,
 
   invalidLength,
@@ -129,8 +129,7 @@ String refusalMessage(PlanRefusalReason reason) => switch (reason) {
   PlanRefusalReason.tooManyProblems =>
     'A plan is checked for up to ${groupedCount(PlanLimits.problems)} problems, such as walls on each other.',
   PlanRefusalReason.tooLarge => 'A plan holds ${PlanLimits.encodedBytes ~/ (1024 * 1024)} MB of data.',
-  PlanRefusalReason.unwritable =>
-    'This plan has a number that can\'t be saved. Delete the item that needs repair first.',
+  PlanRefusalReason.unwritable => 'That would make a number that can\'t be saved.',
   PlanRefusalReason.invalidLength => 'Type a length above 0, such as 2.5 m or 5\' 6".',
   PlanRefusalReason.invalidAngle => 'Type an angle in degrees.',
   PlanRefusalReason.invalidDecimals => 'Labels have 0 to ${PlanLimits.decimals} decimals.',

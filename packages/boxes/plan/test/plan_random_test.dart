@@ -197,7 +197,7 @@ void main() {
         data = edits.random.nextInt(3) == 0 ? reread(after) : after;
       }
       for (final (bytes, change) in history.reversed) {
-        data = change.undo.applyTo(data).$1;
+        data = change.undo!.applyTo(data).$1;
         expect(encoded(data), bytes, reason: 'seed $seed, undone from the last edit on');
       }
     }

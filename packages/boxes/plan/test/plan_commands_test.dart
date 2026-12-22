@@ -762,7 +762,7 @@ void main() {
       );
       final bytes = encoded(data);
       final change = changed(data, edit(data).moveWallEnd('s', WallEnd.a, const PlanPoint(1, 1)));
-      final (undone, redo) = change.undo.apply(reread(change.data));
+      final (undone, redo) = change.undo!.apply(reread(change.data));
       expect(encoded(undone! as PlanData), bytes);
       final (redone, again) = redo.apply(reread(undone as PlanData));
       expect(encoded(redone! as PlanData), encoded(change.data));
@@ -773,10 +773,10 @@ void main() {
       final data = house();
       final change = changed(data, edit(data).move(['s'], 0, -1));
       final outside = changed(change.data, edit(change.data).renameRoom('r', 'Elsewhere')).data;
-      final (kept, inverse) = change.undo.applyTo(outside);
+      final (kept, inverse) = change.undo!.applyTo(outside);
       expect(kept, same(outside));
       expect(encoded(inverse.applyTo(kept).$1), encoded(outside));
-      expect(change.undo.applyTo(data).$1, same(data));
+      expect(change.undo!.applyTo(data).$1, same(data));
     });
 
     test('keeps the items that didn\'t change as they are', () {
