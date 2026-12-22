@@ -140,11 +140,13 @@ void main() {
     final one = await t.startGesture(at, pointer: 11);
     final two = await t.startGesture(at + const Offset(100, 0), pointer: 12);
     final three = await t.startGesture(at + const Offset(0, 150), pointer: 13);
+    await two.moveBy(const Offset(1, 0));
     await one.up();
     await w.settle();
     final before = w.viewport;
     await three.moveBy(const Offset(0, 1));
     await w.settle();
+    expect(w.viewport, isNot(before));
     expect(w.viewport.scale, closeTo(before.scale, before.scale * 0.02));
     expect((w.viewport.center - before.center).length * before.scale, lessThan(3));
     await two.up();

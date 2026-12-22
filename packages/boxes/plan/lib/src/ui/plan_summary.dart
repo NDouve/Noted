@@ -9,7 +9,18 @@ import '../model/plan_snapshot.dart' show roomName;
 /// A part of the status line.
 typedef PlanStatus = ({String text, bool isProblem});
 
-/// What the status line says, what matters most first.
+/// What a narrow status line shows of [parts]: whole parts, the last ones
+/// dropped first, and problems only after everything else.
+List<PlanStatus> partsThatFit(List<PlanStatus> parts, bool Function(List<PlanStatus> shown) fits) {
+  final shown = parts.toList();
+  while (shown.isNotEmpty && !fits(shown)) {
+    final other = shown.lastIndexWhere((part) => !part.isProblem);
+    shown.removeAt(other < 0 ? shown.length - 1 : other);
+  }
+  return shown;
+}
+
+/// What the status line says.
 List<PlanStatus> planStatus(PlanData data, {required bool showsAreas, required int hiddenLabels}) {
   final analysis = data.analysis, unwritable = data.unwritableCount;
   return [
@@ -56,7 +67,7 @@ String planSummary(PlanData data) {
       '${roomName(room)}${switch (analysis.faceOfRoom[room.id]) {
         PlanFace(:final area?) => ', centerline area ${data.labels.area(area)}',
         PlanFace() => ', no area',
-        null => analysis.isChecked ? ', not on a closed room' : '',
+        null => analysis.isChecked ? ', not in a closed room' : '',
       }}',
     if (data.rooms.length > _mostNamed) '${groupedCount(data.rooms.length - _mostNamed)} more rooms',
   ];

@@ -37,15 +37,16 @@ void main() {
       expect(w.record, isNull);
     });
 
-    testWidgets('a drag of the grip moves the box', (t) async {
+    testWidgets('a drag of the grip moves the box, and nothing is worked out for it', (t) async {
       final w = PlanWorld(t, _room);
       await w.pump();
-      final before = w.record!.bounds;
+      final before = w.record!.bounds, built = PlanScene.built;
       final grip = t.getTopLeft(find.byType(PlanBoxView)) + const Offset(200, -6);
       await t.dragFrom(grip, const Offset(60, 40), kind: PointerDeviceKind.mouse);
       await w.settle();
       expect(w.record!.bounds.x, closeTo(before.x + 60, 1));
       expect(w.record!.bounds.y, closeTo(before.y + 40, 1));
+      expect(PlanScene.built, built);
     });
 
     testWidgets('Edit plan enters Focus view', (t) async {
@@ -110,7 +111,11 @@ void main() {
     testWidgets('an empty plan says so', (t) async {
       final w = PlanWorld(t, PlanData.empty());
       await w.pump();
+      expect(find.text('Nothing is drawn yet. Select Edit plan to draw.'), findsOneWidget);
+      w.c.readOnly = true;
+      await w.settle();
       expect(find.text('Nothing is drawn yet'), findsOneWidget);
+      w.c.readOnly = false;
       w.outside(
         planOf(
           walls: [wall('w', 0, 0, 1, 0)],
@@ -123,6 +128,10 @@ void main() {
       );
       await w.settle();
       expect(find.text('Nothing in this plan can be shown'), findsOneWidget);
+      w.outside(PlanData.empty());
+      await w.settle();
+      await w.enter();
+      expect(find.text('Nothing is drawn yet'), findsOneWidget);
     });
   });
 
@@ -273,10 +282,42 @@ void main() {
       final w = PlanWorld(t, _room);
       await w.pump();
       await w.enter();
+      await t.sendKeyDownEvent(LogicalKeyboardKey.space);
       w.c.applyExternal(w.c.page.removeNode(w.id), save: false);
       await w.settle();
       expect(find.byType(PlanBoxView), findsNothing);
+      // Nothing of it listens any longer.
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.space);
       expect(t.takeException(), isNull);
+    });
+
+    testWidgets('Space is let go when the keyboard or the window is left', (t) async {
+      final w = PlanWorld(t, _room);
+      await w.pump();
+      await w.enter();
+      MouseCursor cursor() =>
+          t.widget<MouseRegion>(find.ancestor(of: w.surface, matching: find.byType(MouseRegion)).first).cursor;
+      await t.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await w.settle();
+      expect(cursor(), SystemMouseCursors.grab);
+      await t.tap(find.byKey(outsideKey));
+      await w.settle();
+      expect(w.hasFocus, isFalse);
+      expect(cursor(), MouseCursor.defer);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.space);
+
+      await w.click(w.middle);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await w.settle();
+      expect(cursor(), SystemMouseCursors.grab);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await w.settle();
+      expect(w.hasFocus, isTrue, reason: 'the focus alone doesn\'t tell');
+      expect(cursor(), MouseCursor.defer);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.space);
     });
 
     testWidgets('Space goes nowhere else', (t) async {
@@ -351,6 +392,46 @@ void main() {
       expect(_status(t), 'Unscaled · 3 labels hidden');
     });
 
+    testWidgets('drops whole parts, and problems last', (t) async {
+      final data = planOf(
+        more: {'scaled': true},
+        walls: [...rectangle(0, 0, 4, 3), wall('a', 6, 0, 9, 0), wall('b', 7, 0, 10, 0)],
+        rooms: [
+          room('r', 'Kitchen', ['s', 'e', 'n', 'w']),
+        ],
+      );
+      t.view.physicalSize = const Size(1000, 600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final seen = <String>{};
+      final semantics = t.ensureSemantics();
+      for (var width = 900.0; width >= 120; width -= 4) {
+        await pumpView(t, data, size: Size(width, 300));
+        seen.add(_status(t).replaceAll(RegExp(r'\d+ labels? hidden'), 'N hidden'));
+        final line = t.widget<Text>(find.byKey(planStatusKey));
+        final painter = TextPainter(text: line.textSpan, textDirection: TextDirection.ltr)..layout();
+        expect(painter.width, lessThanOrEqualTo(t.getSize(find.byKey(planStatusKey)).width), reason: '$width');
+        painter.dispose();
+        final full = t.widget<Tooltip>(find.byType(Tooltip)).message!;
+        expect(full, startsWith('Metric · 2 items need repair · '));
+        expect(full, endsWith('Centerline areas'));
+        expect(find.bySemanticsLabel(full), findsOneWidget);
+        expect(
+          find.byIcon(Icons.warning_rounded),
+          _status(t).contains('repair') ? findsNothing : findsOneWidget,
+          reason: '$width',
+        );
+      }
+      semantics.dispose();
+      expect(seen.toList(), [
+        'Metric · 2 items need repair · N hidden · Centerline areas',
+        'Metric · 2 items need repair · N hidden',
+        'Metric · 2 items need repair',
+        '2 items need repair',
+        '',
+      ]);
+    });
+
     testWidgets('leaves a small box to the plan', (t) async {
       final state = await pumpView(t, _room, size: const Size(90, 60));
       expect(find.byKey(planStatusKey), findsNothing);
@@ -368,6 +449,28 @@ void main() {
     expect(t.takeException(), isNull);
     await w.enter();
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('half a character in a name or a label is shown as one that is missing', (t) async {
+    final data = planOf(
+      walls: rectangle(0, 0, 8, 6),
+      rooms: [
+        room('r', 'A\ud800', ['s', 'e', 'n', 'w']),
+      ],
+      symbols: [
+        {...symbol('y', 'table', 'furniture', 2, 2), 'label': '\udc00'},
+        {...symbol('z', 'table', 'furniture', 6, 2), 'label': 'Lamp \u{1f4a1}'},
+      ],
+    );
+    final state = await pumpView(t, data);
+    expect(t.takeException(), isNull);
+    expect([
+      for (final label in state.frame!.labels) label.lines.first.text!.toPlainText(),
+    ], containsAll(['A\ufffd', '\ufffd', 'Lamp \u{1f4a1}']));
+    expect(state.frame!.scene.summary, contains('A\ufffd'));
+    expect(codec.snapshotText(data), allOf(contains('A\ufffd: '), contains('Table: \ufffd')));
+    expect(data.rooms.single.name, 'A\ud800');
+    expect(data.symbols.first.label, '\udc00');
   });
 
   testWidgets('the drawing is one node with the plan\'s summary, and the buttons have labels', (t) async {
@@ -401,8 +504,8 @@ void main() {
         ],
       ),
     ).summary;
-    expect(summary, startsWith('Floor plan, unscaled. 1 wall, 1 window. Room 0, not on a closed room. '));
-    expect(summary, endsWith('Room 9, not on a closed room. 2 more rooms. 1 item needs repair'));
+    expect(summary, startsWith('Floor plan, unscaled. 1 wall, 1 window. Room 0, not in a closed room. '));
+    expect(summary, endsWith('Room 9, not in a closed room. 2 more rooms. 1 item needs repair'));
     expect(PlanScene(PlanData.empty()).summary, 'Floor plan, empty');
   });
 

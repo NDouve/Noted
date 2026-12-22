@@ -76,6 +76,9 @@ final class PlanPainter extends CustomPainter {
     for (final label in frame.labels) {
       _label(canvas, label);
     }
+    for (final (:shape, :center) in frame.signs) {
+      _sign(canvas, center, planSignSize, _color(shape), _look.background);
+    }
     pieces += marks.pieces + lines.pieces;
     canvas.restore();
   }
@@ -143,8 +146,8 @@ final class PlanPainter extends CustomPainter {
         break;
       case PinShape(:final pin):
         canvas.drawCircle(
-          _view.toScreen(pin.at) - const Offset(0, planPinHeight * 0.65),
-          planPinHeight * 0.65,
+          _view.toScreen(pin.at) - Offset(0, frame.pinHeight * 0.65),
+          frame.pinHeight * 0.65,
           Paint()..color = _look.accentSoft,
         );
       case UnusableShape(:final points):
@@ -223,8 +226,8 @@ final class PlanPainter extends CustomPainter {
 
   void _pin(Canvas canvas, PinShape shape) {
     final tip = _view.toScreen(shape.pin.at);
-    const radius = planPinHeight * 0.34;
-    final head = tip - const Offset(0, planPinHeight - radius);
+    final height = frame.pinHeight, radius = height * 0.34;
+    final head = tip - Offset(0, height - radius);
     // From where the sides touch the head, over its top.
     final path = Path()
       ..moveTo(tip.dx, tip.dy)
@@ -236,20 +239,46 @@ final class PlanPainter extends CustomPainter {
         Paint()
           ..color = _look.background
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 3,
+          ..strokeWidth = height / 8,
       )
       ..drawPath(path, Paint()..color = _color(shape))
       ..drawCircle(head, radius * 0.4, Paint()..color = _look.background);
   }
 
+  /// A triangle with an exclamation mark.
+  void _sign(Canvas canvas, Offset center, double size, Color color, Color background) {
+    final half = size / 2 - 1;
+    final triangle = Path()
+      ..moveTo(center.dx, center.dy - half)
+      ..lineTo(center.dx + half, center.dy + half * 0.8)
+      ..lineTo(center.dx - half, center.dy + half * 0.8)
+      ..close();
+    Paint stroke(Color color, double width) => Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = width
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round;
+    canvas
+      ..drawPath(triangle, stroke(background, 5))
+      ..drawPath(triangle, stroke(color, 2))
+      ..drawPath(triangle, Paint()..color = color)
+      ..drawLine(center + Offset(0, -half * 0.35), center + Offset(0, half * 0.15), stroke(background, size / 9))
+      ..drawCircle(center + Offset(0, half * 0.55), size / 16, Paint()..color = background);
+  }
+
   void _label(Canvas canvas, PlacedLabel label) {
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(label.rect, const Radius.circular(4)),
-      Paint()..color = label.isSelected ? _look.accentSoft : _look.background,
-    );
+    final background = label.isSelected ? _look.accentSoft : _look.background;
+    canvas.drawRRect(RRect.fromRectAndRadius(label.rect, const Radius.circular(4)), Paint()..color = background);
     var y = label.rect.top;
-    for (final line in label.lines) {
-      line.paint(canvas, Offset(label.rect.center.dx - line.width / 2, y));
+    for (final (i, line) in label.lines.indexed) {
+      final signWidth = i == 0 ? label.signWidth : 0.0;
+      final left = label.rect.center.dx - (line.width + signWidth) / 2;
+      if (signWidth > 0) {
+        final color = line.text!.style!.color!;
+        _sign(canvas, Offset(left + signWidth / 2 - 1.5, y + line.height / 2), signWidth * 0.8, color, background);
+      }
+      line.paint(canvas, Offset(left + signWidth, y));
       y += line.height;
     }
   }

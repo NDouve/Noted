@@ -194,6 +194,70 @@ void main() {
       }
     });
 
+    // Each wall's rectangle has all of the view, and no length has room.
+    final slanted = planOf(walls: [for (var i = 0; i < 1000; i++) wall('w$i', i * 0.5, 0, i * 0.5 + 283, 283)]);
+
+    // Most labels are tried in vain, and some near the end would have room.
+    final crowded = planOf(
+      symbols: [
+        for (var i = 0; i < 2000; i++)
+          {...symbol('s$i', 'table', 'furniture', i % 50 * 2, i ~/ 50 * 2), 'label': 'Label $i'},
+      ],
+    );
+
+    test('the looks for the labels of one view are bounded, and the labels left out count', () {
+      for (final data in [slanted, crowded]) {
+        expect(data.analysis.isChecked, isTrue);
+        final scene = PlanScene(data);
+        var most = 0;
+        for (final scale in [1.5, 2.0, 5.0, 10.0]) {
+          final frame = _frame(
+            data,
+            scene: scene,
+            viewport: PlanViewport(size: const Size(1600, 1000), center: const PlanPoint(200, 40), scale: scale),
+          );
+          expect(frame.looks, lessThanOrEqualTo(PlanFrame.mostLooks));
+          expect(frame.labels.length + frame.hiddenLabels, frame.shapes.length);
+          most = math.max(most, frame.looks);
+        }
+        expect(most, PlanFrame.mostLooks, reason: 'the bound is needed');
+      }
+      // A plan at the caps that can be read doesn't come near it.
+      for (final scale in [6.0, 20.0, 60.0]) {
+        final frame = _frame(
+          _full,
+          viewport: PlanViewport(size: const Size(1600, 1000), center: const PlanPoint(75, 25), scale: scale),
+        );
+        expect(frame.looks, lessThan(PlanFrame.mostLooks), reason: '$scale');
+      }
+    });
+
+    test('a pan over the bound keeps the labels it has', () {
+      final scene = PlanScene(crowded);
+      var looks = 0;
+      List<String> at(double x) {
+        final frame = _frame(
+          crowded,
+          scene: scene,
+          viewport: PlanViewport(size: const Size(1600, 1000), center: PlanPoint(50 + x, 40), scale: 3),
+        );
+        looks = frame.looks;
+        return [for (final label in frame.labels) label.shape.id];
+      }
+
+      final first = at(0);
+      expect(first, isNotEmpty);
+      expect(looks, PlanFrame.mostLooks);
+      expect(at(0), first);
+      for (var step = 1; step <= 40; step++) {
+        final now = at(step * 0.2);
+        // In the same order, but for one or two where the looks end.
+        final shared = math.min(now.length, first.length);
+        expect(shared, greaterThan(first.length - 3));
+        expect(now.take(shared), first.take(shared));
+      }
+    });
+
     test('a line is broken into dashes only where it shows', () {
       final strokes = PlanStrokes(Offset.zero & _size)
         ..line(const Offset(-5e12, 10), const Offset(5e12, 10), PlanPen(_look.text, 2, PlanPattern.dashed));
@@ -283,6 +347,188 @@ void main() {
       expect(frame.viewport.toPlan(south.rect.center).x, closeTo(0.5, 0.01));
     });
 
+    test('are clear of symbols and pins at every scale, or hidden', () {
+      final data = planOf(
+        walls: rectangle(0, 0, 6, 5),
+        rooms: [
+          room('r', 'Living room', ['s', 'e', 'n', 'w']),
+        ],
+        symbols: [
+          for (var i = 0; i < 12; i++) symbol('y$i', 'outlet', 'electrical', 0.7 + i % 4 * 1.5, 0.8 + i ~/ 4 * 1.6),
+        ],
+        pins: [pin('p', 3, 3.3)],
+      );
+      var shown = 0, hidden = 0;
+      for (var scale = 10.0; scale < 200; scale += 3) {
+        final frame = _frame(
+          data,
+          viewport: PlanViewport(size: _size, center: const PlanPoint(3, 2.5), scale: scale),
+        );
+        final names = frame.labels.where((label) => label.shape is RoomShape);
+        names.isEmpty ? hidden++ : shown++;
+        for (final label in frame.labels) {
+          for (final shape in frame.shapes) {
+            if (shape is! SymbolShape && shape is! PinShape) continue;
+            expect(frame.drawnRect(shape).overlaps(label.rect), isFalse, reason: '${shape.id} at $scale');
+          }
+        }
+      }
+      expect(shown, greaterThan(0));
+      expect(hidden, greaterThan(0));
+    });
+
+    test('a length is by its own wall only, or hidden', () {
+      PlanFrame narrow(double width) => _frame(
+        planOf(walls: [wall('long', 0, 0, 0, 4), wall('top', 0, 4, 9, 4), wall('near', width, 0, width, 3.9)]),
+        viewport: const PlanViewport(size: _size, center: PlanPoint(3, 2), scale: 40),
+      );
+      Iterable<Rect> lengthOf(PlanFrame frame, String id) => [
+        for (final label in frame.labels)
+          if (label.shape.id == id) label.rect,
+      ];
+      for (final width in [0.4, 1.0, 1.6, 2.2, 4.0]) {
+        final frame = narrow(width);
+        for (final label in frame.labels) {
+          for (final other in frame.shapes.whereType<WallShape>()) {
+            if (identical(other, label.shape)) continue;
+            final a = frame.viewport.toScreen(other.wall.a), b = frame.viewport.toScreen(other.wall.b);
+            final rect = label.rect;
+            final across = [
+              Rect.fromLTRB(rect.left - 16, rect.top, rect.right + 16, rect.bottom),
+              Rect.fromLTRB(rect.left, rect.top - 16, rect.right, rect.bottom + 16),
+            ];
+            for (final area in across) {
+              expect(clipSegment(a, b, area), isNull, reason: '${label.shape.id} by ${other.id}, $width');
+            }
+          }
+        }
+        expect(lengthOf(frame, 'top'), hasLength(1));
+      }
+      // Longer than its wall, it would be at the next one too.
+      final pieces = _frame(
+        planOf(walls: [for (var i = 0; i < 6; i++) wall('w$i', i, 0, i + 1, 0)], more: {'scaled': true}),
+        viewport: const PlanViewport(size: _size, center: PlanPoint(3, 0), scale: 24),
+      );
+      expect(pieces.labels, isEmpty);
+      expect(pieces.hiddenLabels, 6);
+      // And by a table it could be the table's.
+      final table = _frame(
+        planOf(
+          walls: [wall('w', 0, 0, 2, 0)],
+          symbols: [
+            for (final y in [-0.72, 0.72])
+              {
+                ...symbol('t$y', 'table', 'furniture', 1, y),
+                'size': [2, 0.5],
+              },
+          ],
+        ),
+        viewport: const PlanViewport(size: _size, center: PlanPoint(1, 0), scale: 50),
+      );
+      expect(table.labels, isEmpty);
+    });
+
+    test('what needs repair has a sign that is no color', () {
+      final data = planOf(
+        walls: [...rectangle(0, 0, 4, 3), wall('a', 6, 0, 9, 0), wall('b', 7, 0, 10, 0)],
+        openings: [window('o1', 'w', 1, 1), window('o2', 'w', 1.5, 1), door('d', 's', 3.5, 1)],
+        rooms: [
+          room('r1', 'Study', ['s', 'e', 'n', 'w'], 1, 1),
+          room('r2', 'Office', ['s', 'e', 'n', 'w'], 2, 2),
+          room('gone', 'Pantry', ['x'], 8, 2),
+        ],
+      );
+      final scene = PlanScene(data);
+      final repairs = {
+        for (final shape in scene.shapes)
+          if (shape.needsRepair) shape.id,
+      };
+      expect(repairs, {'a', 'b', 'o1', 'o2', 'd', 'r1', 'r2'});
+      final dropped = <String>{};
+      for (final scale in [3.0, 8.0, 15.0, 30.0, 60.0, 100.0, 140.0]) {
+        final frame = _frame(
+          data,
+          scene: scene,
+          viewport: PlanViewport(size: _size, center: const PlanPoint(5, 1.5), scale: scale),
+        );
+        final signed = {for (final sign in frame.signs) sign.shape.id};
+        for (final label in frame.labels) {
+          final id = label.shape.id, words = label.lines.length > 1;
+          if (label.signWidth > 0) signed.add(id);
+          if (label.shape is RoomShape) {
+            // The words or the sign, for a name on no room too.
+            expect(label.signWidth > 0, !words, reason: '$id at $scale');
+            if (!words) dropped.add(id);
+            if (words) signed.add(id);
+          }
+        }
+        // Zoomed in more, some are out of the view.
+        if (scale <= 100) expect(signed, containsAll(repairs), reason: 'at $scale');
+      }
+      expect(dropped, containsAll(['r1', 'gone']));
+
+      final far = _frame(
+        planOf(pins: [pin('p', 200000, 0)], symbols: [symbol('y', 'chair', 'furniture', 200001, 0)]),
+        viewport: const PlanViewport(size: _size, center: PlanPoint(200000, 0), scale: 50),
+      );
+      expect({for (final sign in far.signs) sign.shape.id}, {'p', 'y'});
+    });
+
+    testWidgets('the signs are painted, in a label and at an item', (t) async {
+      final frame = _frame(
+        planOf(walls: [wall('a', 0, 0, 5, 0), wall('b', 4, 0, 9, 0)]),
+        viewport: const PlanViewport(size: _size, center: PlanPoint(4.5, 0), scale: 100),
+      );
+      final far = _frame(
+        planOf(symbols: [symbol('y', 'chair', 'furniture', 200000, 0)]),
+        viewport: const PlanViewport(size: _size, center: PlanPoint(200000, 0), scale: 20),
+      );
+      final label = frame.labels.firstWhere((label) => label.signWidth > 0);
+      final left = label.rect.center.dx - (label.lines.first.width + label.signWidth) / 2;
+      for (final (shown, sign) in [
+        (frame, Offset(left + label.signWidth / 2 - 1.5, label.rect.top + label.lines.first.height / 2)),
+        (far, far.signs.single.center),
+      ]) {
+        final recorder = ui.PictureRecorder();
+        PlanPainter(shown, showGrid: false).paint(Canvas(recorder), _size);
+        final picture = recorder.endRecording();
+        final pixels = await t.runAsync(() async {
+          final image = await picture.toImage(_size.width.toInt(), _size.height.toInt());
+          final bytes = await image.toByteData();
+          image.dispose();
+          return bytes;
+        });
+        picture.dispose();
+        Color at(Offset place) {
+          final from = (place.dy.floor() * _size.width.toInt() + place.dx.floor()) * 4;
+          return Color.fromARGB(
+            pixels!.getUint8(from + 3),
+            pixels.getUint8(from),
+            pixels.getUint8(from + 1),
+            pixels.getUint8(from + 2),
+          );
+        }
+
+        // Filled at both sides of the mark, which isn't.
+        expect(at(sign + const Offset(-2.5, 2.5)), _look.error);
+        expect(at(sign + const Offset(2.5, 2.5)), _look.error);
+        expect(at(sign), isNot(_look.error));
+      }
+    });
+
+    test('a pin is smaller in a small drawing, but can be made out', () {
+      double height(double scale) => _frame(
+        planOf(pins: [pin('p', 0, 0)]),
+        viewport: PlanViewport(size: _size, center: const PlanPoint(0, 0), scale: scale),
+      ).pinHeight;
+      expect(
+        [
+          for (final scale in [0.01, 17.0, 45.0, 100.0, 5000.0]) height(scale),
+        ],
+        [12, 12, 18, 24, 24],
+      );
+    });
+
     test('a length follows the part of its wall that shows', () {
       final data = planOf(walls: [wall('w', 0, 0, 1000, 0)]);
       final frame = _frame(
@@ -324,7 +570,7 @@ void main() {
             ],
           ),
         ),
-        ['Hall / not on a closed room'],
+        ['Hall / not in a closed room'],
       );
       expect(
         labels(planOf(walls: walls, rooms: [room('a', 'One', face, 4, 2), room('b', 'Two', face, 4, 6)])).toSet(),

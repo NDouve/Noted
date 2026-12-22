@@ -14,8 +14,8 @@ import 'plan_scene.dart';
 import 'plan_strokes.dart' show clipSegment;
 import 'plan_viewport.dart';
 
-/// The height of a pin on the screen, from its point to its top.
-const double planPinHeight = 24;
+/// The width of a warning sign that is at an item, not in a label.
+const double planSignSize = 14;
 
 /// The width of the marker of an entry this version can't use.
 const double planMarkerSize = 14;
@@ -93,13 +93,19 @@ final class PlanTexts {
 
 /// A label that has its place.
 final class PlacedLabel {
-  const PlacedLabel(this.shape, this.lines, this.rect, {required this.isSelected});
+  const PlacedLabel(this.shape, this.lines, this.rect, {required this.signWidth, required this.isSelected});
 
   final PlanShape shape;
   final List<TextPainter> lines;
   final Rect rect;
+
+  /// The width of the warning sign before the first line; 0 without one.
+  final double signWidth;
   final bool isSelected;
 }
+
+/// A warning sign at an item that has none in a label.
+typedef PlacedSign = ({PlanShape shape, Offset center});
 
 /// What one view of a plan shows: the shapes in it, and the labels that have
 /// room.
@@ -129,6 +135,10 @@ final class PlanFrame {
   /// The most labels one view tries. The ones after them count as hidden.
   static const int mostLabels = 5000;
 
+  /// How often one view compares a label with something. The labels after that
+  /// count as hidden.
+  static const int mostLooks = 100000;
+
   final PlanScene scene;
   final PlanViewport viewport;
   final PlanMarks marks;
@@ -141,20 +151,32 @@ final class PlanFrame {
 
   final List<PlacedLabel> labels = [];
 
+  /// The signs at items that need repair: dashes and a color can be too small,
+  /// or drawn over, to tell.
+  final List<PlacedSign> signs = [];
+
   /// How many labels in the view had no room.
   int hiddenLabels = 0;
+
+  /// How often a label was compared with something, for the tests that count
+  /// work.
+  int looks = 0;
 
   /// The width of a wall on the screen: about 12 cm, but never a hairline.
   double get wallWidth => (0.12 * viewport.scale).clamp(2.5, 9.0);
 
-  /// Where [shape] is drawn. A pin and a marker have one size at every scale.
+  /// The height of a pin on the screen, from its point to its top. In a small
+  /// drawing it is smaller, so it covers less, but can still be made out.
+  double get pinHeight => (0.4 * viewport.scale).clamp(12.0, 24.0);
+
+  /// Where [shape] is drawn.
   Rect drawnRect(PlanShape shape) {
     final rect = screenRect(shape.bounds);
     return switch (shape) {
       PinShape() => Rect.fromLTRB(
-        rect.left - planPinHeight / 2,
-        rect.top - planPinHeight,
-        rect.right + planPinHeight / 2,
+        rect.left - pinHeight / 2,
+        rect.top - pinHeight,
+        rect.right + pinHeight / 2,
         rect.bottom,
       ),
       UnusableShape() => rect.inflate(planMarkerSize / 2),
@@ -168,6 +190,53 @@ final class PlanFrame {
   );
 }
 
+/// Entries by the squares of the screen they touch.
+final class _Squares<T> {
+  _Squares(Size view) : _side = math.max(32, view.longestSide / 128) {
+    _columns = (view.width / _side).floor() + 1;
+    _rows = (view.height / _side).floor() + 1;
+  }
+
+  final double _side;
+  late final int _columns;
+  late final int _rows;
+  late final List<List<T>?> _entries = List.filled(_columns * _rows, null);
+
+  void add(Rect rect, T entry) => _any(rect, (at) {
+    (_entries[at] ??= []).add(entry);
+    return false;
+  });
+
+  /// Into the squares along the line only: a slanted one has most of the screen
+  /// in its rectangle.
+  void addLine(Offset a, Offset b, T entry) {
+    final part = clipSegment(a, b, Rect.fromLTWH(0, 0, _columns * _side, _rows * _side));
+    if (part == null) return;
+    var from = Offset.lerp(a, b, part.$1)!, to = Offset.lerp(a, b, part.$2)!;
+    if (from.dx > to.dx) (from, to) = (to, from);
+    for (var x = _column(from.dx); x <= _column(to.dx); x++) {
+      final here = clipSegment(from, to, Rect.fromLTRB(x * _side, 0, (x + 1) * _side, _rows * _side));
+      if (here == null) continue;
+      add(Rect.fromPoints(Offset.lerp(from, to, here.$1)!, Offset.lerp(from, to, here.$2)!), entry);
+    }
+  }
+
+  /// Whether [test] is true for an entry that may touch [rect].
+  bool any(Rect rect, bool Function(T entry) test) => _any(rect, (at) => _entries[at]?.any(test) ?? false);
+
+  int _column(double x) => (x / _side).floor().clamp(0, _columns - 1);
+  int _row(double y) => (y / _side).floor().clamp(0, _rows - 1);
+
+  bool _any(Rect rect, bool Function(int square) test) {
+    for (var y = _row(rect.top); y <= _row(rect.bottom); y++) {
+      for (var x = _column(rect.left); x <= _column(rect.right); x++) {
+        if (test(y * _columns + x)) return true;
+      }
+    }
+    return false;
+  }
+}
+
 /// Finds room for the labels: the selected items' first, then names, symbols'
 /// labels, and lengths from the longest wall down.
 final class _Labels {
@@ -175,21 +244,53 @@ final class _Labels {
 
   static const double _gap = 3;
 
+  // Closer than this to another wall, or to something else that has a size, a
+  // length could be read as that one's.
+  static const double _clearOfWalls = 16;
+  static const double _clearOfItems = 8;
+
   final PlanFrame frame;
   final PlanTexts texts;
 
   late final PlanViewport _viewport = frame.viewport;
   late final Rect _view = Offset.zero & _viewport.size;
 
-  // The rectangles that are taken, by the squares of the screen they touch.
-  static const double _square = 64;
-  final Map<(int, int), List<Rect>> _taken = {};
+  late final _Squares<Rect> _taken = _Squares(_viewport.size);
+
+  /// What a label is clear of; a wall by its line, all else by its rectangle.
+  late final _Squares<(PlanShape, Rect)> _drawn = _drawnByPlace();
+
+  // More than the plan was checked for: its lines aren't asked.
+  late final bool _isChecked = frame.scene.data.analysis.isChecked;
+
+  bool get _isSpent => frame.looks >= PlanFrame.mostLooks;
+
+  _Squares<(PlanShape, Rect)> _drawnByPlace() {
+    final squares = _Squares<(PlanShape, Rect)>(_viewport.size);
+    for (final shape in frame.shapes) {
+      switch (shape) {
+        case WallShape(:final wall):
+          final a = _viewport.toScreen(wall.a), b = _viewport.toScreen(wall.b);
+          squares.addLine(a, b, (shape, Rect.fromPoints(a, b)));
+        case OpeningShape() || SymbolShape() || PinShape() || UnusableShape():
+          final rect = frame.drawnRect(shape);
+          if (rect.overlaps(_view)) squares.add(rect, (shape, rect));
+        case RoomShape():
+          break;
+      }
+    }
+    return squares;
+  }
 
   void place() {
-    final wanted = [
-      for (final shape in frame.shapes)
-        if (_order(shape) case final order?) (shape, frame.marks.isSelected(shape), order),
-    ];
+    final wanted = <(PlanShape, bool, int)>[];
+    for (final shape in frame.shapes) {
+      if (_order(shape) case final order?) {
+        wanted.add((shape, frame.marks.isSelected(shape), order));
+      } else if (shape.needsRepair) {
+        _sign(shape);
+      }
+    }
     wanted.sort((a, b) {
       if (a.$2 != b.$2) return a.$2 ? -1 : 1;
       final order = a.$3.compareTo(b.$3);
@@ -202,13 +303,11 @@ final class _Labels {
       final label = i < PlanFrame.mostLabels ? _find(shape, isSelected: isSelected) : null;
       if (label == null) {
         frame.hiddenLabels++;
+        if (shape.needsRepair) _sign(shape);
         continue;
       }
       frame.labels.add(label);
-      _forSquares(label.rect, (square) {
-        (_taken[square] ??= []).add(label.rect);
-        return false;
-      });
+      _taken.add(label.rect, label.rect);
     }
   }
 
@@ -223,6 +322,7 @@ final class _Labels {
   static double _lengthOf(PlanShape shape) => shape is WallShape ? shape.wall.length : 0;
 
   PlacedLabel? _find(PlanShape shape, {required bool isSelected}) {
+    if (_isSpent && !isSelected) return null;
     PlanTone tone(PlanTone normal) => isSelected
         ? PlanTone.selected
         : shape.needsRepair
@@ -235,60 +335,106 @@ final class _Labels {
         // Too short for any length: no text is laid out to find that out.
         if (!isSelected && wall.length * _viewport.scale < 20) return null;
         final lines = [text(PlanTextKind.measure, PlanTone.normal, frame.scene.data.labels.length(wall.length))];
-        return _at(shape, lines, _besideWall(shape, _sizeOf(lines)), isSelected: isSelected);
+        return _at(
+          shape,
+          lines,
+          (size) => _besideWall(shape, size, isSelected: isSelected),
+          hasSign: shape.needsRepair,
+          isSelected: isSelected,
+        );
       case SymbolShape(:final label):
         final lines = [text(PlanTextKind.note, PlanTone.normal, label)];
-        final size = _sizeOf(lines), box = frame.screenRect(shape.bounds);
-        final inside =
-            shape.symbol.kind == SymbolKind.rectangle && size.width < box.width - 6 && size.height < box.height - 6;
-        return _at(shape, lines, [
-          if (inside) box.center,
-          box.bottomCenter + Offset(0, size.height / 2 + _gap),
-          box.topCenter - Offset(0, size.height / 2 + _gap),
-          box.centerRight + Offset(size.width / 2 + _gap, 0),
-          box.centerLeft - Offset(size.width / 2 + _gap, 0),
-        ], isSelected: isSelected);
+        final box = frame.screenRect(shape.bounds);
+        return _at(
+          shape,
+          lines,
+          (size) => [
+            if (shape.symbol.kind == SymbolKind.rectangle && size.width < box.width && size.height < box.height - 6)
+              box.center,
+            box.bottomCenter + Offset(0, size.height / 2 + _gap),
+            box.topCenter - Offset(0, size.height / 2 + _gap),
+            box.centerRight + Offset(size.width / 2, 0),
+            box.centerLeft - Offset(size.width / 2, 0),
+          ],
+          hasSign: shape.needsRepair,
+          isSelected: isSelected,
+        );
       case RoomShape(:final face, :final isLost):
         final name = text(PlanTextKind.name, isLost ? PlanTone.muted : PlanTone.normal, shape.name);
         final note = shape.sharesFace
             ? 'two names for one room'
             : isLost
-            ? 'not on a closed room'
+            ? 'not in a closed room'
             : face == null
             ? null
             : switch (face.area) {
                 final area? => frame.scene.data.labels.area(area),
                 null => 'no area',
               };
+        final hasProblem = shape.needsRepair || isLost;
+        List<Offset> centers(Size size) => _inRoom(shape, size);
         final both = [name, if (note != null) text(PlanTextKind.note, PlanTone.muted, note)];
-        return _at(shape, both, _inRoom(shape, _sizeOf(both)), isSelected: isSelected) ??
-            _at(shape, [name], _inRoom(shape, _sizeOf([name])), isSelected: isSelected);
+        return _at(shape, both, centers, hasSign: hasProblem && note == null, isSelected: isSelected) ??
+            // The sign says what the line did.
+            _at(shape, [name], centers, hasSign: hasProblem, isSelected: isSelected);
       case OpeningShape() || PinShape() || UnusableShape():
         return null;
     }
   }
 
-  static Size _sizeOf(List<TextPainter> lines) =>
-      Size(lines.map((line) => line.width).reduce(math.max), lines.map((line) => line.height).reduce((a, b) => a + b));
+  /// The label in the first of [centers] with room, which are for its size. A
+  /// selected item's label is at the first one when none has.
+  PlacedLabel? _at(
+    PlanShape shape,
+    List<TextPainter> lines,
+    List<Offset> Function(Size size) centers, {
+    required bool hasSign,
+    required bool isSelected,
+  }) {
+    final signWidth = hasSign ? lines.first.height : 0.0;
+    final size = Size(
+      math.max(lines.first.width + signWidth, lines.last.width) + 2 * _gap,
+      lines.fold(0, (sum, line) => sum + line.height),
+    );
+    final places = centers(size);
+    PlacedLabel at(Rect rect) => PlacedLabel(shape, lines, rect, signWidth: signWidth, isSelected: isSelected);
+    for (final center in places) {
+      final rect = Rect.fromCenter(center: center, width: size.width, height: size.height);
+      if (_isFree(rect, shape)) return at(rect);
+    }
+    if (!isSelected || places.isEmpty) return null;
+    return at(_pushedIn(Rect.fromCenter(center: places.first, width: size.width, height: size.height)));
+  }
 
-  /// The label in the first of [centers] with room. A selected item's label is
-  /// at the first one when none has.
-  PlacedLabel? _at(PlanShape shape, List<TextPainter> lines, List<Offset> centers, {required bool isSelected}) {
-    final size = _sizeOf(lines) + const Offset(2 * _gap, 0);
-    Rect? free;
-    for (final overSymbols in [false, if (shape is RoomShape) true]) {
-      for (final center in centers) {
-        final rect = Rect.fromCenter(center: center, width: size.width, height: size.height);
-        if (!_isFree(rect, shape, overSymbols: overSymbols)) continue;
-        free = rect;
-        break;
-      }
-      if (free != null) break;
+  /// Puts a warning sign at [shape], where the least is covered.
+  void _sign(PlanShape shape) {
+    Offset? on(PlanPoint from, PlanPoint to, double share) {
+      final a = _viewport.toScreen(from), b = _viewport.toScreen(to);
+      final part = clipSegment(a, b, _view);
+      return part == null ? null : Offset.lerp(a, b, part.$1 + (part.$2 - part.$1) * share);
     }
-    if (free == null && isSelected && centers.isNotEmpty) {
-      free = _pushedIn(Rect.fromCenter(center: centers.first, width: size.width, height: size.height));
-    }
-    return free == null ? null : PlacedLabel(shape, lines, free, isSelected: isSelected);
+
+    const size = Size.square(planSignSize);
+    final box = frame.drawnRect(shape).intersect(_view);
+    final places = switch (shape) {
+      // Its crossed square is a sign.
+      UnusableShape() => const <Offset>[],
+      WallShape(:final wall) => [
+        for (final share in const [0.5, 0.3, 0.7]) ?on(wall.a, wall.b, share),
+      ],
+      OpeningShape(:final near, :final far) => [?on(near, far, 0.5)],
+      RoomShape(:final face, :final room) => [..._inRoom(shape, size), _viewport.toScreen(face?.labelPoint ?? room.at)],
+      SymbolShape() => [if (box.width >= 0 && box.height >= 0) box.center],
+      PinShape() => [box.centerRight + const Offset(planSignSize / 2, 0)],
+    };
+    if (places.isEmpty) return;
+    Rect around(Offset center) => Rect.fromCenter(center: center, width: size.width, height: size.height);
+    final center = places.firstWhere(
+      (place) => shape is RoomShape ? _isFree(around(place), shape) : !_isTaken(around(place)),
+      orElse: () => places.last,
+    );
+    frame.signs.add((shape: shape, center: center));
+    _taken.add(around(center), around(center));
   }
 
   Rect _pushedIn(Rect rect) => rect.shift(
@@ -300,7 +446,7 @@ final class _Labels {
 
   /// Beside the part of the wall that shows, clear of its openings: outside
   /// the room when a room is on one side only.
-  List<Offset> _besideWall(WallShape shape, Size text) {
+  List<Offset> _besideWall(WallShape shape, Size text, {required bool isSelected}) {
     final wall = shape.wall, length = wall.length;
     final a = _viewport.toScreen(wall.a), b = _viewport.toScreen(wall.b);
     final part = clipSegment(a, b, _view);
@@ -316,6 +462,11 @@ final class _Labels {
     if (best.to <= best.from) best = (from: from, to: to);
 
     final along = (b - a) / (b - a).distance;
+    // Longer than what shows of the wall, it would be beside something else too.
+    if (!isSelected &&
+        along.dx.abs() * text.width + along.dy.abs() * text.height > (part.$2 - part.$1) * (b - a).distance) {
+      return const [];
+    }
     // Up on the screen, or else to the left.
     var side = Offset(along.dy, -along.dx);
     if (side.dy > 0.001 || (side.dy.abs() <= 0.001 && side.dx > 0)) side = -side;
@@ -323,7 +474,7 @@ final class _Labels {
       final left = Offset(along.dy, -along.dx);
       side = shape.roomLeft ? -left : left;
     }
-    final off = side.dx.abs() * (text.width / 2 + _gap) + side.dy.abs() * text.height / 2 + frame.wallWidth / 2 + _gap;
+    final off = side.dx.abs() * text.width / 2 + side.dy.abs() * text.height / 2 + frame.wallWidth / 2 + _gap;
     return [
       for (final share in const [0.5, 0.25, 0.75])
         for (final way in [side, -side])
@@ -346,56 +497,69 @@ final class _Labels {
     final middle = _pushedIn(
       Rect.fromCenter(
         center: _viewport.toScreen(face.labelPoint),
-        width: text.width + 4 * _gap,
+        width: text.width + 2 * _gap,
         height: text.height + 2 * _gap,
       ),
     ).center;
+    bool isInside(Offset at) {
+      if (_isSpent) return false;
+      // One for each corner the test goes by.
+      frame.looks += face.points.length;
+      return face.contains(_viewport.toPlan(at));
+    }
+
     final spread = [
       for (var x = 1; x < 8; x++)
         for (var y = 1; y < 8; y++)
-          if (Offset(room.left + room.width * x / 8, room.top + room.height * y / 8) case final at
-              when face.contains(_viewport.toPlan(at)))
+          if (Offset(room.left + room.width * x / 8, room.top + room.height * y / 8) case final at when isInside(at))
             at,
     ];
     return [
       for (final (across, down) in const [(0, 0), (0, -1), (0, 1), (-1, 0), (1, 0), (0, -2), (0, 2), (-1, -1), (1, 1)])
-        if (middle + Offset(across * (text.width / 2 + 8), down * (text.height + 4)) case final at
-            when face.contains(_viewport.toPlan(at)))
+        if (middle + Offset(across * (text.width / 2 + 5), down * (text.height + 4)) case final at when isInside(at))
           at,
       // Then all over what shows of it, the nearest first.
       ...spread..sort((a, b) => (a - middle).distanceSquared.compareTo((b - middle).distanceSquared)),
     ];
   }
 
-  bool _isFree(Rect rect, PlanShape own, {required bool overSymbols}) {
+  bool _isTaken(Rect rect) => _taken.any(rect, (other) {
+    if (_isSpent) return true;
+    frame.looks++;
+    return other.overlaps(rect);
+  });
+
+  bool _isFree(Rect rect, PlanShape own) {
     if (rect.left < _view.left || rect.top < _view.top || rect.right > _view.right || rect.bottom > _view.bottom) {
       return false;
     }
-    if (_forSquares(rect, (square) => _taken[square]?.any(rect.overlaps) ?? false)) return false;
-    // More than the plan was checked for: its lines aren't asked.
-    final scene = frame.scene;
-    if (!scene.data.analysis.isChecked) return true;
-    return !scene.index.any(_viewport.planRect(rect.inflate(planPinHeight)), (entry) {
-      final shape = scene.shapes[entry];
-      if (identical(shape, own)) return false;
-      return switch (shape) {
-        WallShape(:final wall) =>
-          clipSegment(_viewport.toScreen(wall.a), _viewport.toScreen(wall.b), rect.inflate(frame.wallWidth / 2)) !=
-              null,
-        SymbolShape() when overSymbols => false,
-        OpeningShape() || SymbolShape() || PinShape() || UnusableShape() => frame.drawnRect(shape).overlaps(rect),
-        RoomShape() => false,
-      };
+    if (_isTaken(rect)) return false;
+    if (!_isChecked) return true;
+    final isLength = own is WallShape;
+    return !_drawn.any(rect.inflate(isLength ? _clearOfWalls + frame.wallWidth / 2 : frame.wallWidth / 2), (entry) {
+      // Nothing more fits once the looks are spent.
+      if (_isSpent) return true;
+      frame.looks++;
+      final (shape, drawn) = entry;
+      if (identical(shape, own) && own is! WallShape) return false;
+      if (shape is WallShape) {
+        final near = rect.inflate(frame.wallWidth / 2);
+        if (!isLength || identical(shape, own)) return _isOnWall(shape, near);
+        // Across from it, not past the end of its own wall.
+        return _isOnWall(
+              shape,
+              Rect.fromLTRB(near.left - _clearOfWalls, rect.top, near.right + _clearOfWalls, rect.bottom),
+            ) ||
+            _isOnWall(
+              shape,
+              Rect.fromLTRB(rect.left, near.top - _clearOfWalls, rect.right, near.bottom + _clearOfWalls),
+            );
+      }
+      final isOwnOpening = isLength && shape is OpeningShape && shape.opening.wall == own.id;
+      return drawn.overlaps(isLength && !isOwnOpening ? rect.inflate(_clearOfItems) : rect);
     });
   }
 
-  /// Whether [test] is true for a square [rect] touches.
-  static bool _forSquares(Rect rect, bool Function((int, int) square) test) {
-    for (var x = (rect.left / _square).floor(); x <= rect.right / _square; x++) {
-      for (var y = (rect.top / _square).floor(); y <= rect.bottom / _square; y++) {
-        if (test((x, y))) return true;
-      }
-    }
-    return false;
-  }
+  bool _isOnWall(WallShape shape, Rect rect) =>
+      clipSegment(_viewport.toScreen(shape.wall.a), _viewport.toScreen(shape.wall.b), rect) != null;
 }

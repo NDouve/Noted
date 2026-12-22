@@ -60,7 +60,8 @@ class PlanBoxViewState extends State<PlanBoxView> {
   );
 
   final FocusNode _root = FocusNode(debugLabel: 'Plan', canRequestFocus: false, skipTraversal: true);
-  final FocusNode _surface = FocusNode(debugLabel: 'Plan drawing');
+  late final FocusNode _surface = FocusNode(debugLabel: 'Plan drawing')..addListener(_onFocus);
+  late final AppLifecycleListener _lifecycle;
   bool _spaceHeld = false;
 
   /// What was drawn last.
@@ -70,6 +71,12 @@ class PlanBoxViewState extends State<PlanBoxView> {
   PlanViewController get view => _view;
   @visibleForTesting
   FocusNode get surfaceFocus => _surface;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onInactive: _letGoOfSpace);
+  }
 
   @override
   void didChangeDependencies() {
@@ -89,6 +96,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     _view.dispose();
     _texts.dispose();
     _surface.dispose();
@@ -151,6 +159,15 @@ class PlanBoxViewState extends State<PlanBoxView> {
     return KeyEventResult.handled;
   }
 
+  // The key's release goes to what has the focus then.
+  void _onFocus() {
+    if (!_surface.hasPrimaryFocus) _letGoOfSpace();
+  }
+
+  void _letGoOfSpace() {
+    if (_spaceHeld) setState(() => _spaceHeld = false);
+  }
+
   // Build --------------------------------------------------------------------
 
   @override
@@ -186,7 +203,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(child: _drawing(frame)),
+        Expanded(child: _drawing(frame, hasStatus: hasStatus)),
         if (hasStatus) SizedBox(height: lineHeight, child: _status(context, frame, size.width)),
       ],
     );
@@ -205,7 +222,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
     return _frame = PlanFrame(scene: _scene, viewport: viewport, marks: const PlanMarks(), look: look, texts: _texts);
   }
 
-  Widget _drawing(PlanFrame frame) {
+  Widget _drawing(PlanFrame frame, {required bool hasStatus}) {
     Widget drawing = RepaintBoundary(
       child: CustomPaint(
         key: planSurfaceKey,
@@ -219,7 +236,16 @@ class PlanBoxViewState extends State<PlanBoxView> {
         children: [
           drawing,
           IgnorePointer(
-            child: ExcludeSemantics(child: _Nothing(frame.look, isEmpty: isPlanEmpty(_scene.data))),
+            child: ExcludeSemantics(
+              child: _Nothing(
+                frame.look,
+                !isPlanEmpty(_scene.data)
+                    ? 'Nothing in this plan can be shown'
+                    : _canEdit && hasStatus
+                    ? 'Nothing is drawn yet. Select Edit plan to draw.'
+                    : 'Nothing is drawn yet',
+              ),
+            ),
           ),
         ],
       );
@@ -272,26 +298,10 @@ class PlanBoxViewState extends State<PlanBoxView> {
           children: [
             Expanded(
               child: Tooltip(
-                // For a line that is cut.
+                // For parts that have no room.
                 message: parts.map((part) => part.text).join(' · '),
                 excludeFromSemantics: true,
-                child: Text.rich(
-                  key: planStatusKey,
-                  TextSpan(
-                    children: [
-                      for (final (i, part) in parts.indexed) ...[
-                        if (i > 0) const TextSpan(text: ' · '),
-                        TextSpan(
-                          text: part.text,
-                          style: part.isProblem ? TextStyle(color: look.error) : null,
-                        ),
-                      ],
-                    ],
-                  ),
-                  style: look.small.copyWith(color: look.muted),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+                child: LayoutBuilder(builder: (context, constraints) => _statusLine(look, parts, constraints.maxWidth)),
               ),
             ),
             if (_canEdit) _editButton(context, isNarrow: width < 280),
@@ -311,6 +321,48 @@ class PlanBoxViewState extends State<PlanBoxView> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _statusLine(PlanLook look, List<PlanStatus> parts, double width) {
+    TextSpan line(List<PlanStatus> shown) => TextSpan(
+      style: look.small.copyWith(color: look.muted),
+      children: [
+        for (final (i, part) in shown.indexed) ...[
+          if (i > 0) const TextSpan(text: ' · '),
+          TextSpan(
+            text: part.text,
+            style: part.isProblem ? TextStyle(color: look.error) : null,
+          ),
+        ],
+      ],
+    );
+    final sign = look.scaler.scale(look.small.fontSize!) + 4;
+    bool dropsProblem(List<PlanStatus> shown) => parts.any((part) => part.isProblem && !shown.contains(part));
+    final shown = partsThatFit(parts, (shown) {
+      final painter = TextPainter(text: line(shown), textDirection: TextDirection.ltr, textScaler: look.scaler)
+        ..layout();
+      final needed = painter.width + (dropsProblem(shown) ? sign : 0);
+      painter.dispose();
+      return needed <= width;
+    });
+    return Row(
+      children: [
+        // A problem without room for its words.
+        if (dropsProblem(shown)) ...[
+          Icon(Icons.warning_rounded, size: sign - 4, color: look.error),
+          const SizedBox(width: 4),
+        ],
+        Expanded(
+          child: Text.rich(
+            key: planStatusKey,
+            line(shown),
+            semanticsLabel: parts.map((part) => part.text).join(' · '),
+            maxLines: 1,
+            softWrap: false,
+          ),
+        ),
+      ],
     );
   }
 
@@ -337,20 +389,20 @@ class PlanBoxViewState extends State<PlanBoxView> {
 
 /// In the middle of a plan that shows nothing.
 class _Nothing extends StatelessWidget {
-  const _Nothing(this.look, {required this.isEmpty});
+  const _Nothing(this.look, this.text);
 
   final PlanLook look;
-  final bool isEmpty;
+  final String text;
 
   @override
   Widget build(BuildContext context) => Center(
     child: Padding(
       padding: const EdgeInsets.all(8),
       child: Text(
-        isEmpty ? 'Nothing is drawn yet' : 'Nothing in this plan can be shown',
+        text,
         textAlign: TextAlign.center,
         overflow: TextOverflow.ellipsis,
-        maxLines: 2,
+        maxLines: 3,
         style: look.small.copyWith(color: look.muted, backgroundColor: look.background),
       ),
     ),
