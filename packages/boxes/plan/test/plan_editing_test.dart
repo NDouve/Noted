@@ -272,6 +272,43 @@ void main() {
       expect((w.plan.input.isAnchored, w.plan.input.isTyping), (false, false));
     });
 
+    for (final what in [_Open.name, _Open.label]) {
+      testWidgets('a pointer that is cancelled, with a ${what.name} open', (t) async {
+        final w = await _open(t);
+        await _begin(w, what);
+        final text = w.plan.text;
+        for (final kind in [PointerDeviceKind.mouse, _touch]) {
+          final press = await t.startGesture(w.place(const PlanPoint(4.4, 1.5)), kind: kind);
+          await press.moveBy(const Offset(40, 0));
+          await press.moveBy(const Offset(40, 0));
+          await press.cancel();
+          await w.settle();
+          expect(w.plan.text, same(text));
+        }
+        expect(w.saved, furnished);
+        // One that isn't cancelled ends it.
+        await t.dragFrom(w.place(const PlanPoint(4.4, 1.5)), const Offset(80, 0), kind: PointerDeviceKind.mouse);
+        await w.settle();
+        expect(w.plan.text, isNull);
+        expect(what == _Open.name ? w.saved.rooms.single.name : _labelOf(w.saved), isNotEmpty);
+        expect(w.plan.selection.selected, hasLength(what == _Open.name ? 0 : 1), reason: 'and is no marquee');
+      });
+
+      testWidgets('a pinch whose first finger moves, with a ${what.name} open', (t) async {
+        final w = await _open(t);
+        await _begin(w, what);
+        final one = await t.startGesture(w.middle, kind: _touch, pointer: 71);
+        await one.moveBy(const Offset(30, 0));
+        final two = await t.startGesture(w.middle + const Offset(90, 0), kind: _touch, pointer: 72);
+        await two.moveBy(const Offset(20, 0));
+        await one.up();
+        await two.up();
+        await w.settle();
+        expect(w.plan.text, isNotNull);
+        expect(w.saved, furnished);
+      });
+    }
+
     testWidgets('a pointer that is cancelled drops a drag', (t) async {
       final w = await _open(t);
       final mouse = await _begin(w, _Open.drag);

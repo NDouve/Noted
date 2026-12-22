@@ -715,15 +715,44 @@ void main() {
       expect(rig.data.walls, isEmpty);
     });
 
-    test('a hold never commits', () {
-      final rig = PlanRig(PlanData.empty())..plan.setTool(PlanTool.wall);
+    test('a hold selects what is under it, and toggles nothing', () {
+      final rig = PlanRig(furnished)..plan.select(['chair', 'lamp']);
+      void hold(num x, num y) {
+        final finger = rig.pointer(_touch);
+        rig
+          ..down(finger, x, y)
+          ..wait(500)
+          ..up(finger);
+      }
+
+      hold(2, 2.5);
+      expect(rig.plan.selection.selected, {'chair', 'lamp'}, reason: 'a menu is for all of them');
+      hold(5, 2);
+      expect(rig.plan.selection.selected, {'e'});
+    });
+
+    test('a slow tap in another tool places its point, and selects nothing', () {
+      final rig = PlanRig(furnished)..plan.setTool(PlanTool.wall);
+      void hold(num x, num y) {
+        final finger = rig.pointer(_touch);
+        rig
+          ..down(finger, x, y)
+          ..wait(700)
+          ..up(finger);
+        expect(rig.plan.selection.isEmpty, isTrue);
+      }
+
+      hold(1, 1);
+      expect(rig.input.isAnchored, isTrue);
+      hold(5, 4);
+      expect(hasWall(rig.saved, 1, 1, 5, 4), isTrue);
+      rig.plan.setSymbol(SymbolKind.table);
       final finger = rig.pointer(_touch);
       rig
-        ..down(finger, 1, 1)
-        ..wait(500)
+        ..down(finger, 2, 2.5)
+        ..wait(700)
         ..up(finger);
-      expect(rig.input.isAnchored, isFalse);
-      expect(rig.data.walls, isEmpty);
+      expect(rig.saved.symbols, hasLength(3));
     });
 
     test('a palm does nothing while a pen is down, nor 250 ms after', () {

@@ -405,12 +405,18 @@ final class PlanMachine extends ChangeNotifier {
       _erase(at);
       return;
     }
-    if (press.isDrag) {
+    if (press.isDrag && plan.text != null) {
+      suspend();
+      plan.commitText();
+    } else if (press.isDrag) {
       _dragTo(at, press.aim);
       _press = null;
       _endDrag(press);
-    } else if (press.aim == PlanAim.coarse && event.timeStamp - press.event.timeStamp >= kLongPressTimeout) {
-      // A hold asks for a menu, on what is under it.
+    } else if (press.aim == PlanAim.coarse &&
+        plan.tool == PlanTool.select &&
+        event.timeStamp - press.event.timeStamp >= kLongPressTimeout) {
+      // A hold asks for a menu, on what is under it. In another tool it is a
+      // slow tap.
       suspend();
       _selectUnder(at, press.aim);
     } else {
@@ -582,11 +588,8 @@ final class PlanMachine extends ChangeNotifier {
   // Drags -----------------------------------------------------------------------
 
   void _beginDrag(_Press press) {
-    if (press.isEraser) return;
-    if (!plan.commitText()) {
-      _press = null;
-      return;
-    }
+    // A drag beside a field ends it, once it is no pinch and isn't cancelled.
+    if (press.isEraser || plan.text != null) return;
     final at = press.event.localPosition;
     if (plan.tool.isLine) {
       if (_anchor != null) return;
@@ -641,6 +644,7 @@ final class PlanMachine extends ChangeNotifier {
   void _dragTo(Offset at, PlanAim aim) {
     _pointer = at;
     _aim = aim;
+    if (plan.text != null) return;
     final raw = plan.view.viewport.toPlan(at);
     switch (_drag) {
       case null:
