@@ -184,8 +184,8 @@ void main() {
 
   test('many opening quotes are read in one pass', () {
     final watch = Stopwatch()..start();
-    for (final text in ['"a\t' * 300000, '"""\t' * 300000, '"\t""\t' * 200000]) {
-      parseTabbedText(text);
+    for (final (text, fields) in [('"a\t' * 300000, 300001), ('"""\t' * 300000, 150001), ('"\t""\t' * 200000, 200001)]) {
+      expect(parseTabbedText(text).single, hasLength(fields));
     }
     expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
   });
@@ -217,7 +217,7 @@ void main() {
       final first = cellOf(pasted, 'A2')!;
       expect(first.content, const FormulaContent('=B2*2'));
       expect(first.style!.json, {'b': true});
-      expect(first.extra, {'later': 1});
+      expect(first.extra, isEmpty);
       expect(first.cached, isNull);
       expect(contentAt(pasted, 'B2'), 'NumberValue(5)');
       expect(cellOf(pasted, 'C2'), isNull);

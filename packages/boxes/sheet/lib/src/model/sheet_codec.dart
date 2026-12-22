@@ -195,11 +195,10 @@ final class _Decoder {
     if (json.containsKey('s')) {
       final index = json['s'];
       if (index is! num || !index.isFinite || index != index.truncate()) _bad('Not a style index.');
-      if (index >= 0 && index < _styles.length) {
-        style = _styles[index.toInt()];
-      } else {
-        unknownStyle = index.toInt();
-      }
+      if (index >= 0 && index < _styles.length) style = _styles[index.toInt()];
+      // An empty style may be the place kept for such an index, so the index
+      // stays with the cell.
+      if (style == null) unknownStyle = index.toInt();
     }
     final cached = json['c'];
     if (json.containsKey('c') &&

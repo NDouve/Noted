@@ -4,13 +4,17 @@
 
 import 'package:flutter/material.dart';
 
+import 'csv_delimiter.dart';
 import 'import_format.dart';
 
 /// What the user chose for one file.
 final class ImportDecision {
-  const ImportDecision(this.choice, {this.useForAll = false});
+  const ImportDecision(this.choice, {this.useForAll = false, this.delimiter});
 
   final ImportChoice choice;
+
+  /// The delimiter of a CSV imported as a sheet, if the user was asked.
+  final CsvDelimiter? delimiter;
 
   /// The same choice for the rest of the files of this format.
   final bool useForAll;
@@ -18,23 +22,27 @@ final class ImportDecision {
 
 /// Asks how to import the file [fileName] of [format]: its [options], the
 /// first enabled one chosen. [more] is how many other files of the same
-/// format follow; with any, *Use for all* is offered. Null if cancelled.
+/// format follow; with any, *Use for all* is offered. With more than one
+/// of [delimiters], "As a sheet" asks which it is, the first one set. Null if
+/// cancelled.
 Future<ImportDecision?> showImportDialog(
   BuildContext context, {
   required String fileName,
   required List<ImportOption> options,
   int more = 0,
+  List<CsvDelimiter> delimiters = const [],
 }) => showDialog<ImportDecision>(
   context: context,
-  builder: (context) => ImportDialog(fileName: fileName, options: options, more: more),
+  builder: (context) => ImportDialog(fileName: fileName, options: options, more: more, delimiters: delimiters),
 );
 
 class ImportDialog extends StatefulWidget {
-  const ImportDialog({super.key, required this.fileName, required this.options, this.more = 0});
+  const ImportDialog({super.key, required this.fileName, required this.options, this.more = 0, this.delimiters = const []});
 
   final String fileName;
   final List<ImportOption> options;
   final int more;
+  final List<CsvDelimiter> delimiters;
 
   @override
   State<ImportDialog> createState() => _ImportDialogState();
@@ -43,6 +51,33 @@ class ImportDialog extends StatefulWidget {
 class _ImportDialogState extends State<ImportDialog> {
   late ImportChoice? _choice = _first();
   bool _all = false;
+  late CsvDelimiter? _delimiter = widget.delimiters.firstOrNull;
+
+  bool get _asksDelimiter => _choice == ImportChoice.asSheet && widget.delimiters.length > 1;
+
+  Widget _delimiterChoice(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Columns are separated by', style: Theme.of(context).textTheme.bodySmall),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final d in widget.delimiters)
+              ChoiceChip(
+                key: ValueKey('import-delimiter-${d.name}'),
+                label: Text(d.label),
+                selected: _delimiter == d,
+                onSelected: (_) => setState(() => _delimiter = d),
+              ),
+          ],
+        ),
+      ],
+    ),
+  );
 
   ImportChoice? _first() {
     for (final o in widget.options) {
@@ -58,35 +93,38 @@ class _ImportDialogState extends State<ImportDialog> {
       title: Text(widget.fileName, maxLines: 2, overflow: TextOverflow.ellipsis),
       content: SizedBox(
         width: 380,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            for (final o in widget.options)
-              ListTile(
-                key: ValueKey('import-choice-${o.choice.name}'),
-                dense: true,
-                enabled: o.enabled,
-                leading: Icon(
-                  _choice == o.choice ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final o in widget.options)
+                ListTile(
+                  key: ValueKey('import-choice-${o.choice.name}'),
+                  dense: true,
+                  enabled: o.enabled,
+                  leading: Icon(
+                    _choice == o.choice ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
+                  ),
+                  title: Text(o.choice.label),
+                  subtitle: o.off == null ? null : Text(o.off!),
+                  selected: _choice == o.choice,
+                  onTap: o.enabled ? () => setState(() => _choice = o.choice) : null,
                 ),
-                title: Text(o.choice.label),
-                subtitle: o.off == null ? null : Text(o.off!),
-                selected: _choice == o.choice,
-                onTap: o.enabled ? () => setState(() => _choice = o.choice) : null,
-              ),
-            if (widget.more > 0)
-              CheckboxListTile(
-                key: const ValueKey('import-use-all'),
-                dense: true,
-                controlAffinity: ListTileControlAffinity.leading,
-                contentPadding: EdgeInsets.zero,
-                value: _all,
-                title: const Text('Use for all'),
-                subtitle: Text('${widget.more} more of this type'),
-                onChanged: (v) => setState(() => _all = v ?? false),
-              ),
-          ],
+              if (_asksDelimiter) _delimiterChoice(context),
+              if (widget.more > 0)
+                CheckboxListTile(
+                  key: const ValueKey('import-use-all'),
+                  dense: true,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: EdgeInsets.zero,
+                  value: _all,
+                  title: const Text('Use for all'),
+                  subtitle: Text('${widget.more} more of this type'),
+                  onChanged: (v) => setState(() => _all = v ?? false),
+                ),
+            ],
+          ),
         ),
       ),
       actions: [
@@ -99,7 +137,14 @@ class _ImportDialogState extends State<ImportDialog> {
           key: const ValueKey('import-ok'),
           onPressed: _choice == null
               ? null
-              : () => Navigator.pop(context, ImportDecision(_choice!, useForAll: _all && widget.more > 0)),
+              : () => Navigator.pop(
+                  context,
+                  ImportDecision(
+                    _choice!,
+                    useForAll: _all && widget.more > 0,
+                    delimiter: _asksDelimiter ? _delimiter : null,
+                  ),
+                ),
           child: const Text('Import'),
         ),
       ],

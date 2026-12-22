@@ -135,6 +135,15 @@ final class SheetBuilder {
 
   /// No more than the bytes of the encoded cells.
   int _bytes = 0;
+
+  /// The bytes of cells that a later one replaced, and the characters of what
+  /// the file showed for formulas. Neither has to be in the box, but both take
+  /// work, and a small file can name one long text any number of times.
+  int _replaced = 0;
+  int _shown = 0;
+
+  /// How many times the size of a box the shown values may have.
+  static const int _shownBoxes = 16;
   SheetBuildRefused? _refused;
 
   bool _refuse(SheetRefusalReason reason, String has) {
@@ -182,6 +191,10 @@ final class SheetBuilder {
       cached: content is FormulaContent ? _cachedJson(cached) : null,
     );
     if (cell == null) return true;
+    if (cell.cached case final String shown) {
+      _shown += shown.length;
+      if (_shown > limits.encodedBytes * _shownBoxes) return _refuse(SheetRefusalReason.tooLarge, 'too much data');
+    }
     final cells = _sheets.last.rows[row] ??= {};
     final old = cells[column];
     cells[column] = cell;
@@ -190,10 +203,13 @@ final class SheetBuilder {
     int least(SheetCell? cell) =>
         cell == null ? 0 : (cell.cached == null ? cell : cell.withValue(cell.content)!).bytes;
     _bytes += least(cell) - least(old);
+    _replaced += least(old);
     if (_filled > limits.cells) {
       return _refuse(SheetRefusalReason.tooManyCells, 'more than ${groupedCount(limits.cells)} filled cells');
     }
-    if (_bytes > limits.encodedBytes) return _refuse(SheetRefusalReason.tooLarge, 'too much data');
+    if (_bytes > limits.encodedBytes || _replaced > limits.encodedBytes) {
+      return _refuse(SheetRefusalReason.tooLarge, 'too much data');
+    }
     return true;
   }
 

@@ -69,8 +69,12 @@ void main() {
     ]);
     expect(
       textOf(sheetToCsv(data, 0, calculated(data))),
-      "'=1,'+1,'-1,'@a,'\ta,\"'\ra\",''a,a=1\r\n-1,-1,'=cmd,#DIV/0!,,,,\r\n",
+      "'=1,'+1,'-1,'@a,\"'\ta\",\"'\ra\",''a,a=1\r\n-1,-1,'=cmd,#DIV/0!,,,,\r\n",
     );
+  });
+
+  test('text that holds a separator of another program is quoted', () {
+    expect(textOf(sheetToCsv(box([['a;=1+1', 'a\t=1']]), 0, null)), '"a;=1+1","a\t=1"\r\n');
   });
 
   test('an export is read back as it was', () {
