@@ -595,7 +595,7 @@ void main() {
     expect(c.page.node('img'), isNotNull);
   });
 
-  testWidgets('the open alt text is an open editor while it has the caret, in Focus view too', (t) async {
+  testWidgets('each keystroke in the alt text is in the page at once, and Redo stays on, in Focus view too', (t) async {
     await pump(
       t,
       nodes: [
@@ -612,25 +612,24 @@ void main() {
         ),
       ],
     );
+    String alt() => ((c.modules.codecs.resolve(c.page.node('img')! as BoxRecord) as LiveBox).data! as ImageData).alt;
     final field = find.byKey(const ValueKey('image-alt-text'));
-    expect(c.hasOpenEditorCommits, isFalse);
-    expect(c.enterFocusView('img'), isTrue);
-    await t.pump();
-    await t.pump();
-    expect(canvas(t).view!.scale, greaterThan(1), reason: 'the picture is fitted to the area');
-    await t.tap(field);
-    await t.pump();
-    expect(c.hasOpenEditorCommits, isTrue);
-    await t.enterText(field, 'Red square');
-    await t.pump();
-    c.commitOpenEditors();
-    final img = c.page.node('img')! as BoxRecord;
-    expect((c.modules.codecs.resolve(img) as LiveBox).data, isA<ImageData>().having((d) => d.alt, 'alt', 'Red square'));
+    for (final focusView in [false, true]) {
+      if (focusView) {
+        expect(c.enterFocusView('img'), isTrue);
+        await t.pump();
+        await t.pump();
+        expect(canvas(t).view!.scale, greaterThan(1), reason: 'the picture is fitted to the area');
+      }
+      await t.tap(field);
+      await t.pump();
+      for (final text in ['Red s', 'Red sq$focusView']) {
+        await t.enterText(field, text);
+        expect(alt(), text, reason: 'no frame and no blur is needed');
+      }
+      expect(c.hasOpenEditorCommits, isFalse, reason: 'an open editor turns Undo and Redo of the page off');
+    }
     expect(c.focusViewId, 'img');
-    FocusManager.instance.primaryFocus!.unfocus();
-    await t.pump();
-    await t.pump();
-    expect(c.hasOpenEditorCommits, isFalse);
   });
 
   testWidgets('the alt text sits below the picture, never over it', (t) async {

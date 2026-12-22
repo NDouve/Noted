@@ -356,29 +356,9 @@ class _ImageBoxState extends State<_ImageBox> {
     _shown = widget.box.data;
     _shownRecord = _record(_canvas);
     _listen();
-    _altFocus.addListener(_altFocusChanged);
+    _altFocus.addListener(() => setState(() {}));
     _load();
   }
-
-  // The canvas the open alt text is registered with (addEditorCommit).
-  CanvasController? _altOpenOn;
-
-  // While the alt text field has the caret the host can ask for its text, as
-  // it does with any open editor.
-  void _altFocusChanged() {
-    _closeAlt();
-    if (_altFocus.hasFocus && widget.editable) {
-      _altOpenOn = _controller?..addEditorCommit(_commitOpenAlt);
-    }
-    setState(() {});
-  }
-
-  void _closeAlt() {
-    _altOpenOn?.removeEditorCommit(_commitOpenAlt);
-    _altOpenOn = null;
-  }
-
-  void _commitOpenAlt() => _commitAlt(_alt.text);
 
   @override
   void didUpdateWidget(_ImageBox old) {
@@ -592,7 +572,6 @@ class _ImageBoxState extends State<_ImageBox> {
   @override
   void dispose() {
     _changes?.removeListener(_filesChanged);
-    _closeAlt();
     _altFocus.dispose();
     _alt.dispose();
     super.dispose();
