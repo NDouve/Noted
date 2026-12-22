@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 import 'package:noted_core/src/storage/drop_verified.dart' show DropKind, dropVerified, noStampsHere;
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
+import 'package:noted_core/src/storage/file_stamp.dart' show publicationIdentity;
 import 'support/coordination_support.dart';
 import 'support/page_save.dart';
 
@@ -126,6 +127,20 @@ class _CloseHookRaf implements RandomAccessFile {
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
+}
+
+/// A file whose synchronous read runs [onRead], then fails as a lock does;
+/// everything else the library calls is forwarded (VR-2).
+class _FailingReadFile extends _StatFile {
+  _FailingReadFile(File f, this.onRead) : super(f, () => false);
+
+  final void Function() onRead;
+
+  @override
+  Uint8List readAsBytesSync() {
+    onRead();
+    throw const FileSystemException('injected hold');
+  }
 }
 
 void suite() {
@@ -844,6 +859,66 @@ void suite() {
       expect(r.kind, DropKind.keep);
       expect(r.publicationHeld, isNot(isTrue));
       expect(File(p('a.drop')).readAsBytesSync(), a);
+    });
+
+    // Verification 2, R-2 (VR-2): a throw after the publication was confirmed
+    // and before the last identity check leaves it unconfirmed, on every way
+    // out: the exhausted reads, and any other error of the drop's read or of
+    // stillRedundant. The page is put back to its older version at the throw.
+    for (final stamps in [true, false]) {
+      final how = stamps ? 'stamps' : 'no stampOf';
+      for (final (name, error, throwsAt, inRedundant) in <(String, Object, int, bool)>[
+        ('all four final reads fail, the page replaced during the fourth', const FileSystemException('held'), 4, false),
+        ('the final read fails for good, the page replaced during it', StateError('read'), 1, false),
+        ('stillRedundant throws, the page replaced during it', StateError('redundant'), 1, true),
+      ]) {
+        test('VR-2 ($how): $name: unconfirmed, the file kept', () async {
+          seedPage();
+          File(t()).writeAsBytesSync(pub);
+          final aside = File(p('a.aside'))..writeAsBytesSync(a);
+          var calls = 0;
+          Never fail() {
+            if (++calls == throwsAt) File(t()).writeAsBytesSync(a);
+            throw error;
+          }
+
+          final r = await dropVerified(
+            aside,
+            p('a.drop'),
+            (_) async => true,
+            (_) => inRedundant ? true : fail(),
+            stillRedundant: inRedundant ? () => fail() : null,
+            publicationHolds: () => ContentIdentity.ofFileSync(t()) == ContentIdentity.ofBytes(pub),
+            publicationPath: stamps ? t() : null,
+            stampOf: stamps ? publicationIdentity : null,
+          );
+          expect(calls, throwsAt);
+          expect(File(t()).readAsBytesSync(), a, reason: 'the page was put back');
+          expect(r.kind, DropKind.keep);
+          expect(r.publicationHeld, isFalse);
+          expect(r.asideVerified, isFalse);
+          expect(File(p('a.drop')).readAsBytesSync(), a);
+        });
+      }
+    }
+
+    test('VR-2: a save whose final reads all fail, the page replaced during the fourth: unconfirmed, the aside kept', () async {
+      seedPage();
+      var reads = 0;
+      final r = await IOOverrides.runZoned(
+        save,
+        createFile: (path) {
+          final f = Zone.root.run(() => File(path));
+          if (!path.endsWith(verifiedSuffix)) return f;
+          return _FailingReadFile(f, () {
+            if (++reads == 4) Zone.root.run(() => File(t()).writeAsBytesSync(a));
+          });
+        },
+      );
+      expect(reads, 4);
+      expect(File(t()).readAsBytesSync(), a, reason: 'the page was put back');
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
+      expect(File(r.keptPath!).readAsBytesSync(), a);
     });
 
     test('exact publication (control): the aside is dropped, replaced', () async {

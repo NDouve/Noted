@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart' show conflictCopyOriginalNames, sweepAsideFiles;
@@ -67,6 +68,33 @@ void writeStore(Directory data, List<AiCode> codes, [Map<String, Object?> boxes 
 List<AiMcpLogEntry> readLog(Directory data) {
   final f = File('${data.path}/$aiMcpLogFileName');
   return f.existsSync() ? parseAiMcpLog(f.readAsStringSync()) : [];
+}
+
+/// The dropped aside as the writer sees it: its synchronous read runs [onRead],
+/// then fails as a lock does; the rest is forwarded.
+class _HeldFile implements File {
+  _HeldFile(this._f, this.onRead);
+
+  final File _f;
+  final void Function() onRead;
+
+  @override
+  String get path => _f.path;
+
+  @override
+  Future<FileStat> stat() => _f.stat();
+
+  @override
+  Future<Uint8List> readAsBytes() => _f.readAsBytes();
+
+  @override
+  Uint8List readAsBytesSync() {
+    onRead();
+    throw const FileSystemException('injected hold');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError('${invocation.memberName}');
 }
 
 void main() {
@@ -922,6 +950,51 @@ void main() {
     final log = File('${data.path}/$aiMcpLogFileName');
     final rows = parseAiEntryRows(log.readAsStringSync()).where((e) => e.entry == 'e1');
     expect([for (final e in rows) e.state], [AiEntryState.started], reason: 'never counted as landed');
+  });
+
+  // Verification 2, R-2 (VR-2): the drop's final reads all fail; the page is put
+  // back to its version before the append during the fourth.
+  test('VR-2: all four final reads of the aside fail, the page replaced during the fourth: busy, never landed, and the retry applies', () async {
+    writeStore(data, [writer()], allowClosed());
+    final path = aiOpenPath();
+    final before = File(path).readAsStringSync();
+    Future<ClosedWriteResult> append() => ClosedAccess(data, app: 'Test App').write(
+      token: token(idWriter),
+      boxId: 'aiA',
+      mode: AiLinkMode.append,
+      content: 'wombat entry',
+      entryId: 'e1',
+    );
+    List<AiEntryState> states() => [
+      for (final e in parseAiEntryRows(File('${data.path}/$aiMcpLogFileName').readAsStringSync()))
+        if (e.entry == 'e1') e.state,
+    ];
+    var reads = 0;
+    final r = await IOOverrides.runZoned(
+      append,
+      createFile: (p) {
+        final f = Zone.root.run(() => File(p));
+        if (!p.endsWith(verifiedSuffix)) return f;
+        return _HeldFile(f, () {
+          if (++reads == 4) Zone.root.run(() => File(path).writeAsStringSync(before));
+        });
+      },
+    );
+    expect(reads, 4);
+    expect(r.response, isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.busy).having((e) => e.message, 'message', aiPublicationUnsureText));
+    expect(File(path).readAsStringSync(), before, reason: 'the page was put back');
+    final kept = [
+      for (final f in File(path).parent.listSync())
+        if (f.path.endsWith(verifiedSuffix)) File(f.path).readAsStringSync(),
+    ];
+    expect(kept, [before], reason: 'the old bytes stay beside the page');
+    expect(states(), [AiEntryState.started], reason: 'never counted as landed');
+
+    final again = await append();
+    expect(again.response, isNot(isA<AiLinkError>()));
+    final box = readPage(File(path).readAsStringSync()).node('aiA')! as BoxRecord;
+    expect('wombat entry'.allMatches(box.snapshotText), hasLength(1));
+    expect(states().last, AiEntryState.landed);
   });
 
   // The page's volume answers "no file ids" (87) or fails (5), and the page is

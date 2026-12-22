@@ -87,8 +87,9 @@ class DropResult {
 /// path first, before the drop's own final read and [stillRedundant], with
 /// nothing awaited from there to the unlink. False, or a throw, keeps the file:
 /// while the publication can't be confirmed the aside may be the only durable
-/// copy of the version it holds. It must not await. A retry of the final read
-/// starts unconfirmed: leaving it before its own check counts as false.
+/// copy of the version it holds. It must not await. A yes counts only once the
+/// same try is through its last check: a throw from [matchesSync] or
+/// [stillRedundant] after it makes it false.
 ///
 /// [publicationPath] and [stampOf] (R-1, R-2 of the discovery review), when
 /// given with [publicationHolds], bracket each publication read with the
@@ -198,13 +199,6 @@ Future<DropResult> dropVerified(
     // the drop's read (a lock held for a moment) redoes the whole check, up to
     // the retry count, before the file is kept.
     for (var attempt = 1;; attempt++) {
-      // Verification R-2: a verdict holds only for its own try. A retry (after
-      // an awaited wait) starts unconfirmed, so a way out of it before its own
-      // publication check never reuses the earlier try's answer.
-      if (attempt > 1) {
-        asked = true;
-        publication = publicationHolds == null ? null : false;
-      }
       final first = await _retryIo(drop.stat);
       if (first.type == FileSystemEntityType.notFound) {
         return DropResult(DropKind.vanished, late: lateOf(), publicationHeld: held());
@@ -222,11 +216,16 @@ Future<DropResult> dropVerified(
           second.modified != first.modified;
       if (keep) break;
       // 1. The publication, read whole between two identity stamps.
-      publication = held();
+      // Its answer counts only once this try is through step 3 (verification
+      // R-2, VR-2): a throw before that (the final read, on the last try too,
+      // or [stillRedundant]), and a retry that ends before its own check,
+      // leave the publication unconfirmed.
+      var confirmed = held();
       asked = true;
+      publication = publicationHolds == null ? null : false;
       // 2. The drop: its stamp, its final read, then the redundancy check.
       final Object? dropStamp = stamped ? stamp(drop.path) : null;
-      if (contradicts(published, dropStamp)) publication = false;
+      if (contradicts(published, dropStamp)) confirmed = false;
       try {
         keep = !matchesSync(drop);
       } on FileSystemException {
@@ -243,16 +242,17 @@ Future<DropResult> dropVerified(
       // 3. Both identities once more, right before the unlink.
       if (stamped) {
         final dropNow = stamp(drop.path);
-        if (publication == true &&
+        if (confirmed == true &&
             publicationPath != null &&
             (stamp(publicationPath) != published || contradicts(published, dropNow))) {
-          publication = false;
+          confirmed = false;
         }
         if (!keep && dropNow != dropStamp) {
           keep = true;
           verified = false;
         }
       }
+      publication = confirmed;
       break;
     }
   } catch (_) {
