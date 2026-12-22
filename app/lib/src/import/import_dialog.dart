@@ -122,7 +122,10 @@ class _ImportDialogState extends State<ImportDialog> {
                   key: const ValueKey('import-use-all'),
                   dense: true,
                   controlAffinity: ListTileControlAffinity.leading,
-                  contentPadding: EdgeInsets.zero,
+                  // The checkbox is 40 wide and the choices' icons 24: this
+                  // puts it and its text under theirs.
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  horizontalTitleGap: 8,
                   value: _all,
                   title: const Text('Use for all'),
                   subtitle: Text('${widget.more} more of this type'),
