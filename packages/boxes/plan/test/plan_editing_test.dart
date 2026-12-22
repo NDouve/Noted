@@ -297,6 +297,7 @@ void main() {
       testWidgets('a pinch whose first finger moves, with a ${what.name} open', (t) async {
         final w = await _open(t);
         await _begin(w, what);
+        final text = w.plan.text;
         final one = await t.startGesture(w.middle, kind: _touch, pointer: 71);
         await one.moveBy(const Offset(30, 0));
         final two = await t.startGesture(w.middle + const Offset(90, 0), kind: _touch, pointer: 72);
@@ -304,7 +305,8 @@ void main() {
         await one.up();
         await two.up();
         await w.settle();
-        expect(w.plan.text, isNotNull);
+        expect(text, isNotNull);
+        expect(w.plan.text, same(text));
         expect(w.saved, furnished);
       });
     }
