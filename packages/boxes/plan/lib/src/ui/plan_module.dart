@@ -2,10 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert' show base64Encode;
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:noted_box_attachments/noted_box_attachments.dart' show convertAttachment;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -13,6 +16,7 @@ import '../../plan_model.dart';
 import 'active_plan.dart';
 import 'plan_box_view.dart';
 import 'plan_details_state.dart';
+import 'plan_image_loader.dart';
 import 'plan_picture.dart';
 import 'plan_scene.dart';
 import 'plan_tools.dart';
@@ -74,8 +78,18 @@ final class PlanModule extends BoxModule<PlanData> {
       PlanBoxView(module: this, box: box, editing: true);
 
   @override
-  Widget buildView(BuildContext context, BoxContext<PlanData> box) =>
-      box.offscreen ? PlanPicture(data: box.data, size: box.bounds.size) : PlanBoxView(module: this, box: box);
+  Widget buildView(BuildContext context, BoxContext<PlanData> box) => box.offscreen
+      ? PlanPicture(data: box.data, size: box.bounds.size, picture: _pictureOf(box.data))
+      : PlanBoxView(module: this, box: box);
+
+  /// The tracing images of the exports under way.
+  @visibleForTesting
+  final ExportedPlanImages exported = ExportedPlanImages();
+
+  ui.Image? _pictureOf(PlanData data) => switch (data.image) {
+    null => null,
+    final image => exported[image],
+  };
 
   @override
   List<ExportFormat> exportFormats(PlanData data) => const [ExportFormat.png];
@@ -84,8 +98,35 @@ final class PlanModule extends BoxModule<PlanData> {
   @override
   Future<ExportedFile?> export(PlanData data, ExportFormat format, ExportContext context) async {
     if (format != ExportFormat.png) return null;
-    final png = await context.renderView();
-    return png == null ? null : ExportedFile('', png, notice: planPictureNotice(data, context.size));
+    final image = data.image, shown = image != null && image.isVisible ? image : null;
+    final hasPicture = shown != null && await exported.hold(shown, context.attachments);
+    final Uint8List? png;
+    try {
+      png = await context.renderView();
+    } finally {
+      if (hasPicture) exported.release(shown);
+    }
+    if (png == null) return null;
+    final notice = planPictureNotice(data, context.size, isImageMissing: shown != null && !hasPicture);
+    return ExportedFile('', png, notice: notice);
+  }
+
+  /// Whether the image is locked doesn't matter: it stays as it looks.
+  @override
+  Future<PlanData?> convertAttachments(
+    PlanData data,
+    AttachmentStorage to,
+    AttachmentStore store,
+    List<String> overLimit,
+  ) async {
+    final image = data.image;
+    // What can't be saved can't be written another way.
+    final ref = image == null || !data.isWritable ? null : imageRefOf(image);
+    if (ref == null) return null;
+    final other = await convertAttachment(ref, to, store, overLimit);
+    if (other == null) return null;
+    final bytes = other.bytes;
+    return data.withImageFile(file: other.file, data: bytes == null ? null : base64Encode(bytes));
   }
 
   static const Size minTemplateSize = Size(320, 240);

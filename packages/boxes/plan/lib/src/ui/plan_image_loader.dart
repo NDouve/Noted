@@ -51,7 +51,7 @@ Future<LoadedPlanImage> loadPlanImage(AttachmentRef? ref, AttachmentStore? store
   if (ref == null || attachmentNameInvalid(ref)) return (picture: null, state: PlanImageState.broken);
   final AttachmentRead read;
   try {
-    read = await loadDisplayCopyChecked(ref, store, maxPixels: exportRefusePixels);
+    read = await loadDisplayCopyChecked(_unnamed(ref), store, maxPixels: exportRefusePixels);
   } on Object catch (e) {
     debugPrint('Noted: reading a tracing image failed: ${e.runtimeType}');
     return (picture: null, state: PlanImageState.missing);
@@ -72,6 +72,65 @@ Future<LoadedPlanImage> loadPlanImage(AttachmentRef? ref, AttachmentStore? store
   } on Object catch (e) {
     debugPrint('Noted: decoding a tracing image failed: ${e.runtimeType}');
     return (picture: null, state: PlanImageState.broken);
+  }
+}
+
+/// [ref] without the user's name for it, which what loads it could log.
+AttachmentRef _unnamed(AttachmentRef ref) => AttachmentRef(
+  name: 'tracing image.${ref.extension}',
+  size: ref.size,
+  hash: ref.hash,
+  file: ref.file,
+  bytes: ref.bytes,
+  damagedData: ref.damagedData,
+);
+
+/// The pictures of the plans that are exported now, by the hash of their file. A
+/// picture is drawn at once, so its image is loaded before.
+final class ExportedPlanImages {
+  final Map<String, (ui.Image, int)> _held = {};
+
+  /// How many there are.
+  @visibleForTesting
+  int get length => _held.length;
+
+  static String _hashOf(PlanImage image) => image.file['hash']! as String;
+
+  /// The picture of [image], which stays this object's.
+  ui.Image? operator [](PlanImage image) => _held[_hashOf(image)]?.$1;
+
+  /// Loads [image] and holds its picture until [release]. False when it can't be
+  /// shown: nothing is held for it then.
+  Future<bool> hold(PlanImage image, AttachmentStore? store) async {
+    if (_retain(image)) return true;
+    final picture = (await loadPlanImage(imageRefOf(image), store)).picture;
+    if (picture == null) return false;
+    // Another export may have been faster.
+    if (_retain(image)) {
+      picture.dispose();
+    } else {
+      _held[_hashOf(image)] = (picture, 1);
+    }
+    return true;
+  }
+
+  bool _retain(PlanImage image) {
+    final held = _held[_hashOf(image)];
+    if (held == null) return false;
+    _held[_hashOf(image)] = (held.$1, held.$2 + 1);
+    return true;
+  }
+
+  /// Ends one [hold] of [image]; the last one frees its picture.
+  void release(PlanImage image) {
+    final hash = _hashOf(image);
+    final (picture, count) = _held[hash]!;
+    if (count > 1) {
+      _held[hash] = (picture, count - 1);
+    } else {
+      _held.remove(hash);
+      picture.dispose();
+    }
   }
 }
 

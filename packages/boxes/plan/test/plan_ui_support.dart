@@ -180,12 +180,18 @@ Future<PlanBoxViewState> pumpView(WidgetTester t, PlanData data, {Size size = co
 const Key pictureBoundaryKey = ValueKey('picture-boundary');
 
 /// Shows the picture of [data] in a box of [size], as the host does to export
-/// it.
-Future<void> pumpPicture(WidgetTester t, PlanData data, {Size size = newPlanBoxSize, double textScale = 1}) async {
+/// it; [module] can hold the picture of its tracing image.
+Future<void> pumpPicture(
+  WidgetTester t,
+  PlanData data, {
+  Size size = newPlanBoxSize,
+  double textScale = 1,
+  PlanModule? module,
+}) async {
   t.view.physicalSize = const Size(6000, 6000);
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
-  await _pumpAlone(t, data, size, offscreen: true, textScale: textScale);
+  await _pumpAlone(t, data, size, offscreen: true, textScale: textScale, module: module);
 }
 
 Future<void> _pumpAlone(
@@ -194,8 +200,9 @@ Future<void> _pumpAlone(
   Size size, {
   required bool offscreen,
   required double textScale,
+  PlanModule? module,
 }) async {
-  final module = PlanModule();
+  final shown = module ?? PlanModule();
   await t.pumpWidget(
     MaterialApp(
       theme: notedThemeData(Brightness.light),
@@ -210,7 +217,7 @@ Future<void> _pumpAlone(
             key: pictureBoundaryKey,
             child: Material(
               child: Builder(
-                builder: (context) => module.hostBuild(
+                builder: (context) => shown.hostBuild(
                   context,
                   BoxBinding(
                     boxId: 'b',

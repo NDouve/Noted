@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
@@ -76,12 +78,16 @@ final class PlanPictureLayout {
 /// What an export shows: the whole of a plan's visible layers, and a legend
 /// under it. It knows nothing of the plan on the screen.
 class PlanPicture extends StatefulWidget {
-  const PlanPicture({super.key, required this.data, required this.size});
+  const PlanPicture({super.key, required this.data, required this.size, this.picture});
 
   final PlanData data;
 
   /// The size of the box.
   final Size size;
+
+  /// The picture of the tracing image, there while this is made. It is kept
+  /// as long as this needs it.
+  final ui.Image? picture;
 
   @override
   State<PlanPicture> createState() => _PlanPictureState();
@@ -92,6 +98,15 @@ class _PlanPictureState extends State<PlanPicture> {
   final PlanTexts _texts = PlanTexts();
   PlanPictureLayout? _layout;
 
+  // The export may be over, and its picture freed, before this is gone.
+  ui.Image? _picture;
+
+  @override
+  void initState() {
+    super.initState();
+    _picture = widget.picture?.clone();
+  }
+
   @override
   void didUpdateWidget(PlanPicture oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -101,6 +116,7 @@ class _PlanPictureState extends State<PlanPicture> {
   @override
   void dispose() {
     _layout?.dispose();
+    _picture?.dispose();
     _texts.dispose();
     super.dispose();
   }
@@ -116,7 +132,11 @@ class _PlanPictureState extends State<PlanPicture> {
         size: size,
         child: Column(
           children: [
-            CustomPaint(key: planPictureKey, size: drawing, painter: PlanPainter(layout.frame, showGrid: false)),
+            CustomPaint(
+              key: planPictureKey,
+              size: drawing,
+              painter: PlanPainter(layout.frame, showGrid: false, picture: _picture),
+            ),
             CustomPaint(
               key: planLegendKey,
               size: Size(size.width, size.height - drawing.height),
@@ -130,8 +150,9 @@ class _PlanPictureState extends State<PlanPicture> {
 }
 
 /// One sentence with what the picture of [data] in a box of [size] leaves out,
-/// or null. It names no page, and nothing the user wrote.
-String? planPictureNotice(PlanData data, Size size) {
+/// or null; with [isImageMissing] its tracing image has no picture. It names no
+/// page, and nothing the user wrote.
+String? planPictureNotice(PlanData data, Size size, {bool isImageMissing = false}) {
   final hidden = {
     for (final list in PlanList.values)
       for (final item in data.itemsOf(list))
@@ -147,12 +168,14 @@ String? planPictureNotice(PlanData data, Size size) {
     if (content != PlanLegendContent.all && scene.shapes.any((shape) => shape.layer != null)) 'layer names',
     if (labels > 0) countOf(labels, 'label'),
   ];
+  final isImageHidden = data.image?.isVisible == false;
   final parts = [
+    if (hidden.isEmpty && isImageHidden) 'hidden tracing image left out',
     if (hidden.isNotEmpty)
-      'hidden ${hidden.length == 1 ? 'layer' : 'layers'} left out: '
+      'hidden ${hidden.length == 1 && !isImageHidden ? 'layer' : 'layers'} left out: '
           '${[for (final layer in PlanLayer.values)
-            if (hidden.contains(layer)) layer.name].join(', ')}',
-    // A tracing image that isn't there goes here.
+            if (hidden.contains(layer)) layer.name, if (isImageHidden) 'tracing image'].join(', ')}',
+    if (isImageMissing) 'the tracing image isn\'t there',
     if (repairs > 0) repairText(repairs),
     if (lost > 0) '${countOf(lost, 'room name')} left out: not in a closed room',
     if (!data.analysis.isChecked) 'the plan is too large to check for repairs',

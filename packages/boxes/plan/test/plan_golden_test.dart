@@ -187,9 +187,22 @@ void main() {
       ('tall', _flat, const Size(260, 760)),
       ('wide', _flat, const Size(1100, 240)),
       ('small', _flat, const Size(260, 200)),
+      (
+        'traced',
+        PlanData.read({
+          ..._flat.json,
+          'image': {...tracingOf(darkPhoto(), embedded: true), 'width': 1050, 'height': 600, 'at': [0, 6]},
+        }),
+        newPlanBoxSize,
+      ),
     ]) {
       testWidgets('that is $name', (t) async {
-        await pumpPicture(t, plan, size: size);
+        final module = PlanModule();
+        if (plan.image case final image?) {
+          expect(await t.runAsync(() => module.exported.hold(image, null)), isTrue);
+          addTearDown(() => module.exported.release(image));
+        }
+        await pumpPicture(t, plan, size: size, module: module);
         final whole = t.getSize(find.byType(PlanPicture)), drawing = t.getSize(find.byKey(planPictureKey));
         Future<void> matches(String what, Rect area) async {
           final image = part(t, area);
