@@ -381,13 +381,13 @@ void main() {
     expect(find.byKey(const ValueKey('context-heading')), findsNothing);
   });
 
-  testWidgets('a read-only page opens the Find on page / Fit all list for an empty and a box target', (t) async {
+  testWidgets('a read-only page opens the list for an empty and a box target, a box with Focus view too', (t) async {
     await setUpWorld(t, readOnly: true);
-    for (final p in [const Offset(600, 300), overlapPoint]) {
+    for (final (p, box) in [(const Offset(600, 300), false), (overlapPoint, true)]) {
       await w.rightClick(w.at(p));
       expect(w.ring, findsNothing, reason: '$p');
       expect(w.menu, findsOneWidget, reason: '$p');
-      expect(w.entries(), [CanvasCommands.find, CanvasCommands.fitAll], reason: '$p');
+      expect(w.entries(), [CanvasCommands.find, CanvasCommands.fitAll, if (box) CanvasCommands.focusView], reason: '$p');
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
       await settle(t);
       expect(w.open, isFalse);
