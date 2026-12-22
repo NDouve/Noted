@@ -56,7 +56,7 @@ void rewriteAll(Naive naive, ReferenceEdit edit) {
   }
 }
 
-SheetCell? naiveCopy(SheetCell? source, SheetCell? target, int down, int across) {
+SheetCell? naiveCopy(SheetCell? source, int down, int across) {
   var content = source?.content;
   if (content is FormulaContent) content = FormulaContent(offsetFormula(content.source, down, across));
   return SheetCell.of(
@@ -64,7 +64,7 @@ SheetCell? naiveCopy(SheetCell? source, SheetCell? target, int down, int across)
     style: source?.style,
     unknownStyle: source?.unknownStyle,
     cached: content == source?.content ? source?.cached : null,
-    extra: {...?source?.extra, ...?target?.extra},
+    extra: source?.extra ?? const {},
   );
 }
 
@@ -125,13 +125,16 @@ void expectSame(SheetData data, Naive naive, String reason) {
         mine.put(
           r,
           c,
-          SheetCell.of(content: read, style: style, unknownStyle: old?.unknownStyle, extra: old?.extra ?? const {}),
+          SheetCell.of(content: read, style: style, unknownStyle: old?.unknownStyle, extra: read == null ? const {} : old?.extra ?? const {}),
         );
       }
       return ('type "$text"', commands.commitText(CellAddress(sheet, r, c), text));
     case 1:
       final cells = range();
-      eachIn(cells, (r, c) => mine.put(r, c, mine.cells[(r, c)]?.withValue(null)));
+      eachIn(cells, (r, c) {
+        final old = mine.cells[(r, c)];
+        mine.put(r, c, SheetCell.of(style: old?.style, unknownStyle: old?.unknownStyle));
+      });
       return ('clear', commands.clear(cells));
     case 2:
       final cells = range(), bold = random.random.nextBool();
@@ -225,7 +228,7 @@ void expectSame(SheetData data, Naive naive, String reason) {
       eachIn(cells, (r, c) {
         if (down ? r == cells.top : c == cells.left) return;
         final source = before[down ? (cells.top, c) : (r, cells.left)];
-        mine.put(r, c, naiveCopy(source, before[(r, c)], down ? r - cells.top : 0, down ? 0 : c - cells.left));
+        mine.put(r, c, naiveCopy(source, down ? r - cells.top : 0, down ? 0 : c - cells.left));
       });
       return ('fill', down ? commands.fillDown(cells) : commands.fillRight(cells));
     case 13:
@@ -234,10 +237,9 @@ void expectSame(SheetData data, Naive naive, String reason) {
       final r = row(), c = column();
       final clip = copyCells(ShownValues(data), from)!;
       final source = {...mine.cells};
-      final before = {...naive[other].cells};
       eachIn(from, (sr, sc) {
         final tr = r + sr - from.top, tc = c + sc - from.left;
-        naive[other].put(tr, tc, naiveCopy(source[(sr, sc)], before[(tr, tc)], r - from.top, c - from.left));
+        naive[other].put(tr, tc, naiveCopy(source[(sr, sc)], r - from.top, c - from.left));
       });
       return ('paste', commands.pasteClip(clip, CellAddress(other, r, c)));
     default:
@@ -257,7 +259,7 @@ void expectSame(SheetData data, Naive naive, String reason) {
       for (final (i, from) in sorted.indexed) {
         final to = cells.top + i;
         for (var c = cells.left; c <= cells.right; c++) {
-          mine.put(to, c, naiveCopy(before[(from, c)], null, to - from, 0));
+          mine.put(to, c, naiveCopy(before[(from, c)], to - from, 0));
         }
       }
       return ('sort', commands.sort(cells, by, shown, descending: descending));

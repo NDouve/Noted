@@ -72,7 +72,7 @@ String refusalMessage(SheetRefusalReason reason, SheetLimits limits) => switch (
     'A sheet name has 1 to ${SheetLimits.nameLength} characters, none of []:*?/\\, and no \' at its ends.',
   SheetRefusalReason.nameTaken => 'Another sheet has that name.',
   SheetRefusalReason.lastSheet => 'A Sheet box keeps at least one sheet.',
-  SheetRefusalReason.notCalculated => 'The formulas in that column aren\'t calculated yet.',
+  SheetRefusalReason.notCalculated => 'The formulas in that column have no results to sort by.',
 };
 
 String _size(int bytes) => bytes % (1024 * 1024) == 0 ? '${bytes ~/ (1024 * 1024)} MB' : '${groupedCount(bytes)} bytes';

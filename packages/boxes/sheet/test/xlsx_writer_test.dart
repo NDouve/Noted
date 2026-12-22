@@ -291,6 +291,25 @@ void main() {
     expect(export.notice, contains('"History_"'));
   });
 
+  test('that name goes even when a formula gets too long by it, which is then text', () {
+    var formula = '=1';
+    while (formula.length + 11 <= FormulaLimits.formulaLength) {
+      formula += '+HISTORY!A1';
+    }
+    final data = boxOf([
+      sheetJson([[1]], name: 'HISTORY'),
+      sheetJson([[{'f': formula}, {'f': '=HISTORY!A1'}]], name: 'History_'),
+    ]);
+    final export = sheetToXlsx(data, calculated(data));
+    final sheets = sheetsOf(export);
+    expect(sheets.map((sheet) => sheet.name), ['History_ 2', 'History_']);
+    expect(sheets[1].cells['A1']!.type, 'inlineStr');
+    expect(sheets[1].cells['A1']!.value, startsWith("=1+'History_ 2'!A1+"));
+    expect((sheets[1].cells['B1']!.formula, sheets[1].cells['B1']!.value), ("'History_ 2'!A1", '1'));
+    expect(export.notice, startsWith('1 formula is text in the file'));
+    expect(export.notice, contains('The sheet "HISTORY" is named "History_ 2"'));
+  });
+
   test('column widths go to Excel\'s unit and back', () {
     for (final units in [5.0, 64.0, 140.0, 80.5]) {
       expect(columnUnits(excelColumnWidth(units)), closeTo(units, 1e-9));
