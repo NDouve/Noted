@@ -230,6 +230,9 @@ void main() {
         expect(readOnly, findsNothing);
         expect(t.state(find.byType(PageCanvas)), same(canvas));
         expect(nb.current!.focusViewId, flow.id);
+        // The draft went in the page as it turned read-only; it is saved now.
+        await t.runAsync(nb.flush);
+        expect(file.readAsStringSync(), contains('Typed draft'));
         await t.pumpWidget(const SizedBox());
         await settleNotebooks(tester: t, under: w.root);
       },
