@@ -159,6 +159,10 @@ final class PlanScene {
   /// How many names without a room a picture leaves out.
   int namesLeftOut = 0;
 
+  /// The tracing image, while it is visible and can be drawn. It is no shape:
+  /// nothing selects it or snaps to it.
+  PlanImage? image;
+
   /// What the visible layers have, in the order it is drawn.
   final List<PlanShape> shapes = [];
 
@@ -201,6 +205,12 @@ final class PlanScene {
 
   void _build() {
     final analysis = data.analysis;
+    if (data.image case final it? when it.isVisible) {
+      if (_around(it.corners) case final bounds?) {
+        image = it;
+        _show(bounds);
+      }
+    }
     bool shows(PlanLayer? layer) => layer == null || data.layer(layer).visible;
 
     if (shows(PlanLayer.structure)) _structure(analysis);
@@ -336,7 +346,10 @@ final class PlanScene {
 
   void _add(PlanShape shape) {
     shapes.add(shape);
-    final bounds = shape.bounds;
+    _show(shape.bounds);
+  }
+
+  void _show(Rect bounds) {
     const most = PlanLimits.coordinate;
     if (bounds.left < -most || bounds.top < -most || bounds.right > most || bounds.bottom > most) return;
     content = content?.expandToInclude(bounds) ?? bounds;

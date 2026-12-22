@@ -36,6 +36,7 @@ final class PlanWorld {
     bool picks = true,
     String pageId = 'p',
     this.toolbar = ToolbarStyle.contextual,
+    this.store,
   }) {
     module = PlanModule(pickPage: picks ? (_, _) => pages.choose() : null);
     if (!details) module.details.isOpen = false;
@@ -51,6 +52,9 @@ final class PlanWorld {
 
   final WidgetTester t;
   final ToolbarStyle toolbar;
+
+  /// Of the page's files; null for a page that keeps none.
+  final AttachmentStore? store;
   final PlanPages pages = PlanPages();
   late final PlanModule module;
   late final CanvasController c;
@@ -89,6 +93,7 @@ final class PlanWorld {
                     toolbar: toolbar.layout,
                     disallowedTypes: c.disallowedTypes,
                     notices: notices,
+                    attachments: store,
                   ),
                 ),
               ),

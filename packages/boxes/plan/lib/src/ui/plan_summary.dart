@@ -97,16 +97,22 @@ String planSummary(PlanData data) {
   return [
     'Floor plan, ${data.scaled ? data.units.name : 'unscaled'}',
     if (counts.isNotEmpty) counts.join(', '),
+    if (data.image case final image?) image.isVisible ? 'Tracing image' : 'Tracing image, hidden',
     ...rooms,
     for (final part in planStatus(data, showsAreas: false, hiddenLabels: 0).skip(1)) part.text,
   ].join('. ');
 }
 
 /// Whether nothing was drawn yet.
-bool isPlanEmpty(PlanData data) => PlanList.values.every((list) => data.itemsOf(list).isEmpty);
+bool isPlanEmpty(PlanData data) => !data.hasImage && _hasNoItem(data);
+
+bool _hasNoItem(PlanData data) => PlanList.values.every((list) => data.itemsOf(list).isEmpty);
 
 /// Why nothing shows of a plan that isn't empty.
 String whyNothingShows(PlanData data) {
+  if (_hasNoItem(data)) {
+    return data.image == null ? 'The tracing image can\'t be read.' : 'The tracing image doesn\'t show.';
+  }
   var hidden = 0, count = 0;
   for (final list in PlanList.values) {
     for (final item in data.itemsOf(list)) {

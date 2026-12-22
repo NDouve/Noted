@@ -21,6 +21,8 @@ import 'package:noted_box_plan/src/ui/plan_scene.dart';
 import 'package:noted_box_plan/src/ui/plan_viewport.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
+import 'fake_store.dart';
+import 'plan_image_support.dart';
 import 'plan_test_support.dart';
 import 'plan_ui_support.dart';
 
@@ -201,10 +203,99 @@ void main() {
     }
   });
 
-  for (final brightness in Brightness.values) {
-    final look = brightness.name;
+  // The tracing image, whose color is on most of the pixels.
+  group('a tracing image', () {
+    PlanData over(Uint8List bytes, [Map<String, Object?> more = const {}]) => PlanData.read({
+      ..._flat.json,
+      'image': {
+        ...tracingOf(bytes),
+        'width': 1050,
+        'height': 600,
+        'at': [0, 6],
+        ...more,
+      },
+    });
 
-    for (final (name, plan) in [('flat', _flat), ('broken', _broken), ('empty', PlanData.empty())]) {
+    Future<PlanWorld> open(
+      WidgetTester t,
+      PlanData plan,
+      Brightness brightness, {
+      List<Uint8List> files = const [],
+      Size window = const Size(1200, 800),
+      bool inFocusView = true,
+    }) async {
+      final store = FakeStore();
+      addTearDown(() => store.cacheDirectory.deleteSync(recursive: true));
+      for (final bytes in files) {
+        store.folder[fileNameOf(bytes)] = bytes;
+      }
+      final w = PlanWorld(t, plan, store: store);
+      await w.pump(window: window, brightness: brightness, field: false);
+      if (inFocusView) await w.enter();
+      await loadFiles(t);
+      await t.pumpAndSettle();
+      return w;
+    }
+
+    final scan = scanOfFlat(), photo = darkPhoto();
+    for (final brightness in Brightness.values) {
+      final look = brightness.name;
+      for (final (name, bytes) in [('scan', scan), ('photo', photo)]) {
+        testWidgets('that is a $name, $look', (t) async {
+          await open(t, over(bytes), brightness, files: [bytes]);
+          await matches('image_${name}_$look');
+        }, skip: skip);
+      }
+
+      testWidgets('that is turned, on the page, $look', (t) async {
+        await open(
+          t,
+          over(scan, {'angle': 20, 'at': [1, 5]}),
+          brightness,
+          files: [scan],
+          window: const Size(560, 520),
+          inFocusView: false,
+        );
+        await matches('image_turned_$look');
+      }, skip: skip);
+
+      // The words are less than what may differ, so what is around them is
+      // compared by itself too.
+      for (final name in ['missing', 'damaged']) {
+        testWidgets('that is $name, $look', (t) async {
+          final w = await open(
+            t,
+            PlanData.read({'v': 1, 'image': over(name == 'missing' ? scan : photo).json['image']}),
+            brightness,
+            window: const Size(560, 520),
+            inFocusView: false,
+          );
+          if (name == 'damaged') {
+            (w.store! as FakeStore).arrive(fileNameOf(photo), Uint8List(photo.length));
+            await loadFiles(t);
+          }
+          await matches('image_${name}_$look');
+          final boundary = t.renderObject<RenderRepaintBoundary>(
+            find.ancestor(of: w.surface, matching: find.byType(RepaintBoundary)).first,
+          );
+          final whole = boundary.toImageSync(), recorder = ui.PictureRecorder();
+          ui.Canvas(recorder).drawImage(whole, -Offset(whole.width / 2 - 130, whole.height / 2 - 15), Paint());
+          final words = recorder.endRecording().toImageSync(260, 30);
+          whole.dispose();
+          addTearDown(words.dispose);
+          await expectLater(words, matchesGoldenFile('goldens/plan_image_${name}_words_$look.png'));
+        }, skip: skip);
+      }
+    }
+
+    testWidgets('that is hidden leaves the plan as it is without one', (t) async {
+      await open(t, over(photo, {'visible': false}), Brightness.light, files: [photo]);
+      await matches('focus_wide_flat_light');
+    }, skip: skip);
+  });
+
+  for (final brightness in Brightness.values) {
+    final look = brightness.name;    for (final (name, plan) in [('flat', _flat), ('broken', _broken), ('empty', PlanData.empty())]) {
       testWidgets('$name on the page, $look', (t) async {
         final w = PlanWorld(t, plan);
         await w.pump(window: const Size(560, 520), brightness: brightness, field: false);

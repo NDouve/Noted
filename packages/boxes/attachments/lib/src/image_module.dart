@@ -238,6 +238,24 @@ Future<(int, int)?> imageSize(Uint8List bytes) async {
   }
 }
 
+/// The pixel size the header of the image in [bytes] gives, without decoding a
+/// pixel; null if it can't be read. Bytes of any origin can be asked for it.
+Future<(int, int)?> imageHeaderSize(Uint8List bytes) async {
+  try {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    try {
+      final descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final size = (descriptor.width, descriptor.height);
+      descriptor.dispose();
+      return size;
+    } finally {
+      buffer.dispose();
+    }
+  } on Object {
+    return null;
+  }
+}
+
 /// The display copy of an image: [bytes]' first frame, scaled down so its
 /// longer side is at most [displayCopyMaxSide], as PNG. Null if it can't be
 /// decoded.
@@ -271,11 +289,13 @@ File displayCopyFile(Directory cache, String hash) => File(
 /// cached. The bytes are null while the original isn't there, isn't verified
 /// or doesn't decode; the state says what the check of the original found. The
 /// cache is keyed by the hash, so the original is checked against that hash
-/// before anything is cached (see [readAttachment]).
+/// before anything is cached (see [readAttachment]). An original whose header
+/// says more than [maxPixels] isn't decoded: the bytes are null.
 Future<AttachmentRead> loadDisplayCopyChecked(
   AttachmentRef ref,
-  AttachmentStore? store,
-) async {
+  AttachmentStore? store, {
+  int? maxPixels,
+}) async {
   // A file that can't be found is not shown from the cache either.
   if (attachmentNameInvalid(ref)) return (state: AttachmentState.syncing, bytes: null);
   // The hash becomes part of a cache path: only a real SHA-256 may.
@@ -298,6 +318,10 @@ Future<AttachmentRead> loadDisplayCopyChecked(
   final read = await readAttachment(ref, store);
   final original = read.bytes;
   if (original == null) return read;
+  if (maxPixels != null) {
+    final size = await imageHeaderSize(original);
+    if (size == null || size.$1 * size.$2 > maxPixels) return (state: read.state, bytes: null);
+  }
   final copy = await makeDisplayCopy(original);
   if (copy == null || cache == null) return (state: read.state, bytes: copy);
   try {

@@ -16,6 +16,7 @@ import 'active_plan.dart';
 import 'plan_controls.dart';
 import 'plan_details.dart';
 import 'plan_frame.dart';
+import 'plan_image_loader.dart';
 import 'plan_keys.dart';
 import 'plan_look.dart';
 import 'plan_machine.dart';
@@ -62,6 +63,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
 
   final PlanTexts _texts = PlanTexts(), _overlayTexts = PlanTexts();
   PlanFrame? _frame;
+  final PlanImageLoader _image = PlanImageLoader();
 
   CanvasController? _canvas;
   bool _inFocusView = false;
@@ -100,10 +102,13 @@ class PlanBoxViewState extends State<PlanBoxView> {
   FocusNode get surfaceFocus => _surface;
   @visibleForTesting
   ActivePlan? get plan => _plan;
+  @visibleForTesting
+  PlanImageLoader get image => _image;
 
   @override
   void initState() {
     super.initState();
+    _image.addListener(() => setState(() {}));
     _lifecycle = AppLifecycleListener(
       onInactive: () {
         _letGoOfSpace();
@@ -123,6 +128,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
       _canvas = canvas?..addListener(_canvasChanged);
     }
     _syncFocusView();
+    _syncImage();
   }
 
   @override
@@ -133,7 +139,10 @@ class PlanBoxViewState extends State<PlanBoxView> {
     _plan?.load(widget.box.data);
     // An edit of another box hands over the same plan, read again.
     if (_plan == null && widget.box.data != _still.data) _still = PlanScene(widget.box.data);
+    _syncImage();
   }
+
+  void _syncImage() => _image.show(_scene.image, widget.box.attachments);
 
   @override
   void dispose() {
@@ -142,6 +151,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
     _endPlan();
     _lifecycle.dispose();
     _view.dispose();
+    _image.dispose();
     _texts.dispose();
     _overlayTexts.dispose();
     _field.dispose();
@@ -279,7 +289,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
   };
 
   void _planChanged() {
-    setState(() {});
+    setState(_syncImage);
     final text = _overlayText;
     if (text != null && !identical(text, _entry)) {
       _afterFrame(() {
@@ -520,6 +530,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
   }
 
   String? _nothing({required bool hasStatus}) {
+    if (_scene.shapes.isNotEmpty || _scene.image != null) return null;
     if (!isPlanEmpty(_scene.data)) return whyNothingShows(_scene.data);
     if (_plan case final plan?) {
       if (plan.tool != PlanTool.select) return null;
@@ -543,10 +554,10 @@ class PlanBoxViewState extends State<PlanBoxView> {
       child: CustomPaint(
         key: planSurfaceKey,
         size: Size.infinite,
-        painter: PlanPainter(frame, showGrid: _inFocusView),
+        painter: PlanPainter(frame, showGrid: _inFocusView, picture: _image.picture, pictureState: _image.state),
       ),
     );
-    final plan = _plan, nothing = _scene.shapes.isEmpty ? _nothing(hasStatus: hasStatus) : null;
+    final plan = _plan, nothing = _nothing(hasStatus: hasStatus);
     if (nothing != null || plan != null) {
       drawing = Stack(
         fit: StackFit.expand,
@@ -589,7 +600,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
     }
     return Semantics(
       container: true,
-      label: _scene.summary,
+      label: [_scene.summary, ?_image.state.text].join('. '),
       child: Focus(focusNode: _surface, onKeyEvent: _onKey, child: drawing),
     );
   }

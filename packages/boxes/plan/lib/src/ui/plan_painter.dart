@@ -3,11 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
 
 import '../../plan_model.dart';
 import 'plan_frame.dart';
+import 'plan_image_loader.dart';
 import 'plan_look.dart';
 import 'plan_scene.dart';
 import 'plan_strokes.dart';
@@ -17,9 +19,32 @@ import 'plan_viewport.dart';
 /// Lines of the grid closer than this are left out.
 const double closestGridLines = 8;
 
+/// Paints [picture] where [image] is in [view].
+void paintPlanImage(Canvas canvas, PlanViewport view, PlanImage image, ui.Image picture, {double? opacity}) {
+  final at = view.toScreen(image.at), pixel = image.metersPerPixel * view.scale;
+  canvas
+    ..save()
+    ..translate(at.dx, at.dy)
+    // Up on the screen is down on the plan.
+    ..rotate(-image.angle * math.pi / 180)
+    ..drawImageRect(
+      picture,
+      Rect.fromLTWH(0, 0, picture.width.toDouble(), picture.height.toDouble()),
+      Rect.fromLTWH(0, 0, image.width * pixel, image.height * pixel),
+      Paint()
+        ..color = Color.fromRGBO(0, 0, 0, opacity ?? image.opacity)
+        ..filterQuality = FilterQuality.medium,
+    )
+    ..restore();
+}
+
+/// The four sides of [image] in [view].
+Path planImageOutline(PlanViewport view, PlanImage image) =>
+    Path()..addPolygon([for (final corner in image.corners) view.toScreen(corner)], true);
+
 /// Paints one view of a plan.
 final class PlanPainter extends CustomPainter {
-  PlanPainter(this.frame, {required this.showGrid});
+  PlanPainter(this.frame, {required this.showGrid, this.picture, this.pictureState = PlanImageState.none});
 
   /// How many items, and straight pieces of lines, the last paint drew, for the
   /// tests that count work.
@@ -30,6 +55,10 @@ final class PlanPainter extends CustomPainter {
 
   final PlanFrame frame;
   final bool showGrid;
+
+  /// The picture of the tracing image, and why it is null.
+  final ui.Image? picture;
+  final PlanImageState pictureState;
 
   PlanLook get _look => frame.look;
   PlanViewport get _view => frame.viewport;
@@ -43,7 +72,10 @@ final class PlanPainter extends CustomPainter {
       ..save()
       ..clipRect(area)
       ..drawRect(area, Paint()..color = _look.background);
+    final image = frame.scene.image, picture = this.picture;
+    if (image != null && picture != null) paintPlanImage(canvas, _view, image, picture);
     if (showGrid) _grid(canvas, size);
+    if (image != null && picture == null) _noPicture(canvas, area, image);
 
     final marks = PlanStrokes(area), lines = PlanStrokes(area);
     for (final shape in frame.shapes) {
@@ -90,6 +122,44 @@ final class PlanPainter extends CustomPainter {
 
   PlanPen _pen(PlanShape shape, double width, [PlanPattern pattern = PlanPattern.solid]) =>
       PlanPen(_color(shape), width, shape.needsRepair ? PlanPattern.problem : pattern);
+
+  /// The outline of an image without a picture, and why it has none, in the
+  /// middle of what shows of it.
+  void _noPicture(Canvas canvas, Rect area, PlanImage image) {
+    final text = pictureState.text;
+    if (text == null) return;
+    final outline = planImageOutline(_view, image), shown = outline.getBounds().intersect(area);
+    canvas.drawPath(
+      outline,
+      Paint()
+        ..color = _look.muted
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1,
+    );
+    if (shown.width <= 0 || shown.height <= 0) return;
+    final words = TextPainter(
+      text: TextSpan(text: text, style: _look.style(PlanTextKind.note, PlanTone.muted)),
+      textDirection: TextDirection.ltr,
+      textAlign: TextAlign.center,
+      textScaler: _look.scaler,
+    )..layout(maxWidth: math.max(0, area.width - 16));
+    final room = area.deflate(4), half = Offset(words.width / 2, words.height / 2);
+    if (room.width >= words.width && room.height >= words.height) {
+      final at = Offset(
+        shown.center.dx.clamp(room.left + half.dx, room.right - half.dx),
+        shown.center.dy.clamp(room.top + half.dy, room.bottom - half.dy),
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(center: at, width: words.width, height: words.height).inflate(3),
+          const Radius.circular(4),
+        ),
+        Paint()..color = _look.background,
+      );
+      words.paint(canvas, at - half);
+    }
+    words.dispose();
+  }
 
   void _grid(Canvas canvas, Size size) {
     final units = frame.scene.data.units;
@@ -310,5 +380,8 @@ final class PlanPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(PlanPainter oldDelegate) =>
-      !identical(oldDelegate.frame, frame) || oldDelegate.showGrid != showGrid;
+      !identical(oldDelegate.frame, frame) ||
+      oldDelegate.showGrid != showGrid ||
+      !identical(oldDelegate.picture, picture) ||
+      oldDelegate.pictureState != pictureState;
 }
