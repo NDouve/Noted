@@ -116,6 +116,8 @@ void main() {
         if (reason != PlanRefusalReason.tooManyWalls) return;
         expect(data.analysis.walls.joints, hasLength(2 * data.walls.length));
         expect(data.analysis.walls.faces, isEmpty);
+        expect(data.analysis.walls.overlaps, isEmpty);
+        expect(data.analysis.walls.crossingCount, 0);
         expect(debugEndTests + debugSegmentTests, 0);
       });
     }
