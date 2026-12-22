@@ -244,6 +244,19 @@ void main() {
       }
     });
 
+    testWidgets('gives the keyboard to the canvas when a field beside it had it before', (t) async {
+      final w = PlanWorld(t, _room);
+      await w.pump();
+      await t.tap(find.byKey(outsideKey));
+      await w.settle();
+      await w.enter();
+      expect(w.hasFocus, isTrue);
+      w.c.leaveFocusView();
+      await w.settle();
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'PageCanvas');
+      expect(w.c.editingId, isNull);
+    });
+
     testWidgets('an outside change shows where the user is', (t) async {
       final w = PlanWorld(t, _room);
       await w.pump();
