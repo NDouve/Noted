@@ -248,7 +248,7 @@ const Map<String, String> _named = {
 
 typedef _Columns = ({int first, int last, double? units, bool isSet});
 
-typedef _Shared = ({String source, int row, int column});
+typedef _Shared = ({String source, bool isBroken, int row, int column});
 
 /// One worksheet: its cells go to the builder, the rest to the report.
 final class _WorksheetReader implements XmlHandler {
@@ -286,7 +286,7 @@ final class _WorksheetReader implements XmlHandler {
   String _type = 'n';
   XlsxStyle? _style;
   String? _formulaType, _formulaIndex;
-  bool _hasFormula = false, _hasValue = false;
+  bool _hasFormula = false, _hasValue = false, _hasInline = false;
   final StringBuffer _value = StringBuffer(), _formula = StringBuffer(), _inline = StringBuffer();
   bool _isRich = false, _hasPhonetic = false;
 
@@ -400,14 +400,20 @@ final class _WorksheetReader implements XmlHandler {
 
   void _startColumns(Map<String, String> attributes) {
     final first = int.tryParse(attributes['min'] ?? ''), last = int.tryParse(attributes['max'] ?? '');
-    // They come in order; one that goes back over others is damage.
-    if (first == null || last == null || first < 1 || last < first) return;
-    if (_columns.isNotEmpty && first - 1 <= _columns.last.last) return;
+    const unused = 'Column settings the box can\'t use';
+    if (first == null || last == null || first < 1 || last < first || first > maxColumns) {
+      _builder.lose(SheetLoss.other, name: unused);
+      return;
+    }
     final from = first - 1, to = math.min(last, maxColumns) - 1;
-    if (from >= maxColumns) return;
     final isHidden = xmlFlag(attributes['hidden']);
     if (isHidden) {
       _builder.lose(SheetLoss.hiddenColumns, row: 0, column: from, count: to - from + 1);
+    }
+    // They come in order; one that goes back over others is damage.
+    if (_columns.isNotEmpty && from <= _columns.last.last) {
+      _builder.lose(SheetLoss.other, row: 0, column: from, name: unused);
+      return;
     }
     if ((int.tryParse(attributes['outlineLevel'] ?? '') ?? 0) > 0) _say('Row and column groups');
     _lineStyle(attributes['style'], 0, from);
@@ -445,7 +451,7 @@ final class _WorksheetReader implements XmlHandler {
       case (5, 'v'):
         _hasValue = true;
       case (5, 'is'):
-        _hasValue = true;
+        _hasValue = _hasInline = true;
       case (6, 'r') when _path[4] == 'is':
         _isRich = true;
       case (6, 'rPh') when _path[4] == 'is':
@@ -489,7 +495,7 @@ final class _WorksheetReader implements XmlHandler {
     if (_style == null && index != null) _loseCell('Formats the file doesn\'t have');
     if (attributes['vm'] != null) _loseCell('Data types and pictures in cells');
     _formulaType = _formulaIndex = null;
-    _hasFormula = _hasValue = _isRich = _hasPhonetic = false;
+    _hasFormula = _hasValue = _hasInline = _isRich = _hasPhonetic = false;
     _value.clear();
     _formula.clear();
     _inline.clear();
@@ -515,6 +521,14 @@ final class _WorksheetReader implements XmlHandler {
   }
 
   void _endCell() {
+    // What the cell has decides, not only the type it says.
+    if (_hasInline && _value.isNotEmpty) {
+      _loseCell('Second values of a cell');
+    } else if (_hasInline) {
+      _type = 'inlineStr';
+    } else if (_type == 'inlineStr') {
+      _type = 'str';
+    }
     final style = _style ?? const XlsxStyle();
     if (style.hasMore) _builder.lose(SheetLoss.cellStyles, row: _row, column: _column);
     if (_isRich) _builder.lose(SheetLoss.richText, row: _row, column: _column);
@@ -564,14 +578,31 @@ final class _WorksheetReader implements XmlHandler {
       case 'shared' when written.trim().isEmpty:
         final shared = _shared[_formulaIndex];
         if (shared == null) break;
-        return offsetFormula(shared.source, _row - shared.row, _column - shared.column);
+        final rows = _row - shared.row, columns = _column - shared.column;
+        // The references of a formula the engine can't read can't be moved, and
+        // unmoved they would name the wrong cells.
+        if (shared.isBroken && (rows != 0 || columns != 0)) {
+          _loseCell('Copied formulas Noted can\'t read, kept as values');
+          return null;
+        }
+        return offsetFormula(shared.source, rows, columns);
       case _ when written.trim().isEmpty:
         break;
       default:
         final source = formulaFromExcel(written);
-        if (_formulaType == 'array') _loseCell('Array formulas, kept as ordinary ones in their first cell');
+        if (_formulaType == 'array') {
+          _loseCell('Array formulas, kept in braces in their first cell');
+          // The engine reads no braces, so it never gives such a formula the
+          // value it would have as an ordinary one.
+          return '={${source.substring(1)}}';
+        }
         if (_formulaIndex case final index? when _formulaType == 'shared') {
-          _shared[index] = (source: source, row: _row, column: _column);
+          _shared[index] = (
+            source: source,
+            isBroken: Formula.parse(source).isBroken,
+            row: _row,
+            column: _column,
+          );
         }
         return source;
     }

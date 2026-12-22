@@ -146,6 +146,65 @@ void main() {
       expect(sheetContent(data, 'D3'), const NumberValue(9), reason: 'a formula the file doesn\'t have');
     });
 
+    test('an array formula keeps its source in braces and what Excel showed, also after an edit', () {
+      final made = _import(
+        buildWorkbook([
+          sheetXml(
+            '<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>10</v></c>'
+            '<c r="C1"><f t="array" ref="C1">SUM(A1:A2*B1:B2)</f><v>50</v></c><c r="D1"><f>SUM(A1:A2)</f><v>3</v></c></row>'
+            '<row r="2"><c r="A2"><v>2</v></c><c r="B2"><v>20</v></c></row>',
+          ),
+        ]),
+      );
+      final data = sheetDataOf(made);
+      expect(made.report, contains('Array formulas, kept in braces in their first cell: 1 (Main!C1)'));
+      expect(made.report, contains(startsWith('Formulas Noted doesn\'t calculate: 1 (Main!C1)')));
+      final edited = SheetCommands(data).commitText(const CellAddress(0, 0, 0), '5') as SheetChanged;
+      for (final (box, sum) in [(data, '3'), (edited.data, '7')]) {
+        // Reading the results calculates every formula.
+        expect(sheetShown(box, 'D1'), sum);
+        expect(sheetContent(box, 'C1'), const FormulaContent('={SUM(A1:A2*B1:B2)}'));
+        expect(_cached(box, 'C1'), '50');
+      }
+    });
+
+    test('a shared formula Noted can\'t read stays in its first cell only', () {
+      for (final source in ['SUM(Table1[Qty])+A1', 'A1 B1', 'SUM((A1,B1))', 'A1*{1,2}']) {
+        final made = _import(
+          buildWorkbook([
+            sheetXml(
+              '<row r="1"><c r="C1"><f t="shared" ref="C1:C2" si="0">$source</f><v>7</v></c></row>'
+              '<row r="2"><c r="C2"><f t="shared" si="0"/><v>8</v></c></row>',
+            ),
+          ]),
+        );
+        final data = sheetDataOf(made);
+        expect(sheetContent(data, 'C1'), FormulaContent('=$source'), reason: source);
+        expect(_cached(data, 'C1'), '7', reason: source);
+        expect(sheetContent(data, 'C2'), const NumberValue(8), reason: source);
+        expect(made.report, contains('Copied formulas Noted can\'t read, kept as values: 1 (Main!C2)'), reason: source);
+      }
+    });
+
+    test('inline text is read whatever type the cell says', () {
+      final made = _import(
+        buildWorkbook([
+          sheetXml(
+            '<row r="1"><c r="A1"><is><t>no type</t></is></c><c r="B1" t="str"><is><t>other type</t></is></c>'
+            '<c r="C1" t="inlineStr"><v>no inline text</v></c><c r="D1"><f>SIN(1)</f><is><t>shown</t></is></c>'
+            '<c r="E1"><v>5</v><is><t>both</t></is></c></row>',
+          ),
+        ]),
+      );
+      final data = sheetDataOf(made);
+      expect(sheetContent(data, 'A1'), const TextValue('no type'));
+      expect(sheetContent(data, 'B1'), const TextValue('other type'));
+      expect(sheetContent(data, 'C1'), const TextValue('no inline text'));
+      expect(_cached(data, 'D1'), 'shown');
+      expect(sheetContent(data, 'E1'), const NumberValue(5));
+      expect(made.report, contains('Second values of a cell: 1 (Main!E1)'));
+    });
+
     test('newer functions lose their prefix', () {
       final data = _cells(
         '<row r="1"><c r="A1" t="str"><f>_xlfn.TEXTJOIN(",",TRUE,"_xlfn.a",1)</f><v>_xlfn.a,1</v></c></row>',
@@ -366,11 +425,11 @@ void main() {
           'Other cell styles: 1 (Main!B1)',
           'Text with several styles: 1 (Main!A1)',
           'Defined names: 1',
-          'Formulas Noted doesn\'t calculate: 1 (Main!F1)',
+          'Formulas Noted doesn\'t calculate: 2 (Main!F1, Main!A2)',
           'Number formats Noted doesn\'t show: 1 (Main!C1)',
           'Error values Noted doesn\'t have, kept as text: 1 (Main!E1)',
           'Renamed sheets: 1 (a_b)',
-          'Array formulas, kept as ordinary ones in their first cell: 1 (Main!A2)',
+          'Array formulas, kept in braces in their first cell: 1 (Main!A2)',
           'Cells the file has twice, the last one kept: 1 (Main!A3)',
           'Custom views: 1 (Main)',
           'Data connections: 1',
@@ -589,12 +648,23 @@ void main() {
       expect(importSheet('x.xlsx', sheet).error, 'has no sheets to import');
     });
 
+    test('one long text named by thousands of repeated cells is refused', () {
+      final text = 'x' * 32000;
+      for (final cell in ['<c r="A1" t="s"><v>0</v></c>', '<c r="A1" t="s"><f>SIN(1)</f><v>0</v></c>']) {
+        final made = _import(buildWorkbook([sheetXml('<row>${cell * 8000}</row>')], strings: ['<t>$text</t>']));
+        expect((made.file, made.error), (null, 'has too much data. A Sheet box holds 2 MB of data'), reason: cell);
+      }
+    });
+
     test('a run of columns that goes back over others is left out', () {
       const runs =
-          '<cols><col min="1" max="3" width="10"/><col min="2" max="2" width="50"/><col min="1" max="16384" width="50"/>'
+          '<cols><col min="1" max="3" width="10"/><col min="2" max="2" width="50" hidden="1"/>'
+          '<col min="1" max="16384" width="50"/>'
           '<col min="4" max="4" width="20"/></cols>';
       final made = _import(buildWorkbook([sheetXml('<row><c r="XFD1"><v>1</v></c></row>', before: runs)]));
       expect(sheetDataOf(made).sheets.single.widths, {0: 75, 1: 75, 2: 75, 3: 145});
+      expect(made.report, contains('Hidden columns, shown now: 1 (Main!B1)'));
+      expect(made.report, contains('Column settings the box can\'t use: 2 (Main!B1, Main!A1)'));
     });
   });
 
