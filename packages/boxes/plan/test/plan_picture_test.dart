@@ -349,6 +349,33 @@ void main() {
       }
     });
 
+    testWidgets('has the line of a layer only where something is drawn with it', (t) async {
+      Map<String, Object?> wide(String id, String kind, String layer, double x, double size) => {
+        ...symbol(id, kind, layer, x, 10),
+        'size': [size, size],
+      };
+      // The scale has three lines, and the structure one.
+      for (final (symbols, names, hasMore) in [
+        ([wide('a', 'chair', 'furniture', 5, 0.5)], ['Furniture'], false),
+        ([wide('a', 'chair', 'furniture', 5, 0.5), wide('b', 'chair', 'furniture', 20, 8)], ['Furniture'], true),
+        ([wide('a', 'sink', 'plumbing', 5, 0.01)], ['Plumbing'], false),
+        // Large enough for its details, not for the pattern.
+        ([wide('a', 'light', 'electrical', 5, 1.2)], ['Electrical'], false),
+        ([wide('a', 'light', 'electrical', 5, 8)], ['Electrical'], true),
+      ]) {
+        await pumpPicture(t, planOf(more: _scaled, walls: rectangle(0, 0, 40, 30), symbols: symbols));
+        final painter = _legend(t), painted = PaintedCanvas(), size = t.getSize(find.byKey(planLegendKey));
+        painter.paint(painted, size);
+        expect(_texts(t).skip(1), ['Structure', ...names]);
+        expect(painted.lines.length, hasMore ? greaterThan(4) : 4, reason: '$symbols');
+        expect(painted.lines.where((line) => line.width == 4), hasLength(1));
+        // Without a line before it, the name is where the line would be.
+        final gap = painted.texts[2].left - painted.texts[1].right;
+        expect(gap, moreOrLessEquals(hasMore ? 46 : 16, epsilon: 0.5));
+        expect(size.height + _frame(t).viewport.size.height, moreOrLessEquals(newPlanBoxSize.height));
+      }
+    });
+
     testWidgets('names the kind of area only where one shows', (t) async {
       await pumpPicture(t, planOf(walls: rectangle(0, 0, 4, 3)));
       expect(_texts(t), isNot(contains('Centerline areas')));
@@ -468,6 +495,32 @@ void main() {
         await _notice(planOf(walls: [wall('long', 0, 0, 100, 0), wall('short', 0, 5, 0.5, 5)])),
         '1 label left out: the box is too small.',
       );
+    });
+
+    testWidgets('counts an area that has no room below its name', (t) async {
+      final low = planOf(
+        more: _scaled,
+        walls: rectangle(0, 0, 10, 1),
+        rooms: [
+          room('r', 'Hall', ['s', 'e', 'n', 'w'], 5, 0.5),
+        ],
+      );
+      final seen = <int>{};
+      for (var width = 100.0; width < 900; width += 20) {
+        final size = Size(width, 400);
+        await pumpPicture(t, low, size: size);
+        final labels = _frame(t).labels, room = labels.where((label) => label.shape is RoomShape).firstOrNull;
+        if (room == null) continue;
+        // Of its four lengths, and the area.
+        final left = 5 - labels.length + (room.lines.length == 2 ? 0 : 1);
+        expect(
+          await _notice(low, size: size),
+          left == 0 ? isNull : '$left ${left == 1 ? 'label' : 'labels'} left out: the box is too small.',
+          reason: '$width',
+        );
+        seen.add(room.lines.length);
+      }
+      expect(seen, {1, 2});
     });
 
     test('of a small box says what of the legend has no room', () async {

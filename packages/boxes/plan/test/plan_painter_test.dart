@@ -303,6 +303,32 @@ void main() {
       expect(frame.hiddenLabels, 1);
     });
 
+    test('an area without room below its name is a hidden label', () {
+      // A name is there at a height that has no second line.
+      PlanFrame room4(double height, {List<String> walls = const ['s', 'e', 'n', 'w']}) => _frame(
+        planOf(
+          walls: rectangle(0, 0, 4, height),
+          rooms: [room('r', 'Den', walls, 2, height / 2)],
+        ),
+        viewport: PlanViewport(size: _size, center: PlanPoint(2, height / 2), scale: 40),
+      );
+      List<int> linesOf(PlanFrame frame) => [
+        for (final label in frame.labels)
+          if (label.shape is RoomShape) label.lines.length,
+      ];
+      final seen = <int>{};
+      for (var height = 0.3; height < 3; height += 0.05) {
+        final frame = room4(height), lines = linesOf(frame), others = frame.labels.length - lines.length;
+        seen.add(lines.firstOrNull ?? 0);
+        // Its four lengths, and the name with the area.
+        expect(4 - others + (lines.firstOrNull == 2 ? 0 : 1), frame.hiddenLabels, reason: '$height');
+      }
+      expect(seen, {0, 1, 2});
+      // A room that isn't there has no area to leave out.
+      final lost = room4(1, walls: ['gone']);
+      expect(lost.hiddenLabels, 4 - (lost.labels.length - linesOf(lost).length));
+    });
+
     test('a pan over the bound keeps the labels it has', () {
       final scene = PlanScene(crowded);
       var looks = 0;
@@ -367,7 +393,14 @@ void main() {
           }
         }
         final wanted = frame.shapes.where((shape) => shape is WallShape || shape is SymbolShape || shape is RoomShape);
-        expect(frame.labels.length + frame.hiddenLabels, wanted.length);
+        // An area that is left out below its room's name is one more.
+        final areas = frame.labels.where(
+          (label) => switch (label.shape) {
+            RoomShape(:final face, isLost: false, sharesFace: false) => face?.area != null && label.lines.length == 1,
+            _ => false,
+          },
+        );
+        expect(frame.labels.length + frame.hiddenLabels, wanted.length + areas.length);
       }
     });
 

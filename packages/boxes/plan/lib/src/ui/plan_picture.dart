@@ -13,6 +13,7 @@ import 'plan_legend.dart';
 import 'plan_look.dart';
 import 'plan_painter.dart';
 import 'plan_scene.dart';
+import 'plan_strokes.dart' show PlanPattern;
 import 'plan_summary.dart';
 import 'plan_viewport.dart';
 
@@ -41,6 +42,12 @@ PlanLegendView _viewOf(PlanFrame frame) => (
       _ => false,
     },
   ),
+  patterned: {
+    // A wall's line is the structure's, whatever its size.
+    PlanLayer.structure,
+    for (final shape in frame.shapes.whereType<SymbolShape>())
+      if (frame.patternOf(shape) == PlanPattern.of(shape.symbol.layer)) shape.symbol.layer,
+  },
 );
 
 /// Where everything is in the picture of a plan in a box of a size, for the

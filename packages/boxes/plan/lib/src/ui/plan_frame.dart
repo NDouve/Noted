@@ -11,7 +11,8 @@ import 'package:flutter/painting.dart';
 import '../../plan_model.dart';
 import 'plan_look.dart';
 import 'plan_scene.dart';
-import 'plan_strokes.dart' show clipSegment;
+import 'plan_strokes.dart' show PlanPattern, clipSegment;
+import 'plan_symbols.dart';
 import 'plan_viewport.dart';
 
 /// The width of a warning sign that is at an item, not in a label.
@@ -157,7 +158,8 @@ final class PlanFrame {
   /// or drawn over, to tell.
   final List<PlacedSign> signs = [];
 
-  /// How many labels in the view had no room.
+  /// How many labels in the view had no room. An area that was left out below
+  /// its room's name is one.
   int hiddenLabels = 0;
 
   /// How often a label was compared with something, for the tests that count
@@ -194,6 +196,29 @@ final class PlanFrame {
   }
 
   Rect screenRect(Rect bounds) => viewport.screenRect(bounds);
+
+  double _sizeOf(SymbolShape shape) => math.max(shape.symbol.width, shape.symbol.height) * viewport.scale;
+
+  /// Whether [shape] is too small for a detail to be made out.
+  bool isSmall(SymbolShape shape) => _sizeOf(shape) < 10;
+
+  /// The pattern of [shape]'s outline: its layer's for all of it, or none, and
+  /// its shape tells the layer then.
+  PlanPattern patternOf(SymbolShape shape) {
+    final pattern = PlanPattern.of(shape.symbol.layer);
+    if (isSmall(shape)) return PlanPattern.solid;
+    final outline = symbolLines(shape.symbol.kind).outline;
+    return outline.every((line) => pattern.readsOn(_lengthOf(shape, line))) ? pattern : PlanPattern.solid;
+  }
+
+  double _lengthOf(SymbolShape shape, List<Offset> line) {
+    final points = [for (final point in line) viewport.toScreen(shape.at(point))];
+    var length = 0.0;
+    for (var i = 1; i < points.length; i++) {
+      length += (points[i] - points[i - 1]).distance;
+    }
+    return length;
+  }
 }
 
 /// Entries by the squares of the screen they touch.
@@ -400,9 +425,12 @@ final class _Labels {
         final hasProblem = shape.needsRepair || isLost;
         List<Offset> centers(Size size) => _inRoom(shape, size);
         final both = [name, if (note != null) text(PlanTextKind.note, PlanTone.muted, note)];
-        return _at(shape, both, centers, hasSign: hasProblem && note == null, isSelected: isSelected) ??
-            // The sign says what the line did.
-            _at(shape, [name], centers, hasSign: hasProblem, isSelected: isSelected);
+        final whole = _at(shape, both, centers, hasSign: hasProblem && note == null, isSelected: isSelected);
+        if (whole != null) return whole;
+        // The sign says what another line did.
+        final alone = _at(shape, [name], centers, hasSign: hasProblem, isSelected: isSelected);
+        if (alone != null && !shape.sharesFace && !isLost && face?.area != null) frame.hiddenLabels++;
+        return alone;
       case OpeningShape() || PinShape() || UnusableShape():
         return null;
     }

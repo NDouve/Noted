@@ -269,27 +269,14 @@ final class PlanPainter extends CustomPainter {
     final size = math.max(shape.symbol.width, shape.symbol.height) * _view.scale;
     if (size < 2) return lines.dot(_view.toScreen(shape.symbol.at), PlanPen(_color(shape), 2));
     List<Offset> onScreen(List<Offset> line) => [for (final point in line) _view.toScreen(shape.at(point))];
-    final shapeLines = symbolLines(shape.symbol.kind);
-    // Too small for a detail to be made out.
-    final isSmall = size < 10;
-    final outline = shapeLines.outline.map(onScreen).toList(), pattern = PlanPattern.of(shape.symbol.layer);
-    // One pattern for all of it, or none: its shape tells the layer then.
-    final reads = !isSmall && outline.every((line) => pattern.readsOn(_lengthOf(line)));
-    for (final line in outline) {
-      lines.path(line, _pen(shape, _line, reads ? pattern : PlanPattern.solid));
+    final shapeLines = symbolLines(shape.symbol.kind), pattern = frame.patternOf(shape);
+    for (final line in shapeLines.outline) {
+      lines.path(onScreen(line), _pen(shape, _line, pattern));
     }
-    if (isSmall) return;
+    if (frame.isSmall(shape)) return;
     for (final line in shapeLines.details) {
       lines.path(onScreen(line), PlanPen(_color(shape), 1));
     }
-  }
-
-  static double _lengthOf(List<Offset> line) {
-    var length = 0.0;
-    for (var i = 1; i < line.length; i++) {
-      length += (line[i] - line[i - 1]).distance;
-    }
-    return length;
   }
 
   /// A crossed square where the entry can be read, and the line of a wall.

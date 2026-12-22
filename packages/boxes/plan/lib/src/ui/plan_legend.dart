@@ -39,9 +39,9 @@ PlanScaleBar scaleBar(double most, PlanUnits units) {
   return (meters: count * unit, text: '$number ${units == PlanUnits.metric ? 'm' : 'ft'}');
 }
 
-/// What the legend goes by in the drawing above it: its pixels to a meter, and
-/// whether it has an area.
-typedef PlanLegendView = ({double scale, bool showsAreas});
+/// What the legend goes by in the drawing above it: its pixels to a meter,
+/// whether it has an area, and the layers with something drawn in their pattern.
+typedef PlanLegendView = ({double scale, bool showsAreas, Set<PlanLayer> patterned});
 
 /// The lines under an exported plan: its scale, what its areas are, and the
 /// layers it shows.
@@ -62,7 +62,7 @@ final class PlanLegend {
           for (final layer in PlanLayer.values)
             if (layers.contains(layer)) (layer, _text('${layer.name[0].toUpperCase()}${layer.name.substring(1)}')),
       ];
-      final widths = _widths(widest, _entries);
+      final widths = _widths(widest, _entries, PlanLayer.values.toSet());
       final height = _heightOf(widths);
       if (widths.any((width) => width > _width) || height > size.height / 2) continue;
       this.content = content;
@@ -108,9 +108,9 @@ final class PlanLegend {
     return painter;
   }
 
-  static List<double> _widths(double scale, List<_Entry> entries) => [
+  static List<double> _widths(double scale, List<_Entry> entries, Set<PlanLayer> patterned) => [
     scale,
-    for (final (layer, text) in entries) (layer == null ? 0 : _sample + _gap) + text.width,
+    for (final (layer, text) in entries) (patterned.contains(layer) ? _sample + _gap : 0) + text.width,
   ];
 
   double _heightOf(List<double> widths) => _places(widths).last.dy + _rowHeight + 2 * _above;
@@ -144,7 +144,7 @@ final class PlanLegend {
   double heightIn(PlanLegendView view) {
     if (content == PlanLegendContent.none) return 0;
     final bar = barAt(view.scale), text = _text(bar?.text ?? _unscaled);
-    return _heightOf(_widths(_barWidth(bar, view.scale) + text.width, _entriesIn(view)));
+    return _heightOf(_widths(_barWidth(bar, view.scale) + text.width, _entriesIn(view), view.patterned));
   }
 
   /// What it says under [view].
@@ -163,7 +163,7 @@ final class PlanLegend {
     final strokes = PlanStrokes(Offset.zero & size), pen = PlanPen(_look.text, 1.5);
     void write(TextPainter text, Offset middle) => text.paint(canvas, middle - Offset(0, text.height / 2));
 
-    final places = _places(_widths(before + text.width, entries));
+    final places = _places(_widths(before + text.width, entries, view.patterned));
     Offset at(int entry) => places[entry] + Offset(_side, _above + _rowHeight / 2);
     if (bar != null) {
       final length = before - _gap;
@@ -174,12 +174,12 @@ final class PlanLegend {
     }
     write(text, at(0) + Offset(before, 0));
     for (final (i, (layer, text)) in entries.indexed) {
-      final start = at(i + 1);
-      if (layer != null) {
+      final start = at(i + 1), hasSample = view.patterned.contains(layer);
+      if (layer != null && hasSample) {
         final width = layer == PlanLayer.structure ? 4.0 : 1.5;
         strokes.line(start, start + const Offset(_sample, 0), PlanPen(_look.text, width, PlanPattern.of(layer)));
       }
-      write(text, start + Offset(layer == null ? 0 : _sample + _gap, 0));
+      write(text, start + Offset(hasSample ? _sample + _gap : 0, 0));
     }
     strokes.paint(canvas);
   }
