@@ -13,6 +13,7 @@ void main() {
   late ValueNotifier<bool> pen;
   late ValueNotifier<bool> caret;
   late ValueNotifier<bool> sheet;
+  late ValueNotifier<bool> plan;
 
   Command cmd(
     String id, {
@@ -34,6 +35,7 @@ void main() {
     pen = ValueNotifier(false);
     caret = ValueNotifier(false);
     sheet = ValueNotifier(false);
+    plan = ValueNotifier(false);
     const view = {
       'canvas.zoomOut',
       'canvas.zoomReset',
@@ -68,6 +70,8 @@ void main() {
                 ? caret
                 : id.startsWith('noted.sheet.') && id != 'noted.sheet.insert'
                 ? sheet
+                : id.startsWith('noted.plan.') && id != 'noted.plan.insert'
+                ? plan
                 : null,
             readOnly: view.contains(id),
           ),
@@ -80,6 +84,7 @@ void main() {
     pen.dispose();
     caret.dispose();
     sheet.dispose();
+    plan.dispose();
   });
 
   Future<void> pump(
@@ -214,6 +219,31 @@ void main() {
       sheet.value = false;
       await t.pump();
       expect(shown('noted.ai.insert'), isTrue, reason: 'the tab from before is back');
+    });
+
+    testWidgets('the Plan tab and section come with a plan that is edited, and go with it', (t) async {
+      await pump(t, tabbedToolbarLayout);
+      final tab = find.byKey(CommandToolbar.tabKey('plan'));
+      expect(tab, findsNothing);
+      plan.value = true;
+      await t.pump();
+      expect(tab, findsOneWidget);
+      expect(shown('noted.plan.wall'), isTrue);
+      plan.value = false;
+      await t.pump();
+      expect(tab, findsNothing);
+
+      await pump(t, contextualToolbarLayout);
+      final section = find.byKey(CommandToolbar.sectionKey('plan'));
+      expect(section, findsNothing);
+      plan.value = true;
+      await t.pump();
+      expect(section, findsOneWidget);
+      expect((shown('noted.plan.wall'), shown('noted.plan.insert')), (true, false));
+      plan.value = false;
+      await t.pump();
+      expect(section, findsNothing);
+      expect(shown('noted.plan.insert'), isTrue);
     });
 
     testWidgets('on a read-only page only View is left', (t) async {
