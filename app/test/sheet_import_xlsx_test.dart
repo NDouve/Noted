@@ -168,6 +168,27 @@ void main() {
       }
     });
 
+    test('an array formula the braces take over the limit is kept as its value, and the rest is imported', () {
+      // With its =, a formula of 8,190 characters is the longest that fits.
+      for (final (length, fits) in [(8189, true), (8190, false), (8191, false), (8192, false)]) {
+        final formula = 'A1+${'1' * (length - 3)}';
+        final made = _import(
+          buildWorkbook([
+            sheetXml(
+              '<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="array" ref="B1">$formula</f><v>50</v></c>'
+              '<c r="C1"><f>A1+1</f><v>2</v></c></row>',
+            ),
+          ]),
+        );
+        expect(made.error, isNull, reason: '$length');
+        final data = sheetDataOf(made);
+        expect(sheetContent(data, 'B1'), fits ? FormulaContent('={$formula}') : const NumberValue(50));
+        expect(sheetShown(data, 'C1'), '2');
+        const line = 'Array formulas too long for a cell, kept as values: 1 (Main!B1)';
+        expect(made.report, fits ? isNot(contains(line)) : [line]);
+      }
+    });
+
     test('a shared formula Noted can\'t read stays in its first cell only', () {
       for (final source in ['SUM(Table1[Qty])+A1', 'A1 B1', 'SUM((A1,B1))', 'A1*{1,2}']) {
         final made = _import(

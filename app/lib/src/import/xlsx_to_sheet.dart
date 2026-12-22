@@ -591,6 +591,12 @@ final class _WorksheetReader implements XmlHandler {
       default:
         final source = formulaFromExcel(written);
         if (_formulaType == 'array') {
+          // The braces can take a formula Excel allows over the limit, and that
+          // is no reason for the builder to refuse the file.
+          if (source.length + 2 > FormulaLimits.formulaLength) {
+            _loseCell('Array formulas too long for a cell, kept as values');
+            return null;
+          }
           _loseCell('Array formulas, kept in braces in their first cell');
           // The engine reads no braces, so it never gives such a formula the
           // value it would have as an ordinary one.
