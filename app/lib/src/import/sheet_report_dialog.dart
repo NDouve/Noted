@@ -27,6 +27,13 @@ class SheetReportDialog extends StatefulWidget {
 
 class _SheetReportDialogState extends State<SheetReportDialog> {
   bool _copied = false;
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
 
   Future<void> _copy() async {
     final text = [
@@ -41,25 +48,31 @@ class _SheetReportDialogState extends State<SheetReportDialog> {
     final theme = Theme.of(context).textTheme;
     return AlertDialog(
       key: const ValueKey('sheet-report'),
-      title: const Text('Not imported as it was'),
+      title: const Text("Some things didn't import"),
       content: SizedBox(
         width: 440,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (final (:fileName, :lines) in widget.reports) ...[
-                Text(fileName, style: theme.titleSmall),
-                const SizedBox(height: 4),
-                for (final line in lines)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Text(line, style: theme.bodyMedium),
-                  ),
-                const SizedBox(height: 12),
+        // The thumb shows only when the list is longer than the dialog.
+        child: Scrollbar(
+          controller: _scroll,
+          thumbVisibility: true,
+          child: SingleChildScrollView(
+            controller: _scroll,
+            padding: const EdgeInsets.only(right: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final (i, (:fileName, :lines)) in widget.reports.indexed) ...[
+                  if (i > 0) const SizedBox(height: 16),
+                  Text(fileName, style: theme.titleSmall),
+                  for (final line in lines)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(line, style: theme.bodyMedium),
+                    ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),

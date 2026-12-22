@@ -71,6 +71,11 @@ class _ImportDialogState extends State<ImportDialog> {
                 key: ValueKey('import-delimiter-${d.name}'),
                 label: Text(d.label),
                 selected: _delimiter == d,
+                side: WidgetStateBorderSide.resolveWith(
+                  (states) => states.contains(WidgetState.focused)
+                      ? BorderSide(color: Theme.of(context).colorScheme.primary, width: 2)
+                      : null,
+                ),
                 onSelected: (_) => setState(() => _delimiter = d),
               ),
           ],

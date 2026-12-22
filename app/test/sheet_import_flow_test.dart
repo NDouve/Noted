@@ -18,6 +18,7 @@ import 'package:noted/src/import/import_flow.dart';
 import 'package:noted/src/import/import_format.dart';
 import 'package:noted/src/import/import_limits.dart';
 import 'package:noted/src/import/sheet_box_import.dart';
+import 'package:noted/src/import/sheet_report_dialog.dart';
 import 'package:noted_box_sheet/sheet_model.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' hide foldText;
@@ -99,6 +100,26 @@ void main() {
       await t.tap(find.byKey(const ValueKey('import-ok')));
       await t.pumpAndSettle();
       expect((got()!.choice, got()!.delimiter), (ImportChoice.asSheet, CsvDelimiter.comma));
+    });
+
+    testWidgets('a chip that has the keyboard shows a ring', (t) async {
+      await open(t, const [CsvDelimiter.semicolon, CsvDelimiter.comma]);
+      await t.tap(find.byKey(const ValueKey('import-choice-asSheet')));
+      await t.pumpAndSettle();
+      BorderSide side(CsvDelimiter d) {
+        final ink = find.descendant(of: chip(d), matching: find.byType(Ink));
+        return ((t.widget<Ink>(ink).decoration! as ShapeDecoration).shape as OutlinedBorder).side;
+      }
+
+      final color = Theme.of(t.element(chip(CsvDelimiter.comma))).colorScheme.primary;
+      for (final d in [CsvDelimiter.semicolon, CsvDelimiter.comma]) {
+        expect(side(d).color, isNot(color));
+        for (var i = 0; i < 20 && !Focus.of(t.element(find.text(d.label))).hasPrimaryFocus; i++) {
+          await t.sendKeyEvent(LogicalKeyboardKey.tab);
+          await t.pumpAndSettle();
+        }
+        expect((side(d).color, side(d).width), (color, 2.0));
+      }
     });
 
     testWidgets('isn\'t asked when one fits', (t) async {
@@ -225,6 +246,30 @@ void main() {
       expect(report, findsNothing);
       expect(notices, isEmpty);
       await w.close(t);
+    });
+
+    testWidgets('a list longer than the dialog shows its scrollbar, a short one none', (t) async {
+      for (final (lines, scrolls) in [(1, false), (60, true)]) {
+        await t.pumpWidget(
+          MaterialApp(
+            home: SheetReportDialog(
+              key: ValueKey(lines),
+              reports: [
+                for (final name in ['a.xlsx', 'b.xlsx'])
+                  (fileName: name, lines: [for (var i = 0; i < lines; i++) '$name $i']),
+              ],
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        final bar = find.descendant(of: report, matching: find.byType(Scrollbar));
+        expect(bar, scrolls ? (paints..rect()) : isNot(paints..rect()));
+        expect(find.text("Some things didn't import"), findsOneWidget);
+        // A line is nearer to its own file's name than to the next one's.
+        final gap = t.getTopLeft(find.text('a.xlsx 0')).dy - t.getBottomLeft(find.text('a.xlsx')).dy;
+        final next = t.getTopLeft(find.text('b.xlsx')).dy - t.getBottomLeft(find.text('a.xlsx ${lines - 1}')).dy;
+        expect((gap, next), (8, 16));
+      }
     });
 
     testWidgets('a file that comes over whole shows no list', (t) async {
