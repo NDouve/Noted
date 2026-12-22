@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_box_plan/src/ui/plan_controls.dart';
+import 'package:noted_box_plan/src/ui/plan_detail_controls.dart';
 import 'package:noted_box_plan/src/ui/plan_frame.dart';
 import 'package:noted_box_plan/src/ui/plan_look.dart';
 import 'package:noted_box_plan/src/ui/plan_painter.dart';
@@ -240,7 +241,8 @@ void main() {
           ..nameRoomAt(const PlanPoint(9.2, 4.2));
         await w.settle();
         await t.enterText(find.byKey(planTextKey), 'Balcony');
-        await w.settle();
+        // The ring of the focus fades in.
+        await t.pumpAndSettle();
         await matches('name_${size}_$look');
       }), skip: skip);
     }
@@ -304,6 +306,35 @@ void main() {
         await matches('tabs_${size}_$look');
       }, skip: skip);
     }
+
+    testWidgets('a tool that a phone keeps under More, $look', (t) async {
+      final w = PlanWorld(t, _broken);
+      await w.pump(window: const Size(390, 800), brightness: brightness, field: false, touch: true);
+      await w.enter();
+      w.plan.setSymbol(SymbolKind.rectangle);
+      await t.pumpAndSettle();
+      await matches('tool_phone_$look');
+      debugDisableShadows = false;
+      try {
+        await t.tap(find.byKey(const ValueKey('toolbar-more')));
+        await t.pumpAndSettle();
+        await matches('more_phone_$look');
+      } finally {
+        debugDisableShadows = true;
+      }
+    }, skip: skip);
+
+    testWidgets('a refused length, $look', (t) async {
+      final w = PlanWorld(t, _flat, details: true);
+      await w.pump(window: const Size(1200, 800), brightness: brightness, field: false);
+      await w.enter();
+      w.plan.select(['h']);
+      await w.settle();
+      await t.enterText(find.byKey(planFieldKey('length')), '9,5');
+      w.plan.showDetailsTab(PlanDetailsTab.items);
+      await t.pumpAndSettle();
+      await matches('details_refused_$look');
+    }, skip: skip);
 
     testWidgets('zoomed in Focus view, $look', (t) async {
       final w = PlanWorld(t, _flat);

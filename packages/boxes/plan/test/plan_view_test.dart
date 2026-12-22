@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_box_plan/src/ui/plan_painter.dart';
 import 'package:noted_box_plan/src/ui/plan_scene.dart';
+import 'package:noted_box_plan/src/ui/plan_summary.dart';
 
 import 'plan_test_support.dart';
 import 'plan_ui_support.dart';
@@ -127,7 +128,23 @@ void main() {
         ),
       );
       await w.settle();
-      expect(find.text('Nothing in this plan can be shown'), findsOneWidget);
+      expect(find.text('All layers with items are hidden.'), findsOneWidget);
+      w.outside(planOf(openings: [door('d', 'gone', 0, 0.9)]));
+      await w.settle();
+      expect(find.text('The items of this plan have no place on the drawing. Details lists them.'), findsOneWidget);
+      w.outside(
+        planOf(
+          openings: [door('d', 'gone', 0, 0.9)],
+          symbols: [symbol('c', 'chair', 'furniture', 1, 1)],
+          more: {
+            'layers': {
+              'furniture': {'visible': false},
+            },
+          },
+        ),
+      );
+      await w.settle();
+      expect(find.textContaining('Some items are on hidden layers, and the others'), findsOneWidget);
       w.outside(PlanData.empty());
       await w.settle();
       await w.enter();
@@ -350,6 +367,54 @@ void main() {
         await pumpView(t, planOf(more: more, walls: [wall('w', 0, 0, 4, 0)]));
         expect(_status(t), text);
       }
+    });
+
+    testWidgets('begins with the tool, on a phone and on a wide window', (t) async {
+      final semantics = t.ensureSemantics();
+      final said = announced(t);
+      for (final width in [390.0, 1200.0]) {
+        final w = PlanWorld(t, _room);
+        await w.pump(window: Size(width, 800), touch: width < 900);
+        await w.enter();
+        expect(w.status, startsWith('Metric'));
+        for (final (run, text, words) in [
+          (() => w.plan.setTool(PlanTool.room), 'Room name', 'Room name tool'),
+          (() => w.plan.setTool(PlanTool.symbol), 'Symbol: Table', 'Symbol: Table'),
+          (() => w.plan.setSymbol(SymbolKind.chair), 'Symbol: Chair', 'Symbol: Chair'),
+        ]) {
+          said.clear();
+          run();
+          await w.settle();
+          expect(w.status, startsWith('$text · Metric'), reason: '$width');
+          expect(find.bySemanticsLabel(RegExp('^$text · Metric')), findsOneWidget);
+          expect(said.where((said) => said.contains(text)), [words]);
+        }
+        w.plan.setTool(PlanTool.select);
+        await w.settle();
+        expect(w.status, startsWith('Metric'));
+        await t.pumpWidget(const SizedBox());
+      }
+      semantics.dispose();
+    });
+
+    test('drops the tool after all but the count of repairs', () {
+      const parts = <PlanStatus>[
+        (text: 'Wall', kind: PlanStatusKind.tool),
+        (text: 'Metric', kind: PlanStatusKind.fact),
+        (text: 'unsaved', kind: PlanStatusKind.problem),
+        (text: 'repair', kind: PlanStatusKind.repair),
+        (text: 'areas', kind: PlanStatusKind.fact),
+      ];
+      List<String> of(int count, [Iterable<PlanStatus> from = parts]) => [
+        for (final part in partsThatFit(from.toList(), (shown) => shown.length <= count)) part.text,
+      ];
+      expect(of(5), hasLength(5));
+      expect(of(4), ['Wall', 'Metric', 'unsaved', 'repair']);
+      expect(of(3), ['Wall', 'unsaved', 'repair']);
+      expect(of(2), ['Wall', 'repair']);
+      expect(of(1), ['repair']);
+      expect(of(1, parts.take(3)), ['Wall']);
+      expect(of(0), isEmpty);
     });
 
     testWidgets('counts what needs repair', (t) async {

@@ -15,6 +15,7 @@ import '../model/plan_walls.dart' show isPointOutOfBounds;
 import 'active_plan.dart';
 import 'plan_hits.dart';
 import 'plan_navigation.dart';
+import 'plan_numbers.dart' show commaMessage;
 import 'plan_preview.dart';
 import 'plan_scene.dart';
 
@@ -753,7 +754,10 @@ final class PlanMachine extends ChangeNotifier {
     final to = entry.snap?.point;
     if (to == null) {
       _isRefused = true;
-      plan.refuse(refusalMessage(entry.refused!));
+      final typed = _typed;
+      plan.refuse(
+        typed != null && '${typed.length}${typed.angle}'.contains(',') ? commaMessage : refusalMessage(entry.refused!),
+      );
     } else if (plan.tool == PlanTool.measure) {
       _endLine();
       _measured = (anchor, to);

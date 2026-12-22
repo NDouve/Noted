@@ -8,40 +8,60 @@ import '../model/plan_snapshot.dart' show oneLine, roomName;
 import 'plan_machine.dart' show PlanTool;
 import 'plan_scene.dart';
 
+/// What a part of the status line is about.
+enum PlanStatusKind {
+  tool,
+  fact,
+  problem,
+
+  /// How many items need repair.
+  repair;
+
+  bool get isProblem => this == problem || this == repair;
+}
+
 /// A part of the status line.
-typedef PlanStatus = ({String text, bool isProblem});
+typedef PlanStatus = ({String text, PlanStatusKind kind});
 
 /// What a narrow status line shows of [parts]: whole parts, the last ones
-/// dropped first, and problems only after everything else.
+/// dropped first, and problems only after everything else. Only the count of
+/// repairs outlasts the tool.
 List<PlanStatus> partsThatFit(List<PlanStatus> parts, bool Function(List<PlanStatus> shown) fits) {
   final shown = parts.toList();
+  int lastOf(PlanStatusKind kind) => shown.lastIndexWhere((part) => part.kind == kind);
   while (shown.isNotEmpty && !fits(shown)) {
-    final other = shown.lastIndexWhere((part) => !part.isProblem);
-    shown.removeAt(other < 0 ? shown.length - 1 : other);
+    final tool = lastOf(PlanStatusKind.tool);
+    final next = [
+      lastOf(PlanStatusKind.fact),
+      if (tool >= 0) ...[lastOf(PlanStatusKind.problem), tool],
+    ].firstWhere((index) => index >= 0, orElse: () => shown.length - 1);
+    shown.removeAt(next);
   }
   return shown;
 }
 
-/// What the status line says.
-List<PlanStatus> planStatus(PlanData data, {required bool showsAreas, required int hiddenLabels}) {
+/// What the status line says. It begins with [tool] unless that is Select: the
+/// toolbar of a phone doesn't show every tool.
+List<PlanStatus> planStatus(PlanData data, {required bool showsAreas, required int hiddenLabels, String? tool}) {
   final analysis = data.analysis, unwritable = data.unwritableCount;
   return [
+    if (tool != null) (text: tool, kind: PlanStatusKind.tool),
     (
       text: !data.scaled
           ? 'Unscaled'
           : data.units == PlanUnits.metric
           ? 'Metric'
           : 'Imperial',
-      isProblem: false,
+      kind: PlanStatusKind.fact,
     ),
-    if (!analysis.isChecked) (text: 'Too large to check', isProblem: true),
-    if (data.hasUnwritableField) (text: 'This plan can\'t be saved', isProblem: true),
-    if (unwritable > 0) (text: '${_items(unwritable)} can\'t be saved', isProblem: true),
+    if (!analysis.isChecked) (text: 'Too large to check', kind: PlanStatusKind.problem),
+    if (data.hasUnwritableField) (text: 'This plan can\'t be saved', kind: PlanStatusKind.problem),
+    if (unwritable > 0) (text: '${_items(unwritable)} can\'t be saved', kind: PlanStatusKind.problem),
     if (analysis.repairCount case final count when count > 0)
-      (text: '${_items(count)} ${count == 1 ? 'needs' : 'need'} repair', isProblem: true),
-    if (hiddenLabels > 0) (text: '${_count(hiddenLabels, 'label')} hidden', isProblem: false),
+      (text: '${_items(count)} ${count == 1 ? 'needs' : 'need'} repair', kind: PlanStatusKind.repair),
+    if (hiddenLabels > 0) (text: '${_count(hiddenLabels, 'label')} hidden', kind: PlanStatusKind.fact),
     // A room is smaller inside its walls.
-    if (showsAreas) (text: 'Centerline areas', isProblem: false),
+    if (showsAreas) (text: 'Centerline areas', kind: PlanStatusKind.fact),
   ];
 }
 
@@ -83,6 +103,29 @@ String planSummary(PlanData data) {
 
 /// Whether nothing was drawn yet.
 bool isPlanEmpty(PlanData data) => PlanList.values.every((list) => data.itemsOf(list).isEmpty);
+
+/// Why nothing shows of a plan that isn't empty.
+String whyNothingShows(PlanData data) {
+  var hidden = 0, count = 0;
+  for (final list in PlanList.values) {
+    for (final item in data.itemsOf(list)) {
+      count++;
+      if (layerOf(item, list) case final layer? when !data.layer(layer).visible) hidden++;
+    }
+  }
+  if (hidden == count) return 'All layers with items are hidden.';
+  // A door without its wall, or an entry without a point.
+  return hidden == 0
+      ? 'The items of this plan have no place on the drawing. Details lists them.'
+      : 'Some items are on hidden layers, and the others have no place on the drawing. Details lists them.';
+}
+
+/// The layer [item] of [list] is shown and locked with; null when it names
+/// none.
+PlanLayer? layerOf(PlanItem item, PlanList list) => switch (item) {
+  UsableItem(:final layer) => layer,
+  UnusableItem(:final layer) => layer ?? (list == PlanList.symbols ? null : PlanLayer.structure),
+};
 
 /// What assistive technology says for [shape].
 String shapeLabel(PlanShape shape, PlanData data) {
@@ -167,7 +210,14 @@ String shapeKind(PlanShape shape) => switch (shape) {
 
 String symbolName(SymbolKind kind) => '${kind.id[0].toUpperCase()}${kind.id.substring(1)}';
 
-String toolName(PlanTool tool) => '${tool.name[0].toUpperCase()}${tool.name.substring(1)}';
+/// What [tool] is called; [symbol] is what the Symbol tool places.
+String toolName(PlanTool tool, SymbolKind symbol) => switch (tool) {
+  PlanTool.room => 'Room name',
+  PlanTool.symbol => symbolToPlace(symbol),
+  _ => '${tool.name[0].toUpperCase()}${tool.name.substring(1)}',
+};
+
+String symbolToPlace(SymbolKind kind) => 'Symbol: ${symbolName(kind)}';
 
 String _items(int count) => _count(count, 'item');
 

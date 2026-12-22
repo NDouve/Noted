@@ -74,7 +74,8 @@ KeyEventResult planKeyBeside(
       final tool = planToolKeys[key];
       if (tool == null || shift) return KeyEventResult.ignored;
       if (!isRepeat) plan.setTool(tool);
-      toDrawing();
+      // Something refused in a field has the keyboard then.
+      if (plan.text == null) toDrawing();
   }
   return KeyEventResult.handled;
 }

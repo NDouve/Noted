@@ -110,6 +110,7 @@ class PlanDetailField extends StatefulWidget {
     required this.onLeave,
     String item = '',
     this.asksFocus = false,
+    this.unit,
   }) : super(key: ValueKey(('plan-field', name, item)));
 
   final ActivePlan plan;
@@ -124,6 +125,10 @@ class PlanDetailField extends StatefulWidget {
 
   /// It takes the keyboard when the plan asks for the scale.
   final bool asksFocus;
+
+  /// The unit that is taken for the typed text, for a field that is empty until
+  /// then; empty when there is none.
+  final String Function(String typed)? unit;
 
   @override
   State<PlanDetailField> createState() => _PlanDetailFieldState();
@@ -158,6 +163,7 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
       ..removeListener(_onFocus)
       ..dispose();
     final plan = _plan, entry = _entry, text = _text;
+    plan.panelFocusChanged(this, hasFocus: false);
     if (entry != null && identical(plan.text, entry)) {
       // Nothing can change while the tree is built, and the text is read once
       // more.
@@ -189,7 +195,18 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
       ? TextSelection(baseOffset: 0, extentOffset: text.length)
       : TextSelection.collapsed(offset: text.length);
 
+  // The way to go on was barred by what is typed here: it is shown with why.
+  void _recall() {
+    _focus.requestFocus();
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (mounted) Scrollable.ensureVisible(context, alignment: 0.5);
+      })
+      ..scheduleFrame();
+  }
+
   void _onFocus() {
+    _plan.panelFocusChanged(this, hasFocus: _focus.hasFocus);
     if (_focus.hasFocus) {
       if (_entry == null) _text.selection = _all(_text.text);
       return;
@@ -201,8 +218,10 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
   }
 
   void _onChanged(String text) {
-    _entry = _plan.typeInPanel(widget.target, _text);
+    _entry = _plan.typeInPanel(widget.target, _text, onRecall: _recall);
     if (_entry == null) _follow();
+    // The unit goes when one is typed.
+    if (widget.unit != null) setState(() {});
   }
 
   void _onDone() {
@@ -225,13 +244,9 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
 
   @override
   Widget build(BuildContext context) {
-    final metrics = NotedMetrics.of(context), colors = NotedColors.of(context);
-    final scheme = Theme.of(context).colorScheme, style = NotedTypography.of(context).body;
+    final metrics = NotedMetrics.of(context), style = NotedTypography.of(context).body;
     final problem = _entry?.problem;
-    OutlineInputBorder border(Color color, [double width = 1]) => OutlineInputBorder(
-      borderRadius: metrics.borderMd,
-      borderSide: BorderSide(color: color, width: width),
-    );
+    final unit = widget.unit?.call(_text.text) ?? '';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -251,14 +266,18 @@ class _PlanDetailFieldState extends State<PlanDetailField> {
                 inputFormatters: const [PlanOneLine()],
                 textInputAction: TextInputAction.done,
                 style: style,
-                decoration: InputDecoration(
-                  isDense: true,
-                  contentPadding: EdgeInsets.symmetric(
-                    horizontal: metrics.space2,
-                    vertical: (metrics.controlSize - style.fontSize! * style.height!) / 2,
-                  ),
-                  enabledBorder: border(problem == null ? colors.outlineControl : scheme.error),
-                  focusedBorder: border(problem == null ? scheme.primary : scheme.error, 2),
+                decoration: planFieldDecoration(context, isProblem: problem != null).copyWith(
+                  // Unlike a suffix text it shows in an empty field too.
+                  suffixIcon: unit.isEmpty
+                      ? null
+                      : Padding(
+                          padding: EdgeInsetsDirectional.only(end: metrics.space2),
+                          child: Text(
+                            unit,
+                            style: style.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+                          ),
+                        ),
+                  suffixIconConstraints: const BoxConstraints(),
                 ),
                 // A press on the plan ends it when it is no pinch.
                 onTapOutside: (_) {},

@@ -98,6 +98,73 @@ void main() {
       }
     });
 
+    testWidgets('stays when the window gets narrow while a field of it is in use', (t) async {
+      Future<void> resize(PlanWorld w, double width) async {
+        t.view.physicalSize = Size(width, 800);
+        await w.settle();
+      }
+
+      bool hasKeyboard() => t.widget<TextField>(find.byKey(planFieldKey('length'))).focusNode!.hasPrimaryFocus;
+
+      for (final typed in [null, '7']) {
+        final w = await _open(t, select: ['s']);
+        await t.tap(find.byKey(planFieldKey('length')));
+        await w.settle();
+        if (typed != null) {
+          await t.enterText(find.byKey(planFieldKey('length')), typed);
+          await w.settle();
+        }
+        final text = _shown(w, 'length');
+        for (final width in [600.0, 1200.0, 600.0]) {
+          await resize(w, width);
+          expect((_shown(w, 'length'), hasKeyboard()), (text, true), reason: '$typed $width');
+          final panel = t.getRect(find.byKey(planDetailsKey));
+          final field = t.getRect(find.byKey(planFieldKey('length')));
+          expect(panel.contains(field.center), isTrue);
+        }
+        await _enter(w);
+        expect((w.saved['s']! as PlanWall).length, typed == null ? 4 : closeTo(7, 1e-9));
+        await t.pumpWidget(const SizedBox());
+      }
+
+      // Nothing is in use: it goes, as it does on a window that opens narrow.
+      final w = await _open(t, select: ['s']);
+      await resize(w, 600);
+      expect(find.byKey(planDetailsKey), findsNothing);
+      await resize(w, 1200);
+      expect(find.byKey(planDetailsKey), findsOneWidget);
+    });
+
+    testWidgets('goes back to a refused field when another tab or tool is pressed', (t) async {
+      final said = announced(t);
+      final w = await _open(t, window: const Size(390, 800), touch: true, data: _named, select: ['s']);
+      w.plan.showsDetails = true;
+      await w.settle();
+      t.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await w.settle();
+      for (final press in [
+        () => t.tap(find.byKey(planDetailsTabKey(PlanDetailsTab.items))),
+        () async => w.plan.setTool(PlanTool.wall),
+      ]) {
+        await _type(w, 'length', 'abc');
+        FocusManager.instance.primaryFocus!.unfocus();
+        await w.settle();
+        said.clear();
+        await press();
+        await w.settle();
+        final problem = w.plan.text!.problem!;
+        expect((w.plan.detailsTab, w.plan.tool), (PlanDetailsTab.selection, PlanTool.select));
+        expect(t.widget<TextField>(find.byKey(planFieldKey('length'))).focusNode!.hasPrimaryFocus, isTrue);
+        expect(said.where((text) => text == problem), hasLength(1));
+        final message = t.getRect(find.text(problem)), panel = t.getRect(find.byKey(planDetailsKey));
+        expect(message.top >= panel.top && message.bottom <= panel.bottom, isTrue, reason: '$message in $panel');
+        await w.key(LogicalKeyboardKey.escape);
+      }
+      await t.tap(find.byKey(planDetailsTabKey(PlanDetailsTab.items)));
+      await w.settle();
+      expect(w.plan.detailsTab, PlanDetailsTab.items);
+    });
+
     testWidgets('is a sheet on a phone that covers nothing, with the keyboard up too', (t) async {
       final w = await _open(t, window: const Size(390, 800), touch: true);
       w.plan
@@ -220,7 +287,11 @@ void main() {
 
     testWidgets('that is entered and left writes nothing', (t) async {
       // More exact than the fields show.
-      final w = await _open(t, data: planOf(walls: [wall('a', 0.1234, 0.1234, 4.1239, 1.4321)]), select: ['a']);
+      final w = await _open(
+        t,
+        data: planOf(walls: [wall('a', 0.1234, 0.1234, 4.1239, 1.4321)]),
+        select: ['a'],
+      );
       for (final field in ['length', 'angle', 'x', 'y']) {
         await t.tap(find.byKey(planFieldKey(field)));
         await w.settle();
@@ -260,17 +331,7 @@ void main() {
     });
 
     testWidgets('keeps what is invalid and says why, once', (t) async {
-      final said = <String>[];
-      t.binding.defaultBinaryMessenger.setMockDecodedMessageHandler<Object?>(SystemChannels.accessibility, (
-        message,
-      ) async {
-        if (message case {'type': 'announce', 'data': {'message': final String text}}) said.add(text);
-        return null;
-      });
-      addTearDown(
-        () =>
-            t.binding.defaultBinaryMessenger.setMockDecodedMessageHandler<Object?>(SystemChannels.accessibility, null),
-      );
+      final said = announced(t);
       final w = await _open(t, select: ['s']);
       for (final (field, text) in [('length', 'long'), ('angle', 'steep'), ('x', 'left')]) {
         said.clear();
@@ -285,6 +346,63 @@ void main() {
         expect(find.text(problem), findsNothing);
       }
       expect(w.c.canUndo, isFalse);
+    });
+
+    testWidgets('says to use a point for a comma, in the panel and over the drawing', (t) async {
+      final w = await _open(t, select: ['s']);
+      for (final field in ['length', 'angle', 'x']) {
+        await _type(w, field, '9,5');
+        await _enter(w);
+        expect((_shown(w, field), w.plan.text!.problem), ('9,5', 'Use a point for decimals, such as 9.5.'));
+        await w.key(LogicalKeyboardKey.escape);
+      }
+      w.plan.editSelection();
+      await w.settle();
+      await t.enterText(find.byKey(planTextKey), '9,5');
+      await _enter(w);
+      expect(w.plan.notice?.text, 'Use a point for decimals, such as 9.5.');
+      expect(w.c.canUndo, isFalse);
+    });
+
+    testWidgets('looks the same over the drawing with the keyboard in it', (t) async {
+      final w = await _open(t, data: _named, select: ['r']);
+      InputDecoration of(Key key) => t.widget<TextField>(find.byKey(key)).decoration!;
+      final panel = of(planFieldKey('name'));
+      w.plan.editSelection();
+      await w.settle();
+      final over = of(planTextKey);
+      expect((over.focusedBorder, over.enabledBorder), (panel.focusedBorder, panel.enabledBorder));
+      final ring = over.focusedBorder!.borderSide;
+      expect((ring.width, ring.color), (2, Theme.of(t.element(w.surface)).colorScheme.primary));
+    });
+
+    testWidgets('that moves or turns shows its unit until one is typed', (t) async {
+      for (final (more, unit) in [
+        (const <String, Object?>{}, null),
+        (const {'scaled': true}, 'm'),
+        (const {'scaled': true, 'units': 'imperial'}, 'ft'),
+      ]) {
+        final w = await _open(
+          t,
+          data: planOf(walls: rectangle(0, 0, 4, 3), more: more),
+          select: ['s', 'e'],
+        );
+        Finder shows(String field, String unit) =>
+            find.descendant(of: find.byKey(planFieldKey(field)), matching: find.text(unit));
+        for (final field in ['right', 'up']) {
+          for (final other in ['m', 'ft']) {
+            expect(shows(field, other), other == unit ? findsOneWidget : findsNothing, reason: '$field $unit');
+          }
+        }
+        expect(shows('turn', '°'), findsOneWidget);
+        if (unit != null) {
+          await _type(w, 'right', '20');
+          expect(shows('right', unit), findsOneWidget);
+          await _type(w, 'right', '20 cm');
+          expect(shows('right', unit), findsNothing);
+        }
+        await t.pumpWidget(const SizedBox());
+      }
     });
 
     testWidgets('of a wall sets its angle and its start', (t) async {
@@ -527,6 +645,8 @@ void main() {
       final w = await _open(t);
       await t.tap(find.byKey(planDetailsTabKey(PlanDetailsTab.plan)));
       await w.settle();
+      expect(find.text('Units'), findsOneWidget);
+      expect(find.text('Use 1 unit = 1 m'), findsOneWidget);
       await t.tap(find.text('Imperial'));
       await w.settle();
       expect(w.saved.units, PlanUnits.imperial);

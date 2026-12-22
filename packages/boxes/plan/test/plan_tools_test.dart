@@ -10,10 +10,24 @@ import 'package:noted_box_plan/src/ui/plan_controls.dart';
 import 'package:noted_box_plan/src/ui/plan_detail_controls.dart';
 import 'package:noted_box_plan/src/ui/plan_keys.dart';
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
 
 import 'plan_rig.dart' show furnished;
 import 'plan_test_support.dart';
 import 'plan_ui_support.dart';
+
+final class _Host implements CommandHost {
+  const _Host(this.controller);
+
+  @override
+  final CanvasController controller;
+
+  @override
+  Offset? get viewCentre => null;
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 Future<PlanWorld> _open(WidgetTester t, {PlanData? data, bool details = false, bool enter = true}) async {
   final w = PlanWorld(t, data ?? furnished, details: details);
@@ -64,6 +78,46 @@ void main() {
     );
     w.c.readOnly = true;
     expect(_commands(w)[PlanCommandIds.insert]!.enabled, isFalse);
+  });
+
+  testWidgets('no command but Insert is on for another page, or on a read-only one', (t) async {
+    final w = await _open(t);
+    w.plan.select(['s']);
+    final page = NotedPage.create(PageMeta.create(id: 'q', title: '', order: 1));
+    final other = CanvasController(page, w.c.modules);
+    addTearDown(other.dispose);
+    Iterable<String> on(CanvasController canvas) => [
+      for (final command in w.module.commands(_Host(canvas)))
+        if (command.enabled) command.id,
+    ];
+    expect(on(w.c).length, greaterThan(20));
+    expect(on(other), [PlanCommandIds.insert]);
+    for (final command in w.module.commands(_Host(other)).skip(1)) {
+      command.run();
+    }
+    expect((w.plan.tool, w.c.canUndo), (PlanTool.select, false));
+    // At once, before the view has ended the edit.
+    w.c.readOnly = true;
+    expect(w.module.active.plan, isNotNull);
+    expect(on(w.c), isEmpty);
+  });
+
+  testWidgets('one Symbol button has the kinds under it', (t) async {
+    final w = await _open(t);
+    final bar = planTools.expand((group) => group).where((id) => id.startsWith('noted.plan.symbol'));
+    expect(bar, [PlanCommandIds.tool(PlanTool.symbol)]);
+    final button = find.byKey(ValueKey(bar.single));
+    Color? color() => t.widget<Icon>(find.descendant(of: button, matching: find.byType(Icon))).color;
+    expect(color(), isNull);
+    await t.tap(button);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Symbol: Bed'));
+    await t.pumpAndSettle();
+    expect((w.plan.tool, w.plan.symbolKind), (PlanTool.symbol, SymbolKind.bed));
+    expect(color(), Theme.of(t.element(w.surface)).colorScheme.primary);
+    expect(w.hasFocus, isTrue);
+    await w.click(w.place(const PlanPoint(3, 3)));
+    expect(w.saved.symbols.last.kind, SymbolKind.bed);
   });
 
   testWidgets('the toolbars name exactly the commands there are', (t) async {
@@ -254,7 +308,10 @@ void main() {
       for (final tool in PlanTool.values.reversed) {
         await t.tap(find.byKey(const ValueKey('toolbar-more')));
         await t.pumpAndSettle();
-        final label = _commands(w)[PlanCommandIds.tool(tool)]!.label;
+        // The kinds stand for the Symbol tool there.
+        final label = tool == PlanTool.symbol
+            ? _commands(w)[PlanCommandIds.symbolOf(SymbolKind.sink)]!.label
+            : _commands(w)[PlanCommandIds.tool(tool)]!.label;
         if (find.text(label).evaluate().isEmpty) {
           // It is in the bar, not in the menu.
           await t.tapAt(const Offset(5, 790));

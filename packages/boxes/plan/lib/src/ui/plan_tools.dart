@@ -24,8 +24,7 @@ abstract final class PlanCommandIds {
 
   static String tool(PlanTool tool) => '$_prefix.${tool.name}';
 
-  /// The menu of the symbols, and one of them.
-  static const String symbols = '$_prefix.symbols';
+  /// One of the Symbol tool's menu.
   static String symbolOf(SymbolKind kind) => '$_prefix.symbol.${kind.id}';
 
   static const String details = '$_prefix.details';
@@ -66,7 +65,7 @@ const Map<PlanTool, (String, IconData)> _tools = {
   PlanTool.door: ('Door', Icons.sensor_door_outlined),
   PlanTool.window: ('Window', Icons.window_outlined),
   PlanTool.room: ('Room name', Icons.label_outline_rounded),
-  PlanTool.symbol: ('Symbol', Icons.chair_outlined),
+  PlanTool.symbol: ('Symbol', Icons.category_outlined),
   PlanTool.measure: ('Measure', Icons.straighten_rounded),
   PlanTool.pan: ('Pan the plan', Icons.back_hand_outlined),
   PlanTool.zoom: ('Zoom the plan', Icons.loupe_rounded),
@@ -98,7 +97,9 @@ List<Command> planCommands(PlanModule module, CommandHost host) {
     bool repeats = true,
     List<SingleActivator> more = const [],
     List<String> menu = const [],
+    Widget Function(BuildContext context, bool checked)? iconBuilder,
   }) => Command(
+    iconBuilder: iconBuilder,
     id: id,
     label: label,
     icon: icon,
@@ -146,18 +147,23 @@ List<Command> planCommands(PlanModule module, CommandHost host) {
         (plan) => plan.setTool(tool),
         checked: (plan) => plan.tool == tool,
         key: toolKeys[tool],
+        menu: [
+          if (tool == PlanTool.symbol)
+            for (final kind in SymbolKind.values) PlanCommandIds.symbolOf(kind),
+        ],
+        // The button of a menu isn't marked as in use by the toolbar.
+        iconBuilder: tool == PlanTool.symbol
+            ? (context, _) => Icon(
+                icon,
+                color: target()?.tool == tool ? Theme.of(context).colorScheme.primary : null,
+              )
+            : null,
       ),
-    command(
-      PlanCommandIds.symbols,
-      'Symbol to place',
-      Icons.category_outlined,
-      (_) {},
-      menu: [for (final kind in SymbolKind.values) PlanCommandIds.symbolOf(kind)],
-    ),
     for (final kind in SymbolKind.values)
       command(
         PlanCommandIds.symbolOf(kind),
-        symbolName(kind),
+        // In the More menu of a phone they are among other commands.
+        symbolToPlace(kind),
         Icons.category_outlined,
         (plan) => plan.setSymbol(kind),
         checked: (plan) => plan.tool == PlanTool.symbol && plan.symbolKind == kind,
@@ -336,7 +342,7 @@ List<Command> planCommands(PlanModule module, CommandHost host) {
       ),
     command(
       PlanCommandIds.acceptScale,
-      'Take lengths as real',
+      'Use 1 unit = 1 m or ft',
       Icons.square_foot_rounded,
       (plan) => plan.acceptScale(),
       when: (plan) => !plan.data.scaled,

@@ -142,6 +142,17 @@ final class PlanWorld {
   );
 }
 
+/// What assistive technology is told from now on.
+List<String> announced(WidgetTester t) {
+  final said = <String>[], messenger = t.binding.defaultBinaryMessenger;
+  messenger.setMockDecodedMessageHandler<Object?>(SystemChannels.accessibility, (message) async {
+    if (message case {'type': 'announce', 'data': {'message': final String text}}) said.add(text);
+    return null;
+  });
+  addTearDown(() => messenger.setMockDecodedMessageHandler<Object?>(SystemChannels.accessibility, null));
+  return said;
+}
+
 /// Shows [data] in the module's view without a page, as an export and a
 /// preview do.
 Future<PlanBoxViewState> pumpView(

@@ -11,6 +11,7 @@ import 'plan_detail_controls.dart';
 import 'plan_details_state.dart';
 import 'plan_item_list.dart';
 import 'plan_numbers.dart';
+import 'plan_overlay.dart' show typedLengthUnit;
 import 'plan_summary.dart';
 
 /// The key of the details panel, beside the drawing or below it.
@@ -125,7 +126,9 @@ class PlanDetailsPanel extends StatelessWidget {
     PlanTextTarget target, {
     String item = '',
     bool asksFocus = false,
+    String Function(String typed)? unit,
   }) => PlanDetailField(
+    unit: unit,
     plan: plan,
     name: name,
     label: label,
@@ -241,6 +244,8 @@ class PlanDetailsPanel extends StatelessWidget {
     ),
   ];
 
+  String _lengthUnit(String typed) => typedLengthUnit(typed, plan.data);
+
   // What the selected items have alike; a value that differs is said to.
   List<Widget> _several() {
     final data = plan.data, marks = plan.selection;
@@ -266,9 +271,14 @@ class PlanDetailsPanel extends StatelessWidget {
       PlanDetailText([for (final MapEntry(:key, :value) in kinds.entries) '$value × $key'].join(', ')),
       for (final MapEntry(:key, :value) in (shared ?? const {}).entries) PlanDetailValue(key, value),
       if (items.isNotEmpty && marks.places.isEmpty) ...[
-        _field('right', 'Move right', const SelectionNumber(PlanChange.right)),
-        _field('up', 'Move up', const SelectionNumber(PlanChange.up)),
-        _field('turn', 'Turn left by', const SelectionNumber(PlanChange.turn)),
+        _field('right', 'Move right', const SelectionNumber(PlanChange.right), unit: _lengthUnit),
+        _field('up', 'Move up', const SelectionNumber(PlanChange.up), unit: _lengthUnit),
+        _field(
+          'turn',
+          'Turn left by',
+          const SelectionNumber(PlanChange.turn),
+          unit: (typed) => typed.contains('°') ? '' : '°',
+        ),
       ],
     ];
   }
@@ -300,7 +310,7 @@ class PlanDetailsPanel extends StatelessWidget {
   List<Widget> _plan() {
     final data = plan.data, labels = data.labels;
     return [
-      const PlanDetailHeading('Units'),
+
       PlanDetailChoice<PlanUnits>(
         label: 'Units',
         value: data.units,
@@ -323,7 +333,7 @@ class PlanDetailsPanel extends StatelessWidget {
       if (!data.scaled) ...[
         const PlanDetailText('Unscaled: the lengths have no unit yet.'),
         PlanDetailButton(
-          text: 'Take 1 as 1 ${data.units == PlanUnits.metric ? 'm' : 'ft'}',
+          text: 'Use 1 unit = 1 ${data.units == PlanUnits.metric ? 'm' : 'ft'}',
           onPressed: plan.acceptScale,
         ),
       ],

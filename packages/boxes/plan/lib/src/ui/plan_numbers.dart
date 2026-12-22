@@ -48,6 +48,10 @@ String placeLabel(double meters, PlanLabels labels) => meters < 0 && labels.leng
     ? '-${labels.length(-meters)}'
     : labels.length(meters.abs());
 
+/// Why a number with a comma wasn't taken: it may be a decimal or a thousands
+/// separator.
+const String commaMessage = 'Use a point for decimals, such as 9.5.';
+
 /// Why a typed place wasn't taken.
 const String placeMessage = 'Type a distance, such as 2.5 m, 0 or -1.2 m.';
 

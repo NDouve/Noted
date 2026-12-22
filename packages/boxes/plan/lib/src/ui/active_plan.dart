@@ -97,6 +97,7 @@ final class ScaleLength extends PlanTextTarget {
 final class PlanTextEntry {
   PlanTextEntry._(this.target, this.start)
     : isInPanel = false,
+      _recall = null,
       controller = TextEditingController.fromValue(
         TextEditingValue(
           text: start,
@@ -105,9 +106,10 @@ final class PlanTextEntry {
       );
 
   // The panel's field has its controller for longer than this entry.
-  PlanTextEntry._inPanel(this.target, this.start, this.controller) : isInPanel = true;
+  PlanTextEntry._inPanel(this.target, this.start, this.controller, this._recall) : isInPanel = true;
 
   final bool isInPanel;
+  final VoidCallback? _recall;
 
   /// Why the panel's field wasn't written, until the next character. The one
   /// over the drawing has a notice instead.
@@ -418,7 +420,14 @@ final class ActivePlan extends ChangeNotifier {
   // Ends what is open before something else is done.
   bool _ready() {
     input.settle();
-    return commitText();
+    return _commitOrRecall();
+  }
+
+  // What is refused holds up what the user asked for, so it is shown again.
+  bool _commitOrRecall() {
+    if (commitText()) return true;
+    _text?._recall?.call();
+    return false;
   }
 
   /// Whether the plan takes edits of [layer]; else says why, with a way to
@@ -491,10 +500,13 @@ final class ActivePlan extends ChangeNotifier {
     input.reset();
     _doomed = null;
     if (tool != PlanTool.select) _selection = const PlanMarks();
-    if (tool != _tool) announce('${toolName(tool)} tool');
+    if (tool != _tool) announce(tool == PlanTool.symbol ? toolName(tool, _symbolKind) : '${toolName(tool, _symbolKind)} tool');
     _tool = tool;
     _tell();
   }
+
+  /// What the status line calls the tool; null for Select.
+  String? get toolInUse => _tool == PlanTool.select ? null : toolName(_tool, _symbolKind);
 
   /// The symbol the Symbol tool places.
   SymbolKind get symbolKind => _symbolKind;
@@ -503,6 +515,7 @@ final class ActivePlan extends ChangeNotifier {
 
   /// Picks the Symbol tool, for [kind].
   void setSymbol(SymbolKind kind) {
+    if (_tool == PlanTool.symbol && kind != _symbolKind) announce(symbolToPlace(kind));
     _symbolKind = kind;
     _symbolAngle = 0;
     _symbolMirrored = false;
@@ -596,12 +609,8 @@ final class ActivePlan extends ChangeNotifier {
   bool pick({String? id, PlanPlace? place, bool toggles = false}) {
     if (!_ready()) return false;
     final item = place == null ? data[id!] : data.itemsOf(place.list).elementAtOrNull(place.index);
-    final layer = switch (item) {
-      null => null,
-      UsableItem(:final layer) => layer,
-      UnusableItem(:final layer) => layer ?? (place!.list == PlanList.symbols ? null : PlanLayer.structure),
-    };
     if (item == null) return false;
+    final layer = layerOf(item, place?.list ?? PlanList.symbols);
     if (layer != null && !_isOpen(layer)) {
       _sayClosed(layer);
       return false;
@@ -830,7 +839,7 @@ final class ActivePlan extends ChangeNotifier {
 
   /// Sets a wall's length from a typed one: its `a` stays.
   bool setWallLength(String id, String length) {
-    if (!commitText()) return false;
+    if (!_commitOrRecall()) return false;
     return _setWallLength(id, length) is PlanChanged;
   }
 
@@ -1015,16 +1024,32 @@ final class ActivePlan extends ChangeNotifier {
   final PlanDetails _details;
   bool _isWide = false;
 
+  // It was in use when its room beside the drawing went.
+  bool _staysOpen = false;
+  Object? _panelFocus;
+
   /// Whether the details panel has room beside the drawing.
   set isWide(bool value) {
     if (value == _isWide) return;
     _isWide = value;
+    _staysOpen = !value && (_panelFocus != null || (_text?.isInPanel ?? false));
     _tell();
   }
 
+  /// Tells whether [field], one of the panel's, has the keyboard.
+  void panelFocusChanged(Object field, {required bool hasFocus}) {
+    if (hasFocus) {
+      _panelFocus = field;
+    } else if (identical(field, _panelFocus)) {
+      // The next field may have said so before this one.
+      _panelFocus = null;
+    }
+  }
+
   /// Whether the details panel shows. Until the user says, it does where it has
-  /// room beside the drawing.
-  bool get showsDetails => _details.isOpen ?? _isWide;
+  /// room beside the drawing, and stays if a window gets narrow while a field of
+  /// it is in use.
+  bool get showsDetails => _details.isOpen ?? (_isWide || _staysOpen);
   set showsDetails(bool value) {
     if (value == showsDetails) return;
     if (!value) endPanelText();
@@ -1034,9 +1059,10 @@ final class ActivePlan extends ChangeNotifier {
 
   PlanDetailsTab get detailsTab => _details.tab;
 
-  /// Goes to [tab], unless what is typed in this one is refused.
+  /// Goes to [tab], unless what is typed in this one is refused: the keyboard
+  /// goes back to that.
   void showDetailsTab(PlanDetailsTab tab) {
-    if (tab == _details.tab || ((_text?.isInPanel ?? false) && !commitText())) return;
+    if (tab == _details.tab || ((_text?.isInPanel ?? false) && !_commitOrRecall())) return;
     _details.tab = tab;
     _tell();
   }
@@ -1146,8 +1172,8 @@ final class ActivePlan extends ChangeNotifier {
 
   /// The user typed in the panel's field for [target]. It is the open field from
   /// then on, until it is written or left; null when it can't be, because of
-  /// another one that was refused.
-  PlanTextEntry? typeInPanel(PlanTextTarget target, TextEditingController controller) {
+  /// another one that was refused. [onRecall] brings the user back to it.
+  PlanTextEntry? typeInPanel(PlanTextTarget target, TextEditingController controller, {VoidCallback? onRecall}) {
     if (_isDisposed) return null;
     final open = _text;
     if (open != null && identical(open.controller, controller)) {
@@ -1160,7 +1186,7 @@ final class ActivePlan extends ChangeNotifier {
       // The user went on to this one.
       dropText();
     }
-    _opened(PlanTextEntry._inPanel(target, textOf(target), controller));
+    _opened(PlanTextEntry._inPanel(target, textOf(target), controller, onRecall));
     return _text;
   }
 
@@ -1202,14 +1228,21 @@ final class ActivePlan extends ChangeNotifier {
       dropText();
       return true;
     }
-    if (_isPlace(entry.target) && parsePlace(typed, data.units) == null) {
+    final why = !entry.isNumber
+        ? null
+        : typed.contains(',')
+        ? commaMessage
+        : _isPlace(entry.target) && parsePlace(typed, data.units) == null
+        ? placeMessage
+        : null;
+    if (why != null) {
       _notice = null;
-      if (isForced) {
-        dropText();
-        refuse(placeMessage);
+      if (isForced) dropText();
+      if (isForced || !entry.isInPanel) {
+        refuse(why);
       } else {
-        entry._problem = placeMessage;
-        announce(placeMessage);
+        entry._problem = why;
+        announce(why);
         _tell();
       }
       return _text == null;

@@ -514,7 +514,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
   }
 
   String? _nothing({required bool hasStatus}) {
-    if (!isPlanEmpty(_scene.data)) return 'Nothing in this plan can be shown';
+    if (!isPlanEmpty(_scene.data)) return whyNothingShows(_scene.data);
     if (_plan case final plan?) {
       if (plan.tool != PlanTool.select) return null;
       return 'Pick the Wall tool, then ${NotedMetrics.of(context).touch ? 'tap' : 'click'} where a wall starts.';
@@ -594,6 +594,7 @@ class PlanBoxViewState extends State<PlanBoxView> {
       _scene.data,
       showsAreas: frame.shapes.any((shape) => shape is RoomShape && shape.face?.area != null),
       hiddenLabels: frame.hiddenLabels,
+      tool: _plan?.toolInUse,
     );
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -654,13 +655,13 @@ class PlanBoxViewState extends State<PlanBoxView> {
           if (i > 0) const TextSpan(text: ' · '),
           TextSpan(
             text: part.text,
-            style: part.isProblem ? TextStyle(color: look.error) : null,
+            style: part.kind.isProblem ? TextStyle(color: look.error) : null,
           ),
         ],
       ],
     );
     final sign = look.scaler.scale(look.small.fontSize!) + 4;
-    bool dropsProblem(List<PlanStatus> shown) => parts.any((part) => part.isProblem && !shown.contains(part));
+    bool dropsProblem(List<PlanStatus> shown) => parts.any((part) => part.kind.isProblem && !shown.contains(part));
     final shown = partsThatFit(parts, (shown) {
       final painter = TextPainter(text: line(shown), textDirection: TextDirection.ltr, textScaler: look.scaler)
         ..layout();

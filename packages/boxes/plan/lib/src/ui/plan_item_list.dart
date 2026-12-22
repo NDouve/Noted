@@ -151,10 +151,7 @@ class _PlanItemListState extends State<PlanItemList> {
 
   _Entry _entry(PlanPlace place) {
     final data = _plan.data, item = data.itemsOf(place.list)[place.index];
-    final layer = switch (item) {
-      UsableItem(:final layer) => layer,
-      UnusableItem(:final layer) => layer ?? (place.list == PlanList.symbols ? null : PlanLayer.structure),
-    };
+    final layer = layerOf(item, place.list);
     final state = layer == null ? null : data.layer(layer);
     return _Entry(
       title: itemTitle(item, data),

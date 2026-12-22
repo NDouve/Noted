@@ -54,7 +54,8 @@ class PlanTextField extends StatelessWidget {
   Widget build(BuildContext context) {
     final metrics = NotedMetrics.of(context), size = frame.viewport.size, look = frame.look;
     final width = math.min(_width, math.max(0.0, size.width - 16)), at = frame.viewport.toScreen(_place);
-    final height = math.max(metrics.controlSize, look.scaler.scale(look.small.fontSize!) * 1.5 + 2 * metrics.space2);
+    final body = NotedTypography.of(context).body;
+    final height = math.max(metrics.controlSize, look.scaler.scale(body.fontSize!) * body.height! + 2 * metrics.space2);
     return Positioned(
       left: (at.dx - width / 2).clamp(8.0, math.max(8.0, size.width - width - 8)),
       top: (at.dy - height / 2).clamp(8.0, math.max(8.0, size.height - height - 8)),
@@ -63,22 +64,17 @@ class PlanTextField extends StatelessWidget {
         canRequestFocus: false,
         skipTraversal: true,
         onKeyEvent: _onKey,
-        child: PlanPopover(
+        child: _Floating(
+          radius: metrics.borderMd,
           child: TextField(
             key: planTextKey,
             controller: entry.controller,
             focusNode: focus,
             inputFormatters: const [PlanOneLine()],
             textInputAction: TextInputAction.done,
-            style: look.small,
-            decoration: InputDecoration(
-              isDense: true,
+            style: NotedTypography.of(context).body,
+            decoration: planFieldDecoration(context).copyWith(
               hintText: entry.label,
-              contentPadding: EdgeInsets.all(metrics.space2),
-              // The popover has the outline.
-              border: InputBorder.none,
-              enabledBorder: InputBorder.none,
-              focusedBorder: InputBorder.none,
               // For assistive technology when a text hides the hint.
               semanticCounterText: '',
             ),
@@ -100,6 +96,43 @@ class PlanTextField extends StatelessWidget {
     if (event is KeyDownEvent) key == LogicalKeyboardKey.escape ? plan.escape() : plan.commitText();
     return KeyEventResult.handled;
   }
+}
+
+/// How a field of the plan looks, over the drawing and in the details panel.
+InputDecoration planFieldDecoration(BuildContext context, {bool isProblem = false}) {
+  final metrics = NotedMetrics.of(context), scheme = Theme.of(context).colorScheme;
+  final style = NotedTypography.of(context).body;
+  OutlineInputBorder border(Color color, [double width = 1]) => OutlineInputBorder(
+    borderRadius: metrics.borderMd,
+    borderSide: BorderSide(color: color, width: width),
+  );
+  return InputDecoration(
+    isDense: true,
+    contentPadding: EdgeInsets.symmetric(
+      horizontal: metrics.space2,
+      vertical: (metrics.controlSize - style.fontSize! * style.height!) / 2,
+    ),
+    enabledBorder: border(isProblem ? scheme.error : NotedColors.of(context).outlineControl),
+    focusedBorder: border(isProblem ? scheme.error : scheme.primary, 2),
+  );
+}
+
+/// A backplate for a field, which has its own outline.
+class _Floating extends StatelessWidget {
+  const _Floating({required this.radius, required this.child});
+
+  final BorderRadius radius;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.surface,
+      borderRadius: radius,
+      boxShadow: NotedMetrics.of(context).shadowPopover,
+    ),
+    child: Material(type: MaterialType.transparency, child: child),
+  );
 }
 
 /// Something that floats over the plan.

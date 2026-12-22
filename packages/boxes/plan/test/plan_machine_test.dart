@@ -165,8 +165,14 @@ void main() {
         ..hover(3, 1)
         ..type('2,5')
         ..key(LogicalKeyboardKey.enter);
-      expect(rig.plan.notice!.text, startsWith('Type a length'));
+      expect(rig.plan.notice!.text, 'Use a point for decimals, such as 9.5.');
       expect(rig.input.typed!.length, '2,5');
+      rig
+        ..key(LogicalKeyboardKey.backspace)
+        ..key(LogicalKeyboardKey.backspace)
+        ..type('..')
+        ..key(LogicalKeyboardKey.enter);
+      expect(rig.plan.notice!.text, startsWith('Type a length'));
       expect(rig.data.walls, isEmpty);
     });
 
