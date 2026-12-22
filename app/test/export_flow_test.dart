@@ -332,8 +332,26 @@ void main() {
 
     testWidgets('is not shown when the file wasn\'t saved', (t) async {
       final w = await withBox(t, _NoticeModule());
-      pickOverride = (name, format) async => '${out.path}/gone/$name';
-      expect(await export(t, w, 'n', 'xlsx'), isNot(contains('One sheet left out.')));
+      final ask = exportReplaceAsk;
+      addTearDown(() => exportReplaceAsk = ask);
+      var asked = 0;
+      exportReplaceAsk = (context, name) async {
+        asked++;
+        return false;
+      };
+      // The file is made, then the user keeps the one that is there.
+      pickOverride = (name, format) async => '${out.path}/taken.xlsx';
+      exported('taken.xlsx').writeAsStringSync('mine');
+      await startExport(t, w, 'n');
+      await chooseFormat(t, 'xlsx');
+      await until(t, () => asked == 1);
+      // The next export is the only one that says anything.
+      pickOverride = (name, format) async => '${out.path}/free.xlsx';
+      await startExport(t, w, 'n');
+      await chooseFormat(t, 'xlsx');
+      await until(t, () => notices.isNotEmpty);
+      expect(notices, ['Exported free.xlsx. One sheet left out.']);
+      expect(exported('taken.xlsx').readAsStringSync(), 'mine');
       await w.close(t);
     });
   });

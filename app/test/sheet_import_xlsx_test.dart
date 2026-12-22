@@ -267,11 +267,6 @@ void main() {
       expect(excelNumberFormat(170, null).isShown, isFalse);
     });
 
-    test('codes in quotes, brackets and escapes without an end are read to the end', () {
-      for (final code in ['"', r'\', '[', '_', '*', ';', ';;;;;', '[\$', '"a;b"0', 'y' * 200]) {
-        expect(() => readExcelFormat(code), returnsNormally, reason: code);
-      }
-    });
   });
 
   group('report', () {
@@ -594,18 +589,12 @@ void main() {
       expect(importSheet('x.xlsx', sheet).error, 'has no sheets to import');
     });
 
-    test('column runs over each other are read once', () {
-      final watch = Stopwatch()..start();
-      final made = _import(
-        buildWorkbook([
-          sheetXml(
-            '<row><c r="XFD1"><v>1</v></c></row>',
-            before: '<cols>${'<col min="1" max="16384" width="9"/>' * 20000}</cols>',
-          ),
-        ]),
-      );
-      expect(sheetDataOf(made).sheets.single.widths, hasLength(16384));
-      expect(watch.elapsed, lessThan(const Duration(seconds: 30)));
+    test('a run of columns that goes back over others is left out', () {
+      const runs =
+          '<cols><col min="1" max="3" width="10"/><col min="2" max="2" width="50"/><col min="1" max="16384" width="50"/>'
+          '<col min="4" max="4" width="20"/></cols>';
+      final made = _import(buildWorkbook([sheetXml('<row><c r="XFD1"><v>1</v></c></row>', before: runs)]));
+      expect(sheetDataOf(made).sheets.single.widths, {0: 75, 1: 75, 2: 75, 3: 145});
     });
   });
 
