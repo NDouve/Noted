@@ -401,6 +401,41 @@ void main() {
     expect(encoded(repaired.data), '{"v":1,"walls":[{"id":"s","a":[0,0],"b":[9,0]}]}');
   });
 
+  test('two items with a number JSON can\'t write are deleted one by one', () {
+    final huge = {
+      'id': 'x',
+      'a': [double.infinity, 0],
+      'b': [1, 1],
+    };
+    final data = codec.decode({
+      'v': 1,
+      'walls': [
+        huge,
+        wall('s', 0, 0, 9, 0),
+        {...huge, 'id': 'y'},
+      ],
+    }, 1);
+    expect(data.isWritable, isFalse);
+    expect(() => codec.encode(data), throwsA(isA<JsonUnsupportedObjectError>()), reason: 'nothing of it is written');
+
+    const first = (list: PlanList.walls, index: 0), last = (list: PlanList.walls, index: 1);
+    final one = edit(data).delete(const [], places: [first]) as PlanChanged;
+    expect(one.data.isWritable, isFalse);
+    expect(() => codec.encode(one.data), throwsA(isA<JsonUnsupportedObjectError>()));
+    // A usable item can go as well, and nothing else is let in.
+    expect(edit(data).delete(['s']), isA<PlanChanged>());
+    expect(edit(data).setUnits(PlanUnits.imperial), isA<PlanRefused>());
+
+    final both = edit(one.data).delete(const [], places: [last]) as PlanChanged;
+    expect(both.data.isWritable, isTrue);
+    const repaired = '{"v":1,"walls":[{"id":"s","a":[0,0],"b":[9,0]}]}';
+    expect(encoded(both.data), repaired);
+    // The repair can't be undone: there is nothing that could be saved.
+    final (undone, redo) = both.undo.applyTo(both.data);
+    expect(encoded(undone), repaired);
+    expect(encoded(redo.applyTo(undone).$1), repaired);
+  });
+
   test('the data can\'t be changed from outside', () {
     final json = full();
     final data = codec.decode(json, 1);

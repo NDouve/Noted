@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert' show JsonUnsupportedObjectError;
+
 import 'package:noted_core/noted_core.dart';
 
 import 'plan_data.dart';
@@ -35,8 +37,11 @@ final class PlanCodec extends BoxCodec<PlanData> {
   @override
   PlanData decode(Object? json, int storedVersion) => PlanData.read(json);
 
+  /// Throws a [JsonUnsupportedObjectError] for a plan that isn't
+  /// [PlanData.isWritable], so nothing of it is written.
   @override
-  Object? encode(PlanData data) => data.json;
+  Object? encode(PlanData data) =>
+      data.isWritable ? data.json : throw JsonUnsupportedObjectError(data.json, cause: 'A number JSON can\'t write.');
 
   @override
   String snapshotText(PlanData data) => planSnapshot(data);

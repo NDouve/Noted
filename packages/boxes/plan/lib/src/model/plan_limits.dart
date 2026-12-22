@@ -15,6 +15,9 @@ abstract final class PlanLimits {
   /// The most wall crossings and T-joints.
   static const int crossings = 4000;
 
+  /// The most problems. A stored plan can hold many more than it has items.
+  static const int problems = 4000;
+
   /// The most UTF-8 bytes of the box's encoded data.
   static const int encodedBytes = 1024 * 1024;
 
@@ -37,6 +40,15 @@ abstract final class PlanLimits {
     PlanList.symbols => symbols,
     PlanList.pins => pins,
   };
+
+  /// Why an edit that takes [list] over its cap is refused.
+  static PlanRefusalReason refusalOf(PlanList list) => switch (list) {
+    PlanList.walls => PlanRefusalReason.tooManyWalls,
+    PlanList.openings => PlanRefusalReason.tooManyOpenings,
+    PlanList.rooms => PlanRefusalReason.tooManyRooms,
+    PlanList.symbols => PlanRefusalReason.tooManySymbols,
+    PlanList.pins => PlanRefusalReason.tooManyPins,
+  };
 }
 
 /// `1,000`.
@@ -50,6 +62,7 @@ enum PlanRefusalReason {
   tooManySymbols,
   tooManyPins,
   tooManyCrossings,
+  tooManyProblems,
   tooLarge,
 
   /// The data holds a number JSON can't write.
@@ -71,6 +84,9 @@ enum PlanRefusalReason {
 
   /// Rounding would open a wall joint.
   jointLost,
+
+  /// A named room that moved as a whole would not be a closed room any more.
+  roomLost,
 
   openingOutsideWall,
   openingsOverlap,
@@ -110,6 +126,8 @@ String refusalMessage(PlanRefusalReason reason) => switch (reason) {
   PlanRefusalReason.tooManyPins => 'A plan holds ${groupedCount(PlanLimits.pins)} pins.',
   PlanRefusalReason.tooManyCrossings =>
     'A plan holds ${groupedCount(PlanLimits.crossings)} places where walls cross or meet along their length.',
+  PlanRefusalReason.tooManyProblems =>
+    'A plan is checked for up to ${groupedCount(PlanLimits.problems)} problems, such as walls on each other.',
   PlanRefusalReason.tooLarge => 'A plan holds ${PlanLimits.encodedBytes ~/ (1024 * 1024)} MB of data.',
   PlanRefusalReason.unwritable =>
     'This plan has a number that can\'t be saved. Delete the item that needs repair first.',
@@ -121,6 +139,7 @@ String refusalMessage(PlanRefusalReason reason) => switch (reason) {
   PlanRefusalReason.overlap => 'Two walls would lie on each other.',
   PlanRefusalReason.samePoint => 'Pick two different points.',
   PlanRefusalReason.jointLost => 'That would pull joined walls apart.',
+  PlanRefusalReason.roomLost => 'A named room wouldn\'t be closed there any more.',
   PlanRefusalReason.openingOutsideWall => 'The door or window doesn\'t fit on its wall.',
   PlanRefusalReason.openingsOverlap => 'Two doors or windows would overlap.',
   PlanRefusalReason.jointInOpening => 'Another wall would meet this one inside a door or window.',

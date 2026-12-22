@@ -2,7 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:convert' show JsonUnsupportedObjectError;
 import 'dart:math' as math;
 
 import 'package:noted_core/noted_core.dart' as core show newId;
@@ -16,7 +15,7 @@ import 'plan_geometry.dart';
 import 'plan_items.dart';
 import 'plan_joints.dart';
 import 'plan_limits.dart';
-import 'plan_snapshot.dart' show controlCharacters;
+import 'plan_snapshot.dart' show controlCharacters, roomName;
 import 'plan_units.dart';
 import 'plan_walls.dart';
 
@@ -46,12 +45,18 @@ final class PlanUnchanged extends PlanOutcome {
 
 /// Nothing was changed, because of a limit or a rule.
 final class PlanRefused extends PlanOutcome {
-  const PlanRefused(this.reason);
+  const PlanRefused(this.reason, {this.isUnchecked = false});
 
   final PlanRefusalReason reason;
 
+  /// Whether the plan is over the cap [reason] names, so it takes no edit of
+  /// this kind until something is deleted.
+  final bool isUnchecked;
+
   /// The notice for the user, naming the limit.
-  String get message => refusalMessage(reason);
+  String get message => isUnchecked
+      ? 'This plan is too large to check. ${refusalMessage(reason)} Delete items first.'
+      : refusalMessage(reason);
 }
 
 /// How a mirror flips a selection.
@@ -67,9 +72,10 @@ final class _Refusal implements Exception {
 /// The edits on one version of a plan. Each gives a whole change or none;
 /// [data] stays as it is.
 ///
-/// An edit builds its result, then compares it with [data]: it may not go
-/// further over a cap or have a problem [data] didn't have. Coordinates and
-/// lengths are in meters.
+/// An edit builds its result, then compares it with [data]: it may not go over
+/// a cap or have a problem [data] didn't have. A plan that is unchecked takes
+/// only what can't add a problem: [delete], [setLayer], [setUnits] and
+/// [setDisplay]. Coordinates and lengths are in meters.
 final class PlanCommands {
   const PlanCommands(this.data, {String Function()? newId}) : _newId = newId ?? core.newId;
 
@@ -171,7 +177,6 @@ final class PlanCommands {
   /// The face around [inside], when it can take a name. That it has another one
   /// is a problem [_finish] finds.
   PlanFace _nameableFace(PlanPoint inside) {
-    if (!_graph.findsRooms) throw const _Refusal(PlanRefusalReason.tooManyCrossings);
     final face = _graph.faceAt(inside);
     if (face == null) throw const _Refusal(PlanRefusalReason.notClosed);
     if (face.ambiguous) throw const _Refusal(PlanRefusalReason.ambiguousFace);
@@ -335,7 +340,7 @@ final class PlanCommands {
           PlanList.rooms: _mapItems<PlanRoom>(PlanList.rooms, (room) {
             if (data.analysis.faceOfRoom.containsKey(room.id)) {
               // A mirror turns the walls' order round.
-              return flip == null || !room.face.every(selected.containsKey)
+              return flip == null || !room.face.every(moved)
                   ? const {}
                   : {'face': leastRotation(room.face.reversed.toList())};
             }
@@ -358,6 +363,7 @@ final class PlanCommands {
           ),
         },
       ),
+      keeps: (room) => room.face.every(moved),
     );
   });
 
@@ -433,7 +439,10 @@ final class PlanCommands {
 
   /// Deletes the items with [ids], the openings of deleted walls with them,
   /// and the items this version can't use at [places].
-  PlanOutcome delete(Iterable<String> ids, {Iterable<PlanPlace> places = const []}) => _edit(() {
+  ///
+  /// When another item holds a number that can't be saved, the result isn't
+  /// `PlanData.isWritable`: it can't be saved until that one is gone too.
+  PlanOutcome delete(Iterable<String> ids, {Iterable<PlanPlace> places = const []}) => _edit(addsNothing: true, () {
     final selected = {for (final id in ids) id: _item(id)};
     // By identity: two of them can be equal.
     final unusable = Set<PlanItem>.identity();
@@ -480,13 +489,14 @@ final class PlanCommands {
           '${groupedCount(openings)} ${openings == 1 ? 'door or window was' : 'doors and windows were'} deleted with '
               'the walls.',
       ],
+      isDelete: true,
     );
   });
 
   // The plan
 
   /// Null leaves one as it is.
-  PlanOutcome setLayer(PlanLayer layer, {bool? visible, bool? locked}) => _edit(() {
+  PlanOutcome setLayer(PlanLayer layer, {bool? visible, bool? locked}) => _edit(addsNothing: true, () {
     final layers = data.json['layers'] as Map<String, Object?>? ?? const {};
     final old = layers[layer.name] ?? const <String, Object?>{};
     // Not one this version knows how to change.
@@ -502,10 +512,11 @@ final class PlanCommands {
     return _finish(_withKey('layers', changedJson(layers, {layer.name: next.isEmpty ? null : next})));
   });
 
-  PlanOutcome setUnits(PlanUnits units) => _edit(() => _finish(data.change(keys: {'units': units.name})));
+  PlanOutcome setUnits(PlanUnits units) =>
+      _edit(addsNothing: true, () => _finish(data.change(keys: {'units': units.name})));
 
   /// Null leaves one as it is.
-  PlanOutcome setDisplay({int? decimals, bool? feetInches}) => _edit(() {
+  PlanOutcome setDisplay({int? decimals, bool? feetInches}) => _edit(addsNothing: true, () {
     if (decimals != null && (decimals < 0 || decimals > PlanLimits.decimals)) {
       throw const _Refusal(PlanRefusalReason.invalidDecimals);
     }
@@ -633,7 +644,12 @@ final class PlanCommands {
 
   // The parts of an edit
 
-  static PlanOutcome _edit(PlanOutcome Function() edit) {
+  /// Runs [edit]. Only one that [addsNothing] to check runs on an unchecked
+  /// plan.
+  PlanOutcome _edit(PlanOutcome Function() edit, {bool addsNothing = false}) {
+    if (!addsNothing) {
+      if (data.analysis.overCap case final cap?) return PlanRefused(cap, isUnchecked: true);
+    }
     try {
       return edit();
     } on _Refusal catch (refusal) {
@@ -645,19 +661,11 @@ final class PlanCommands {
   T _item<T extends UsableItem>(String id) {
     final item = data[id];
     if (item is! T) {
-      final unusable =
-          item == null &&
-          PlanList.values.any((list) => data.itemsOf(list).any((item) => item is UnusableItem && _hasId(item, id)));
-      throw _Refusal(unusable ? PlanRefusalReason.unusableItem : PlanRefusalReason.notFound);
+      throw _Refusal(item == null && data.hasId(id) ? PlanRefusalReason.unusableItem : PlanRefusalReason.notFound);
     }
     _open(item.layer);
     return item;
   }
-
-  static bool _hasId(PlanItem item, String id) => switch (item.json) {
-    {'id': final Object? its} => its == id,
-    _ => false,
-  };
 
   void _open(PlanLayer? layer) {
     if (layer == null) return;
@@ -669,9 +677,7 @@ final class PlanCommands {
   String _freshId() {
     while (true) {
       final id = _newId();
-      if (data[id] == null && !PlanList.values.any((list) => data.itemsOf(list).any((item) => _hasId(item, id)))) {
-        return id;
-      }
+      if (!data.hasId(id)) return id;
     }
   }
 
@@ -747,43 +753,39 @@ final class PlanCommands {
 
   // The checks every edit ends with
 
+  /// The outcome for [after]. [place] says where a point of [data] is in it.
+  /// A room that [keeps] holds for may not lose its face.
   PlanOutcome _finish(
     PlanData after, {
     List<String> created = const [],
     List<String> notes = const [],
     PointChange? place,
+    bool Function(PlanRoom room)? keeps,
+    bool isDelete = false,
   }) {
     if (after == data) return const PlanUnchanged();
-    for (final list in PlanList.values) {
-      final count = after.itemsOf(list).length;
-      if (count > PlanLimits.of(list) && count > data.itemsOf(list).length) {
-        throw _Refusal(switch (list) {
-          PlanList.walls => PlanRefusalReason.tooManyWalls,
-          PlanList.openings => PlanRefusalReason.tooManyOpenings,
-          PlanList.rooms => PlanRefusalReason.tooManyRooms,
-          PlanList.symbols => PlanRefusalReason.tooManySymbols,
-          PlanList.pins => PlanRefusalReason.tooManyPins,
-        });
+    final had = data.analysis;
+    // Of an unchecked plan no problem and no room is known. What a delete
+    // brings to light was there.
+    if (had.isChecked) {
+      if (after.analysis.overCap case final cap?) throw _Refusal(cap);
+      // An edit never makes an item unusable, and a delete moves the places of
+      // the ones there are.
+      for (final problem in after.analysis.problems) {
+        if (problem.place != null || had.problemSet.contains(problem)) continue;
+        throw _Refusal(_reasonFor(problem.kind));
       }
     }
-    final had = data.analysis;
-    // An edit never makes an item unusable, and a delete moves the places of
-    // the ones there are.
-    for (final problem in after.analysis.problems) {
-      if (problem.place != null || had.problemSet.contains(problem)) continue;
-      throw _Refusal(_reasonFor(problem.kind));
-    }
-    final crossings = after.analysis.walls.crossingCount;
-    if (crossings > PlanLimits.crossings && crossings > had.walls.crossingCount) {
-      throw const _Refusal(PlanRefusalReason.tooManyCrossings);
-    }
 
-    final faces = after.analysis.faceOfRoom;
+    final faces = had.isChecked ? after.analysis.faceOfRoom : const <String, PlanFace>{};
     final lost = {
       for (final room in after.rooms)
         if (!faces.containsKey(room.id))
           if (had.faceOfRoom[room.id] case final face?) room.id: face.labelPoint,
     };
+    if (keeps != null && lost.keys.any((id) => keeps(data[id]! as PlanRoom))) {
+      throw const _Refusal(PlanRefusalReason.roomLost);
+    }
     var result = after;
     if (lost.isNotEmpty) {
       result = after.change(
@@ -798,7 +800,7 @@ final class PlanCommands {
         },
       );
     }
-    _checkSize(result);
+    _checkSize(result, isDelete: isDelete);
     final note = [
       ...notes,
       if (lost.isNotEmpty) _lostNote([for (final id in lost.keys) data[id]! as PlanRoom]),
@@ -811,26 +813,21 @@ final class PlanCommands {
     );
   }
 
-  void _checkSize(PlanData after) {
-    final int bytes;
-    try {
-      bytes = after.encodedBytes;
-    } on JsonUnsupportedObjectError {
+  void _checkSize(PlanData after, {required bool isDelete}) {
+    if (!after.isWritable) {
+      // Deleting is the repair, one item at a time too.
+      if (isDelete && !data.isWritable) return;
       throw const _Refusal(PlanRefusalReason.unwritable);
     }
-    if (bytes <= PlanLimits.encodedBytes) return;
-    try {
-      if (bytes <= data.encodedBytes) return;
-    } on JsonUnsupportedObjectError {
-      // The number that can't be saved is gone: this edit was the repair.
-      return;
-    }
+    if (after.encodedBytes <= PlanLimits.encodedBytes) return;
+    // Without the number that can't be saved this edit was the repair.
+    if (!data.isWritable || after.encodedBytes <= data.encodedBytes) return;
     throw const _Refusal(PlanRefusalReason.tooLarge);
   }
 
   static String _lostNote(List<PlanRoom> lost) {
     const most = 3;
-    final names = [for (final room in lost.take(most)) room.name];
+    final names = [for (final room in lost.take(most)) roomName(room)];
     if (lost.length > most) names.add('${lost.length - most} more');
     final list = names.length == 1 ? names.single : '${names.take(names.length - 1).join(', ')} and ${names.last}';
     return '$list ${lost.length == 1 ? 'isn\'t' : 'aren\'t'} on a closed room any more.';

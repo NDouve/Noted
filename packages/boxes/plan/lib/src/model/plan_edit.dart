@@ -21,6 +21,10 @@ final class PlanSwap implements BoxEdit {
   /// history refuses a step over an outside change (0204), so that isn't
   /// reached in practice. History decodes the box again before a step, so this
   /// compares values.
-  (PlanData, PlanSwap) applyTo(PlanData data) =>
-      data == after ? (before, PlanSwap(before: after, after: before)) : (data, PlanSwap(before: data, after: data));
+  ///
+  /// It changes nothing either when [before] can't be saved: the repair of such
+  /// a plan stays.
+  (PlanData, PlanSwap) applyTo(PlanData data) => data == after && before.isWritable
+      ? (before, PlanSwap(before: after, after: before))
+      : (data, PlanSwap(before: data, after: data));
 }

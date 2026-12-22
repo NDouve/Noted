@@ -12,6 +12,9 @@ import 'plan_limits.dart';
 /// How many pairs of walls were tested, for the tests that count work.
 int debugSegmentTests = 0;
 
+/// How many pairs of wall ends were compared, for the same tests.
+int debugEndTests = 0;
+
 /// A place where another wall meets a wall between its ends.
 final class WallStation {
   const WallStation(this.distance, this.other, this.joint);
@@ -61,10 +64,19 @@ typedef WallPair = ({int first, int second});
 
 /// What a list of walls makes: joints, crossings and closed faces. Worked out
 /// once, never stored, and a wall is never split in the data.
+///
+/// A file can hold any walls. Past a cap the work stops, see [overCap].
 final class WallGraph {
   WallGraph(Iterable<PlanWall> walls) : walls = List.unmodifiable(walls);
 
   final List<PlanWall> walls;
+
+  /// The cap the walls are over, or null. There are no [faces] then, and the
+  /// meetings are the ones found before the check stopped: none of more than
+  /// [PlanLimits.walls] walls.
+  PlanRefusalReason? get overCap => _isOverFull ? PlanRefusalReason.tooManyWalls : _meetings.overCap;
+
+  bool get _isOverFull => walls.length > PlanLimits.walls;
 
   late final Map<String, int> _indexes = {for (final (i, wall) in walls.indexed) wall.id: i};
 
@@ -89,6 +101,11 @@ final class WallGraph {
     final ends = [
       for (final wall in walls) ...[wall.a, wall.b],
     ];
+    // Too many to compare: each is a joint of its own.
+    if (_isOverFull) {
+      _joints.addAll(ends);
+      return [for (var i = 0; i < ends.length; i++) i];
+    }
     final parent = [for (var i = 0; i < ends.length; i++) i];
     int root(int i) {
       while (parent[i] != i) {
@@ -105,6 +122,7 @@ final class WallGraph {
       for (var dx = -1; dx <= 1; dx++) {
         for (var dy = -1; dy <= 1; dy++) {
           for (final other in cells[(column + dx, row + dy)] ?? const <int>[]) {
+            debugEndTests++;
             if (end.distanceTo(ends[other]) > joinDistance) continue;
             // The lower index stays the root, so the order is the walls' own.
             final a = root(i), b = root(other);
@@ -140,13 +158,10 @@ final class WallGraph {
   /// The wall crossings and T-joints.
   int get crossingCount => _meetings.count;
 
-  /// Whether closed rooms are looked for at all.
-  bool get findsRooms => crossingCount <= PlanLimits.crossings;
-
   // Faces
 
-  /// The closed rooms; none when [findsRooms] is false.
-  late final List<PlanFace> faces = findsRooms ? _FaceFinder(this).find() : const [];
+  /// The closed rooms; none when the walls are [overCap].
+  late final List<PlanFace> faces = overCap == null ? _FaceFinder(this).find() : const [];
 
   /// The smallest face around [point].
   PlanFace? faceAt(PlanPoint point) {
@@ -179,9 +194,10 @@ bool isPointOutOfBounds(PlanPoint point) =>
     !(point.x.abs() <= PlanLimits.coordinate && point.y.abs() <= PlanLimits.coordinate);
 
 /// Every pair of walls that touch, cross or lie on each other. Walls out of
-/// bounds or too short take no part.
+/// bounds or too short take no part. It stops as soon as there are too many.
 final class _Meetings {
   _Meetings(this.graph) {
+    if (graph._isOverFull) return;
     final walls = graph.walls;
     final order = [
       for (var i = 0; i < walls.length; i++)
@@ -191,6 +207,7 @@ final class _Meetings {
       final right = math.max(walls[order[p]].a.x, walls[order[p]].b.x) + joinDistance;
       for (var q = p + 1; q < order.length && _left(walls[order[q]]) <= right; q++) {
         _test(math.min(order[p], order[q]), math.max(order[p], order[q]));
+        if (overCap != null) return;
       }
     }
   }
@@ -201,9 +218,14 @@ final class _Meetings {
   late final List<List<WallStation>> stations = List.generate(graph.walls.length, (_) => []);
   final Set<(int joint, int host)> _tJoints = {};
   final List<(int, int, PlanPoint)> crossings = [];
-  int _crossed = 0;
 
-  int get count => _tJoints.length + _crossed;
+  int get count => _tJoints.length + crossings.length;
+
+  PlanRefusalReason? get overCap => count > PlanLimits.crossings
+      ? PlanRefusalReason.tooManyCrossings
+      : overlaps.length > PlanLimits.problems
+      ? PlanRefusalReason.tooManyProblems
+      : null;
 
   static double _left(PlanWall wall) => math.min(wall.a.x, wall.b.x);
 
@@ -248,9 +270,7 @@ final class _Meetings {
     if (along.cross(c - a) > 0 == along.cross(d - a) > 0 || other.cross(a - c) > 0 == other.cross(b - c) > 0) return;
     final at = lineCrossing(a, b, c, d);
     if (at == null) return;
-    _crossed++;
-    // Past the cap no rooms are looked for.
-    if (count <= PlanLimits.crossings) crossings.add((i, j, at));
+    crossings.add((i, j, at));
     stations[i].add(WallStation(a.distanceTo(at), j, null));
     stations[j].add(WallStation(c.distanceTo(at), i, null));
   }

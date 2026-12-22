@@ -102,10 +102,9 @@ void main() {
     );
     expect(edit(full).addWall(const PlanPoint(300, 0), const PlanPoint(300, 1)), isA<PlanChanged>());
     final over = grid(51, 80);
-    expect(over.analysis.walls.crossingCount, 4080);
+    expect(over.analysis.overCap, PlanRefusalReason.tooManyCrossings);
     expect(over.analysis.faces, isEmpty);
     expect(changed(over, edit(over).delete(['h0'])).data.analysis.faces, hasLength(49 * 79));
-    expect(edit(over).addSymbol(SymbolKind.bed, const PlanPoint(0, 0)), isA<PlanChanged>());
   });
 
   test('1 MB of data, counted as it is written', () {

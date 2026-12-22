@@ -5,7 +5,11 @@
 import 'plan_data.dart';
 import 'plan_geometry.dart';
 import 'plan_items.dart';
+import 'plan_limits.dart';
 import 'plan_walls.dart';
+
+/// How many problems were found, for the tests that count work.
+int debugProblemsFound = 0;
 
 enum PlanProblemKind {
   unusableItem,
@@ -60,6 +64,10 @@ final class PlanProblem {
 
 /// What a plan's data comes to: its closed rooms, which name is on which, and
 /// its problems.
+///
+/// A file can hold more than can be checked. The work stops at the first cap
+/// the plan is over: it is unchecked then, and has no rooms and no problem
+/// list.
 final class PlanAnalysis {
   PlanAnalysis(this._data, this.walls);
 
@@ -67,7 +75,21 @@ final class PlanAnalysis {
 
   final WallGraph walls;
 
-  List<PlanFace> get faces => walls.faces;
+  /// The cap the plan is over, or null when it is checked.
+  late final PlanRefusalReason? overCap =
+      PlanList.values
+          .where((list) => _data.itemsOf(list).length > PlanLimits.of(list))
+          .map(PlanLimits.refusalOf)
+          .firstOrNull ??
+      walls.overCap ??
+      (_found.length > PlanLimits.problems ? PlanRefusalReason.tooManyProblems : null);
+
+  bool get isChecked => overCap == null;
+
+  List<PlanFace> get faces => isChecked ? walls.faces : const [];
+
+  /// The smallest face around [point].
+  PlanFace? faceAt(PlanPoint point) => isChecked ? walls.faceAt(point) : null;
 
   late final Map<String, List<PlanRoom>> _roomsByKey = () {
     final byKey = <String, List<PlanRoom>>{};
@@ -80,11 +102,20 @@ final class PlanAnalysis {
   /// The face each assigned room is on, by room id. A room is assigned only
   /// when one face has its key and no other room has that key.
   late final Map<String, PlanFace> faceOfRoom = {
-    for (final rooms in _roomsByKey.values)
-      if (rooms case [final room]) room.id: ?walls.faceOf(room.face),
+    if (isChecked)
+      for (final rooms in _roomsByKey.values)
+        if (rooms case [final room]) room.id: ?walls.faceOf(room.face),
   };
 
-  late final List<PlanProblem> problems = List.unmodifiable(_problems());
+  List<PlanProblem> get problems => isChecked ? _found : const [];
+
+  /// The problems, or one too many of them.
+  late final List<PlanProblem> _found = List.unmodifiable(
+    _problems().take(PlanLimits.problems + 1).map((problem) {
+      debugProblemsFound++;
+      return problem;
+    }),
+  );
 
   late final Set<PlanProblem> problemSet = problems.toSet();
 

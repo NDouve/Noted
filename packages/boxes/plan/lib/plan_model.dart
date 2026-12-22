@@ -5,7 +5,7 @@
 /// The Plan box's data and geometry, without Flutter.
 library;
 
-export 'src/model/plan_analysis.dart';
+export 'src/model/plan_analysis.dart' hide debugProblemsFound;
 export 'src/model/plan_codec.dart';
 export 'src/model/plan_commands.dart';
 export 'src/model/plan_data.dart' hide changedJson;

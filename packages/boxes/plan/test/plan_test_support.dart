@@ -121,8 +121,11 @@ void checkChange(PlanData before, PlanChanged change) {
   final bytes = encoded(before), changedBytes = encoded(after);
   expect(changedBytes, isNot(bytes));
   expect(after.encodedBytes, utf8.encode(changedBytes).length);
-  final had = before.analysis.problems.where((problem) => problem.place == null).toSet();
-  expect(after.analysis.problems.where((problem) => problem.place == null && !had.contains(problem)), isEmpty);
+  if (before.analysis.isChecked) {
+    expect(after.analysis.isChecked, isTrue);
+    final had = before.analysis.problems.where((problem) => problem.place == null).toSet();
+    expect(after.analysis.problems.where((problem) => problem.place == null && !had.contains(problem)), isEmpty);
+  }
 
   final again = reread(after);
   expect(encoded(again), changedBytes);

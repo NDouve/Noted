@@ -253,13 +253,9 @@ void main() {
           for (var i = 0; i < 63; i++) wall('v$i', i, -1, i, 64),
         ],
       );
-      expect(grid.analysis.walls.crossingCount, 64 * 63);
-      expect(grid.analysis.walls.findsRooms, isFalse);
+      expect(grid.analysis.walls.overCap, PlanRefusalReason.tooManyCrossings);
+      expect(grid.analysis.walls.faces, isEmpty);
       expect(grid.analysis.faces, isEmpty);
-      expect(
-        codec.snapshotText(grid),
-        contains('Rooms aren\'t looked for: walls cross or meet in more than 4,000 places.'),
-      );
       expectRefused(grid, PlanRefusalReason.tooManyCrossings, (c) => c.nameRoom(const PlanPoint(0.5, 0.5), 'x'));
     });
   });
@@ -404,6 +400,85 @@ void main() {
         (c) => c.assignRoom(data.rooms.single.id, const PlanPoint(9, 9)),
       );
       expect(edit(data).assignRoom(data.rooms.single.id, const PlanPoint(1, 1)), isA<PlanUnchanged>());
+    });
+
+    test('isn\'t lost by rounding when its walls turn together', () {
+      // i1, i3 and i10 cross in one place, or nearly: turned by this angle i4
+      // cuts the corner off the room.
+      final data = planOf(
+        walls: [
+          wall('i1', 2, 1, 4, 4), wall('i3', 5, 2, 1, 3), wall('i4', 5, 5, 1, 0), wall('i10', 0, 1, 5, 4), //
+        ],
+        rooms: [
+          room('r', 'Kitchen', ['i1', 'i10', 'i3']),
+        ],
+      );
+      const walls = ['i1', 'i3', 'i4', 'i10'];
+      expect(data.analysis.faceOfRoom, hasLength(1));
+      expectRefused(data, PlanRefusalReason.roomLost, (c) => c.rotate(walls, 115.69765349538925));
+      for (final run in <PlanOutcome Function(PlanCommands c)>[
+        (c) => c.rotate(walls, 115),
+        (c) => c.move(walls, 0.1, 0.7),
+        (c) => c.mirror(walls, PlanFlip.topToBottom),
+      ]) {
+        expect(changed(data, run(edit(data))).data.analysis.faceOfRoom, hasLength(1));
+      }
+    });
+
+    test('isn\'t lost by moving all its walls onto another wall', () {
+      final base = named();
+      final data = changed(base, edit(base).addWall(const PlanPoint(21, -9), const PlanPoint(21, 9))).data;
+      for (final run in <PlanOutcome Function(PlanCommands c)>[
+        (c) => c.move(all, 19, 0),
+        (c) => c.move(['s', 'n'], 19, 0),
+      ]) {
+        expectRefused(data, PlanRefusalReason.roomLost, run);
+      }
+    });
+
+    test('goes with a mirror of two walls that take the others along', () {
+      final data = named();
+      final change = changed(data, edit(data).mirror(['s', 'n'], PlanFlip.leftToRight));
+      expect(change.note, isNull);
+      expect(change.data.analysis.faceOfRoom.values.single.key, ['e', 's', 'w', 'n']);
+    });
+
+    test('can be lost by a scale, which says so', () {
+      final data = planOf(
+        walls: [
+          // Three of them cross in one place, a rounding apart.
+          wall('i1', 0.5041, -0.373015, 2.4959, 3.373015), wall('i2', 0.211729, 0.58329, 2.788271, 2.41671),
+          wall('i5', 1.539595, 3.080643, 2.124338, 1.168033), wall('i7', 3.373015, 0.5041, 0.875662, 1.831967),
+        ],
+        rooms: [
+          room('r', 'Kitchen', ['i1', 'i2', 'i5'], 1.753797, 1.809969),
+        ],
+      );
+      expect(data.analysis.faceOfRoom, hasLength(1));
+      final change = changed(data, edit(data).setScale(const PlanPoint(0, 0), const PlanPoint(1, 0), 40));
+      expect(change.note, 'Kitchen isn\'t on a closed room any more.');
+      expect(change.data.analysis.faceOfRoom, isEmpty);
+      expect(change.data.rooms.single.name, 'Kitchen');
+      expectPoint(change.data.rooms.single.at, 1.753797 * 40, 1.809969 * 40, 1e-4);
+    });
+
+    test('from a file is one line in a note', () {
+      String? noteFor(List<String> names) {
+        final data = planOf(
+          walls: [for (var i = 0; i < names.length; i++) ...rectangle(i * 10, 0, 4, 3, prefix: '$i')],
+          rooms: [
+            for (final (i, name) in names.indexed) room('r$i', name, ['${i}s', '${i}e', '${i}n', '${i}w']),
+          ],
+        );
+        return changed(data, edit(data).delete([for (var i = 0; i < names.length; i++) '${i}s'])).note;
+      }
+
+      expect(noteFor(['A\nB\u2028C\u0000']), 'A B C isn\'t on a closed room any more.');
+      expect(noteFor(['x' * 5000]), '${'x' * 100} isn\'t on a closed room any more.');
+      expect(
+        noteFor(['\n', 'A\r', 'B', 'C\n', 'D']),
+        'Room without a name, A, B and 2 more aren\'t on a closed room any more.',
+      );
     });
 
     test('stays when a loop is drawn inside, with no area', () {

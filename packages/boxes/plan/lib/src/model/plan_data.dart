@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert' show JsonUnsupportedObjectError;
+
 import 'json_value.dart';
 import 'plan_analysis.dart';
 import 'plan_items.dart';
@@ -86,6 +88,15 @@ final class PlanData {
   /// The usable item with [id].
   UsableItem? operator [](String id) => _byId[id];
 
+  late final Set<Object?> _ids = {
+    for (final items in _lists.values)
+      for (final item in items)
+        if (item.json case {'id': final Object? id}) id,
+  };
+
+  /// Whether an item has [id], one this version can't use too.
+  bool hasId(String id) => _ids.contains(id);
+
   /// Metric for units this version doesn't know: the coordinates are in meters
   /// whatever this says.
   late final PlanUnits units = PlanUnits.tryParse(json['units']) ?? PlanUnits.metric;
@@ -133,6 +144,16 @@ final class PlanData {
       }
     });
     return bytes;
+  }();
+
+  /// Whether the plan can be saved. A file can hold a number JSON can't write,
+  /// `1e999`: an item with one is unusable, and it has to go first.
+  late final bool isWritable = () {
+    try {
+      return encodedBytes > 0;
+    } on JsonUnsupportedObjectError {
+      return false;
+    }
   }();
 
   /// This plan with other [lists] and other top-level [keys], a null taking a
