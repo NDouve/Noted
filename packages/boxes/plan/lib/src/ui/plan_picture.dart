@@ -41,6 +41,38 @@ PlanLegendView _viewOf(PlanFrame frame) => (
   ),
 );
 
+/// Where everything is in the picture of a plan in a box of a size, for the
+/// picture itself and for what is said with it.
+final class PlanPictureLayout {
+  PlanPictureLayout(this.scene, Size box, PlanLook look, PlanTexts texts) : size = _layoutSize(box) {
+    legend = PlanLegend(scene.data, look, size, layers: {for (final shape in scene.shapes) ?shape.layer});
+    PlanFrame above(double height) => PlanFrame(
+      scene: scene,
+      viewport: PlanViewport.fitted(Size(size.width, size.height - height), scene.content, leastSpace: _space),
+      marks: const PlanMarks(),
+      look: look,
+      texts: texts,
+    );
+    var frame = above(legend.height);
+    // A shorter one leaves more to the plan, if it is as short under that.
+    final height = legend.heightIn(_viewOf(frame));
+    if (height < legend.height) {
+      final larger = above(height);
+      if (legend.heightIn(_viewOf(larger)) <= height) frame = larger;
+    }
+    this.frame = frame;
+  }
+
+  final PlanScene scene;
+  final Size size;
+  late final PlanLegend legend;
+  late final PlanFrame frame;
+
+  PlanLegendView get view => _viewOf(frame);
+
+  void dispose() => legend.dispose();
+}
+
 /// What an export shows: the whole of a plan's visible layers, and a legend
 /// under it. It knows nothing of the plan on the screen.
 class PlanPicture extends StatefulWidget {
@@ -56,54 +88,39 @@ class PlanPicture extends StatefulWidget {
 }
 
 class _PlanPictureState extends State<PlanPicture> {
-  late PlanScene _scene = PlanScene(widget.data);
+  late PlanScene _scene = PlanScene(widget.data, isPicture: true);
   final PlanTexts _texts = PlanTexts();
-  PlanLegend? _legend;
+  PlanPictureLayout? _layout;
 
   @override
   void didUpdateWidget(PlanPicture oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.data, widget.data)) _scene = PlanScene(widget.data);
+    if (!identical(oldWidget.data, widget.data)) _scene = PlanScene(widget.data, isPicture: true);
   }
 
   @override
   void dispose() {
-    _legend?.dispose();
+    _layout?.dispose();
     _texts.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final look = _lookOf(Theme.of(context)), size = _layoutSize(widget.size);
-    _legend?.dispose();
-    final legend = _legend = PlanLegend(widget.data, look, size);
-    PlanFrame above(double height) => PlanFrame(
-      scene: _scene,
-      viewport: PlanViewport.fitted(Size(size.width, size.height - height), _scene.content, leastSpace: _space),
-      marks: const PlanMarks(),
-      look: look,
-      texts: _texts,
-    );
-    var frame = above(legend.height);
-    // A shorter one leaves more to the plan, if it is as short under that.
-    final height = legend.heightIn(_viewOf(frame));
-    if (height < legend.height) {
-      final larger = above(height);
-      if (legend.heightIn(_viewOf(larger)) <= height) frame = larger;
-    }
-    final drawing = frame.viewport.size;
+    _layout?.dispose();
+    final layout = _layout = PlanPictureLayout(_scene, widget.size, _lookOf(Theme.of(context)), _texts);
+    final size = layout.size, drawing = layout.frame.viewport.size;
     return FittedBox(
       fit: BoxFit.fill,
       child: SizedBox.fromSize(
         size: size,
         child: Column(
           children: [
-            CustomPaint(key: planPictureKey, size: drawing, painter: PlanPainter(frame, showGrid: false)),
+            CustomPaint(key: planPictureKey, size: drawing, painter: PlanPainter(layout.frame, showGrid: false)),
             CustomPaint(
               key: planLegendKey,
               size: Size(size.width, size.height - drawing.height),
-              painter: PlanLegendPainter(legend, _viewOf(frame)),
+              painter: PlanLegendPainter(layout.legend, layout.view),
             ),
           ],
         ),
@@ -120,8 +137,16 @@ String? planPictureNotice(PlanData data, Size size) {
       for (final item in data.itemsOf(list))
         if (layerOf(item, list) case final layer? when !data.layer(layer).visible) layer,
   };
-  final legend = PlanLegend(data, _lookOf(notedThemeData(Brightness.light)), _layoutSize(size))..dispose();
-  final repairs = data.analysis.repairCount;
+  final texts = PlanTexts(), scene = PlanScene(data, isPicture: true);
+  final layout = PlanPictureLayout(scene, size, _lookOf(notedThemeData(Brightness.light)), texts)..dispose();
+  texts.dispose();
+  final repairs = data.analysis.repairCount, lost = scene.namesLeftOut;
+  final content = layout.legend.content, labels = layout.frame.hiddenLabels;
+  final noRoom = [
+    if (content == PlanLegendContent.none) 'scale',
+    if (content != PlanLegendContent.all && scene.shapes.any((shape) => shape.layer != null)) 'layer names',
+    if (labels > 0) countOf(labels, 'label'),
+  ];
   final parts = [
     if (hidden.isNotEmpty)
       'hidden ${hidden.length == 1 ? 'layer' : 'layers'} left out: '
@@ -129,12 +154,9 @@ String? planPictureNotice(PlanData data, Size size) {
             if (hidden.contains(layer)) layer.name].join(', ')}',
     // A tracing image that isn't there goes here.
     if (repairs > 0) repairText(repairs),
+    if (lost > 0) '${countOf(lost, 'room name')} left out: not in a closed room',
     if (!data.analysis.isChecked) 'the plan is too large to check for repairs',
-    ?switch (legend.content) {
-      PlanLegendContent.all => null,
-      PlanLegendContent.scale => 'the box is too small for the names of the layers',
-      PlanLegendContent.none => 'the box is too small for the scale and the names of the layers',
-    },
+    if (noRoom.isNotEmpty) '${noRoom.join(', ')} left out: the box is too small',
   ];
   if (parts.isEmpty) return null;
   final sentence = parts.join('; ');

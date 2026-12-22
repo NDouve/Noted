@@ -46,12 +46,9 @@ typedef PlanLegendView = ({double scale, bool showsAreas});
 /// The lines under an exported plan: its scale, what its areas are, and the
 /// layers it shows.
 final class PlanLegend {
-  /// In a picture of [size]: it takes no more than half of the height.
-  PlanLegend(this._data, this._look, Size size) : _width = size.width - 2 * _side {
-    final layers = [
-      for (final layer in PlanLayer.values)
-        if (_data.layer(layer).visible) layer,
-    ];
+  /// In a picture of [size], of which it takes no more than half of the height,
+  /// with something on [layers].
+  PlanLegend(this._data, this._look, Size size, {required Set<PlanLayer> layers}) : _width = size.width - 2 * _side {
     // A room is smaller inside its walls.
     final hasAreas =
         _data.layer(PlanLayer.structure).visible && _data.analysis.faceOfRoom.values.any((face) => face.area != null);
@@ -62,7 +59,8 @@ final class PlanLegend {
       _entries = [
         if (hasAreas) (null, _text('Centerline areas')),
         if (content == PlanLegendContent.all)
-          for (final layer in layers) (layer, _text('${layer.name[0].toUpperCase()}${layer.name.substring(1)}')),
+          for (final layer in PlanLayer.values)
+            if (layers.contains(layer)) (layer, _text('${layer.name[0].toUpperCase()}${layer.name.substring(1)}')),
       ];
       final widths = _widths(widest, _entries);
       final height = _heightOf(widths);

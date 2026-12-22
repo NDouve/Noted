@@ -156,6 +156,84 @@ void main() {
       expect(_texts(t), ['1 m']);
     });
 
+    testWidgets('has nothing that is there for the one who edits', (t) async {
+      final data = planOf(
+        more: _scaled,
+        walls: [
+          ...rectangle(0, 0, 4, 3),
+          wall('over', 1, 0, 6, 0),
+          // Its id is taken.
+          wall('s', 0, 5, 4, 5),
+          {
+            'id': 'half',
+            'a': [0, 40],
+            'b': ['x', 3],
+          },
+        ],
+        openings: [door('out', 'n', 3.5, 1)],
+        rooms: [
+          room('r', 'Attic', ['gone'], 2, 30),
+          room('one', 'Study', ['e', 'n', 'w', 'over'], 1, 1),
+        ],
+        symbols: [
+          {...symbol('odd', 'fountain', 'plumbing', 30, 1)},
+        ],
+      );
+      await pumpPicture(t, data);
+      final frame = _frame(t);
+      expect(frame.shapes.any((shape) => shape.needsRepair), isFalse);
+      expect(frame.signs, isEmpty);
+      expect(frame.shapes.whereType<RoomShape>(), isEmpty);
+      // The walls that can be drawn are, and what can't takes no space.
+      expect(frame.shapes.whereType<WallShape>(), hasLength(5));
+      expect(frame.shapes.whereType<UnusableShape>(), hasLength(1));
+      expect(frame.shapes.whereType<OpeningShape>(), hasLength(1));
+      expect(frame.scene.content, const Rect.fromLTRB(-0.5, 0, 6, 5));
+      final painted = PaintedCanvas();
+      PlanPainter(frame, showGrid: false).paint(painted, frame.viewport.size);
+      expect(painted.lines.where((line) => (line.width - frame.wallWidth).abs() < 0.01), hasLength(6));
+      expect(_labels(frame).join(' '), isNot(contains('Attic')));
+      expect(_texts(t), ['2 m', 'Structure']);
+    });
+
+    testWidgets('has both names of a room with two, without a remark', (t) async {
+      await pumpPicture(
+        t,
+        planOf(
+          walls: rectangle(0, 0, 4, 3),
+          rooms: [
+            room('a', 'Study', ['s', 'e', 'n', 'w'], 2, 1),
+            room('b', 'Office', ['s', 'e', 'n', 'w'], 2, 2),
+          ],
+        ),
+      );
+      expect(_labels(_frame(t)), containsAll(['Study', 'Office']));
+      expect(_labels(_frame(t)), isNot(contains('two names for one room')));
+      expect(_frame(t).labels.any((label) => label.signWidth > 0), isFalse);
+    });
+
+    testWidgets('has all of a door on a slanted wall', (t) async {
+      for (final hinge in ['a', 'b']) {
+        for (final swing in ['left', 'right']) {
+          await pumpPicture(
+            t,
+            planOf(
+              walls: [wall('w', 0, 0, 1, 1)],
+              openings: [door('d', 'w', 0.1, 1.2, hinge: hinge, swing: swing)],
+            ),
+            size: const Size(800, 600),
+          );
+          final frame = _frame(t), painted = PaintedCanvas();
+          PlanPainter(frame, showGrid: false).paint(painted, frame.viewport.size);
+          for (final line in painted.lines) {
+            for (final end in [line.a, line.b]) {
+              expect((Offset.zero & frame.viewport.size).contains(end), isTrue, reason: '$hinge $swing $end');
+            }
+          }
+        }
+      }
+    });
+
     testWidgets('of a large box has texts of the size they have on the screen', (t) async {
       for (final size in const [Size(5000, 4000), Size(5800, 400)]) {
         await pumpPicture(t, _room(), size: size);
@@ -213,7 +291,7 @@ void main() {
         (const {'units': 'imperial'}, 'Unscaled'),
       ]) {
         await pumpPicture(t, planOf(more: more, walls: rectangle(0, 0, 4, 3)));
-        expect(_texts(t), [text, 'Structure', 'Electrical', 'Plumbing', 'Furniture'], reason: '$more');
+        expect(_texts(t), [text, 'Structure'], reason: '$more');
       }
     });
 
@@ -224,7 +302,7 @@ void main() {
       final bar = painter.legend.barAt(painter.view.scale)!;
       expect(bar.meters * painter.view.scale, moreOrLessEquals(wall * bar.meters / 4));
       // As it is painted.
-      final lines = _Lines();
+      final lines = PaintedCanvas();
       painter.paint(lines, t.getSize(find.byKey(planLegendKey)));
       expect(lines.longest, moreOrLessEquals(wall / 4, epsilon: 0.01));
     });
@@ -248,6 +326,29 @@ void main() {
       }
     });
 
+    testWidgets('names the layers with something on them', (t) async {
+      for (final (data, names) in [
+        (_room(symbols: _symbols), ['Centerline areas', 'Structure', 'Electrical', 'Plumbing', 'Furniture']),
+        (_room(symbols: _symbols.sublist(1, 2)), ['Centerline areas', 'Structure', 'Plumbing']),
+        (planOf(more: _scaled, symbols: _symbols.sublist(2)), ['Furniture']),
+        // On its layer, but not in the picture.
+        (
+          planOf(
+            more: _scaled,
+            symbols: _symbols.sublist(2),
+            rooms: [
+              room('r', 'Attic', ['gone']),
+            ],
+          ),
+          ['Furniture'],
+        ),
+        (PlanData.empty(), <String>[]),
+      ]) {
+        await pumpPicture(t, data);
+        expect(_texts(t).skip(1), names);
+      }
+    });
+
     testWidgets('names the kind of area only where one shows', (t) async {
       await pumpPicture(t, planOf(walls: rectangle(0, 0, 4, 3)));
       expect(_texts(t), isNot(contains('Centerline areas')));
@@ -260,7 +361,7 @@ void main() {
     testWidgets('leaves half of a small box to the plan, the layers out first', (t) async {
       final seen = <PlanLegendContent>[];
       for (var height = 500.0; height >= 24; height -= 2) {
-        await pumpPicture(t, _room(), size: Size(480, height));
+        await pumpPicture(t, _room(symbols: _symbols), size: Size(480, height));
         final legend = _legend(t).legend;
         expect(legend.height, lessThanOrEqualTo(height / 2));
         if (seen.lastOrNull != legend.content) seen.add(legend.content);
@@ -271,8 +372,8 @@ void main() {
 
     testWidgets('keeps every entry within its width and rows', (t) async {
       for (var width = 1200.0; width >= 270; width -= 20) {
-        await pumpPicture(t, _room(), size: Size(width, 900));
-        final painter = _legend(t), texts = _Lines();
+        await pumpPicture(t, _room(symbols: _symbols), size: Size(width, 900));
+        final painter = _legend(t), texts = PaintedCanvas();
         painter.paint(texts, Size(width, painter.legend.height));
         expect(texts.texts, hasLength(6), reason: '$width');
         for (final (i, rect) in texts.texts.indexed) {
@@ -321,23 +422,68 @@ void main() {
 
     test('has a notice of what needs repair', () async {
       final data = planOf(walls: [wall('a', 0, 0, 4, 0), wall('b', 1, 0, 5, 0)]);
-      expect(await _notice(data), '2 items need repair.');
+      expect(await _notice(data), '2 items need repair; 2 labels left out: the box is too small.');
       expect(await _notice(planOf(openings: [door('d', 'gone', 0, 1)])), '1 item needs repair.');
     });
 
     test('of a plan that is too large to check says so', () async {
       final many = planOf(walls: [for (var i = 0; i < 1001; i++) wall('w$i', 0, i, 4, i)]);
-      expect(await _notice(many), 'The plan is too large to check for repairs.');
-    });
-
-    test('of a small box says what of the legend has no room', () async {
-      expect(await _notice(_room(), size: const Size(480, 120)), 'The box is too small for the names of the layers.');
       expect(
-        await _notice(_room(), size: const Size(60, 24)),
-        'The box is too small for the scale and the names of the layers.',
+        await _notice(many),
+        'The plan is too large to check for repairs; 1,001 labels left out: the box is too small.',
       );
     });
 
+    test('has a notice of the names without a room', () async {
+      PlanData lost(int count, [Map<String, Object?> more = _scaled]) => planOf(
+        more: more,
+        walls: [wall('w', 0, 0, 4, 0)],
+        rooms: [
+          for (var i = 0; i < count; i++) room('r$i', 'Attic', ['gone$i']),
+        ],
+      );
+      expect(await _notice(lost(1)), '1 room name left out: not in a closed room.');
+      expect(await _notice(lost(2)), '2 room names left out: not in a closed room.');
+      expect(await _notice(lost(2, _hide(['structure']))), 'Hidden layer left out: structure.');
+    });
+
+    testWidgets('has a notice of the labels without room, as the picture has it', (t) async {
+      final many = planOf(
+        more: _scaled,
+        walls: [for (var i = 0; i < 40; i++) ...rectangle(i % 8 * 4, i ~/ 8 * 4, 3, 3, prefix: 'r$i')],
+        rooms: [
+          for (var i = 0; i < 40; i++) room('n$i', 'Room $i', ['r${i}s', 'r${i}e', 'r${i}n', 'r${i}w']),
+        ],
+      );
+      final said = <String?>{};
+      for (final size in const [Size(300, 400), newPlanBoxSize, Size(960, 700), Size(4000, 3000)]) {
+        await pumpPicture(t, many, size: size);
+        final hidden = _frame(t).hiddenLabels, notice = await _notice(many, size: size);
+        expect(notice, hidden == 0 ? isNull : '$hidden labels left out: the box is too small.', reason: '$size');
+        said.add(notice);
+      }
+      expect(said, containsAll(['200 labels left out: the box is too small.', null]));
+      expect(said.length, greaterThan(2));
+      expect(
+        await _notice(planOf(walls: [wall('long', 0, 0, 100, 0), wall('short', 0, 5, 0.5, 5)])),
+        '1 label left out: the box is too small.',
+      );
+    });
+
+    test('of a small box says what of the legend has no room', () async {
+      final one = planOf(more: _scaled, symbols: _symbols);
+      const full = 'left out: the box is too small.';
+      expect(await _notice(one, size: const Size(480, 70)), 'Layer names $full');
+      expect(await _notice(one, size: const Size(60, 24)), 'Scale, layer names $full');
+      expect(await _notice(PlanData.empty(), size: const Size(60, 24)), 'Scale $full');
+      expect(
+        await _notice(
+          planOf(more: _scaled, walls: rectangle(0, 0, 4, 3)),
+          size: const Size(60, 24),
+        ),
+        'Scale, layer names, 4 labels $full',
+      );
+    });
     test('of a plan with nothing drawn, or only hidden layers', () async {
       expect(await _notice(PlanData.empty()), isNull);
       expect(await _notice(_room(more: _hide(['structure']))), 'Hidden layer left out: structure.');
@@ -420,27 +566,4 @@ void main() {
     expect(w.module.active.plan, same(w.plan));
     await press.cancel();
   });
-}
-
-/// Keeps the lines and the texts that are painted.
-final class _Lines implements Canvas {
-  double longest = 0;
-  final List<Rect> texts = [];
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) {
-    final arguments = invocation.positionalArguments;
-    if (invocation.memberName == #drawRawPoints) {
-      final points = arguments[1] as Float32List;
-      for (var i = 0; i + 3 < points.length; i += 4) {
-        final length = (Offset(points[i], points[i + 1]) - Offset(points[i + 2], points[i + 3])).distance;
-        if (length > longest) longest = length;
-      }
-    }
-    if (invocation.memberName == #drawParagraph) {
-      final paragraph = arguments[0] as dynamic, at = arguments[1] as Offset;
-      texts.add(at & Size(paragraph.longestLine as double, paragraph.height as double));
-    }
-    return null;
-  }
 }

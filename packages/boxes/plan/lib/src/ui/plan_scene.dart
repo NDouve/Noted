@@ -130,8 +130,8 @@ final class PinShape extends PlanShape {
 
 /// An entry this version can't use, where it can be read.
 final class UnusableShape extends PlanShape {
-  UnusableShape._(UnusableItem item, this.place, this.points, {required super.bounds})
-    : super(item, item.layer ?? (place.list == PlanList.symbols ? null : PlanLayer.structure), needsRepair: true);
+  UnusableShape._(UnusableItem item, this.place, this.points, {required super.bounds, required super.needsRepair})
+    : super(item, item.layer ?? (place.list == PlanList.symbols ? null : PlanLayer.structure));
 
   final PlanPlace place;
 
@@ -142,7 +142,9 @@ final class UnusableShape extends PlanShape {
 /// What a plan shows, worked out once for each version of its data: a pan or a
 /// zoom reads it only.
 final class PlanScene {
-  PlanScene(this.data) {
+  /// With [isPicture] it has nothing that is only there for the one who edits:
+  /// no mark of a problem, and no name that has lost its room.
+  PlanScene(this.data, {this.isPicture = false}) {
     built++;
     _build();
     index = PlanIndex([for (final shape in shapes) shape.bounds]);
@@ -152,6 +154,10 @@ final class PlanScene {
   static int built = 0;
 
   final PlanData data;
+  final bool isPicture;
+
+  /// How many names without a room a picture leaves out.
+  int namesLeftOut = 0;
 
   /// What the visible layers have, in the order it is drawn.
   final List<PlanShape> shapes = [];
@@ -185,6 +191,8 @@ final class PlanScene {
       ...problem.kind == PlanProblemKind.jointInOpening ? problem.ids.take(1) : problem.ids,
   };
 
+  bool _marks(String id) => !isPicture && repairs.contains(id);
+
   /// What assistive technology says for it.
   late final String summary = planSummary(data);
 
@@ -201,21 +209,28 @@ final class PlanScene {
       for (final symbol in data.symbols) {
         if (symbol.layer != layer) continue;
         final bounds = _around(symbol.corners);
-        if (bounds != null) _add(SymbolShape._(symbol, bounds: bounds, needsRepair: repairs.contains(symbol.id)));
+        if (bounds != null) _add(SymbolShape._(symbol, bounds: bounds, needsRepair: _marks(symbol.id)));
       }
     }
     if (shows(PlanLayer.structure)) {
       for (final pin in data.pins) {
         final bounds = _around([pin.at]);
-        if (bounds != null) _add(PinShape._(pin, bounds: bounds, needsRepair: repairs.contains(pin.id)));
+        if (bounds != null) _add(PinShape._(pin, bounds: bounds, needsRepair: _marks(pin.id)));
       }
     }
     for (final list in PlanList.values) {
       for (final (index, item) in data.itemsOf(list).indexed) {
         if (item is! UnusableItem) continue;
         final points = item.points, bounds = _around(points);
-        if (bounds == null) continue;
-        final shape = UnusableShape._(item, (list: list, index: index), points, bounds: bounds);
+        // One point has a mark only.
+        if (bounds == null || (isPicture && points.length < 2)) continue;
+        final shape = UnusableShape._(
+          item,
+          (list: list, index: index),
+          points,
+          bounds: bounds,
+          needsRepair: !isPicture,
+        );
         if (shows(shape.layer)) _add(shape);
       }
     }
@@ -248,7 +263,7 @@ final class PlanScene {
           bounds: bounds,
           roomLeft: roomLeft.contains(wall.id),
           roomRight: roomRight.contains(wall.id),
-          needsRepair: repairs.contains(wall.id),
+          needsRepair: _marks(wall.id),
         ),
       );
       if (wall.length == 0) continue;
@@ -264,7 +279,7 @@ final class PlanScene {
         final around = _around([near, far, ?leafEnd, if (leafEnd != null) ..._arcReach(hinge, latch, leafEnd)]);
         if (around == null) continue;
         onWalls.add(
-          OpeningShape._(opening, near, far, leafEnd, bounds: around, needsRepair: repairs.contains(opening.id)),
+          OpeningShape._(opening, near, far, leafEnd, bounds: around, needsRepair: _marks(opening.id)),
         );
       }
     }
@@ -277,14 +292,20 @@ final class PlanScene {
       final face = analysis.faceOfRoom[room.id];
       final bounds = _around(face?.points ?? [room.at]);
       if (bounds == null) continue;
+      final isLost = analysis.isChecked && face == null, sharesFace = sharing.contains(room.id);
+      // One of two names for a room has a place of its own.
+      if (isPicture && isLost && !sharesFace) {
+        namesLeftOut++;
+        continue;
+      }
       _add(
         RoomShape._(
           room,
           face,
           bounds: bounds,
-          isLost: analysis.isChecked && face == null,
-          sharesFace: sharing.contains(room.id),
-          needsRepair: repairs.contains(room.id),
+          isLost: isLost && !isPicture,
+          sharesFace: sharesFace && !isPicture,
+          needsRepair: _marks(room.id),
         ),
       );
     }
