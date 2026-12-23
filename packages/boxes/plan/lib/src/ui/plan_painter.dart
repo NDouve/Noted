@@ -42,6 +42,9 @@ void paintPlanImage(Canvas canvas, PlanViewport view, PlanImage image, ui.Image 
 Path planImageOutline(PlanViewport view, PlanImage image) =>
     Path()..addPolygon([for (final corner in image.corners) view.toScreen(corner)], true);
 
+/// How much of the grid shows over an image.
+const double gridOverImage = 0.2;
+
 /// Paints one view of a plan.
 final class PlanPainter extends CustomPainter {
   PlanPainter(this.frame, {required this.showGrid, this.picture, this.pictureState = PlanImageState.none});
@@ -74,14 +77,20 @@ final class PlanPainter extends CustomPainter {
       ..drawRect(area, Paint()..color = _look.background);
     final image = frame.scene.image, picture = this.picture;
     if (image != null && picture != null) paintPlanImage(canvas, _view, image, picture);
-    if (showGrid) _grid(canvas, size);
-    if (image != null && picture == null) _noPicture(canvas, area, image);
-
-    final marks = PlanStrokes(area), lines = PlanStrokes(area);
-    for (final shape in frame.shapes) {
-      if (frame.marks.isSelected(shape)) _mark(canvas, marks, shape);
+    final outline = image == null ? null : planImageOutline(_view, image);
+    if (showGrid) _grid(canvas, size, picture == null ? null : outline);
+    if (picture == null && outline != null && pictureState.text != null) {
+      canvas.drawPath(
+        outline,
+        Paint()
+          ..color = _look.muted
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1,
+      );
     }
-    marks.paint(canvas);
+
+    final hasPicture = image != null && picture != null;
+    final marks = PlanStrokes(area), lines = PlanStrokes(area, casing: hasPicture ? _look.background : null);
     final pins = <PinShape>[];
     for (final shape in frame.shapes) {
       painted++;
@@ -100,9 +109,14 @@ final class PlanPainter extends CustomPainter {
           break;
       }
     }
+    lines.paintCasings(canvas);
+    for (final shape in frame.shapes) {
+      if (frame.marks.isSelected(shape)) _mark(canvas, marks, shape);
+    }
+    marks.paint(canvas);
     lines.paint(canvas);
     for (final pin in pins) {
-      _pin(canvas, pin);
+      _pin(canvas, pin, isCased: hasPicture);
     }
     for (final label in frame.labels) {
       _label(canvas, label);
@@ -110,6 +124,7 @@ final class PlanPainter extends CustomPainter {
     for (final (:shape, :center) in frame.signs) {
       _sign(canvas, center, planSignSize, _color(shape), _look.background);
     }
+    if (picture == null && outline != null) _whyNoPicture(canvas, area, outline);
     pieces += marks.pieces + lines.pieces;
     canvas.restore();
   }
@@ -123,19 +138,14 @@ final class PlanPainter extends CustomPainter {
   PlanPen _pen(PlanShape shape, double width, [PlanPattern pattern = PlanPattern.solid]) =>
       PlanPen(_color(shape), width, shape.needsRepair ? PlanPattern.problem : pattern);
 
-  /// The outline of an image without a picture, and why it has none, in the
-  /// middle of what shows of it.
-  void _noPicture(Canvas canvas, Rect area, PlanImage image) {
-    final text = pictureState.text;
+  PlanPen _wallPen(PlanShape shape) =>
+      PlanPen(_color(shape), frame.wallWidth, shape.needsRepair ? PlanPattern.problem : PlanPattern.solid, 2);
+
+  /// Why an image has no picture, over everything in the middle of what shows of
+  /// its [outline].
+  void _whyNoPicture(Canvas canvas, Rect area, Path outline) {
+    final text = pictureState.text, shown = outline.getBounds().intersect(area);
     if (text == null) return;
-    final outline = planImageOutline(_view, image), shown = outline.getBounds().intersect(area);
-    canvas.drawPath(
-      outline,
-      Paint()
-        ..color = _look.muted
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1,
-    );
     if (shown.width <= 0 || shown.height <= 0) return;
     final words = TextPainter(
       text: TextSpan(text: text, style: _look.style(PlanTextKind.note, PlanTone.muted)),
@@ -161,7 +171,8 @@ final class PlanPainter extends CustomPainter {
     words.dispose();
   }
 
-  void _grid(Canvas canvas, Size size) {
+  /// The grid, which is fainter in [image] than around it.
+  void _grid(Canvas canvas, Size size, Path? image) {
     final units = frame.scene.data.units;
     var step = units.grid;
     // To half a meter and a meter, or a foot and ten, and on.
@@ -179,7 +190,25 @@ final class PlanPainter extends CustomPainter {
       lines.line(Offset(0, y), Offset(size.width, y), pen);
     }
     pieces += lines.pieces;
+    if (image == null) return lines.paint(canvas);
+    canvas
+      ..save()
+      ..clipPath(
+        Path()
+          ..fillType = PathFillType.evenOdd
+          ..addRect(Offset.zero & size)
+          ..addPath(image, Offset.zero),
+      );
     lines.paint(canvas);
+    canvas
+      ..restore()
+      ..save()
+      ..clipPath(image)
+      ..saveLayer(Offset.zero & size, Paint()..color = const Color(0xFF000000).withValues(alpha: gridOverImage));
+    lines.paint(canvas);
+    canvas
+      ..restore()
+      ..restore();
   }
 
   /// Behind an item that is selected.
@@ -225,7 +254,7 @@ final class PlanPainter extends CustomPainter {
   }
 
   void _wall(PlanStrokes lines, WallShape shape) {
-    final wall = shape.wall, pen = _pen(shape, frame.wallWidth);
+    final wall = shape.wall, pen = _wallPen(shape);
     for (final (:from, :to) in shape.solid) {
       lines.line(_view.toScreen(wall.pointAt(from)), _view.toScreen(wall.pointAt(to)), pen);
     }
@@ -284,7 +313,7 @@ final class PlanPainter extends CustomPainter {
     final points = [for (final point in shape.points) _view.toScreen(point)];
     // Without the mark it is as any other wall.
     if (!shape.needsRepair) {
-      final pen = _pen(shape, frame.wallWidth);
+      final pen = _wallPen(shape);
       lines.path(points, pen);
       for (final point in points) {
         lines.dot(point, pen);
@@ -300,12 +329,22 @@ final class PlanPainter extends CustomPainter {
       ..line(box.topRight, box.bottomLeft, pen);
   }
 
-  void _pin(Canvas canvas, PinShape shape) {
+  void _pin(Canvas canvas, PinShape shape, {required bool isCased}) {
     final tip = _view.toScreen(shape.pin.at);
     final height = frame.pinHeight;
     final (path, head: head, radius: radius) = pinOutline(tip, height);
     // Selected, it differs by more than its color.
     if (frame.marks.isSelected(shape)) {
+      if (isCased) {
+        canvas.drawCircle(
+          head,
+          radius + height / 16 + 2,
+          Paint()
+            ..color = _look.background
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 5,
+        );
+      }
       canvas.drawCircle(
         head,
         radius + height / 16 + 2,
@@ -321,7 +360,7 @@ final class PlanPainter extends CustomPainter {
         Paint()
           ..color = _look.background
           ..style = PaintingStyle.stroke
-          ..strokeWidth = height / 8,
+          ..strokeWidth = isCased ? math.max(3, height / 8) : height / 8,
       )
       ..drawPath(path, Paint()..color = _color(shape))
       ..drawCircle(head, radius * 0.4, Paint()..color = _look.background);

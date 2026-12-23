@@ -2,12 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
@@ -16,6 +18,7 @@ import 'package:noted_box_plan/src/ui/plan_viewport.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'plan_image_support.dart';
 import 'plan_pages.dart';
 
 export 'package:noted_box_plan/src/ui/plan_box_view.dart';
@@ -262,4 +265,41 @@ final class PaintedCanvas implements Canvas {
     }
     return null;
   }
+}
+
+/// Has the texts of a test file in the app's font, for all that is measured or
+/// looked at.
+Future<void> loadFonts() async {
+  final loader = FontLoader('Inter');
+  for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+    final file = File('../../../app/assets/fonts/Inter/Inter-$weight.ttf');
+    if (!file.existsSync()) return;
+    loader.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
+  }
+  await loader.load();
+  final icons = File(
+    '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+  );
+  await (FontLoader('MaterialIcons')..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync())))).load();
+}
+
+/// The colors of the two outer pixels in the middle of the left side of
+/// [button], as they are painted.
+Future<List<Color>> leftSideOf(WidgetTester t, Finder button) async {
+  await t.ensureVisible(button);
+  await t.pumpAndSettle();
+  final material = find.descendant(of: button, matching: find.byType(Material));
+  final box = t.renderObject<RenderBox>(material.evaluate().isEmpty ? button : material.first);
+  RenderObject boundary = box;
+  while (!boundary.isRepaintBoundary) {
+    boundary = boundary.parent!;
+  }
+  final at = box.localToGlobal(Offset(0, box.size.height / 2), ancestor: boundary);
+  // ignore: invalid_use_of_protected_member
+  final image = (boundary.layer! as OffsetLayer).toImageSync(at & const Size(4, 1));
+  final colors = [
+    for (final x in [0, 1]) (await t.runAsync(() => colorAt(image, x, 0)))!,
+  ];
+  image.dispose();
+  return colors;
 }

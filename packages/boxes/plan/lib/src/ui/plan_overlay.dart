@@ -64,6 +64,16 @@ final class PlanOverlayPainter extends CustomPainter {
     canvas.restore();
   }
 
+  // As the painter of the plan does it, over an image.
+  Color? get _casing => frame.scene.image != null && plan.picture?.picture != null ? _look.background : null;
+
+  PlanStrokes _strokes() => PlanStrokes(Offset.zero & _view.size, casing: _casing);
+
+  void _accentLine(Canvas canvas, Path path, double width) {
+    if (_casing case final casing?) canvas.drawPath(path, _stroke(casing, width + 3));
+    canvas.drawPath(path, _stroke(_look.accent, width));
+  }
+
   Paint _stroke(Color color, double width) => Paint()
     ..color = color
     ..style = PaintingStyle.stroke
@@ -114,7 +124,7 @@ final class PlanOverlayPainter extends CustomPainter {
     if (handles.isEmpty) return;
     if (handles[PlanHandle.turn] case final turn?) {
       final box = frame.screenRect(plan.selectionBounds!);
-      PlanStrokes(Offset.zero & _view.size)
+      _strokes()
         ..path([
           box.topLeft,
           box.topRight,
@@ -123,6 +133,7 @@ final class PlanOverlayPainter extends CustomPainter {
           box.topLeft,
         ], PlanPen(_look.accent, 1, PlanPattern.dashed))
         ..line(turn.dy > box.bottom ? box.bottomCenter : box.topCenter, turn, PlanPen(_look.accent, 1))
+        ..paintCasings(canvas)
         ..paint(canvas);
     }
     final size = plan.isTouch ? 16.0 : 10.0, radius = plan.input.turnRadius;
@@ -172,14 +183,14 @@ final class PlanOverlayPainter extends CustomPainter {
         ], isProblem: preview.refusal != null);
       case FacePreview(:final face):
         final path = Path()..addPolygon([for (final point in face.points) _view.toScreen(point)], true);
-        canvas.drawPath(path, _stroke(_look.accent, 3));
+        _accentLine(canvas, path, 3);
         _bubble(canvas, size, _view.toScreen(face.labelPoint), [plan.metricsOf(face)], isProblem: face.ambiguous);
       case SymbolPreview(:final at):
         final path = Path();
         for (final line in symbolLines(preview.kind).outline) {
           path.addPolygon([for (final unit in line) _view.toScreen(preview.pointAt(unit))], false);
         }
-        canvas.drawPath(path, _stroke(_look.accent, 2));
+        _accentLine(canvas, path, 2);
         _spot(canvas, at);
         _bubble(canvas, size, _view.toScreen(at.point), [?snapName(at.kind)]);
       case PinPreview(:final at):
@@ -191,7 +202,7 @@ final class PlanOverlayPainter extends CustomPainter {
           ..drawPath(path, _stroke(_look.accent, 2));
         _bubble(canvas, size, _view.toScreen(at.point), [?snapName(at.kind)]);
       case MarqueePreview(:final area):
-        PlanStrokes(Offset.zero & _view.size)
+        _strokes()
           ..path([
             for (final (x, y) in [
               (area.left, area.top),
@@ -202,6 +213,7 @@ final class PlanOverlayPainter extends CustomPainter {
             ])
               _view.toScreen(PlanPoint(x, y)),
           ], PlanPen(_look.accent, _line, PlanPattern.dashed))
+          ..paintCasings(canvas)
           ..paint(canvas);
       case DragPreview():
         _drag(canvas, size, preview);
@@ -215,9 +227,8 @@ final class PlanOverlayPainter extends CustomPainter {
           // Over the drawing, which must still be seen.
           paintPlanImage(canvas, _view, image, picture, opacity: math.min(image.opacity, PlanImage.newOpacity));
         }
-        canvas
-          ..restore()
-          ..drawPath(outline, _stroke(_look.accent, 2));
+        canvas.restore();
+        _accentLine(canvas, outline, 2);
         _bubble(canvas, size, outline.getBounds().center, [labels.length(shift.length)]);
     }
   }
@@ -227,12 +238,13 @@ final class PlanOverlayPainter extends CustomPainter {
     if (to != null) {
       final end = _view.toScreen(to.point);
       if (preview.isMeasure || preview.isRefused) {
-        PlanStrokes(Offset.zero & _view.size)
+        _strokes()
           ..line(
             from,
             end,
             preview.isRefused ? PlanPen(_look.error, 2.5, PlanPattern.problem) : PlanPen(_look.accent, 2),
           )
+          ..paintCasings(canvas)
           ..paint(canvas);
       } else {
         _hollowWall(canvas, from, end);
@@ -254,9 +266,8 @@ final class PlanOverlayPainter extends CustomPainter {
     final along = b - a;
     final across = Offset(-along.dy, along.dx) / along.distance * (math.max(6, frame.wallWidth) / 2);
     final sides = Path()..addPolygon([a - across, b - across, b + across, a + across], true);
-    canvas
-      ..drawPath(sides, Paint()..color = _look.accent.withValues(alpha: 0.15))
-      ..drawPath(sides, _stroke(_look.accent, _line));
+    canvas.drawPath(sides, Paint()..color = _look.accent.withValues(alpha: 0.15));
+    _accentLine(canvas, sides, _line);
   }
 
   void _opening(Canvas canvas, OpeningPreview preview, {required bool isRefused}) {
@@ -265,7 +276,7 @@ final class PlanOverlayPainter extends CustomPainter {
     final near = _view.toScreen(preview.near), far = _view.toScreen(preview.far), length = (far - near).distance;
     if (length == 0) return;
     final across = Offset(near.dy - far.dy, far.dx - near.dx) / length * (frame.wallWidth / 2 + 3);
-    final strokes = PlanStrokes(Offset.zero & _view.size)
+    final strokes = _strokes()
       ..path([near - across, far - across, far + across, near + across, near - across], pen);
     if (preview.leafEnd case final leafEnd?) {
       final open = _view.toScreen(leafEnd) - near, closed = far - near;
@@ -276,11 +287,12 @@ final class PlanOverlayPainter extends CustomPainter {
             near + closed * math.cos(i / 16 * math.pi / 2) + open * math.sin(i / 16 * math.pi / 2),
         ], PlanPen(color, _line, pen.pattern));
     }
-    strokes.paint(canvas);
+    strokes
+      ..paintCasings(canvas)
+      ..paint(canvas);
   }
 
   void _drag(Canvas canvas, Size size, DragPreview preview) {
-    final pen = _stroke(_look.accent, 2);
     final shift = _view.toScreen(preview.shift) - _view.toScreen(const PlanPoint(0, 0));
     canvas.save();
     if (preview.center case final center?) {
@@ -293,15 +305,16 @@ final class PlanOverlayPainter extends CustomPainter {
     } else {
       canvas.translate(shift.dx, shift.dy);
     }
-    canvas
-      ..drawPath(preview.ghost.pathIn(_view), pen)
-      ..restore()
-      ..drawPath(preview.ghost.slidIn(_view, preview.shift), pen);
-    final lines = PlanStrokes(Offset.zero & _view.size);
+    _accentLine(canvas, preview.ghost.pathIn(_view), 2);
+    canvas.restore();
+    _accentLine(canvas, preview.ghost.slidIn(_view, preview.shift), 2);
+    final lines = _strokes();
     for (final (:fixed, :moving) in preview.ghost.stretched) {
       lines.line(_view.toScreen(fixed), _view.toScreen(preview.moved(moving)), PlanPen(_look.accent, 2));
     }
-    lines.paint(canvas);
+    lines
+      ..paintCasings(canvas)
+      ..paint(canvas);
     if (preview.snap case final snap?) _spot(canvas, snap);
     final labels = plan.data.labels;
     final words = switch (preview) {

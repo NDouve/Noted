@@ -42,18 +42,23 @@ enum PlanPattern {
 
 @immutable
 final class PlanPen {
-  const PlanPen(this.color, this.width, [this.pattern = PlanPattern.solid]);
+  const PlanPen(this.color, this.width, [this.pattern = PlanPattern.solid, this.casing = 1.5]);
 
   final Color color;
   final double width;
   final PlanPattern pattern;
+
+  /// How far its casing goes on each side, where lines have one.
+  final double casing;
 }
 
 /// Collects the lines of a drawing and paints the ones of a color and width in
 /// one go. Only what is in [view] is broken into dashes, so a line of any
 /// length costs no more than the view is wide.
 final class PlanStrokes {
-  PlanStrokes(Rect view) : _view = view.inflate(24);
+  /// With a [casing] each line has one of that color under it, which has no
+  /// pattern: over an image a line is told from what is behind it.
+  PlanStrokes(Rect view, {this._casing}) : _view = view.inflate(24);
 
   /// The most dashes of one drawing. The lines after them are solid.
   static const int mostDashes = 100000;
@@ -62,6 +67,10 @@ final class PlanStrokes {
   final Map<(Color, double), List<double>> _lines = {};
   final Map<(Color, double), List<double>> _dots = {};
   int _dashes = 0;
+
+  final Color? _casing;
+  final Map<(Color, double), List<double>> _casedLines = {};
+  final Map<(Color, double), List<double>> _casedDots = {};
 
   /// How many straight pieces were collected.
   int get pieces => _lines.values.fold(0, (sum, line) => sum + line.length ~/ 4);
@@ -79,7 +88,11 @@ final class PlanStrokes {
 
   /// A round dot as wide as [pen].
   void dot(Offset at, PlanPen pen) {
-    if (_view.contains(at)) (_dots[(pen.color, pen.width)] ??= []).addAll([at.dx, at.dy]);
+    if (!_view.contains(at)) return;
+    (_dots[(pen.color, pen.width)] ??= []).addAll([at.dx, at.dy]);
+    if (_casing case final casing?) {
+      (_casedDots[(casing, pen.width + 2 * pen.casing)] ??= []).addAll([at.dx, at.dy]);
+    }
   }
 
   void _line(Offset a, Offset b, PlanPen pen, double run) {
@@ -92,6 +105,12 @@ final class PlanStrokes {
     }
 
     final length = (b - a).distance;
+    if (_casing case final casing? when length > 0) {
+      // Round its ends too.
+      final past = (b - a) * (pen.casing / length);
+      final start = Offset.lerp(a, b, part.$1)! - past, end = Offset.lerp(a, b, part.$2)! + past;
+      (_casedLines[(casing, pen.width + 2 * pen.casing)] ??= []).addAll([start.dx, start.dy, end.dx, end.dy]);
+    }
     final lengths = pen.pattern.lengths;
     if (lengths.isEmpty || length == 0 || _dashes >= mostDashes) return add(part.$1, part.$2);
     final from = part.$1 * length, to = part.$2 * length;
@@ -113,7 +132,16 @@ final class PlanStrokes {
     }
   }
 
-  void paint(Canvas canvas) {
+  /// The casings of all the lines, which go under every line.
+  void paintCasings(Canvas canvas) => _paint(canvas, _casedLines, _casedDots);
+
+  void paint(Canvas canvas) => _paint(canvas, _lines, _dots);
+
+  static void _paint(
+    Canvas canvas,
+    Map<(Color, double), List<double>> lines,
+    Map<(Color, double), List<double>> dots,
+  ) {
     void draw(PointMode mode, Map<(Color, double), List<double>> all, StrokeCap cap) {
       all.forEach((pen, points) {
         canvas.drawRawPoints(
@@ -127,8 +155,8 @@ final class PlanStrokes {
       });
     }
 
-    draw(PointMode.lines, _lines, StrokeCap.butt);
-    draw(PointMode.points, _dots, StrokeCap.round);
+    draw(PointMode.lines, lines, StrokeCap.butt);
+    draw(PointMode.points, dots, StrokeCap.round);
   }
 }
 
