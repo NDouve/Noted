@@ -692,6 +692,9 @@ void main() {
         await expectLater(nb.aiCommitBoxSettings(box, (c) => c), busy, reason: 'aiCommitBoxSettings, $where');
         await expectLater(service.revoke(parseAiToken(legacy)!.id), busy, reason: 'revoke, $where');
         await expectLater(service.setExpires(parseAiToken(legacy)!.id, null), busy, reason: 'setExpires, $where');
+        await expectLater(service.setAskBeforeWrite(box, true), busy, reason: 'setAskBeforeWrite, $where');
+        await expectLater(service.setWriterPermission(box, AiWriterPermission.append), busy, reason: 'setWriterPermission, $where');
+        await expectLater(service.setClosedWrites(box, true), busy, reason: 'setClosedWrites, $where');
         final busyNb = throwsA(isA<NotebookException>().having((e) => e.message, 'message', aiBoxIssuingText));
         await expectLater(nb.setStewardLevel(box, parseAiToken(code)!.id, StewardLevel.read), busyNb, reason: 'setStewardLevel, $where');
         if (page == p1) await expectLater(nb.setBoxRollover(box, 'off'), busyNb, reason: 'setBoxRollover');
@@ -700,6 +703,25 @@ void main() {
         nb.releaseIssuingForTest(mark);
         expect(await write(a, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'and is accepted again, $where');
       }
+    });
+
+    test('a page opened while its box is marked: an older build\'s codes stay local, and move into the box at the next open', () async {
+      await boot();
+      final box = await makeAi(await connected(), page: p2);
+      final legacy = parseAiToken(await service.issue(AiCodeTarget.box(box, page: p2), role: AiCodeRole.writer, label: 'legacy'))!.id;
+      final steps = <String>[];
+      nb.migrationStepForTest = (s) async => steps.add(s);
+      final mark = nb.holdIssuingForTest(p2, box);
+      expect(mark != null, isTrue);
+      await nb.open(p2);
+      await nb.flush();
+      expect(steps, isEmpty, reason: 'the migration skips the box');
+      expect(isMovedToDocument(service.store.read().code(legacy)!), isFalse);
+      nb.releaseIssuingForTest(mark);
+      await nb.open(p1);
+      await nb.open(p2);
+      await realIoUntil(() => isMovedToDocument(service.store.read().code(legacy)!), 'the migration');
+      await nb.flush();
     });
 
     test('setStewardLevel, aiCommitBoxSettings (the migration\'s commit) and the panel\'s store fallback are refused busy while the box is marked', () async {
