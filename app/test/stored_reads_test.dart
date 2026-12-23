@@ -92,7 +92,7 @@ const Map<String, _Allowed> _allowed = {
   // A source the user or the OS picked (the OS downloads it first).
   'app/lib/src/attachment_platform.dart::pickAttachments::readAsBytes': (count: 1, reason: _picked),
   'app/lib/src/attachment_platform.dart::readClipboardFiles::readAsBytes': (count: 1, reason: _picked),
-  'app/lib/src/open_files.dart::openExistingFile::readAsString': (count: 1, reason: _picked),
+  'app/lib/src/open_files.dart::openExistingFile::readAsBytes': (count: 1, reason: _picked),
 
   // Local cache.
   'packages/boxes/attachments/lib/src/image_module.dart::loadDisplayCopyChecked::readAsBytes': (count: 1, reason: _cache),

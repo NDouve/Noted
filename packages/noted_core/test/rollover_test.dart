@@ -170,6 +170,9 @@ void main() {
       bool holds(List<int> b, {String page = 'arch'}) =>
           archiveHoldsBytes(b, pageId: page, boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef');
       expect(holds(bytes), isTrue);
+      const mark = [0xEF, 0xBB, 0xBF];
+      expect(holds([...mark, ...bytes]), isTrue, reason: 'one byte order mark');
+      expect(holds([...mark, ...mark, ...bytes]), isFalse, reason: 'two: no reader takes it for a page');
       expect(holds(bytes, page: 'nope'), isFalse);
       expect(holds([1, 2, 3]), isFalse);
       expect(holds(const []), isFalse);

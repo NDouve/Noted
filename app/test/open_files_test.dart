@@ -12,6 +12,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/open_files.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
+import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
 
 typedef _S = ({Notebook nb, String id, String orig, String copy});
@@ -296,6 +297,28 @@ void main() {
         throwsA(isA<NotebookException>()),
       );
       expect(nb.pageTitleOf(id), isNotNull);
+    });
+
+    test('a file with one byte order mark opens; with two it is not a page, and nothing is joined', () async {
+      final dir = await Directory('${root.path}/Elsewhere').create();
+      final other = make('other');
+      await other.load();
+      final id = await other.createPage(folderPath: dir.path);
+      await other.flush();
+      final file = File('${dir.path}/$id.canvas');
+      addByteOrderMark(file);
+      addByteOrderMark(file);
+      final nb = make('main', pages);
+      await nb.load();
+      final before = nb.standaloneFolders.length;
+      await expectLater(
+        openExistingFile(nb, file.path),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', startsWith("Noted can't read that page"))),
+      );
+      expect(nb.standaloneFolders.length, before);
+      file.writeAsBytesSync(file.readAsBytesSync().sublist(3));
+      await openExistingFile(nb, file.path);
+      expect(nb.currentId, id);
     });
 
     group('a copy that arrives after its folder was joined', () {

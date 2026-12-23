@@ -534,7 +534,7 @@ extension NotebookInbox on Notebook {
       if (r is StoredMissing) return outside;
       if (r is! StoredBytes) return unreadable;
       try {
-        final page = readPage(r.text);
+        final page = readPage(r.pageText);
         if (page.id != parent) return unreadable;
         chain.add(page.meta);
         parent = page.meta.parentId;
@@ -642,7 +642,7 @@ extension NotebookInbox on Notebook {
         }
         if (r is! StoredBytes) return _BoxFound.busy;
         try {
-          if (readPage(r.text).id != pageId) continue;
+          if (readPage(r.pageText).id != pageId) continue;
         } on Object {
           return _BoxFound.busy;
         }
