@@ -780,7 +780,7 @@ void main() {
             recorded = true;
             recordNewerVersion(path, 'n11');
           }).steward(op, code: token(_id), args: {'page_id': Ids.binderPriv, 'box_id': 'n11', 'content': 'must not land', 'mode': 'append', 'x': 10, 'y': 10});
-          expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.conflict)).text);
+          expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.conflict, unreadableVersionText)).text);
           final page = readPage(File(path).readAsStringSync());
           expect(File(path).readAsStringSync(), allOf(isNot(contains('must not land')), contains(newerRecord)));
           expect(page.node('n11')!.bounds!.x, isNot(10));
@@ -987,7 +987,7 @@ void main() {
         recordNewerVersion(pagePath(Ids.binderPage), id);
         final before = File(pagePath(Ids.binderPage)).readAsBytesSync();
         final out = await call('add_inbox_entry', {'text': 'x', 'type': 'finding'});
-        expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.conflict)).text);
+        expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.conflict, unreadableVersionText)).text);
         expect(File(pagePath(Ids.binderPage)).readAsBytesSync(), before);
       });
     }

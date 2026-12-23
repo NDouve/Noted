@@ -239,7 +239,7 @@ void main() {
     expect((await toolbox().readBox('aiA', code: token(_id))).isError, isFalse);
     final out = await write();
     expect(out.isError, isTrue);
-    expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.conflict)).text);
+    expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.conflict, unreadableVersionText)).text);
     expect(File(path()).readAsStringSync(), before);
   });
 
