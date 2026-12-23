@@ -394,6 +394,45 @@ void main() {
     }
   });
 
+  // Area 2 R-2, with the AI box's own codec.
+  test('a last paragraph Noted can not read stays through an append and a replace_ai, on the open and a closed page', () async {
+    const last = '{"type":"paragraph","data":{"delta":{"insert":"recover me"}}}';
+    final t = await withBox();
+    BoxRecord note(String id) => BoxRecord.create(
+      id: id,
+      typeId: aiBoxTypeId,
+      dataVersion: 1,
+      bounds: const Bounds(40, 200, 200, 80),
+      data: const RawJson.trusted('{"document":{"type":"page","children":[$last]}}'),
+      snapshotText: 'recover me',
+      rev: 'r-$id',
+    );
+    Future<String> connected(String id) async {
+      t.nb.current!.insertBox(note(id));
+      await t.nb.flush();
+      final code = await service.connect(id, role: AiCodeRole.writer, label: 'Work chat');
+      await service.setWriterPermission(id, AiWriterPermission.full);
+      return code;
+    }
+
+    final open = await connected('open');
+    await t.nb.createPage();
+    final closed = await connected('shut');
+    await t.nb.flush();
+    final shut = t.nb.currentId!;
+    await t.nb.open(t.a);
+    for (final (id, page, code) in [('open', t.a, open), ('shut', shut, closed)]) {
+      for (final mode in [AiLinkMode.append, AiLinkMode.replaceAi]) {
+        final r = await t.nb.handleAiLink(req(id, code, content: 'added by ${mode.name}', mode: mode));
+        expect(r is AiLinkError ? '${r.code} ${r.message}' : null, isNull, reason: '$id ${mode.name}');
+        await t.nb.flush();
+        final text = File('${pages.path}/$page.canvas').readAsStringSync();
+        expect(text, contains(last), reason: '$id ${mode.name}');
+        expect(text, contains('added by ${mode.name}'), reason: '$id ${mode.name}');
+      }
+    }
+  });
+
   test('a request that is this protocol but malformed answers bad_request', () async {
     final t = await withBox();
     final r = await t.nb.handleAiLink(const AiLinkMalformed('write_box needs a box.'));

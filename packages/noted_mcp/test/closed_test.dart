@@ -831,6 +831,29 @@ void main() {
       expect(readLog(data).single.result, 'not_writable');
     });
 
+    test('a last paragraph the server can not read stays through append and replace_ai (area 2 R-2)', () async {
+      writeStore(data, [writer()], allowClosed('full'));
+      final path = aiOpenPath();
+      const last = '{"type":"paragraph","data":{"delta":{"insert":"recover me"}}}';
+      for (final mode in ['append', 'replace_ai']) {
+        final p = readPage(File(path).readAsStringSync());
+        final b = p.node('aiA')! as BoxRecord;
+        File(path).writeAsStringSync(
+          writePage(p.replaceNode(b.withContent(
+            data: const RawJson.trusted('{"document":{"type":"page","children":[$last]}}'),
+            dataVersion: 1,
+            snapshotText: 'recover me',
+            newRev: 'r-$mode',
+          ))),
+        );
+        final out = await toolbox().writeBox(boxId: 'aiA', code: token(idWriter), mode: mode, content: 'added');
+        expect(out.isError, isFalse, reason: out.text);
+        final after = File(path).readAsStringSync();
+        expect(after, contains(last), reason: mode);
+        expect(after, contains('added'), reason: mode);
+      }
+    });
+
     final para = {
       'type': 'paragraph',
       'data': {

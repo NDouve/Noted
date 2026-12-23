@@ -268,8 +268,14 @@ bool _hasCurrentAiMark(Map<Object?, Object?> node) {
   return tag is String && tag == aiBlockFingerprint(node);
 }
 
-bool _isEmptyParagraph(Object? block) =>
-    block is Map &&
-    block['type'] == 'paragraph' &&
-    aiBlockText(block).isEmpty &&
-    (block['children'] is! List || (block['children'] as List).isEmpty);
+/// Whether [block] is a paragraph known to hold nothing: every part is read as
+/// expected and is empty. A part of another shape may be text this version
+/// can't read, so the paragraph is kept.
+bool _isEmptyParagraph(Object? block) {
+  if (block is! Map || block['type'] != 'paragraph') return false;
+  final data = block['data'];
+  final delta = data is Map ? data['delta'] : null;
+  if (delta is! List || !delta.every((op) => op is Map && op['insert'] == '')) return false;
+  final children = block['children'];
+  return children is List ? children.isEmpty : !block.containsKey('children');
+}

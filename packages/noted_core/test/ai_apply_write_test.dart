@@ -92,6 +92,42 @@ void main() {
     expect(isAiWritten(kids(out)[1]! as Map), isTrue);
   });
 
+  // Area 2 R-2: a last paragraph is dropped only when it is known to be empty.
+  final op = {'insert': 'recover me'};
+  for (final (what, last) in <(String, Map<String, Object?>)>[
+    ('a delta that is an object', {'type': 'paragraph', 'data': {'delta': op}}),
+    ('a delta that is text', {'type': 'paragraph', 'data': {'delta': 'recover me'}}),
+    ('data that is not an object', {'type': 'paragraph', 'data': [op]}),
+    ('no data', {'type': 'paragraph', 'text': 'recover me'}),
+    ('no delta', {'type': 'paragraph', 'data': {'text': 'recover me'}}),
+    ('an embed', {'type': 'paragraph', 'data': {'delta': [{'insert': {'image': 'recover me'}}]}}),
+    ('an operation with no insert', {'type': 'paragraph', 'data': {'delta': [{'text': 'recover me'}]}}),
+    ('an operation that is not an object', {'type': 'paragraph', 'data': {'delta': ['recover me']}}),
+    ('children', {...emptyPara(), 'children': [para('recover me')]}),
+    ('children that is not a list', {...emptyPara(), 'children': para('recover me')}),
+  ]) {
+    test('a last paragraph with $what stays through append and replaceAiText, as it was', () {
+      for (final mode in [AiWriteMode.append, AiWriteMode.replaceAiText]) {
+        final out = applyAiWrite(box([para('mine'), last]), w(mode, 'x'));
+        expect(kids(out).length, 3, reason: mode.name);
+        expect(jsonEncode(kids(out)[1]), jsonEncode(last), reason: mode.name);
+        expect(text(kids(out)[2]), 'x', reason: mode.name);
+      }
+    });
+  }
+
+  test('an empty last paragraph is still dropped, whichever way it is written', () {
+    for (final last in [
+      emptyPara(),
+      para(''),
+      {...emptyPara(), 'children': <Object?>[]},
+    ]) {
+      for (final mode in [AiWriteMode.append, AiWriteMode.replaceAiText]) {
+        expect(kids(applyAiWrite(box([para('mine'), last]), w(mode, 'x'))).map(text), ['mine', 'x']);
+      }
+    }
+  });
+
   test('replaceAiText with empty content removes the AI text and keeps the rest', () {
     final out = applyAiWrite(box([ai('a'), para('mine'), ai('b')]), w(AiWriteMode.replaceAiText, ''));
     expect(kids(out).map(text), ['mine']);
