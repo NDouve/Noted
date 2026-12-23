@@ -1941,6 +1941,7 @@ void main() {
       final l = await store().list();
       expect(l.entries.single.page.meta.title, 'same');
       expect(l.entries.single.ai, isNull);
+      expect(files('.entry'), hasLength(2), reason: 'the unfinished write has a file of its own');
       expect(File(o.path).readAsBytesSync(), o.bytes);
     });
 
@@ -1950,17 +1951,18 @@ void main() {
       final l = await store().list();
       expect(l.entries.single.page.meta.title, 'same');
       expect(files('.json'), isEmpty);
+      expect(files('.entry'), hasLength(2), reason: 'the old pair has a file of its own');
       expect(File(o.path).readAsBytesSync(), o.bytes);
     });
 
     test('a kept copy (-conflict-) with one is never cleaned up', () async {
-      await store().write(folder: '/n', page: _page('p1', 'ai'), baseText: null, time: t, freshSlot: true, ai: origin);
+      await store().write(folder: '/n', page: _page('p1', 'mine'), baseText: null, time: t);
       final entry = files('.entry').single;
       final copy = '${entry.substring(0, entry.length - '.entry'.length)}-conflict-0a1b2c3d.entry';
       File(entry).copySync(copy);
       final bytes = damage(copy);
       final l = await store().list();
-      expect(l.entries.single.ai, origin);
+      expect(l.entries, hasLength(1));
       expect(File(copy).readAsBytesSync(), bytes);
       expect(l.problems, hasLength(1));
     });
