@@ -14463,9 +14463,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     final found = _codeInFile(text, plan);
     // What follows from the file is done over the file as it is.
-    if (published == null && (found == _CodeInFile.held || found == _CodeInFile.revoked) && !_pageHolds(place!.path, text)()) {
-      mark.retry = _heldFromReading(place.path);
-      return null;
+    if (published == null && (found == _CodeInFile.held || found == _CodeInFile.revoked)) {
+      final now = _checkPageHolds(place!.path, text);
+      if (!now.holds) {
+        mark.retry = now.retry;
+        return null;
+      }
     }
     _takeInIssued(plan, mark, text);
     return (text: text, found: found, place: place);
@@ -14600,15 +14603,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _BinderUnreadableNow() => true,
     _ => false,
   };
-
-  bool _heldFromReading(String path) {
-    try {
-      final r = _readSync(path);
-      return r is StoredFailed && _isHeldFile(r.error);
-    } on Object catch (e) {
-      return _isHeldFile(e);
-    }
-  }
 
   // The text of the page file at [path] as it is now, for a settlement. No text:
   // [retry] when the file is there and could not be read; not when it is missing,
@@ -18523,21 +18517,29 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // a delete that relies on it. The read is the stored-read funnel between two
   // stamps; anything but the bytes (a placeholder, a stub, a failed or changed
   // read) is not held. A check never deletes anything itself.
-  bool Function() _pageHolds(String path, String text) => () {
+  bool Function() _pageHolds(String path, String text) =>
+      () => _checkPageHolds(path, text).holds;
+
+  // [_pageHolds], asked now. [retry]: not held only because a file that is there
+  // couldn't be read (or stamped) at this moment, which no event may follow.
+  ({bool holds, bool retry}) _checkPageHolds(String path, String text) {
+    const no = (holds: false, retry: false);
     try {
-      if (_isPlaceholder(path)) return false;
-      if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return false;
+      if (_isPlaceholder(path)) return no;
+      if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return no;
       final before = fileStamp(path);
       final read = _readSync(path);
       final after = fileStamp(path);
+      if (read is StoredFailed) return (holds: false, retry: _isHeldFile(read.error));
+      if (read is! StoredBytes) return no;
       // No stamps at all (FAT, exFAT, SMB: null means "read it"): the read
       // alone decides. Unequal or half-null stamps refuse.
-      if (before != after || read is! StoredBytes) return false;
-      return read.pageText == text;
-    } on Object {
-      return false;
+      if (before != after) return (holds: false, retry: before == null || after == null);
+      return (holds: read.pageText == text, retry: false);
+    } on Object catch (e) {
+      return (holds: false, retry: _isHeldFile(e));
     }
-  };
+  }
 
   // The same for a page that is gone: no file and no stub, the folder there.
   bool Function() _pageGone(String path, String folder) => () {
