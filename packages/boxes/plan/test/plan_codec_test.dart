@@ -6,6 +6,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/plan_model.dart';
+import 'package:noted_core/noted_core.dart';
 
 import 'plan_test_support.dart';
 
@@ -590,6 +591,21 @@ void main() {
     expect(encoded(data), bytes);
     expect(() => (data.json['walls']! as List).clear(), throwsUnsupportedError);
     expect(() => data.itemsOf(PlanList.walls).clear(), throwsUnsupportedError);
+  });
+
+  test('two different edits of a plan are a conflict, never a plan mixed of both', () {
+    final base = planOf(walls: rectangle(0, 0, 4, 3), more: {'image': tracing()});
+    PlanData edited(PlanOutcome Function(PlanCommands c) change) => (change(PlanCommands(base)) as PlanChanged).data;
+    final other = edited((c) => c.showImage(locked: true));
+    for (final (name, mine, theirs) in [
+      ('two items', edited((c) => c.delete({'s'})), edited((c) => c.delete({'n'}))),
+      ('a wall and the image', edited((c) => c.delete({'s'})), other),
+      ('the image twice', edited((c) => c.changeImage(at: const PlanPoint(1, 2))), other),
+    ]) {
+      expect(mine, isNot(theirs), reason: name);
+      expect(codec.merge(base, mine, theirs), isA<Conflicted<PlanData>>(), reason: name);
+      expect(codec.merge(base, theirs, mine), isA<Conflicted<PlanData>>(), reason: name);
+    }
   });
 
   test('too deep nesting is refused, so it is never written back cut', () {
