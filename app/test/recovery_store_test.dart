@@ -2072,6 +2072,18 @@ void main() {
         expect(e.file.readAsBytesSync(), bytes);
         expect(s.indexEntries, hasLength(1));
       });
+
+      test('the page check fails at the last look before the aside goes: kept, with the file as it was (R-7 of 2026-12-23)', () async {
+        final (s, e) = await entry((_) {});
+        final bytes = e.file.readAsBytesSync();
+        var asked = 0;
+        s.guardRetire(e.gen, () => ++asked < 3);
+        await s.transaction((tx) => tx.delete(e, guarded: true));
+        expect(s.takeRetire(e.gen), RetireOutcome.kept);
+        expect(asked, 3);
+        expect(e.file.readAsBytesSync(), bytes);
+        expect(s.indexEntries, hasLength(1));
+      });
     });
   });
 
