@@ -6099,7 +6099,7 @@ void main() {
       expect(copies(savedText(t.a)), 0);
     });
 
-    test('closed page: an unfinished try while recovery holds an entry with a damaged AI marker: it cannot be told (Area 3 R-6)', () async {
+    test('closed page: an unfinished try while recovery holds an entry with a damaged AI marker: it cannot be told (area R-6)', () async {
       final store = _SyncingStore(pages);
       final t = await page(true, store: store);
       final bytes = fileOf(t.a).readAsBytesSync();
