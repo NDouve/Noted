@@ -4086,6 +4086,188 @@ void main() {
         expect(t.file.existsSync(), isTrue);
       });
 
+      // R-1: the answer covers what was there when it was asked.
+      for (final revoked in [false, true]) {
+        test('an edit that goes to recovery as the page closes is asked about again (${revoked ? 'a withdrawn write' : 'a damaged marker'} was agreed to)', () async {
+          final t = await kept();
+          if (revoked) {
+            await service.revoke(t.codeId);
+          } else {
+            damage(entryFiles().single);
+          }
+          await folderBack(t.nb, t.file, t.bytes);
+          await t.nb.recoverNowForTest();
+          final held = entryFiles().single;
+          final heldBytes = held.readAsBytesSync();
+          expect(await opensEditable(t.nb, t.a), isTrue);
+          final asked = <UserQuestion>[];
+          var second = false;
+          t.nb.questioner = (q, title) async {
+            asked.add(q);
+            return asked.length.isOdd || second;
+          };
+          t.store.failWrites = const FileSystemException('disk full');
+          t.nb.current!.insertBox(box('typed', text: 'typed just now'));
+
+          await expectLater(t.nb.delete(t.a), throwsA(isA<LeaveCancelled>()));
+
+          expect(asked, [UserQuestion.deleteHeldAiWrite, UserQuestion.deleteKeptAndHeldAiWrite]);
+          expect(t.file.readAsBytesSync(), t.bytes, reason: 'the page stays');
+          expect(held.readAsBytesSync(), heldBytes);
+          expect(
+            t.nb.recoveryStoreForTest!.entriesOfPage(t.a).where((e) => e.ai == null).single.page.node('typed'),
+            isNotNull,
+            reason: 'the edit is kept',
+          );
+
+          // Everything is there when it is asked now: one question.
+          asked.clear();
+          t.store.failWrites = null;
+          await t.nb.createPage(); // the other page went with the folder
+          second = true;
+          await t.nb.delete(t.a);
+          expect(asked, [UserQuestion.deleteKeptAndHeldAiWrite]);
+          expect(t.file.existsSync(), isFalse);
+          expect(entryFiles(), isEmpty);
+        });
+      }
+
+      // R-2: only what is kept for the page in its own folder goes with it (0184).
+      for (final (what, ai) in [
+        ('a folder that holds another binder', true),
+        ('a folder with no binder file', true),
+        ('a folder that is not in the notebook', true),
+        ('a binder that has the same page as well', true),
+        ('a folder that holds another binder', false),
+      ]) {
+        test('deleting a page leaves ${ai ? 'a damaged AI write' : 'an edit'} kept for $what alone, and asks nothing', () async {
+          final nb = make(recovery: recDir());
+          await nb.load();
+          final sep = Platform.pathSeparator;
+          final first = await nb.addBinder(folder.path);
+          final a = await nb.createPage(binderPath: first.path);
+          await nb.createPage(); // a is closed now
+          await nb.flush();
+          final page = File('${folder.path}$sep$a.canvas');
+          final text = page.readAsStringSync();
+          final elsewhere = await Directory('${root.path}${sep}Second').create();
+          Future<File> keepFor(String where) async {
+            final kept = readPage(text);
+            await nb.recoveryStoreForTest!.write(
+              folder: where,
+              page: kept.withMeta(kept.meta.withTitle('kept')),
+              baseText: text,
+              time: DateTime.utc(2026),
+              ai: ai ? const RecoveryAiOrigin(code: 'c', hash: 'h', box: 'ba', mode: 'replace') : null,
+            );
+            final entry = entryFiles().single;
+            if (ai) damage(entry);
+            return entry;
+          }
+
+          final File entry, deletes;
+          final copy = File('${elsewhere.path}$sep$a.canvas');
+          switch (what) {
+            case 'a folder that is not in the notebook':
+              entry = await keepFor(elsewhere.path);
+              deletes = page;
+            case 'a binder that has the same page as well':
+              copy.writeAsStringSync(text);
+              final other = await nb.addBinder(elsewhere.path);
+              expect(nb.binderOfPage(a), first.path);
+              entry = await keepFor(other.path);
+              deletes = page;
+            default:
+              // The page was never seen to leave this folder: it can't be read as this binder's now.
+              final other = await nb.addBinder(elsewhere.path);
+              entry = await keepFor(other.path);
+              final marker = File('${elsewhere.path}$sep$binderFileName');
+              if (what == 'a folder with no binder file') {
+                marker.deleteSync();
+              } else {
+                marker.writeAsStringSync(Binder.create(title: 'Other', color: binderPalette[1]).write());
+              }
+              await nb.checkBinderFile(marker.path);
+              deletes = page;
+          }
+          await nb.recoverNowForTest();
+          final bytes = entry.readAsBytesSync();
+          final asked = <UserQuestion>[];
+          nb.questioner = (q, title) async {
+            asked.add(q);
+            return true;
+          };
+
+          await nb.delete(a);
+
+          expect(deletes.existsSync(), isFalse, reason: 'the page is deleted');
+          expect(asked, isEmpty);
+          expect(entry.readAsBytesSync(), bytes);
+          if (ai) expect(reasons(nb), [damagedReason]);
+        });
+      }
+
+      // R-5: Delete says so when the entry is still there.
+      for (final (what, change) in [
+        ('can no longer be read', (File f) => f.writeAsStringSync('not an entry')),
+        (
+          'holds another generation',
+          (File f) => f.writeAsStringSync(jsonEncode({...jsonDecode(f.readAsStringSync()) as Map, 'time': '2026-01-01T00:00:00.000Z'})),
+        ),
+      ]) {
+        test('Delete on a withdrawn write whose entry $what: it is kept, the user is told, and the list follows the file', () async {
+          final t = await kept();
+          await service.revoke(t.codeId);
+          await folderBack(t.nb, t.file, t.bytes);
+          await t.nb.recoverNowForTest();
+          final entry = entryFiles().single;
+          final h = t.nb.heldAiWrites.single;
+          late List<int> bytes;
+          t.nb.questioner = (q, title) async {
+            change(entry);
+            bytes = entry.readAsBytesSync();
+            return true;
+          };
+
+          await expectLater(
+            t.nb.deleteHeldAiWrite(h.gen),
+            throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains("wasn't deleted"))),
+          );
+
+          expect(entry.readAsBytesSync(), bytes);
+          expect([for (final w in t.nb.heldAiWrites) w.gen], isNot(contains(h.gen)));
+          expect(t.nb.heldAiWrites.length + t.nb.recoveryDamaged.length, 1, reason: 'still listed, as the file is now');
+        });
+      }
+
+      for (final marker in [false, true]) {
+        test('deleting a page whose ${marker ? 'damaged' : 'withdrawn'} write changed since it was agreed to: it is kept, and the user is told', () async {
+          final t = await kept();
+          final entry = entryFiles().single;
+          if (marker) {
+            damage(entry);
+          } else {
+            await service.revoke(t.codeId);
+          }
+          await folderBack(t.nb, t.file, t.bytes);
+          await t.nb.recoverNowForTest();
+          final told = <String>[];
+          final sub = t.nb.attachmentNotices.listen(told.add);
+          t.nb.questioner = (q, title) async {
+            entry.writeAsStringSync('not an entry');
+            return true;
+          };
+
+          await t.nb.delete(t.a);
+          await Future<void>.delayed(Duration.zero);
+          await sub.cancel();
+
+          expect(t.file.existsSync(), isFalse);
+          expect(entry.readAsStringSync(), 'not an entry');
+          expect(told, contains(contains("couldn't be deleted")));
+        });
+      }
+
       testWidgets('the row has its sentence and only Delete', (tester) async {
         tester.view.physicalSize = const Size(1200, 800);
         tester.view.devicePixelRatio = 1;

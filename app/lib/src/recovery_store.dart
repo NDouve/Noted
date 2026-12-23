@@ -364,13 +364,16 @@ class RecoveryConsumed {
 /// cleaned up, and its file stays as it is until the user deletes it
 /// ([RecoveryTx.deleteDamagedAi]) or its page.
 class DamagedAiWrite {
-  const DamagedAiWrite._(this.path, this.identity, this.pageId, this.title);
+  const DamagedAiWrite._(this.path, this.identity, this.folder, this.pageId, this.title);
 
   /// The entry's file.
   final String path;
 
   /// The file's content when it was listed.
   final ContentIdentity identity;
+
+  /// The folder the write was kept for, as [RecoveryEntry.folder].
+  final String folder;
   final String pageId;
 
   /// The page's title in the entry.
@@ -890,7 +893,7 @@ class RecoveryStore {
   /// The AI writes whose authority can't be read, as of the last listing.
   List<DamagedAiWrite> get damagedAiWrites => List.unmodifiable(_damagedAi.values);
 
-  /// Those of [pageId], whatever folder they name (no replay re-keys them after a move).
+  /// Those of [pageId], whatever folder they were kept for.
   List<DamagedAiWrite> damagedAiOfPage(String pageId) => [
     for (final d in _damagedAi.values)
       if (d.pageId == pageId) d,
@@ -1224,7 +1227,7 @@ class RecoveryStore {
       return (entry: _entryOf(env, checked(env), stem), damagedAi: null);
     } on _DamagedAiOrigin catch (e) {
       final page = checked(e.env);
-      return (entry: null, damagedAi: DamagedAiWrite._(path, ContentIdentity.ofBytes(bytes), e.env.id, page.meta.title));
+      return (entry: null, damagedAi: DamagedAiWrite._(path, ContentIdentity.ofBytes(bytes), resolveStoredPath(e.env.folder, windows: windows), e.env.id, page.meta.title));
     }
   }
 
@@ -2514,8 +2517,9 @@ class RecoveryStore {
   /// Removes [entry]'s file.
   ///
   /// [guarded]: the caller set a retire guard ([guardRetire]) and reads the
-  /// outcome ([takeRetire]); only then may an entry that is kept (the done mark
-  /// could not be written) return normally. Without it that is a failure.
+  /// outcome ([takeRetire]); only then may an entry that is kept (its file can't
+  /// be read, or the done mark could not be written) return normally. Without it
+  /// that is a failure.
   Future<void> delete(RecoveryEntry entry, {bool guarded = false}) =>
       _serial((tx) => _deleteNow(entry, tx, guarded));
 
@@ -2618,6 +2622,7 @@ class RecoveryStore {
         note(RetireOutcome.gone);
       } else {
         note(RetireOutcome.kept);
+        if (!guarded) throw FileSystemException("the entry can't be read, so it is kept", f.path);
       }
       return;
     }

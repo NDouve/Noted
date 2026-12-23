@@ -444,6 +444,21 @@ void main() {
       },
     );
 
+    test('a kept file that can not be read any more is kept, and the user is told (R-5 of 2026-12-23)', () async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      w.storeFor(w.pages).failWith = accessDenied();
+      await nb.flush();
+      w.recFiles().single.writeAsStringSync('{ not an entry');
+      await expectLater(
+        nb.discardChanges(),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('so they were kept'))),
+      );
+      expect(w.recFiles().single.readAsStringSync(), '{ not an entry');
+      expect(boxCount(nb.current!.page), 1, reason: 'nothing was discarded');
+      expect(nb.isBusy(id), isFalse);
+    });
+
     test('a retry already in file I/O when Discard is clicked lands and is kept, with a notice; Discard writes nothing', () async {
       final nb = w.make();
       final id = await w.editedPage(nb);

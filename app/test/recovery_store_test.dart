@@ -1453,9 +1453,16 @@ void main() {
       final (s, e) = await one();
       File(files('.entry').single).writeAsStringSync('{ not an entry');
       s.guardRetire(e.gen, () => true);
-      await s.delete(e);
+      await s.delete(e, guarded: true);
       expect(s.takeRetire(e.gen), RetireOutcome.kept);
       expect(files('.entry'), hasLength(1));
+    });
+
+    test('an unguarded delete of an entry file that can not be read fails, and the file stays (R-5 of 2026-12-23)', () async {
+      final (s, e) = await one();
+      File(files('.entry').single).writeAsStringSync('{ not an entry');
+      await expectLater(s.delete(e), throwsA(isA<FileSystemException>()));
+      expect(File(files('.entry').single).readAsStringSync(), '{ not an entry');
     });
 
     test('an unguarded delete leaves no outcome, and a new guard drops an old one', () async {

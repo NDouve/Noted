@@ -2342,10 +2342,50 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   String _damagedAiTitle(DamagedAiWrite d) => _titleOrUntitled(_metas[d.pageId]?.title ?? d.title);
 
-  // Whether an AI write of [pageId] is held back, one whose details can't be read
-  // included.
-  bool _holdsAiWrite(RecoveryStore rec, String pageId) =>
-      rec.damagedAiOfPage(pageId).isNotEmpty || rec.entriesOfPage(pageId).any(_isHeldAi);
+  // What is kept in recovery for the pages [ids] and goes with them when they are
+  // deleted: the generations of edits that wait, and the held AI writes (one whose
+  // details can't be read by its [DamagedAiWrite.key]).
+  ({Set<String> edits, Set<String> aiWrites}) _keptOf(List<String> ids, String loc) {
+    final rec = _recovery;
+    if (rec == null) return (edits: const {}, aiWrites: const {});
+    return (
+      edits: {
+        for (final p in ids)
+          for (final e in rec.entriesOfPage(p))
+            if (_waitingEntry(rec, e) && _goesWithPage(e.folder, p, loc)) e.gen,
+      },
+      aiWrites: {
+        for (final p in ids) ...[
+          for (final e in rec.entriesOfPage(p))
+            if (_isHeldAi(e) && _goesWithPage(e.folder, p, loc)) e.gen,
+          for (final d in rec.damagedAiOfPage(p))
+            if (_goesWithPage(d.folder, p, loc)) d.key,
+        ],
+      },
+    );
+  }
+
+  // Whether what recovery keeps for page [id] in [folder] is of the page listed
+  // now (at [loc] if nowhere): kept for its own folder, or for one the page is
+  // seen to have left. As the two-key rule ([_twoKeys]) has it, what is kept for a
+  // folder that is held, missing or not in the notebook belongs to that folder
+  // (0184).
+  bool _goesWithPage(String folder, String id, String loc) {
+    final at = _loc[id] ?? loc;
+    if (_key(folder) == _key(_normalizePath(_storeOf(at).directory.path))) return true;
+    final from = _locOfFolder(folder);
+    if (from == null || from == at || _keyedOnlyHere(from) || _isLocked(from)) return false;
+    try {
+      final st = _storeOf(from);
+      final path = st.pathFor(id);
+      return st.directory.existsSync() &&
+          FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound &&
+          !hasStub(path) &&
+          !_hasAside(path);
+    } on Object {
+      return false;
+    }
+  }
 
   /// "Add to the page": the user authorizes the held write [gen]. It counts as
   /// waiting again: if its page is open and editable it is saved and reopened
@@ -2405,25 +2445,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Checked again after the question; the page is held while the entry goes.
     if (_isBusy(pageId)) throw const NotebookException(busyText);
     _busy[pageId] = _busyDiscarding;
-    var changed = false;
+    var gone = false;
     try {
       final problem = _lockProblem();
       if (problem != null) throw NotebookException("Couldn't delete the held AI write: $problem");
       try {
-        if (e != null) {
-          await rec.transaction((tx) => tx.delete(e));
-        } else {
-          changed = !await rec.transaction((tx) => tx.deleteDamagedAi(d!));
-        }
+        gone = await rec.transaction((tx) => e != null ? _deleteExactly(rec, tx, e) : tx.deleteDamagedAi(d!));
       } on Object catch (ex) {
         throw NotebookException("Couldn't delete the held AI write: ${describeError(ex)}", needsAction: true);
       }
     } finally {
       _free(pageId, _busyDiscarding);
     }
-    if (changed) {
+    if (!gone) {
       await _recoverPending(); // the list follows the file as it is now
-      throw const NotebookException("The held AI write changed since it was listed, so it wasn't deleted.");
+      throw const NotebookException("The held AI write has changed or can't be read now, so it wasn't deleted.");
     }
     _forgetAi(gen);
     if (e != null) _replayProblems.remove(_entryKey(e));
@@ -2433,6 +2469,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       unawaited(_recoverPending());
     }
     return true;
+  }
+
+  // Deletes the file of [e] in [tx]. False: the file is there and holds
+  // something else, or can't be read or removed now, and is kept.
+  Future<bool> _deleteExactly(RecoveryStore rec, RecoveryTx tx, RecoveryEntry e) async {
+    rec.guardRetire(e.gen, () => true);
+    RetireOutcome? outcome;
+    try {
+      await tx.delete(e, guarded: true);
+    } finally {
+      outcome = rec.takeRetire(e.gen);
+    }
+    return outcome == RetireOutcome.deleted || outcome == RetireOutcome.gone;
   }
 
   // What the code parts of the AI entries depend on, as of the last pass.
@@ -5811,7 +5860,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw const NotebookException(_stillOpening);
     }
     final DeletedPages result;
-    final asked = await _guardKept(ids, loc, 'deleting', "Noted is still trying to save this page, so it can't be deleted yet.");
+    final agreed = await _guardKept(ids, loc, 'deleting', "Noted is still trying to save this page, so it can't be deleted yet.");
     // Past every refusal and question: a page being opened ends its wait and
     // counts as the open page (its fallback runs).
     openId ??= _supersedeOpenUnder(id);
@@ -5819,7 +5868,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Rule 4 (curator stage 1): deleting the migrated steward box's page
       // retires it first; refused when that can't be checked.
       await _stewardBeforeRemoving(loc, ids);
-      result = await _deleteGuarded(id, loc, st, ids, openId, asked, check);
+      result = await _deleteGuarded(id, loc, st, ids, openId, agreed, check);
     } finally {
       // On every exit path: the in-flight record goes, a page no entry holds loses its
       // hold-time adoption of B, and the drain looks at what waited.
@@ -5835,9 +5884,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // changes, then marks the pages busy for [why] (3.7 delete and move). A
   // delete or move of several pages needs recovery, so it is refused while
   // the recovery lock isn't held (build note 2).
-  // Returns whether the user was asked about kept changes.
-  Future<bool> _guardKept(List<String> ids, String loc, String why, String busyMessage) async {
-    var asked = false;
+  // Returns what the user agreed to delete with the pages (see [_keptOf]).
+  Future<Set<String>> _guardKept(List<String> ids, String loc, String why, String busyMessage) async {
+    var agreed = const <String>{};
     // A put-back of a page's attachments holds it: nothing may delete or move
     // the page under it. Checked again right after the question, with no await
     // before the pages are marked.
@@ -5855,23 +5904,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw const NotebookException("Noted can't keep a backup right now.");
     }
     if (why == 'deleting') {
-      final rec = _recovery;
-      final kept = rec != null && ids.any((p) => rec.entriesOfPage(p).any((e) => _waitingEntry(rec, e)));
       final troubled = _trouble.isTrouble && ids.contains(_trouble.pageId);
-      // A held AI write is not an edit waiting, but it goes with the page: asked
-      // first (0229, amended), as for kept edits.
-      final heldAi = rec != null && ids.any((p) => _holdsAiWrite(rec, p));
-      if (heldAi && !kept && !troubled) {
-        asked = true;
-        if (!await _ask(UserQuestion.deleteHeldAiWrite, _titleOrUntitled(pageTitleOf(ids.first) ?? ''))) {
-          throw const LeaveCancelled();
-        }
-        refuseIfHeld();
-      }
-      if (kept || troubled) {
-        final title = _titleOrUntitled(pageTitleOf(ids.first) ?? '');
-        asked = true;
-        if (!await _ask(_deleteKeptQuestion(ids), title)) throw const LeaveCancelled();
+      final kept = _keptOf(ids, loc);
+      if (troubled || kept.edits.isNotEmpty || kept.aiWrites.isNotEmpty) {
+        agreed = await _askDeleteKept(ids, kept, edits: troubled);
         refuseIfHeld(); // a put-back or another hold started while the question was open
         if (troubled && _preview == null) {
           // The user chose to delete the changes with the page: the session
@@ -5884,15 +5920,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _busy[p] = why == 'deleting' ? _busyDeleting : _busyMoving;
       if (why == 'deleting') _beginHold(p, loc);
     }
-    return asked;
+    return agreed;
   }
 
-  // The question for deleting pages whose edits wait: it also names a held AI
-  // write of those pages.
-  UserQuestion _deleteKeptQuestion(List<String> ids) {
-    final rec = _recovery;
-    final held = rec != null && ids.any((p) => _holdsAiWrite(rec, p));
-    return held ? UserQuestion.deleteKeptAndHeldAiWrite : UserQuestion.deleteKept;
+  // Asks whether [kept] goes with the pages [ids] ([edits]: the open page's
+  // unsaved edits as well), naming the edits, the held AI writes (0229, amended) or
+  // both. Returns what was agreed to: exactly what was there when it was asked. A
+  // no is a [LeaveCancelled].
+  Future<Set<String>> _askDeleteKept(List<String> ids, ({Set<String> edits, Set<String> aiWrites}) kept, {bool edits = false}) async {
+    final question = !edits && kept.edits.isEmpty
+        ? UserQuestion.deleteHeldAiWrite
+        : kept.aiWrites.isEmpty
+        ? UserQuestion.deleteKept
+        : UserQuestion.deleteKeptAndHeldAiWrite;
+    if (!await _ask(question, _titleOrUntitled(pageTitleOf(ids.first) ?? ''))) throw const LeaveCancelled();
+    return {...kept.edits, ...kept.aiWrites};
   }
 
   Future<DeletedPages> _deleteGuarded(
@@ -5901,22 +5943,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     PageStore st,
     List<String> ids,
     String? openId,
-    bool asked,
+    Set<String> agreed,
     CoordinationCheck check,
   ) async {
     // Closing saves the open page, so the copies read below are current.
     if (openId != null) await _closeCurrent();
     // The last save may have put new edits in recovery. They were not what the
-    // user was asked about: ask now, so they are not deleted unseen.
-    final rec = _recovery;
-    if (!asked && rec != null && ids.any((p) => rec.entriesOfPage(p).any((e) => _waitingEntry(rec, e)))) {
-      if (!await _ask(_deleteKeptQuestion(ids), _titleOrUntitled(pageTitleOf(ids.first) ?? ''))) {
-        throw const LeaveCancelled();
-      }
-    } else if (!asked && rec != null && ids.any((p) => _holdsAiWrite(rec, p))) {
-      if (!await _ask(UserQuestion.deleteHeldAiWrite, _titleOrUntitled(pageTitleOf(ids.first) ?? ''))) {
-        throw const LeaveCancelled();
-      }
+    // user was asked about, whatever was agreed to before: ask now, so they are
+    // not deleted unseen (0235).
+    while (true) {
+      final kept = _keptOf(ids, loc);
+      if (agreed.containsAll(kept.edits) && agreed.containsAll(kept.aiWrites)) break;
+      agreed = {...agreed, ...await _askDeleteKept(ids, kept)};
     }
     // The text each page was read with: the file is deleted only while it still
     // holds exactly that (a version a sync client landed since is kept).
@@ -6356,7 +6394,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // What the user chose to delete with the pages goes once they are gone,
     // by exact generation. A page kept because it changed keeps its entries.
     for (final s in {...stores}) {
-      await _dropKeptEntries([for (var i = 0; i < ids.length; i++) if (identical(stores[i], s) && !keptIds.contains(ids[i])) ids[i]], s);
+      await _dropKeptEntries([for (var i = 0; i < ids.length; i++) if (identical(stores[i], s) && !keptIds.contains(ids[i])) ids[i]], s, agreed);
     }
     final deleted = DeletedPages._(
       [for (var i = 0; i < ids.length; i++) if (!keptIds.contains(ids[i])) pages[i]],
@@ -6607,27 +6645,47 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Deletes the recovery entries of [pageIds] in the folder of [st], by exact
   // generation (the pages are deleted). A consumed copy's entry stays: Undo
   // may bring the page back, and its re-check decides once the delete is let
-  // go (_recheckConsumedCopy).
-  Future<void> _dropKeptEntries(List<String> pageIds, PageStore st) async {
+  // go (_recheckConsumedCopy). An edit that waits and a held AI write go only if
+  // the user agreed to it ([agreed]); one written since stays.
+  Future<void> _dropKeptEntries(List<String> pageIds, PageStore st, Set<String> agreed) async {
     final rec = _recovery;
     if (rec == null) return;
     final folder = _key(_normalizePath(st.directory.path));
     final gens = [
       for (final e in rec.indexEntries)
-        if (pageIds.contains(e.pageId) && _key(e.folder) == folder && !_consumedCopies.containsKey(e.gen)) e.gen,
+        if (pageIds.contains(e.pageId) &&
+            !_consumedCopies.containsKey(e.gen) &&
+            (agreed.contains(e.gen) || (_key(e.folder) == folder && !_waitingEntry(rec, e) && !_isHeldAi(e))))
+          e.gen,
     ];
     if (gens.isNotEmpty) await _deleteGens(rec, gens, null);
-    // By page, as the question counted them: one written before a move names the old folder.
-    final damaged = [for (final p in pageIds) ...rec.damagedAiOfPage(p)];
-    // Without the lock, or when one changed or can't be deleted, it stays listed.
-    if (damaged.isEmpty || _lockProblem() != null) return;
+    // One that is still there (it changed, or can't be read or removed now) is
+    // kept, and the user is told. Without the lock the generations are deleted
+    // once it is back.
+    final left = <String, String>{ // by page: its title
+      if (_lockProblem() == null)
+        for (final e in rec.indexEntries)
+          if (gens.contains(e.gen) && agreed.contains(e.gen) && !e.isDone) e.pageId: e.page.meta.title,
+    };
+    final damaged = [
+      for (final p in pageIds)
+        for (final d in rec.damagedAiOfPage(p))
+          if (agreed.contains(d.key)) d,
+    ];
     for (final d in damaged) {
+      var gone = false;
       try {
-        await rec.transaction((tx) => tx.deleteDamagedAi(d));
+        gone = _lockProblem() == null && await rec.transaction((tx) => tx.deleteDamagedAi(d));
       } on Object catch (ex) {
         debugPrint('Deleting a held AI write failed: $ex');
       }
+      if (!gone) left[d.pageId] = d.title;
     }
+    if (left.isEmpty || _disposed) return;
+    for (final title in left.values) {
+      _notices.add('What was kept for "${_titleOrUntitled(title)}" couldn\'t be deleted with the page, so it is still kept.');
+    }
+    unawaited(_recoverPending()); // the list follows the files as they are now
   }
 
   // After [id] failed to open (its file absent or changed): another page of its
@@ -26327,6 +26385,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw const NotebookException('Noted is still trying to save this page. Try again in a moment.');
     }
     _busy[p.id] = _busyDiscarding;
+    var kept = false;
     try {
       final problem = _lockProblem(); // without the recovery lock nothing is deleted
       if (problem != null) throw StateError(problem);
@@ -26337,8 +26396,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           // the pending ones shown here go with the rest, so none can publish
           // after the discard.
           if (_isHeldAi(e)) continue;
-          await tx.delete(e);
-          deleted.add(e.gen);
+          if (await _deleteExactly(rec, tx, e)) {
+            deleted.add(e.gen);
+          } else {
+            kept = true;
+          }
         }
       });
       deleted.forEach(_forgetAi);
@@ -26346,6 +26408,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw NotebookException("Couldn't remove the changes kept for this page: ${e is StateError ? e.message : describeError(e)}", needsAction: true);
     } finally {
       _free(p.id, _busyDiscarding);
+    }
+    if (kept) {
+      await _recoverPending(); // the list follows the files as they are now
+      throw const NotebookException(
+        "Couldn't remove all the changes kept for this page: some have changed or can't be read now, so they were kept.",
+        needsAction: true,
+      );
     }
     for (final e in p.entries) {
       _replayProblems.remove(_entryKey(e));
@@ -26436,7 +26505,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final gens = {...s.own.keys};
         await rec.transaction((tx) async {
           for (final e in rec.indexEntries.where((e) => gens.contains(e.gen)).toList()) {
-            await tx.delete(e);
+            if (!await _deleteExactly(rec, tx, e)) {
+              throw StateError("they have changed or can't be read now, so they were kept.");
+            }
           }
         });
         s.own.clear();
