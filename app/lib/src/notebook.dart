@@ -14483,12 +14483,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var ok = false;
     try {
       final key = _pageKeyOf(pageId);
-      if (key != null) {
-        _known[key] = text;
-        ok = _absorbKnown(key, c);
-        final b = _base;
-        ok = ok && b != null && _baseFileText(b, text) == text;
-      }
+      if (key != null) ok = _absorbPageText(key, c, text);
     } on Object catch (e) {
       debugPrint('Taking in an issued Writer code failed for page $pageId: ${e.runtimeType}');
       ok = false;
@@ -15544,12 +15539,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var ok = false;
     try {
       final text = published != null ? (_known[key] ?? writePage(published)) : await _readForIssue(loc, pageId);
-      if (text != null) {
-        _known[key] = text;
-        ok = _absorbKnown(key, c);
-        final b = _base;
-        ok = ok && b != null && _baseFileText(b, text) == text;
-      }
+      if (text != null) ok = _absorbPageText(key, c, text);
     } on Object catch (e) {
       debugPrint('Taking in a rolled-over page $pageId failed: ${e.runtimeType}');
       ok = false;
@@ -17562,6 +17552,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     if (theirs.id != c.page.id || (written != null && writePage(theirs) == written)) return true;
     return _mergeOpen(theirs, text, DateTime.now().millisecondsSinceEpoch);
+  }
+
+  // The open page [c] takes in [text], read from its file at [key]. A text that
+  // can't be read or is another page's never becomes the known text, nor does
+  // one the page couldn't merge: a save over it would replace it unseen (the
+  // next save finds the file changed and checks it). True when the page's base
+  // is the file's text.
+  bool _absorbPageText(String key, CanvasController c, String text) {
+    if (readPage(text).id != c.page.id) return false;
+    final previous = _known[key];
+    _known[key] = text;
+    if (!_absorbKnown(key, c)) {
+      if (previous == null) {
+        _known.remove(key);
+      } else {
+        _known[key] = previous;
+      }
+      return false;
+    }
+    final b = _base;
+    return b != null && _baseFileText(b, text) == text;
   }
 
   // A save did not land: the edits go to recovery (3.4), and the bar says so.

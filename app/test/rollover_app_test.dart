@@ -409,6 +409,44 @@ void main() {
       expect(strays(p2), isNotEmpty, reason: 'the old bytes are kept');
     });
 
+    // Discovery 2, R-1: the page a steward job published is read back for the
+    // session that shows it; a text that isn't that page's is not taken as known.
+    for (final malformed in [false, true]) {
+      test('discovery 2 R-1: ${malformed ? 'a file that is no page' : 'another page\'s file'} at the open page\'s place after the clear: the user\'s edit does not overwrite it', () async {
+        final id = await makeBox(p1, ['one', 'two', 'three']);
+        await nb.flush();
+        final other = malformed ? '{' : fileOf(p2).readAsStringSync();
+        nb.asideFinalReadHookForTest = (path) async {
+          if (!path.contains(p1)) return;
+          nb.asideFinalReadHookForTest = null;
+          fileOf(p1).writeAsStringSync(other);
+        };
+        final r = await tool('rollover_box', args(p1, id, p2));
+        expect(nb.asideFinalReadHookForTest, isNull, reason: 'the clear was published');
+        expect((r as AiLinkError).message, aiPublicationUnsureText);
+        final c = nb.current!;
+        expect(c.page.id, p1);
+        final codec = nb.modules.codecs.codecFor((c.page.node(id)! as BoxRecord).typeId)!;
+        final d = ((c.page.node(id)! as BoxRecord).data!.decode()! as Map).cast<String, Object?>();
+        final doc = Map<String, Object?>.from(d['document']! as Map);
+        doc['children'] = [
+          ...(doc['children']! as List),
+          {
+            'type': 'paragraph',
+            'data': {
+              'delta': [
+                {'insert': 'typed'},
+              ],
+            },
+          },
+        ];
+        expect(c.replaceBoxData({id: codec.decode({...d, 'document': doc}, 1)}), 1);
+        await nb.flush();
+        await Future<void>.delayed(Duration.zero);
+        expect(fileOf(p1).readAsStringSync() == other, isTrue, reason: 'the other file is unchanged');
+        expect(writePage(nb.current!.page).contains('typed'), isTrue, reason: 'the edit is kept');
+      });
+    }
     test('R-2: the archive put back while the live publication is read for the drop: the set-aside is kept', () async {
       final id = await makeBox(p2, ['one', 'two', 'three']);
       final archiveBefore = fileOf(p1).readAsStringSync();
