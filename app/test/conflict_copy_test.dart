@@ -1004,6 +1004,14 @@ void main() {
       expect(await entries(), hasLength(1));
       expect(rawRecordsOf((await entries()).single.page, added.id), '[$newerRecord]');
       expect(File(pathOf(id)).readAsStringSync(), without);
+      expect(nb.consumedCopiesForTest.values, [true], reason: 'parked after three refused merges');
+      expect(nb.recoveryProblems.join(), contains('kept in recovery'));
+
+      // The record is back: the entry has landed.
+      await saveAsOther(onDisk(id).replaceNode(added));
+      await nb.filesChanged([pathOf(id)]);
+      await recheck();
+      expect(await entries(), isEmpty);
     });
 
     test('a box settled since: only what the user settled is let go', () async {

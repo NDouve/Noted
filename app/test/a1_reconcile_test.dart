@@ -1680,6 +1680,7 @@ void main() {
     await nb.checkFile(s.copy);
     for (var i = 0; i < 5; i++) {
       await nb.checkFolders();
+      await nb.recheckConsumedCopiesForTest();
     }
     expect(merges, greaterThan(0));
     final tried = merges;

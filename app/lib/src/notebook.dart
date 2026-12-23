@@ -18560,6 +18560,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     debugPrint('Page $id no longer holds its merged copy ($missing): merging it again');
     final label = '"${_titleOrUntitled(e.page.meta.title)}"';
+    // The merge would drop a version: nothing was written.
+    var refused = false;
     try {
       for (var attempt = 0; ; attempt++) {
         try {
@@ -18582,6 +18584,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // round is counted.
       m.decideNow = true;
       return false;
+    } on _DropsData catch (ex) {
+      // The same files give the same answer: a round, as when sync puts an
+      // older file back, so it is not tried forever.
+      debugPrint('Merging the kept copy of page $id again refused: ${ex.message}');
+      refused = true;
     } on Object catch (e) {
       // The page is not downloaded: the entry stays, [m.failed] as it is.
       if (e is StorageBusy && e.reason == StorageBusyReason.dataless) return false;
@@ -18597,6 +18604,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       m.parked = true;
       m.timer?.cancel();
       m.timer = null;
+    } else {
+      _armConsumed(m);
+    }
+    if (refused) {
+      _replayProblems[_entryKey(e)] = (
+        path: _entryPath(e),
+        why: 'a version in the merged copy of $label is not in the page file and can not be merged; the copy is kept in recovery',
+        line: 'A version in the merged copy of $label is not in the page file and can not be merged. The copy is kept in recovery.',
+        transient: false,
+      );
+    } else if (m.parked) {
       _replayProblems[_entryKey(e)] = (
         path: _entryPath(e),
         why: 'Sync keeps putting back an older version of $label; the merged copy is kept in recovery',
@@ -18604,8 +18622,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         line: 'Sync keeps putting back an older version of $label. The merged copy is kept in recovery.',
         transient: false,
       );
-    } else {
-      _armConsumed(m);
     }
     return false;
   }
