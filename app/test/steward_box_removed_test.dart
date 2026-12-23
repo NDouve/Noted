@@ -170,6 +170,7 @@ void main() {
       nb.current!.requestBounds('other', const Bounds(700, 700, 90, 90));
       await nb.flush();
       expect(pageFile(home).readAsStringSync(), back, reason: 'the save is refused');
+      expect(nb.trouble.reason, stewardRemoveRefusedText);
       expect(await entries(), [home]);
 
       await quit();
@@ -177,7 +178,13 @@ void main() {
       expect(pageFile(home).readAsStringSync(), back, reason: 'and so is the replay');
       expect(await entries(), [home]);
       expect(isMoved((await nb.recoveryStoreForTest!.list()).entries.single.page), isTrue);
-      expect(nb.recoveryOwnDamaged.single.reason, startsWith('Recovery is waiting: '));
+      expect(
+        nb.recoveryOwnDamaged.single.reason,
+        allOf(
+          startsWith('Recovery is waiting: the changes to '),
+          endsWith(" are kept in recovery because the page's steward box holds a version that can't be read."),
+        ),
+      );
       expect(await codeWorks(), isFalse);
 
       pageFile(home).writeAsStringSync(writePage(revokedOnlyInRecord(before, twice: false)));
@@ -237,7 +244,7 @@ void main() {
       final r = await nb.mergeRemote(pageFile(home).path, utf8.encode(text), utf8.encode(writePage(moved(base).removeNode(box))));
       if (refused) {
         expect(r.outcome, RemoteMergeOutcome.refused);
-        expect(r.reason, stewardRetireRefusedText);
+        expect(r.reason, stewardRemoveRefusedText);
         expect(pageFile(home).readAsStringSync(), text);
         expect(await codeWorks(), isFalse);
       } else {

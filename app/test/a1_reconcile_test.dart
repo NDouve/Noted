@@ -1700,6 +1700,6 @@ void main() {
     expect(merges, tried, reason: 'not tried again until a file changes');
     expect(rechecks, 3, reason: 'parked: a forced recheck stops before the file is read');
     // Every refusal ends here, so the line names no cause.
-    expect(nb.recoveryProblems.single, endsWith('can not be combined safely with the page file; the copy is kept in recovery'));
+    expect(nb.recoveryProblems.single, endsWith("can't be combined safely with the page; the page is unchanged, and the copy's changes are kept in recovery"));
   });
 }

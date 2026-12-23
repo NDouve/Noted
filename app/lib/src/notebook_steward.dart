@@ -51,6 +51,12 @@ final class StewardView {
 const String stewardRetireRefusedText =
     "The steward box can't be checked right now.";
 
+/// What a delete or move of the steward box says when a recorded version of it
+/// is refused: trying again changes nothing until that version is repaired.
+const String stewardRemoveRefusedText =
+    "The steward box holds a version that can't be read, so it can't be removed or moved. "
+    'If you deleted it on the page, undo that so the page can be saved.';
+
 /// The text a migrated steward box shows on its page.
 const String stewardMovedBoxText = 'Moved to Binder settings';
 
@@ -1562,7 +1568,7 @@ extension NotebookSteward on Notebook {
     }
     // A version that can't be read may hold a tombstone the retire would lose.
     if (found.any((x) => x.versionRefused)) {
-      throw const NotebookException(stewardRetireRefusedText);
+      throw const NotebookException(stewardRemoveRefusedText);
     }
     final versions = <StewardBoxData>[
       for (final x in found)
@@ -1634,7 +1640,9 @@ extension NotebookSteward on Notebook {
     } on NotebookException catch (e) {
       if (!_disposed) _backoff.schedule();
       throw _ReplayFailure(
-        "the saved page of $label can't be checked just now",
+        e.message == stewardRemoveRefusedText
+            ? "the changes to $label are kept in recovery because the page's steward box holds a version that can't be read"
+            : "the saved page of $label can't be checked just now",
         detail: e.message,
         transient: true,
       );

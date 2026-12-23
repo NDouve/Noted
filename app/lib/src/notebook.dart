@@ -18624,8 +18624,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _replayProblems[_entryKey(e)] = (
         path: _entryPath(e),
         // Says no more than every refusal has in common ([_DropsData]).
-        why: 'the merged copy of $label can not be combined safely with the page file; the copy is kept in recovery',
-        line: 'The merged copy of $label can not be combined safely with the page file. The copy is kept in recovery.',
+        why: "the conflict copy of $label can't be combined safely with the page; the page is unchanged, and the copy's changes are kept in recovery",
+        line: "The conflict copy of $label can't be combined safely with the page. The page is unchanged, and the copy's changes are kept in recovery.",
         transient: false,
       );
     } else if (m.parked) {
@@ -19439,7 +19439,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   static const _recordLostText =
-      'The page file holds a recorded version this build of Noted can not read, so nothing was written.';
+      'Saving would lose a recorded version in the page file, so nothing was written.';
 
   static String _notAllKept(String label) => 'some of the edits kept for $label did not make it into the saved page';
 
@@ -25993,7 +25993,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (verifyConflictCopyMerge(next, merged, e.page, topOfChain: top, forRecovery: true) == null) {
             merged = next;
           } else {
-            unlandable = 'the kept changes can not be combined safely with the page file';
+            unlandable = "the kept changes can't be combined safely with the page file";
           }
           continue;
         }
@@ -26016,7 +26016,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ).page;
       // Replay refuses it too: the preview shows what it would land.
       if (mergeLosesRecord(base: eb, mine: e.page, theirs: merged, merged: next) != null) {
-        unlandable = 'the kept changes can not be combined safely with the page file';
+        unlandable = "the kept changes can't be combined safely with the page file";
         continue;
       }
       merged = next;

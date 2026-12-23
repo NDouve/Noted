@@ -554,7 +554,7 @@ void main() {
       pageFile(home).writeAsStringSync(writePage(refusedVersion(disk(home), box, parseAiToken(token)!.id)));
       await expectLater(
         nb.delete(home),
-        throwsA(isA<NotebookException>().having((e) => e.message, 'message', stewardRetireRefusedText)),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', stewardRemoveRefusedText)),
       );
       expect(savedBinder().steward!.migratedFrom!.retired, isFalse);
       expect(pageFile(home).existsSync(), isTrue);
