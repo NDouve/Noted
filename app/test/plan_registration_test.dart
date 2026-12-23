@@ -156,7 +156,9 @@ void main() {
           if (command.shortcut != null) command.id,
       },
       {
-        for (final tool in PlanTool.values) PlanCommandIds.tool(tool),
+        // A tracing image is moved once: its tool is in the menu only.
+        for (final tool in PlanTool.values)
+          if (tool != PlanTool.moveImage) PlanCommandIds.tool(tool),
         PlanCommandIds.selectAll,
         PlanCommandIds.duplicate,
         PlanCommandIds.delete,
