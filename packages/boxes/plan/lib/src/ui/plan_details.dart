@@ -49,18 +49,22 @@ class PlanDetailsPanel extends StatelessWidget {
       container: true,
       label: 'Details',
       explicitChildNodes: true,
-      child: Material(
-        color: colors.surface,
-        shape: isBelow ? Border(top: side) : Border(left: side),
-        child: ListenableBuilder(
-          listenable: plan,
-          builder: (context, _) => Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _tabs(context),
-              Divider(height: 1, thickness: 1, color: colors.outline),
-              Expanded(child: _body(context)),
-            ],
+      // Tab goes through all of it, as it is read, before what is beside it.
+      child: FocusTraversalGroup(
+        child: Material(
+          color: colors.surface,
+          shape: isBelow ? Border(top: side) : Border(left: side),
+          child: ListenableBuilder(
+            listenable: plan,
+            builder: (context, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _tabs(context),
+                Divider(height: 1, thickness: 1, color: colors.outline),
+                // Its own group: what is scrolled away isn't above the tabs.
+                Expanded(child: FocusTraversalGroup(child: _body(context))),
+              ],
+            ),
           ),
         ),
       ),

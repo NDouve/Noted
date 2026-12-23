@@ -12,6 +12,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_box_plan/src/ui/plan_detail_controls.dart';
@@ -261,6 +262,55 @@ void main() {
       await t.pumpAndSettle();
       final outline = NotedColors.of(t.element(lock)).outlineControl;
       expect(lock, paints..rrect()..rrect(color: outline, style: PaintingStyle.stroke));
+      await t.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('Tab goes through the whole panel, in the order it is read', (t) async {
+    final file = pngOf(40, 30);
+    store.folder[fileNameOf(file)] = file;
+    for (final width in [1200.0, 360.0]) {
+      final w = await open(
+        t,
+        planOf(more: {'image': tracingOf(file, more: {'locked': true})}),
+        window: Size(width, 700),
+        details: true,
+      );
+      w.plan
+        ..showsDetails = true
+        ..showDetailsTab(PlanDetailsTab.plan);
+      await t.pumpAndSettle();
+      final panel = t.element(find.byKey(planDetailsKey)).renderObject!;
+      final last = find.widgetWithText(PlanDetailButton, 'Remove');
+      bool isIn(FocusNode node, RenderObject of) {
+        RenderObject? at = node.context?.findRenderObject();
+        while (at != null && !identical(at, of)) {
+          at = at.parent;
+        }
+        return at != null;
+      }
+
+      Focus.of(t.element(find.text('Selection'))).requestFocus();
+      await t.pumpAndSettle();
+      final top = t.renderObject<RenderBox>(find.text('Units'));
+      final seen = <FocusNode>[FocusManager.instance.primaryFocus!];
+      var before = double.negativeInfinity;
+      while (seen.length < 40) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pumpAndSettle();
+        final node = FocusManager.instance.primaryFocus!;
+        if (!isIn(node, panel)) break;
+        seen.add(node);
+        // After the tabs and Close, by its place in what scrolls.
+        if (seen.length > 4) {
+          final y = top.globalToLocal(node.rect.center).dy;
+          expect(y, greaterThan(before - 12), reason: 'stop ${seen.length}, $width wide');
+          before = y;
+        }
+      }
+      expect(isIn(seen.last, t.renderObject(last)), isTrue, reason: 'it ends with Remove, $width wide');
+      expect(seen, hasLength(21));
+      expect(seen.toSet(), hasLength(21));
       await t.pumpWidget(const SizedBox());
     }
   });
