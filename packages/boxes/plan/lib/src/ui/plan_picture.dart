@@ -44,7 +44,8 @@ PlanLegendView _viewOf(PlanFrame frame) => (
   ),
   patterned: {
     // A wall's line is the structure's, whatever its size.
-    PlanLayer.structure,
+    if (frame.shapes.any((shape) => shape is WallShape || (shape is UnusableShape && shape.points.length > 1)))
+      PlanLayer.structure,
     for (final shape in frame.shapes.whereType<SymbolShape>())
       if (frame.patternOf(shape) == PlanPattern.of(shape.symbol.layer)) shape.symbol.layer,
   },
@@ -168,7 +169,9 @@ String? planPictureNotice(PlanData data, Size size, {bool isImageMissing = false
   final texts = PlanTexts(), scene = PlanScene(data, isPicture: true);
   final layout = PlanPictureLayout(scene, size, _lookOf(notedThemeData(Brightness.light)), texts)..dispose();
   texts.dispose();
-  final repairs = data.analysis.repairCount, lost = scene.namesLeftOut;
+  // It is no item that can be mended here.
+  final isUnreadable = data.analysis.problems.any((problem) => problem.kind == PlanProblemKind.unreadableImage);
+  final repairs = data.analysis.repairCount - (isUnreadable ? 1 : 0), lost = scene.namesLeftOut;
   final content = layout.legend.content, labels = layout.frame.hiddenLabels;
   final noRoom = [
     if (content == PlanLegendContent.none) 'scale',
@@ -182,7 +185,7 @@ String? planPictureNotice(PlanData data, Size size, {bool isImageMissing = false
       'hidden ${hidden.length == 1 && !isImageHidden ? 'layer' : 'layers'} left out: '
           '${[for (final layer in PlanLayer.values)
             if (hidden.contains(layer)) layer.name, if (isImageHidden) 'tracing image'].join(', ')}',
-    if (isImageMissing) 'the tracing image isn\'t there',
+    if (isImageMissing || isUnreadable) 'the tracing image isn\'t there',
     if (repairs > 0) repairText(repairs),
     if (lost > 0) '${countOf(lost, 'room name')} left out: not in a closed room',
     if (!data.analysis.isChecked) 'the plan is too large to check for repairs',

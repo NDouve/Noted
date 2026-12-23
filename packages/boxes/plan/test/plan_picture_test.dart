@@ -376,6 +376,19 @@ void main() {
       }
     });
 
+    testWidgets('has the line of the structure only with a wall', (t) async {
+      for (final (data, count) in [
+        (planOf(more: _scaled, pins: [pin('p', 1, 1)]), 0),
+        (planOf(more: _scaled, walls: [wall('w', 0, 0, 4, 0)]), 1),
+      ]) {
+        await pumpPicture(t, data);
+        final painter = _legend(t), painted = PaintedCanvas();
+        painter.paint(painted, t.getSize(find.byKey(planLegendKey)));
+        expect(_texts(t).skip(1), ['Structure']);
+        expect(painted.lines.where((line) => line.width == 4), hasLength(count));
+      }
+    });
+
     testWidgets('names the kind of area only where one shows', (t) async {
       await pumpPicture(t, planOf(walls: rectangle(0, 0, 4, 3)));
       expect(_texts(t), isNot(contains('Centerline areas')));
@@ -451,6 +464,15 @@ void main() {
       final data = planOf(walls: [wall('a', 0, 0, 4, 0), wall('b', 1, 0, 5, 0)]);
       expect(await _notice(data), '2 items need repair; 2 labels left out: the box is too small.');
       expect(await _notice(planOf(openings: [door('d', 'gone', 0, 1)])), '1 item needs repair.');
+    });
+
+    test('says of an image that can\'t be read that it isn\'t there', () async {
+      expect(await _notice(_room(more: {..._scaled, 'image': {'width': 5}})), 'The tracing image isn\'t there.');
+      final data = planOf(
+        more: {..._scaled, 'image': {'file': 'x'}},
+        openings: [door('d', 'gone', 0, 1)],
+      );
+      expect(await _notice(data), 'The tracing image isn\'t there; 1 item needs repair.');
     });
 
     test('of a plan that is too large to check says so', () async {
