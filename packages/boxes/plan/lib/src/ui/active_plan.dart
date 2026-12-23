@@ -382,7 +382,8 @@ final class ActivePlan extends ChangeNotifier {
       _scalesImage = false;
       input.dropScale();
     }
-    // What was measured is for the image as it was.
+    // What was measured is for the image as it was. The field for its length
+    // goes with it.
     if (!_isSamePlace(old.image, data.image)) input.dropMeasured();
     if (!offers(_tool)) _tool = PlanTool.select;
     _offerRemoval();
@@ -428,10 +429,7 @@ final class ActivePlan extends ChangeNotifier {
             return null;
           }
           _live.own = record.data;
-          final before = this.data.image;
           _take(data);
-          // The length was typed for the image as it was.
-          if (_text?.target is ScaleLength && !_isSamePlace(before, data.image)) _endText();
           if (note != null) {
             _say(PlanNotice(note));
           } else if (done != null) {

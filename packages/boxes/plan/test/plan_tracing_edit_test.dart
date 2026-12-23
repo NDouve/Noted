@@ -631,7 +631,8 @@ void main() {
     });
 
     testWidgets('forget what was measured when the image changes or moves', (t) async {
-      final other = pngOf(20, 30), otherTracing = tracingOf(bytes, more: {'at': [1, 3]});
+      // As large as the first, so nothing but the file differs.
+      final other = pngOf(400, 300), otherTracing = tracingOf(bytes, more: {'at': [1, 3]});
       store.folder[fileNameOf(other)] = other;
       store.toPick = [IncomingFile('b.png', other)];
       await openPanel(t, _walls(image: tracingOf(bytes)));
@@ -681,7 +682,6 @@ void main() {
     testWidgets('drop a length that is typed for a line when the image is replaced', (t) async {
       final other = pngOf(20, 30);
       await openPanel(t, _walls(image: tracingOf(bytes)));
-      w.plan.select(['s']);
       w.plan.setTool(PlanTool.measure);
       await w.click(w.place(const PlanPoint(0.61, 1.13)));
       await w.click(w.place(const PlanPoint(2.27, 1.31)));
