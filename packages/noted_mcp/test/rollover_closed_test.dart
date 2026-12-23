@@ -839,12 +839,12 @@ void main() {
       final box = BoxRecord.create(id: 'cbox', typeId: 'noted.note', dataVersion: 1, bounds: const Bounds(0, 0, 10, 10), data: RawJson.encode({'document': {'type': 'page', 'children': <Object?>[]}}), snapshotText: '', rev: 'a');
       final other = box.withContent(data: box.data!, dataVersion: 1, snapshotText: 'b', newRev: 'b');
       File(pagePath(archivePage)).writeAsStringSync(writePage(p.insertNode(box.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))));
-      await refused(roll(), text: 'conflict');
+      await refused(roll(), text: 'The archive page has a conflict to settle first.');
     });
 
     test('a live box with an unreadable recorded version (area 2 R-6)', () async {
       recordNewerVersion(pagePath(livePage), _log);
-      await refused(roll(), text: 'This box has a conflict to settle first');
+      await refused(roll(), text: "This box holds another version that can't be read here");
     });
 
     for (final late in [false, true]) {
@@ -865,7 +865,7 @@ void main() {
           },
         ).steward('rollover_box', code: token(_id), args: args());
         expect(out.isError, isTrue);
-        expect(out.text, contains('The archive page has a conflict to settle first.'));
+        expect(out.text, contains("The archive page holds another version that can't be read here, so the box can't be rolled over."));
         expect(texts(liveBox()), ['one', 'two', 'three']);
         expect(copies(), isEmpty);
       });

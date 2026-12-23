@@ -823,7 +823,8 @@ void main() {
           },
         ).writeBox(boxId: 'aiA', code: token(idWriter), mode: 'append', content: 'must not land');
         expect(out.isError, isTrue);
-        expect(out.text, contains('sync conflict'));
+        expect(out.text, contains("another version that can't be read here"));
+        expect(out.text, isNot(contains('sync conflict')));
         expect(File(path).readAsStringSync(), allOf(isNot(contains('must not land')), contains(newerRecord)));
         expect(readLog(data).single.result, 'conflict');
       });

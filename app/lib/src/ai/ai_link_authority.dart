@@ -923,7 +923,7 @@ class AiLinkAuthority {
     // steward_info still answers with two steward boxes, as the server does.
     final box = hit.box;
     if (invalid != null && !(invalid == AiLinkCode.notWritable && req.stewardOp == 'steward_info' && !(box != null && blocksAiWrite(box)))) {
-      return done(AiLinkResponse.error(invalid));
+      return done(AiLinkResponse.error(invalid, invalid == AiLinkCode.conflict && box != null ? aiConflictText(box) : null));
     }
     if (!code.isApproved) {
       final refusal = await _approveCode(_appName(req), code, deadline, stewardBinder: hit.binderTitle);

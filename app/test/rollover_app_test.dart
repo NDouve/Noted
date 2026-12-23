@@ -694,7 +694,13 @@ void main() {
       fileOf(p1).writeAsStringSync(
         writePage(p.replaceNode(unreadable ? withRawRecords(b, '[$newerRecord]') : b.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))),
       );
-      await refused(args(p2, id, p1), text: 'The archive page has a conflict to settle first.', unchanged: false);
+      await refused(
+        args(p2, id, p1),
+        text: unreadable
+            ? "The archive page holds another version that can't be read here, so the box can't be rolled over."
+            : 'The archive page has a conflict to settle first.',
+        unchanged: false,
+      );
       expect(texts(saved(p2).node(id)! as BoxRecord), ['a', 'b']);
       expect(copies(p1), isEmpty);
     });
@@ -704,7 +710,7 @@ void main() {
       final id = await makeBox(p2, ['a', 'b']);
       final p = saved(p2);
       fileOf(p2).writeAsStringSync(writePage(p.replaceNode(withRawRecords(p.node(id)! as BoxRecord, '[$newerRecord]'))));
-      await refused(args(p2, id, p1), text: 'This box has a conflict to settle first');
+      await refused(args(p2, id, p1), text: "This box holds another version that can't be read here");
       final before = fileOf(p2).readAsStringSync();
       expect((await tool('move_box', {'page_id': p2, 'box_id': id, 'x': 900, 'y': 900})).ok, isFalse);
       expect((await tool('edit_box', {'page_id': p2, 'box_id': id, 'content': 'x', 'mode': 'append'})).ok, isFalse);

@@ -2533,7 +2533,10 @@ void main() {
         for (final mode in [AiLinkMode.append, AiLinkMode.replaceAi, AiLinkMode.replace]) {
           expect(await codeOf(t.nb, req('bc', code, mode: mode)), isNot(AiLinkCode.saveFailed));
         }
-        expect(await codeOf(t.nb, req('bc', code, mode: AiLinkMode.append)), AiLinkCode.conflict, reason: 'closed: $closed');
+        final r = await t.nb.handleAiLink(req('bc', code, mode: AiLinkMode.append)) as AiLinkError;
+        expect(r.code, AiLinkCode.conflict, reason: 'closed: $closed');
+        // U-1 of 2026-12-23: there is no conflict to settle.
+        expect(r.message, "The box holds another version that can't be read here, so it cannot be written to. Nothing was changed.", reason: 'closed: $closed');
       }
       await t.nb.flush();
       expect(file.readAsStringSync(), before);
@@ -3461,7 +3464,7 @@ void main() {
           ),
         ),
         'the box with an unreadable recorded version in the file (area 2 R-6)': (
-          'box changed',
+          'version unreadable',
           (d) => d.replaceNode(withRawRecords(d.node('ba')! as BoxRecord, '[$newerRecord]')),
         ),
       };
@@ -4412,6 +4415,7 @@ void main() {
         'box deleted': ('AI write to "t". Held because its box was deleted. Delete it.', false),
         'type not allowed': ("AI write to \"t\". Held because its box can't be written on this page now. Delete it.", false),
         'box changed': ('AI write to "t". Held because its box has a sync conflict. Delete it.', false),
+        'version unreadable': ("AI write to \"t\". Held because its box holds another version that can't be read here. Delete it.", false),
         HeldAiWrite.damagedReason: ("AI write to \"t\". Held because its AI write details can't be read. Delete it.", false),
         'the page was deleted or moved': ('AI write to "t". Held because its page was deleted or moved. Delete it.', false),
       };

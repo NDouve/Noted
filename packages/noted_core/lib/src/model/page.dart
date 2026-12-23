@@ -688,10 +688,28 @@ bool conflictsAllReadable(BoxRecord box) {
 bool blocksAiWrite(BoxRecord box) =>
     box.isConflicted || !conflictsAllReadable(box);
 
+/// Whether [box] refuses writes only because a recorded version can't be read
+/// here: there is no conflict the user could settle.
+bool holdsUnreadableVersion(BoxRecord box) => !box.isConflicted && blocksAiWrite(box);
+
+/// The answer to a write to a box that [holdsUnreadableVersion].
+const String unreadableVersionText =
+    "The box holds another version that can't be read here, so it cannot be written to. Nothing was changed.";
+
+/// The words of a `conflict` refusal of [box], or null for the usual ones.
+String? aiConflictText(BoxRecord box) => holdsUnreadableVersion(box) ? unreadableVersionText : null;
+
 /// Whether [page] can't take the archive copy of a rollover: it shows an
 /// unresolved issue ([hasConflicts]), or a box on it [blocksAiWrite].
 bool blocksArchiveCopy(NotedPage page) =>
     hasConflicts(page) || page.nodes.any((n) => n is BoxRecord && blocksAiWrite(n));
+
+/// Why [page] can't take the archive copy, or null ([blocksArchiveCopy]).
+String? archiveCopyRefusal(NotedPage page) => !blocksArchiveCopy(page)
+    ? null
+    : hasConflicts(page)
+    ? 'The archive page has a conflict to settle first.'
+    : "The archive page holds another version that can't be read here, so the box can't be rolled over.";
 
 /// Why [box] refuses a write, or null: [sealedBoxText] when it is sealed.
 /// Evaluate it on the record as read from the bytes being replaced.

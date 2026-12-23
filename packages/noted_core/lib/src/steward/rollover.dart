@@ -271,6 +271,9 @@ String? rolloverRefusal(
   required StewardRef steward,
 }) {
   if (box.isSealed) return sealedBoxText;
+  if (holdsUnreadableVersion(box)) {
+    return "This box holds another version that can't be read here, so it can't be rolled over.";
+  }
   if (blocksAiWrite(box)) return 'This box has a conflict to settle first, so it can\'t be rolled over.';
   if (!_typeOk(box)) return 'Only note and AI boxes can be rolled over.';
   final data = box.data;

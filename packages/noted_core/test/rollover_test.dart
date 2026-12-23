@@ -347,8 +347,12 @@ void main() {
       final conflicted = _box(settings: _settings()).withConflicts([
         BoxConflict.other(node: _box(settings: _settings(), rev: 'z').toRaw(), at: 1),
       ]);
-      expect(why(conflicted), isNotNull);
-      expect(why(_unreadable(_box(settings: _settings()))), contains('conflict to settle first'), reason: 'area 2 R-6');
+      expect(why(conflicted), "This box has a conflict to settle first, so it can't be rolled over.");
+      expect(
+        why(_unreadable(_box(settings: _settings()))),
+        "This box holds another version that can't be read here, so it can't be rolled over.",
+        reason: 'area 2 R-6; no conflict to settle (U-1 of 2026-12-23)',
+      );
       expect(why(_box(blocks: const [''], settings: _settings())), 'This box is empty.');
     });
 

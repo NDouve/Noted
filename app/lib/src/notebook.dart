@@ -345,8 +345,8 @@ class HeldAiWrite {
   final String title;
 
   /// Why it is held, in a few words (`withdrawn`, `expired`, `not permitted`,
-  /// `box deleted`, `type not allowed`, `box changed`, `the page was deleted or
-  /// moved`, [damagedReason]).
+  /// `box deleted`, `type not allowed`, `box changed`, `version unreadable`,
+  /// `the page was deleted or moved`, [damagedReason]).
   final String reason;
 
   /// The reason of a write whose code, box or mode can't be read.
@@ -364,6 +364,7 @@ class HeldAiWrite {
       'box deleted' => 'its box was deleted',
       'type not allowed' => "its box can't be written on this page now",
       'box changed' => 'its box has a sync conflict',
+      'version unreadable' => "its box holds another version that can't be read here",
       damagedReason => damagedReason,
       _ => 'its page was deleted or moved',
     };
@@ -2180,9 +2181,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return answer;
   }
 
-  // Why a refusal of the target part is shown to the user.
-  static String _aiTargetWhy(AiLinkCode c) => switch (c) {
+  // Why a refusal of the target part, box [b], is shown to the user.
+  static String _aiTargetWhy(AiLinkCode c, Object? b) => switch (c) {
     AiLinkCode.noBox => 'box deleted',
+    AiLinkCode.conflict when b is BoxRecord && holdsUnreadableVersion(b) => 'version unreadable',
     AiLinkCode.conflict => 'box changed',
     AiLinkCode.notWritable => 'type not allowed',
     _ => _aiCodeWhy(c),
@@ -2273,7 +2275,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (!_disposed) _backoff.schedule();
         throw _ReplayFailure("the AI write kept for $label waits: its folder can't be written to now", transient: true);
       case AiLinkCode.noBox || AiLinkCode.notWritable || AiLinkCode.conflict:
-        _aiHold(e, _aiTargetWhy(denied));
+        _aiHold(e, _aiTargetWhy(denied, page.node(e.ai!.box)));
       default:
         _aiHold(e, _aiCodeWhy(denied));
     }
@@ -13955,7 +13957,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (why != null && !(allowUnconfirmed && why == stewardAutoCommitUnconfirmed)) {
       return AiLinkError(AiLinkCode.notPermitted, stewardCodesNotOrganizeText);
     }
-    if (blocksAiWrite(b)) return AiLinkError(AiLinkCode.conflict);
+    if (blocksAiWrite(b)) return AiLinkError(AiLinkCode.conflict, aiConflictText(b));
     final access = BoxSettings.read(settings)?.access;
     if (ask.closedWrites && access?.askBeforeWrite == true) {
       return AiLinkError(AiLinkCode.notWritable, "This box asks before each write, so a code for it can't write while Noted is closed.");
@@ -15055,8 +15057,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         fail = AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
         return null;
       }
-      if (blocksArchiveCopy(p)) {
-        fail = AiLinkResponse.error(AiLinkCode.notWritable, 'The archive page has a conflict to settle first.');
+      if (archiveCopyRefusal(p) case final why?) {
+        fail = AiLinkResponse.error(AiLinkCode.notWritable, why);
         return null;
       }
       if (disallowedBoxTypesFor(p.id).contains(box0.typeId) || !effectiveBoxTypeAllowed(box0.typeId, chain, binder: _binderOf(p.id)).allowed) {
@@ -16109,12 +16111,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The answer to an AI write to box [boxId] refused with [c] on [page]: a
   // sealed box says why (task 6), never "written".
   // A `stale` names the revision of the box in [staleOn] (a page as a file holds
-  // it), and none without one.
+  // it), and none without one. A `conflict` with nothing to settle in either
+  // says that.
   AiLinkResponse _aiRefusal(NotedPage page, String boxId, AiLinkCode c, {NotedPage? staleOn}) {
     if (c == AiLinkCode.stale) {
       return AiLinkResponse.error(c, aiStaleText(staleOn == null ? null : _contentRevision(staleOn, boxId)));
     }
     final b = page.node(boxId);
+    if (c == AiLinkCode.conflict) {
+      final seen = [b, staleOn?.node(boxId)].whereType<BoxRecord>().where(blocksAiWrite);
+      return AiLinkResponse.error(c, seen.isNotEmpty && seen.every(holdsUnreadableVersion) ? unreadableVersionText : null);
+    }
     return AiLinkResponse.error(c, c == AiLinkCode.notWritable && b is BoxRecord ? sealRefusal(b) : null);
   }
 
@@ -19076,7 +19083,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw _ReplayFailure("the AI write kept for \"${_titleOrUntitled(e.page.meta.title)}\" waits: its folder can't be written to now", transient: true);
     }
     final b = page.node(e.ai!.box);
-    _aiHold(e, r == AiLinkCode.notWritable && b is BoxRecord && b.isSealed ? 'box sealed' : _aiTargetWhy(r));
+    _aiHold(e, r == AiLinkCode.notWritable && b is BoxRecord && b.isSealed ? 'box sealed' : _aiTargetWhy(r, b));
   }
 
   // The operating system's own reason, in brackets, when [e] has one (for
