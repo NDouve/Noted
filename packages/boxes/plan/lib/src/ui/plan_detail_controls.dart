@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -12,7 +14,23 @@ import 'plan_controls.dart';
 /// The key of the panel's field with [name].
 Key planFieldKey(String name) => ValueKey('plan-field-$name');
 
-/// One line of the panel: what it is, and its control or its value.
+/// The outline of a button of the panel that has the keyboard. It is over what
+/// the button fills itself with then, which hides the outline of its shape.
+Widget planFocusRing(BuildContext context, Set<WidgetState> states, Widget? child) => DecoratedBox(
+  position: DecorationPosition.foreground,
+  decoration: ShapeDecoration(
+    shape: RoundedRectangleBorder(
+      borderRadius: NotedMetrics.of(context).borderMd,
+      side: states.contains(WidgetState.focused)
+          ? BorderSide(color: Theme.of(context).colorScheme.primary, width: 2)
+          : BorderSide.none,
+    ),
+  ),
+  child: child,
+);
+
+/// One line of the panel: what it is, and its control or its value. The control
+/// is under a label that has no room beside it.
 class PlanDetailRow extends StatelessWidget {
   const PlanDetailRow({super.key, required this.label, required this.child});
 
@@ -21,20 +39,45 @@ class PlanDetailRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final metrics = NotedMetrics.of(context);
+    final metrics = NotedMetrics.of(context), text = Text(label, style: _label(context));
     return Padding(
       padding: EdgeInsets.symmetric(vertical: metrics.space1 / 2),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: metrics.controlSize),
-        child: Row(
-          children: [
-            Expanded(flex: 2, child: Text(label, style: _label(context))),
-            SizedBox(width: metrics.space2),
-            Expanded(flex: 3, child: child),
-          ],
-        ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth, room = width - metrics.space2;
+          final isUnder = room * 2 / 5 < _widestWord(context);
+          // The same widgets either way: a field keeps what is typed in it.
+          return ConstrainedBox(
+            constraints: BoxConstraints(minHeight: metrics.controlSize),
+            child: Wrap(
+              runAlignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              alignment: WrapAlignment.spaceBetween,
+              children: [
+                SizedBox(width: isUnder ? width : room * 2 / 5, child: text),
+                // Less a hair, so a rounded sum doesn't break the line.
+                SizedBox(width: isUnder ? width : room * 3 / 5 - 0.01, child: child),
+              ],
+            ),
+          );
+        },
       ),
     );
+  }
+
+  // A label breaks between its words only.
+  double _widestWord(BuildContext context) {
+    var widest = 0.0;
+    for (final word in label.split(' ')) {
+      final painter = TextPainter(
+        text: TextSpan(text: word, style: DefaultTextStyle.of(context).style.merge(_label(context))),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      widest = math.max(widest, painter.width);
+      painter.dispose();
+    }
+    return widest;
   }
 }
 
@@ -344,6 +387,7 @@ class PlanDetailChoice<T> extends StatelessWidget {
                   textStyle: type.body,
                   backgroundColor: choice == value ? scheme.primaryContainer : null,
                   foregroundColor: choice == value ? scheme.primary : scheme.onSurface,
+                  backgroundBuilder: planFocusRing,
                 ),
                 child: Text(text),
               ),
@@ -355,7 +399,7 @@ class PlanDetailChoice<T> extends StatelessWidget {
 }
 
 /// A choice of many, in a menu.
-class PlanDetailMenu<T> extends StatelessWidget {
+class PlanDetailMenu<T> extends StatefulWidget {
   const PlanDetailMenu({
     super.key,
     required this.label,
@@ -370,40 +414,59 @@ class PlanDetailMenu<T> extends StatelessWidget {
   final void Function(T value) onChosen;
 
   @override
+  State<PlanDetailMenu<T>> createState() => _PlanDetailMenuState<T>();
+}
+
+class _PlanDetailMenuState<T> extends State<PlanDetailMenu<T>> {
+  bool _hasFocus = false;
+
+  @override
   Widget build(BuildContext context) {
+    final PlanDetailMenu(:label, :value, :choices, :onChosen) = widget;
     final metrics = NotedMetrics.of(context), type = NotedTypography.of(context);
     return PlanDetailRow(
       label: label,
       child: Semantics(
         label: label,
-        child: PopupMenuButton<T>(
-          tooltip: '',
-          initialValue: value,
-          onSelected: (choice) {
-            if (choice != value) onChosen(choice);
-          },
-          itemBuilder: (context) => [
-            for (final MapEntry(key: choice, value: text) in choices.entries)
-              NotedMenuItem<T>(
-                value: choice,
-                label: text,
-                leading: MenuCheckMark(checked: choice == value),
-              ),
-          ],
-          child: Container(
-            constraints: BoxConstraints(minHeight: metrics.controlSize),
-            padding: EdgeInsets.symmetric(horizontal: metrics.space2),
-            decoration: BoxDecoration(
-              border: Border.all(color: NotedColors.of(context).outlineControl),
-              borderRadius: metrics.borderMd,
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(choices[value]!, style: type.body, overflow: TextOverflow.ellipsis),
+        child: Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onFocusChange: (hasFocus) => setState(() => _hasFocus = hasFocus),
+          child: PopupMenuButton<T>(
+            tooltip: '',
+            initialValue: value,
+            onSelected: (choice) {
+              if (choice != value) onChosen(choice);
+            },
+            itemBuilder: (context) => [
+              for (final MapEntry(key: choice, value: text) in choices.entries)
+                NotedMenuItem<T>(
+                  value: choice,
+                  label: text,
+                  leading: MenuCheckMark(checked: choice == value),
                 ),
-                Icon(Icons.arrow_drop_down_rounded, size: metrics.icon),
-              ],
+            ],
+            child: Container(
+              constraints: BoxConstraints(minHeight: metrics.controlSize),
+              padding: EdgeInsets.symmetric(horizontal: metrics.space2),
+              decoration: BoxDecoration(
+                border: Border.all(color: NotedColors.of(context).outlineControl),
+                borderRadius: metrics.borderMd,
+              ),
+              foregroundDecoration: _hasFocus
+                  ? BoxDecoration(
+                      border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2),
+                      borderRadius: metrics.borderMd,
+                    )
+                  : null,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(choices[value]!, style: type.body, overflow: TextOverflow.ellipsis),
+                  ),
+                  Icon(Icons.arrow_drop_down_rounded, size: metrics.icon),
+                ],
+              ),
             ),
           ),
         ),
@@ -426,10 +489,21 @@ class PlanDetailSwitch extends StatelessWidget {
       label: label,
       child: Align(
         alignment: AlignmentDirectional.centerStart,
-        child: Switch(value: value, onChanged: onChanged, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap),
+        child: Switch(
+          value: value,
+          onChanged: onChanged,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          // The default for off is as faint as something that can't be used.
+          thumbColor: _whileOff(NotedColors.of(context).outlineControl),
+          trackOutlineColor: _whileOff(NotedColors.of(context).outlineControl),
+          trackColor: _whileOff(Theme.of(context).colorScheme.surface),
+        ),
       ),
     ),
   );
+
+  static WidgetStateProperty<Color?> _whileOff(Color color) =>
+      WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? null : color);
 }
 
 /// A command of the panel.
@@ -457,13 +531,8 @@ class PlanDetailButton extends StatelessWidget {
             padding: EdgeInsets.symmetric(horizontal: metrics.space3),
             textStyle: NotedTypography.of(context).body,
             shape: RoundedRectangleBorder(borderRadius: metrics.borderMd),
-          ).copyWith(
-            // With the focus, the theme's outline.
-            side: WidgetStateBorderSide.resolveWith(
-              (states) => states.contains(WidgetState.focused)
-                  ? null
-                  : BorderSide(color: NotedColors.of(context).outlineControl),
-            ),
+            side: BorderSide(color: NotedColors.of(context).outlineControl),
+            backgroundBuilder: planFocusRing,
           ),
           child: Text(text),
         ),

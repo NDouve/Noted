@@ -368,19 +368,17 @@ void main() {
       final w = await _open(t, _pinned());
       w.plan.select(['p']);
       await w.settle();
-      BorderSide side(Key key) {
-        final material = find.descendant(of: find.byKey(key), matching: find.byType(Material));
-        return (t.widget<Material>(material).shape! as OutlinedBorder).side;
-      }
+      Future<List<Color>> side(Key key) => leftSideOf(t, find.byKey(key));
 
       await w.key(LogicalKeyboardKey.enter);
       await t.pumpAndSettle();
       final scheme = Theme.of(t.element(find.byKey(planOpenLinkKey))).colorScheme;
-      expect((side(planOpenLinkKey).color, side(planOpenLinkKey).width), (scheme.primary, 2));
-      expect(side(planChangePageKey).width, 1);
+      expect(await side(planOpenLinkKey), [scheme.primary, scheme.primary]);
+      expect(await side(planChangePageKey), isNot(contains(scheme.primary)));
       await w.key(LogicalKeyboardKey.tab);
       await t.pumpAndSettle();
-      expect((side(planOpenLinkKey).width, side(planChangePageKey).width), (1, 2));
+      expect(await side(planOpenLinkKey), isNot(contains(scheme.primary)));
+      expect(await side(planChangePageKey), [scheme.primary, scheme.primary]);
     });
 
     testWidgets('goes from the panel and by the command, once for two presses', (t) async {

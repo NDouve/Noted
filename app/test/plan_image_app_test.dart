@@ -9,6 +9,8 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/export/export_flow.dart';
@@ -77,6 +79,38 @@ void main() {
     await shown(t);
     return w;
   }
+
+  testWidgets('a button of the image shows that it has the keyboard, in the app\'s theme', (t) async {
+    final w = await open(t);
+    final plan = _view(t).plan!;
+    plan
+      ..showsDetails = true
+      ..showDetailsTab(PlanDetailsTab.plan);
+    await w.settle(t);
+    final button = find.widgetWithText(OutlinedButton, 'Move image');
+    await t.ensureVisible(button);
+    await t.pumpAndSettle();
+    Future<ui.Color> side() async {
+      final box = t.renderObject<RenderBox>(find.descendant(of: button, matching: find.byType(Material)));
+      RenderObject boundary = box;
+      while (!boundary.isRepaintBoundary) {
+        boundary = boundary.parent!;
+      }
+      final at = box.localToGlobal(Offset(1, box.size.height / 2), ancestor: boundary);
+      // ignore: invalid_use_of_protected_member
+      final image = (boundary.layer! as OffsetLayer).toImageSync(at & const Size(1, 1));
+      final data = await t.runAsync(() => image.toByteData(format: ui.ImageByteFormat.rawStraightRgba));
+      image.dispose();
+      return ui.Color.fromARGB(data!.getUint8(3), data.getUint8(0), data.getUint8(1), data.getUint8(2));
+    }
+
+    final accent = Theme.of(t.element(button)).colorScheme.primary;
+    expect(await side(), isNot(accent));
+    Focus.of(t.element(find.text('Move image'))).requestFocus();
+    await t.pumpAndSettle();
+    expect(await side(), accent);
+    await w.close(t);
+  });
 
   testWidgets('an image is added, removed and brought back, saved, and read again', (t) async {
     final w = await open(t);
