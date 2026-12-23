@@ -184,6 +184,9 @@ void main() {
 
     test('open when its file changes', () async {
       await nb.open(parent);
+      await nb.setAiAccess(parent, AiAccess.open);
+      await nb.flush();
+      expect(nb.aiAccessFor(child).value, AiAccess.open);
       addPageField(file, '"nodes":[]');
       await nb.checkFile(file.path);
       expectHeld();
