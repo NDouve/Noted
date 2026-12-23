@@ -87,7 +87,7 @@ void main() {
 
   Future<NotedLibrary> load() => NotedLibrary.load(data);
 
-  NotedToolbox toolbox({Future<void> Function(int attempt)? beforeHold}) =>
+  NotedToolbox toolbox({Future<void> Function(int attempt)? beforeHold, Future<void> Function(int attempt)? beforeRecheck}) =>
       NotedToolbox(
         data,
         session: 's',
@@ -96,6 +96,7 @@ void main() {
         responseTimeout: const Duration(seconds: 5),
         closedHoldLimit: const Duration(seconds: 60),
         beforeClosedHold: beforeHold,
+        beforeClosedRecheck: beforeRecheck,
       );
 
   Set<String> listedIds(String text) => {
@@ -348,6 +349,78 @@ void main() {
           });
         }
       }
+
+      // Discovery 2026-12-22, R-3. Box aiC is on [child]; [parent] has a field
+      // twice when [twice], and turns AI boxes off when [off].
+      void aiUnder(String dir, {bool twice = true, bool off = true, String? above}) {
+        var p = page(parent, 'Parent', parent: above, ai: 'open');
+        if (off) p = p.withMeta(p.meta.withBoxType(aiBoxTypeId, false));
+        final text = writePage(p).trimRight();
+        File(pagePath(parent, dir)).writeAsStringSync(twice ? '${text.substring(0, text.length - 1)},"nodes":[]}' : text);
+        save(dir, aiPage(child, 'aiC', parent: parent));
+      }
+
+      for (final inBinder in [false, true]) {
+        test('that turns AI boxes off, ${inBinder ? 'in a binder' : 'standalone'}: a closed write is refused before the hold', () async {
+          final dir = inBinder ? '${root.path}/Trips' : pagesDir();
+          aiUnder(dir);
+          writeStore(data, [writerBox('aiC', child)], allowClosed('aiC'));
+          final before = File(pagePath(child, dir)).readAsStringSync();
+          var holds = 0;
+          final out = await append(toolbox(beforeHold: (_) async => holds++), 'aiC');
+          expect(out.isError, isTrue);
+          expect(readLog(data).last.result, AiLinkCode.notWritable.wire);
+          expect(File(pagePath(child, dir)).readAsStringSync(), before);
+          expect(holds, 0);
+        });
+      }
+
+      test('that turns AI boxes off: an older build\'s box code does not read the box', () async {
+        aiUnder(pagesDir(), twice: false, off: false);
+        writeStore(data, [readerBox('aiC', child)]);
+        expect((await toolbox().readBox('aiC', code: token(idReader))).isError, isFalse);
+        aiUnder(pagesDir());
+        final out = await toolbox().readBox('aiC', code: token(idReader));
+        expect(out.isError, isTrue);
+        expect(readLog(data).last.result, AiLinkCode.notWritable.wire);
+      });
+
+      test('that allows AI boxes: a closed write goes in as before', () async {
+        aiUnder(pagesDir(), off: false);
+        writeStore(data, [writerBox('aiC', child)], allowClosed('aiC'));
+        final out = await append(toolbox(), 'aiC');
+        expect(out.isError, isFalse, reason: out.text);
+      });
+
+      // The second look: what changes between the first check and the write.
+      test('it gets the field twice under the hold: the write is refused', () async {
+        aiUnder(pagesDir(), twice: false, off: false);
+        writeStore(data, [writerBox('aiC', child)], allowClosed('aiC'));
+        final before = File(pagePath(child)).readAsStringSync();
+        final out = await append(toolbox(beforeRecheck: (attempt) async {
+          if (attempt == 0) aiUnder(pagesDir());
+        }), 'aiC');
+        expect(out.isError, isTrue);
+        expect(File(pagePath(child)).readAsStringSync(), before);
+      });
+
+      test('the page above it turns AI boxes off under the hold: the write is refused', () async {
+        const top = 'a200000000000004';
+        aiUnder(pagesDir(), off: false, above: top);
+        final open = page(top, 'Top', ai: 'open');
+        save(pagesDir(), open);
+        writeStore(data, [writerBox('aiC', child)], allowClosed('aiC'));
+        final before = File(pagePath(child)).readAsStringSync();
+        final attempts = <int>[];
+        final out = await append(toolbox(beforeRecheck: (attempt) async {
+          attempts.add(attempt);
+          save(pagesDir(), open.withMeta(open.meta.withBoxType(aiBoxTypeId, false)));
+        }), 'aiC');
+        expect(out.isError, isTrue);
+        expect(attempts, [0], reason: 'looked again, and refused before a second hold');
+        expect(readLog(data).last.result, AiLinkCode.notWritable.wire);
+        expect(File(pagePath(child)).readAsStringSync(), before);
+      });
 
       test('no header reads: Guarded by the file name', () async {
         write(pagesDir(), '"nodes":[]');

@@ -486,6 +486,28 @@ void main() {
       expect(big.text, contains('rollover_due'));
     });
 
+    // Discovery 2026-12-22, R-9: readPage takes one mark, as in the app.
+    test('a page with two byte order marks: not read, not served, not written, there from the start or put there under the hold', () async {
+      writeStore(data, [writer(box: 'aiB')], allowClosed('append', 'aiB'));
+      final path = aiOpenPath();
+      final plain = File(path).readAsBytesSync();
+      const mark = [0xEF, 0xBB, 0xBF];
+      final two = [...mark, ...mark, ...plain];
+      expect(NotedLibrary.pageIdOf([...mark, ...plain]), Ids.aiOpen);
+      expect(NotedLibrary.pageIdOf(two), isNull);
+
+      // Under the hold: read by the write itself, after the library allowed it.
+      final late = await toolbox(beforeRead: (_) async => File(path).writeAsBytesSync(two))
+          .writeBox(boxId: 'aiB', code: token(idWriter), mode: 'append', content: 'more');
+      expect(late.isError, isTrue);
+      expect(File(path).readAsBytesSync(), two);
+
+      expect((await NotedLibrary.load(data)).page(Ids.aiOpen), isNull);
+      final out = await toolbox().writeBox(boxId: 'aiB', code: token(idWriter), mode: 'append', content: 'more');
+      expect(out.isError, isTrue);
+      expect(File(path).readAsBytesSync(), two);
+    });
+
     test('the owner and the box\'s other pages are kept; a page with a BOM keeps it', () async {
       writeStore(data, [writer(box: 'aiB')], allowClosed('append', 'aiB'));
       final path = aiOpenPath();

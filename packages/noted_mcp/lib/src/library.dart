@@ -39,6 +39,7 @@ final class LibraryPage {
     this.locked = false,
     this.path,
     this.disallowed = const {},
+    this.restrictedBy = const {},
   });
 
   final NotedPage page;
@@ -49,6 +50,10 @@ final class LibraryPage {
   /// still show it (0111). The note type is always on in the app,
   /// so it is never in the set.
   final Set<String> disallowed;
+
+  /// The ids of the page and of every page above it that [disallowed] was read
+  /// from, those the library does not serve included.
+  final Set<String> restrictedBy;
 
   /// The page file this was read from.
   final String? path;
@@ -343,6 +348,7 @@ final class NotedLibrary {
           path: a.path,
           // The binder's choices are unknown: every switchable type is off.
           disallowed: {...a.disallowed, for (final t in boxDataVersions.keys) if (t != alwaysOnBoxType) t},
+          restrictedBy: a.restrictedBy,
         );
       }
     }
@@ -369,7 +375,7 @@ final class NotedLibrary {
           final p = pages[i];
           final o = off ?? p.disallowed;
           if (a == p.access && l == p.locked && o.length == p.disallowed.length) return;
-          pages[i] = LibraryPage(p.page, p.location, a, locked: l, path: p.path, disallowed: o);
+          pages[i] = LibraryPage(p.page, p.location, a, locked: l, path: p.path, disallowed: o, restrictedBy: p.restrictedBy);
           changed = true;
         }
 
@@ -453,6 +459,7 @@ final class NotedLibrary {
     }
     final access = <String, AiAccess>{};
     final off = <String, Set<String>>{};
+    final from = <String, Set<String>>{};
     for (final (p, _, _) in pages) {
       // Each copy starts its chain from its own header. A parent that is
       // missing, unreadable or looping ends the chain, and the core then
@@ -487,6 +494,7 @@ final class NotedLibrary {
           if (m.parentId != null) queue.add(m.parentId!);
         }
       }
+      (from[p.id] ??= {}).addAll(walked);
       final types = <String>{
         if (binder != null) ...binder.boxTypeChoices.keys,
         for (final m in all) ...m.boxTypeChoices.keys,
@@ -498,7 +506,7 @@ final class NotedLibrary {
     }
     return [
       for (final (p, loc, file) in first.values)
-        LibraryPage(p, loc, access[p.id]!, locked: locked, path: file, disallowed: Set.unmodifiable(off[p.id]!)),
+        LibraryPage(p, loc, access[p.id]!, locked: locked, path: file, disallowed: Set.unmodifiable(off[p.id]!), restrictedBy: Set.unmodifiable(from[p.id]!)),
     ];
   }
 
@@ -510,7 +518,7 @@ final class NotedLibrary {
   /// The page id [bytes] read as, or null if they don't read as a page.
   static String? pageIdOf(List<int> bytes) {
     try {
-      return readPage(_decode(bytes)).id;
+      return readPage(decodePageBytes(bytes)).id;
     } on Object {
       return null;
     }
@@ -663,7 +671,7 @@ final class NotedLibrary {
           continue;
         }
         try {
-          final page = readPage(_decode(bytes));
+          final page = readPage(decodePageBytes(bytes));
           out.add(StewardPageFile.read(e.path, page, stewardTypeAllowed: typeAllowed(page)));
         } on Object {
           out.add(StewardPageFile.unreadable(e.path, mayBe: fileIdsOf(e.path, bytes).ids));
@@ -743,7 +751,7 @@ final class NotedLibrary {
         String? parsed;
         if (bytes != null) {
           try {
-            final page = readPage(_decode(bytes));
+            final page = readPage(decodePageBytes(bytes));
             parsed = page.id;
             found.add((page, e.path));
           } on DuplicatePageFieldException catch (ex) {

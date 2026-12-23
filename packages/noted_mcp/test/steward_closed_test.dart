@@ -561,6 +561,87 @@ void main() {
     expect(away.readAsBytesSync(), awayBefore);
   });
 
+  // Discovery 2026-12-22, R-3: the restrictions of a parent refused for a field
+  // that is there twice still reach the pages under it.
+  group('under a page with a field twice', () {
+    const parent = 'a300000000000001';
+
+    // Puts [id] under the refused page, which turns [off] off.
+    void under(String id, String off) {
+      final p = page(parent, 'Parent', ai: 'open');
+      final text = writePage(p.withMeta(p.meta.withBoxType(off, false))).trimRight();
+      File(pagePath(parent)).writeAsStringSync('${text.substring(0, text.length - 1)},"nodes":[]}');
+      final f = File(pagePath(id));
+      final under = readPage(f.readAsStringSync());
+      f.writeAsStringSync(writePage(under.withMeta(under.meta.withPlacement(parentId: parent, order: 1))));
+    }
+
+    test('that turns steward boxes off: the code is not found', () async {
+      install();
+      approve();
+      under(Ids.binderPage, stewardBoxTypeId);
+      expect((await call('steward_info')).text, startsWith('The code or alias is not valid'));
+    });
+
+    test('that turns inboxes off: the steward under it is off', () async {
+      install();
+      approve();
+      under(Ids.binderPage, stewardInboxTypeId);
+      expect((await call('steward_info')).text, stewardTypeOffText);
+    });
+
+    test('that turns inboxes off: an inbox on a page of its own is neither read nor added to', () async {
+      install(entries: [entry('e1', 'open')]);
+      approve();
+      final home = readPage(File(pagePath(Ids.binderPage)).readAsStringSync());
+      final away = File(pagePath(Ids.binderPriv));
+      away.writeAsStringSync(writePage(readPage(away.readAsStringSync()).insertNode(home.node('inb')!)));
+      File(pagePath(Ids.binderPage)).writeAsStringSync(writePage(home.removeNode('inb')));
+      under(Ids.binderPriv, stewardInboxTypeId);
+      final before = away.readAsStringSync();
+      for (final (op, args) in [
+        ('add_inbox_entry', {'text': 'x', 'type': 'finding'}),
+        ('update_inbox_entry', {'entry_id': 'e1', 'status': 'dismissed'}),
+        ('read_inbox', <String, Object?>{}),
+      ]) {
+        expect((await call(op, args)).text, stewardTypeOffText, reason: op);
+      }
+      expect(away.readAsStringSync(), before);
+    });
+
+    test('no page tool reaches a page under it, whatever types it turns off', () async {
+      install();
+      approve();
+      under(Ids.binderPriv, 'noted.note');
+      final before = File(pagePath(Ids.binderPriv)).readAsStringSync();
+      for (final (op, args) in [
+        ('create_box', {'content': 'x'}),
+        ('create_ai_box', <String, Object?>{}),
+        ('create_flow_box', {'ops': <Object?>[]}),
+        ('edit_box', {'box_id': 'n11', 'content': 'x', 'mode': 'append'}),
+        ('move_box', {'box_id': 'n11', 'x': 1, 'y': 1}),
+        ('set_page_layout', {'layout': 'managed'}),
+        ('rollover_box', {'box_id': 'n11', 'archive_page': Ids.binderPage, 'reason': 'x'}),
+      ]) {
+        final out = await call(op, {'page_id': Ids.binderPriv, ...args});
+        expect(out.text, stewardNotReachableText, reason: op);
+      }
+      expect(File(pagePath(Ids.binderPriv)).readAsStringSync(), before);
+    });
+  });
+
+  test('a page that gets a second byte order mark under the hold is not written (discovery R-9)', () async {
+    install();
+    approve();
+    final file = File(pagePath(Ids.binderPriv));
+    const mark = [0xEF, 0xBB, 0xBF];
+    final two = [...mark, ...mark, ...file.readAsBytesSync()];
+    final out = await toolbox(beforeRead: (_) async => file.writeAsBytesSync(two))
+        .steward('create_box', code: token(_id), args: {'page_id': Ids.binderPriv, 'content': 'x'});
+    expect(out.isError, isTrue);
+    expect(file.readAsBytesSync(), two);
+  });
+
   test('the cap counts open entries only: filed and dismissed entries keep their history and free no space', () async {
     install(entries: [
       entry('done1', 'dismissed', size: stewardInboxMaxBytes ~/ 2),

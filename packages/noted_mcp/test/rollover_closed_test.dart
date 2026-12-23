@@ -622,6 +622,24 @@ void main() {
       expect(texts(liveBox()), ['one', 'two', 'three']);
     });
 
+    for (final (name, id) in [('live', livePage), ('archive', archivePage)]) {
+      test('the $name page comes under a page with a field twice that turns the box type off, between the copy and the clear: nothing is cleared (discovery R-3)', () async {
+        const parent = 'a300000000000001';
+        final out = await roll(
+          seam: (step, w) async {
+            if (step != 'verified') return;
+            final p = page(parent, 'Parent', ai: 'open');
+            final text = writePage(p.withMeta(p.meta.withBoxType('noted.note', false))).trimRight();
+            File(pagePath(parent)).writeAsStringSync('${text.substring(0, text.length - 1)},"nodes":[]}');
+            final under = read(id);
+            File(pagePath(id)).writeAsStringSync(writePage(under.withMeta(under.meta.withPlacement(parentId: parent, order: 1))));
+          },
+        );
+        expect(out.isError, isTrue);
+        expect(texts(liveBox()), ['one', 'two', 'three']);
+      });
+    }
+
     test('rollover turned off between the copy and the clear', () async {
       final out = await roll(
         seam: (step, w) async {
