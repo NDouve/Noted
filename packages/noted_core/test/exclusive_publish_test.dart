@@ -39,6 +39,17 @@ void suite() {
     },
   );
 
+  for (final allowed in [null, () => true]) {
+    test('retainLink keeps the temp where the publish is a link, never where it moves '
+        '(${allowed == null ? 'unchecked' : 'checked'})', () async {
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([1, 2, 3]);
+      final r = await replaceIfUnchanged(tmp, p('a.bin'), null, stillAllowed: allowed, retainLink: true);
+      expect(r.replaced, isTrue);
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+      expect(tmp.existsSync(), !Platform.isWindows);
+    });
+  }
+
   test('fails on an existing name and leaves it and the temp alone', () async {
     File(p('a.bin')).writeAsBytesSync([9, 9]);
     final tmp = File(p('a.tmp'))..writeAsBytesSync([1, 2, 3]);
@@ -221,6 +232,14 @@ void suite() {
       expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
       expect(tmp.existsSync(), isFalse);
       expect(debugLinkCalls, 1);
+    }, skip: Platform.isWindows);
+
+    test('retainLink leaves the temp as a second link', () async {
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([1, 2, 3]);
+      final r = await replaceIfUnchanged(tmp, p('a.bin'), null, retainLink: true);
+      expect(r.replaced, isTrue);
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+      expect(tmp.readAsBytesSync(), [1, 2, 3]);
     }, skip: Platform.isWindows);
 
     final strategies = <MoveStrategy>[

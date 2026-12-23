@@ -554,7 +554,8 @@ const int _eexistErrno = 17;
 /// 1. `link(from, to)`, then `unlink(from)` (tried twice). [hook] runs once,
 ///    immediately before this call. EEXIST, or a target that is present, is
 ///    false. EACCES and EPERM (SELinux refuses the call) go to 2. Any other
-///    errno is a [FileSystemException].
+///    errno is a [FileSystemException]. With [retainLink] the unlink is left to
+///    the caller, and [from] stays as a second link.
 /// 2. `renameat2(RENAME_NOREPLACE)` where bionic exports it (API 30): the
 ///    kernel decides atomically. A refusal that is not EEXIST (ENOSYS, EINVAL)
 ///    goes to 3; a busy file is a [FileSystemException].
@@ -567,8 +568,8 @@ const int _eexistErrno = 17;
 ///
 /// The message names the outcome and the OS error code. Registered through
 /// [useRenamePublishOnAndroid]; not exported by `noted_core.dart`.
-bool publishByRename(String from, String to, void Function()? hook) {
-  final linked = _linkOnce(from, to, hook);
+bool publishByRename(String from, String to, void Function()? hook, {bool retainLink = false}) {
+  final linked = _linkOnce(from, to, hook, retainLink);
   if (linked == 0) return true;
   if (linked == _eexistErrno || _taken(to)) return false;
   if (linked != _eacces && linked != _eperm) {
@@ -603,7 +604,7 @@ bool publishByRename(String from, String to, void Function()? hook) {
 
 /// One `link` attempt: 0 when it linked (and [from] is unlinked), else the
 /// errno ([_unknownError] when it couldn't be read).
-int _linkOnce(String from, String to, void Function()? hook) {
+int _linkOnce(String from, String to, void Function()? hook, bool retainLink) {
   final forced = debugLinkErrno;
   if (forced != null) {
     hook?.call();
@@ -622,7 +623,7 @@ int _linkOnce(String from, String to, void Function()? hook) {
     if (link(a, b) == 0) {
       // The target has the full content; drop the temp name (twice if it
       // fails, as `publishExclusive` does).
-      if (unlink(a) != 0) unlink(a);
+      if (!retainLink && unlink(a) != 0) unlink(a);
       return 0;
     }
     final e = errno().value;

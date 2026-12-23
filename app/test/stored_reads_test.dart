@@ -78,7 +78,6 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/recovery_store.dart::RecoveryStore._retireAliasPath::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._settleTmps::readAsString': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore.indexReadOnly::readAsString': (count: 1, reason: _appState),
-  'app/lib/src/notebook.dart::Notebook._landFiles::copy': (count: 1, reason: _appState),
 
   // A temp this same call wrote.
   'app/lib/src/icloud_folders.dart::IcloudFolders._landLocked::readAsBytes': (count: 1, reason: _ownTemp),
@@ -157,6 +156,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/boxes/code/lib/src/text_file_module.dart::_TextFileBoxState._openCopy::open': (count: 1, reason: _notFile),
   'app/lib/src/storage_check.dart::freeSpaceBytes::open': (count: 1, reason: _notFile),
   'app/lib/src/known_folders.dart::_roaming::open': (count: 3, reason: _notFile),
+  'app/lib/src/export/exclusive_create.dart::_openWindows::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_move.dart::_moveWindows::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_move.dart::syncRootOf::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_publish.dart::_moveWindows::open': (count: 1, reason: _notFile),

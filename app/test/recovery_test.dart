@@ -12,6 +12,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/attachment_copy.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
+import 'package:noted/src/export/exclusive_create.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -44,6 +45,26 @@ class _LossyStore extends PageStore {
     bool Function()? stillRedundant,
     CoordinationCheck? expect,
   }) => super.saveIfUnchanged(NotedPage.create(page.meta), expectedText, onPublishStamp: onPublishStamp, expect: expect);
+}
+
+/// A descriptor whose disk is full after one byte.
+class _HalfFile implements ExclusiveFile {
+  _HalfFile(this.raf);
+
+  final RandomAccessFile raf;
+
+  @override
+  int write(Uint8List bytes, int offset) {
+    if (offset > 0) throw const FileSystemException('the disk is full');
+    raf.writeFromSync(bytes, 0, 1);
+    return 1;
+  }
+
+  @override
+  void sync() => raf.flushSync();
+
+  @override
+  void close() => raf.closeSync();
 }
 
 /// A store whose read-back throws while [fail] says so.
@@ -3604,6 +3625,219 @@ void main() {
       expect(Directory('${assetsOf(id).path}/$keptName.landing.tmp').existsSync(), isTrue);
       expect(keptDir().existsSync(), isFalse);
       expect(nb.recoveryDamaged, isEmpty);
+    });
+
+    // Landing deletes only what it proved redundant (area 3 R-2): the bytes at
+    // `note.txt.landing.tmp` are someone's unless they are the kept file's.
+    group('a landing temp with bytes of its own is never deleted:', () {
+      final other = [9, 8, 7, 6, 5];
+      File legacy() => File('${assetsOf(id).path}/note.txt.landing.tmp');
+
+      Future<void> withLegacy() async {
+        await pageOnly();
+        keep(name: 'note.txt');
+        assetsOf(id).createSync();
+        legacy().writeAsBytesSync(other);
+      }
+
+      test('the target already holds the kept file', () async {
+        await withLegacy();
+        File(tPath('note.txt')).writeAsBytesSync(bytes);
+        final nb = await launch();
+        expect(legacy().readAsBytesSync(), other);
+        expect(File(tPath('note.txt')).readAsBytesSync(), bytes);
+        expect(keptDir().existsSync(), isFalse, reason: 'the kept file was redundant');
+        expect(nb.recoveryDamaged, isEmpty);
+      });
+
+      test('the target is missing', () async {
+        await withLegacy();
+        final nb = await launch();
+        expect(legacy().readAsBytesSync(), other);
+        expect(File(tPath('note.txt')).readAsBytesSync(), bytes);
+        expect(namesIn(assetsOf(id)), ['note.txt', 'note.txt.landing.tmp'], reason: 'no temp of this landing stays');
+        expect(keptDir().existsSync(), isFalse);
+        expect(nb.recoveryDamaged, isEmpty);
+      });
+
+      test('another file takes the target right before the publish', () async {
+        await withLegacy();
+        Notebook.landBeforePublishHook = () => File(tPath('note.txt')).writeAsBytesSync([4, 3, 2, 1]);
+        addTearDown(() => Notebook.landBeforePublishHook = null);
+        final nb = await launch();
+        expect(legacy().readAsBytesSync(), other);
+        expect(File(tPath('note.txt')).readAsBytesSync(), [4, 3, 2, 1]);
+        expect(namesIn(assetsOf(id)), ['note.txt', 'note.txt.landing.tmp']);
+        expect(File('${keptDir().path}/note.txt').readAsBytesSync(), bytes);
+        expect(problemHas(nb, 'a different note.txt is already there; both are kept'), isTrue);
+      });
+
+      test('the publish throws', () async {
+        await withLegacy();
+        Notebook.landBeforePublishHook = () => throw const FileSystemException('no hard links here');
+        addTearDown(() => Notebook.landBeforePublishHook = null);
+        await launch();
+        expect(legacy().readAsBytesSync(), other);
+        expect(namesIn(assetsOf(id)), ['note.txt.landing.tmp']);
+        expect(File('${keptDir().path}/note.txt').readAsBytesSync(), bytes);
+      });
+    });
+
+    group('landing through a temp of its own:', () {
+      final digest = contentHash(bytes);
+      const one = '0123456789abcdef';
+      String landName(String id16, [String? hash]) => '.noted-land-${hash ?? digest}-$id16.landing.tmp';
+      File inAssets(String name) => File('${assetsOf(id).path}/$name');
+      File keptNote() => File('${keptDir().path}/note.txt');
+
+      Future<void> withNote() async {
+        await pageOnly();
+        keep(name: 'note.txt');
+        assetsOf(id).createSync();
+      }
+
+      tearDown(() {
+        Notebook.landBeforePublishHook = null;
+        Notebook.landBeforeTempDropHook = null;
+        Notebook.landingIdForTest = null;
+        landingTempOpener = null;
+      });
+
+      test('a taken temp name is left alone and another is drawn', () async {
+        await withNote();
+        inAssets(landName(one)).writeAsBytesSync([1, 2]);
+        final ids = [one, 'fedcba9876543210'];
+        Notebook.landingIdForTest = () => ids.removeAt(0);
+        await launch();
+        expect(ids, isEmpty);
+        expect(inAssets(landName(one)).readAsBytesSync(), [1, 2]);
+        expect(inAssets('note.txt').readAsBytesSync(), bytes);
+        expect(keptDir().existsSync(), isFalse);
+      });
+
+      test('five taken temp names keep the kept file and overwrite nothing', () async {
+        await withNote();
+        inAssets(landName(one)).writeAsBytesSync([1, 2]);
+        var draws = 0;
+        Notebook.landingIdForTest = () {
+          draws++;
+          return one;
+        };
+        final nb = await launch();
+        expect(draws, 5);
+        expect(namesIn(assetsOf(id)), [landName(one)]);
+        expect(inAssets(landName(one)).readAsBytesSync(), [1, 2]);
+        expect(keptNote().readAsBytesSync(), bytes);
+        expect(problemHas(nb, 'no temporary name is free for note.txt'), isTrue);
+      });
+
+      test('a write that stops part way leaves the partial temp and the kept file, also after the next landing', () async {
+        await withNote();
+        Notebook.landingIdForTest = () => one;
+        landingTempOpener = (path) {
+          final f = File(path)..createSync(exclusive: true);
+          return _HalfFile(f.openSync(mode: FileMode.writeOnly));
+        };
+        final nb = await launch();
+        expect(namesIn(assetsOf(id)), [landName(one)]);
+        expect(inAssets(landName(one)).lengthSync(), 1);
+        expect(keptNote().readAsBytesSync(), bytes);
+
+        landingTempOpener = null;
+        Notebook.landingIdForTest = null;
+        await nb.checkFolders();
+        expect(namesIn(assetsOf(id)), [landName(one), 'note.txt']);
+        expect(inAssets('note.txt').readAsBytesSync(), bytes);
+        expect(keptDir().existsSync(), isFalse);
+      });
+
+      test('a complete crash leftover goes once the file has landed; other bytes or another hash stay', () async {
+        await withNote();
+        final partial = landName('b' * 16);
+        final otherHash = landName('c' * 16, contentHash([5]));
+        inAssets(landName('a' * 16)).writeAsBytesSync(bytes);
+        inAssets(partial).writeAsBytesSync(bytes.sublist(1));
+        inAssets(otherHash).writeAsBytesSync(bytes);
+        inAssets('note.txt.landing.tmp').writeAsBytesSync(bytes);
+        await launch();
+        expect(namesIn(assetsOf(id)), unorderedEquals([partial, otherHash, 'note.txt']));
+        expect(inAssets('note.txt').readAsBytesSync(), bytes);
+        expect(keptDir().existsSync(), isFalse);
+      });
+
+      test('a file named by its hash clears a complete crash leftover too', () async {
+        await pageOnly();
+        keep();
+        assetsOf(id).createSync();
+        inAssets(landName(one)).writeAsBytesSync(bytes);
+        await launch();
+        expect(namesIn(assetsOf(id)), [keptName]);
+      });
+
+      test('a temp another writer changed is not published and stays', () async {
+        await withNote();
+        Notebook.landingIdForTest = () => one;
+        Notebook.landBeforePublishHook = () => inAssets(landName(one)).writeAsBytesSync([6, 6]);
+        final nb = await launch();
+        expect(namesIn(assetsOf(id)), [landName(one)]);
+        expect(inAssets(landName(one)).readAsBytesSync(), [6, 6]);
+        expect(keptNote().readAsBytesSync(), bytes);
+        expect(problemHas(nb, 'The copy of note.txt differs from the kept file'), isTrue);
+      });
+
+      test('a kept file that changes before the publish is not landed; both versions stay', () async {
+        await withNote();
+        Notebook.landingIdForTest = () => one;
+        Notebook.landBeforePublishHook = () => keptNote().writeAsBytesSync([6, 6]);
+        final nb = await launch();
+        Notebook.landBeforePublishHook = null;
+        expect(keptNote().readAsBytesSync(), [6, 6]);
+        expect(namesIn(assetsOf(id)), [landName(one)], reason: 'the only copy of the bytes read');
+        expect(inAssets(landName(one)).readAsBytesSync(), bytes);
+        expect(problemHas(nb, 'The copy of note.txt differs from the kept file'), isTrue);
+      });
+
+      for (final gone in ['the landed file', 'the kept file']) {
+        test('a leftover stays when $gone changes right before its delete', () async {
+          await withNote();
+          inAssets('note.txt').writeAsBytesSync(bytes);
+          inAssets(landName(one)).writeAsBytesSync(bytes);
+          var ran = 0;
+          Notebook.landBeforeTempDropHook = (_) async {
+            if (ran++ > 0) return;
+            (gone == 'the landed file' ? inAssets('note.txt') : keptNote()).writeAsBytesSync([6]);
+          };
+          await launch();
+          expect(ran, 1);
+          expect(inAssets(landName(one)).readAsBytesSync(), bytes);
+        });
+      }
+
+      test('a refused publish lands nothing, leaves no temp and is tried again', () async {
+        await withNote();
+        final c = ScriptedCoordinator()
+          ..refuse = (w) => w.intents.any((i) => i.path.endsWith('note.txt') && i.kind == CoordinationKind.move);
+        registerScripted(root, c);
+        final nb = await launch();
+        expect(namesIn(assetsOf(id)), isEmpty, reason: 'the complete temp doubled the kept file');
+        await landsAfterRefusal(c, nb, 'note.txt');
+      });
+
+      test('a link in the kept folder is not followed and keeps the folder', () async {
+        await withNote();
+        final elsewhere = Directory('${root.path}/linked')..createSync();
+        File('${elsewhere.path}/private.txt').writeAsBytesSync([1]);
+        try {
+          Link('${keptDir().path}/link').createSync(elsewhere.path);
+        } on FileSystemException {
+          markTestSkipped('links can not be created here');
+          return;
+        }
+        await launch();
+        expect(namesIn(assetsOf(id)), ['note.txt']);
+        expect(File('${elsewhere.path}/private.txt').readAsBytesSync(), [1]);
+        expect(Link('${keptDir().path}/link').existsSync(), isTrue);
+      });
     });
 
     test('a kept folder whose page is not there stays, and is listed only once nothing is away', () async {

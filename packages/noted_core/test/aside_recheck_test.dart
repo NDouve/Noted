@@ -1301,7 +1301,7 @@ void suite() {
       seedPage();
       debugPublishAsAndroid = true;
       // A publisher that leaves its source behind, as a failed unlink does.
-      nonLinkPublisher = (from, to, before) {
+      nonLinkPublisher = (from, to, before, {retainLink = false}) {
         before?.call();
         if (File(to).existsSync()) return false;
         File(from).copySync(to);

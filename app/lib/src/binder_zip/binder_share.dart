@@ -17,7 +17,7 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:noted_core/noted_core.dart';
 
-import '../attachment_copy.dart' show removeFolderCoordinated;
+import '../attachment_copy.dart' show isLandingTempName, removeFolderCoordinated;
 import '../notebook.dart';
 import 'binder_set.dart';
 import 'zip_extract.dart' show createNewFile;
@@ -346,8 +346,15 @@ class BinderZipShare {
       return rest.isEmpty ? const [] : rest.split(RegExp(r'[\\/]'));
     }
 
+    // A landing temp in an attachments folder is neither shared nor waited for.
+    bool landingTemp(List<String> rel) =>
+        rel.length > 1 &&
+        binderSetTop(rel.first, folder: true) == BinderSetTop.assets &&
+        isLandingTempName(stubTargetName(rel.last) ?? rel.last);
+
     for (final p in walk.notDownloaded) {
       final rel = relOf(p);
+      if (landingTemp(rel)) continue;
       if (rel.isEmpty || folderInBinderSet(rel) || inBinderSet(rel) || inBinderSet([...rel.take(rel.length - 1), stubTargetName(rel.last) ?? rel.last])) {
         (walk.unreadable.contains(p) ? unreadable : missing).add(p);
       }
@@ -357,7 +364,7 @@ class BinderZipShare {
     final twice = <String>[];
     for (final p in walk.files) {
       final rel = relOf(p);
-      if (!inBinderSet(rel)) continue;
+      if (!inBinderSet(rel) || landingTemp(rel)) continue;
       final stamp = zipStampOf(p);
       if (stamp == null) continue; // gone since the walk: the check sees it
       final key = rel.join('/');

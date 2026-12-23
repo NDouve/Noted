@@ -799,7 +799,7 @@ void main() {
       nb.syncHook = (point, path) async {
         if (point != 'closed-update-read' || !path.contains(p2)) return;
         debugPublishAsAndroid = true;
-        nonLinkPublisher = (from, to, hook) {
+        nonLinkPublisher = (from, to, hook, {retainLink = false}) {
           hook?.call(); // the last check said yes
           File(to).writeAsStringSync(original); // the file as it was: the OS publish lost
           throw const FileSystemException('the OS refused the publish');
@@ -1319,7 +1319,7 @@ void main() {
       nb.syncHook = (point, path) async {
         if (point != 'closed-update-read' || !path.contains(p2)) return;
         debugPublishAsAndroid = true;
-        nonLinkPublisher = (from, to, hook) {
+        nonLinkPublisher = (from, to, hook, {retainLink = false}) {
           hook?.call(); // yes
           File(to).writeAsStringSync(typedInto(original, box)); // a newer file is there: superseded
           return false;
@@ -1349,7 +1349,7 @@ void main() {
       nb.syncHook = (point, path) async {
         if (point != 'closed-update-read' || !path.contains(p2)) return;
         debugPublishAsAndroid = true;
-        nonLinkPublisher = (from, to, hook) {
+        nonLinkPublisher = (from, to, hook, {retainLink = false}) {
           hook?.call(); // yes (every call asks again)
           if (calls++ == 0) {
             sleep(const Duration(milliseconds: 2400)); // past the cutoff (2 s), without yielding

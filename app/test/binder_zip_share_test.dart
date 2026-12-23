@@ -146,6 +146,19 @@ void main() {
     expect(work.listSync(), isEmpty, reason: 'the local temp zip is removed by identity');
   });
 
+  test('a landing temp in an assets folder is neither shared nor waited for', () async {
+    final w = await world();
+    final assets = '${w.folder.path}$sep${w.page}.assets$sep';
+    File('$assets.noted-land-${'a' * 64}-0123456789abcdef.landing.tmp').writeAsStringSync('partial');
+    File('${assets}note.txt.landing.tmp').writeAsStringSync('older');
+    File('$assets..noted-land-${'b' * 64}-0123456789abcdef.landing.tmp.icloud').writeAsStringSync('');
+    File('$assets${'c' * 64}.tmp').writeAsStringSync('an attachment');
+    final made = await share(w.nb, w.b).run();
+    final names = zipFiles(made.path).keys;
+    expect(names.where((n) => n.contains('landing.tmp')), isEmpty);
+    expect(names, contains('Work/${w.page}.assets/${'c' * 64}.tmp'));
+  });
+
   test('the zip equals the binder files, byte for byte', () async {
     final w = await world();
     final made = await share(w.nb, w.b).run();

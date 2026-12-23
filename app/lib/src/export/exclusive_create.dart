@@ -7,7 +7,10 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:noted_core/noted_core.dart';
+// ignore: implementation_imports -- the long-path form of a Windows path
+import 'package:noted_core/src/storage/exclusive_publish.dart' show windowsPath;
 
 /// One descriptor of a file being created, as `createExclusive` writes it.
 /// The default is a POSIX file descriptor; tests give their own.
@@ -70,21 +73,7 @@ Future<ExclusiveOutcome> createExclusive(
   if (file == null) return ExclusiveOutcome.taken;
   var written = 0;
   try {
-    try {
-      while (written < bytes.length) {
-        final n = file.write(bytes, written);
-        if (n <= 0) throw FileSystemException('Nothing was written', path);
-        written += n;
-      }
-      file.sync();
-    } finally {
-      try {
-        file.close();
-      } on Object {
-        // The failure that matters is the one being thrown, or the write is
-        // complete and the flush happened.
-      }
-    }
+    _writeAll(file, bytes, path, (n) => written = n);
   } on Object catch (e) {
     final name = path.split(RegExp(r'[\\/]')).last;
     if (sandboxed) {
@@ -104,6 +93,44 @@ Future<ExclusiveOutcome> createExclusive(
     );
   }
   return ExclusiveOutcome.created;
+}
+
+/// Opens the temp of [createLandingTemp] in tests. Null in production.
+@visibleForTesting
+ExclusiveOpener? landingTempOpener;
+
+/// Creates the landing temp [path] holding [bytes] through one exclusively
+/// opened descriptor (`O_CREAT|O_EXCL|O_WRONLY`, or `CREATE_NEW` on Windows):
+/// write, flush, close. A name that is taken is [ExclusiveOutcome.taken] and
+/// nothing is touched. A failure throws and leaves the partial file: only a
+/// file proved to double another one is ever removed, and a partial isn't.
+Future<ExclusiveOutcome> createLandingTemp(String path, Uint8List bytes) async {
+  final file = (landingTempOpener ?? (Platform.isWindows ? _openWindows : _openPosix))(path);
+  if (file == null) return ExclusiveOutcome.taken;
+  _writeAll(file, bytes, path, (_) {});
+  return ExclusiveOutcome.created;
+}
+
+// Writes [bytes], flushes and closes [file], also when it throws; [onWritten]
+// gets the count of bytes written so far.
+void _writeAll(ExclusiveFile file, Uint8List bytes, String path, void Function(int written) onWritten) {
+  try {
+    var written = 0;
+    while (written < bytes.length) {
+      final n = file.write(bytes, written);
+      if (n <= 0) throw FileSystemException('Nothing was written', path);
+      written += n;
+      onWritten(written);
+    }
+    file.sync();
+  } finally {
+    try {
+      file.close();
+    } on Object {
+      // The failure that matters is the one being thrown, or the write is
+      // complete and the flush happened.
+    }
+  }
 }
 
 /// [createExclusive] for content in the file [source], read in chunks, so it
@@ -168,6 +195,97 @@ Future<ExclusiveOutcome> createExclusiveFromFile(
     );
   }
   return ExclusiveOutcome.created;
+}
+
+// --- Windows ---------------------------------------------------------------
+
+typedef _CreateFileC = IntPtr Function(Pointer<Uint16>, Uint32, Uint32, Pointer<Void>, Uint32, Uint32, IntPtr);
+typedef _CreateFileD = int Function(Pointer<Uint16>, int, int, Pointer<Void>, int, int, int);
+typedef _WriteFileC = Int32 Function(IntPtr, Pointer<Uint8>, Uint32, Pointer<Uint32>, Pointer<Void>);
+typedef _WriteFileD = int Function(int, Pointer<Uint8>, int, Pointer<Uint32>, Pointer<Void>);
+typedef _HandleC = Int32 Function(IntPtr);
+typedef _HandleD = int Function(int);
+typedef _LastErrorC = Uint32 Function();
+typedef _LastErrorD = int Function();
+typedef _LocalAllocC = Pointer<Void> Function(Uint32, IntPtr);
+typedef _LocalAllocD = Pointer<Void> Function(int, int);
+typedef _LocalFreeC = Pointer<Void> Function(Pointer<Void>);
+typedef _LocalFreeD = Pointer<Void> Function(Pointer<Void>);
+
+ExclusiveFile? _openWindows(String path) {
+  final k32 = DynamicLibrary.open('kernel32.dll');
+  // Leaf calls, so GetLastError is this call's own.
+  final create = k32.lookupFunction<_CreateFileC, _CreateFileD>('CreateFileW', isLeaf: true);
+  final lastError = k32.lookupFunction<_LastErrorC, _LastErrorD>('GetLastError', isLeaf: true);
+  final alloc = k32.lookupFunction<_LocalAllocC, _LocalAllocD>('LocalAlloc');
+  final free = k32.lookupFunction<_LocalFreeC, _LocalFreeD>('LocalFree');
+  final units = windowsPath(path).codeUnits;
+  final name = alloc(0x40 /* LPTR: zeroed */, (units.length + 1) * 2).cast<Uint16>();
+  if (name.address == 0) throw StateError('out of memory');
+  name.asTypedList(units.length + 1).setAll(0, units);
+  try {
+    // GENERIC_WRITE, FILE_SHARE_READ, CREATE_NEW, FILE_ATTRIBUTE_NORMAL.
+    final h = create(name, 0x40000000, 0x1, nullptr, 1, 0x80, 0);
+    if (h != -1) return _WindowsFile(k32, h, lastError, alloc, free, path);
+    final e = lastError();
+    // Taken is what the file system says now, as on POSIX.
+    if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound) return null;
+    throw FileSystemException('Could not create the file', path, OSError('CreateFile', e));
+  } finally {
+    free(name.cast());
+  }
+}
+
+final class _WindowsFile implements ExclusiveFile {
+  _WindowsFile(DynamicLibrary k32, this._handle, this._lastError, this._alloc, this._free, this._path)
+    : _write = k32.lookupFunction<_WriteFileC, _WriteFileD>('WriteFile', isLeaf: true),
+      _flush = k32.lookupFunction<_HandleC, _HandleD>('FlushFileBuffers', isLeaf: true),
+      _close = k32.lookupFunction<_HandleC, _HandleD>('CloseHandle', isLeaf: true);
+
+  // One WriteFile's most: its count is 32 bits, and the bytes are copied first.
+  static const int _most = 1 << 20;
+
+  final int _handle;
+  final String _path;
+  final _LastErrorD _lastError;
+  final _LocalAllocD _alloc;
+  final _LocalFreeD _free;
+  final _WriteFileD _write;
+  final _HandleD _flush;
+  final _HandleD _close;
+
+  @override
+  int write(Uint8List bytes, int offset) {
+    final left = bytes.length - offset;
+    final n = left > _most ? _most : left;
+    // The count written (4 bytes, padded to 8), then the data.
+    final buf = _alloc(0x40 /* LPTR: zeroed */, 8 + n).cast<Uint8>();
+    if (buf.address == 0) throw StateError('out of memory');
+    try {
+      (buf + 8).asTypedList(n).setAll(0, Uint8List.sublistView(bytes, offset, offset + n));
+      final count = buf.cast<Uint32>();
+      if (_write(_handle, buf + 8, n, count, nullptr) == 0) {
+        throw FileSystemException('Could not write the file', _path, OSError('WriteFile', _lastError()));
+      }
+      return count.value;
+    } finally {
+      _free(buf.cast());
+    }
+  }
+
+  @override
+  void sync() {
+    if (_flush(_handle) == 0) {
+      throw FileSystemException('Could not flush the file', _path, OSError('FlushFileBuffers', _lastError()));
+    }
+  }
+
+  @override
+  void close() {
+    if (_close(_handle) == 0) {
+      throw FileSystemException('Could not close the file', _path, OSError('CloseHandle', _lastError()));
+    }
+  }
 }
 
 // --- POSIX -----------------------------------------------------------------

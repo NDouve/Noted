@@ -23,6 +23,7 @@ import 'ai/approval_attention.dart';
 import 'app_settings.dart';
 import 'attachment_copy.dart';
 import 'device_storage.dart';
+import 'export/exclusive_create.dart';
 import 'icloud_folders.dart';
 import 'page_attachments.dart';
 import 'recovery_lock.dart';
@@ -19490,7 +19491,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           continue;
         }
         try {
-          await _landFiles(kept, to, done, copy);
+          await _landFiles(kept, to, done, copy, captureCoordinationCheck([kept.path, to.path]));
         } finally {
           // A kept file that is not downloaded is asked for (t2a).
           for (final p in copy.notDownloaded) {
@@ -19628,6 +19629,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @visibleForTesting
   static void Function()? landBeforePublishHook;
 
+  /// Runs inside the checked delete of a landing temp, before its final check
+  /// (passed as `beforeFinalCheck`). For tests.
+  @visibleForTesting
+  static Future<void> Function(String path)? landBeforeTempDropHook;
+
+  /// The random part of a landing temp's name, instead of [newId]. For tests.
+  @visibleForTesting
+  static String Function()? landingIdForTest;
+
   /// Runs just before a page put back at its old place during a failed move
   /// is published. For tests.
   @visibleForTesting
@@ -19655,6 +19665,59 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return true;
   }
 
+  // Drops [tmp], a landing temp, only while it holds [identity] and so do
+  // [source] and, when given, [target], both checked right before the unlink.
+  // What its name says proves nothing: anything else, or a file that can't be
+  // checked, stays and the landing goes on. A StorageBusy propagates; the
+  // landing is tried again (C2).
+  static Future<void> _dropLandingDuplicate(
+    File tmp,
+    File source,
+    File? target,
+    ContentIdentity identity,
+    CoordinationCheck expect,
+  ) async {
+    bool holds(File f) => copyHeldSync(f.path, identity, isPlaceholder: _isPlaceholder) == CopyHeld.held;
+    try {
+      if (await FileSystemEntity.type(tmp.path, followLinks: false) != FileSystemEntityType.file) return;
+      if (_isPlaceholder(tmp.path)) return;
+      await deleteFileIfMatches(
+        tmp.path,
+        identity: identity,
+        expect: expect,
+        beforeFinalCheck: landBeforeTempDropHook,
+        stillRedundant: () => holds(source) && (target == null || holds(target)),
+      );
+    } on StorageBusy {
+      rethrow;
+    } on FileSystemException {
+      // Only a leftover.
+    }
+  }
+
+  // Drops the landing temps that double [target], now verified to hold
+  // [identity]: this landing's own (a second hard link on POSIX), those a crash
+  // left, and the fixed name of earlier versions (`<target>.landing.tmp`).
+  static Future<void> _clearLandingLeftovers(
+    File source,
+    File target,
+    ContentIdentity identity,
+    CoordinationCheck expect,
+  ) async {
+    final own = RegExp('^\\.noted-land-${identity.sha256}-[0-9a-f]{16}\\.landing\\.tmp\$');
+    final temps = [File('${target.path}.landing.tmp')];
+    try {
+      await for (final e in target.parent.list(followLinks: false)) {
+        if (e is File && own.hasMatch(_baseName(e.path))) temps.add(e);
+      }
+    } on FileSystemException {
+      // Only leftovers; the next landing looks again.
+    }
+    for (final tmp in temps) {
+      await _dropLandingDuplicate(tmp, source, target, identity, expect);
+    }
+  }
+
   // Copies the files of the kept folder [from] into [to]. A target named by
   // its hash goes through [copyAttachmentFile], the attachment copy's per-file
   // path: a target that doesn't hold its hash is never replaced, it is kept as
@@ -19666,29 +19729,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // names of a stopped write (`<name>.<micros>-<n>.tmp`) are first put back,
   // when complete, under their own name in [from] and land with the rest; the
   // others stay and keep the folder. Every file that is in place with verified
-  // content is added to [done].
-  // Removes a landing temp (`<target>.landing.tmp`, a fixed name) as one
-  // coordinated call: delete the file, write its folder (N4). A StorageBusy
-  // propagates; the landing is tried again.
-  static Future<void> _removeLandingTemp(File tmp) async {
-    if (!await tmp.exists()) return;
-    await coordinated(
-      CoordinatedWrite([
-        CoordinationIntent(tmp.path, CoordinationKind.delete),
-        CoordinationIntent(tmp.parent.path, CoordinationKind.write),
-      ]),
-      () => tmp.delete(),
-    );
-  }
-
-  static Future<void> _landFiles(Directory from, Directory to, List<_LandedFile> done, AttachmentCopy r) async {
-    await createFolderCoordinated(to);
+  // content is added to [done]. [expect] was captured before the landing.
+  //
+  // A name that isn't a hash goes through a temp only this landing made,
+  // `.noted-land-<sha256>-<16 hex>.landing.tmp`, created exclusively, never
+  // reopened, and published while the source and the temp still hold the bytes
+  // read. A link in [from] is not followed: it stays and keeps the folder.
+  static Future<void> _landFiles(
+    Directory from,
+    Directory to,
+    List<_LandedFile> done,
+    AttachmentCopy r,
+    CoordinationCheck expect,
+  ) async {
+    await createFolderCoordinated(to, expect: expect);
     await sweepAttachmentLeftovers(from, r, isPlaceholder: _isPlaceholder);
-    await for (final e in from.list()) {
+    await for (final e in from.list(followLinks: false)) {
       final raw = _baseName(e.path);
       final sep = Platform.pathSeparator;
       if (e is Directory) {
-        await _landFiles(e, Directory('${to.path}$sep$raw'), done, r);
+        await _landFiles(e, Directory('${to.path}$sep$raw'), done, r, expect);
         continue;
       }
       if (e is! File) continue;
@@ -19732,19 +19792,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         if (r.notDownloaded.isNotEmpty) throw StorageBusy(StorageBusyReason.dataless, List.of(r.notDownloaded));
         if (r.verified.any((c) => c.target.path == target.path)) {
-          // A landing temp left by an earlier version goes only while it holds the
-          // source's bytes (length and hash); anything else, or an error, keeps it.
-          try {
-            final stale = '${target.path}.landing.tmp';
-            if (await FileSystemEntity.type(stale, followLinks: false) == FileSystemEntityType.file) {
-              await deleteFileIfMatches(stale, identity: ContentIdentity(await e.length(), _hashName.firstMatch(name)!.group(1)!), expect: captureCoordinationCheck([stale]));
-            }
-          } on StorageBusy {
-            rethrow; // the landing is tried again (C2)
-          } on FileSystemException {
-            // Only a leftover; the landing goes on.
-          }
-          done.add(_LandedFile(e, name, target, ContentIdentity(await e.length(), _hashName.firstMatch(name)!.group(1)!)));
+          final identity = ContentIdentity(await e.length(), _hashName.firstMatch(name)!.group(1)!);
+          await _clearLandingLeftovers(e, target, identity, expect);
+          done.add(_LandedFile(e, name, target, identity));
         } else if (r.stillChanging.contains(target.path)) {
           throw FileSystemException('$name is still changing in the page folder', target.path);
         } else {
@@ -19752,45 +19802,79 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         continue;
       }
-      final tmp = File('${target.path}.landing.tmp');
-      if (await _holdsContent(e, name, target)) {
-        await _removeLandingTemp(tmp); // left by an earlier try
-        done.add(_LandedFile(e, name, target, await ContentIdentity.ofFile(e.path)));
-        continue;
+      final Uint8List bytes;
+      switch (await readStored(e.path)) {
+        case StoredBytes(bytes: final read):
+          bytes = read;
+        case StoredNotDownloaded():
+          r.notDownloaded.add(e.path);
+          throw StorageBusy(StorageBusyReason.dataless, [e.path]);
+        case StoredMissing():
+          throw FileSystemException('the kept file $name is gone', e.path);
+        case StoredFailed(:final error):
+          throw error;
       }
-      if (await FileSystemEntity.type(target.path, followLinks: false) != FileSystemEntityType.notFound) {
-        throw collision;
+      final identity = ContentIdentity.ofBytes(bytes);
+      CopyHeld held(File f) => copyHeldSync(f.path, identity, isPlaceholder: _isPlaceholder);
+      switch (held(target)) {
+        case CopyHeld.held:
+          await _clearLandingLeftovers(e, target, identity, expect);
+          done.add(_LandedFile(e, name, target, identity));
+          continue;
+        case CopyHeld.notDownloaded:
+          r.notDownloaded.add(target.path);
+          throw StorageBusy(StorageBusyReason.dataless, [target.path]);
+        case CopyHeld.changed:
+          throw collision;
+        case CopyHeld.unreadable:
+          if (await FileSystemEntity.type(target.path, followLinks: false) != FileSystemEntityType.notFound) {
+            throw FileSystemException('$name in the page folder could not be checked; the kept one stays', target.path);
+          }
       }
-      await _removeLandingTemp(tmp);
-      try {
-        // The temp has a fixed name, so its creation is a coordinated write too.
-        await coordinated(
+      File? made;
+      for (var attempt = 0; made == null && attempt < 5; attempt++) {
+        final f = File('${to.path}$sep.noted-land-${identity.sha256}-${(landingIdForTest ?? newId)()}.landing.tmp');
+        final outcome = await coordinated(
           CoordinatedWrite([CoordinationIntent(to.path, CoordinationKind.write)]),
-          () => e.copy(tmp.path),
+          () => createLandingTemp(f.path, bytes),
+          expect: expect,
         );
-        if (!await _holdsContent(e, name, tmp)) {
-          throw FileSystemException('The copy of $name differs from the kept file', e.path);
-        }
-        // Never replaces: a different file that arrived since the check
-        // above stays as it is, and the kept source stays too.
-        if (!await publishExclusive(tmp, target.path, beforeOsCall: landBeforePublishHook)) throw collision;
+        if (outcome == ExclusiveOutcome.created) made = f;
+      }
+      if (made == null) throw FileSystemException('no temporary name is free for $name', to.path);
+      final tmp = made;
+      try {
+        // Never replaces: a different file that arrived since the check above
+        // stays as it is, and the kept source stays too.
+        final result = await replaceIfUnchanged(
+          tmp,
+          target.path,
+          null,
+          beforePublish: landBeforePublishHook,
+          stillAllowed: () => held(e) == CopyHeld.held && held(tmp) == CopyHeld.held,
+          expect: expect,
+          retainLink: true,
+        );
+        if (result.refused) throw FileSystemException('The copy of $name differs from the kept file', e.path);
+        if (!result.replaced) throw collision;
       } catch (_) {
         try {
-          await _removeLandingTemp(tmp);
+          await _dropLandingDuplicate(tmp, e, null, identity, expect);
         } on Object {
           // Only a cleanup; the original error is what counts.
         }
         rethrow;
       }
-      done.add(_LandedFile(e, name, target, await ContentIdentity.ofFile(e.path)));
+      await _clearLandingLeftovers(e, target, identity, expect);
+      done.add(_LandedFile(e, name, target, identity));
     }
   }
 
   // Removes the emptied folders under [d] and then [d] itself, none of them
   // recursively: a folder that still holds something stays, and that is
-  // reported.
+  // reported. A link is something it holds, never entered or removed.
   static Future<void> _removeEmptyDirs(Directory d, {bool top = false}) async {
-    await for (final e in d.list()) {
+    await for (final e in d.list(followLinks: false)) {
       if (e is Directory) await _removeEmptyDirs(e);
     }
     try {
@@ -19799,7 +19883,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       rethrow; // not "not empty": the landing is tried again (C2)
     } on FileSystemException {
       if (!top) return;
-      final left = [await for (final e in d.list(recursive: true)) _baseName(e.path)];
+      final left = [await for (final e in d.list(recursive: true, followLinks: false)) _baseName(e.path)];
       throw _KeptFolderNotEmpty(left);
     }
   }
