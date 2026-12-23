@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugResetDataless;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'support/coordination_support.dart';
 import 'support/page_save.dart';
 
@@ -1117,6 +1118,65 @@ void sharingTests() {
       expect(tries, 5);
       expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
       expect(names().where((n) => n.contains('.cas-')), isEmpty);
+    });
+  });
+
+  group('R-1 (0305): whether a failed publish was ever at the target', () {
+    // The error of a replace whose OS publish is [publish].
+    Future<Object?> failure(void Function(String from, String to) publish) async {
+      addTearDown(() {
+        debugPublishAsAndroid = null;
+        nonLinkPublisher = null;
+      });
+      debugPublishAsAndroid = true;
+      nonLinkPublisher = (from, to, hook, {retainLink = false}) {
+        hook?.call();
+        if (from.endsWith('a.tmp')) publish(from, to);
+        if (File(to).existsSync()) return false;
+        File(from).renameSync(to); // the original going back
+        return true;
+      };
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      try {
+        await replaceIfUnchanged(tmp, p('a.bin'), [1, 2, 3]);
+        return null;
+      } on Object catch (e) {
+        return e;
+      }
+    }
+
+    test('refused by the OS with nothing there: said so, with the OS error, and the original is back', () async {
+      final e = await failure((from, to) => throw _busy(to, 5));
+      expect(e, isA<PublishNotInstalled>());
+      expect((e! as PublishNotInstalled).osError?.errorCode, 5);
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+      expect(names().where((n) => n.contains('.cas-')), isEmpty);
+    });
+
+    test('a throw with the new file there: not said', () async {
+      final e = await failure((from, to) {
+        File(from).copySync(to);
+        throw const FileSystemException('failed after the call');
+      });
+      expect(e, allOf(isA<FileSystemException>(), isNot(isA<PublishNotInstalled>())));
+    });
+
+    test('a throw with another file there: not said, and nothing is lost', () async {
+      final e = await failure((from, to) {
+        File(to).writeAsBytesSync([5]);
+        throw const FileSystemException('failed after the call');
+      });
+      expect(e, allOf(isA<FileSystemException>(), isNot(isA<PublishNotInstalled>())));
+      expect(File(p('a.bin')).readAsBytesSync(), [5]);
+      final kept = dir.listSync().whereType<File>().where((f) => f.path.contains('a') && f.readAsBytesSync().length == 3);
+      expect(kept, hasLength(1), reason: 'the original is kept beside it');
+    });
+
+    test('a busy folder stays a busy folder', () async {
+      final e = await failure((from, to) => throw StorageBusy(StorageBusyReason.coordination, [to]));
+      expect(e, isA<StorageBusy>());
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
     });
   });
 
