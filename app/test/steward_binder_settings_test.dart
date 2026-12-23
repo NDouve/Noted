@@ -19,6 +19,7 @@ import 'package:noted/src/steward_settings_section.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/raw_fields.dart';
 import 'support/real_io.dart';
 
 // The steward in Binder settings through the running app (curator stage 1;
@@ -915,6 +916,30 @@ void main() {
         expect(find.text(stewardGuardedText), findsNothing);
       },
     );
+
+    // U-2 of 2026-12-23: such a box says nothing about what it still accepts.
+    for (final pending in [false, true]) {
+      testWidgets('a steward box holding a version that can not be read here${pending ? ', with a revocation it lacks' : ''}', (t) async {
+        await io(t, () async {
+          final (box, k1, _) = await olderBox();
+          await nb.prepareStewardSettings(binderPath);
+          await nb.flush();
+          final id = nb.currentId!;
+          if (pending) {
+            final b = savedBinder();
+            binderFile().writeAsStringSync(b.withSteward(b.steward!.withRevoked([k1]).json).write());
+          }
+          final f = pageFile(id);
+          final p = readPage(f.readAsStringSync());
+          f.writeAsStringSync(writePage(p.replaceNode(withRawRecords(p.node(box)! as BoxRecord, '[$newerRecord]'))));
+          await nb.reopenForTest(binderPath);
+          await nb.prepareStewardSettings(binderPath);
+        });
+        await pump(t, SettingsPanel.binder(notebook: nb, binderPath: binderPath));
+        expect(find.text("The steward box holds another version that can't be read here."), findsOneWidget);
+        expect(find.text('Older versions of Noted still accept this code.'), pending ? findsOneWidget : findsNothing);
+      });
+    }
 
     testWidgets(
       'Binder settings has no entry list: it links to the Inbox page with the count (inbox part 1)',

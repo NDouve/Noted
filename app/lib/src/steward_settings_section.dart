@@ -378,7 +378,13 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
         ),
       );
     }
-    if (inBinder != null && inBinder.mirrorPending) {
+    if (inBinder != null && inBinder.boxUnreadable) {
+      notice(
+        'steward-box-unreadable',
+        "The steward box holds another version that can't be read here.",
+      );
+    }
+    if (inBinder != null && inBinder.olderStillAccept) {
       notice(
         'steward-mirror-pending',
         'Older versions of Noted still accept this code.',
