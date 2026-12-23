@@ -32,8 +32,9 @@ Source: `packages/noted_core` (`model/page.dart`, `format/page_format.dart`,
 
 ## 1. Principles
 
-- Page and binder files are UTF-8 JSON; attachment files are raw bytes. A leading byte order mark is accepted when
-  reading and never written. Line endings written are `\n`; readers must
+- Page and binder files are UTF-8 JSON; attachment files are raw bytes. One leading byte order mark is accepted
+  when reading. New files are written without one; a page file that starts with one keeps
+  it when it is saved. Line endings written are `\n`; readers must
   accept `\r\n` as ordinary JSON whitespace (a sync client or editor may
   have changed them).
 - In the structures the core owns (the page's top level, nodes, the page

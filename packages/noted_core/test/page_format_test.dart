@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -112,6 +114,27 @@ void main() {
 
   test('accepts a byte order mark', () {
     expect(readPage('${String.fromCharCode(0xFEFF)}$source').id, 'p1');
+  });
+
+  test('decodePageBytes keeps one byte order mark, so the text encodes back to the bytes', () {
+    final marked = [0xEF, 0xBB, 0xBF, ...utf8.encode(source)];
+    final text = decodePageBytes(marked);
+    expect(text, '\uFEFF$source');
+    expect(utf8.encode(text), marked);
+    expect(readPage(text).id, 'p1');
+    expect(decodePageBytes(utf8.encode(source)), source);
+    expect(decodePageBytes(const []), '');
+    // Two marks are not a page; nothing is dropped to make it one.
+    expect(() => readPage(decodePageBytes([0xEF, 0xBB, 0xBF, ...marked])), throwsA(isA<PageFormatException>()));
+    expect(() => decodePageBytes(const [0xEF, 0xBB, 0xBF, 0xFF]), throwsFormatException);
+  });
+
+  test('pageFileText keeps the mark of the text it replaces, once; a new page has none', () {
+    final page = readPage('\uFEFF$source');
+    expect(writePage(page), startsWith('{'));
+    expect(pageFileText(page, '\uFEFF$source'), '\uFEFF${writePage(page)}');
+    expect(pageFileText(page, source), writePage(page));
+    expect(pageFileText(page, null), writePage(page));
   });
 
   test('fixedHeight round-trips and leaves module data verbatim', () {

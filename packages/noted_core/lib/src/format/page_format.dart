@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
+
 import '../json/raw_json.dart';
 import '../model/page.dart';
 
@@ -32,13 +34,30 @@ int _pageParseCount = 0;
 /// Sets [pageParseCount] back to zero. For tests only.
 void resetPageParseCount() => _pageParseCount = 0;
 
+const _byteOrderMark = '\uFEFF';
+
+/// The exact text of a page file's [bytes]: strict UTF-8 (a [FormatException]
+/// otherwise), with a leading byte order mark kept as U+FEFF, which
+/// `utf8.decode` drops. Encoding it gives [bytes] back, so it can be compared
+/// with the file. [readPage] accepts one mark.
+String decodePageBytes(List<int> bytes) {
+  final text = utf8.decode(bytes);
+  final marked = bytes.length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+  return marked ? '$_byteOrderMark$text' : text;
+}
+
+/// The text to write for [page] over a file that holds [expectedText] (null: a
+/// new file): [writePage], after the byte order mark if that file starts with
+/// one.
+String pageFileText(NotedPage page, String? expectedText) =>
+    expectedText != null && expectedText.startsWith(_byteOrderMark)
+    ? '$_byteOrderMark${writePage(page)}'
+    : writePage(page);
+
 /// Reads a page file (JSON Canvas 1.0 with Noted extra fields, 0006).
 NotedPage readPage(String source) {
   _pageParseCount++;
-  const bom = 0xFEFF;
-  if (source.isNotEmpty && source.codeUnitAt(0) == bom) {
-    source = source.substring(1);
-  }
+  if (source.startsWith(_byteOrderMark)) source = source.substring(1);
   final RawObject top;
   try {
     top = RawObject.parse(source);

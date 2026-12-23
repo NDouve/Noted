@@ -24,6 +24,7 @@ import 'support/armed_module.dart';
 import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart' show realIoUntil;
+import 'support/marked_file.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -796,5 +797,16 @@ void main() {
       expect(File(copyPath()).existsSync(), isFalse);
       expect(nb.pendingReconcileForTest, isEmpty);
     });
+  });
+
+  // Area-2 2026-12-21, R-5.
+  test('an original with a byte order mark is merged into the open copy and keeps the mark', () async {
+    await start();
+    final a = originalArrives();
+    addByteOrderMark(File(originalPath()));
+    final e = type('E');
+    await nb.checkFile(copyPath()).timeout(within);
+    await expectMerged(a, [e]);
+    readMarkedPage(File(originalPath()));
   });
 }

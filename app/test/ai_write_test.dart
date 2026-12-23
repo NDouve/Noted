@@ -20,6 +20,7 @@ import 'package:noted/src/save_trouble.dart' show KeepKind, TroubleKind, UserQue
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
+import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart' show realIoScale;
 
@@ -477,6 +478,24 @@ void main() {
       expect(rec.device, 'TestPC');
       expect(rec.rev, isNot('r-ba'));
     });
+
+    // Area-2 2026-12-21, R-5.
+    for (final open in [true, false]) {
+      test('a write to ${open ? 'the open' : 'a closed'} page whose file has a byte order mark keeps the mark', () async {
+        final t = await withBox();
+        final file = File('${pages.path}/${t.a}.canvas');
+        if (!open) await t.nb.createPage();
+        addByteOrderMark(file);
+        await t.nb.checkFile(file.path);
+        for (final content in ['one', 'two']) {
+          final r = await t.nb.handleAiLink(req('ba', t.code, content: content));
+          expect(r.ok, isTrue);
+          final box = readMarkedPage(file).node('ba')! as BoxRecord;
+          expect(box.snapshotText, content);
+        }
+        expect(t.nb.trouble.isTrouble, isFalse);
+      });
+    }
 
     test('a page in a binder is found, and a hint of the wrong page does not matter', () async {
       final nb = make();

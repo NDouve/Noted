@@ -19,6 +19,7 @@ import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, d
 import 'support/page_save.dart';
 import 'support/scripted_coordinator.dart';
 import 'support/notebook_folder.dart';
+import 'support/marked_file.dart';
 
 /// A store whose saves lose the page's boxes: a recovery that goes through it
 /// can't pass the check.
@@ -3613,5 +3614,158 @@ void main() {
     expect(readPage(pageFile(extra, x).readAsStringSync()).nodes, isEmpty);
     expect(entry.existsSync(), isTrue);
     expect(again.recoveryDamaged, isNotEmpty);
+  });
+
+  // A page file that starts with a byte order mark (area-2 2026-12-21, R-5):
+  // it is compared exactly, and the mark stays, once.
+  group('a page file with a byte order mark', () {
+    // As [pendingEdit], over a file with the mark.
+    Future<(Notebook, String)> markedEdit({PageStore Function(Directory)? storeFactory}) async {
+      final first = make();
+      await first.load();
+      final x = await first.createPage(folderPath: extra.path);
+      await first.flush();
+      quit(first);
+      addByteOrderMark(pageFile(extra, x));
+      final nb = make(storeFactory: storeFactory);
+      await nb.load();
+      await nb.open(x);
+      nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+      return (nb, x);
+    }
+
+    test('an edit saves, twice, and a restart shows it', () async {
+      final (nb, x) = await markedEdit();
+      await nb.flush();
+      expect(nb.trouble.isTrouble, isFalse);
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      nb.current!.createBoxAt(const Bounds(400, 40, 0, 0));
+      await nb.flush();
+      expect(nb.trouble.isTrouble, isFalse);
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(2));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+      quit(nb);
+
+      final again = make();
+      await again.load();
+      await again.open(x);
+      expect(again.current!.page.nodes, hasLength(2));
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(2));
+    });
+
+    test('a kept edit is replayed over it after a restart, and the entry is retired', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      quit(nb);
+      expect(recFiles(), isNotEmpty);
+      await restore();
+      final again = make();
+      await again.load();
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+      expect(again.recoveryProblems, isEmpty);
+    });
+
+    test('a kept edit lands when the folder is back while the page is open', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      await restore();
+      await nb.checkFolders();
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+    });
+
+    test('a file replaced before the replay publishes is merged, with one mark', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      quit(nb);
+      await restore();
+      var raced = false;
+      final again = make();
+      again.syncHook = (point, path) async {
+        if (point != 'recover-before-publish' || raced) return;
+        raced = true;
+        final f = pageFile(extra, x);
+        final theirs = BoxRecord.create(
+          id: 'theirs',
+          typeId: 'test.other',
+          dataVersion: 1,
+          bounds: const Bounds(300, 300, 100, 40),
+          data: RawJson.encode({'n': 1}),
+          snapshotText: 'theirs',
+          rev: 'r-theirs',
+        );
+        f.writeAsStringSync(writePage(readMarkedPage(f).insertNode(theirs)));
+        addByteOrderMark(f);
+      };
+      await again.load();
+      expect(raced, isTrue);
+      final disk = readMarkedPage(pageFile(extra, x));
+      expect(disk.node('theirs'), isNotNull);
+      expect(disk.nodes, hasLength(2));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+    });
+
+    test('a publication that fails leaves the marked file and the entry; the retry lands it', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      quit(nb);
+      await restore();
+      final before = pageFile(extra, x).readAsBytesSync();
+      final store = _ToggleStore(extra)..failWrite = true;
+      final again = make(storeFactory: (d) => d.path == extra.path ? store : PageStore(d));
+      await again.load();
+      expect(pageFile(extra, x).readAsBytesSync(), before);
+      expect(recFiles().where((p) => p.endsWith('.entry')), isNotEmpty);
+      store.failWrite = false;
+      await again.recoverNowForTest();
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+    });
+
+    test('a read-back that fails settles later from the text that landed', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      quit(nb);
+      await restore();
+      var failing = true;
+      final again = make(storeFactory: (d) => d.path == extra.path ? _FlakyReadStore(d, () => failing) : PageStore(d));
+      await again.load();
+      expect(recFiles().where((p) => p.endsWith('.entry')), isNotEmpty);
+      failing = false;
+      await again.recoverNowForTest();
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+    });
+
+    test('a landed file gone at the read-back is put back as it landed', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      quit(nb);
+      await restore();
+      var gone = false;
+      final again = make();
+      again.syncHook = (point, path) async {
+        if (point != 'recover-published' || gone) return;
+        gone = true;
+        pageFile(extra, x).deleteSync();
+      };
+      await again.load();
+      expect(gone, isTrue);
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+    });
+
+    test('a missing file whose kept base is marked is written with the mark', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      quit(nb);
+      pageFile(away, x).deleteSync();
+      await restore();
+      final again = make();
+      await again.load();
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+    });
   });
 }

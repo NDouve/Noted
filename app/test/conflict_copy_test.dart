@@ -15,6 +15,7 @@ import 'support/busy_retry.dart';
 import 'support/counting_io.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
+import 'support/marked_file.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -853,5 +854,23 @@ void main() {
       expect(File(second).existsSync(), isTrue);
       expect(nb.unreadable.where((u) => u.path == second), isEmpty);
     });
+  });
+
+  // Area-2 2026-12-21, R-5.
+  test('a copy is merged into a closed page with a byte order mark: the mark stays, and both retire', () async {
+    await start();
+    final (id, box) = await closedPageWithBox();
+    final added = noteBox('from the other machine', at: const Bounds(400, 10, 200, 40));
+    final path = copyPath(id, 'DESKTOP-4QK2N8L');
+    await writeCopy(path, (await other.load(id)).insertNode(added));
+    addByteOrderMark(File(path));
+    addByteOrderMark(File(pathOf(id)));
+    await nb.checkFile(path);
+    expect(File(path).existsSync(), isFalse, reason: 'the marked copy is deleted by its exact bytes');
+    expect(readMarkedPage(File(pathOf(id))).nodes.map((n) => n.id).toSet(), {box.id, added.id});
+    expect(nb.unreadable, isEmpty);
+    await recheck();
+    expect(await entries(), isEmpty);
+    expect(readMarkedPage(File(pathOf(id))).nodes, hasLength(2));
   });
 }
