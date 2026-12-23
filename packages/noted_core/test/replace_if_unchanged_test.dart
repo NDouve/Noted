@@ -1,4 +1,4 @@
-﻿// This Source Code Form is subject to the terms of the Mozilla Public
+// This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
@@ -10,7 +10,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugResetDataless;
-import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugLinkErrno, debugPublishAsAndroid, nonLinkPublisher;
+import 'package:noted_core/src/storage/exclusive_move.dart' show publishByRename;
 import 'support/coordination_support.dart';
 import 'support/page_save.dart';
 
@@ -1124,7 +1125,7 @@ void sharingTests() {
   group('R-1 (0305): whether a failed publish was ever at the target', () {
     // The error of a replace whose OS publish is [publish]; [back] is the OS
     // call that puts the original back.
-    Future<Object?> failure(void Function(String from, String to) publish, {bool Function(String from, String to)? back}) async {
+    Future<Object?> failure(void Function(String from, String to) publish, {bool Function(String from, String to)? back, bool Function()? stillAllowed}) async {
       addTearDown(() {
         debugPublishAsAndroid = null;
         nonLinkPublisher = null;
@@ -1141,8 +1142,8 @@ void sharingTests() {
       File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
       final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
       try {
-        await replaceIfUnchanged(tmp, p('a.bin'), [1, 2, 3]);
-        return null;
+        final r = await replaceIfUnchanged(tmp, p('a.bin'), [1, 2, 3], stillAllowed: stillAllowed);
+        return stillAllowed == null ? null : r;
       } on Object catch (e) {
         return e;
       }
@@ -1173,6 +1174,90 @@ void sharingTests() {
       expect(File(p('a.bin')).readAsBytesSync(), [5]);
       final kept = dir.listSync().whereType<File>().where((f) => f.path.contains('a') && f.readAsBytesSync().length == 3);
       expect(kept, hasLength(1), reason: 'the original is kept beside it');
+    });
+
+    // Verification 3, R-8: an empty target and the original back say nothing of
+    // the past. Each try must have been refused by the OS for certain. A code
+    // is taken in turn by the tries, the last one by the rest.
+    void Function(String from, String to) failing(List<int?> codes) {
+      var i = 0;
+      return (from, to) {
+        final code = codes[i < codes.length ? i++ : i - 1];
+        throw FileSystemException('failed', to, code == null ? null : OSError('', code));
+      };
+    }
+
+    for (final windows in [true, false]) {
+      final where = windows ? 'Windows' : 'POSIX';
+      final certain = windows ? [5, 19, 32, 33, 39, 112] : [1, 13, 28, 30];
+      final one = certain.first;
+      for (final codes in <List<int?>>[for (final c in certain) [c], [one, certain.last]]) {
+        test('$where: every try refused with a definite code (${codes.join(', ')}): said so', () async {
+          debugSharingAsWindows = windows;
+          expect(await failure(failing(codes)), isA<PublishNotInstalled>());
+          expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+        });
+      }
+      for (final codes in <List<int?>>[
+        for (final c in windows ? [2, 3, 17, 53, 59, 64, 65, 67, 121, 1117] : [2, 5, 18, 32, 110, 112]) [c],
+        [null],
+        [one, 64, one], // one unknown among definite ones, first, between, last
+        [64, one],
+        [one, one, one, 64],
+      ]) {
+        test('$where: a try failed with a code that says nothing (${codes.join(', ')}): not said, though the original is back', () async {
+          debugSharingAsWindows = windows;
+          final e = await failure(failing(codes));
+          expect(e, allOf(isA<FileSystemException>(), isNot(isA<PublishNotInstalled>())));
+          expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+        });
+      }
+    }
+
+    test('installed, reported as failed and taken away by sync before the tries end: not said', () async {
+      final e = await failure((from, to) {
+        File(from).copySync(to);
+        File(to).deleteSync();
+        throw _busy(to, 64);
+      });
+      expect(e, allOf(isA<FileSystemException>(), isNot(isA<PublishNotInstalled>())));
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+    });
+
+    for (final (code, may) in [(32, false), (5, false), (64, true)]) {
+      test('a try failed ($code), the next refused by the caller: the result says whether the file may have been installed', () async {
+        var asked = 0;
+        final r = await failure((from, to) => throw _busy(to, code), stillAllowed: () => ++asked == 1);
+        expect(asked, 2);
+        expect(r, isA<ReplaceResult>().having((r) => r.refused, 'refused', isTrue).having((r) => r.mayBeInstalled, 'mayBeInstalled', may));
+        expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+      });
+    }
+
+    // What the real publishers pass on.
+    test('Windows: a new file held by another handle is a definite refusal, with the OS code', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      final held = tmp.openSync();
+      addTearDown(held.closeSync);
+      Object? error;
+      try {
+        await replaceIfUnchanged(tmp, p('a.bin'), [1, 2, 3]);
+      } on Object catch (e) {
+        error = e;
+      }
+      expect(error, isA<PublishNotInstalled>().having((e) => e.osError?.errorCode, 'code', 32));
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+    }, skip: !Platform.isWindows);
+
+    test('the Android publisher gives no code, so even a definite errno is not said', () async {
+      addTearDown(() => debugLinkErrno = null);
+      debugSharingAsWindows = false;
+      debugLinkErrno = 28;
+      final e = await failure((from, to) => publishByRename(from, to, null));
+      expect((e! as FileSystemException).osError, isNull);
+      expect(e, isNot(isA<PublishNotInstalled>()));
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
     });
 
     // A share that drops after the rename: nothing is seen at the target, though
