@@ -16638,6 +16638,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final theirs = seen.page;
       if (theirs != null && writePage(theirs) != baseText) {
         toSave = mergePage(base, mine, theirs, _mergeCodecs(id, [base, mine, theirs]), theirsTime: seen.time).page;
+        if (mergeLosesRecord(base: base, mine: mine, theirs: theirs, merged: toSave) != null) {
+          throw _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed, _recordLostText));
+        }
         recoveryBase = theirs;
       }
       await syncHook?.call('closed-before-write', path);
@@ -17614,7 +17617,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         theirsTime: DateTime.now().millisecondsSinceEpoch,
         markLanded: false,
       ).page;
-      final lost = _ownEditsMissing(eb, e.page, result);
+      final lost =
+          mergeLosesRecord(base: eb, mine: e.page, theirs: np, merged: result) ?? _ownEditsMissing(eb, e.page, result);
       final lostMine = _ownEditsMissing(nb ?? NotedPage.create(page.meta), page, result);
       if (lost != null || lostMine != null) {
         return KeepOutcome(
@@ -19113,6 +19117,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               markLanded: false,
             ).page;
       final out = pageFileText(merged, theirsText ?? e.baseText);
+      // Checked before anything is published: a merge that would drop a version
+      // of either side leaves the file as it is and the entry kept.
+      final dropped = theirs == null
+          ? null
+          : noBase
+          ? verifyConflictCopyMerge(readPage(out), theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
+          : mergeLosesRecord(base: base, mine: mine, theirs: theirs, merged: merged);
+      if (dropped != null) throw _ReplayFailure(_notAllKept(label), detail: dropped);
       // The target part again, on the merged page; allowed here, a refusal
       // recorded earlier is lifted.
       if (ai != null) {
@@ -19413,6 +19425,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw _ReplayFailure("$what isn't a valid page file", detail: ex.message);
     }
   }
+
+  static const _recordLostText =
+      'The page file holds a recorded version this build of Noted can not read, so nothing was written.';
 
   static String _notAllKept(String label) => 'some of the edits kept for $label did not make it into the saved page';
 
@@ -20619,6 +20634,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (mine.id != id) return const RemoteMergeResult.refused('the page file holds another page');
       _noteDiskText(path, text);
       final merged = mergePage(basePage, mine, remotePage, _mergeCodecs(id, [basePage, mine, remotePage]), theirsTime: time).page;
+      final lost = mergeLosesRecord(base: basePage, mine: mine, theirs: remotePage, merged: merged);
+      if (lost != null) return RemoteMergeResult.refused(lost);
       if (pageFileText(merged, text) == text) {
         // Nothing to write, but the file may have been replaced since the
         // watcher last looked: the live state takes it in as after a landing.
@@ -20674,6 +20691,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_isBusy(id)) return const RemoteMergeResult.changed();
     final knownBefore = _known[key]; // the file as last seen, before the merge
     final merged = mergePage(basePage, c.page, remotePage, _mergeCodecs(id, [basePage, c.page, remotePage]), theirsTime: time).page;
+    final lost = mergeLosesRecord(base: basePage, mine: c.page, theirs: remotePage, merged: merged);
+    if (lost != null) return RemoteMergeResult.refused(lost);
     final changed = writePage(merged) != writePage(c.page);
     if (changed) {
       c.applyExternal(merged); // not an undo step
@@ -23787,7 +23806,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   ///
   /// The merge is computed first; only when it works do the base, the screen and
   /// the metas change, together. Returns false, with nothing changed, for a
-  /// file that is not this page or a merge that throws. With no base, an
+  /// file that is not this page or a merge that throws or would drop a recorded
+  /// version ([mergeLosesRecord]). The file is then not taken in, so a save of
+  /// the page is refused over it and kept in recovery. With no base, an
   /// editable page merges as a conflict copy (0053), as replay does; a preview is
   /// rebuilt from the file and its kept entries.
   bool _mergeOpen(NotedPage theirs, String text, int time) {
@@ -23837,10 +23858,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               forRecovery: true,
             ).page
           : mergePage(base, c.page, theirs, _mergeCodecs(c.page.id, [base, c.page, theirs]), theirsTime: time).page;
-      if (base == null) {
-        final why = verifyConflictCopyMerge(merged, theirs, c.page, topOfChain: top, forRecovery: true);
-        if (why != null) throw StateError(why);
-      }
+      final why = base == null
+          ? verifyConflictCopyMerge(merged, theirs, c.page, topOfChain: top, forRecovery: true)
+          : mergeLosesRecord(base: base, mine: c.page, theirs: theirs, merged: merged);
+      if (why != null) throw StateError(why);
     } on Object catch (e) {
       debugPrint('Merging the changed file of page ${c.page.id} failed: $e');
       return false;
@@ -25960,7 +25981,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         eb = r;
       }
-      merged = mergePage(
+      final next = mergePage(
         eb,
         e.page,
         merged,
@@ -25968,6 +25989,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         theirsTime: DateTime.now().millisecondsSinceEpoch,
         markLanded: false,
       ).page;
+      // Replay refuses it too: the preview shows what it would land.
+      if (mergeLosesRecord(base: eb, mine: e.page, theirs: merged, merged: next) != null) {
+        unlandable = 'the kept changes can not be combined safely with the page file';
+        continue;
+      }
+      merged = next;
     }
     return (shown: shown, merged: merged, unlandable: unlandable);
   }

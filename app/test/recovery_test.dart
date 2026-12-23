@@ -706,6 +706,61 @@ void main() {
       expect(recFiles().where((f) => f.endsWith('.entry')), isEmpty);
     });
 
+    // Discovery 2026-12-22 R-1 and RV-1: refused before the publish, not after.
+    for (final withBase in [false, true]) {
+      test('an entry ${withBase ? 'with' : 'without'} a base whose merge would drop a recorded version of the file: nothing is published, the entry stays', () async {
+        final (x, baseText) = await twoBoxes();
+        final base = readPage(baseText);
+        final bx = base.nodes.first as BoxRecord;
+        final by = base.nodes.last as BoxRecord;
+        final theirs = base.replaceNode(withRawRecords(bx, '[$newerRecord]'));
+        final theirsText = writePage(theirs);
+        pageFile(pages, x).writeAsStringSync(theirsText);
+        final entryPage = base.replaceNode(edited(bx, 'mine')).replaceNode(edited(by, 'mine'));
+        await RecoveryStore(rec).write(
+          folder: pages.path,
+          page: entryPage,
+          baseText: withBase ? baseText : null,
+          time: DateTime.now(),
+        );
+        final nb = make();
+        var published = 0;
+        nb.syncHook = (point, _) async {
+          if (point == 'recover-published') published++;
+        };
+        await nb.load();
+        await nb.recoverNowForTest();
+        await nb.recoverNowForTest();
+        expect(published, 0);
+        expect(pageFile(pages, x).readAsStringSync(), theirsText);
+        expect(recFiles().where((f) => f.endsWith('.entry')), hasLength(1));
+        expect(nb.recoveryProblems, isNotEmpty);
+
+        // The preview shows the file, not a merge that can't land.
+        await nb.open(x);
+        await nb.flush();
+        expect(rawRecordsOf(nb.current!.page, bx.id), '[$newerRecord]');
+        expect(nb.trouble.canDiscardKept, isTrue);
+        expect(pageFile(pages, x).readAsStringSync(), theirsText);
+      });
+    }
+
+    test('a closed keep whose fold would drop a recorded version is refused, and the entry stays', () async {
+      final (x, baseText) = await twoBoxes();
+      final base = readPage(baseText);
+      final bx = base.nodes.first as BoxRecord;
+      final nb = make();
+      await nb.load();
+      final first = await nb.keepClosedForTest(base.replaceNode(withRawRecords(bx, '[$newerRecord]')), base, pages.path);
+      expect(first.kind, KeepKind.kept, reason: first.why);
+      final before = recFiles();
+      final outcome = await nb.keepClosedForTest(base.replaceNode(edited(bx, 'mine')), base, pages.path);
+      expect(outcome.kind, KeepKind.refused);
+      expect(outcome.why, contains('a recorded version of box ${bx.id} would be lost'));
+      expect(recFiles(), before);
+      expect(pageFile(pages, x).readAsStringSync(), baseText);
+    });
+
     test('a landed box whose unreadable record another writer drops before the read-back: the entry stays, the file is theirs', () async {
       final (x, baseText) = await twoBoxes();
       final base = readPage(baseText);

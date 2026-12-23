@@ -2069,6 +2069,19 @@ void main() {
         expect(file.readAsStringSync(), theirs);
       });
 
+      // Discovery 2026-12-22, RV-1.
+      test('a merge that would drop a recorded version of the file: refused, the other writer\'s file stays', () async {
+        late String theirs;
+        inject('closed-reread', (_) {
+          theirs = writePage(disk().replaceNode(withRawRecords(disk().node('ba')! as BoxRecord, '[$newerRecord]')));
+          file.writeAsStringSync(theirs);
+        });
+        final r = await t.nb.handleAiLink(req('ba', t.code, content: 'ai'));
+        expect((r as AiLinkError).code, AiLinkCode.saveFailed);
+        expect(r.message, contains('recorded version'));
+        expect(file.readAsStringSync(), theirs);
+      });
+
       test('the file becoming unreadable in between: refused, the file is untouched', () async {
         inject('closed-reread', (_) => file.writeAsStringSync('{ not json'));
         final r = await t.nb.handleAiLink(req('ba', t.code, content: 'ai'));
