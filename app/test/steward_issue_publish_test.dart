@@ -798,6 +798,12 @@ void main() {
       final original = File('$binderPath/$p2.canvas').readAsStringSync();
       nb.syncHook = (point, path) async {
         if (point != 'closed-update-read' || !path.contains(p2)) return;
+        // The next read of the page is the revocation's, which the OS lets land.
+        if (debugPublishAsAndroid != null) {
+          debugPublishAsAndroid = null;
+          nonLinkPublisher = null;
+          return;
+        }
         debugPublishAsAndroid = true;
         nonLinkPublisher = (from, to, hook, {retainLink = false}) {
           hook?.call(); // the last check said yes
@@ -806,12 +812,12 @@ void main() {
         };
       };
       final entry = codesOf(await ask(code, one(p2, box))).single;
-      expect(entry['message'], contains('Not confirmed'), reason: '$entry');
+      expect(entry.containsKey('code'), isFalse, reason: 'no code is handed over');
       expect(service.aliases!.read().aliases, isEmpty, reason: 'a dud: no alias saved');
-      debugPublishAsAndroid = null;
-      nonLinkPublisher = null;
-      nb.syncHook = null;
       await nb.flush();
+      expect(nb.aiBoxIssuing(box), isFalse, reason: 'the plan ended');
+      // A file was at the page's place, so the code may have been in it: revoked.
+      expect((await settingsOf(p2, box)).access!.revoked, hasLength(1), reason: 'one tombstone, for the dud');
       expect(service.store.read().code(parseAiToken(legacy)!.id)!.isRevoked, isFalse, reason: 'store.revoke never ran');
       { final w = await write(legacy, box, AiLinkMode.append); expect(w, isA<AiLinkWritten>(), reason: 'the old Writer is accepted: ${w is AiLinkError ? '${w.code} ${w.message}' : w}'); }
       await nb.open(p2);
@@ -1371,6 +1377,98 @@ void main() {
       expect((await settingsOf(p2, box)).access?.revoked ?? const <String>[], isEmpty, reason: 'nothing retired');
       expect(await write(earlier, box, AiLinkMode.append), isA<AiLinkWritten>());
     });
+
+    // R-1 (0305): what the first reconciliation does when the page stays
+    // readable, and no later reading is needed.
+    test('R-1: the page without the code is readable at the first reconciliation: the code is revoked once, and the publication coming back later does not revive it', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final first = codesOf(await ask(code, one(p2, box))).single;
+      await nb.flush();
+      final file = File('$binderPath/$p2.canvas');
+      final original = file.readAsStringSync();
+      String? published;
+      addTearDown(() => nb.asideFinalReadHookForTest = null);
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p2)) return;
+        nb.syncHook = null;
+        nb.asideFinalReadHookForTest = (_) async {
+          nb.asideFinalReadHookForTest = null;
+          published = File(path).readAsStringSync();
+          File(path).writeAsStringSync(original); // sync put the older page back
+        };
+      };
+      final args = one(p2, box);
+      final second = codesOf(await ask(code, args)).single;
+      expect(published != null, isTrue);
+      expect((second['message']! as String).contains('Not confirmed'), isTrue);
+      await ended();
+      final revoked = revokedIn(file.readAsStringSync(), box);
+      expect(revoked.length, 1, reason: 'one tombstone, for the replacement');
+      expect(revoked.contains(parseAiToken(first['code']! as String)!.id), isFalse);
+      expect(service.aliases!.read().named(args['alias']! as String) == null, isTrue);
+      expect(await write(first['code']! as String, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the earlier Writer stays');
+      expect(nb.aiBoxIssuing(box), isFalse, reason: 'the plan ended');
+      file.writeAsStringSync(published!);
+      await nb.filesChanged([file.path]);
+      expect(await nb.aiFindCode(revoked.single) == null, isTrue, reason: 'the undelivered code stays refused');
+      expect(await nb.aiCodeState(revoked.single) == AiAliasCodeState.live, isFalse);
+    });
+
+    // R-2: the events that end a wait, with nobody asking for the box.
+    for (final event in ['the watcher', 'a pull']) {
+      test('R-2: the page is readable again and $event says so: the alias is saved without a lookup', () async {
+        await boot();
+        final s = await pendingReplacement();
+        s.show(s.published);
+        final path = '$binderPath/$p2.canvas';
+        event == 'a pull' ? await nb.filesChanged([path]) : await nb.watcherLookForTest(path);
+        await ended();
+        expect(service.aliases!.read().named(s.alias) != null, isTrue, reason: 'the event settled the plan');
+        await savedAndWorking(s.box, s.alias, s.first);
+      });
+    }
+
+    test('R-3: the page moves to another binder while the plan is pending: the alias is saved from the new place', () async {
+      await boot();
+      final s = await pendingReplacement();
+      final other = (await nb.addBinder((await Directory('${root.path}/Other').create()).path)).path;
+      await nb.setBinderAiAccess(other, AiAccess.open);
+      s.show(s.published);
+      await nb.moveToLocation(p2, binderPath: other);
+      expect(File('$binderPath/$p2.canvas').existsSync(), isFalse);
+      expect(File('$other/$p2.canvas').existsSync(), isTrue);
+      await ended();
+      expect(nb.aiBoxIssuing(s.box), isFalse, reason: 'the plan ended');
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
+
+    for (final MapEntry(key: what, value: damage) in <String, void Function(Map<String, dynamic> entry)>{
+      'another box': (e) => e['box'] = 'other-box',
+      'another page': (e) => e['page'] = 'other-page',
+      'the Reader role': (e) => e['role'] = 'reader',
+      'the hash of another code': (e) => e['hash'] = newAiToken().hash,
+    }.entries) {
+      test('R-4: the entry with the recorded id names $what: the plan stays and the earlier aliases are kept', () async {
+        await boot();
+        final s = await pendingReplacement();
+        final earlier = service.aliases!.read().aliases.length;
+        final bad = editedAccess(s.published, s.box, (a) => damage(lastEntry(a)));
+        s.show(bad);
+        await settle(s.box);
+        await service.sweepAliases();
+        expect(File('$binderPath/$p2.canvas').readAsStringSync() == bad, isTrue, reason: 'nothing is written');
+        expect(service.aliases!.read().named(s.alias) == null, isTrue, reason: 'not the recorded code: no alias');
+        expect(service.aliases!.read().aliases.length, earlier, reason: 'the earlier Writer keeps its alias');
+        expect(nb.aiBoxIssuing(s.box), isTrue, reason: 'the plan stays');
+        await ended();
+        File('$binderPath/$p2.canvas').writeAsStringSync(s.published);
+        await nb.filesChanged(['$binderPath/$p2.canvas']);
+        await ended();
+        await savedAndWorking(s.box, s.alias, s.first);
+      });
+    }
   });
 
   group('the cutoff and the question', () {
