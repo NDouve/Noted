@@ -607,14 +607,16 @@ Future<ReplaceResult> _replaceIfUnchanged(
   try {
     published = await _publishAllowed(tmp, target, beforePublish, stillAllowed, retainLink);
   } catch (e) {
-    // Asked before the original goes back: nothing at the target after a refused
-    // OS call says the new file never got there. Something there may be it.
-    final notInstalled =
+    // Only two things together say the new file never got there: nothing seen at
+    // the target after the refused OS call, and the original put back there
+    // without replacing anything. "Nothing seen" alone may be a target that
+    // couldn't be asked (a share that dropped after the rename).
+    final nothingSeen =
         e is FileSystemException &&
         e is! StorageBusy &&
         FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.notFound;
-    await _putBack(aside, target, beforeRestore);
-    if (notInstalled) throw PublishNotInstalled(e.message, e.path, e.osError);
+    final kept = await _putBack(aside, target, beforeRestore);
+    if (nothingSeen && kept == null) throw PublishNotInstalled(e.message, e.path, e.osError);
     rethrow;
   }
   // The caller no longer wants the write: the original goes back as it was.
@@ -996,10 +998,10 @@ Future<String?> _putBack(File aside, String target, void Function()? hook) async
   }
 }
 
-/// A replace whose OS publish failed with nothing at the target: the new file
-/// was never there, and the original was put back (or is kept under its
-/// set-aside name, which the next scan puts back). Any other failure of a
-/// replace does not say whether the new file was at the target for a while.
+/// A replace whose OS publish failed with nothing at the target, and whose
+/// original was put back there: the new file was never there. Any other failure
+/// of a replace, one that left the original under its set-aside name included,
+/// does not say whether the new file is or was at the target.
 class PublishNotInstalled extends FileSystemException {
   const PublishNotInstalled(super.message, super.path, super.osError);
 }

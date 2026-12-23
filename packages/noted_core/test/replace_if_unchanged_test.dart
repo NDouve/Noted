@@ -1122,8 +1122,9 @@ void sharingTests() {
   });
 
   group('R-1 (0305): whether a failed publish was ever at the target', () {
-    // The error of a replace whose OS publish is [publish].
-    Future<Object?> failure(void Function(String from, String to) publish) async {
+    // The error of a replace whose OS publish is [publish]; [back] is the OS
+    // call that puts the original back.
+    Future<Object?> failure(void Function(String from, String to) publish, {bool Function(String from, String to)? back}) async {
       addTearDown(() {
         debugPublishAsAndroid = null;
         nonLinkPublisher = null;
@@ -1132,6 +1133,7 @@ void sharingTests() {
       nonLinkPublisher = (from, to, hook, {retainLink = false}) {
         hook?.call();
         if (from.endsWith('a.tmp')) publish(from, to);
+        if (back != null) return back(from, to);
         if (File(to).existsSync()) return false;
         File(from).renameSync(to); // the original going back
         return true;
@@ -1172,6 +1174,20 @@ void sharingTests() {
       final kept = dir.listSync().whereType<File>().where((f) => f.path.contains('a') && f.readAsBytesSync().length == 3);
       expect(kept, hasLength(1), reason: 'the original is kept beside it');
     });
+
+    // A share that drops after the rename: nothing is seen at the target, though
+    // the new file is there, and the original can't go back.
+    for (final (what, back) in <(String, bool Function(String from, String to))>[
+      ('finds the new file', (from, to) => false),
+      ('fails', (from, to) => throw _busy(to, 64)),
+    ]) {
+      test('nothing seen there, but putting the original back $what: not said', () async {
+        final e = await failure((from, to) => throw _busy(to, 64), back: back);
+        expect(e, allOf(isA<FileSystemException>(), isNot(isA<PublishNotInstalled>())));
+        final kept = dir.listSync().whereType<File>().where((f) => f.readAsBytesSync().length == 3);
+        expect(kept, hasLength(1), reason: 'the original is kept');
+      });
+    }
 
     test('a busy folder stays a busy folder', () async {
       final e = await failure((from, to) => throw StorageBusy(StorageBusyReason.coordination, [to]));
