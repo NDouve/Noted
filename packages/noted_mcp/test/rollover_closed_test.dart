@@ -665,6 +665,16 @@ void main() {
       expect(texts(liveBox()), ['one', 'two', 'three']);
     });
 
+    test('the box gets an unreadable recorded version between the copy and the clear (area 2 R-6)', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'verified') recordNewerVersion(pagePath(livePage), _log);
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+
     test('a rollover by someone else meanwhile (last.id moved): nothing removed', () async {
       final out = await roll(
         seam: (step, w) async {
@@ -831,6 +841,35 @@ void main() {
       File(pagePath(archivePage)).writeAsStringSync(writePage(p.insertNode(box.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))));
       await refused(roll(), text: 'conflict');
     });
+
+    test('a live box with an unreadable recorded version (area 2 R-6)', () async {
+      recordNewerVersion(pagePath(livePage), _log);
+      await refused(roll(), text: 'This box has a conflict to settle first');
+    });
+
+    for (final late in [false, true]) {
+      test('an archive page with an unreadable recorded version${late ? ', there after the first look' : ''} (area 2 R-6)', () async {
+        replaceArchive((p) => p.insertNode(BoxRecord.create(id: 'cbox', typeId: 'noted.note', dataVersion: 1, bounds: const Bounds(0, 0, 10, 10), data: RawJson.encode({'document': {'type': 'page', 'children': <Object?>[]}}), snapshotText: '', rev: 'a')));
+        void record() => recordNewerVersion(pagePath(archivePage), 'cbox');
+        if (!late) record();
+        var recorded = !late;
+        final out = await NotedToolbox(
+          data,
+          session: 's',
+          app: 'Test App',
+          greetingTimeout: const Duration(milliseconds: 500),
+          responseTimeout: const Duration(seconds: 5),
+          beforeClosedRead: (_) async {
+            if (!recorded) record();
+            recorded = true;
+          },
+        ).steward('rollover_box', code: token(_id), args: args());
+        expect(out.isError, isTrue);
+        expect(out.text, contains('The archive page has a conflict to settle first.'));
+        expect(texts(liveBox()), ['one', 'two', 'three']);
+        expect(copies(), isEmpty);
+      });
+    }
 
     test('the write is logged', () async {
       expect((await roll()).isError, isFalse);

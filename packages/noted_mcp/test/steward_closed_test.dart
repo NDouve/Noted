@@ -738,6 +738,12 @@ void main() {
       });
     }
 
+    test('add_inbox_entry: the inbox gets an unreadable recorded version mid-write (area 2 R-6)', () async {
+      final path = pagePath(Ids.binderPage);
+      await raceWrite('add_inbox_entry', {'text': 'must not land', 'type': 'finding'}, Ids.binderPage, () => recordNewerVersion(path, 'inb'));
+      expect(File(path).readAsStringSync(), allOf(isNot(contains('must not land')), contains(newerRecord)));
+    });
+
     // Note box n11 gives this steward Organize (0244), confirmed here, so only
     // the header can refuse the box tools below.
     void organizeN11() {
@@ -759,6 +765,28 @@ void main() {
       expect((await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'n11', 'content': 'x', 'mode': 'append'})).isError, isFalse);
       expect((await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'n11', 'x': 10, 'y': 10})).isError, isFalse);
     });
+
+    for (final op in ['edit_box', 'move_box']) {
+      for (final late in [false, true]) {
+        test('$op: a box with an unreadable recorded version${late ? ', there mid-write' : ''} is refused (area 2 R-6)', () async {
+          install();
+          organizeN11();
+          approve(levels: organized);
+          final path = pagePath(Ids.binderPriv);
+          if (!late) recordNewerVersion(path, 'n11');
+          var recorded = !late;
+          final out = await toolbox(beforeRead: (_) async {
+            if (recorded) return;
+            recorded = true;
+            recordNewerVersion(path, 'n11');
+          }).steward(op, code: token(_id), args: {'page_id': Ids.binderPriv, 'box_id': 'n11', 'content': 'must not land', 'mode': 'append', 'x': 10, 'y': 10});
+          expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.conflict)).text);
+          final page = readPage(File(path).readAsStringSync());
+          expect(File(path).readAsStringSync(), allOf(isNot(contains('must not land')), contains(newerRecord)));
+          expect(page.node('n11')!.bounds!.x, isNot(10));
+        });
+      }
+    }
 
     // The page's header restricts the note type between the library load and
     // the read: the box tools check the header just read (3j).
@@ -951,6 +979,18 @@ void main() {
       expect(out.isError, isTrue, reason: out.text);
       expect(File(pagePath(Ids.binderPriv)).readAsBytesSync(), before);
     });
+
+    for (final id in ['stw', 'inb']) {
+      test('an unreadable recorded version on box $id refuses the steward\'s writes (area 2 R-6)', () async {
+        install();
+        approve();
+        recordNewerVersion(pagePath(Ids.binderPage), id);
+        final before = File(pagePath(Ids.binderPage)).readAsBytesSync();
+        final out = await call('add_inbox_entry', {'text': 'x', 'type': 'finding'});
+        expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.conflict)).text);
+        expect(File(pagePath(Ids.binderPage)).readAsBytesSync(), before);
+      });
+    }
 
     test('edit_box on a steward-made AI box is not_writable on the wire, the file untouched', () async {
       install();

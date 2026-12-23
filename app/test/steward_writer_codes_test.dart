@@ -23,6 +23,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 import 'support/alias_helpers.dart';
 import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
+import 'support/raw_fields.dart';
 import 'support/real_io.dart';
 
 // The steward creates AI boxes and asks for their Writer codes (run
@@ -335,7 +336,8 @@ void main() {
       expect(spy.decodes, greaterThan(0));
     });
 
-    test('a conflicted box: conflict', () async {
+    for (final unreadable in [false, true]) {
+    test('a box with ${unreadable ? 'an unreadable recorded version (area 2 R-6)' : 'a conflict'}: conflict', () async {
       await boot();
       final code = await connected();
       final box = await makeAi(code);
@@ -344,9 +346,12 @@ void main() {
       await nb.open(p2);
       final page = readPage(file.readAsStringSync());
       final b = page.node(box)! as BoxRecord;
-      file.writeAsStringSync(writePage(page.replaceNode(b.withConflict(BoxConflict.other(node: b.toRaw(), at: 2, device: 'PC-B')))));
+      file.writeAsStringSync(
+        writePage(page.replaceNode(unreadable ? withRawRecords(b, '[$newerRecord]') : b.withConflict(BoxConflict.other(node: b.toRaw(), at: 2, device: 'PC-B')))),
+      );
       await refused(code, one(p1, box), AiLinkCode.conflict);
     });
+    }
 
     test('ask-before-write on with closed_writes asked: not_writable; without closed_writes it is fine', () async {
       await boot();

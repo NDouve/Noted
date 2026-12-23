@@ -36,6 +36,12 @@ BoxRecord _box({
   );
 }
 
+/// [b] with a recorded version of a newer format, which this build can't read.
+BoxRecord _unreadable(BoxRecord b) {
+  final fields = b.fields.set('noted', b.noted.set('conflicts', RawJson.trusted('[{"at":5,"variant":{}}]')).toRaw());
+  return BoxRecord.tryRead(fields, fields.toRaw())!;
+}
+
 Map<String, Object?> _settings({String? mode = 'steward', int? limitKb, Map<String, Object?>? extra, bool owned = true, String? stewardText}) => {
   'v': 1,
   if (owned) 'owner': {'kind': 'steward', 'code': 'c1'},
@@ -342,6 +348,7 @@ void main() {
         BoxConflict.other(node: _box(settings: _settings(), rev: 'z').toRaw(), at: 1),
       ]);
       expect(why(conflicted), isNotNull);
+      expect(why(_unreadable(_box(settings: _settings()))), contains('conflict to settle first'), reason: 'area 2 R-6');
       expect(why(_box(blocks: const [''], settings: _settings())), 'This box is empty.');
     });
 
@@ -364,6 +371,7 @@ void main() {
     test('a sealed box is never due', () {
       final big = _box(blocks: [''.padRight(5000, 'x')], settings: _settings(mode: 'size', limitKb: 1));
       expect(rolloverDue(big), isTrue);
+      expect(rolloverDue(_unreadable(big)), isFalse, reason: 'area 2 R-6');
       final copy = _copy(big).box;
       expect(rolloverDue(copy), isFalse);
     });

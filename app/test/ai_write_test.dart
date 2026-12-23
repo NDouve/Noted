@@ -2451,6 +2451,28 @@ void main() {
       expect(dataOf(t.nb, 'bc')['text'], 'mine');
     });
 
+    test('a box with a recorded version this build can not read, on the open and a closed page (area 2 R-6)', () async {
+      final t = await withBox();
+      t.nb.current!.insertBox(withRawRecords(box('bc', text: 'mine'), '[$newerRecord]'));
+      await t.nb.flush();
+      final file = File('${pages.path}/${t.nb.currentId}.canvas');
+      final before = file.readAsStringSync();
+      expect(before, contains(newerRecord));
+      final code = await issue('bc');
+      for (final closed in [false, true]) {
+        if (closed) {
+          await t.nb.createPage();
+          await t.nb.flush();
+        }
+        for (final mode in [AiLinkMode.append, AiLinkMode.replaceAi, AiLinkMode.replace]) {
+          expect(await codeOf(t.nb, req('bc', code, mode: mode)), isNot(AiLinkCode.saveFailed));
+        }
+        expect(await codeOf(t.nb, req('bc', code, mode: AiLinkMode.append)), AiLinkCode.conflict, reason: 'closed: $closed');
+      }
+      await t.nb.flush();
+      expect(file.readAsStringSync(), before);
+    });
+
     test('a box type that takes no AI writes', () async {
       final t = await withBox();
       t.nb.current!.insertBox(box('bn', type: 'test.noai'));
@@ -3371,6 +3393,10 @@ void main() {
           (d) => d.replaceNode(
             version('theirs', 'r-theirs').withConflict(BoxConflict.other(node: version('elsewhere', 'r-other').toRaw(), at: 5)),
           ),
+        ),
+        'the box with an unreadable recorded version in the file (area 2 R-6)': (
+          'box changed',
+          (d) => d.replaceNode(withRawRecords(d.node('ba')! as BoxRecord, '[$newerRecord]')),
         ),
       };
       for (final c in cases.entries) {

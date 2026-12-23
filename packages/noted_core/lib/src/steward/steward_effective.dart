@@ -228,7 +228,7 @@ final class StewardInBinder extends EffectiveSteward {
     for (final b in box) {
       if (!b.typeAllowed) continue;
       final v = stewardBoxVersionsOf(b.box).versions;
-      if (v.isNotEmpty && !b.box.isConflicted) return v.first;
+      if (v.isNotEmpty && !blocksAiWrite(b.box)) return v.first;
     }
     return null;
   }

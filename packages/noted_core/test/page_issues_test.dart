@@ -858,6 +858,31 @@ void main() {
       }
     });
 
+    test('blocksAiWrite: a conflict, an unreadable recorded version or one with a field twice; not a landed mark or none (area 2 R-6)', () {
+      BoxRecord recorded(String field) {
+        final fields = a.fields.set('noted', a.noted.set('conflicts', RawJson.trusted(field)).toRaw());
+        return BoxRecord.tryRead(fields, fields.toRaw())!;
+      }
+
+      final other = commitBox(a, _plain, 'other').toRaw().text;
+      expect(blocksAiWrite(a), isFalse);
+      expect(blocksAiWrite(recorded('[]')), isFalse);
+      expect(blocksArchiveCopy(pageOf([a])), isFalse);
+      for (final field in [
+        '[{"node":$other,"at":4}]',
+        '[{"at":5,"variant":{"text":"only here"}}]',
+        '[{"node":$other,"at":4},{"at":5,"variant":{}}]',
+        '[{"node":$other,"at":4,"at":4}]',
+        '[7]',
+        '{}',
+        'null',
+      ]) {
+        final box = recorded(field);
+        expect(blocksAiWrite(box), isTrue, reason: field);
+        expect(blocksArchiveCopy(pageOf([box])), isTrue, reason: field);
+      }
+    });
+
     test('a field twice in an entry or its recorded node: kept as written, never settled or promoted', () {
       final other = commitBox(a, _plain, 'unseen').toRaw().text;
       final twice = '{"text":"only here",${other.substring(1)}';

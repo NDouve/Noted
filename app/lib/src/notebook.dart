@@ -12680,7 +12680,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         against.node(req.box) is! BoxRecord) {
       return AiLinkCode.noBox;
     }
-    if (refused == AiLinkCode.conflict && against != null && !(against.node(req.box) is BoxRecord && (against.node(req.box)! as BoxRecord).isConflicted)) {
+    final onFile = against?.node(req.box);
+    if (refused == null && onFile is BoxRecord && blocksAiWrite(onFile)) return AiLinkCode.conflict;
+    if (refused == AiLinkCode.conflict && against != null && !(onFile is BoxRecord && blocksAiWrite(onFile))) {
       // The merge of the file's change with this write made the conflict; the
       // file's box is none. A write that named the revision it read was made
       // against a box that has changed: that is the answer, not a conflict the
@@ -13014,7 +13016,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [typeId], allowed there, unconflicted and not encrypted; else null.
   ({BoxRecord box, BoxCodec<Object?> codec, Object? data})? _stewardLive(NotedPage page, String boxId, String typeId) {
     final b = page.node(boxId);
-    if (b is! BoxRecord || b.typeId != typeId || b.isConflicted || isEncryptedBox(b)) return null;
+    if (b is! BoxRecord || b.typeId != typeId || blocksAiWrite(b) || isEncryptedBox(b)) return null;
     // A sealed box is never written by the steward, and its settings grant
     // nothing (task 6): callers that answer why check sealRefusal first.
     if (b.isSealed) return null;
@@ -13031,7 +13033,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<AiLinkCode?> aiStewardValidity(StewardHit hit) async {
     if (hit.inFile) return _stewardInFileValidity(hit);
     final box = hit.box!, pageId = hit.pageId!;
-    if (box.isConflicted) return AiLinkCode.conflict;
+    if (blocksAiWrite(box)) return AiLinkCode.conflict;
     if ((await _binderBoxesOf(hit.binderId, stewardBoxTypeId)).length > 1 ||
         (await _binderBoxesOf(hit.binderId, stewardInboxTypeId)).length > 1) {
       return AiLinkCode.notWritable;
@@ -13248,7 +13250,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             };
             if (binderFilePath != null) binderStamp = fileStamp(binderFilePath);
             final again = await aiFindStewardCode(hit.code.id);
-            if (again == null || again.blocked != null || again.data.revoked.contains(hit.code.id) || (again.box?.isConflicted ?? false)) {
+            final box = again?.box;
+            if (again == null || again.blocked != null || again.data.revoked.contains(hit.code.id) || (box != null && blocksAiWrite(box))) {
               return AiLinkResponse.error(AiLinkCode.badCode);
             }
             // The saved steward box may have changed while it was read.
@@ -13856,7 +13859,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (why != null && !(allowUnconfirmed && why == stewardAutoCommitUnconfirmed)) {
       return AiLinkError(AiLinkCode.notPermitted, stewardCodesNotOrganizeText);
     }
-    if (b.isConflicted) return AiLinkError(AiLinkCode.conflict);
+    if (blocksAiWrite(b)) return AiLinkError(AiLinkCode.conflict);
     final access = BoxSettings.read(settings)?.access;
     if (ask.closedWrites && access?.askBeforeWrite == true) {
       return AiLinkError(AiLinkCode.notWritable, "This box asks before each write, so a code for it can't write while Noted is closed.");
@@ -14354,7 +14357,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   bool _stewardMovable(NotedPage p, String boxId) {
     final b = p.node(boxId);
     return b is BoxRecord &&
-        !b.isConflicted &&
+        !blocksAiWrite(b) &&
         !isEncryptedBox(b) &&
         !disallowedBoxTypesFor(p.id).contains(b.typeId) &&
         effectiveBoxTypeAllowed(b.typeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed &&
@@ -14956,7 +14959,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         fail = AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
         return null;
       }
-      if (hasConflicts(p)) {
+      if (blocksArchiveCopy(p)) {
         fail = AiLinkResponse.error(AiLinkCode.notWritable, 'The archive page has a conflict to settle first.');
         return null;
       }
@@ -15457,7 +15460,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   String? rolloverModeOf(String boxId) {
     final c = _current;
     final box = c?.page.node(boxId);
-    if (c == null || c.readOnly || box is! BoxRecord || box.isSealed || box.isConflicted) return null;
+    if (c == null || c.readOnly || box is! BoxRecord || box.isSealed || blocksAiWrite(box)) return null;
     if (box.typeId != aiBoxTypeId && box.typeId != 'noted.note') return null;
     final s = c.boxSettingsOf(boxId);
     if (s != null && !isKnownBoxSettings(s)) return null;
@@ -15877,7 +15880,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!identical(_current, controller) || controller.readOnly || _disposed) return;
       final boxId = e.key;
       final box = controller.page.node(boxId);
-      if (box is! BoxRecord || box.typeId != aiBoxTypeId || box.isConflicted) continue;
+      if (box is! BoxRecord || box.typeId != aiBoxTypeId || blocksAiWrite(box)) continue;
       if (_boxIssuing(boxId)) continue;
       final open = aiOpenBoxSettings(boxId);
       if (open == null) continue;
@@ -15968,7 +15971,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     final r = modules.codecs.resolve(box);
     if (r is! LiveBox) return AiLinkCode.notWritable;
-    if (box.isConflicted) return AiLinkCode.conflict;
+    if (blocksAiWrite(box)) return AiLinkCode.conflict;
     if (_isLocked(loc)) return AiLinkCode.locked;
     return null;
   }

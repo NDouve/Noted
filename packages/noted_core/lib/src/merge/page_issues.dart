@@ -9,7 +9,6 @@ import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/ids.dart';
 import '../model/page.dart';
-import 'merge_rules.dart';
 
 /// Whether [a] and [b] share a rectangle of positive area. Edges that only
 /// touch don't overlap.
@@ -191,23 +190,6 @@ BoxConflict? nextBoxConflict(BoxRecord box) {
     if (!c.deleted) return c;
   }
   return all.isEmpty ? null : all.first;
-}
-
-/// Whether every entry of [box]'s recorded `conflicts` reads on this build as
-/// exactly one thing the dialog shows (true when none is recorded): a plain
-/// deletion, or another version as a node object. Settling rewrites the array
-/// from the entries read, so while one doesn't read, or is ambiguous (a
-/// deletion that also carries a node), no choice settles anything: it would
-/// be dropped unseen (invariant 2, storage R-2).
-bool conflictsAllReadable(BoxRecord box) {
-  final raw = box.noted['conflicts'];
-  if (raw == null) return true;
-  if (!raw.isArray) return false;
-  try {
-    return JsonSpanReader.readArray(raw.text).every(conflictEntryReadable);
-  } on FormatException {
-    return false;
-  }
 }
 
 // The record a settling choice settles, or null (nothing is settled) when it

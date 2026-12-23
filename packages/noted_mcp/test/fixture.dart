@@ -35,6 +35,22 @@ abstract final class Ids {
   static const aiLocked = 'f000000000000003'; // in the locked binder: an AI box
 }
 
+/// A recorded version of a newer format: kept as written, never read here.
+const String newerRecord = '{"at":5,"variant":{"text":"only here"}}';
+
+/// Returns [b] with [newerRecord] as its only recorded version.
+BoxRecord withNewerRecord(BoxRecord b) {
+  final fields = b.fields.set('noted', b.noted.set('conflicts', const RawJson.trusted('[$newerRecord]')).toRaw());
+  return BoxRecord.tryRead(fields, fields.toRaw())!;
+}
+
+/// Gives box [id] of the page file [path] a recorded version this build can't
+/// read ([withNewerRecord]).
+void recordNewerVersion(String path, String id) {
+  final p = readPage(File(path).readAsStringSync());
+  File(path).writeAsStringSync(writePage(p.replaceNode(withNewerRecord(p.node(id)! as BoxRecord))));
+}
+
 /// Text that must never reach AI.
 const String secret = 'SECRET-DATA-7731';
 

@@ -231,14 +231,16 @@ void main() {
     });
   }
 
-  test('a recorded version of a newer format: a code in the record reads and writes as before', () async {
+  test('a recorded version of a newer format: a code in the record reads as before, and its write is refused (area 2 R-6)', () async {
     setSettings(settingsWith());
     writeRows([approvedRow()]);
     setRecords('[{"at":5,"variant":{"text":"only here"}}]');
+    final before = File(path()).readAsStringSync();
     expect((await toolbox().readBox('aiA', code: token(_id))).isError, isFalse);
     final out = await write();
-    expect(out.isError, isFalse, reason: out.text);
-    expect(File(path()).readAsStringSync(), contains('"variant":{"text":"only here"}'));
+    expect(out.isError, isTrue);
+    expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.conflict)).text);
+    expect(File(path()).readAsStringSync(), before);
   });
 
   test('a code whose record names another page or box is a copy and grants nothing', () async {

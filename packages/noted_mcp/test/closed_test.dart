@@ -811,6 +811,24 @@ void main() {
       expect(readLog(data).single.result, 'conflict');
     });
 
+    // Area 2, R-6: a recorded version this build can't read holds the write.
+    for (final late in [false, true]) {
+      test('a box with an unreadable recorded version${late ? ', there before the retry,' : ''} is not written (area 2 R-6)', () async {
+        writeStore(data, [writer()], allowClosed());
+        final path = aiOpenPath();
+        if (!late) recordNewerVersion(path, 'aiA');
+        final out = await toolbox(
+          beforeReplace: (attempt) async {
+            if (late && attempt == 0) recordNewerVersion(path, 'aiA');
+          },
+        ).writeBox(boxId: 'aiA', code: token(idWriter), mode: 'append', content: 'must not land');
+        expect(out.isError, isTrue);
+        expect(out.text, contains('sync conflict'));
+        expect(File(path).readAsStringSync(), allOf(isNot(contains('must not land')), contains(newerRecord)));
+        expect(readLog(data).single.result, 'conflict');
+      });
+    }
+
     test('a page that disallows AI boxes between the library load and the byte read is not written', () async {
       writeStore(data, [writer()], allowClosed());
       final path = aiOpenPath();
