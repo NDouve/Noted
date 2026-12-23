@@ -1563,7 +1563,7 @@ void main() {
           hook?.call();
           if (from.endsWith('.tmp')) {
             refusals++;
-            throw FileSystemException('the OS refused the publish', to, const OSError('', 5));
+            throw FileSystemException('the OS refused the publish', to, OSError('', Platform.isWindows ? 5 : 13));
           }
           File(from).renameSync(to);
           return true;
@@ -2286,7 +2286,7 @@ void main() {
 
     // Verification RV-2: the publish of the new page reports another file at the
     // page's place ("exists"). [place] puts there what it found.
-    Future<({String box, String first, String alias, Map<String, Object?> answer, String original})> publishedOverExisting(void Function(String from, String to, String original, String box) place, {String? page}) async {
+    Future<({String box, String first, String alias, Map<String, Object?> answer, String original})> publishedOverExisting(void Function(String from, String to, String original, String box) place, {String? page, void Function()? back}) async {
       page ??= p2;
       final code = await connected();
       final box = await makeAi(code, page: page);
@@ -2295,10 +2295,21 @@ void main() {
       final original = File('$binderPath/$page.canvas').readAsStringSync();
       nb.syncHook = (point, path) async {
         if (point != 'closed-update-read' || !path.contains(page!)) return;
+        // The next read of the page is the revocation's (or another try's),
+        // which the OS lets land.
+        if (debugPublishAsAndroid != null) {
+          debugPublishAsAndroid = null;
+          nonLinkPublisher = null;
+          return;
+        }
         debugPublishAsAndroid = true;
         nonLinkPublisher = (from, to, hook, {retainLink = false}) {
           hook?.call();
-          if (from.endsWith('.tmp')) place(from, to, original, box);
+          if (from.endsWith('.tmp')) {
+            place(from, to, original, box);
+          } else {
+            back?.call();
+          }
           if (File(to).existsSync()) return false;
           File(from).renameSync(to);
           return true;
@@ -2322,21 +2333,207 @@ void main() {
       await savedAndWorking(s.box, s.alias, s.first);
     });
 
-    for (final (what, other) in <(String, String Function(String original, String box))>[
-      ('a newer version without the code', (original, box) => typedInto(original, box)),
-      ('a version without the box', (original, box) => editedJson(original, (top) => (top['nodes'] as List).removeWhere((n) => (n as Map)['id'] == box))),
-    ]) {
-      test('RV-2: another device\'s file is there, $what: nothing is revoked and the plan is dropped', () async {
+    // [text]'s replacement code, by its id: the last entry of the box's codes.
+    String lastCodeOf(String text, String box) {
+      late String id;
+      editedAccess(text, box, (a) => id = lastEntry(a)['id'] as String);
+      return id;
+    }
+
+    // The code of the page [published] can't be used, whatever its file says now.
+    Future<void> neverValid(String published, String box) async {
+      expect(await nb.aiCodeState(lastCodeOf(published, box)) == AiAliasCodeState.revoked, isTrue, reason: 'the undelivered code is revoked');
+      expect(pending(box), isFalse);
+    }
+
+    // Verification 3, R-9: a publish that reports another file at the page's
+    // place may have installed the page all the same, so the file is read as any
+    // other: without the code it is revoked, without the box it can't tell.
+    for (final installed in [true, false]) {
+      final first = installed ? 'the new page is installed and replaced by sync, then reported as another file' : 'another device\'s file is there';
+      test('verification 3 R-9: $first, a newer version without the code: the code is revoked, and stays so when the published version comes back', () async {
         await boot();
-        final s = await publishedOverExisting((from, to, original, box) => File(to).writeAsStringSync(other(original, box)));
-        expect(s.answer.containsKey('code'), isFalse);
-        expect((s.answer['message'] as String?)?.contains('Not confirmed') ?? false, isFalse, reason: 'known not to be there');
-        expect(page2().readAsStringSync() == other(s.original, s.box), isTrue, reason: 'nothing is written over it');
-        expect(pending(s.box), isFalse);
+        late String published;
+        final s = await publishedOverExisting((from, to, original, box) {
+          published = File(from).readAsStringSync();
+          if (installed) File(from).copySync(to);
+          File(to).writeAsStringSync(typedInto(original, box));
+        });
+        expect(s.answer['refused'] == AiLinkCode.busy.wire, isTrue);
+        expect((s.answer['message'] as String?)?.contains('Not confirmed') ?? false, isTrue);
+        final text = page2().readAsStringSync();
+        expect(text.contains('typed'), isTrue, reason: 'the other device\'s edit stays');
+        expect(revokedIn(text, s.box).length, 1);
+        expect(revokedIn(text, s.box).contains(lastCodeOf(published, s.box)), isTrue);
         expect(service.aliases!.read().named(s.alias) == null, isTrue);
+        expect(await write(s.first, s.box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the earlier Writer works');
+        await neverValid(published, s.box);
+        page2().writeAsStringSync(published);
+        await changed(page2().path);
+        await neverValid(published, s.box);
+      });
+
+      test('verification 3 R-9: $first, a version without the box: nothing is written and the plan stays, and the published version back saves the alias', () async {
+        await boot();
+        late String published, other;
+        final s = await publishedOverExisting((from, to, original, box) {
+          published = File(from).readAsStringSync();
+          other = editedJson(original, (top) => (top['nodes'] as List).removeWhere((n) => (n as Map)['id'] == box));
+          if (installed) File(from).copySync(to);
+          File(to).writeAsStringSync(other);
+        });
+        expect(s.answer['refused'] == AiLinkCode.busy.wire, isTrue);
+        expect((s.answer['message'] as String?)?.contains('Not confirmed') ?? false, isTrue);
+        expect(pending(s.box), isTrue, reason: 'the plan stays');
+        expect(service.aliases!.read().named(s.alias) == null, isTrue);
+        page2().writeAsStringSync(published);
+        await changed(page2().path);
+        expect(pending(s.box), isFalse);
+        await savedAndWorking(s.box, s.alias, s.first);
       });
     }
 
+    // Verification 3, R-7: a try installs the page and fails, the next is
+    // refused, and the folder is unavailable while the original goes back.
+    test('verification 3 R-7: installed by a try that fails, the next refused, and the original cannot go back: the alias is saved and works', () async {
+      await boot();
+      var backs = 0;
+      final s = await publishedOverExisting((from, to, original, box) {
+        File(from).copySync(to);
+        nb.current!.setEditing(box, true); // the next last check says no
+        throw FileSystemException('unavailable', to, const OSError('', 64));
+      }, page: p1, back: () {
+        backs++;
+        throw const FileSystemException('unavailable', '', OSError('', 64));
+      });
+      expect(backs, greaterThan(0));
+      nb.current!.setEditing(s.box, false);
+      await ended();
+      expect(pending(s.box), isFalse);
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
+
+    test('verification 3 R-7: the same, and the published page is out of reach until later: the plan stays, then the alias is saved', () async {
+      await boot();
+      final file = File('$binderPath/$p1.canvas');
+      late String published;
+      final s = await publishedOverExisting((from, to, original, box) {
+        published = File(from).readAsStringSync();
+        nb.current!.setEditing(box, true);
+        throw FileSystemException('unavailable', to, const OSError('', 64));
+      }, page: p1, back: () => throw const FileSystemException('unavailable', '', OSError('', 64)));
+      nb.current!.setEditing(s.box, false);
+      expect(pending(s.box), isTrue, reason: 'the plan stays');
+      expect(service.aliases!.read().named(s.alias) == null, isTrue);
+      file.writeAsStringSync(published);
+      await changed(file.path);
+      await ended();
+      expect(pending(s.box), isFalse);
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
+
+    // Verification 3, R-8: the page was there and sync took it away, so the
+    // original could go back.
+    for (final (what, codes) in [
+      ('network errors', [64]),
+      ('one unknown error among definite ones', [Platform.isWindows ? 5 : 13, 64, Platform.isWindows ? 5 : 13]),
+    ]) {
+      test('verification 3 R-8: installed, taken away by sync, and the original back, with $what: the code is revoked, and stays so when the published version comes back', () async {
+        await boot();
+        late String published;
+        var tries = 0;
+        final s = await publishedOverExisting((from, to, original, box) {
+          published = File(from).readAsStringSync();
+          File(from).copySync(to);
+          File(to).deleteSync();
+          throw FileSystemException('failed', to, OSError('', codes[tries++ % codes.length]));
+        });
+        expect(tries, 4);
+        expect(s.answer['refused'] == AiLinkCode.busy.wire, isTrue);
+        final revoked = revokedIn(page2().readAsStringSync(), s.box);
+        expect(revoked.length, 1);
+        expect(revoked.contains(lastCodeOf(published, s.box)), isTrue);
+        expect(await write(s.first, s.box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the earlier Writer works');
+        await neverValid(published, s.box);
+        page2().writeAsStringSync(published);
+        await changed(page2().path);
+        await neverValid(published, s.box);
+      });
+    }
+
+    test('verification 3 R-8: installed by a try that fails, taken away by sync, the next try refused and the original back: the code is revoked, and stays so when the published version comes back', () async {
+      await boot();
+      final file = File('$binderPath/$p1.canvas');
+      late String published;
+      var tries = 0;
+      final s = await publishedOverExisting((from, to, original, box) {
+        tries++;
+        published = File(from).readAsStringSync();
+        File(from).copySync(to);
+        File(to).deleteSync();
+        nb.current!.setEditing(box, true); // the next last check says no
+        throw FileSystemException('failed', to, const OSError('', 64));
+      }, page: p1);
+      nb.current!.setEditing(s.box, false);
+      await ended();
+      expect(tries, 1);
+      expect(s.answer['refused'] == AiLinkCode.busy.wire, isTrue);
+      final revoked = revokedIn(file.readAsStringSync(), s.box);
+      expect(revoked.length, 1);
+      expect(revoked.contains(lastCodeOf(published, s.box)), isTrue);
+      expect(await write(s.first, s.box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the earlier Writer works');
+      await neverValid(published, s.box);
+      await nb.flush();
+      file.writeAsStringSync(published);
+      await changed(file.path);
+      await neverValid(published, s.box);
+    });
+
+    test('another file is found at the page\'s place before the new page is published: known not to be there, so it is issued over that file', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final first = codesOf(await ask(code, one(p2, box))).single;
+      await nb.flush();
+      final original = page2().readAsStringSync();
+      addTearDown(() => debugAfterMoveAside = null);
+      var kept = 0;
+      debugAfterMoveAside = (target) async {
+        if (!target.contains(p2)) return;
+        debugAfterMoveAside = null;
+        // The page set aside is not the one read, and sync wrote a newer one.
+        final aside = Directory(binderPath).listSync().whereType<File>().singleWhere((f) => f.path.endsWith(asideSuffix));
+        aside.writeAsStringSync('$original\n');
+        File(target).writeAsStringSync(editedJson(original, (top) => top['fromSync'] = true));
+        kept++;
+      };
+      final args = one(p2, box);
+      final second = codesOf(await ask(code, args)).single;
+      await ended();
+      expect(kept, 1);
+      expect(second.containsKey('refused'), isFalse);
+      expect(pending(box), isFalse);
+      expect(page2().readAsStringSync().contains('fromSync'), isTrue);
+      await savedAndWorking(box, args['alias']! as String, first['code']! as String);
+    });
+
+    test('a definite refusal by the OS, and the next try refused by the last check: the plan is dropped and nothing is revoked', () async {
+      await boot();
+      var tries = 0;
+      final s = await publishedOverExisting((from, to, original, box) {
+        tries++;
+        nb.current!.setEditing(box, true); // the next last check says no
+        throw FileSystemException('held', to, OSError('', Platform.isWindows ? 32 : 13));
+      }, page: p1);
+      nb.current!.setEditing(s.box, false);
+      await ended();
+      expect(tries, 1);
+      expect(pending(s.box), isFalse, reason: 'dropped');
+      expect((s.answer['message'] as String?)?.contains('Not confirmed') ?? false, isFalse, reason: 'known not to be there');
+      expect(File('$binderPath/$p1.canvas').readAsStringSync() == s.original, isTrue, reason: 'nothing is revoked');
+      expect(service.aliases!.read().named(s.alias) == null, isTrue);
+      expect(await write(s.first, s.box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the earlier Writer works');
+    });
     test('RV-2: the file reported there cannot be read: the plan is kept, and the readable page saves the alias', () async {
       await boot();
       addTearDown(() => debugUnmarkDataless(page2().path));

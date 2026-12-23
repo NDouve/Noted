@@ -275,11 +275,13 @@ class PendingReconcile {
 // published (null when nobody asked and the feed wasn't live), and whether
 // nothing was written because the page's file is at another path.
 class _WriteOutcome {
-  const _WriteOutcome({required this.landed, this.identity, this.pathMoved = false, this.stamp, this.held = false, this.denied, this.unconfirmed = false, this.displaced = false});
+  const _WriteOutcome({required this.landed, this.identity, this.pathMoved = false, this.stamp, this.held = false, this.denied, this.unconfirmed = false, this.mayBeInstalled = false});
   final bool landed;
-  // Not landed: the replaced version is kept beside another file that was found
-  // at the page's place (ReplaceOutcome.changedKept, supersededKept).
-  final bool displaced;
+  // Not landed, and if the last check said yes in this write, the page may have
+  // been installed all the same: another file was found at the page's place
+  // (ReplaceOutcome.changedKept, supersededKept), or a try of the publish failed
+  // without a definite refusal (ReplaceResult.mayBeInstalled).
+  final bool mayBeInstalled;
   // The page was published but the publication could not be confirmed
   // (ReplaceOutcome.publishedUnconfirmed, discovery R-3..R-6): it may have
   // landed. The caller never applies its change again on this, and nothing read
@@ -14376,10 +14378,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         authorize: allowed,
         adoptMeta: false,
         onLastCheck: (ok) => ok ? plan.recordYes() : plan.clearRecord(),
-        mayHaveLanded: () async {
-          final text = (await _readForSettle(_storeOf(loc).pathFor(pageId))).text;
-          return text == null || !_lacksCode(text, plan);
-        },
       );
     } on _StewardDenied catch (e) {
       denied = e.code;
@@ -14669,20 +14667,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return _codeOnPage(readPage(text), plan);
     } on Object {
       return _CodeInFile.cantTell;
-    }
-  }
-
-  // Whether [text], at the page's place after a publish that reported another
-  // file there, is simply someone else's version of the page: read, and without
-  // the plan's code (or its box).
-  bool _lacksCode(String text, AiWriterCodePlan plan) {
-    if (_codeInFile(text, plan) == _CodeInFile.absent) return true;
-    final id = plan.recordedId;
-    try {
-      final page = readPage(text);
-      return id != null && page.id == plan.ask.page && page.node(plan.ask.box) == null && !text.contains(id);
-    } on Object {
-      return false;
     }
   }
 
@@ -20508,12 +20492,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   //
   // [adoptMeta] false (an issued Writer code, which publishes the file and
   // never takes the header from it): a page a session shows keeps its own
-  // header and its own entry in the index. [onLastCheck] hears every answer of
-  // the last check made right before the OS publish, and `false` when a try did
-  // not land (the caller's record of a yes is then cleared). [mayHaveLanded] is
-  // asked after a yes when the publish reported another file at the page's place
-  // (a link can succeed and say "exists"): true, the yes stands and the publish
-  // counts as unconfirmed.
+  // header and its own entry in the index. [onLastCheck] hears each yes of the
+  // last check made right before the OS publish, and `false` only when that try
+  // is known not to have installed the page (the caller's record of a yes is
+  // then cleared): a later no, a file found at the page's place or an error
+  // doesn't say so. With it, a try that may have installed the page after a yes
+  // counts as unconfirmed and is never made again.
   Future<NotedPage?> _updateClosedPage(
     String loc,
     String id,
@@ -20521,10 +20505,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     AiLinkCode? Function()? authorize,
     bool adoptMeta = true,
     void Function(bool allowed)? onLastCheck,
-    Future<bool> Function()? mayHaveLanded,
     bool Function()? stillRedundant,
     void Function(FileStamp?)? onPublishedStamp,
-  }) => _track('change of page $id', _updateClosedPageNow(loc, id, change, authorize: authorize, adoptMeta: adoptMeta, onLastCheck: onLastCheck, mayHaveLanded: mayHaveLanded, stillRedundant: stillRedundant, onPublishedStamp: onPublishedStamp));
+  }) => _track('change of page $id', _updateClosedPageNow(loc, id, change, authorize: authorize, adoptMeta: adoptMeta, onLastCheck: onLastCheck, stillRedundant: stillRedundant, onPublishedStamp: onPublishedStamp));
 
   Future<NotedPage?> _updateClosedPageNow(
     String loc,
@@ -20533,7 +20516,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     AiLinkCode? Function()? authorize,
     bool adoptMeta = true,
     void Function(bool allowed)? onLastCheck,
-    Future<bool> Function()? mayHaveLanded,
     bool Function()? stillRedundant,
     void Function(FileStamp?)? onPublishedStamp,
   }) async {
@@ -20573,15 +20555,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // began meanwhile writes nothing.
         var saidYes = false;
         void heard(bool ok) {
-          saidYes = saidYes || ok;
-          onLastCheck?.call(ok);
+          if (!ok) return;
+          saidYes = true;
+          onLastCheck?.call(true);
         }
 
         final w = await _writeIfUnchangedFull(loc, next, text, authorize: authorize, holdFor: id, adoptMeta: adoptMeta, onLastCheck: heard, stillRedundant: stillRedundant, onPublishedStamp: onPublishedStamp);
-        if (w.displaced && saidYes && mayHaveLanded != null) {
-          onLastCheck?.call(true);
-          if (await mayHaveLanded()) throw const _UnconfirmedSave();
-          onLastCheck?.call(false);
+        if (onLastCheck != null) {
+          if (saidYes && w.mayBeInstalled) throw const _UnconfirmedSave();
+          if (!w.landed && !w.unconfirmed) onLastCheck(false);
         }
         if (w.denied != null) throw _StewardDenied(w.denied!);
         if (w.held) throw const NotebookException(_heldNotSaved);
@@ -20589,10 +20571,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // code may be in the file) and the change is never applied again
         // (discovery R-3, R-5).
         if (w.unconfirmed) throw const _UnconfirmedSave();
-        if (!w.landed) {
-          onLastCheck?.call(false);
-          continue;
-        }
+        if (!w.landed) continue;
       }
       // The page may have been opened meanwhile, from the file as it was before
       // this write: its editor takes the change too, or its next autosave would
@@ -21029,9 +21008,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       return r;
     }).whenComplete(ticket.done);
-    final displaced = result != null && result.keptPath != null && !result.replaced && result.outcome != ReplaceOutcome.publishedUnconfirmed;
-    if (denied != null) return _WriteOutcome(landed: false, denied: denied, displaced: displaced);
-    if (held || (result?.refused ?? false)) return _WriteOutcome(landed: false, held: true, displaced: displaced);
+    final mayBeInstalled =
+        result != null && (result.mayBeInstalled || result.keptPath != null && !result.replaced && result.outcome != ReplaceOutcome.publishedUnconfirmed);
+    if (denied != null) return _WriteOutcome(landed: false, denied: denied, mayBeInstalled: mayBeInstalled);
+    if (held || (result?.refused ?? false)) return _WriteOutcome(landed: false, held: true, mayBeInstalled: mayBeInstalled);
     if (pathMoved) return const _WriteOutcome(landed: false, pathMoved: true);
     if (result!.outcome == ReplaceOutcome.publishedUnconfirmed) {
       // Kept copies are merged as below; the page's cached stamp is no longer
@@ -21057,7 +21037,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (kept.endsWith('.canvas')) _spawnOutside(() => unawaited(checkFile(kept, nested: true)));
         }
       }
-      return _WriteOutcome(landed: false, displaced: displaced);
+      return _WriteOutcome(landed: false, mayBeInstalled: mayBeInstalled);
     }
     onPublishedStamp?.call(pubStamp);
     if (atPath == null) {
