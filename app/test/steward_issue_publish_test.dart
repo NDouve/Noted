@@ -1380,7 +1380,7 @@ void main() {
       expect(service.aliases!.read().named(args['alias']! as String) != null, isTrue);
     });
 
-    test('a recorded yes followed by a superseded publish and conflict on the retry: no code for the box; the older build\'s Writer still accepted after the housekeeping and after a reload', () async {
+    test('a recorded yes followed by a superseded publish: no retry, no code for the box; the older build\'s Writer still accepted after the housekeeping and after a reload', () async {
       await boot();
       final code = await connected();
       final box = await makeAi(code, page: p2);
@@ -1402,9 +1402,11 @@ void main() {
       debugPublishAsAndroid = null;
       nonLinkPublisher = null;
       expect(entry.containsKey('code'), isFalse, reason: '$entry');
-      expect(entry['refused'], 'conflict');
+      expect(entry['refused'], 'busy');
       nb.syncHook = null;
+      await realIoUntil(() => !nb.aiBoxIssuing(box), 'the new code to be revoked');
       await nb.flush();
+      expect(revokedIn(file.readAsStringSync(), box).length, 1);
       expect(service.store.read().code(parseAiToken(legacy)!.id)!.isRevoked, isFalse);
       expect(await write(legacy, box, AiLinkMode.append), isA<AiLinkWritten>());
       await nb.open(p2);
@@ -1412,7 +1414,7 @@ void main() {
       expect(await write(legacy, box, AiLinkMode.append), isA<AiLinkWritten>());
     });
 
-    test('a later no in the retry: one FileSystemException after the yes and the cutoff passing during the retry wait: the answer is built at the cutoff, the retry is refused, nothing is published or retired', () async {
+    test('a later no in the retry: one definite refusal by the OS after the yes and the cutoff passing during the retry wait: the answer is built at the cutoff, the retry is refused, nothing is published or retired', () async {
       await boot(timings: const AiLinkTimings(deadline: kDeadline));
       final code = await connected();
       final box = await makeAi(code, page: p2);
@@ -1426,7 +1428,7 @@ void main() {
           hook?.call(); // yes (every call asks again)
           if (calls++ == 0) {
             sleep(const Duration(milliseconds: 2400)); // past the cutoff (2 s), without yielding
-            throw const FileSystemException('busy for a moment');
+            throw FileSystemException('refused', to, OSError('', Platform.isWindows ? 5 : 13));
           }
           return false;
         };

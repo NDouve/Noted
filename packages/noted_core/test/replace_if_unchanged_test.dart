@@ -1240,14 +1240,19 @@ void sharingTests() {
       final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
       final held = tmp.openSync();
       addTearDown(held.closeSync);
+      // Now and then (under 1% of the calls) GetLastError reads 0 after a failed
+      // move. A try without its code is uncertain, so that replace isn't said.
       Object? error;
-      try {
-        await replaceIfUnchanged(tmp, p('a.bin'), [1, 2, 3]);
-      } on Object catch (e) {
-        error = e;
+      for (var i = 0; i < 10 && error is! PublishNotInstalled; i++) {
+        try {
+          await replaceIfUnchanged(tmp, p('a.bin'), [1, 2, 3]);
+        } on Object catch (e) {
+          error = e;
+        }
+        expect(error, isA<FileSystemException>());
+        expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
       }
       expect(error, isA<PublishNotInstalled>().having((e) => e.osError?.errorCode, 'code', 32));
-      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
     }, skip: !Platform.isWindows);
 
     test('the Android publisher gives no code, so even a definite errno is not said', () async {
