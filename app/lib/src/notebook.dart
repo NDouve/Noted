@@ -13177,7 +13177,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (hit.inFile && watchPage == null) {
         // No migrated box to watch (retired, or never one).
       } else if (c != null && c.page.id == watchPage) {
-        final live = _stewardLive(c.page, watchBox!, stewardBoxTypeId);
+        // A recorded version refused for a field twice may revoke the code (a
+        // box whose type is off contributes nothing, rule 6).
+        final seen = c.page.node(watchBox!);
+        if (seen is BoxRecord && seen.hasRepeatingConflict && !disallowedBoxTypesFor(c.page.id).contains(stewardBoxTypeId)) return AiLinkCode.badCode;
+        final live = _stewardLive(c.page, watchBox, stewardBoxTypeId);
         final d = live?.data;
         if (hit.inFile) {
           if (d is StewardBoxData && d.revoked.contains(hit.code.id)) return AiLinkCode.badCode;

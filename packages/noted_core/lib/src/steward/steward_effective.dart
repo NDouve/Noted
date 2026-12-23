@@ -108,6 +108,11 @@ final class StewardBoxSeen {
   final bool typeAllowed;
 
   String get pageId => file.page!.id;
+
+  /// Whether a recorded version of the box is refused because a field is there
+  /// twice: the codes it revokes can't be told, so nothing is authorized
+  /// ([stewardVersionRefusedText]). A newer format's entry doesn't count.
+  bool get versionRefused => typeAllowed && box.hasRepeatingConflict;
 }
 
 /// What a copy holds that restricts the steward (rule 2).
@@ -246,6 +251,11 @@ String stewardCopyBlocksText(String name) =>
 const String stewardPageUnreadableText =
     'A page of this binder can\'t be read.';
 
+/// The text of a block when the steward box has a recorded version that is
+/// refused for a field that is there twice ([StewardBoxSeen.versionRefused]).
+const String stewardVersionRefusedText =
+    'The steward box has another version that can\'t be read, so its revoked codes can\'t be checked.';
+
 /// The text of a block for steward settings that can't be read.
 const String stewardSettingsUnreadableText =
     'The steward settings in the binder file can\'t be read.';
@@ -320,6 +330,9 @@ EffectiveSteward effectiveSteward({
         return const StewardBlocked(stewardIdentityText);
       }
     }
+    if (boxes.any((b) => b.versionRefused)) {
+      return const StewardBlocked(stewardVersionRefusedText);
+    }
     return StewardInBox(notes);
   }
   final stored = binder.steward;
@@ -360,6 +373,9 @@ EffectiveSteward effectiveSteward({
     if (!f.readable && pages.any(f.mayHold)) {
       return const StewardBlocked(stewardPageUnreadableText);
     }
+  }
+  if (found.any((b) => b.versionRefused)) {
+    return const StewardBlocked(stewardVersionRefusedText);
   }
   final versions = <StewardBoxData>[];
   for (final b in found) {

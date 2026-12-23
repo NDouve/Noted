@@ -244,7 +244,8 @@ typedef StewardBoxVersions = ({List<StewardBoxData> versions, bool unreadable});
 /// caller gates first, rule 6).
 StewardBoxVersions stewardBoxVersionsOf(BoxRecord box) {
   final out = <StewardBoxData>[];
-  var bad = false;
+  // A record with a field twice is refused, so it isn't among the conflicts.
+  var bad = box.hasRepeatingConflict;
   StewardBoxData? decode(BoxRecord b) {
     if (b.typeId != stewardBoxTypeId || b.dataVersion != stewardBoxVersion) {
       return null;

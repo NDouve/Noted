@@ -214,9 +214,9 @@ extension NotebookSteward on Notebook {
       if (!name.endsWith('.canvas')) continue;
       final m = _stewardIdInName.firstMatch(name);
       switch (await _stewardPageRead(() => _read(e.path))) {
-        case StoredBytes(:final text):
+        case final StoredBytes r:
           try {
-            final page = readPage(text);
+            final page = readPage(r.pageText);
             final chain = [page.meta, ..._metaChain(page.id).skip(1)];
             out.add(
               StewardPageFile.read(
@@ -864,6 +864,10 @@ extension NotebookSteward on Notebook {
       }
       if (mine.any((b) => b.box.isConflicted)) {
         why = 'The steward box has a conflict. Choose a version first.';
+        break;
+      }
+      if (mine.any((b) => b.versionRefused)) {
+        why = stewardVersionRefusedText;
         break;
       }
       if (mine.any((b) => b.box.dataVersion > stewardBoxVersion)) {
@@ -1556,6 +1560,10 @@ extension NotebookSteward on Notebook {
     if (inputs.files.any((f) => !f.readable && pages.any(f.mayHold))) {
       throw const NotebookException(stewardRetireRefusedText);
     }
+    // A version that can't be read may hold a tombstone the retire would lose.
+    if (found.any((x) => x.versionRefused)) {
+      throw const NotebookException(stewardRetireRefusedText);
+    }
     final versions = <StewardBoxData>[
       for (final x in found)
         if (x.typeAllowed) ...stewardBoxVersionsOf(x.box).versions,
@@ -2006,7 +2014,7 @@ extension NotebookSteward on Notebook {
       try {
         final r = _readSync(destPath);
         if (r is! StoredBytes) return false;
-        return holdsIn(readPage(r.text), source);
+        return holdsIn(readPage(r.pageText), source);
       } on Object {
         return false;
       }

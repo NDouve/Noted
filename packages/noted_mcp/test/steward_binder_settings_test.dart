@@ -183,6 +183,27 @@ void main() {
     expect((await call('list_binder')).isError, isTrue);
   });
 
+  for (final migrated in [true, false]) {
+    test('a revocation in a recorded version with a field twice: every tool refused (settings in the ${migrated ? 'binder file' : 'box'})', () async {
+      final d = boxData();
+      installBox(d);
+      if (migrated) migrate(d);
+      approve();
+      expect((await call('list_binder')).isError, isFalse, reason: 'the control');
+      final file = File(pagePath(Ids.binderPage));
+      final page = readPage(file.readAsStringSync());
+      final box = page.node('stw')! as BoxRecord;
+      final entry = '{"node":${stewardBox(d.withRevoked([_id]), rev: 'r2').toRaw().text},"at":1,"at":1}';
+      final fields = box.fields.set('noted', box.noted.set('conflicts', RawJson.trusted('[$entry]')).toRaw());
+      file.writeAsStringSync(writePage(page.replaceNode(BoxRecord.tryRead(fields, fields.toRaw())!)));
+      final r = await call('list_binder');
+      expect(r.isError, isTrue, reason: r.text);
+      expect((await call('steward_info')).text, contains(stewardVersionRefusedText));
+      final w = await call('create_page', {'title': 'Fresh'});
+      expect(w.isError, isTrue, reason: w.text);
+    });
+  }
+
   test('rule 3 (R-1): closed writes off only in a conflict version refuses a closed write', () async {
     final d = boxData();
     installBox(d, conflict: d.withClosedWrites(false));
