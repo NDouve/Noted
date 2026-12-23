@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core.dart' show CodecRegistry, mergePage;
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
@@ -200,6 +201,35 @@ void main() {
     expect(out.text, startsWith('The code or alias is not valid'));
     expect(File(path()).readAsStringSync(), before);
   });
+
+  // Verification 2026-12-23, R-1: both sides changed the box, so the merge
+  // records the incoming version, with the entry it carries, one level deeper.
+  for (final refused in [true, false]) {
+    test('a three-way merge that records a version ${refused ? 'with a field twice in its own record: the code neither reads nor writes' : 'with a newer record: the code reads as before'}', () async {
+      setSettings(settingsWith());
+      writeRows([approvedRow()]);
+      final base = readPage(File(path()).readAsStringSync());
+      NotedPage changed(NotedPage p, String rev) {
+        final b = p.node('aiA')! as BoxRecord;
+        return p.replaceNode(b.withContent(data: RawJson.encode({...dataOf(b), 'side': rev}), dataVersion: b.dataVersion, snapshotText: b.snapshotText, newRev: rev));
+      }
+
+      setRecords(refused ? '[{"node":${versionOf('aiA')},"at":1,"at":1}]' : '[{"at":5,"variant":{"text":"only here"}}]');
+      final theirs = changed(readPage(File(path()).readAsStringSync()), 'r-theirs');
+      final merged = mergePage(base, changed(base, 'r-mine'), theirs, CodecRegistry(), theirsTime: 5).page;
+      expect((merged.node('aiA')! as BoxRecord).conflicts.single.node, theirs.node('aiA')!.toRaw());
+      File(path()).writeAsStringSync(writePage(merged));
+      final before = File(path()).readAsStringSync();
+      final read = await toolbox().readBox('aiA', code: token(_id));
+      expect(read.isError, refused, reason: read.text);
+      if (!refused) return;
+      expect(read.text, startsWith('The code or alias is not valid'));
+      final out = await write();
+      expect(out.isError, isTrue);
+      expect(out.text, startsWith('The code or alias is not valid'));
+      expect(File(path()).readAsStringSync(), before);
+    });
+  }
 
   test('a recorded version of a newer format: a code in the record reads and writes as before', () async {
     setSettings(settingsWith());

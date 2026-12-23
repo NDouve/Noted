@@ -207,17 +207,12 @@ final class BoxRecord extends CanvasNode {
     }
   }
 
-  /// Whether an entry of the `conflicts` field is left out of [conflicts]
-  /// because a field is there twice ([BoxConflict.repeatsField]).
-  bool get hasRepeatingConflict {
-    final raw = noted['conflicts'];
-    if (raw == null || !raw.isArray) return false;
-    try {
-      return JsonSpanReader.readArray(raw.text).any(BoxConflict.repeatsField);
-    } on FormatException {
-      return false;
-    }
-  }
+  /// Whether an entry of the `conflicts` field, or of a recorded version's own
+  /// `conflicts` at any depth, can't be read because a field is there twice
+  /// ([BoxConflict.repeatsField]), or because it is nested deeper than the
+  /// reader goes. A merge records the other version whole, so an entry that
+  /// version carried is then one level deeper.
+  bool get hasRepeatingConflict => BoxConflict._anyRepeats(noted['conflicts']);
 
   /// Whether the box carries any recorded `conflicts` field, readable or not
   /// (a newer format's entry too). Such a box is never removed automatically.
@@ -565,6 +560,22 @@ final class BoxConflict {
       return false;
     }
   }
+
+  /// Whether [repeatsField] holds for an entry of [conflicts] or, at any
+  /// depth, of the `conflicts` of a node recorded there. Box data is never
+  /// looked into.
+  static bool _anyRepeats(RawJson? conflicts) {
+    if (conflicts == null || !conflicts.isArray) return false;
+    try {
+      return JsonSpanReader.readArray(conflicts.text)
+          .any((e) => repeatsField(e) || _anyRepeats(_member(_member(_member(e, 'node'), 'noted'), 'conflicts')));
+    } on FormatException catch (e) {
+      return e.message == JsonSpanReader.tooDeep;
+    }
+  }
+
+  static RawJson? _member(RawJson? o, String name) =>
+      o != null && o.isObject ? RawObject.parse(o.text)[name] : null;
 
   static bool _entryRepeats(RawObject entry) {
     if (_repeats(entry, _entryNames)) return true;

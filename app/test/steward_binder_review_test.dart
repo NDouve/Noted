@@ -522,6 +522,18 @@ void main() {
       expect((await tool(token, 'list_binder')).ok, isFalse, reason: 'in the binder file');
     });
 
+    // Verification 2026-12-23, R-1.
+    test('one that a three-way merge put inside another version: refused', () async {
+      final (box, token) = await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      await leave();
+      expect((await tool(token, 'list_binder')).ok, isTrue, reason: 'the control');
+      final plain = disk(home);
+      final field = (refusedVersion(plain, box, parseAiToken(token)!.id).node(box)! as BoxRecord).noted['conflicts']!.text;
+      pageFile(home).writeAsStringSync(writePage(mergedOverRecord(plain, box, field)));
+      expect((await tool(token, 'list_binder')).ok, isFalse);
+    });
+
     test('the box is not migrated: its member would lack the tombstone', () async {
       final (box, token) = await olderBox();
       final before = binderFile().readAsStringSync();

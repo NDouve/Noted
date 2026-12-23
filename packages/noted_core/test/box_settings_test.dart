@@ -425,6 +425,59 @@ void main() {
       expect(findDocCode(_page([box]), _a, _settingsOf).single.isRefused, isFalse);
       expect(boxRefusesCode(box, _a, _settingsOf), isFalse);
     });
+
+    // Verification 2026-12-23, R-1.
+    String under(String entry, int levels) {
+      var out = entry;
+      for (var i = 0; i < levels; i++) {
+        out = '{"node":${recorded('[$out]').toRaw().text},"at":1}';
+      }
+      return out;
+    }
+
+    test('with a field twice, inside another recorded version: refused at every depth', () {
+      for (final levels in [1, 2, 40]) {
+        final box = recorded('[${under('{"node":$node,"at":1,"at":1}', levels)}]');
+        expect(box.conflicts, hasLength(1), reason: 'the version around it reads');
+        expect(findDocCode(_page([box]), _a, _settingsOf).single.isRefused, isTrue, reason: '$levels');
+        expect(boxRefusesCode(box, 'another', _settingsOf), isTrue, reason: '$levels');
+      }
+    });
+
+    test('a three-way merge that records such a version refuses the code as the version did', () {
+      BoxRecord changed(BoxRecord b, String text, String rev) => b.withContent(
+        data: RawJson.encode({'text': text, 'settings': _settingsWith([_code(_a)])}),
+        dataVersion: 1,
+        snapshotText: text,
+        newRev: rev,
+      );
+      final base = _box('b1', {'text': 'm', 'settings': _settingsWith([_code(_a)])});
+      final mine = changed(base, 'mine', 'r-mine');
+      final theirs = changed(recorded('[{"node":$node,"at":1,"at":1}]'), 'theirs', 'r-theirs');
+      expect(boxRefusesCode(theirs, _a, _settingsOf), isTrue, reason: 'the control');
+      final merged = mergePage(_page([base]), _page([mine]), _page([theirs]), CodecRegistry(), theirsTime: 5).page;
+      final box = merged.node('b1')! as BoxRecord;
+      expect(box.conflicts.single.node, theirs.toRaw(), reason: 'both versions survive');
+      expect(mergeLosesRecord(base: _page([base]), mine: _page([mine]), theirs: _page([theirs]), merged: merged), isNull);
+      expect(boxRefusesCode(box, _a, _settingsOf), isTrue);
+      expect(findDocCode(merged, _a, _settingsOf).single.isRefused, isTrue);
+    });
+
+    test('deeper than the reader goes: refused', () {
+      final deep = '${'{"node":{"noted":{"conflicts":[' * 200}{"node":$node,"at":1}${']}},"at":1}' * 200}';
+      final box = recorded('[]').withConflict(BoxConflict.other(node: RawJson.trusted(deep), at: 1));
+      expect(box.conflicts, isEmpty, reason: 'too deep to read');
+      expect(boxRefusesCode(box, _a, _settingsOf), isTrue);
+    });
+
+    test('a readable version, or one of a newer format, inside another changes nothing', () {
+      final plain = _box('b1', {'text': 't', 'settings': _settingsWith([_code(_a)])}, rev: 'r3').toRaw().text;
+      for (final entry in ['{"node":$plain,"at":1}', '{"node":$node,"at":1}', '{"at":5,"variant":{"text":"x"}}', '7', '{"node":7,"at":1}', '{"node":{"noted":7},"at":1}', '{"node":{"noted":{"conflicts":{"v":2}}},"at":1}']) {
+        final box = recorded('[${under(entry, 2)}]');
+        expect(box.hasRepeatingConflict, isFalse, reason: entry);
+        expect(boxRefusesCode(box, _a, _settingsOf), isFalse, reason: entry);
+      }
+    });
   });
 
   group('undo', () {

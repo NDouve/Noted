@@ -109,8 +109,8 @@ final class StewardBoxSeen {
 
   String get pageId => file.page!.id;
 
-  /// Whether a recorded version of the box is refused because a field is there
-  /// twice: the codes it revokes can't be told, so nothing is authorized
+  /// Whether a recorded version of the box, at any depth, is refused because a
+  /// field is there twice: the codes it revokes can't be told, so nothing is authorized
   /// ([stewardVersionRefusedText]). A newer format's entry doesn't count.
   bool get versionRefused => typeAllowed && box.hasRepeatingConflict;
 }

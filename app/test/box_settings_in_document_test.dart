@@ -628,6 +628,30 @@ void main() {
     expect(await a.nb.aiCodeState(parseAiToken(code)!.id), AiAliasCodeState.live);
   });
 
+  // Verification 2026-12-23, R-1.
+  test('a three-way merge that records a version with a field twice in its own record: the code neither reads nor writes, closed page and open', () async {
+    final a = await machine('a');
+    final id = await withBox(a);
+    final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+    expect((await a.write(code)).ok, isTrue);
+    await a.nb.createPage();
+    await a.nb.flush();
+    final file = File('${pages.path}/$id.canvas');
+    final base = readPage(file.readAsStringSync());
+    final entry = twice(base.node('aibox')!.toRaw().text);
+    file.writeAsStringSync(writePage(mergedOverRecord(base, 'aibox', '[$entry]')));
+    await a.nb.checkFile(file.path);
+    final before = file.readAsStringSync();
+    for (final open in [false, true]) {
+      if (open) await a.nb.open(id);
+      final read = await a.nb.handleAiLink(AiLinkAccess(code: code, session: 's', app: 'Test', action: AiLinkAction.readBox, target: 'aibox'));
+      expect(read, isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.badCode), reason: 'read, open: $open');
+      expect(await a.write(code), isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.badCode), reason: 'write, open: $open');
+    }
+    await a.nb.flush();
+    expect(file.readAsStringSync(), before);
+  });
+
   test('a recorded version of a newer format: a code of the box reads and writes as before', () async {
     final a = await machine('a');
     final id = await withBox(a);

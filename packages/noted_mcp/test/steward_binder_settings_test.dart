@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core.dart' show CodecRegistry, mergePage;
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
@@ -201,6 +202,29 @@ void main() {
       expect((await call('steward_info')).text, contains(stewardVersionRefusedText));
       final w = await call('create_page', {'title': 'Fresh'});
       expect(w.isError, isTrue, reason: w.text);
+    });
+  }
+
+  // Verification 2026-12-23, R-1.
+  for (final migrated in [true, false]) {
+    test('a three-way merge that records a version with a field twice in its own record: every tool refused (settings in the ${migrated ? 'binder file' : 'box'})', () async {
+      final d = boxData();
+      installBox(d);
+      if (migrated) migrate(d);
+      approve();
+      final file = File(pagePath(Ids.binderPage));
+      final base = readPage(file.readAsStringSync());
+      final entry = '{"node":${stewardBox(d.withRevoked([_id]), rev: 'r2').toRaw().text},"at":1,"at":1}';
+      final box = stewardBox(StewardBoxData({...d.json, 'side': 'theirs'}), rev: 'r-theirs');
+      final fields = box.fields.set('noted', box.noted.set('conflicts', RawJson.trusted('[$entry]')).toRaw());
+      final theirs = BoxRecord.tryRead(fields, fields.toRaw())!;
+      final mine = base.replaceNode(stewardBox(StewardBoxData({...d.json, 'side': 'mine'}), rev: 'r-mine'));
+      final merged = mergePage(base, mine, base.replaceNode(theirs), CodecRegistry(), theirsTime: 5).page;
+      expect((merged.node('stw')! as BoxRecord).conflicts.single.node, theirs.toRaw());
+      file.writeAsStringSync(writePage(merged));
+      final r = await call('list_binder');
+      expect(r.isError, isTrue, reason: r.text);
+      expect((await call('steward_info')).text, contains(stewardVersionRefusedText));
     });
   }
 

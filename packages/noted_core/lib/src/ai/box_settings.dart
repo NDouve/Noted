@@ -178,7 +178,8 @@ final class DocCodeHit {
   bool get isRevoked => revoked.contains(code.id);
 
   /// Whether the code grants nothing: it is revoked, or a version recorded in
-  /// the box's conflicts has a field twice, so a revocation in it can't be seen.
+  /// the box's conflicts, at any depth, has a field twice, so a revocation in it
+  /// can't be seen.
   /// The second may pass, so what is told or kept of the code asks [isRevoked].
   bool get isRefused => isRevoked || box.hasRepeatingConflict;
 
@@ -188,8 +189,8 @@ final class DocCodeHit {
 }
 
 /// Whether [box] refuses the code [id], listed in its settings or not: a
-/// tombstone in the box or in a version recorded in its conflicts, or a recorded
-/// version with a field twice, whose tombstones can't be told.
+/// tombstone in the box or in a version recorded in its conflicts, or a version
+/// recorded at any depth with a field twice, whose tombstones can't be told.
 bool boxRefusesCode(BoxRecord box, String id, Object? Function(BoxRecord box) settingsOf) =>
     box.hasRepeatingConflict || revokedOver(settingsVersions(box, settingsOf)).contains(id);
 

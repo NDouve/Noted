@@ -32,3 +32,19 @@ String addPageField(File file, String field) {
 
 /// The `conflicts` of box [id] of [page], as written.
 String? rawRecordsOf(NotedPage page, String id) => (page.node(id)! as BoxRecord).noted['conflicts']?.text;
+
+/// [base] after a three-way merge in which both sides changed box [id]: the
+/// incoming one, whose `conflicts` are [field], is recorded in the other's.
+NotedPage mergedOverRecord(NotedPage base, String id, String field) {
+  final b = base.node(id)! as BoxRecord;
+  BoxRecord changed(String rev) => b.withContent(
+    data: RawJson.encode({...(b.data!.decode()! as Map).cast<String, Object?>(), 'side': rev}),
+    dataVersion: b.dataVersion,
+    snapshotText: b.snapshotText,
+    newRev: rev,
+  );
+  final theirs = withRawRecords(changed('r-theirs'), field);
+  final merged = mergePage(base, base.replaceNode(changed('r-mine')), base.replaceNode(theirs), CodecRegistry(), theirsTime: 5).page;
+  if ((merged.node(id)! as BoxRecord).conflicts.single.node != theirs.toRaw()) throw StateError('not recorded');
+  return merged;
+}

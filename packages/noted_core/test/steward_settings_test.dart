@@ -112,6 +112,17 @@ void main() {
       });
     }
 
+    test('inside another recorded version: blocked too; a readable one there blocks nothing', () {
+      String around(String entry) => '[{"node":${_recorded(_stewardBox(d, rev: 'r3'), '[$entry]').toRaw().text},"at":1}]';
+      EffectiveSteward of(String field) =>
+          effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([_recorded(_stewardBox(d), field)]))]);
+      final e = of(around('{"node":$revoking,"at":1,"at":1}'));
+      expect(e, isA<StewardBlocked>());
+      expect((e as StewardBlocked).reason, stewardVersionRefusedText);
+      expect(of(around('{"node":$revoking,"at":1}')), isA<StewardInBinder>());
+      expect(of(around('{"at":5,"variant":{"text":"only here"}}')), isA<StewardInBinder>());
+    });
+
     test('a conflict copy that holds it blocks too', () {
       final e = effectiveSteward(
         binder: _migrated(d),
