@@ -29,6 +29,29 @@ Widget planFocusRing(BuildContext context, Set<WidgetState> states, Widget? chil
   child: child,
 );
 
+/// Has [planFocusRing] around a control that isn't a button, while it has the
+/// keyboard.
+class _FocusRing extends StatefulWidget {
+  const _FocusRing({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_FocusRing> createState() => _FocusRingState();
+}
+
+class _FocusRingState extends State<_FocusRing> {
+  bool _hasFocus = false;
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onFocusChange: (hasFocus) => setState(() => _hasFocus = hasFocus),
+    child: planFocusRing(context, {if (_hasFocus) WidgetState.focused}, widget.child),
+  );
+}
+
 /// One line of the panel: what it is, and its control or its value. The control
 /// is under a label that has no room beside it.
 class PlanDetailRow extends StatelessWidget {
@@ -398,7 +421,7 @@ class PlanDetailChoice<T> extends StatelessWidget {
 }
 
 /// A choice of many, in a menu.
-class PlanDetailMenu<T> extends StatefulWidget {
+class PlanDetailMenu<T> extends StatelessWidget {
   const PlanDetailMenu({
     super.key,
     required this.label,
@@ -413,24 +436,13 @@ class PlanDetailMenu<T> extends StatefulWidget {
   final void Function(T value) onChosen;
 
   @override
-  State<PlanDetailMenu<T>> createState() => _PlanDetailMenuState<T>();
-}
-
-class _PlanDetailMenuState<T> extends State<PlanDetailMenu<T>> {
-  bool _hasFocus = false;
-
-  @override
   Widget build(BuildContext context) {
-    final PlanDetailMenu(:label, :value, :choices, :onChosen) = widget;
     final metrics = NotedMetrics.of(context), type = NotedTypography.of(context);
     return PlanDetailRow(
       label: label,
       child: Semantics(
         label: label,
-        child: Focus(
-          canRequestFocus: false,
-          skipTraversal: true,
-          onFocusChange: (hasFocus) => setState(() => _hasFocus = hasFocus),
+        child: _FocusRing(
           child: PopupMenuButton<T>(
             tooltip: '',
             initialValue: value,
@@ -452,12 +464,6 @@ class _PlanDetailMenuState<T> extends State<PlanDetailMenu<T>> {
                 border: Border.all(color: NotedColors.of(context).outlineControl),
                 borderRadius: metrics.borderMd,
               ),
-              foregroundDecoration: _hasFocus
-                  ? BoxDecoration(
-                      border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2),
-                      borderRadius: metrics.borderMd,
-                    )
-                  : null,
               child: Row(
                 children: [
                   Expanded(
@@ -488,14 +494,16 @@ class PlanDetailSwitch extends StatelessWidget {
       label: label,
       child: Align(
         alignment: AlignmentDirectional.centerStart,
-        child: Switch(
-          value: value,
-          onChanged: onChanged,
-          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          // The default for off is as faint as something that can't be used.
-          thumbColor: _whileOff(NotedColors.of(context).outlineControl),
-          trackOutlineColor: _whileOff(NotedColors.of(context).outlineControl),
-          trackColor: _whileOff(Theme.of(context).colorScheme.surface),
+        child: _FocusRing(
+          child: Switch(
+            value: value,
+            onChanged: onChanged,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            // The default for off is as faint as something that can't be used.
+            thumbColor: _whileOff(NotedColors.of(context).outlineControl),
+            trackOutlineColor: _whileOff(NotedColors.of(context).outlineControl),
+            trackColor: _whileOff(Theme.of(context).colorScheme.surface),
+          ),
         ),
       ),
     ),

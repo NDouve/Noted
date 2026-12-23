@@ -220,11 +220,15 @@ void main() {
         ('a layer', find.byKey(const ValueKey('plan-layer-plumbing-lock'))),
         ('Close', find.byKey(planDetailsCloseKey)),
         ('Decimals', menu.first),
+        for (final label in ['Show', 'Lock'])
+          (label, find.descendant(of: find.widgetWithText(PlanDetailSwitch, label), matching: find.byType(Switch))),
       ]) {
         expect(await leftSideOf(t, button), everyElement(isNot(nearColor(accent, 40))), reason: '$name, ${brightness.name}');
-        Focus.of(t.element(find.descendant(of: button, matching: find.byType(Text)).evaluate().isEmpty
-            ? find.descendant(of: button, matching: find.byType(Icon))
-            : find.descendant(of: button, matching: find.byType(Text)))).requestFocus();
+        final inside = [
+          for (final type in [Text, Icon, CustomPaint])
+            ...find.descendant(of: button, matching: find.byType(type)).evaluate(),
+        ];
+        Focus.of(inside.first).requestFocus();
         await t.pumpAndSettle();
         expect(await leftSideOf(t, button), everyElement(nearColor(accent, 40)), reason: '$name, ${brightness.name}');
         // The pointer on it fills it too.
