@@ -917,6 +917,42 @@ void main() {
       expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
     });
 
+    test('a version with a record finds its node whatever the order, and nothing is added a second time', () {
+      String f(String id) => '{"id":"$id","type":"text","x":0,"y":0,"width":5,"height":5,"text":"$id"}';
+      final v = box('v', 'same');
+      final kept = [records(v, '[$newer]').withId('R'), v.withId('S')];
+      final copies = [v.withId('X'), records(v, '[$newer]').withId('Y')];
+      for (final own in [kept, kept.reversed.toList()]) {
+        for (final (x, y) in [('X', 'Y'), ('Y', 'X')]) {
+          final original = pageOf([raw(f(x), x), raw(f(y), y), ...own]);
+          for (final c in [copies, copies.reversed.toList()]) {
+            final copy = pageOf(c);
+            final merged = readPage(writePage(merge(original, copy).page));
+            expect(merged.nodes, hasLength(4), reason: 'the original holds both versions already');
+            expect(verifyMerge(merged, original, copy), isNull);
+          }
+        }
+      }
+    });
+
+    test('a node taken first is given up for one that can use no other', () {
+      final v = box('v', 'same');
+      const third = '{"at":7,"variant":{}}';
+      final c1 = records(v, '[$newer,$other]').withId('c1');
+      final c2 = records(v, '[$third]').withId('c2');
+      final all = records(v, '[$newer,$other,$third]').withId('n1');
+      final two = records(v, '[$newer,$other]').withId('n2');
+      for (final nodes in [[all, two], [two, all]]) {
+        for (final c in [[c1, c2], [c2, c1]]) {
+          expect(verifyMerge(pageOf([a, ...nodes]), pageOf([a]), pageOf(c)), isNull);
+          expect(consumedCopyHeld(pageOf([a, ...nodes]), pageOf(c), topOfChain: false), isNull);
+        }
+      }
+      // One node still stands for one box only.
+      expect(verifyMerge(pageOf([a, all]), pageOf([a]), pageOf([c1, c2])), isNotNull);
+      expect(consumedCopyHeld(pageOf([a, all]), pageOf([c1, c2]), topOfChain: false), isNotNull);
+    });
+
     test('a box the original already holds without the record is not dropped from the merge as held', () {
       const f = '{"id":"x","type":"text","x":0,"y":0,"width":5,"height":5,"text":"A"}';
       final x = records(box('x', 'v'), '[$newer]');
