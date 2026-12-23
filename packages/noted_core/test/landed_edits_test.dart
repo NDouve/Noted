@@ -70,6 +70,48 @@ void main() {
   final a1 = edit(a, 'mine');
   final mineA = pageOf([a1, b, c]);
 
+  group('recordLostEdits: a recorded version this build can not read', () {
+    const newer = '{"at":5,"variant":{"text":"only here"}}';
+    BoxRecord records(BoxRecord x) {
+      final fields = x.fields.set('noted', x.noted.set('conflicts', RawJson.trusted('[$newer]')).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    bool lost(NotedPage base, NotedPage mine, NotedPage landed, NotedPage now) =>
+        recordLostEdits(base, mine, landed, now, at: 500).recordsLost;
+
+    test('one of mine that the file read back lost is reported; one it holds is not', () {
+      final mine = pageOf([records(a1), b, c]);
+      expect(lost(base, mine, mine, base), isTrue);
+      expect(lost(base, mine, mine, pageOf([a1, b, c])), isTrue);
+      expect(lost(base, mine, mine, mine), isFalse);
+      // The base had it: another writer settled it.
+      expect(lost(pageOf([records(a), b, c]), mine, mine, pageOf([a1, b, c])), isFalse);
+    });
+
+    test('one of the file is never dropped by recording the landed version unnoticed', () {
+      final now = pageOf([records(edit(a, 'theirs')), b, c]);
+      expect(lost(base, mineA, mineA, now), isTrue);
+    });
+
+    test('a deletion that carries a node is not held by a plain deletion', () {
+      BoxRecord field(BoxRecord x, String f) {
+        final fields = x.fields.set('noted', x.noted.set('conflicts', RawJson.trusted(f)).toRaw());
+        return BoxRecord.tryRead(fields, fields.toRaw())!;
+      }
+
+      final mine = pageOf([field(a1, '[{"deleted":true,"node":${edit(a, 'B').toRaw().text},"at":5}]'), b, c]);
+      final now = pageOf([field(a1, '[{"deleted":true,"at":5}]'), b, c]);
+      expect(lost(base, mine, mine, now), isTrue);
+      expect(lost(base, mine, mine, mine), isFalse);
+    });
+
+    test('nothing unreadable: nothing is reported', () {
+      expect(lost(base, mineA, mineA, base), isFalse);
+      expect(lost(base, mineA, mineA, mineA), isFalse);
+    });
+  });
+
   group('recordLostEdits: boxes', () {
     test('content put back as it was is recorded, the other version displayed', () {
       final r = fix(base, mineA, mineA, base);
@@ -108,6 +150,35 @@ void main() {
       final r = fix(base, mine, mine, now);
       expect(identical(r, now), isFalse);
       final x = boxOf(r, 'a');
+      expect(x.data!.decode(), 'theirs');
+      expect(x.conflicts.single.node!.text, mine.node('a')!.toRaw().text);
+    });
+
+    // Run-diff-2 R-6 and area-3 R-1: neither a box based on its own revision
+    // nor two boxes based on each other is an ancestry.
+    BoxRecord based(String rev, String baseRev, String data) =>
+        BoxRecord.create(
+          id: 'a',
+          typeId: 'test.plain',
+          dataVersion: 1,
+          bounds: const Bounds(0, 0, 100, 50),
+          data: RawJson.encode(data),
+          snapshotText: 'snap:$data',
+          rev: baseRev,
+        ).withContent(data: RawJson.encode(data), dataVersion: 1, snapshotText: 'snap:$data', newRev: rev);
+
+    test('a box whose base revision is its own is not derived from the landed one: it is recorded', () {
+      final mine = pageOf([based('r1', 'r0', 'mine'), b, c]);
+      final now = pageOf([based('r1', 'r1', 'theirs'), b, c]);
+      final x = boxOf(fix(base, mine, mine, now), 'a');
+      expect(x.data!.decode(), 'theirs');
+      expect(x.conflicts.single.node!.text, mine.node('a')!.toRaw().text);
+    });
+
+    test('a box and the landed one that name each other as base: the landed one is recorded', () {
+      final mine = pageOf([based('r1', 'r2', 'mine'), b, c]);
+      final now = pageOf([based('r2', 'r1', 'theirs'), b, c]);
+      final x = boxOf(fix(base, mine, mine, now), 'a');
       expect(x.data!.decode(), 'theirs');
       expect(x.conflicts.single.node!.text, mine.node('a')!.toRaw().text);
     });

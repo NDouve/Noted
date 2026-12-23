@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
 
@@ -846,6 +847,26 @@ void main() {
       expect(original.readAsStringSync(), writePage(renamed));
       expect(store.pathFor('p1'), copy.path);
       expect(dir.listSync().where((f) => f.path.endsWith('.tmp')), isEmpty);
+    });
+
+    test('a file with a byte order mark is read exactly, replaced with one mark, and deleted', () async {
+      final page = NotedPage.create(PageMeta.create(id: 'p1', title: 'One', order: 0));
+      final f = File('${dir.path}${Platform.pathSeparator}p1.canvas')..writeAsStringSync('\uFEFF${writePage(page)}');
+      final store = PageStore(dir);
+      for (final (i, save) in [
+        (NotedPage p, String t) => store.saveIfUnchanged(p, t),
+        (NotedPage p, String t) => store.publishAtIfUnchanged(f.path, p, t),
+      ].indexed) {
+        final text = await store.readText('p1');
+        expect(text, startsWith('\uFEFF{'));
+        final next = page.withMeta(page.meta.withTitle('Edit $i'));
+        expect((await save(next, text)).replaced, isTrue);
+        expect(f.readAsBytesSync(), [0xEF, 0xBB, 0xBF, ...utf8.encode(writePage(next))]);
+        // The text without the mark is not this file.
+        expect((await save(page, writePage(next))).replaced, isFalse);
+      }
+      expect((await store.scan()).single, isA<ReadablePage>());
+      expect((await store.deleteIfUnchanged('p1', await store.readText('p1'))).deleted, isTrue);
     });
 
     test('saveIfUnchanged still points the store at the file it wrote', () async {

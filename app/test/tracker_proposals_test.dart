@@ -19,6 +19,7 @@ import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/binder_seams.dart';
+import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
 import 'support/trouble_world.dart' show FailStore, until;
 
@@ -1445,6 +1446,28 @@ void main() {
       expect(savedBinder().trackerProposals, isEmpty);
       expect(tempsIn(binderPath), isEmpty);
     });
+
+    for (final (marks, ok) in [(1, true), (2, false)]) {
+      test('N-2: the closed page has $marks byte order mark(s) when the level is read again: ${ok ? 'filed' : 'refused'}', () async {
+        final code = await nb.connectBinderSteward(binderPath, 'Mine');
+        expect((await tool(code, 'steward_info')).ok, isTrue);
+        final (page, box) = await trackerBox(code);
+        // Another page is open, so the box is read from its file.
+        await nb.open(await nb.createPage(binderPath: binderPath));
+        await nb.flush();
+        final hold = seams.holdNext();
+        final job = propose(code, page, box, [_idea]);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        for (var n = 0; n < marks; n++) {
+          addByteOrderMark(File('$binderPath/$page.canvas'));
+        }
+        hold.complete();
+        final r = await job;
+        expect(r.ok, ok, reason: '$r');
+        expect(savedBinder().trackerProposals, hasLength(ok ? 1 : 0));
+        expect(tempsIn(binderPath), isEmpty);
+      });
+    }
 
     test('N-2: a level lowered on the box while the filing waits refuses it', () async {
       final code = await connected();

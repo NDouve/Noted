@@ -13,7 +13,9 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/settings_panel.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
+import 'support/raw_fields.dart';
 import 'support/real_io.dart';
 
 // The steward in Binder settings, review round of run 2026-12-08-02 task 4:
@@ -484,6 +486,131 @@ void main() {
       await nb.stewardView(binderPath);
       await settleNotebooks(notebooks: [nb]);
       expect((disk(home).node(box)! as BoxRecord).toRaw().text, before);
+    });
+  });
+
+  group('a recorded version of the steward box with a field twice', () {
+    // [box] of [page] with a version recorded that revokes [code]; the entry
+    // has a field twice, so it is refused.
+    NotedPage refusedVersion(NotedPage page, String box, String code) {
+      final b = page.node(box)! as BoxRecord;
+      final d = StewardBoxData.decode(b.data!.decode()).withRevoked([code]);
+      final other = b.withContent(data: RawJson.encode(d.json), dataVersion: stewardBoxVersion, snapshotText: '', newRev: 'r2');
+      return page.replaceNode(withRawRecords(b, '[{"node":${other.toRaw().text},"at":1,"at":1}]'));
+    }
+
+    // Closed, then written, as sync would leave it.
+    Future<void> leave() async {
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+    }
+
+    test('a code of the box, and one in the binder file, are refused', () async {
+      final (box, token) = await olderBox();
+      final id = parseAiToken(token)!.id;
+      await leave();
+      final plain = disk(home);
+      expect((await tool(token, 'steward_info')).ok, isTrue, reason: 'the control');
+      pageFile(home).writeAsStringSync(writePage(refusedVersion(plain, box, id)));
+      expect((await tool(token, 'list_binder')).ok, isFalse, reason: 'in the box');
+      pageFile(home).writeAsStringSync(writePage(plain));
+      await nb.reopenForTest(binderPath);
+      expect(await nb.migrateSteward(binderPath), isNull);
+      expect(savedBinder().hasStewardMember, isTrue);
+      expect((await tool(token, 'steward_info')).ok, isTrue, reason: 'the control');
+      pageFile(home).writeAsStringSync(writePage(refusedVersion(plain, box, id)));
+      expect((await tool(token, 'list_binder')).ok, isFalse, reason: 'in the binder file');
+    });
+
+    // Verification 2026-12-23, R-1.
+    test('one that a three-way merge put inside another version: refused', () async {
+      final (box, token) = await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      await leave();
+      expect((await tool(token, 'list_binder')).ok, isTrue, reason: 'the control');
+      final plain = disk(home);
+      final field = (refusedVersion(plain, box, parseAiToken(token)!.id).node(box)! as BoxRecord).noted['conflicts']!.text;
+      pageFile(home).writeAsStringSync(writePage(mergedOverRecord(plain, box, field)));
+      expect((await tool(token, 'list_binder')).ok, isFalse);
+    });
+
+    test('the box is not migrated: its member would lack the tombstone', () async {
+      final (box, token) = await olderBox();
+      final before = binderFile().readAsStringSync();
+      expect(savedBinder().hasStewardMember, isFalse);
+      await leave();
+      // Whatever migrated on its own is undone.
+      binderFile().writeAsStringSync(before);
+      pageFile(home).writeAsStringSync(writePage(refusedVersion(disk(home), box, parseAiToken(token)!.id)));
+      await nb.reopenForTest(binderPath);
+      expect(await nb.migrateSteward(binderPath), stewardVersionRefusedText);
+      expect(savedBinder().hasStewardMember, isFalse);
+    });
+
+    test('the box is not retired by a page delete, and the code stays refused', () async {
+      final (box, token) = await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      await leave();
+      pageFile(home).writeAsStringSync(writePage(refusedVersion(disk(home), box, parseAiToken(token)!.id)));
+      await expectLater(
+        nb.delete(home),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', stewardRemoveRefusedText)),
+      );
+      expect(savedBinder().steward!.migratedFrom!.retired, isFalse);
+      expect(pageFile(home).existsSync(), isTrue);
+      expect((await tool(token, 'list_binder')).ok, isFalse);
+    });
+
+    for (final migrated in [true, false]) {
+      test('one that reaches the open page while a write waits refuses it (settings in the ${migrated ? 'binder file' : 'box'})', () async {
+        final (box, token) = await olderBox();
+        if (migrated) await nb.prepareStewardSettings(binderPath);
+        expect((await tool(token, 'steward_info')).ok, isTrue, reason: 'the control');
+        final files = Directory(binderPath).listSync().length;
+        var ran = false;
+        nb.syncHook = (point, path) async {
+          if (point != 'new-before-publish' || ran) return;
+          ran = true;
+          nb.current!.applyExternal(refusedVersion(nb.current!.page, box, parseAiToken(token)!.id), save: false);
+        };
+        final r = await tool(token, 'create_page', {'title': 'Fresh'});
+        nb.syncHook = null;
+        expect(ran, isTrue);
+        expect(r.ok, isFalse, reason: '$r');
+        expect(Directory(binderPath).listSync().length, files);
+      });
+    }
+  });
+
+  group('two byte order marks: not a page to any reader', () {
+    test('on the steward\'s page: blocked; one mark reads', () async {
+      final (_, token) = await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+      addByteOrderMark(pageFile(home));
+      expect((await tool(token, 'steward_info')).ok, isTrue, reason: 'one mark');
+      addByteOrderMark(pageFile(home));
+      expect((await tool(token, 'list_binder')).ok, isFalse);
+    });
+
+    test('on the kept inbox\'s page: the other inbox is not deleted', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'add_inbox_entry', {'text': 'First', 'type': 'finding'})).ok, isTrue);
+      final kept = boxOf(stewardInboxTypeId)!;
+      final away = await nb.createPage(binderPath: binderPath);
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+      final other = rawBox(stewardInboxTypeId, stewardInboxVersion, oneEntry('Other').json);
+      writeInto(away, [other]);
+      await nb.reopenForTest(binderPath);
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.endsWith('$away.canvas')) return;
+        addByteOrderMark(pageFile(home));
+        addByteOrderMark(pageFile(home));
+      };
+      await expectLater(nb.keepStewardInbox(binderPath, home, kept), throwsA(isA<NotebookException>()));
+      expect(disk(away).node(other.id), isA<BoxRecord>());
     });
   });
 

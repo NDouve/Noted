@@ -44,6 +44,27 @@ PageMeta mergeMeta(PageMeta base, PageMeta mine, PageMeta theirs) {
 RawObject mergeTop(RawObject base, RawObject mine, RawObject theirs) =>
     mergeFields(base, mine, theirs, skip: const {'nodes', 'noted'});
 
+/// Whether [entry] of a box's `conflicts` reads on this build as exactly one
+/// thing the dialog shows: a plain deletion, or another version as a node
+/// object. Any other entry is unreadable and is only ever kept as written.
+bool conflictEntryReadable(RawJson entry) {
+  final c = BoxConflict.tryRead(entry);
+  if (c == null) return false;
+  final node = c.node;
+  return c.deleted ? node == null : node != null && node.isObject;
+}
+
+/// Whether [a] and [b] each name the other as the revision they were edited
+/// from. Neither can be the other's ancestor then, so it proves nothing.
+bool reciprocalBases(BoxRecord a, BoxRecord b) =>
+    a.rev != null && b.rev != null && a.ancestorRev == b.rev && b.ancestorRev == a.rev;
+
+/// Whether [child] was edited directly from [parent], by their revisions.
+/// Never for a box based on its own revision ([BoxRecord.ancestorRev]), nor for
+/// two that name each other ([reciprocalBases]).
+bool directlyDescends(BoxRecord child, BoxRecord parent) =>
+    parent.rev != null && child.ancestorRev == parent.rev && !reciprocalBases(child, parent);
+
 /// The sealed keep rule (task 6), for two versions of one box of which
 /// either is sealed: the version to keep is the one whose `rev` is its seal's
 /// ([BoxRecord.isCertifiedSeal]), [mine] if both or neither are. The other

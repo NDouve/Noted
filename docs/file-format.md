@@ -32,8 +32,9 @@ Source: `packages/noted_core` (`model/page.dart`, `format/page_format.dart`,
 
 ## 1. Principles
 
-- Page and binder files are UTF-8 JSON; attachment files are raw bytes. A leading byte order mark is accepted when
-  reading and never written. Line endings written are `\n`; readers must
+- Page and binder files are UTF-8 JSON; attachment files are raw bytes. One leading byte order mark is accepted
+  when reading. New files are written without one; a page file that starts with one keeps
+  it when it is saved. Line endings written are `\n`; readers must
   accept `\r\n` as ordinary JSON whitespace (a sync client or editor may
   have changed them).
 - In the structures the core owns (the page's top level, nodes, the page
@@ -70,8 +71,8 @@ Layout as written: two-space indent, one top-level key per line, each node
 on its own line (four-space indent), the `noted` header on one line. Nodes
 that Noted writes are one line; nodes it keeps verbatim keep the layout they
 were read with. Top-level keys keep their order; a missing `nodes` is added
-first and a missing `noted` last. If a top-level `nodes` or `noted` key is
-repeated in a file, only the first is written back.
+first and a missing `noted` last. A page file with a field twice is not
+valid (section 8).
 
 ```json
 {
@@ -622,6 +623,13 @@ if either side has it.
   `pageId` and neither is a conflict copy of the other, one is used and the
   other is reported as a duplicate and not used; which one is reported is
   not defined.
+- **A field twice.** A page file is unreadable, and never overwritten, when
+  its top level or its header holds any field twice, or a node or its `noted`
+  object holds a field of this document twice. Names are compared decoded:
+  `"n\u006fdes"` is `nodes`. `data` is not looked into. The pages under such a
+  page are Guarded for AI, and the strictest of its readable headers still
+  sets their box types. In a `conflicts` entry or its recorded node, a field
+  twice makes only that entry unreadable: it is kept as written.
 - **Unknown fields are kept.** At the top level, in the page header, in each
   node, in a box's `noted` object, and in the binder file, unknown fields
   keep their position and original text. Inside the `data` of a box the app

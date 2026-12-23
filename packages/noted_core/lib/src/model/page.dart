@@ -207,6 +207,13 @@ final class BoxRecord extends CanvasNode {
     }
   }
 
+  /// Whether an entry of the `conflicts` field, or of a recorded version's own
+  /// `conflicts` at any depth, can't be read because a field is there twice
+  /// ([BoxConflict.repeatsField]), or because it is nested deeper than the
+  /// reader goes. A merge records the other version whole, so an entry that
+  /// version carried is then one level deeper.
+  bool get hasRepeatingConflict => BoxConflict._anyRepeats(noted['conflicts']);
+
   /// Whether the box carries any recorded `conflicts` field, readable or not
   /// (a newer format's entry too). Such a box is never removed automatically.
   bool get hasRecordedConflicts => noted.containsKey('conflicts');
@@ -525,11 +532,15 @@ final class BoxConflict {
   factory BoxConflict.deleted({required int at}) =>
       BoxConflict._(RawJson.trusted('{"deleted":true,"at":$at}'), null, true, at, null);
 
-  /// Reads one entry of a `conflicts` array, or returns null if malformed.
+  /// Reads one entry of a `conflicts` array, or returns null if malformed or
+  /// ambiguous: a field of the entry, or a structural one of its recorded node
+  /// ([repeatsStructuralField]), is there twice. Such an entry is kept as
+  /// written, like one of a newer format, and never becomes a page node.
   static BoxConflict? tryRead(RawJson raw) {
     if (!raw.isObject) return null;
     try {
       final o = RawObject.parse(raw.text);
+      if (_entryRepeats(o)) return null;
       final node = o['node'];
       final deleted = o['deleted']?.text == 'true';
       if (node == null && !deleted) return null;
@@ -537,6 +548,39 @@ final class BoxConflict {
     } on FormatException {
       return null;
     }
+  }
+
+  /// Whether [tryRead] refuses the entry [raw] because a field is there twice,
+  /// not because it is malformed or of a newer format.
+  static bool repeatsField(RawJson raw) {
+    if (!raw.isObject) return false;
+    try {
+      return _entryRepeats(RawObject.parse(raw.text));
+    } on FormatException {
+      return false;
+    }
+  }
+
+  /// Whether [repeatsField] holds for an entry of [conflicts] or, at any
+  /// depth, of the `conflicts` of a node recorded there. Box data is never
+  /// looked into.
+  static bool _anyRepeats(RawJson? conflicts) {
+    if (conflicts == null || !conflicts.isArray) return false;
+    try {
+      return JsonSpanReader.readArray(conflicts.text)
+          .any((e) => repeatsField(e) || _anyRepeats(_member(_member(_member(e, 'node'), 'noted'), 'conflicts')));
+    } on FormatException catch (e) {
+      return e.message == JsonSpanReader.tooDeep;
+    }
+  }
+
+  static RawJson? _member(RawJson? o, String name) =>
+      o != null && o.isObject ? RawObject.parse(o.text)[name] : null;
+
+  static bool _entryRepeats(RawObject entry) {
+    if (_repeats(entry, _entryNames)) return true;
+    final node = entry['node'];
+    return node != null && node.isObject && repeatsStructuralField(RawObject.parse(node.text), null);
   }
 
   /// The entry exactly as stored.
@@ -619,6 +663,41 @@ String? sealRefusal(BoxRecord box) => box.isSealed ? sealedBoxText : null;
 /// level beyond Read. Every code and level lookup, in the app and in the MCP
 /// server, reads settings through this.
 Object? grantingSettings(BoxRecord box, Object? settings) => box.isSealed ? null : settings;
+
+// The names Noted reads of a node, of its `noted` object and of a recorded
+// conflict, by bit.
+const _nodeNames = {
+  'id': 1, 'type': 1 << 1, 'x': 1 << 2, 'y': 1 << 3, 'width': 1 << 4, 'height': 1 << 5, 'text': 1 << 6, //
+  'noted': 1 << 7, 'color': 1 << 8,
+};
+const _notedNames = {
+  'type': 1, 'v': 1 << 1, 'rev': 1 << 2, 'baseRev': 1 << 3, 'data': 1 << 4, 'device': 1 << 5, 'at': 1 << 6, //
+  'fixedHeight': 1 << 7, 'conflicts': 1 << 8, 'landed': 1 << 9, 'layout': 1 << 10, 'label': 1 << 11, //
+  'seal': 1 << 12, 'encrypted': 1 << 13, 'cipher': 1 << 14,
+};
+const _entryNames = {'node': 1, 'deleted': 1 << 1, 'at': 1 << 2, 'device': 1 << 3};
+
+bool _repeats(RawObject o, Map<String, int> names) {
+  var seen = 0;
+  for (final (k, _) in o.entries) {
+    final bit = names[k];
+    if (bit == null) continue;
+    if (seen & bit != 0) return true;
+    seen |= bit;
+  }
+  return false;
+}
+
+/// Whether a field Noted reads is twice in the node [fields] or in its `noted`
+/// object ([noted] when it was read already), whatever kind of node it is.
+/// Names Noted gives no meaning may repeat; the module's `data` is not looked
+/// into.
+bool repeatsStructuralField(RawObject fields, RawObject? noted) {
+  if (_repeats(fields, _nodeNames)) return true;
+  final raw = noted == null ? fields['noted'] : null;
+  final own = noted ?? (raw != null && raw.isObject ? RawObject.parse(raw.text) : null);
+  return own != null && _repeats(own, _notedNames);
+}
 
 /// Reads one node of a page: a [BoxRecord] if it is a well-formed Noted box,
 /// otherwise a [ForeignNode].

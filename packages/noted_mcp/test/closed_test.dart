@@ -410,6 +410,26 @@ void main() {
   });
 
   group('closed writes', () {
+    // Area-2 2026-12-21, R-4.
+    for (final (what, field) in [
+      ('nodes', '"nodes":[]'),
+      ('nodes, escaped', r'"n\u006fdes":[]'),
+      ('a second, newer header', '"noted":{"format":99,"pageId":"p"}'),
+    ]) {
+      test('a page file with a field twice ($what) takes no write and stays as it is', () async {
+        writeStore(data, [writer()], allowClosed());
+        final path = aiOpenPath();
+        final text = File(path).readAsStringSync().trimRight();
+        final twice = '${text.substring(0, text.length - 1)},$field}';
+        File(path).writeAsStringSync(twice);
+        for (final mode in ['append', 'replace']) {
+          final out = await toolbox().writeBox(boxId: 'aiA', code: token(idWriter), mode: mode, content: 'lost');
+          expect(out.isError, isTrue, reason: mode);
+          await expectNothingChanged(path, twice);
+        }
+      });
+    }
+
     test('append goes into the page file: only the box changes, rev and baseRev move, the log records it', () async {
       writeStore(data, [writer()], allowClosed());
       final path = aiOpenPath();
@@ -464,6 +484,28 @@ void main() {
       final big = await toolbox().writeBox(boxId: 'aiB', code: token(idWriter), mode: 'append', content: 'y' * 2000);
       expect(big.isError, isFalse, reason: big.text);
       expect(big.text, contains('rollover_due'));
+    });
+
+    // Discovery 2026-12-22, R-9: readPage takes one mark, as in the app.
+    test('a page with two byte order marks: not read, not served, not written, there from the start or put there under the hold', () async {
+      writeStore(data, [writer(box: 'aiB')], allowClosed('append', 'aiB'));
+      final path = aiOpenPath();
+      final plain = File(path).readAsBytesSync();
+      const mark = [0xEF, 0xBB, 0xBF];
+      final two = [...mark, ...mark, ...plain];
+      expect(NotedLibrary.pageIdOf([...mark, ...plain]), Ids.aiOpen);
+      expect(NotedLibrary.pageIdOf(two), isNull);
+
+      // Under the hold: read by the write itself, after the library allowed it.
+      final late = await toolbox(beforeRead: (_) async => File(path).writeAsBytesSync(two))
+          .writeBox(boxId: 'aiB', code: token(idWriter), mode: 'append', content: 'more');
+      expect(late.isError, isTrue);
+      expect(File(path).readAsBytesSync(), two);
+
+      expect((await NotedLibrary.load(data)).page(Ids.aiOpen), isNull);
+      final out = await toolbox().writeBox(boxId: 'aiB', code: token(idWriter), mode: 'append', content: 'more');
+      expect(out.isError, isTrue);
+      expect(File(path).readAsBytesSync(), two);
     });
 
     test('the owner and the box\'s other pages are kept; a page with a BOM keeps it', () async {

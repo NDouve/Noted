@@ -10,7 +10,7 @@ import '../ai/box_settings.dart';
 import '../format/flow/flow_steward.dart' show stewardLevelRefusal, stewardLevelsFor;
 import '../format/note_markdown.dart' show noteToMarkdown;
 import '../format/note_snapshot.dart' show noteSnapshotText;
-import '../format/page_format.dart' show readPage;
+import '../format/page_format.dart' show decodePageBytes, readPage;
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/box_seal.dart';
@@ -405,9 +405,7 @@ bool archiveHoldsBytes(
   required String rollover,
 }) {
   try {
-    var text = utf8.decode(bytes);
-    if (text.startsWith('﻿')) text = text.substring(1);
-    final page = readPage(text);
+    final page = readPage(decodePageBytes(bytes));
     return page.id == pageId && archiveHolds(page, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover);
   } on Object {
     return false;

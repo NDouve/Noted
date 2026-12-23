@@ -9,6 +9,7 @@ import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/ids.dart';
 import '../model/page.dart';
+import 'merge_rules.dart';
 
 /// Whether [a] and [b] share a rectangle of positive area. Edges that only
 /// touch don't overlap.
@@ -203,12 +204,7 @@ bool conflictsAllReadable(BoxRecord box) {
   if (raw == null) return true;
   if (!raw.isArray) return false;
   try {
-    return JsonSpanReader.readArray(raw.text).every((item) {
-      final c = BoxConflict.tryRead(item);
-      if (c == null) return false;
-      final node = c.node;
-      return c.deleted ? node == null : node != null && node.isObject;
-    });
+    return JsonSpanReader.readArray(raw.text).every(conflictEntryReadable);
   } on FormatException {
     return false;
   }

@@ -51,6 +51,12 @@ final class StewardView {
 const String stewardRetireRefusedText =
     "The steward box can't be checked right now.";
 
+/// What a delete or move of the steward box says when a recorded version of it
+/// is refused: trying again changes nothing until that version is repaired.
+const String stewardRemoveRefusedText =
+    "The steward box holds a version that can't be read, so it can't be removed or moved. "
+    'If you deleted it on the page, undo that so the page can be saved.';
+
 /// The text a migrated steward box shows on its page.
 const String stewardMovedBoxText = 'Moved to Binder settings';
 
@@ -214,9 +220,9 @@ extension NotebookSteward on Notebook {
       if (!name.endsWith('.canvas')) continue;
       final m = _stewardIdInName.firstMatch(name);
       switch (await _stewardPageRead(() => _read(e.path))) {
-        case StoredBytes(:final text):
+        case final StoredBytes r:
           try {
-            final page = readPage(text);
+            final page = readPage(r.pageText);
             final chain = [page.meta, ..._metaChain(page.id).skip(1)];
             out.add(
               StewardPageFile.read(
@@ -864,6 +870,10 @@ extension NotebookSteward on Notebook {
       }
       if (mine.any((b) => b.box.isConflicted)) {
         why = 'The steward box has a conflict. Choose a version first.';
+        break;
+      }
+      if (mine.any((b) => b.versionRefused)) {
+        why = stewardVersionRefusedText;
         break;
       }
       if (mine.any((b) => b.box.dataVersion > stewardBoxVersion)) {
@@ -1556,6 +1566,10 @@ extension NotebookSteward on Notebook {
     if (inputs.files.any((f) => !f.readable && pages.any(f.mayHold))) {
       throw const NotebookException(stewardRetireRefusedText);
     }
+    // A version that can't be read may hold a tombstone the retire would lose.
+    if (found.any((x) => x.versionRefused)) {
+      throw const NotebookException(stewardRemoveRefusedText);
+    }
     final versions = <StewardBoxData>[
       for (final x in found)
         if (x.typeAllowed) ...stewardBoxVersionsOf(x.box).versions,
@@ -1587,8 +1601,9 @@ extension NotebookSteward on Notebook {
     }
   }
 
-  // The save seam of a box delete on the canvas: the open page's file holds the
-  // migrated box and [toSave] doesn't. Runs inside the save chain.
+  // Before [toSave] is written over [knownText], from a save, a replay or a
+  // merge: the page's file holds the migrated box and [toSave] doesn't. On the
+  // save chain unless the caller already runs there.
   Future<void> _stewardBeforeSave(
     String loc,
     NotedPage toSave,
@@ -1613,8 +1628,25 @@ extension NotebookSteward on Notebook {
       loc,
       [toSave.id],
       onlyBox: from.box,
-      nowOnChain: true,
+      nowOnChain: _chain.insideJob,
     );
+  }
+
+  // [_stewardBeforeSave] for a replay of the page called [label]: a refusal
+  // keeps the entry, tried again later.
+  Future<void> _stewardBeforeReplay(String loc, NotedPage toSave, String? knownText, String label) async {
+    try {
+      await _stewardBeforeSave(loc, toSave, knownText);
+    } on NotebookException catch (e) {
+      if (!_disposed) _backoff.schedule();
+      throw _ReplayFailure(
+        e.message == stewardRemoveRefusedText
+            ? "the changes to $label are kept in recovery because the page's steward box holds a version that can't be read"
+            : "the saved page of $label can't be checked just now",
+        detail: e.message,
+        transient: true,
+      );
+    }
   }
 
   // The inbox ---------------------------------------------------------------------
@@ -2006,7 +2038,7 @@ extension NotebookSteward on Notebook {
       try {
         final r = _readSync(destPath);
         if (r is! StoredBytes) return false;
-        return holdsIn(readPage(r.text), source);
+        return holdsIn(readPage(r.pageText), source);
       } on Object {
         return false;
       }

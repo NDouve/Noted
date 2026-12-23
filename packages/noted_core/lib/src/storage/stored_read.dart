@@ -8,6 +8,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../format/page_format.dart' show decodePageBytes;
 import 'coordination.dart';
 import 'dataless.dart';
 
@@ -32,9 +33,16 @@ final class StoredBytes extends StoredRead {
   /// The bytes as strict UTF-8. Throws the [FileSystemException] that
   /// `File.readAsString` throws for bytes that aren't, never a
   /// [FormatException], so a handler written for `readAsString` stays right.
-  String get text {
+  String get text => _decode(utf8.decode);
+
+  /// As [text], but a page file's exact text, its byte order mark included
+  /// ([decodePageBytes]): the text to compare with the file and to pass to a
+  /// checked replace or delete.
+  String get pageText => _decode(decodePageBytes);
+
+  String _decode(String Function(List<int>) decode) {
     try {
-      return utf8.decode(bytes);
+      return decode(bytes);
     } on FormatException {
       throw FileSystemException("Failed to decode data using encoding 'utf-8'", path);
     }

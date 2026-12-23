@@ -51,9 +51,14 @@ final class ConflictCopyPage extends PageEntry {
 
 /// A file that couldn't be read. The store never overwrites it.
 final class UnreadablePage extends PageEntry {
-  const UnreadablePage(super.path, this.reason);
+  const UnreadablePage(super.path, this.reason, {this.refused});
 
   final String reason;
+
+  /// The headers of a page refused for a field that is there twice
+  /// ([DuplicatePageFieldException.headers], maybe none); null for a file that
+  /// can't be read for another reason. The pages under it are held by them.
+  final List<PageMeta>? refused;
 }
 
 /// Page files in one local folder, one `<pageId>.canvas` file per page.
@@ -184,7 +189,7 @@ class PageStore {
           continue;
         }
         if (r is StoredFailed) throw r.error;
-        final page = readPage((r as StoredBytes).text);
+        final page = readPage((r as StoredBytes).pageText);
         read[_name(f.path)] = (f.path, page);
         if (stamps) {
           afterFileRead?.call(f.path);
@@ -193,7 +198,7 @@ class PageStore {
           if (before != null && before == after && rawFileInfo(f.path)?.isLink == false) stamped[f.path] = before;
         }
       } on PageFormatException catch (e) {
-        entries.add(UnreadablePage(f.path, e.message));
+        entries.add(UnreadablePage(f.path, e.message, refused: e is DuplicatePageFieldException ? e.headers : null));
       } on FileSystemException catch (e) {
         entries.add(UnreadablePage(f.path, e.message));
       }
@@ -345,7 +350,7 @@ class PageStore {
           case StoredNotDownloaded():
             doubt = OriginalUncertain(other.path, FileSystemException('not downloaded', other.path));
           case StoredBytes():
-            if (readPage(r.text).id != copy.id) continue;
+            if (readPage(r.pageText).id != copy.id) continue;
         }
       } on PageFormatException catch (e) {
         doubt = OriginalUncertain(other.path, e);
@@ -413,15 +418,16 @@ class PageStore {
     return page;
   }
 
-  /// The text of the page's file, as stored.
+  /// The exact text of the page's file, a byte order mark included
+  /// ([decodePageBytes]).
   ///
   /// Throws [StorageBusy] (`dataless`), reading nothing, when the file is not
   /// downloaded.
   Future<String> readText(String pageId) async {
     final path = _pathFor(pageId);
     switch (await readStored(path)) {
-      case StoredBytes(:final text):
-        return text;
+      case StoredBytes(:final pageText):
+        return pageText;
       case StoredNotDownloaded():
         throw StorageBusy(StorageBusyReason.dataless, [path]);
       case StoredMissing():
@@ -509,7 +515,8 @@ class PageStore {
     return true;
   }
 
-  /// Writes [page] over the page's file only if the file still holds exactly
+  /// Writes [page] over the page's file ([pageFileText]: a byte order mark in
+  /// [expectedText] is kept) only if the file still holds exactly
   /// [expectedText] (null: no file expected) at the moment of replacing; see
   /// [replaceIfUnchanged]. On [ReplaceOutcome.changed] and the `Kept` outcomes
   /// the file on disk is not what the caller merged against: reread, merge
@@ -626,7 +633,7 @@ class PageStore {
     final tmp = File('$path.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
     FileStamp? stamp;
     try {
-      final written = writePage(page);
+      final written = pageFileText(page, expectedText);
       await tmp.writeAsString(written, flush: true);
       final expected = expectedText == null ? null : utf8.encode(expectedText);
       final result = await replaceIfUnchanged(

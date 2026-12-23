@@ -74,7 +74,7 @@ Future<void> openExistingFile(Notebook nb, String raw) async {
   String? pageId;
   if (!isBinderFile) {
     try {
-      pageId = readPage(await File(path).readAsString()).id;
+      pageId = readPage(decodePageBytes(await File(path).readAsBytes())).id;
     } on PageFormatException catch (e) {
       throw NotebookException("Noted can't read that page: ${e.message}");
     } on FileSystemException catch (e) {
