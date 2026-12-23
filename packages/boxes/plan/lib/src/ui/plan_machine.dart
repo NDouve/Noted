@@ -931,6 +931,17 @@ final class PlanMachine extends ChangeNotifier {
 
   bool get _snaps => plan.snapping && !HardwareKeyboard.instance.isAltPressed;
 
+  /// Whether what is measured may be in the tracing image, whose lines have
+  /// nothing to do with the grid.
+  bool get _measuresImage => plan.tool == PlanTool.measure && (plan.data.image?.isVisible ?? false);
+
+  /// What a point snaps to now.
+  Set<PlanSnapKind> get _kinds => !_measuresImage
+      ? allSnaps
+      : _awaitsScale && plan.scalesImage
+      ? const {}
+      : const {PlanSnapKind.endpoint, PlanSnapKind.midpoint, PlanSnapKind.perpendicular, PlanSnapKind.wall};
+
   /// What [raw] snaps to. Only the walls near it are asked. A null [at] is on
   /// [raw].
   PlanSnap _snap(PlanPoint raw, Offset? at, PlanAim aim, {PlanPoint? anchor, Set<String> except = const {}}) {
@@ -951,7 +962,7 @@ final class PlanMachine extends ChangeNotifier {
       grid: plan.data.units.grid,
       except: except,
     );
-    final snap = find(aim.snap, allSnaps), held = _held;
+    final snap = find(aim.snap, _kinds), held = _held;
     // Kept a little longer, so it doesn't flicker at the edge. The next line of
     // the grid is as near as the last one, so the grid isn't held.
     if (held != null && held.kind.index <= PlanSnapKind.wall.index && snap.kind.index >= held.kind.index) {
@@ -1125,7 +1136,11 @@ final class PlanMachine extends ChangeNotifier {
   /// about to be drawn, or the view. The moves of a held key are one.
   void arrow(LogicalKeyboardKey key, int x, int y, {required bool isLarge, required bool isRepeat}) {
     final times = isLarge ? 10 : 1;
-    if (plan.tool.draws) return _step(PlanPoint(x.toDouble(), y.toDouble()) * (plan.data.units.grid * times));
+    if (plan.tool.draws) {
+      // Over an image as fine as the pointer.
+      final step = _measuresImage ? 1 / plan.view.viewport.scale : plan.data.units.grid;
+      return _step(PlanPoint(x.toDouble(), y.toDouble()) * (step * times));
+    }
     final isImage = plan.tool == PlanTool.moveImage;
     if (!isImage && (plan.tool != PlanTool.select || plan.selection.isEmpty)) {
       plan.view.panBy(Offset(-x * 16.0 * times, y * 16.0 * times));
@@ -1184,7 +1199,8 @@ final class PlanMachine extends ChangeNotifier {
     PlanPoint onGrid(PlanPoint point) =>
         PlanPoint((point.x / grid).roundToDouble() * grid, (point.y / grid).roundToDouble() * grid).normalized;
     final from = _raw ?? _candidate?.point ?? _anchor;
-    final to = from == null ? onGrid(view.toPlan(view.size.center(Offset.zero))) : (from + by).normalized;
+    final middle = view.toPlan(view.size.center(Offset.zero));
+    final to = from != null ? (from + by).normalized : _measuresImage ? middle.normalized : onGrid(middle);
     if (isPointOutOfBounds(to)) return;
     // Kept in the view.
     final place = view.toScreen(to), area = (Offset.zero & view.size).deflate(math.min(24, view.size.shortestSide / 4));
@@ -1204,8 +1220,8 @@ final class PlanMachine extends ChangeNotifier {
       case PlanTool.wall || PlanTool.measure || PlanTool.symbol || PlanTool.pin:
         final radius = plan.data.units.grid / 4 * plan.view.viewport.scale;
         _isRefused = false;
-        _candidate = PlanSnap(to, PlanSnapKind.grid);
-        if (_snaps) {
+        _candidate = PlanSnap(to, _measuresImage ? PlanSnapKind.none : PlanSnapKind.grid);
+        if (_snaps && _kinds.contains(PlanSnapKind.endpoint)) {
           for (final near in plan.hits.wallsNear(at, math.min(radius, PlanAim.fine.snap))) {
             for (final end in [near.wall.a, near.wall.b]) {
               if (end.distanceTo(to) > plan.data.units.grid / 4) continue;

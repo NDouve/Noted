@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_box_plan/src/ui/plan_detail_controls.dart';
 import 'package:noted_box_plan/src/ui/plan_details.dart' show planDetailsKey;
+import 'package:noted_box_plan/src/ui/plan_hits.dart' show PlanAim;
 import 'package:noted_box_plan/src/ui/plan_image_loader.dart';
 import 'package:noted_box_plan/src/ui/plan_preview.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -530,6 +531,104 @@ void main() {
         expect((w.saved.scaled, image().isLocked), (!isOfImage, true));
       });
     }
+
+    /// An image of 400 by 300 pixels that is 4 by 3 meters large, shown [scale]
+    /// pixels to the meter: there the grid is within the snap radius.
+    Future<void> openScan(WidgetTester t, {List<Map<String, Object?>> walls = const [], double scale = 60}) async {
+      await openPanel(t, planOf(walls: walls, more: {'image': tracingOf(bytes)}));
+      w.state.view.scaleTo(scale);
+      await w.settle();
+      expect(w.saved.units.grid * w.viewport.scale, lessThanOrEqualTo(PlanAim.fine.snap * 2));
+    }
+
+    /// Where a pixel of the image of [openScan] is.
+    PlanPoint pixel(int x, int y) => PlanPoint(x / 100, 3 - y / 100);
+
+    for (final (name, isOfImage) in [('the plan', false), ('the image', true)]) {
+      for (final (length, from, to) in [
+        ('long', (33, 47), (366, 212)),
+        ('short', (103, 102), (127, 106)),
+      ]) {
+        testWidgets('scale $name by a $length line as exactly as it is clicked', (t) async {
+          final a = pixel(from.$1, from.$2), b = pixel(to.$1, to.$2);
+          // A wall that ends beside each point is no part of the image.
+          await openScan(
+            t,
+            walls: [
+              if (isOfImage) ...[
+                wall('a', a.x + 0.05, a.y, a.x + 0.05, a.y + 0.4),
+                wall('b', b.x, b.y - 0.05, b.x, b.y - 0.5),
+              ],
+            ],
+          );
+          w.plan.askScale(ofImage: isOfImage);
+          await w.settle();
+          await w.click(w.place(a));
+          await w.click(w.place(b));
+          expect(hasScaleField(t), isTrue);
+          // A pixel of the image is 5 millimeters.
+          final pixels = a.distanceTo(b) * 100;
+          await type(t, 'scale', '${pixels * 0.005} m');
+          expect(image().metersPerPixel / 0.005, near(1, 1e-5));
+        });
+      }
+    }
+
+    testWidgets('measure to the walls over an image, never to the grid or an angle', (t) async {
+      await openScan(t, walls: rectangle(0, 0, 4, 3));
+      const free = PlanPoint(1.234, 1.153), level = PlanPoint(2.871, 1.171);
+      Future<(PlanPoint, PlanPoint)> measured(PlanPoint from, PlanPoint to) async {
+        w.plan.setTool(PlanTool.measure);
+        await w.click(w.place(from));
+        await w.click(w.place(to));
+        return w.plan.input.measured!;
+      }
+
+      void expectAt(PlanPoint point, PlanPoint at, String reason) =>
+          expect(point.distanceTo(at), lessThan(1e-5), reason: '$reason: $point');
+
+      for (final armed in [false, true]) {
+        Future<PlanPoint> end(PlanPoint to) async {
+          w.plan.setTool(PlanTool.measure);
+          if (armed) w.plan.input.awaitScale();
+          await w.click(w.place(free));
+          await w.click(w.place(to));
+          final (from, at) = w.plan.input.measured!;
+          expectAt(from, free, 'the first point');
+          return at;
+        }
+
+        expectAt(await end(level), level, 'no angle');
+        expectAt(await end(const PlanPoint(3.95, 0.04)), const PlanPoint(4, 0), 'an end');
+        expectAt(await end(const PlanPoint(2.04, 0.05)), const PlanPoint(2, 0), 'a middle');
+        expectAt(await end(const PlanPoint(1.26, 0.04)), const PlanPoint(1.234, 0), 'at a right angle');
+        expectAt(await end(const PlanPoint(0.663, 0.04)), const PlanPoint(0.663, 0), 'a wall');
+      }
+
+      // Without an image to be seen all is as it was.
+      w.plan.setImage(visible: false);
+      await w.settle();
+      final (from, to) = await measured(free, level);
+      expectAt(from, const PlanPoint(1.2, 1.2), 'the grid');
+      expect(to.y, near(1.2, 1e-9), reason: 'the grid or the angle');
+    });
+
+    testWidgets('begin a line of the keyboard over an image where the view is, not on the grid', (t) async {
+      await openScan(t);
+      w.state.view.panBy(const Offset(2.3, 1.7));
+      w.plan.askScale(ofImage: true);
+      await w.settle();
+      final middle = w.viewport.toPlan(w.viewport.size.center(Offset.zero));
+      await w.key(LogicalKeyboardKey.enter);
+      await w.key(LogicalKeyboardKey.enter);
+      for (var i = 0; i < 7; i++) {
+        await w.key(LogicalKeyboardKey.arrowRight);
+      }
+      await w.key(LogicalKeyboardKey.enter);
+      final (from, to) = w.plan.input.measured!;
+      expect(from.distanceTo(middle), lessThan(1e-5));
+      expect(from.distanceTo(to) * w.viewport.scale, near(7, 1e-3), reason: 'a pixel for each arrow');
+    });
 
     testWidgets('measure it with the keyboard, on a phone and with the panel closed too', (t) async {
       store.folder[fileNameOf(bytes)] = bytes;
