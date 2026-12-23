@@ -1595,8 +1595,9 @@ extension NotebookSteward on Notebook {
     }
   }
 
-  // The save seam of a box delete on the canvas: the open page's file holds the
-  // migrated box and [toSave] doesn't. Runs inside the save chain.
+  // Before [toSave] is written over [knownText], from a save, a replay or a
+  // merge: the page's file holds the migrated box and [toSave] doesn't. On the
+  // save chain unless the caller already runs there.
   Future<void> _stewardBeforeSave(
     String loc,
     NotedPage toSave,
@@ -1621,8 +1622,23 @@ extension NotebookSteward on Notebook {
       loc,
       [toSave.id],
       onlyBox: from.box,
-      nowOnChain: true,
+      nowOnChain: _chain.insideJob,
     );
+  }
+
+  // [_stewardBeforeSave] for a replay of the page called [label]: a refusal
+  // keeps the entry, tried again later.
+  Future<void> _stewardBeforeReplay(String loc, NotedPage toSave, String? knownText, String label) async {
+    try {
+      await _stewardBeforeSave(loc, toSave, knownText);
+    } on NotebookException catch (e) {
+      if (!_disposed) _backoff.schedule();
+      throw _ReplayFailure(
+        "the saved page of $label can't be checked just now",
+        detail: e.message,
+        transient: true,
+      );
+    }
   }
 
   // The inbox ---------------------------------------------------------------------

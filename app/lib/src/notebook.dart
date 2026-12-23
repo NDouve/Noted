@@ -19143,6 +19143,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (out != theirsText) {
         await syncHook?.call('recover-before-publish', path);
+        await _stewardBeforeReplay(loc, merged, theirsText, label);
         if (_deleteHolds(id)) return false;
         // An AI write is published only through the guard that runs the whole
         // check again, over exactly the file that was merged against.
@@ -19381,6 +19382,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return true;
       }
       await syncHook?.call('recover-conflict-before-publish', path);
+      await _stewardBeforeReplay(loc, r.page, back, label);
       var published = false;
       try {
         // Preserves a version that is already published, so it is not a new AI
@@ -20663,6 +20665,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         return RemoteMergeResult.merged(identityOfForTest(utf8.encode(text)), wrote: false);
       }
+      // A refusal is thrown, and answered as one by [mergeRemote].
+      await _stewardBeforeSave(loc, merged, text);
       final w = await _writeIfUnchangedFull(loc, merged, text, wantIdentity: true, onlyAtPath: path);
       if (w.pathMoved) return const RemoteMergeResult.refused('the file is not the one this page is saved in');
       // It may have landed: worked out again from the file next round.
@@ -23220,6 +23224,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return false;
       }
       await syncHook?.call('own-copy-merged', originalPath);
+      // The copy, dropped below, may hold a steward box deleted on the canvas.
+      try {
+        await _stewardBeforeSave(loc, merged, copyText);
+      } on NotebookException {
+        return false; // both files stay
+      }
       // 5. Publish at the original's path, over exactly what was read.
       if (snapSeq < s.floor) return false;
       // A delete that began since step 1 (it never waits for this job) holds the
