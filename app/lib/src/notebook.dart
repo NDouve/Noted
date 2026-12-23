@@ -13635,7 +13635,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // A run ended: the mark goes when nothing is pending. A wake that came during
   // it, or a place that changed under it, is followed by one more run. A plan
   // that stopped because the page's file is there but could not be read (or
-  // replaced) waits for the backoff's tick; any other waits for its event.
+  // replaced) waits for the backoff's tick; any other waits for its event. A
+  // page that can't be settled now is recorded so: its release is a new place.
   void _passEnded(_IssueMark m) {
     m.settling = false;
     if (_disposed) return;
@@ -13647,9 +13648,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final now = _issuePlace(m.page);
     if (m.again || (now != null && now != m.place)) {
       _releaseOrSettle(m);
-    } else if (m.retry) {
-      _backoff.schedule();
+      return;
     }
+    m.place = now;
+    if (m.retry) _backoff.schedule();
   }
 
   /// How many reconciliations of issued Writer codes ran.
@@ -13696,12 +13698,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The notebook changed: a plan whose page can be settled at another place than
   // its last run saw (its folder came back, a hold or a restriction ended, it
-  // moved) runs again. Memory only, and nothing while no box is marked.
+  // moved) runs again. Memory only, and nothing while no box is marked. A page
+  // that can't be settled for a while during a run is remembered for that run's
+  // end ([_passEnded]).
   void _wakeIssuingMoved() {
     if (_issuing.isEmpty || _disposed) return;
     for (final m in _issueMarks) {
-      if (m.pending == null || m.settling) continue;
+      if (m.pending == null) continue;
       final now = _issuePlace(m.page);
+      if (m.settling) {
+        if (now == null) m.place = null;
+        continue;
+      }
       if (now == m.place) continue;
       m.place = now;
       if (now != null) _releaseOrSettle(m);
@@ -14447,15 +14455,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final key = place?.key ?? _pageKeyOf(pageId);
       text = _known[key] ?? writePage(published);
     } else {
-      if (place == null) return null;
+      if (place == null) {
+        mark.place = null;
+        return null;
+      }
       final r = await _readForSettle(place.path);
+      // It moved, or something took hold of it, while it was read.
+      if (_issuePlace(pageId) != place) {
+        mark.place = null;
+        return null;
+      }
       final t = r.text;
       if (t == null) {
         mark.retry = r.retry;
         return null;
       }
-      // It moved, or something took hold of it, while it was read.
-      if (_issuePlace(pageId) != place) return null;
       text = t;
     }
     final found = _codeInFile(text, plan);
@@ -14557,7 +14571,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         place.loc,
         pageId,
         changed,
-        authorize: () => _issuePlace(pageId) == place ? null : AiLinkCode.busy,
+        authorize: () {
+          if (_issuePlace(pageId) == place) return null;
+          mark.place = null; // settled again once it can be
+          return AiLinkCode.busy;
+        },
         adoptMeta: false,
       );
     } on Object catch (e) {
