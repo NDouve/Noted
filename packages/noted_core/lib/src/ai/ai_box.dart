@@ -275,7 +275,30 @@ bool _isEmptyParagraph(Object? block) {
   if (block is! Map || block['type'] != 'paragraph') return false;
   final data = block['data'];
   final delta = data is Map ? data['delta'] : null;
-  if (delta is! List || !delta.every((op) => op is Map && op['insert'] == '')) return false;
+  if (delta is! List || !delta.every(_isEmptyInsert)) return false;
   final children = block['children'];
   return children is List ? children.isEmpty : !block.containsKey('children');
+}
+
+/// The text attributes that only format text, so on an empty insert they are
+/// nothing. A formula or a link holds content of its own, and an attribute that
+/// isn't listed here may.
+const _formattingAttributes = {
+  'bold',
+  'italic',
+  'underline',
+  'strikethrough',
+  'code',
+  'font_color',
+  'bg_color',
+  'find_bg_color',
+  'font_family',
+  'font_size',
+};
+
+bool _isEmptyInsert(Object? op) {
+  if (op is! Map || op['insert'] != '') return false;
+  if (op.keys.any((k) => k != 'insert' && k != 'attributes')) return false;
+  final attributes = op['attributes'];
+  return attributes == null || (attributes is Map && attributes.keys.every(_formattingAttributes.contains));
 }

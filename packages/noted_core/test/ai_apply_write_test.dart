@@ -105,6 +105,17 @@ void main() {
     ('an operation that is not an object', {'type': 'paragraph', 'data': {'delta': ['recover me']}}),
     ('children', {...emptyPara(), 'children': [para('recover me')]}),
     ('children that is not a list', {...emptyPara(), 'children': para('recover me')}),
+    // R-3 of 2026-12-23: an empty insert may still hold content.
+    for (final (name, op) in <(String, Map<String, Object?>)>[
+      ('a formula', {'insert': '', 'attributes': {'formula': 'recover me'}}),
+      ('a link', {'insert': '', 'attributes': {'href': 'recover me'}}),
+      ('a formula beside formatting', {'insert': '', 'attributes': {'bold': true, 'formula': 'recover me'}}),
+      ('an attribute this version does not know', {'insert': '', 'attributes': {'x.new': 'recover me'}}),
+      ('attributes that are not an object', {'insert': '', 'attributes': ['recover me']}),
+      ('a field this version does not know', {'insert': '', 'x.new': 'recover me'}),
+    ])
+      ('an empty insert with $name', {'type': 'paragraph', 'data': {'delta': [op]}}),
+    ('a formula after an empty insert', {'type': 'paragraph', 'data': {'delta': [{'insert': ''}, {'insert': '', 'attributes': {'formula': 'recover me'}}]}}),
   ]) {
     test('a last paragraph with $what stays through append and replaceAiText, as it was', () {
       for (final mode in [AiWriteMode.append, AiWriteMode.replaceAiText]) {
@@ -121,6 +132,14 @@ void main() {
       emptyPara(),
       para(''),
       {...emptyPara(), 'children': <Object?>[]},
+      // Formatting of no text is nothing.
+      for (final attributes in <Object?>[
+        null,
+        <String, Object?>{},
+        {'bold': true, 'italic': true, 'underline': true, 'strikethrough': true, 'code': true},
+        {'font_color': '0xff000000', 'bg_color': '0xff000000', 'find_bg_color': '0xff000000', 'font_family': 'Inter', 'font_size': 12},
+      ])
+        {'type': 'paragraph', 'data': {'delta': [{'insert': '', 'attributes': attributes}]}},
     ]) {
       for (final mode in [AiWriteMode.append, AiWriteMode.replaceAiText]) {
         expect(kids(applyAiWrite(box([para('mine'), last]), w(mode, 'x'))).map(text), ['mine', 'x']);

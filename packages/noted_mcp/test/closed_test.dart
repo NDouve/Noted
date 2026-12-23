@@ -849,16 +849,20 @@ void main() {
       expect(readLog(data).single.result, 'not_writable');
     });
 
-    test('a last paragraph the server can not read stays through append and replace_ai (area 2 R-2)', () async {
+    for (final (what, last) in [
+      ('the server can not read', '{"type":"paragraph","data":{"delta":{"insert":"recover me"}}}'),
+      // R-3 of 2026-12-23.
+      ('with a formula in an empty insert', '{"type":"paragraph","data":{"delta":[{"insert":"","attributes":{"formula":"x+1"}}]}}'),
+    ]) {
+    test('a last paragraph $what stays through append and replace_ai (area 2 R-2)', () async {
       writeStore(data, [writer()], allowClosed('full'));
       final path = aiOpenPath();
-      const last = '{"type":"paragraph","data":{"delta":{"insert":"recover me"}}}';
       for (final mode in ['append', 'replace_ai']) {
         final p = readPage(File(path).readAsStringSync());
         final b = p.node('aiA')! as BoxRecord;
         File(path).writeAsStringSync(
           writePage(p.replaceNode(b.withContent(
-            data: const RawJson.trusted('{"document":{"type":"page","children":[$last]}}'),
+            data: RawJson.trusted('{"document":{"type":"page","children":[$last]}}'),
             dataVersion: 1,
             snapshotText: 'recover me',
             newRev: 'r-$mode',
@@ -871,6 +875,7 @@ void main() {
         expect(after, contains('added'), reason: mode);
       }
     });
+    }
 
     final para = {
       'type': 'paragraph',
