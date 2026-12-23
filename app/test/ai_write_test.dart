@@ -3920,6 +3920,190 @@ void main() {
       expect(entryFiles(), hasLength(1));
     });
 
+    // Area 3, R-6: an entry whose `ai` key is there but can't be read is an AI
+    // write whose authority nobody can check. It is held, not an ordinary entry.
+    group('15. a damaged `ai` marker', () {
+      const damagedReason = "its AI write details can't be read";
+
+      // The entry with [value] as its `ai` key (by default the key without its `box`).
+      void damage(File entry, [Object? Function(Map<String, dynamic> ai)? value]) {
+        final json = jsonDecode(entry.readAsStringSync()) as Map<String, dynamic>;
+        final ai = json['ai'] as Map<String, dynamic>;
+        json['ai'] = value == null ? ({...ai}..remove('box')) : value(ai);
+        entry.writeAsStringSync(jsonEncode(json));
+      }
+
+      // [kept] with its entry damaged, the folder back with [page] (null: without the page file) and one pass done.
+      Future<({Notebook nb, String a, File file, File entry, List<int> entryBytes})> damaged({bool page = true}) async {
+        final t = await kept();
+        final entry = entryFiles().single;
+        damage(entry);
+        final bytes = entry.readAsBytesSync();
+        await folderBack(t.nb, t.file, page ? t.bytes : null);
+        await t.nb.recoverNowForTest();
+        return (nb: t.nb, a: t.a, file: t.file, entry: entry, entryBytes: bytes);
+      }
+
+      test('the page was deleted on another device: it is not recreated, also after a restart', () async {
+        final t = await damaged(page: false);
+
+        expect(t.file.existsSync(), isFalse, reason: 'the page is not recreated');
+        expect(t.entry.readAsBytesSync(), t.entryBytes);
+        expect(reasons(t.nb), [damagedReason]);
+        expect(t.nb.recoveryDamaged, isEmpty, reason: 'one row, not two');
+
+        final again = await restart(t.nb);
+        await again.recoverNowForTest();
+
+        expect(t.file.existsSync(), isFalse);
+        expect(t.entry.readAsBytesSync(), t.entryBytes);
+        expect(reasons(again), [damagedReason]);
+        expect(again.heldAiWrites.single.pageId, t.a);
+      });
+
+      test('the page is there: nothing lands, it opens editable and keeps no retry going, and Add does nothing', () async {
+        final t = await damaged();
+        final before = t.file.readAsBytesSync();
+        t.nb.cancelBackoffForTest();
+        await t.nb.recoverNowForTest();
+        expect(t.nb.backoffScheduledForTest, isFalse);
+        expect(textIn(before), 'old');
+        final h = t.nb.heldAiWrites.single;
+        expect(h.canAdd, isFalse);
+
+        await t.nb.addHeldAiWrite(h.gen);
+        await t.nb.recoverNowForTest();
+
+        expect(await opensEditable(t.nb, t.a), isTrue);
+        await t.nb.flush();
+        expect(t.file.readAsBytesSync(), before);
+        expect(t.entry.readAsBytesSync(), t.entryBytes);
+        expect(reasons(t.nb), [damagedReason]);
+      });
+
+      test('Delete asks first and removes only that file', () async {
+        final t = await damaged();
+        final base = readPage(utf8.decode(t.file.readAsBytesSync()));
+        final out = await t.nb.keepClosedForTest(base.withMeta(base.meta.withTitle('mine')), base, pages.path);
+        expect(out.kind, KeepKind.kept, reason: out.why);
+        expect(entryFiles(), hasLength(2), reason: 'the edit does not take the slot of the damaged one');
+        final asked = <UserQuestion>[];
+        var yes = false;
+        t.nb.questioner = (q, title) async {
+          asked.add(q);
+          return yes;
+        };
+        final h = t.nb.heldAiWrites.single;
+
+        expect(await t.nb.deleteHeldAiWrite(h.gen), isFalse);
+        expect(t.entry.readAsBytesSync(), t.entryBytes);
+        yes = true;
+        t.nb.setBusyForTest(t.a, true);
+        await expectLater(t.nb.deleteHeldAiWrite(h.gen), throwsA(isA<NotebookException>()));
+        t.nb.setBusyForTest(t.a, false);
+        expect(asked, [UserQuestion.discardHeldAiWrite], reason: 'nothing is asked while the page is busy');
+        expect(await t.nb.deleteHeldAiWrite(h.gen), isTrue);
+
+        expect(t.entry.existsSync(), isFalse);
+        expect(t.nb.heldAiWrites, isEmpty);
+        await replayAll(t.nb);
+        expect(readPage(utf8.decode(t.file.readAsBytesSync())).meta.title, 'mine', reason: 'the waiting edit still lands');
+        expect(textIn(t.file.readAsBytesSync()), 'old');
+      });
+
+      test('the file replaced while Delete asks: it is kept, and the user is told', () async {
+        final t = await damaged();
+        t.nb.questioner = (q, title) async {
+          damage(t.entry, (ai) => {...ai, 'mode': 'later'});
+          return true;
+        };
+        final h = t.nb.heldAiWrites.single;
+
+        await expectLater(
+          t.nb.deleteHeldAiWrite(h.gen),
+          throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('changed'))),
+        );
+
+        expect((jsonDecode(t.entry.readAsStringSync()) as Map)['ai'], containsPair('mode', 'later'));
+        expect(reasons(t.nb), [damagedReason]);
+        expect(t.nb.heldAiWrites.single.gen, isNot(h.gen), reason: 'the row now stands for the file as it is');
+      });
+
+      test('deleting its page asks first, and the write goes with the page', () async {
+        final t = await damaged();
+        final asked = <UserQuestion>[];
+        var yes = false;
+        t.nb.questioner = (q, title) async {
+          asked.add(q);
+          return yes;
+        };
+
+        await expectLater(t.nb.delete(t.a), throwsA(isA<Object>()));
+        expect(asked, [UserQuestion.deleteHeldAiWrite]);
+        expect(t.file.existsSync(), isTrue, reason: 'not confirmed: the page stays');
+        expect(t.entry.readAsBytesSync(), t.entryBytes);
+
+        yes = true;
+        await t.nb.delete(t.a);
+        expect(asked, hasLength(2), reason: 'asked once per delete');
+        expect(t.file.existsSync(), isFalse);
+        expect(entryFiles(), isEmpty);
+        expect(t.nb.heldAiWrites, isEmpty);
+      });
+
+      test('its page moved since: deleting the page still asks, and the write goes with it', () async {
+        final t = await damaged();
+        final b = await t.nb.addBinder(folder.path);
+        await t.nb.moveToLocation(t.a, binderPath: b.path);
+        expect(t.entry.readAsBytesSync(), t.entryBytes, reason: 'the move leaves it alone');
+        final asked = <UserQuestion>[];
+        t.nb.questioner = (q, title) async {
+          asked.add(q);
+          return true;
+        };
+
+        await t.nb.delete(t.a);
+
+        expect(asked, [UserQuestion.deleteHeldAiWrite]);
+        expect(entryFiles(), isEmpty);
+        expect(t.nb.heldAiWrites, isEmpty);
+      });
+
+      test('deleting its page with waiting edits asks one question that names both', () async {
+        final t = await damaged();
+        final base = readPage(utf8.decode(t.file.readAsBytesSync()));
+        final out = await t.nb.keepClosedForTest(base.withMeta(base.meta.withTitle('mine')), base, pages.path);
+        expect(out.kind, KeepKind.kept, reason: out.why);
+        final asked = <UserQuestion>[];
+        t.nb.questioner = (q, title) async {
+          asked.add(q);
+          return false;
+        };
+
+        await expectLater(t.nb.delete(t.a), throwsA(isA<Object>()));
+
+        expect(asked, [UserQuestion.deleteKeptAndHeldAiWrite]);
+        expect(t.file.existsSync(), isTrue);
+      });
+
+      testWidgets('the row has its sentence and only Delete', (tester) async {
+        tester.view.physicalSize = const Size(1200, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        late ({Notebook nb, String a, File file, File entry, List<int> entryBytes}) t;
+        await tester.runAsync(() async => t = await damaged());
+        await tester.pumpWidget(MaterialApp(home: Home(notebook: t.nb)));
+        await tester.pump();
+        final h = t.nb.heldAiWrites.single;
+
+        expect(find.text('AI write held: "${h.title}"'), findsOneWidget);
+        expect(find.byTooltip('AI write to "${h.title}". Held because its AI write details can\'t be read. Delete it.'), findsOneWidget);
+        expect(find.byKey(ValueKey('held-ai-write-add-${h.gen}')), findsNothing);
+        expect(find.byKey(ValueKey('held-ai-write-delete-${h.gen}')), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      });
+    });
+
     group('14. a restart gives the same answer', () {
       test('a held entry (code): the same row, page bytes and editability', () async {
         final t = await kept();
@@ -4037,6 +4221,7 @@ void main() {
         'box deleted': ('AI write to "t". Held because its box was deleted. Delete it.', false),
         'type not allowed': ("AI write to \"t\". Held because its box can't be written on this page now. Delete it.", false),
         'box changed': ('AI write to "t". Held because its box has a sync conflict. Delete it.', false),
+        HeldAiWrite.damagedReason: ("AI write to \"t\". Held because its AI write details can't be read. Delete it.", false),
         'the page was deleted or moved': ('AI write to "t". Held because its page was deleted or moved. Delete it.', false),
       };
       sentences.forEach((reason, want) {
@@ -5912,6 +6097,27 @@ void main() {
       fileOf(t.a).writeAsBytesSync(bytes);
       expectError(await append(t.nb, t.code), AiLinkCode.saveFailed, aiEntryUnsureText);
       expect(copies(savedText(t.a)), 0);
+    });
+
+    test('closed page: an unfinished try while recovery holds an entry with a damaged AI marker: it cannot be told (Area 3 R-6)', () async {
+      final store = _SyncingStore(pages);
+      final t = await page(true, store: store);
+      final bytes = fileOf(t.a).readAsBytesSync();
+      final before = savedRevision(t.a);
+      store.vanishOnLoad = store.loads + 3;
+      expectError(await append(t.nb, t.code, id: 'e0', content: ' kept'), AiLinkCode.saveFailed, aiKeptText);
+      final kept = recDir().listSync().whereType<File>().singleWhere((f) => f.path.endsWith('.entry'));
+      final json = jsonDecode(kept.readAsStringSync()) as Map<String, dynamic>;
+      (json['ai'] as Map).remove('box');
+      kept.writeAsStringSync(jsonEncode(json));
+      earlier(t.code, 'started', before: before, after: 'aaaaaaaaaaaaaaaa', byServer: true);
+      pages.createSync(recursive: true);
+      fileOf(t.a).writeAsBytesSync(bytes);
+      await t.nb.checkFolders();
+      await t.nb.recoverNowForTest();
+
+      expectError(await append(t.nb, t.code), AiLinkCode.saveFailed, aiEntryUnsureText);
+      expect(fileOf(t.a).readAsBytesSync(), bytes, reason: 'neither the held write nor the retry landed');
     });
 
     test('a code in the box\'s settings whose page\'s folder is gone: refused as today, nothing written', () async {

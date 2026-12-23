@@ -211,8 +211,8 @@ class RecoveryLanded {
 /// The `ai` key of an entry file (an optional key of format 2): the entry holds
 /// an AI write that couldn't be saved, and the authority it was made under. At
 /// replay the write is published only while that authority still holds (0229,
-/// amended). Not part of the generation hash. A key that is missing or can't be
-/// read is no origin.
+/// amended). Not part of the generation hash. A missing key is no origin; an entry
+/// whose key is there but can't be read is held as a [DamagedAiWrite].
 class RecoveryAiOrigin {
   const RecoveryAiOrigin({required this.code, required this.hash, required this.box, required this.mode});
 
@@ -235,7 +235,8 @@ class RecoveryAiOrigin {
     if (raw is! Map) return null;
     final code = raw['code'], hash = raw['hash'], box = raw['box'], mode = raw['mode'];
     if (code is! String || hash is! String || box is! String || mode is! String) return null;
-    if (code.isEmpty || box.isEmpty) return null;
+    if (code.isEmpty || hash.isEmpty || box.isEmpty) return null;
+    if (mode != 'append' && mode != 'replaceAi' && mode != 'replace') return null;
     return RecoveryAiOrigin(code: code, hash: hash, box: box, mode: mode);
   }
 
@@ -356,6 +357,33 @@ class RecoveryConsumed {
 
   @override
   int get hashCode => jsonEncode(toJson()).hashCode;
+}
+
+/// An entry whose `ai` key is there but can't be read: an AI write that nobody
+/// can authorize. It is never an entry: it isn't replayed, replaced, settled or
+/// cleaned up, and its file stays as it is until the user deletes it
+/// ([RecoveryTx.deleteDamagedAi]) or its page.
+class DamagedAiWrite {
+  const DamagedAiWrite._(this.path, this.identity, this.pageId, this.title);
+
+  /// The entry's file.
+  final String path;
+
+  /// The file's content when it was listed.
+  final ContentIdentity identity;
+  final String pageId;
+
+  /// The page's title in the entry.
+  final String title;
+
+  /// Names this file with exactly this content, for as long as the app runs.
+  String get key => 'damaged-ai-${contentHash(utf8.encode(jsonEncode([path, identity.length, identity.sha256])))}';
+}
+
+// The `ai` key of an entry file is there but can't be read. [env] is the rest.
+class _DamagedAiOrigin extends FormatException {
+  const _DamagedAiOrigin(this.env) : super("its AI write details can't be read");
+  final _Env env;
 }
 
 /// What writing (or clearing) a landed mark did.
@@ -482,7 +510,8 @@ class _Env {
   /// The `consumed` key of the file, if it has a readable one.
   final RecoveryConsumed? consumed;
 
-  /// The `ai` key of the file, if it has a readable one.
+  /// The `ai` key of the file, if it has one (one that can't be read is a
+  /// [_DamagedAiOrigin]).
   final RecoveryAiOrigin? ai;
   final String folder;
 
@@ -854,6 +883,19 @@ class RecoveryStore {
   final List<RecoveryEntry> _index = [];
   bool _indexed = false;
 
+  // The entry files the last listing found whose `ai` key can't be read, by
+  // [DamagedAiWrite.key]. Never part of the index.
+  final Map<String, DamagedAiWrite> _damagedAi = {};
+
+  /// The AI writes whose authority can't be read, as of the last listing.
+  List<DamagedAiWrite> get damagedAiWrites => List.unmodifiable(_damagedAi.values);
+
+  /// Those of [pageId], whatever folder they name (no replay re-keys them after a move).
+  List<DamagedAiWrite> damagedAiOfPage(String pageId) => [
+    for (final d in _damagedAi.values)
+      if (d.pageId == pageId) d,
+  ];
+
   // Generations whose page landed but whose entry could not be deleted yet.
   final Set<String> _landed = {};
 
@@ -1133,7 +1175,9 @@ class RecoveryStore {
       e.id == m.id &&
       (e.base == m.base || (m.time != null && e.timeOk && e.time.isAfter(m.time!)));
 
-  // Parses an entry file's text. Throws a FormatException if it isn't one.
+  // Parses an entry file's text. Throws a FormatException if it isn't one, and a
+  // [_DamagedAiOrigin] if only its `ai` key can't be read: no caller but a listing
+  // may use such a file, so it counts as unreadable everywhere else.
   _Env _parse(String text, {String? path}) {
     final meta = jsonDecode(text);
     if (meta is! Map || meta['format'] != 2) throw const FormatException('unknown format');
@@ -1145,7 +1189,8 @@ class RecoveryStore {
       throw const FormatException('missing fields');
     }
     final t = _tryTime(meta['time']);
-    return _Env(
+    final ai = RecoveryAiOrigin.fromJson(meta['ai']);
+    final env = _Env(
       folder,
       id,
       t ?? _time(null),
@@ -1155,10 +1200,47 @@ class RecoveryStore {
       _locKey(folder),
       _key(folder),
       landed: RecoveryLanded.fromJson(meta['landed']),
-      ai: RecoveryAiOrigin.fromJson(meta['ai']),
+      ai: ai,
       consumed: RecoveryConsumed.fromJson(meta['consumed']),
       path: path,
     );
+    if (ai == null && meta.containsKey('ai')) throw _DamagedAiOrigin(env);
+    return env;
+  }
+
+  // What a listing makes of the entry file at [path] holding [bytes]: an entry,
+  // or a damaged AI write if everything but its `ai` key agrees. Throws for any
+  // other file.
+  ({RecoveryEntry? entry, DamagedAiWrite? damagedAi}) _listed(String path, List<int> bytes) {
+    final stem = _stemOf(path);
+    NotedPage checked(_Env env) {
+      final page = readPage(env.text);
+      _checkIdentity(stem, _rawName(env.folder, env.id), env.id, page, env.base);
+      return page;
+    }
+
+    try {
+      final env = _parse(utf8.decode(bytes));
+      return (entry: _entryOf(env, checked(env), stem), damagedAi: null);
+    } on _DamagedAiOrigin catch (e) {
+      final page = checked(e.env);
+      return (entry: null, damagedAi: DamagedAiWrite._(path, ContentIdentity.ofBytes(bytes), e.env.id, page.meta.title));
+    }
+  }
+
+  void _setDamagedAi(List<DamagedAiWrite> found) => _damagedAi
+    ..clear()
+    ..addAll({for (final d in found) d.key: d});
+
+  // Deletes the file of [d] while it holds exactly what was listed. False: it
+  // changed, and is kept.
+  Future<bool> _deleteDamagedAiNow(DamagedAiWrite d, RecoveryTx tx) async {
+    if (tx.abandoned) throw const RecoveryTimeout();
+    final r = await deleteFileIfMatches(d.path, identity: d.identity, stillRedundant: () => !tx.abandoned);
+    if (tx.abandoned && !r.deleted) throw const RecoveryTimeout();
+    if (!r.deleted && r.outcome != DeleteOutcome.absent) return false;
+    _damagedAi.remove(d.key);
+    return true;
   }
 
   // The envelope of an entry file, only if [list] would accept it: the
@@ -1754,20 +1836,20 @@ class RecoveryStore {
   /// recovery lock (it only reads).
   Future<void> indexReadOnly() => _serial((tx) async {
     final entries = <RecoveryEntry>[];
+    final damagedAi = <DamagedAiWrite>[];
     if (await directory.exists()) {
       await for (final f in directory.list()) {
         if (f is! File || !f.path.endsWith('.entry')) continue;
         try {
-          final env = _parse(await f.readAsString());
-          final page = readPage(env.text);
-          final stem = _stemOf(f.path);
-          _checkIdentity(stem, _rawName(env.folder, env.id), env.id, page, env.base);
-          entries.add(_entryOf(env, page, stem));
+          final l = _listed(f.path, await f.readAsBytes());
+          if (l.entry != null) entries.add(l.entry!);
+          if (l.damagedAi != null) damagedAi.add(l.damagedAi!);
         } on Object {
           // Reported by a real listing; not offered here.
         }
       }
     }
+    _setDamagedAi(damagedAi);
     _setIndex(entries);
   });
 
@@ -1833,7 +1915,9 @@ class RecoveryStore {
     final entries = <RecoveryEntry>[];
     final problems = <String>[];
     final damaged = <UnreadablePage>[];
+    final damagedAi = <DamagedAiWrite>[];
     if (!await directory.exists()) {
+      _setDamagedAi(const []);
       _setIndex(const []);
       return const RecoveryListing([], []);
     }
@@ -1860,14 +1944,12 @@ class RecoveryStore {
       }
     }
     for (final base in names..sort()) {
-      final stem = _stemOfBase(base);
       try {
-        final env = _parse(await File('$base.entry').readAsString());
-        final page = readPage(env.text);
-        _checkIdentity(stem, _rawName(env.folder, env.id), env.id, page, env.base);
         // A readable entry in a `_dup` slot is an entry like any other (a
         // fresh slot is written on purpose), so it is not reported.
-        entries.add(_entryOf(env, page, stem));
+        final l = _listed('$base.entry', await File('$base.entry').readAsBytes());
+        if (l.entry != null) entries.add(l.entry!);
+        if (l.damagedAi != null) damagedAi.add(l.damagedAi!);
       } on Object catch (e) {
         _report(problems, damaged, base, _why(e));
       }
@@ -1877,6 +1959,7 @@ class RecoveryStore {
     for (final e in entries) {
       if (_landedOld.contains(e.gen)) _landed.add(e.gen);
     }
+    _setDamagedAi(damagedAi);
     _setIndex(entries);
     return RecoveryListing(entries, problems, damaged);
   }
@@ -2521,8 +2604,14 @@ class RecoveryStore {
 
     // Only the generation that was listed: a newer one written since stays.
     final f = entry.file;
-    final e = await _peek(f);
-    if (e == null) {
+    List<int>? bytes;
+    try {
+      bytes = await f.readAsBytes();
+    } on Object {
+      // Gone or unreadable: decided below.
+    }
+    final e = bytes == null ? null : _envOfBytes(f, bytes);
+    if (bytes == null || e == null) {
       // Gone or unreadable: nothing of ours to remove; forget it if it's gone.
       if (!await f.exists()) {
         _indexRemove(entry);
@@ -2588,10 +2677,22 @@ class RecoveryStore {
           return;
         }
       }
-      await f.delete();
-      _retireTwin(entry.gen);
-      _indexRemove(entry);
-      note(RetireOutcome.deleted);
+      // Only the bytes that were read above: a file put in the slot since stays.
+      final r = await deleteFileIfMatches(f.path, bytes: bytes, stillRedundant: () => guardsHold() && !(tx?.abandoned ?? false));
+      if (r.deleted || r.outcome == DeleteOutcome.absent) {
+        _retireTwin(entry.gen);
+        _indexRemove(entry);
+        note(r.deleted ? RetireOutcome.deleted : RetireOutcome.gone);
+        return;
+      }
+      if (tx?.abandoned ?? false) throw const RecoveryTimeout();
+      final now = await _peek(f);
+      if (now != null && _generationOf(now.folder, now.time, now.base, now.text) != entry.gen) {
+        note(RetireOutcome.newer);
+        return;
+      }
+      note(RetireOutcome.kept);
+      if (!guarded) throw FileSystemException('the entry changed while it was being deleted, so it is kept', f.path);
     } else {
       note(RetireOutcome.newer);
     }
@@ -2669,6 +2770,10 @@ class RecoveryTx {
   Future<bool> legacyCanvasHolds(String text) => store._legacyCanvasHolds(text);
 
   Future<void> delete(RecoveryEntry entry, {bool guarded = false}) => store._deleteNow(entry, this, guarded);
+
+  /// Deletes the file of [write] while it still holds exactly what was listed.
+  /// False: it changed since, and is kept.
+  Future<bool> deleteDamagedAi(DamagedAiWrite write) => store._deleteDamagedAiNow(write, this);
 
   /// Writes (or, with a null [mark], clears) [entry]'s `landed` mark inside
   /// this transaction (see [RecoveryStore.writeLandedMark]). [stillAllowed] is

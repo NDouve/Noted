@@ -110,7 +110,7 @@ const List<Site> deleteSites = [
     1,
     _private,
   ),
-  ('app/lib/src/recovery_store.dart', 'await f.delete();', 5, _private),
+  ('app/lib/src/recovery_store.dart', 'await f.delete();', 4, _private),
   (
     'app/lib/src/storage_check.dart',
     'await f.delete();',

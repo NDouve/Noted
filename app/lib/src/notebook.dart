@@ -338,15 +338,19 @@ class _AiCodeAnswer {
 class HeldAiWrite {
   const HeldAiWrite({required this.gen, required this.pageId, required this.title, required this.reason});
 
-  /// The generation of the recovery entry (what Add and Delete act on).
+  /// The generation of the recovery entry (what Add and Delete act on), or the
+  /// [DamagedAiWrite.key] of one whose details can't be read (Delete only).
   final String gen;
   final String pageId;
   final String title;
 
   /// Why it is held, in a few words (`withdrawn`, `expired`, `not permitted`,
   /// `box deleted`, `type not allowed`, `box changed`, `the page was deleted or
-  /// moved`).
+  /// moved`, [damagedReason]).
   final String reason;
+
+  /// The reason of a write whose code, box or mode can't be read.
+  static const damagedReason = "its AI write details can't be read";
 
   /// Whether "Add to the page" is offered: only when the code is what refused.
   bool get canAdd => reason == 'withdrawn' || reason == 'expired' || reason == 'not permitted';
@@ -360,6 +364,7 @@ class HeldAiWrite {
       'box deleted' => 'its box was deleted',
       'type not allowed' => "its box can't be written on this page now",
       'box changed' => 'its box has a sync conflict',
+      damagedReason => damagedReason,
       _ => 'its page was deleted or moved',
     };
     final what = canAdd ? 'Add it to the page, or delete it.' : 'Delete it.';
@@ -2316,7 +2321,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// The AI writes held back, for the sidebar's "Can't open" list: pending
   /// AI-origin entries whose code was withdrawn (or expired, or lost its
   /// permission), or that replay refused (box deleted or changed, type not
-  /// allowed, the page deleted or moved).
+  /// allowed, the page deleted or moved), and the AI writes whose details can't be
+  /// read.
   List<HeldAiWrite> get heldAiWrites {
     final rec = _recovery;
     if (rec == null) return const [];
@@ -2329,8 +2335,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             title: _titleOrUntitled(_metas[e.pageId]?.title ?? e.page.meta.title),
             reason: _aiHeldWhy(e),
           ),
+      for (final d in rec.damagedAiWrites)
+        HeldAiWrite(gen: d.key, pageId: d.pageId, title: _damagedAiTitle(d), reason: HeldAiWrite.damagedReason),
     ];
   }
+
+  String _damagedAiTitle(DamagedAiWrite d) => _titleOrUntitled(_metas[d.pageId]?.title ?? d.title);
+
+  // Whether an AI write of [pageId] is held back, one whose details can't be read
+  // included.
+  bool _holdsAiWrite(RecoveryStore rec, String pageId) =>
+      rec.damagedAiOfPage(pageId).isNotEmpty || rec.entriesOfPage(pageId).any(_isHeldAi);
 
   /// "Add to the page": the user authorizes the held write [gen]. It counts as
   /// waiting again: if its page is open and editable it is saved and reopened
@@ -2380,26 +2395,38 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<bool> deleteHeldAiWrite(String gen) async {
     final rec = _recovery;
     final e = rec?.indexEntries.where((x) => x.gen == gen && x.ai != null).firstOrNull;
-    if (rec == null || e == null) return false;
+    final d = rec?.damagedAiWrites.where((x) => x.key == gen).firstOrNull;
+    if (rec == null || (e == null && d == null)) return false;
+    final pageId = e?.pageId ?? d!.pageId;
     const busyText = 'Noted is still working on this page. Try again in a moment.';
-    if (_isBusy(e.pageId)) throw const NotebookException(busyText);
-    if (!await _ask(UserQuestion.discardHeldAiWrite, _titleOrUntitled(_metas[e.pageId]?.title ?? e.page.meta.title))) return false;
+    if (_isBusy(pageId)) throw const NotebookException(busyText);
+    final title = e != null ? _titleOrUntitled(_metas[pageId]?.title ?? e.page.meta.title) : _damagedAiTitle(d!);
+    if (!await _ask(UserQuestion.discardHeldAiWrite, title)) return false;
     // Checked again after the question; the page is held while the entry goes.
-    if (_isBusy(e.pageId)) throw const NotebookException(busyText);
-    _busy[e.pageId] = _busyDiscarding;
+    if (_isBusy(pageId)) throw const NotebookException(busyText);
+    _busy[pageId] = _busyDiscarding;
+    var changed = false;
     try {
       final problem = _lockProblem();
       if (problem != null) throw NotebookException("Couldn't delete the held AI write: $problem");
       try {
-        await rec.transaction((tx) => tx.delete(e));
+        if (e != null) {
+          await rec.transaction((tx) => tx.delete(e));
+        } else {
+          changed = !await rec.transaction((tx) => tx.deleteDamagedAi(d!));
+        }
       } on Object catch (ex) {
         throw NotebookException("Couldn't delete the held AI write: ${describeError(ex)}", needsAction: true);
       }
     } finally {
-      _free(e.pageId, _busyDiscarding);
+      _free(pageId, _busyDiscarding);
+    }
+    if (changed) {
+      await _recoverPending(); // the list follows the file as it is now
+      throw const NotebookException("The held AI write changed since it was listed, so it wasn't deleted.");
     }
     _forgetAi(gen);
-    _replayProblems.remove(_entryKey(e));
+    if (e != null) _replayProblems.remove(_entryKey(e));
     if (!_disposed) {
       notifyListeners();
       // An entry that waited behind this one is tried again.
@@ -5833,7 +5860,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final troubled = _trouble.isTrouble && ids.contains(_trouble.pageId);
       // A held AI write is not an edit waiting, but it goes with the page: asked
       // first (0229, amended), as for kept edits.
-      final heldAi = rec != null && ids.any((p) => rec.entriesOfPage(p).any((e) => _isHeldAi(e)));
+      final heldAi = rec != null && ids.any((p) => _holdsAiWrite(rec, p));
       if (heldAi && !kept && !troubled) {
         asked = true;
         if (!await _ask(UserQuestion.deleteHeldAiWrite, _titleOrUntitled(pageTitleOf(ids.first) ?? ''))) {
@@ -5864,7 +5891,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // write of those pages.
   UserQuestion _deleteKeptQuestion(List<String> ids) {
     final rec = _recovery;
-    final held = rec != null && ids.any((p) => rec.entriesOfPage(p).any((e) => _isHeldAi(e)));
+    final held = rec != null && ids.any((p) => _holdsAiWrite(rec, p));
     return held ? UserQuestion.deleteKeptAndHeldAiWrite : UserQuestion.deleteKept;
   }
 
@@ -5886,7 +5913,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!await _ask(_deleteKeptQuestion(ids), _titleOrUntitled(pageTitleOf(ids.first) ?? ''))) {
         throw const LeaveCancelled();
       }
-    } else if (!asked && rec != null && ids.any((p) => rec.entriesOfPage(p).any((e) => _isHeldAi(e)))) {
+    } else if (!asked && rec != null && ids.any((p) => _holdsAiWrite(rec, p))) {
       if (!await _ask(UserQuestion.deleteHeldAiWrite, _titleOrUntitled(pageTitleOf(ids.first) ?? ''))) {
         throw const LeaveCancelled();
       }
@@ -6590,6 +6617,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (pageIds.contains(e.pageId) && _key(e.folder) == folder && !_consumedCopies.containsKey(e.gen)) e.gen,
     ];
     if (gens.isNotEmpty) await _deleteGens(rec, gens, null);
+    // By page, as the question counted them: one written before a move names the old folder.
+    final damaged = [for (final p in pageIds) ...rec.damagedAiOfPage(p)];
+    // Without the lock, or when one changed or can't be deleted, it stays listed.
+    if (damaged.isEmpty || _lockProblem() != null) return;
+    for (final d in damaged) {
+      try {
+        await rec.transaction((tx) => tx.deleteDamagedAi(d));
+      } on Object catch (ex) {
+        debugPrint('Deleting a held AI write failed: $ex');
+      }
+    }
   }
 
   // After [id] failed to open (its file absent or changed): another page of its
@@ -16140,10 +16178,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // AI write included, may be this entry.
     final held =
         rec != null &&
-        rec.indexEntries.any(
-          (e) =>
-              e.pageId == pageId && !rec.isLanded(e.gen) && !_superseded.containsKey(e.gen) && !_consumedCopies.containsKey(e.gen),
-        );
+        (rec.damagedAiOfPage(pageId).isNotEmpty ||
+            rec.indexEntries.any(
+              (e) =>
+                  e.pageId == pageId && !rec.isLanded(e.gen) && !_superseded.containsKey(e.gen) && !_consumedCopies.containsKey(e.gen),
+            ));
     final settled = settleAiEntry(view.unfinished, onFile, held: held);
     return switch (settled.outcome) {
       AiEntryOutcome.landed => (
@@ -17880,7 +17919,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Landed text only for generations that are listed. A listing that could
     // not read an entry leaves its generation out of the index while the entry
     // is still there, so it prunes nothing.
-    if (listing.problems.isEmpty && listing.damaged.isEmpty) {
+    if (listing.problems.isEmpty && listing.damaged.isEmpty && rec.damagedAiWrites.isEmpty) {
       final liveGens = {for (final e in rec.indexEntries) e.gen};
       _landedText.removeWhere((g, _) => !liveGens.contains(g));
       _aiHeld.removeWhere((g, _) => !liveGens.contains(g));

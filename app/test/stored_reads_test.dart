@@ -63,7 +63,8 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_sync/lib/src/journal.dart::JournalStore.load::readAsString': (count: 1, reason: _appState),
   'packages/noted_sync/lib/src/journal.dart::BlobStore.put::copy': (count: 1, reason: _appState),
   'app/lib/src/working_copies.dart::WorkingCopies._nameOf::readAsString': (count: 1, reason: _appState),
-  'app/lib/src/recovery_store.dart::RecoveryStore._listNow::readAsString': (count: 1, reason: _appState),
+  'app/lib/src/recovery_store.dart::RecoveryStore._deleteNow::readAsBytes': (count: 1, reason: _appState),
+  'app/lib/src/recovery_store.dart::RecoveryStore._listNow::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._holderStillHolds::readAsStringSync': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._entryStillHasText::readAsStringSync': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._legacyCanvasHolds::readAsBytes': (count: 1, reason: _appState),
@@ -77,7 +78,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/recovery_store.dart::RecoveryStore._removeLegacy::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._retireAliasPath::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._settleTmps::readAsString': (count: 1, reason: _appState),
-  'app/lib/src/recovery_store.dart::RecoveryStore.indexReadOnly::readAsString': (count: 1, reason: _appState),
+  'app/lib/src/recovery_store.dart::RecoveryStore.indexReadOnly::readAsBytes': (count: 1, reason: _appState),
 
   // A temp this same call wrote.
   'app/lib/src/icloud_folders.dart::IcloudFolders._landLocked::readAsBytes': (count: 1, reason: _ownTemp),
