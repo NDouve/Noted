@@ -686,7 +686,7 @@ bool conflictsAllReadable(BoxRecord box) {
 /// is conflicted can't be told. For the app and the server; a box module has
 /// no use for it.
 bool blocksAiWrite(BoxRecord box) =>
-    box.isConflicted || !conflictsAllReadable(box) || box.hasRepeatingConflict;
+    box.isConflicted || !conflictsAllReadable(box);
 
 /// Whether [page] can't take the archive copy of a rollover: it shows an
 /// unresolved issue ([hasConflicts]), or a box on it [blocksAiWrite].
