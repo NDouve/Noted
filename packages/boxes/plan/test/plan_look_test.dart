@@ -311,6 +311,12 @@ void main() {
       expect(isIn(seen.last, t.renderObject(last)), isTrue, reason: 'it ends with Remove, $width wide');
       expect(seen, hasLength(21));
       expect(seen.toSet(), hasLength(21));
+      // From the tabs it begins at the top of what is scrolled away too.
+      seen[3].requestFocus();
+      await t.pumpAndSettle();
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      await t.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus, same(seen[4]), reason: 'after Close, $width wide');
       await t.pumpWidget(const SizedBox());
     }
   });
