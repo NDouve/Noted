@@ -120,6 +120,17 @@ ToolOutput linkErrorOutput(AiLinkError e) {
   return (text: text, isError: true);
 }
 
+/// Whether the write behind [e] may have happened all the same (0305): the app
+/// couldn't confirm it, or its answer is missing or not one this server knows.
+/// A `save_failed` counts whatever its words: an app says it both of a change
+/// that is kept or unconfirmed and of one that isn't.
+bool _uncertainWrite(AiLinkError e) => switch (e.code) {
+  AiLinkCode.saveFailed => true,
+  AiLinkCode.busy => e.message == aiPublicationUnsureText,
+  AiLinkCode.unknown => e.wireCode != AiLinkClient.otherVersion.wireCode, // nothing was sent
+  _ => false,
+};
+
 /// The tools of the MCP server for one server process: each call reads the
 /// saved files afresh, and a call with a code asks the running app first
 /// ([AiLinkClient]).
@@ -473,11 +484,13 @@ final class NotedToolbox {
     if (labelRefused) {
       final e = response as AiLinkError;
       if (_isUnknownOp(e)) return _error(stewardLabelsOlderText);
+      if (_uncertainWrite(e)) return _error('The label may have been saved. The content wasn\'t written. Read the box before retrying.');
       if (e.message != e.code.defaultMessage && e.code != AiLinkCode.notApproved) return _error(e.message);
       return linkErrorOutput(e);
     }
     if (labelledFirst && response is AiLinkError) {
       final e = response;
+      if (_uncertainWrite(e)) return _error('The label was set. The content may have been saved. Read the box before retrying.');
       final why = e.message != e.code.defaultMessage && e.code != AiLinkCode.notApproved ? e.message : linkErrorOutput(e).text;
       return _error('The label was set; the content wasn\'t written. $why');
     }
@@ -498,8 +511,10 @@ final class NotedToolbox {
         final e = labelResponse;
         final labelOlder = labelled.viaApp && _isUnknownOp(e);
         final done = const JsonEncoder.withIndent('  ').convert(response.result);
+        final what = op.startsWith('create_') ? 'box was created' : 'box was written';
+        if (!labelOlder && _uncertainWrite(e)) return _error('$done\nThe $what. Its label may have been saved. Read the box before retrying.');
         final why = labelOlder ? stewardLabelsOlderText : (e.message != e.code.defaultMessage ? e.message : linkErrorOutput(e).text);
-        return _error('$done\nThe ${op.startsWith('create_') ? 'box was created' : 'box was written'} without its label. $why');
+        return _error('$done\nThe $what without its label. $why');
       }
     }
     // A `move_box` with `area` that the app answered without placing the box
