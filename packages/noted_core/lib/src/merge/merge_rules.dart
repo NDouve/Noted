@@ -44,6 +44,16 @@ PageMeta mergeMeta(PageMeta base, PageMeta mine, PageMeta theirs) {
 RawObject mergeTop(RawObject base, RawObject mine, RawObject theirs) =>
     mergeFields(base, mine, theirs, skip: const {'nodes', 'noted'});
 
+/// Whether [entry] of a box's `conflicts` reads on this build as exactly one
+/// thing the dialog shows: a plain deletion, or another version as a node
+/// object. Any other entry is unreadable and is only ever kept as written.
+bool conflictEntryReadable(RawJson entry) {
+  final c = BoxConflict.tryRead(entry);
+  if (c == null) return false;
+  final node = c.node;
+  return c.deleted ? node == null : node != null && node.isObject;
+}
+
 /// Whether [a] and [b] each name the other as the revision they were edited
 /// from. Neither can be the other's ancestor then, so it proves nothing.
 bool reciprocalBases(BoxRecord a, BoxRecord b) =>

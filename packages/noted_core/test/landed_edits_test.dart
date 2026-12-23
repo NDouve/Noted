@@ -94,6 +94,18 @@ void main() {
       expect(lost(base, mineA, mineA, now), isTrue);
     });
 
+    test('a deletion that carries a node is not held by a plain deletion', () {
+      BoxRecord field(BoxRecord x, String f) {
+        final fields = x.fields.set('noted', x.noted.set('conflicts', RawJson.trusted(f)).toRaw());
+        return BoxRecord.tryRead(fields, fields.toRaw())!;
+      }
+
+      final mine = pageOf([field(a1, '[{"deleted":true,"node":${edit(a, 'B').toRaw().text},"at":5}]'), b, c]);
+      final now = pageOf([field(a1, '[{"deleted":true,"at":5}]'), b, c]);
+      expect(lost(base, mine, mine, now), isTrue);
+      expect(lost(base, mine, mine, mine), isFalse);
+    });
+
     test('nothing unreadable: nothing is reported', () {
       expect(lost(base, mineA, mineA, base), isFalse);
       expect(lost(base, mineA, mineA, mineA), isFalse);
