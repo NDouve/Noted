@@ -745,6 +745,40 @@ void main() {
       });
     }
 
+    // Reviewer, RV-2: a kept move is on the screen, the file (and the tree)
+    // still has the page under another parent.
+    test('a preview whose kept header moves the page under a page with a field twice: the restrictions of both parents count', () async {
+      final (x, _) = await twoBoxes();
+      final setup = make();
+      await setup.load();
+      final refused = await setup.createPage(folderPath: pages.path);
+      final listed = await setup.createPage(folderPath: pages.path);
+      await setup.setBoxType(refused, 'noted.image', false);
+      await setup.setBoxType(listed, aiBoxTypeId, false);
+      await setup.flush();
+      quit(setup);
+      addPageField(pageFile(pages, refused), '"nodes":[]');
+      final start = readPage(pageFile(pages, x).readAsStringSync());
+      final base = start.withMeta(start.meta.withPlacement(parentId: listed, order: 0));
+      pageFile(pages, x).writeAsStringSync(writePage(base));
+      await RecoveryStore(rec).write(
+        folder: pages.path,
+        page: base.withMeta(base.meta.withPlacement(parentId: refused, order: 0)),
+        baseText: writePage(base),
+        time: DateTime.now(),
+      );
+      final nb = make();
+      nb.syncHook = (point, _) async {
+        if (point == 'recover-reread') throw const FileSystemException('the replay stops');
+      };
+      await nb.load();
+      await nb.open(x);
+      expect(nb.current!.page.meta.parentId, refused, reason: 'the preview shows the kept move');
+      expect(readPage(pageFile(pages, x).readAsStringSync()).meta.parentId, listed);
+      expect(nb.aiAccessFor(x).value, AiAccess.guarded);
+      expect(nb.disallowedBoxTypesFor(x), containsAll(['noted.image', aiBoxTypeId]));
+    });
+
     test('a closed keep whose fold would drop a recorded version is refused, and the entry stays', () async {
       final (x, baseText) = await twoBoxes();
       final base = readPage(baseText);

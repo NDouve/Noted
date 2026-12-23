@@ -219,6 +219,64 @@ void main() {
       expect(nb.aiAccessFor(grandchild).value, AiAccess.open);
     });
 
+    // Discovery 2026-12-22, R-6: only the page's own file lets go.
+    test('another file with the open parent\'s id: still held, until the parent\'s own file reads', () async {
+      await nb.open(parent);
+      await nb.setAiAccess(parent, AiAccess.open);
+      await nb.flush();
+      final text = file.readAsStringSync();
+      addPageField(file, '"nodes":[]');
+      await nb.checkFile(file.path);
+      expectHeld();
+      final other = File('${file.parent.path}/other.canvas')..writeAsStringSync(text);
+      await nb.checkFile(other.path);
+      expectHeld();
+      await nb.open(grandchild);
+      await nb.checkFile(other.path);
+      expectHeld();
+      other.deleteSync();
+      await nb.checkFile(other.path);
+      expectHeld();
+      file.writeAsStringSync(text);
+      await nb.checkFile(file.path);
+      expect(nb.aiAccessFor(child).value, AiAccess.open);
+    });
+
+    test('its file is then damaged another way: still held, listed or open', () async {
+      await nb.setAiAccess(parent, AiAccess.open);
+      await nb.flush();
+      final text = file.readAsStringSync();
+      for (final open in [false, true]) {
+        file.writeAsStringSync(text);
+        await nb.checkFile(file.path);
+        if (open) await nb.open(parent);
+        expect(nb.aiAccessFor(child).value, AiAccess.open);
+        addPageField(file, '"nodes":[]');
+        await nb.checkFile(file.path);
+        expectHeld();
+        file.writeAsStringSync('not a page');
+        await nb.checkFile(file.path);
+        expectHeld();
+      }
+      file.writeAsStringSync(text);
+      await nb.checkFile(file.path);
+      expect(nb.aiAccessFor(child).value, AiAccess.open);
+    });
+
+    test('its file goes and another file holds the page: the page is that file', () async {
+      await nb.setAiAccess(parent, AiAccess.open);
+      await nb.flush();
+      final text = file.readAsStringSync();
+      addPageField(file, '"nodes":[]');
+      await nb.checkFile(file.path);
+      expectHeld();
+      file.deleteSync();
+      await nb.checkFile(file.path);
+      final other = File('${file.parent.path}/other.canvas')..writeAsStringSync(text);
+      await nb.checkFile(other.path);
+      expect(nb.aiAccessFor(child).value, AiAccess.open);
+    });
+
     test('a parent unreadable for another reason is as before', () async {
       await nb.setAiAccess(parent, AiAccess.open);
       await nb.flush();

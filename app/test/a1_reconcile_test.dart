@@ -1671,7 +1671,9 @@ void main() {
     final x = withRawRecords(s.x, '[$newerRecord]');
     File(s.copy).writeAsStringSync(writePage(s.base.insertNode(x)));
     var merges = 0;
+    var rechecks = 0; // a redo has no copy file, so it never reaches copy-merged
     nb.syncHook = (point, path) async {
+      if (point == 'copy-recheck') rechecks++;
       if (point != 'copy-merged') return;
       merges++;
       if (merges > 1) return;
@@ -1683,6 +1685,7 @@ void main() {
       await nb.recheckConsumedCopiesForTest();
     }
     expect(merges, greaterThan(0));
+    expect(rechecks, 3, reason: 'three rounds, then parked');
     final tried = merges;
     // The record is in the copy or in its entry, once, and on no written page.
     final entries = (await nb.recoveryStoreForTest!.list()).entries;
@@ -1693,6 +1696,10 @@ void main() {
     expect(kept, ['[$newerRecord]']);
     expect(textOf(onDisk(s.id), s.x.id), s.x.snapshotText);
     await nb.checkFolders();
+    await nb.recheckConsumedCopiesForTest();
     expect(merges, tried, reason: 'not tried again until a file changes');
+    expect(rechecks, 3, reason: 'parked: a forced recheck stops before the file is read');
+    // Every refusal ends here, so the line names no cause.
+    expect(nb.recoveryProblems.single, endsWith('can not be combined safely with the page file; the copy is kept in recovery'));
   });
 }

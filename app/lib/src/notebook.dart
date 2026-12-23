@@ -2917,8 +2917,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The short cause of the block (it isn't a valid page file, ...).
   String? _diskBlockWhy;
   // The open pages whose file was refused for a field that is there twice, with
-  // the headers it can be read with (see [_heldByRefused]), until the file is
-  // read or listed again. The page itself keeps its last readable header.
+  // the headers it can be read with (see [_heldByRefused]), until that file
+  // reads as the page, or another file is the page's. Another file with the
+  // page's id, or other damage, releases nothing. The page itself keeps its
+  // last readable header.
   final Map<String, List<PageMeta>> _refusedOpen = {};
 
   // R-1 v5: failed saves never lose edits ------------------------------------
@@ -4251,6 +4253,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _goneChosen.remove(id);
     st.adopt(id, path);
     _pathId[k] = id;
+    _refusedOpen.remove(id);
     _known[k] = text;
     _metas[id] = page.meta;
     _loc[id] = loc;
@@ -4384,10 +4387,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // refused for a field that is there twice: every header that page can be read
   // with counts, as Guarded, so its AI access and the box types it disallows
   // still reach the pages under it. The tree ends a chain at a page it doesn't
-  // list, so the parents are taken from the headers. Page [id] stays first.
+  // list, so the parents are taken from the headers, and from the tree too:
+  // where the two differ, the strictest of both counts. Page [id] stays first.
   List<PageMeta> _heldByRefused(String id, String loc, List<PageMeta> chain) {
     final refused = _refusedPagesIn(loc);
     if (refused.isEmpty) return chain;
+    final tree = _treeOf(loc);
     final out = <PageMeta>[];
     var held = false;
     final seen = <String>{};
@@ -4404,7 +4409,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (all.isEmpty) all.add(PageMeta.create(id: at, title: '', order: 0));
         out.addAll(all.map((m) => m.withAiAccess(AiAccess.guarded)));
       }
-      next.addAll([?own, ...?readings].map((m) => m.parentId).nonNulls);
+      next.addAll([for (final m in [?own, ...?readings]) m.parentId, tree.parentIdOf(at)].nonNulls);
     }
     return held ? out : chain;
   }
@@ -18614,8 +18619,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (refused) {
       _replayProblems[_entryKey(e)] = (
         path: _entryPath(e),
-        why: 'a version in the merged copy of $label is not in the page file and can not be merged; the copy is kept in recovery',
-        line: 'A version in the merged copy of $label is not in the page file and can not be merged. The copy is kept in recovery.',
+        // Says no more than every refusal has in common ([_DropsData]).
+        why: 'the merged copy of $label can not be combined safely with the page file; the copy is kept in recovery',
+        line: 'The merged copy of $label can not be combined safely with the page file. The copy is kept in recovery.',
         transient: false,
       );
     } else if (m.parked) {
@@ -22023,11 +22029,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           _known[key] = previous;
         }
         debugPrint('Page file $path is not readable: ${e.message}');
-        if (e is DuplicatePageFieldException) {
-          _refusedOpen[openId] = e.headers;
-        } else {
-          _refusedOpen.remove(openId);
-        }
+        if (e is DuplicatePageFieldException) _refusedOpen[openId] = e.headers;
         return _blockOpen(
           loc,
           key,
@@ -22049,7 +22051,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       return _blockOpen(loc, key, 'it holds a different page', openId);
     }
-    _refusedOpen.remove(page.id);
+    // The page's own file reads. Another file with its id is judged below.
+    if (isOpen) _refusedOpen.remove(page.id);
     // A chosen file seen missing before and back now is taken back.
     if (_goneChosen[page.id] case final g? when _key(g) == key) _goneChosen.remove(page.id);
     // The file holds this page: another page's choice of it is let go first,
@@ -22157,6 +22160,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           _pathId.removeWhere((k, v) => v == page.id);
           _known.remove(ownKey);
           _pathId[key] = page.id;
+          _refusedOpen.remove(page.id);
           _storeOf(loc).adopt(page.id, path);
           if (File(own).existsSync()) {
             _knownUnreadable(loc, ownKey, own, 'duplicate page id ${page.id}');
@@ -22184,6 +22188,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _known.remove(ownKey);
         _pathId.removeWhere((k, v) => v == page.id);
         _pathId[key] = page.id;
+        _refusedOpen.remove(page.id);
         // The store follows, so the page can be opened again from this file.
         _storeOf(loc).adopt(page.id, path);
       }
@@ -22349,6 +22354,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _known.remove(e.key);
     }
     _pathId[key] = id;
+    _refusedOpen.remove(id);
     _metas[id] = page.meta;
     final st = _storeOf(loc);
     st.adopt(id, path);
@@ -23247,6 +23253,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _pathId.remove(copyKey);
       _clearOwnCopyRefusal(copyKey);
       _pathId[originalKey] = id;
+      _refusedOpen.remove(id);
       _known[originalKey] = out;
       _recordStamp(originalKey, stamp);
       _known.remove(copyKey);
@@ -23545,7 +23552,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // only place besides [_recordOwnCopyRefusal] that sets `_pending`.
   //
   // [refused]: the headers of a file refused for a field that is there twice.
-  // The last readable header of its page counts with them.
+  // The last readable header of its page counts with them. A file refused
+  // before that is now damaged another way keeps them: only a file that reads
+  // lets go.
   void _knownUnreadable(
     String loc,
     String key,
@@ -23556,8 +23565,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }) {
     final id = _pathId[key];
     if (id != null && id == currentId) return;
+    final row = _rowsAt(loc).where((u) => _key(u.path) == key).firstOrNull;
+    if (!reason.startsWith('duplicate page id')) refused ??= _refusedOpen[id] ?? row?.refused;
     if (refused != null) {
-      final row = _rowsAt(loc).where((u) => _key(u.path) == key).firstOrNull;
       final all = [?(_loc[id] == loc ? _metas[id] : null), ...?_refusedOpen[id], ...?row?.refused, ...refused];
       final texts = <String>{};
       refused = [
@@ -23778,6 +23788,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     _dropUnreadable(loc, path, rebuild: false);
     _pathId[key] = id;
+    _refusedOpen.remove(id);
     _metas[id] = page.meta;
     _loc[id] = loc;
     _listSiblings(loc, id, key, path);
