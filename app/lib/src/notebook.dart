@@ -2354,31 +2354,62 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       edits: {
         for (final p in ids)
           for (final e in rec.entriesOfPage(p))
-            if (_waitingEntry(rec, e) && _goesWithPage(e.folder, p, loc)) e.gen,
+            if (_waitingEntry(rec, e) && _keptFor(e.folder, _folderKeyOf(p, loc))) e.gen,
       },
       aiWrites: {
         for (final p in ids) ...[
           for (final e in rec.entriesOfPage(p))
-            if (_isHeldAi(e) && _goesWithPage(e.folder, p, loc)) e.gen,
+            if (_isHeldAi(e) && _keptFor(e.folder, _folderKeyOf(p, loc))) e.gen,
           for (final d in rec.damagedAiOfPage(p))
-            if (_goesWithPage(d.folder, p, loc)) d.key,
+            if (_goesWithPage(d, _folderKeyOf(p, loc))) d.key,
         ],
       },
     );
   }
 
-  // Whether what recovery keeps for page [id] in [folder] is of the page listed
-  // now (at [loc] if nowhere): kept for its own folder, or for one the page is
-  // seen to have left. As the two-key rule ([_twoKeys]) has it, what is kept for a
-  // folder that is held, missing or not in the notebook belongs to that folder
-  // (0184).
-  bool _goesWithPage(String folder, String id, String loc) {
-    final at = _loc[id] ?? loc;
-    if (_key(folder) == _key(_normalizePath(_storeOf(at).directory.path))) return true;
-    final from = _locOfFolder(folder);
-    if (from == null || from == at || _keyedOnlyHere(from) || _isLocked(from)) return false;
+  // The key of the folder page [id] is listed in ([loc] if nowhere).
+  String _folderKeyOf(String id, String loc) => _key(_normalizePath(_storeOf(_loc[id] ?? loc).directory.path));
+
+  // Whether what is kept for [folder] is kept for the folder with key [home].
+  bool _keptFor(String folder, String home) => _key(folder) == home;
+
+  // The damaged AI writes whose page this app moved out of the folder they were
+  // kept for, by [DamagedAiWrite.key]: the key of the folder the page went to. A
+  // move re-keys every entry it can read, but not these. Memory only: after a
+  // restart nothing says the page moved, so such a write stays until the user
+  // deletes it.
+  final Map<String, String> _damagedMoved = {};
+
+  // Page [id] was moved from [from] to [to] by this app. A copy, whose original
+  // stays, is no move.
+  void _noteDamagedMoved(String id, PageStore from, PageStore to) {
+    final rec = _recovery;
+    if (rec == null || !_goneFrom(from, id)) return;
+    final source = _key(_normalizePath(from.directory.path));
+    for (final d in rec.damagedAiOfPage(id)) {
+      if (_goesWithPage(d, source)) _damagedMoved[d.key] = _key(_normalizePath(to.directory.path));
+    }
+  }
+
+  // Whether the damaged AI write [d] is of its page in the folder with key [home]:
+  // kept for that folder, or for one this app moved the page out of and that still
+  // has no file of it. A page file that is absent is no evidence of a move (0124):
+  // in any doubt the write is of its own folder, and stays (0184).
+  bool _goesWithPage(DamagedAiWrite d, String home) {
+    if (_keptFor(d.folder, home)) return true;
+    if (_damagedMoved[d.key] != home) return false;
+    final from = _locOfFolder(d.folder);
+    if (from == null || _keyedOnlyHere(from) || _isLocked(from)) return false;
     try {
-      final st = _storeOf(from);
+      return _goneFrom(_storeOf(from), d.pageId);
+    } on Object {
+      return false;
+    }
+  }
+
+  // Whether the folder of [st] is there without a file, a stub or an aside of page [id].
+  bool _goneFrom(PageStore st, String id) {
+    try {
       final path = st.pathFor(id);
       return st.directory.existsSync() &&
           FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound &&
@@ -5911,9 +5942,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (troubled || kept.edits.isNotEmpty || kept.aiWrites.isNotEmpty) {
         agreed = await _askDeleteKept(ids, kept, edits: troubled);
         refuseIfHeld(); // a put-back or another hold started while the question was open
-        if (troubled && _preview == null) {
+        if (troubled && _preview == null && _trouble.isTrouble && ids.contains(_trouble.pageId)) {
           // The user chose to delete the changes with the page: the session
           // is dropped without a last save; its entries go once the page is.
+          // Not one that was saved, or another page's, since the question.
           _disposeCurrent();
         }
       }
@@ -5952,11 +5984,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (openId != null) await _closeCurrent();
     // The last save may have put new edits in recovery. They were not what the
     // user was asked about, whatever was agreed to before: ask now, so they are
-    // not deleted unseen (0235).
+    // not deleted unseen (0235). What was agreed to but is no longer the pages'
+    // stays ([asked] only tells the user).
+    final asked = {...agreed};
     while (true) {
       final kept = _keptOf(ids, loc);
-      if (agreed.containsAll(kept.edits) && agreed.containsAll(kept.aiWrites)) break;
-      agreed = {...agreed, ...await _askDeleteKept(ids, kept)};
+      final now = {...kept.edits, ...kept.aiWrites};
+      if (agreed.containsAll(now)) {
+        agreed = now;
+        break;
+      }
+      agreed = await _askDeleteKept(ids, kept);
+      asked.addAll(agreed);
     }
     // The text each page was read with: the file is deleted only while it still
     // holds exactly that (a version a sync client landed since is kept).
@@ -6396,7 +6435,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // What the user chose to delete with the pages goes once they are gone,
     // by exact generation. A page kept because it changed keeps its entries.
     for (final s in {...stores}) {
-      await _dropKeptEntries([for (var i = 0; i < ids.length; i++) if (identical(stores[i], s) && !keptIds.contains(ids[i])) ids[i]], s, agreed);
+      await _dropKeptEntries([for (var i = 0; i < ids.length; i++) if (identical(stores[i], s) && !keptIds.contains(ids[i])) ids[i]], s, agreed, asked);
     }
     final deleted = DeletedPages._(
       [for (var i = 0; i < ids.length; i++) if (!keptIds.contains(ids[i])) pages[i]],
@@ -6648,8 +6687,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // generation (the pages are deleted). A consumed copy's entry stays: Undo
   // may bring the page back, and its re-check decides once the delete is let
   // go (_recheckConsumedCopy). An edit that waits and a held AI write go only if
-  // the user agreed to it ([agreed]); one written since stays.
-  Future<void> _dropKeptEntries(List<String> pageIds, PageStore st, Set<String> agreed) async {
+  // the user agreed to it ([agreed]) and it is still the page's; one written since
+  // stays. The user is told of each one [asked] about that stays.
+  Future<void> _dropKeptEntries(List<String> pageIds, PageStore st, Set<String> agreed, Set<String> asked) async {
     final rec = _recovery;
     if (rec == null) return;
     final folder = _key(_normalizePath(st.directory.path));
@@ -6657,7 +6697,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final e in rec.indexEntries)
         if (pageIds.contains(e.pageId) &&
             !_consumedCopies.containsKey(e.gen) &&
-            (agreed.contains(e.gen) || (_key(e.folder) == folder && !_waitingEntry(rec, e) && !_isHeldAi(e))))
+            _keptFor(e.folder, folder) &&
+            (agreed.contains(e.gen) || (!_waitingEntry(rec, e) && !_isHeldAi(e))))
           e.gen,
     ];
     if (gens.isNotEmpty) await _deleteGens(rec, gens, null);
@@ -6667,17 +6708,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final left = <String, String>{ // by page: its title
       if (_lockProblem() == null)
         for (final e in rec.indexEntries)
-          if (gens.contains(e.gen) && agreed.contains(e.gen) && !e.isDone) e.pageId: e.page.meta.title,
+          if (pageIds.contains(e.pageId) && asked.contains(e.gen) && !_consumedCopies.containsKey(e.gen) && !e.isDone)
+            e.pageId: e.page.meta.title,
     };
     final damaged = [
       for (final p in pageIds)
         for (final d in rec.damagedAiOfPage(p))
-          if (agreed.contains(d.key)) d,
+          if (asked.contains(d.key)) d,
     ];
     for (final d in damaged) {
       var gone = false;
       try {
-        gone = _lockProblem() == null && await rec.transaction((tx) => tx.deleteDamagedAi(d));
+        gone = agreed.contains(d.key) &&
+            _lockProblem() == null &&
+            await rec.transaction((tx) => tx.deleteDamagedAi(d, stillAllowed: () => _goesWithPage(d, folder)));
       } on Object catch (ex) {
         debugPrint('Deleting a held AI write failed: $ex');
       }
@@ -9615,6 +9659,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _goneChosen.remove(p);
         fromStore.unadopt(p);
         toStore.adopt(p, dest);
+      }
+      for (final p in atDest) {
+        _noteDamagedMoved(p, fromStore, toStore);
       }
       // Every page settles before the reopen; it leaves busy only after.
       await _settleRekeys(rekeys, atDest);

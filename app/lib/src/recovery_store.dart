@@ -1235,11 +1235,15 @@ class RecoveryStore {
     ..clear()
     ..addAll({for (final d in found) d.key: d});
 
-  // Deletes the file of [d] while it holds exactly what was listed. False: it
-  // changed, and is kept.
-  Future<bool> _deleteDamagedAiNow(DamagedAiWrite d, RecoveryTx tx) async {
+  // Deletes the file of [d] while it holds exactly what was listed and
+  // [stillAllowed] says so. False: it is kept.
+  Future<bool> _deleteDamagedAiNow(DamagedAiWrite d, RecoveryTx tx, bool Function()? stillAllowed) async {
     if (tx.abandoned) throw const RecoveryTimeout();
-    final r = await deleteFileIfMatches(d.path, identity: d.identity, stillRedundant: () => !tx.abandoned);
+    final r = await deleteFileIfMatches(
+      d.path,
+      identity: d.identity,
+      stillRedundant: () => !tx.abandoned && (stillAllowed?.call() ?? true),
+    );
     if (tx.abandoned && !r.deleted) throw const RecoveryTimeout();
     if (!r.deleted && r.outcome != DeleteOutcome.absent) return false;
     _damagedAi.remove(d.key);
@@ -2777,8 +2781,10 @@ class RecoveryTx {
   Future<void> delete(RecoveryEntry entry, {bool guarded = false}) => store._deleteNow(entry, this, guarded);
 
   /// Deletes the file of [write] while it still holds exactly what was listed.
-  /// False: it changed since, and is kept.
-  Future<bool> deleteDamagedAi(DamagedAiWrite write) => store._deleteDamagedAiNow(write, this);
+  /// False: it changed since, or [stillAllowed] (asked synchronously, last right
+  /// before the unlink) says no, and it is kept.
+  Future<bool> deleteDamagedAi(DamagedAiWrite write, {bool Function()? stillAllowed}) =>
+      store._deleteDamagedAiNow(write, this, stillAllowed);
 
   /// Writes (or, with a null [mark], clears) [entry]'s `landed` mark inside
   /// this transaction (see [RecoveryStore.writeLandedMark]). [stillAllowed] is

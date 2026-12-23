@@ -4081,6 +4081,90 @@ void main() {
         expect(t.nb.heldAiWrites, isEmpty);
       });
 
+      test('its page moved before a restart: nothing says so any more, so the write stays and nothing is asked', () async {
+        final t = await damaged();
+        final b = await t.nb.addBinder(folder.path);
+        await t.nb.moveToLocation(t.a, binderPath: b.path);
+        final again = await restart(t.nb);
+        await again.recoverNowForTest();
+        final asked = <UserQuestion>[];
+        again.questioner = (q, title) async {
+          asked.add(q);
+          return true;
+        };
+
+        await again.delete(t.a);
+
+        expect(asked, isEmpty);
+        expect(t.entry.readAsBytesSync(), t.entryBytes);
+        expect(reasons(again), [damagedReason], reason: 'its own Delete is still there');
+        again.questioner = (q, title) async => true;
+        expect(await again.deleteHeldAiWrite(again.heldAiWrites.single.gen), isTrue);
+        expect(entryFiles(), isEmpty);
+      });
+
+      // V-1: what was agreed to is looked at again before it goes.
+      for (final (moment, late) in [('while the question is open', false), ('after the answer, before the page goes', true)]) {
+        test('its page moved, and a file of it is back in the old folder $moment: the write stays, and the user is told', () async {
+          final t = await damaged();
+          final old = t.file.readAsBytesSync();
+          final b = await t.nb.addBinder(folder.path);
+          await t.nb.moveToLocation(t.a, binderPath: b.path);
+          final notices = <String>[];
+          final sub = t.nb.attachmentNotices.listen(notices.add);
+          addTearDown(sub.cancel);
+          final asked = <UserQuestion>[];
+          t.nb.questioner = (q, title) async {
+            asked.add(q);
+            if (!late) t.file.writeAsBytesSync(old);
+            return true;
+          };
+          t.nb.syncHook = (point, path) async {
+            if (late && point == 'delete-before-unlink') t.file.writeAsBytesSync(old);
+          };
+
+          await t.nb.delete(t.a);
+          await pumpEventQueue();
+
+          expect(asked, [UserQuestion.deleteHeldAiWrite]);
+          expect(File('${b.path}${Platform.pathSeparator}${t.a}.canvas').existsSync(), isFalse, reason: 'the page is deleted');
+          expect(t.file.readAsBytesSync(), old);
+          expect(t.entry.readAsBytesSync(), t.entryBytes);
+          expect(notices, contains(contains("couldn't be deleted")));
+        });
+      }
+
+      test('a page whose changes were saved while the question was open: the page on screen since is not dropped with it', () async {
+        final store = _SyncingStore(pages);
+        final nb = make(store: store, recovery: recDir(), saveDelay: const Duration(hours: 1));
+        await nb.load();
+        final other = nb.currentId!;
+        final a = await nb.createPage();
+        await nb.flush();
+        expect(await opensEditable(nb, a), isTrue);
+        store.failWrites = const FileSystemException('disk full');
+        nb.current!.insertBox(box('typed', text: 'typed just now'));
+        await nb.flush();
+        expect(nb.trouble.isTrouble, isTrue);
+        final asked = <UserQuestion>[];
+        nb.questioner = (q, title) async {
+          asked.add(q);
+          if (asked.length > 1) return true;
+          store.failWrites = null;
+          await nb.retrySave();
+          await nb.open(other);
+          nb.current!.insertBox(box('elsewhere', text: 'typed on another page'));
+          return true;
+        };
+
+        await nb.delete(a);
+        await nb.flush();
+
+        expect(asked, [UserQuestion.deleteKept]);
+        expect(File('${pages.path}/$a.canvas').existsSync(), isFalse);
+        expect(File('${pages.path}/$other.canvas').readAsStringSync(), contains('typed on another page'));
+      });
+
       test('deleting its page with waiting edits asks one question that names both', () async {
         final t = await damaged();
         final base = readPage(utf8.decode(t.file.readAsBytesSync()));
@@ -4217,6 +4301,58 @@ void main() {
           expect(entry.readAsBytesSync(), bytes);
           if (ai) expect(reasons(nb), [damagedReason]);
         });
+      }
+
+      // V-1: a page file that is absent from the other folder is no evidence of a move (0124).
+      for (final ai in [true, false]) {
+        for (final back in [true, false]) {
+          test('deleting a page while the copy in another binder is absent${back ? ', and back before an answer' : ' throughout'}: ${ai ? 'a damaged AI write' : 'an edit'} kept for that binder stays, and nothing is asked', () async {
+            final nb = make(recovery: recDir());
+            await nb.load();
+            final sep = Platform.pathSeparator;
+            final first = await nb.addBinder(folder.path);
+            final a = await nb.createPage(binderPath: first.path);
+            await nb.createPage(); // a is closed now
+            await nb.flush();
+            final page = File('${folder.path}$sep$a.canvas');
+            final text = page.readAsStringSync();
+            final elsewhere = await Directory('${root.path}${sep}Second').create();
+            final copy = File('${elsewhere.path}$sep$a.canvas')..writeAsStringSync(text);
+            final other = await nb.addBinder(elsewhere.path);
+            expect(nb.binderOfPage(a), first.path);
+            await nb.recoverNowForTest();
+            final kept = readPage(text);
+            await nb.recoveryStoreForTest!.write(
+              folder: other.path,
+              page: kept.withMeta(kept.meta.withTitle('kept')),
+              baseText: text,
+              time: DateTime.utc(2026),
+              ai: ai ? const RecoveryAiOrigin(code: 'c', hash: 'h', box: 'ba', mode: 'replace') : null,
+            );
+            final entry = entryFiles().single;
+            if (ai) {
+              damage(entry);
+              await nb.recoverNowForTest();
+              expect(reasons(nb), [damagedReason]);
+            }
+            final bytes = entry.readAsBytesSync();
+            copy.deleteSync(); // a sync client replacing it
+            final asked = <UserQuestion>[];
+            nb.questioner = (q, title) async {
+              asked.add(q);
+              if (back) copy.writeAsStringSync(text);
+              return true;
+            };
+
+            await nb.delete(a);
+
+            expect(page.existsSync(), isFalse, reason: 'the page is deleted');
+            expect(entry.existsSync(), isTrue);
+            expect(entry.readAsBytesSync(), bytes);
+            expect(asked, isEmpty);
+            if (ai) expect(reasons(nb), [damagedReason]);
+          });
+        }
       }
 
       // R-5: Delete says so when the entry is still there.
