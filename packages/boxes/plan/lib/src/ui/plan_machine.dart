@@ -224,6 +224,24 @@ final class PlanMachine extends ChangeNotifier {
   /// The line that was measured last.
   (PlanPoint, PlanPoint)? get measured => _measured;
 
+  bool _awaitsScale = false;
+
+  /// Whether the next line that is measured sets the scale. It stays while two
+  /// fingers move the view, as the start of a line does.
+  bool get awaitsScale => _awaitsScale;
+
+  /// Has the next line that is measured set the scale.
+  void awaitScale() {
+    _awaitsScale = true;
+    notifyListeners();
+  }
+
+  void dropScale() {
+    if (!_awaitsScale) return;
+    _awaitsScale = false;
+    notifyListeners();
+  }
+
   /// Whether the last pointer was a finger, which hides what is under it.
   PlanAim get aim => _aim;
 
@@ -231,7 +249,7 @@ final class PlanMachine extends ChangeNotifier {
   bool get isAskingPage => _request != null;
 
   /// Whether something would be lost.
-  bool get isBusy => _drag != null || _anchor != null || (_opening?.isPending ?? false) || isAskingPage;
+  bool get isBusy => _drag != null || _anchor != null || (_opening?.isPending ?? false) || isAskingPage || _awaitsScale;
 
   PlanPreview? get preview {
     switch (_drag) {
@@ -312,6 +330,7 @@ final class PlanMachine extends ChangeNotifier {
     _anchor = null;
     _endLine();
     _measured = null;
+    _awaitsScale = false;
     _candidate = null;
     _raw = null;
     _held = null;
@@ -364,6 +383,11 @@ final class PlanMachine extends ChangeNotifier {
       _isRefused = false;
     } else if (_request != null) {
       _request = null;
+    } else if (_awaitsScale) {
+      // Its line is for that.
+      suspend();
+      _endLine();
+      _awaitsScale = false;
     } else if (_press != null || _drag != null) {
       suspend();
     } else if (_anchor != null) {
@@ -821,6 +845,10 @@ final class PlanMachine extends ChangeNotifier {
       _endLine();
       _measured = (anchor, to);
       plan.announce(plan.data.labels.length(anchor.distanceTo(to)));
+      if (_awaitsScale) {
+        _awaitsScale = false;
+        plan.showScale();
+      }
     } else if (plan.addWall(anchor, to)) {
       _held = null;
       _typed = null;

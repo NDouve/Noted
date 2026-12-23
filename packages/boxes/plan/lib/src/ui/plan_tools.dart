@@ -140,6 +140,9 @@ List<Command> planCommands(PlanModule module, CommandHost host) {
 
   final toolKeys = {for (final MapEntry(:key, :value) in planToolKeys.entries) value: key};
   bool hasItems(ActivePlan plan) => plan.selection.selected.isNotEmpty;
+  // A command has no words for why it can't be used, so without an image, or
+  // with a locked one, these say it when they are chosen.
+  bool takesImage(ActivePlan plan) => plan.data.hasImage || plan.canAddImage;
   // The symbol that is about to be placed turns too.
   bool turns(ActivePlan plan) => hasItems(plan) || plan.tool == PlanTool.symbol;
   return [
@@ -160,8 +163,8 @@ List<Command> planCommands(PlanModule module, CommandHost host) {
         PlanCommandIds.tool(tool),
         label,
         icon,
-        (plan) => plan.setTool(tool),
-        when: (plan) => plan.offers(tool),
+        (plan) => tool == PlanTool.moveImage ? plan.pickMoveImage() : plan.setTool(tool),
+        when: tool == PlanTool.moveImage ? takesImage : (plan) => plan.offers(tool),
         checked: (plan) => plan.tool == tool,
         key: toolKeys[tool],
         menu: [
@@ -412,22 +415,22 @@ List<Command> planCommands(PlanModule module, CommandHost host) {
       'Scale image',
       Icons.straighten_rounded,
       (plan) => plan.askScale(ofImage: true),
-      when: (plan) => plan.data.image != null,
+      when: takesImage,
     ),
     command(
       PlanCommandIds.showImage,
       'Show image',
       Icons.visibility_outlined,
-      (plan) => plan.setImage(visible: !plan.data.image!.isVisible),
-      when: (plan) => plan.data.image != null,
+      (plan) => plan.toggleImageShown(),
+      when: takesImage,
       checked: (plan) => plan.data.image?.isVisible ?? false,
     ),
     command(
       PlanCommandIds.lockImage,
       'Lock image',
       Icons.lock_outline_rounded,
-      (plan) => plan.setImage(locked: !plan.data.image!.isLocked),
-      when: (plan) => plan.data.image != null,
+      (plan) => plan.toggleImageLocked(),
+      when: takesImage,
       checked: (plan) => plan.data.image?.isLocked ?? false,
     ),
     command(
@@ -435,14 +438,14 @@ List<Command> planCommands(PlanModule module, CommandHost host) {
       'Replace image',
       Icons.image_search_rounded,
       (plan) => plan.replaceImage(),
-      when: (plan) => plan.canAddImage && plan.data.image != null,
+      when: (plan) => plan.canAddImage,
     ),
     command(
       PlanCommandIds.removeImage,
       'Remove image',
       Icons.hide_image_outlined,
-      (plan) => plan.removeImage(),
-      when: (plan) => plan.data.hasImage,
+      (plan) => plan.data.hasImage ? plan.removeImage() : plan.sayNoImage(),
+      when: takesImage,
     ),
   ];
 }

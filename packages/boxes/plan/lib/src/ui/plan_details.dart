@@ -87,6 +87,7 @@ class PlanDetailsPanel extends StatelessWidget {
                     foregroundColor: tab == plan.detailsTab ? colors.primary : colors.onSurface,
                     textStyle: tab == plan.detailsTab ? type.bodyStrong : type.body,
                     shape: RoundedRectangleBorder(borderRadius: metrics.borderMd),
+                    backgroundBuilder: planFocusRing,
                   ),
                   child: Text(tab.label, maxLines: 1, overflow: TextOverflow.ellipsis),
                 ),
@@ -99,6 +100,7 @@ class PlanDetailsPanel extends StatelessWidget {
             constraints: BoxConstraints.tightFor(width: metrics.controlSize, height: metrics.controlSize),
             padding: EdgeInsets.zero,
             icon: const Icon(Icons.close_rounded),
+            style: const ButtonStyle(backgroundBuilder: planFocusRing),
             onPressed: () => plan.showsDetails = false,
           ),
         ],
@@ -315,7 +317,6 @@ class PlanDetailsPanel extends StatelessWidget {
   List<Widget> _plan() {
     final data = plan.data, labels = data.labels;
     return [
-
       PlanDetailChoice<PlanUnits>(
         label: 'Units',
         value: data.units,
@@ -335,19 +336,30 @@ class PlanDetailsPanel extends StatelessWidget {
         onChosen: (count) => plan.setDisplay(decimals: count),
       ),
       const PlanDetailHeading('Scale'),
-      if (!data.scaled) ...[
-        const PlanDetailText('Unscaled: the lengths have no unit yet.'),
+      if (!data.scaled) const PlanDetailText('Unscaled: the lengths have no unit yet.'),
+      ListenableBuilder(
+        listenable: plan.input,
+        builder: (context, _) => plan.scaleLine != null
+            ? const SizedBox.shrink()
+            : PlanDetailButton(text: 'Set the scale from a known length', onPressed: () => _askScale(ofImage: false)),
+      ),
+      if (!data.scaled)
         PlanDetailButton(
           text: 'Use 1 unit = 1 ${data.units == PlanUnits.metric ? 'm' : 'ft'}',
           onPressed: plan.acceptScale,
         ),
-      ],
       // A line that is measured is told by the pointer's side only.
       ListenableBuilder(listenable: plan.input, builder: (context, _) => _scale()),
       const PlanDetailHeading('Layers'),
       for (final layer in PlanLayer.values) _LayerRow(plan: plan, layer: layer),
-      PlanImageDetails(plan: plan, onLeave: onLeave),
+      PlanImageDetails(plan: plan, onScale: () => _askScale(ofImage: true), onLeave: onLeave),
     ];
+  }
+
+  void _askScale({required bool ofImage}) {
+    plan.askScale(ofImage: ofImage);
+    // The arrows and Enter measure a line too.
+    if (plan.input.awaitsScale) onLeave();
   }
 
   Widget _scale() {
@@ -407,6 +419,7 @@ class _LayerRow extends StatelessWidget {
           padding: EdgeInsets.zero,
           color: isOn ? colors.onSurface : colors.onSurfaceVariant,
           icon: Icon(icon),
+          style: const ButtonStyle(backgroundBuilder: planFocusRing),
           onPressed: onPressed,
         );
     return Row(

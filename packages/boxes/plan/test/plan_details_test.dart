@@ -822,6 +822,8 @@ void main() {
       await t.tap(find.text('3'));
       await t.pumpAndSettle();
       expect(w.saved.labels.decimals, 3);
+      await t.ensureVisible(find.byKey(const ValueKey('plan-layer-furniture-lock')));
+      await w.settle();
       await t.tap(find.byKey(const ValueKey('plan-layer-furniture-lock')));
       await w.settle();
       await t.tap(find.byKey(const ValueKey('plan-layer-furniture-show')));
@@ -833,9 +835,10 @@ void main() {
 
     testWidgets('sets the scale from a selected wall', (t) async {
       final w = await _open(t, data: planOf(walls: [wall('a', 0, 0, 4, 0), wall('b', 0, 1, 2, 1)]));
-      w.plan.askScale();
+      w.plan.showDetailsTab(PlanDetailsTab.plan);
       await w.settle();
-      expect(find.byKey(planFieldKey('scale')), findsNothing);
+      expect(find.text(ActivePlan.scaleHint), findsOneWidget);
+      expect(w.plan.setScale('8'), isFalse);
       expect(w.plan.notice?.text, ActivePlan.scaleHint);
       w.plan
         ..select(['a'])

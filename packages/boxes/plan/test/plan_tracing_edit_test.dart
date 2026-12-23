@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_box_plan/src/ui/plan_detail_controls.dart';
+import 'package:noted_box_plan/src/ui/plan_details.dart' show planDetailsKey;
 import 'package:noted_box_plan/src/ui/plan_image_loader.dart';
 import 'package:noted_box_plan/src/ui/plan_preview.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -94,7 +95,7 @@ void main() {
         on.width / view.width > on.height / view.height ? on.width / view.width : on.height / view.height,
         near(0.8, 1e-3),
       );
-      expect(w.status, 'Unscaled · Set the scale from a known length');
+      expect(w.status, 'Set the scale from a known length');
       expect(said, contains('Image added'));
       expect(images.alive, hasLength(1));
 
@@ -278,7 +279,7 @@ void main() {
   group('the Move image tool', () {
     Future<void> openTool(WidgetTester t, [Map<String, Object?> more = const {}]) async {
       await open(t, _walls(image: tracingOf(bytes, more: more)));
-      command(PlanCommandIds.tool(PlanTool.moveImage)).run();
+      w.plan.setTool(PlanTool.moveImage);
       await w.settle();
       expect((w.plan.tool, w.plan.toolInUse), (PlanTool.moveImage, 'Move image'));
     }
@@ -360,7 +361,6 @@ void main() {
       w.outside(_walls());
       await w.settle();
       expect(w.plan.tool, PlanTool.select);
-      expect(command(PlanCommandIds.tool(PlanTool.moveImage)).enabled, isFalse);
       w.plan.setTool(PlanTool.moveImage);
       expect(w.plan.tool, PlanTool.select);
     });
@@ -504,15 +504,196 @@ void main() {
       expect(w.status, isNot(contains('Set the scale')));
     });
 
-    testWidgets('ask for a line to scale the image by', (t) async {
+    const instruction = 'Click both ends of a length you know.';
+    bool hasScaleField(WidgetTester t) =>
+        t.widget<TextField>(find.byKey(planFieldKey('scale'))).focusNode!.hasPrimaryFocus;
+
+    for (final (button, isOfImage, says) in [
+      ('Set the scale from a known length', false, 'This scales the whole plan with its image, and locks the image.'),
+      ('Scale image', true, 'This scales the image alone, and locks it.'),
+    ]) {
+      testWidgets('measure a line for "$button", and ask for its length', (t) async {
+        final said = announced(t);
+        await openPanel(t, planOf(more: {'image': tracingOf(bytes)}));
+        await press(t, button);
+        expect((w.plan.tool, w.plan.notice!.text, w.plan.notice!.isProblem), (PlanTool.measure, instruction, false));
+        expect(said, contains(instruction));
+        expect(w.hasFocus, isTrue, reason: 'the arrows and Enter measure too');
+        await w.click(w.place(const PlanPoint(0.1, 1)));
+        expect(w.plan.notice!.text, instruction);
+        await w.click(w.place(const PlanPoint(0.3, 1)));
+        expect((w.plan.notice, hasScaleField(t), w.plan.scalesImage), (null, true, isOfImage));
+        expect(find.text(says), findsOneWidget);
+        final (from, to) = w.plan.input.measured!;
+        await type(t, 'scale', '${from.distanceTo(to) * 3} m');
+        expect(image().metersPerPixel, near(0.03, 1e-3));
+        expect((w.saved.scaled, image().isLocked), (!isOfImage, true));
+      });
+    }
+
+    testWidgets('measure it with the keyboard, on a phone and with the panel closed too', (t) async {
+      store.folder[fileNameOf(bytes)] = bytes;
+      w = PlanWorld(t, _walls(image: tracingOf(bytes)), store: store);
+      await w.pump(window: const Size(360, 700), field: false, touch: true);
+      await w.enter();
+      await loadFiles(t);
+      await run(t, PlanCommandIds.setScale);
+      expect((w.plan.notice!.text, w.plan.showsDetails), ('Tap both ends of a length you know.', false));
+      await w.key(LogicalKeyboardKey.arrowRight);
+      await w.key(LogicalKeyboardKey.enter);
+      for (var i = 0; i < 4; i++) {
+        await w.key(LogicalKeyboardKey.arrowRight);
+      }
+      await w.key(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect((w.plan.showsDetails, w.plan.detailsTab), (true, PlanDetailsTab.plan));
+      expect((hasScaleField(t), w.plan.scalesImage), (true, false));
+      final field = t.getRect(find.byKey(planFieldKey('scale'))), panel = t.getRect(find.byKey(planDetailsKey));
+      expect(panel.contains(field.center), isTrue, reason: 'in view');
+    });
+
+    testWidgets('go straight to the length of a line that is measured already', (t) async {
       await openPanel(t, _walls(image: tracingOf(bytes)));
-      await press(t, 'Scale image');
-      expect(w.plan.notice!.text, ActivePlan.scaleHint);
+      w.plan.setTool(PlanTool.measure);
+      await w.click(w.place(const PlanPoint(1, 1)));
+      await w.click(w.place(const PlanPoint(2, 1)));
+      expect(find.widgetWithText(PlanDetailButton, 'Set the scale from a known length'), findsNothing);
+      expect(hasScaleField(t), isFalse, reason: 'nobody asked');
       await run(t, PlanCommandIds.scaleImage);
+      expect((hasScaleField(t), w.plan.scalesImage, w.plan.input.awaitsScale), (true, true, false));
+    });
+
+    testWidgets('no longer wait for a line after another tool, Escape, or the end of its image', (t) async {
+      await openPanel(t, _walls(image: tracingOf(bytes)));
+      final ends = <(String, Future<void> Function())>[
+        ('another tool', () async => w.plan.setTool(PlanTool.wall)),
+        ('Measure again', () async => w.plan.setTool(PlanTool.measure)),
+        ('Escape', () => w.key(LogicalKeyboardKey.escape)),
+        ('hiding the image', () async => w.plan.setImage(visible: false)),
+      ];
+      for (final (name, end) in ends) {
+        w.plan.askScale(ofImage: true);
+        await w.settle();
+        expect((w.plan.input.awaitsScale, w.plan.notice!.text), (true, instruction), reason: name);
+        await end();
+        await w.settle();
+        expect((w.plan.input.awaitsScale, w.plan.notice), (false, null), reason: name);
+        w.plan.setTool(PlanTool.measure);
+        await w.click(w.place(const PlanPoint(1, 1)));
+        await w.click(w.place(const PlanPoint(2, 1)));
+        expect((w.plan.input.measured != null, hasScaleField(t)), (true, false), reason: name);
+        w.plan.setTool(PlanTool.select);
+      }
+    });
+
+    testWidgets('close the instruction and go on', (t) async {
+      await openPanel(t, _walls(image: tracingOf(bytes)));
+      w.plan
+        ..askScale()
+        ..closeNotice();
+      await w.settle();
+      expect((w.plan.notice, w.plan.input.awaitsScale), (null, true));
+      // What else is said takes its place for a while.
+      w.plan
+        ..askScale()
+        ..refuse('No.');
+      expect(w.plan.notice!.text, 'No.');
+      w.plan.closeNotice();
+      expect(w.plan.notice!.text, instruction);
+    });
+
+    testWidgets('offer to unlock an image that was locked while its line was measured', (t) async {
+      await openPanel(t, _walls(image: tracingOf(bytes)));
+      w.plan.askScale(ofImage: true);
+      await w.click(w.place(const PlanPoint(1, 1)));
+      w.plan.setImage(locked: true);
+      await w.click(w.place(const PlanPoint(2, 1)));
+      expect((w.plan.notice!.actionLabel, w.plan.input.awaitsScale, hasScaleField(t)), ('Unlock', false, false));
+    });
+
+    testWidgets('choose the image alone only while it is shown', (t) async {
+      await openPanel(t, _walls(image: tracingOf(bytes, more: {'visible': false})));
+      w.plan.select(['s']);
+      await w.settle();
+      await t.ensureVisible(find.text('Image only'));
+      await t.tap(find.text('Image only'));
+      await w.settle();
+      expect((w.plan.scalesImage, w.plan.notice!.text), (false, 'The tracing image is hidden.'));
+      w.plan.setImage(visible: true);
+      await w.settle();
+      await t.tap(find.text('Image only'));
+      await w.settle();
       expect(w.plan.scalesImage, isTrue);
-      w.plan.askScale();
+      w.plan.setImage(visible: false);
       expect(w.plan.scalesImage, isFalse);
     });
+
+    for (final (what, more, why, off) in [
+      ('locked', {'locked': true}, 'Unlock the image to move, scale or replace it.', ['Move image', 'Scale image', 'Replace']),
+      ('hidden', {'visible': false}, 'Show the image to move or scale it.', ['Move image', 'Scale image']),
+    ]) {
+      testWidgets('have no button for what a $what image can\'t do, and say why', (t) async {
+        await openPanel(t, _walls(image: tracingOf(bytes, more: more)));
+        VoidCallback? pressed(String text) =>
+            t.widget<PlanDetailButton>(find.widgetWithText(PlanDetailButton, text)).onPressed;
+        final all = ['Move image', 'Scale image', 'Replace', 'Remove'];
+        expect([for (final text in all) if (pressed(text) == null) text], off);
+        expect(find.text(why), findsOneWidget);
+        w.plan.setImage(locked: false, visible: true);
+        await w.settle();
+        expect(find.text(why), findsNothing);
+        expect([for (final text in all) pressed(text)], everyElement(isNotNull));
+      });
+    }
+  });
+
+  testWidgets('the commands of an image say what is missing', (t) async {
+    store.toPick = [IncomingFile('scan.png', bytes)];
+    await open(t, _walls());
+    final all = [
+      PlanCommandIds.tool(PlanTool.moveImage),
+      PlanCommandIds.scaleImage,
+      PlanCommandIds.showImage,
+      PlanCommandIds.lockImage,
+      PlanCommandIds.replaceImage,
+      PlanCommandIds.removeImage,
+    ];
+    for (final id in all) {
+      await run(t, id);
+      expect((w.plan.notice?.text, w.plan.tool), ('Add an image first.', PlanTool.select), reason: id);
+      w.plan.dismissNotice();
+    }
+    w.plan.pickMoveImage();
+    await w.settle();
+    await t.tap(find.text('Add image'));
+    await added(t);
+    expect(w.saved.image, isNotNull);
+
+    await run(t, PlanCommandIds.lockImage);
+    for (final id in [all[0], all[1], all[4]]) {
+      await run(t, id);
+      expect((w.plan.notice?.actionLabel, w.plan.tool), ('Unlock', PlanTool.select), reason: id);
+      w.plan.dismissNotice();
+    }
+    w.outside(_walls(image: {'file': 'x'}));
+    await w.settle();
+    await run(t, PlanCommandIds.showImage);
+    expect(w.plan.notice?.text, startsWith('The tracing image can\'t be read.'));
+
+    await t.pumpWidget(const SizedBox());
+    await open(t, _walls(), files: false);
+    expect([for (final id in all) command(id).enabled], everyElement(isFalse), reason: 'none can be added');
+  });
+
+  testWidgets('an empty plan tells of an image too, where one can be added', (t) async {
+    for (final files in [true, false]) {
+      await open(t, PlanData.empty(), files: files);
+      expect(
+        find.text('Pick the Wall tool, then click where a wall starts.${files ? ' Or add an image to trace.' : ''}'),
+        findsOneWidget,
+      );
+      await t.pumpWidget(const SizedBox());
+    }
   });
 
   testWidgets('the commands show and lock it', (t) async {
@@ -525,15 +706,6 @@ void main() {
     expect((image().isVisible, image().isLocked), (false, true));
     await run(t, PlanCommandIds.removeImage);
     expect(w.saved.hasImage, isFalse);
-    for (final id in [
-      PlanCommandIds.showImage,
-      PlanCommandIds.lockImage,
-      PlanCommandIds.scaleImage,
-      PlanCommandIds.replaceImage,
-      PlanCommandIds.removeImage,
-    ]) {
-      expect(command(id).enabled, isFalse, reason: id);
-    }
   });
 
   testWidgets('a pan, a zoom and an edit neither decode, nor hash, nor encode an embedded image', (t) async {

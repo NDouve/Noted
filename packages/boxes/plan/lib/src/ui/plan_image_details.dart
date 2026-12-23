@@ -7,15 +7,17 @@ import 'package:flutter/material.dart';
 import 'active_plan.dart';
 import 'plan_detail_controls.dart';
 import 'plan_image_loader.dart';
-import 'plan_machine.dart' show PlanTool;
 import 'plan_numbers.dart';
 import 'plan_summary.dart';
 
 /// The tracing image in the details panel. What it does, [plan] does.
 class PlanImageDetails extends StatelessWidget {
-  const PlanImageDetails({super.key, required this.plan, required this.onLeave});
+  const PlanImageDetails({super.key, required this.plan, required this.onScale, required this.onLeave});
 
   final ActivePlan plan;
+
+  /// Asks for the length to scale the image by.
+  final VoidCallback onScale;
 
   /// Gives the keyboard to the drawing.
   final VoidCallback onLeave;
@@ -40,7 +42,7 @@ class PlanImageDetails extends StatelessWidget {
         PlanDetailButton(text: 'Add image', onPressed: canAdd ? plan.addImage : null),
       ];
     }
-    final state = plan.picture?.state;
+    final state = plan.picture?.state, canChange = image != null && image.isVisible && !image.isLocked;
     return [
       for (final problem in data.analysis.problems)
         if (problem.kind.isOfImage) PlanDetailText(problemText(problem.kind), isProblem: true),
@@ -63,10 +65,14 @@ class PlanImageDetails extends StatelessWidget {
         ])
           image.isLocked ? PlanDetailValue(label, plan.textOf(ImageNumber(number))) : _field(number, label),
         _field(PlanImageNumber.opacity, 'Opacity'),
-        PlanDetailButton(text: 'Move image', onPressed: () => plan.setTool(PlanTool.moveImage)),
-        PlanDetailButton(text: 'Scale image', onPressed: () => plan.askScale(ofImage: true)),
+        PlanDetailButton(text: 'Move image', onPressed: canChange ? plan.pickMoveImage : null),
+        PlanDetailButton(text: 'Scale image', onPressed: canChange ? onScale : null),
         if (!plan.canAddImage) noFiles,
-        PlanDetailButton(text: 'Replace', onPressed: canAdd ? plan.replaceImage : null),
+        PlanDetailButton(text: 'Replace', onPressed: canAdd && !image.isLocked ? plan.replaceImage : null),
+        if (image.isLocked)
+          const PlanDetailText('Unlock the image to move, scale or replace it.')
+        else if (!image.isVisible)
+          const PlanDetailText('Show the image to move or scale it.'),
       ],
       PlanDetailButton(text: 'Remove', onPressed: plan.removeImage),
     ];

@@ -290,7 +290,10 @@ final class ActivePlan extends ChangeNotifier {
 
   /// What the user is told; what can't be saved is offered for removal while
   /// there is nothing else.
-  PlanNotice? get notice => _notice ?? _offer;
+  PlanNotice? get notice => _notice ?? (input.awaitsScale ? _instruction : null) ?? _offer;
+
+  // What to do for the scale that is asked for, until the user closes it.
+  PlanNotice? _instruction;
 
   void dismissNotice() {
     if (_notice == null) return;
@@ -301,7 +304,13 @@ final class ActivePlan extends ChangeNotifier {
   /// Closes what shows: the offer to remove too, until the next edit that is
   /// refused for it.
   void closeNotice() {
-    if (_notice == null) _offer = null;
+    if (_notice == null) {
+      if (input.awaitsScale && _instruction != null) {
+        _instruction = null;
+      } else {
+        _offer = null;
+      }
+    }
     _notice = null;
     _tell();
   }
@@ -368,6 +377,11 @@ final class ActivePlan extends ChangeNotifier {
     _dropQuestion();
     _scene = PlanScene(data);
     _prune(old);
+    // An image that is gone or hidden can't be scaled.
+    if (_scalesImage && data.image?.isVisible != true) {
+      _scalesImage = false;
+      input.dropScale();
+    }
     if (!offers(_tool)) _tool = PlanTool.select;
     _offerRemoval();
   }
@@ -1051,7 +1065,7 @@ final class ActivePlan extends ChangeNotifier {
   /// Whether the typed length scales the tracing image alone.
   bool get scalesImage => _scalesImage && data.image != null;
   set scalesImage(bool value) {
-    if (value == scalesImage) return;
+    if (value == scalesImage || (value && !_isImageOpen())) return;
     // What is typed is for the other one.
     if (_text?.target is ScaleLength) _endText();
     _scalesImage = value;
@@ -1190,6 +1204,19 @@ final class ActivePlan extends ChangeNotifier {
   /// Takes the image away, also one that is locked or can't be read.
   bool removeImage() => _act((commands) => commands.removeImage(), done: 'Image removed');
 
+  /// Says that there is no image to change, with a way to add one.
+  void sayNoImage() => _say(
+    data.hasImage
+        ? PlanNotice(problemText(PlanProblemKind.unreadableImage), isProblem: true)
+        : PlanNotice('Add an image first.', isProblem: true, actionLabel: 'Add image', action: addImage),
+  );
+
+  /// Shows a hidden image, or hides it.
+  void toggleImageShown() => data.image == null ? sayNoImage() : setImage(visible: !data.image!.isVisible);
+
+  /// Locks the image, or unlocks it.
+  void toggleImageLocked() => data.image == null ? sayNoImage() : setImage(locked: !data.image!.isLocked);
+
   /// Shows, hides, locks or unlocks the image.
   bool setImage({bool? visible, bool? locked}) => _act(
     (commands) => commands.showImage(visible: visible, locked: locked),
@@ -1201,6 +1228,11 @@ final class ActivePlan extends ChangeNotifier {
     },
   );
 
+  /// Picks the Move image tool, or says why the image can't be moved.
+  void pickMoveImage() {
+    if (_isImageOpen()) setTool(PlanTool.moveImage);
+  }
+
   /// Whether the image can be moved; else says why, with a way to change that.
   bool canMoveImage() =>
       _isImageOpen() && !_isImageRefused(PlanCommands(data).changeImage(at: data.image!.at));
@@ -1208,7 +1240,10 @@ final class ActivePlan extends ChangeNotifier {
   // A hidden image can be replaced, and shows then.
   bool _isImageOpen({bool mustShow = true}) {
     final image = data.image;
-    if (image == null) return false;
+    if (image == null) {
+      sayNoImage();
+      return false;
+    }
     if (image.isLocked) {
       _say(
         PlanNotice(
@@ -1371,14 +1406,26 @@ final class ActivePlan extends ChangeNotifier {
 
   bool _asksScale = false;
 
-  /// Opens the panel where the scale is set, with the keyboard in its field when
-  /// there is a line to set it from; with [ofImage] for the tracing image alone.
+  /// Asks for the real length of [scaleLine], for the whole plan or with [ofImage]
+  /// for its tracing image alone. Without a line the user measures one first.
   void askScale({bool ofImage = false}) {
     if (!_ready() || (ofImage && !_isImageOpen())) return;
+    _notice = null;
     _scalesImage = ofImage;
+    if (scaleLine != null) return showScale();
+    setTool(PlanTool.measure);
+    _instruction = PlanNotice('${isTouch ? 'Tap' : 'Click'} both ends of a length you know.');
+    announce(_instruction!.text);
+    input.awaitScale();
+    _tell();
+  }
+
+  /// Opens the panel where the scale is set, with the keyboard in its field.
+  void showScale() {
+    // It can be locked since.
+    if (scalesImage && !_isImageOpen()) return;
     _details.tab = PlanDetailsTab.plan;
     showsDetails = true;
-    if (scaleLine == null) return refuse(scaleHint);
     _asksScale = true;
     _tell();
   }

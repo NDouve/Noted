@@ -479,15 +479,39 @@ class PlanBoxViewState extends State<PlanBoxView> {
     final lineHeight = _lineHeight(context);
     // A box too small for both shows the plan.
     final hasStatus = size.height >= (_plan == null ? 3 : 2) * lineHeight && size.width >= 120;
-    final drawing = Size(size.width, hasStatus ? size.height - lineHeight : size.height);
+    final statusHeight = hasStatus ? _statusHeight(context, look, size, lineHeight) : 0.0;
+    final drawing = Size(size.width, size.height - statusHeight);
     final frame = _frameOf(drawing, look);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(child: _drawing(frame, hasStatus: hasStatus)),
-        if (hasStatus) SizedBox(height: lineHeight, child: _status(context, frame, size.width)),
+        if (hasStatus) SizedBox(height: statusHeight, child: _status(context, frame, size.width)),
       ],
     );
+  }
+
+  // What the plan needs next is said in full, on more lines if it must.
+  double _statusHeight(BuildContext context, PlanLook look, Size size, double lineHeight) {
+    final kept = planStatus(
+      _scene.data,
+      showsAreas: false,
+      hiddenLabels: 0,
+      tool: _plan?.toolInUse,
+      isEdited: _plan != null,
+    );
+    if (!kept.any((part) => part.kind == PlanStatusKind.step)) return lineHeight;
+    final metrics = NotedMetrics.of(context), hasProblem = kept.any((part) => part.kind.isProblem);
+    // Beside its two buttons.
+    final width = size.width - metrics.space3 - metrics.space1 - 2 * metrics.controlSize;
+    final painter = TextPainter(
+      text: _statusSpan(look, partsThatFit(kept, (_) => false)),
+      textDirection: TextDirection.ltr,
+      textScaler: look.scaler,
+    )..layout(maxWidth: math.max(0, width - (hasProblem ? _signWidth(look) : 0)));
+    final height = painter.height + 2 * metrics.space1;
+    painter.dispose();
+    return height > size.height / 2 ? lineHeight : math.max(lineHeight, height);
   }
 
   PlanFrame _frameOf(Size size, PlanLook look) {
@@ -536,7 +560,8 @@ class PlanBoxViewState extends State<PlanBoxView> {
     if (!isPlanEmpty(_scene.data)) return whyNothingShows(_scene.data);
     if (_plan case final plan?) {
       if (plan.tool != PlanTool.select) return null;
-      return 'Pick the Wall tool, then ${NotedMetrics.of(context).touch ? 'tap' : 'click'} where a wall starts.';
+      return 'Pick the Wall tool, then ${NotedMetrics.of(context).touch ? 'tap' : 'click'} where a wall starts.'
+          '${plan.canAddImage ? ' Or add an image to trace.' : ''}';
     }
     return _canEdit && hasStatus ? 'Nothing is drawn yet. Select Edit plan to draw.' : 'Nothing is drawn yet';
   }
@@ -668,23 +693,26 @@ class PlanBoxViewState extends State<PlanBoxView> {
     );
   }
 
-  Widget _statusLine(PlanLook look, List<PlanStatus> parts, double width) {
-    TextSpan line(List<PlanStatus> shown) => TextSpan(
-      style: look.small.copyWith(color: look.muted),
-      children: [
-        for (final (i, part) in shown.indexed) ...[
-          if (i > 0) const TextSpan(text: ' · '),
-          TextSpan(
-            text: part.text,
-            style: part.kind.isProblem ? TextStyle(color: look.error) : null,
-          ),
-        ],
+  static TextSpan _statusSpan(PlanLook look, List<PlanStatus> shown) => TextSpan(
+    style: look.small.copyWith(color: look.muted),
+    children: [
+      for (final (i, part) in shown.indexed) ...[
+        if (i > 0) const TextSpan(text: ' · '),
+        TextSpan(
+          text: part.text,
+          style: part.kind.isProblem ? TextStyle(color: look.error) : null,
+        ),
       ],
-    );
-    final sign = look.scaler.scale(look.small.fontSize!) + 4;
+    ],
+  );
+
+  static double _signWidth(PlanLook look) => look.scaler.scale(look.small.fontSize!) + 4;
+
+  Widget _statusLine(PlanLook look, List<PlanStatus> parts, double width) {
+    final sign = _signWidth(look), wraps = parts.any((part) => part.kind == PlanStatusKind.step);
     bool dropsProblem(List<PlanStatus> shown) => parts.any((part) => part.kind.isProblem && !shown.contains(part));
     final shown = partsThatFit(parts, (shown) {
-      final painter = TextPainter(text: line(shown), textDirection: TextDirection.ltr, textScaler: look.scaler)
+      final painter = TextPainter(text: _statusSpan(look, shown), textDirection: TextDirection.ltr, textScaler: look.scaler)
         ..layout();
       final needed = painter.width + (dropsProblem(shown) ? sign : 0);
       painter.dispose();
@@ -700,10 +728,10 @@ class PlanBoxViewState extends State<PlanBoxView> {
         Expanded(
           child: Text.rich(
             key: planStatusKey,
-            line(shown),
+            _statusSpan(look, shown),
             semanticsLabel: parts.map((part) => part.text).join(' · '),
-            maxLines: 1,
-            softWrap: false,
+            maxLines: wraps ? null : 1,
+            softWrap: wraps,
           ),
         ),
       ],
@@ -746,7 +774,7 @@ class _Nothing extends StatelessWidget {
         text,
         textAlign: TextAlign.center,
         overflow: TextOverflow.ellipsis,
-        maxLines: 3,
+        maxLines: 6,
         style: look.small.copyWith(color: look.muted, backgroundColor: look.background),
       ),
     ),

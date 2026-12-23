@@ -415,6 +415,12 @@ void main() {
       expect(of(1), ['repair']);
       expect(of(1, parts.take(3)), ['Wall']);
       expect(of(0), isEmpty);
+      // What to do next stays with the tool, and the line breaks for them.
+      final next = [parts[0], (text: 'scale', kind: PlanStatusKind.step), ...parts.skip(2)];
+      expect(of(4, next), ['Wall', 'scale', 'unsaved', 'repair']);
+      expect(of(3, next), ['Wall', 'scale', 'repair']);
+      expect([of(2, next), of(0, next)], everyElement(['Wall', 'scale']));
+      expect(of(0, next.skip(1)), ['scale']);
     });
 
     testWidgets('counts what needs repair', (t) async {

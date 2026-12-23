@@ -11,6 +11,9 @@ import 'plan_scene.dart';
 /// What a part of the status line is about.
 enum PlanStatusKind {
   tool,
+
+  /// What the plan needs next.
+  step,
   fact,
   problem,
 
@@ -25,15 +28,18 @@ typedef PlanStatus = ({String text, PlanStatusKind kind});
 
 /// What a narrow status line shows of [parts]: whole parts, the last ones
 /// dropped first, and problems only after everything else. Only the count of
-/// repairs outlasts the tool.
+/// repairs outlasts the tool. A next step stays, with the tool, whether they fit
+/// or not.
 List<PlanStatus> partsThatFit(List<PlanStatus> parts, bool Function(List<PlanStatus> shown) fits) {
-  final shown = parts.toList();
+  final shown = parts.toList(), hasStep = parts.any((part) => part.kind == PlanStatusKind.step);
   int lastOf(PlanStatusKind kind) => shown.lastIndexWhere((part) => part.kind == kind);
-  while (shown.isNotEmpty && !fits(shown)) {
+  bool isKept(PlanStatus part) => hasStep && (part.kind == PlanStatusKind.step || part.kind == PlanStatusKind.tool);
+  while (!shown.every(isKept) && !fits(shown)) {
     final tool = lastOf(PlanStatusKind.tool);
     final next = [
       lastOf(PlanStatusKind.fact),
-      if (tool >= 0) ...[lastOf(PlanStatusKind.problem), tool],
+      if (tool >= 0 || hasStep) lastOf(PlanStatusKind.problem),
+      if (hasStep) lastOf(PlanStatusKind.repair) else tool,
     ].firstWhere((index) => index >= 0, orElse: () => shown.length - 1);
     shown.removeAt(next);
   }
@@ -51,18 +57,19 @@ List<PlanStatus> planStatus(
   bool isEdited = false,
 }) {
   final analysis = data.analysis;
+  final needsScale = isEdited && !data.scaled && data.image != null;
   return [
     if (tool != null) (text: tool, kind: PlanStatusKind.tool),
     (
-      text: !data.scaled
+      text: needsScale
+          ? 'Set the scale from a known length'
+          : !data.scaled
           ? 'Unscaled'
           : data.units == PlanUnits.metric
           ? 'Metric'
           : 'Imperial',
-      kind: PlanStatusKind.fact,
+      kind: needsScale ? PlanStatusKind.step : PlanStatusKind.fact,
     ),
-    if (isEdited && !data.scaled && data.image != null)
-      (text: 'Set the scale from a known length', kind: PlanStatusKind.fact),
     if (!analysis.isChecked) (text: 'Too large to check', kind: PlanStatusKind.problem),
     if (data.hasUnwritableField) (text: 'This plan can\'t be saved', kind: PlanStatusKind.problem),
     if (data.unwritableCount > 0 || !data.isImageWritable)
