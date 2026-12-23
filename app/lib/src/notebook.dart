@@ -275,8 +275,13 @@ class PendingReconcile {
 // published (null when nobody asked and the feed wasn't live), and whether
 // nothing was written because the page's file is at another path.
 class _WriteOutcome {
-  const _WriteOutcome({required this.landed, this.identity, this.pathMoved = false, this.stamp, this.held = false, this.denied, this.unconfirmed = false});
+  const _WriteOutcome({required this.landed, this.identity, this.pathMoved = false, this.stamp, this.held = false, this.denied, this.unconfirmed = false, this.mayBeInstalled = false});
   final bool landed;
+  // Not landed, and if the last check said yes in this write, the page may have
+  // been installed all the same: another file was found at the page's place
+  // (ReplaceOutcome.changedKept, supersededKept), or a try of the publish failed
+  // without a definite refusal (ReplaceResult.mayBeInstalled).
+  final bool mayBeInstalled;
   // The page was published but the publication could not be confirmed
   // (ReplaceOutcome.publishedUnconfirmed, discovery R-3..R-6): it may have
   // landed. The caller never applies its change again on this, and nothing read
@@ -2119,7 +2124,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   _AiCodeAnswer _aiCodeAllows(RecoveryEntry e, {bool fresh = false, NotedPage? on}) {
     final ai = e.ai!;
     final service = aiAccess;
-    if (service == null) return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
+    if (service == null || _undelivered.contains(ai.code)) return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
     final stamp = _aiCodesStamp(service);
     final now = DateTime.now();
     if (!fresh && stamp != null) {
@@ -5662,6 +5667,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @override
   void notifyListeners() {
     _syncDisallowed();
+    _wakeIssuingMoved();
     super.notifyListeners();
   }
 
@@ -7623,6 +7629,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _recheckChosen(p);
       unawaited(_afterBusyCleared());
     }
+    _wakeIssuing(p);
   }
 
   Future<_PutBackResult> _putBackHeld(_AsideRecord rec, String target, String sourcePlace, String? entryLoc, bool undo) async {
@@ -12927,6 +12934,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // permission; and approved on this machine under settings no looser than
   // they are now (B8). Null: allowed.
   AiLinkCode? _aiDocRefusal(NotedPage page, AiCode code, String boxId, AiLinkMode mode) {
+    if (_undelivered.contains(code.id)) return AiLinkCode.badCode;
     DocCodeHit? hit;
     for (final h in findDocCode(page, code.id, (b) => _aiSettingsOn(page, b))) {
       if (h.box.id == boxId && h.bound) hit = h;
@@ -13536,46 +13544,42 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   void Function(FileStamp?)? _rebaseStewardStamp;
 
   // The issuing marks (revision 3.2): the AI boxes a Writer code is being
-  // issued for at a steward's request, by page and box id, one mark per job.
+  // issued for at a steward's request, by page id, one mark per job.
   // While a box is marked, every change to its settings from the app answers
   // busy and every code lookup, read or write that resolves to it does too, so
   // a Writer the published file retired is never accepted from a screen that has
   // not taken the publish in. The mark is the job's, not the request's: it
   // outlives the request's cutoff, and goes when the job ended without a
-  // recorded yes, or when the job's reconciliation succeeded. When it failed
-  // the mark is kept (`stale`) until the page's session leaves its base equal to
-  // the file's text, the session is disposed, or no session shows the page; a
-  // mark that also holds a pending plan (the file couldn't tell, or a
-  // revocation isn't confirmed in it) is settled there instead, and goes once
-  // the file has decided. It is in memory only: a restart reloads the page from
-  // its file.
+  // recorded yes, or when the job's reconciliation succeeded. When the page's
+  // session did not take the publish in the mark is kept (`stale`) until that
+  // session leaves its base equal to the file's text, is disposed, or no
+  // session shows the page. When the file couldn't tell what became of the code,
+  // or a revocation isn't confirmed in it, the mark holds the plan (`pending`)
+  // until a later run is told by the file: every event that can change what the
+  // page's file says, or that lets it be read or written again, runs it
+  // ([_wakeIssuing]). It is in memory only: a restart reloads the page from its
+  // file.
   final Map<String, List<_IssueMark>> _issuing = {};
 
-  static String _issueKey(String page, String box) => '$page\u0000$box';
+  // Codes the notebook revoked before anyone held them, in memory only: a
+  // publication that sync brings back later never makes one valid again here.
+  final Set<String> _undelivered = {};
+
+  Iterable<_IssueMark> get _issueMarks => [for (final l in _issuing.values) ...l];
 
   // A new mark, or null when the box is marked already.
   _IssueMark? _takeIssuing(String page, String box) {
     if (_issuingNow(page, box)) return null;
     final m = _IssueMark(page, box);
-    (_issuing[_issueKey(page, box)] ??= []).add(m);
+    (_issuing[page] ??= []).add(m);
     return m;
   }
 
   void _releaseIssuing(_IssueMark m) {
-    final k = _issueKey(m.page, m.box);
-    final l = _issuing[k];
+    final l = _issuing[m.page];
     if (l == null) return;
     l.remove(m);
-    if (l.isEmpty) _issuing.remove(k);
-  }
-
-  // [plan] stays on its mark for the next release point. A release point may
-  // have let the mark go while its job ran: it is listed again.
-  void _keepPlan(_IssueMark m, ({AiWriterCodePlan plan, String loc, String key}) plan) {
-    m.pending = plan;
-    m.stale = true;
-    final l = _issuing[_issueKey(m.page, m.box)] ??= [];
-    if (!l.contains(m)) l.add(m);
+    if (l.isEmpty) _issuing.remove(m.page);
   }
 
   // A release point reached a kept mark: one without a pending plan goes; one
@@ -13585,32 +13589,175 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // plan stays while the file can't tell or the revocation isn't confirmed
   // (verification R-3). The mark goes once nothing is pending.
   void _releaseOrSettle(_IssueMark m) {
-    final p = m.pending;
-    if (p == null) {
+    if (m.settling || _disposed) return;
+    final plan = m.pending;
+    if (plan == null) {
       _releaseIssuing(m);
       return;
     }
-    if (m.settling || _disposed) return;
-    m.settling = true;
-    _spawnOutside(
-      () => unawaited(
-        _afterSaves(() async {
-          m.pending = null;
-          m.stale = false;
-          try {
-            await _reconcileIssued(p.plan, p.loc, m.page, p.key, null, settling: true);
-          } on Object catch (e) {
-            debugPrint('Settling an issued Writer code failed for page ${m.page}: ${e.runtimeType}');
-            _keepPlan(m, m.pending ?? p);
-          }
-        }, what: 'issued Writer code', pages: {m.page}).catchError((Object _) {
-          _keepPlan(m, m.pending ?? p);
-        }).whenComplete(() {
-          m.settling = false;
-          if (!m.stale && m.pending == null) _releaseIssuing(m);
-        }),
-      ),
-    );
+    _passBegins(m, plan);
+    _spawnOutside(() => unawaited(_settlePass(m, plan)));
+  }
+
+  Future<void> _settlePass(_IssueMark m, AiWriterCodePlan plan) async {
+    var started = false;
+    try {
+      await _afterSaves(() async {
+        started = true;
+        // What changed until now is read by this run.
+        _passBegins(m, plan);
+        await _reconcilePass(m, plan);
+      }, what: 'issued Writer code', pages: {m.page});
+    } on Object catch (e) {
+      debugPrint('Settling an issued Writer code failed for page ${m.page}: ${e.runtimeType}');
+      // A job that started ends its own run, also when the queue left it behind.
+      if (!started) _passEnded(m);
+    }
+  }
+
+  void _passBegins(_IssueMark m, AiWriterCodePlan plan) {
+    m
+      ..pending = plan
+      ..settling = true
+      ..again = false
+      ..retry = false
+      ..place = _issuePlace(m.page);
+  }
+
+  // One reconciliation of [plan], in a job on the page's queue. An error keeps
+  // the plan.
+  Future<void> _reconcilePass(_IssueMark m, AiWriterCodePlan plan, {NotedPage? published}) async {
+    issuePassesForTest++;
+    try {
+      await _reconcileIssued(plan, m, published: published);
+    } on Object catch (e) {
+      debugPrint('Settling an issued Writer code failed for page ${m.page}: ${e.runtimeType}');
+    } finally {
+      _passEnded(m);
+    }
+  }
+
+  // A run ended: the mark goes when nothing is pending. A wake that came during
+  // it, or a place that changed under it, is followed by one more run. A plan
+  // that stopped because the page's file is there but could not be read (or
+  // replaced) waits for the backoff's tick; any other waits for its event. A
+  // page that can't be settled now is recorded so: its release is a new place.
+  void _passEnded(_IssueMark m) {
+    m.settling = false;
+    if (_disposed) return;
+    if (m.stale && _current?.page.id != m.page) m.stale = false;
+    if (m.pending == null) {
+      if (!m.stale) _releaseIssuing(m);
+      return;
+    }
+    final now = _issuePlace(m.page);
+    if (m.again || (now != null && now != m.place)) {
+      _releaseOrSettle(m);
+      return;
+    }
+    m.place = now;
+    if (m.retry) _backoff.schedule();
+  }
+
+  /// How many reconciliations of issued Writer codes ran.
+  @visibleForTesting
+  int issuePassesForTest = 0;
+
+  /// Whether box [box] has an issued Writer code still to be settled. Asking is no
+  /// release point.
+  @visibleForTesting
+  bool issuePendingForTest(String box) => _issueMarks.any((m) => m.box == box && m.pending != null);
+
+  // Something happened to page [pageId] or its file that can settle a pending
+  // plan: each plan of the page runs again, or once more after the run under
+  // way. Nothing is read here, and other pages' plans are left alone.
+  void _wakeIssuing(String pageId) {
+    if (_disposed) return;
+    for (final m in [...?_issuing[pageId]]) {
+      if (m.settling) {
+        m.again = true;
+      } else if (m.pending != null || (m.stale && _current?.page.id != pageId)) {
+        _releaseOrSettle(m);
+      }
+    }
+  }
+
+  // The file at [path] was checked or taken in.
+  void _wakeIssuingAt(String path) {
+    if (_issuing.isEmpty || _disposed) return;
+    final key = _key(path);
+    for (final id in _issuing.keys.toList()) {
+      if (_pathId[key] == id || _pageKeyOf(id) == key) _wakeIssuing(id);
+    }
+  }
+
+  String? _pageKeyOf(String id) {
+    final loc = _loc[id];
+    if (loc == null) return null;
+    try {
+      return _key(_storeOf(loc).pathFor(id));
+    } on Object {
+      return null;
+    }
+  }
+
+  // The notebook changed: a plan whose page can be settled at another place than
+  // its last run saw (its folder came back, a hold or a restriction ended, it
+  // moved) runs again. Memory only, and nothing while no box is marked. A page
+  // that can't be settled for a while during a run is remembered for that run's
+  // end ([_passEnded]).
+  void _wakeIssuingMoved() {
+    if (_issuing.isEmpty || _disposed) return;
+    for (final m in _issueMarks) {
+      if (m.pending == null) continue;
+      final now = _issuePlace(m.page);
+      if (m.settling) {
+        if (now == null) m.place = null;
+        continue;
+      }
+      if (now == m.place) continue;
+      m.place = now;
+      if (now != null) _releaseOrSettle(m);
+    }
+  }
+
+  // Whether a plan waits for the backoff's tick.
+  bool get _issueRetries => _issueMarks.any((m) => m.pending != null && m.retry);
+
+  void _wakeIssueRetries() {
+    for (final m in _issueMarks) {
+      if (m.settling) {
+        // The tick is not lost on a run under way: a failed write may be made again.
+        if (m.failedOver != null) {
+          m.failedOver = null;
+          m.again = true;
+        }
+        continue;
+      }
+      if (m.pending == null || !m.retry) continue;
+      m.failedOver = null;
+      _releaseOrSettle(m);
+    }
+  }
+
+  // Where page [pageId] is saved now, when a plan on it can be settled there;
+  // null while it can't: no location, held by a save, a move, a put-back or a
+  // delete, a folder that may not be written, a file that is not the page's, AI
+  // boxes not allowed, or a screen that has no saved page to merge into.
+  _IssuePlace? _issuePlace(String pageId) {
+    final loc = _loc[pageId];
+    if (loc == null || _disposed || _isBusy(pageId) || _deleteHolds(pageId)) return null;
+    try {
+      if (_isLocked(loc)) return null;
+      final st = _storeOf(loc);
+      final path = st.pathFor(pageId);
+      if (_remotePathProblem(loc, path, pageId, st) != null) return null;
+      if (_current?.page.id == pageId && (_preview != null || _base == null)) return null;
+      if (!effectiveBoxTypeAllowed(aiBoxTypeId, _metaChain(pageId), binder: _aiBinderOf(pageId)).allowed) return null;
+      return (loc: loc, store: st, path: path, key: _key(path));
+    } on Object {
+      return null;
+    }
   }
 
   /// Test seam: marks box [box] on [page] as having a Writer code issued for
@@ -13625,30 +13772,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Whether box [box] on [page] is marked. A kept mark whose page no session
-  // shows is let go here (lookups then read the file).
+  // shows is let go or settled here (lookups then read the file).
   bool _issuingNow(String page, String box) {
-    final k = _issueKey(page, box);
-    final l = _issuing[k];
-    if (l == null || l.isEmpty) return false;
+    bool marked() => _issuing[page]?.any((m) => m.box == box) ?? false;
+    if (!marked()) return false;
     if (_current?.page.id != page) {
-      for (final m in l.toList()) {
-        if (m.stale) _releaseOrSettle(m);
+      for (final m in [...?_issuing[page]]) {
+        if (m.box == box && m.kept) _releaseOrSettle(m);
       }
-      if (!_issuing.containsKey(k)) return false;
     }
-    return true;
+    return marked();
   }
 
   // Whether a box with this id is marked on any page.
-  bool _boxIssuing(String box) {
-    if (_issuing.isEmpty) return false;
-    for (final l in _issuing.values.toList()) {
-      for (final m in l.toList()) {
-        if (m.box == box && _issuingNow(m.page, box)) return true;
-      }
-    }
-    return false;
-  }
+  bool _boxIssuing(String box) => _issueMarks.any((m) => m.box == box && _issuingNow(m.page, box));
+
+  // Whether [codeId] is an earlier Writer of a box whose replacement isn't
+  // settled: what the pages say of it is no reason to drop its alias yet.
+  bool _writerBeingReplaced(String codeId) => _issueMarks.any((m) => m.writers.contains(codeId));
 
   // The kept marks of [pageId] end when its session's base is the file's text.
   void _settleIssuing(String pageId) {
@@ -13664,10 +13805,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return;
     }
     if (text == null || _baseFileText(b, text) != text) return;
-    for (final l in _issuing.values.toList()) {
-      for (final m in l.toList()) {
-        if (m.page == pageId && m.stale) _releaseOrSettle(m);
-      }
+    for (final m in [...?_issuing[pageId]]) {
+      if (m.kept) _releaseOrSettle(m);
     }
   }
 
@@ -14088,6 +14227,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final mark = _takeIssuing(pageId, boxId);
     if (mark == null) return AiLinkResponse.error(AiLinkCode.busy, _issuingBusyText);
     plan.mark = mark;
+    mark.writers = plan.writerIds;
     AiLinkResponse? stop() {
       final c = _current;
       if (c == null || c.page.id != pageId) return null;
@@ -14115,11 +14255,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The end of a box's job (or of a call that never got to its job): the mark
-  // goes, unless the job's reconciliation failed and the page may not have
-  // taken the publish in (the mark then waits for its release points).
+  // goes, unless a plan is pending on it or the page may not have taken the
+  // publish in (the mark then waits for its release points).
   void _endIssuing(AiWriterCodePlan plan) {
     final m = plan.mark;
-    if (m is! _IssueMark || m.stale) return;
+    if (m is! _IssueMark || m.kept || m.settling) return;
     _releaseIssuing(m);
   }
 
@@ -14146,7 +14286,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (loc == null) return AiLinkResponse.error(AiLinkCode.noBox);
     final created = DateTime.now();
     final stamp = created.millisecondsSinceEpoch;
-    final key = _key(_storeOf(loc).pathFor(pageId));
     AiLinkError? why;
 
     // The page for the file as it is now, with the box's new settings, or null
@@ -14247,10 +14386,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } finally {
       _stewardPublishing = null;
     }
+    // Known never to have reached the page's place: nothing to reconcile, and
+    // the earlier Writer stays (0305).
+    if (failure is PublishNotInstalled) plan.clearRecord();
     // A code the last check said yes to: reconcile with the file, whatever
     // ended the publish.
-    if (plan.recordedToken != null) {
-      await _reconcileIssued(plan, loc, pageId, key, published);
+    final mark = plan.mark;
+    if (plan.recordedToken != null && mark is _IssueMark) {
+      _passBegins(mark, plan);
+      await _reconcilePass(mark, plan, published: published);
       return AiLinkStewardDone({'page': pageId, 'box': ask.box, 'alias': ask.alias});
     }
     if (why != null) return why!;
@@ -14264,80 +14408,116 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return AiLinkResponse.error(AiLinkCode.noBox);
   }
 
-  // Step 7: the job's end, after a yes was recorded. [published] is the page
-  // that landed (the job returned normally), else the file is read again (the
-  // routed read, under the folder lock) to learn what it holds. The page a
-  // session shows takes that text in by a three-way merge against its own base,
-  // so what the user typed stays. Landed boxes get their housekeeping; a page
-  // that did not take it in is put in save trouble and its mark is kept.
-  // A file that can't tell ([_codeInFile]) keeps the plan on the mark, and so
-  // does a revocation the file doesn't confirm (verification R-3, R-5);
-  // [settling] is that plan's later run, where a file verifiably without the
-  // code revokes it (it was never delivered).
-  Future<void> _reconcileIssued(AiWriterCodePlan plan, String loc, String pageId, String key, NotedPage? published, {bool revoking = false, bool settling = false}) async {
-    final mark = plan.mark;
-    String? text;
-    var landed = published != null;
-    var found = _CodeInFile.cantTell;
+  // Step 7: the job's end, after a yes was recorded, and every later run of a
+  // plan that is still pending on [mark]. [published] is the page that landed
+  // (the job returned normally), else the file is read again, where the page is
+  // saved now, to learn what it holds. The page a session shows takes that text
+  // in by a three-way merge against its own base, so what the user typed stays;
+  // a page that did not take it in is put in save trouble with the mark kept.
+  // What the file says of the code decides (0305): held, its alias is saved;
+  // tombstoned, it is over; verifiably without it, the code is revoked (nobody
+  // has it); anything else writes nothing, and the plan stays on its mark.
+  Future<void> _reconcileIssued(AiWriterCodePlan plan, _IssueMark mark, {NotedPage? published}) async {
+    final read = await _readIssued(plan, mark, published);
+    if (read == null) return;
+    switch (read.found) {
+      case _CodeInFile.held:
+        // The code is in the page file: this machine approves it, and its alias
+        // is saved (0272). An alias that can't be saved leaves a code nobody
+        // holds, which is revoked, whatever the request's cutoff.
+        _confirmedInFile(plan);
+        if (_saveIssuedAlias(plan)) {
+          mark.pending = null;
+        } else {
+          plan.aliasProgress = AiAliasProgress.leftOver;
+          await _revokeIssued(plan, mark, read);
+        }
+      case _CodeInFile.revoked:
+        _issuedRevoked(plan, mark);
+      case _CodeInFile.absent:
+        await _revokeIssued(plan, mark, read);
+      case _CodeInFile.cantTell:
+        break;
+    }
+  }
+
+  // The code is tombstoned in the page's file, and nobody was given it.
+  void _issuedRevoked(AiWriterCodePlan plan, _IssueMark mark) {
+    final id = plan.recordedId;
+    if (id != null) _undelivered.add(id);
+    if (plan.aliasProgress == AiAliasProgress.leftOver) plan.aliasProgress = AiAliasProgress.revoked;
+    mark.pending = null;
+  }
+
+  // What the page's file says of the plan's code, taken in by the session that
+  // shows the page; null when it can't be told now. [published] is the page
+  // that was just published, which holds the code (or its tombstone).
+  Future<_IssuedRead?> _readIssued(AiWriterCodePlan plan, _IssueMark mark, NotedPage? published) async {
+    final pageId = plan.ask.page;
+    final String text;
+    final place = _issuePlace(pageId);
+    if (published != null) {
+      final key = place?.key ?? _pageKeyOf(pageId);
+      text = _known[key] ?? writePage(published);
+    } else {
+      if (place == null) {
+        mark.place = null;
+        return null;
+      }
+      final r = await _readForSettle(place.path);
+      // It moved, or something took hold of it, while it was read.
+      if (_issuePlace(pageId) != place) {
+        mark.place = null;
+        return null;
+      }
+      final t = r.text;
+      if (t == null) {
+        mark.retry = r.retry;
+        return null;
+      }
+      text = t;
+    }
+    final found = _codeInFile(text, plan);
+    // What follows from the file is done over the file as it is.
+    if (published == null && (found == _CodeInFile.held || found == _CodeInFile.revoked)) {
+      final now = _checkPageHolds(place!.path, text);
+      if (!now.holds) {
+        mark.retry = now.retry;
+        return null;
+      }
+    }
+    _takeInIssued(plan, mark, text);
+    return (text: text, found: found, place: place);
+  }
+
+  // The session that shows the plan's page takes in [text], its file's; a page
+  // that can't is put in save trouble, and the mark is kept.
+  void _takeInIssued(AiWriterCodePlan plan, _IssueMark mark, String text) {
+    final pageId = plan.ask.page;
+    final c = _current;
+    if (c == null || c.page.id != pageId) {
+      mark.stale = false;
+      return;
+    }
     var ok = false;
     try {
-      if (published != null) {
-        text = _known[key] ?? writePage(published);
-      } else {
-        text = await _readForIssue(loc, pageId);
-      }
-      if (text != null) {
-        final id = plan.recordedId;
-        if (!landed && id != null) {
-          found = _codeInFile(text, pageId, plan.ask.box, id);
-          landed = found == (revoking ? _CodeInFile.revoked : _CodeInFile.held);
-        }
-        final c = _current;
-        if (c != null && c.page.id == pageId) {
-          _known[key] = text;
-          ok = _absorbKnown(key, c);
-          final b = _base;
-          ok = ok && b != null && _baseFileText(b, text) == text;
-        } else {
-          ok = true;
-        }
-      }
+      final key = _pageKeyOf(pageId);
+      if (key != null) ok = _absorbPageText(key, c, text);
     } on Object catch (e) {
       debugPrint('Taking in an issued Writer code failed for page $pageId: ${e.runtimeType}');
       ok = false;
     }
-    // The code is in the page file: this machine approves it, and its alias is
-    // saved (0272). An alias that can't be saved leaves a code nobody holds, which
-    // is revoked with a page write of its own, whatever the request's cutoff.
-    var revoke = false;
-    var absent = false; // why: the file verifiably lacks the code
-    if (revoking) {
-      plan.aliasProgress = landed ? AiAliasProgress.revoked : AiAliasProgress.leftOver;
-    } else if (landed) {
-      _confirmedInFile(plan);
-      revoke = !_saveIssuedAlias(plan);
-    } else if (settling && found == _CodeInFile.absent) {
-      revoke = absent = true;
-    }
-    if (!landed && (revoking || found == _CodeInFile.cantTell) && plan.recordedToken != null && mark is _IssueMark) {
-      _keepPlan(mark, (plan: plan, loc: loc, key: key));
-    }
-    if (!ok) {
-      final c = _current;
-      if (c != null && c.page.id == pageId) {
-        _setTrouble(
-          TroubleState(
-            TroubleKind.failing,
-            pageId: pageId,
-            title: _titleOrUntitled(c.page.meta.title),
-            reason: "the page couldn't take in a change to its AI codes",
-            canSaveCopy: pickFolder != null,
-          ),
-        );
-      }
-      if (mark is _IssueMark) mark.stale = true;
-    }
-    if (revoke) await _revokeIssued(plan, loc, pageId, key, ifAbsent: absent);
+    mark.stale = !ok;
+    if (ok) return;
+    _setTrouble(
+      TroubleState(
+        TroubleKind.failing,
+        pageId: pageId,
+        title: _titleOrUntitled(c.page.meta.title),
+        reason: "the page couldn't take in a change to its AI codes",
+        canSaveCopy: pickFolder != null,
+      ),
+    );
   }
 
   // The new code is in the page file and its alias is saved under the name the
@@ -14361,21 +14541,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return status == AiAliasSave.saved;
   }
 
-  // A code nobody holds (its alias couldn't be saved, or a settlement found the
-  // file without it): revoked with a page write of its own, on an open page or
-  // a closed one, not tied to the request's cutoff. [AiAliasProgress.revoked]
-  // only once the write has landed. [ifAbsent] is the second reason: every page
-  // the write is made over must still verifiably lack the code (sync may have
-  // brought the publication back since it was read), else nothing is written
-  // and the plan waits for the next settlement.
-  Future<void> _revokeIssued(AiWriterCodePlan plan, String loc, String pageId, String key, {required bool ifAbsent}) async {
+  // A code nobody holds (its alias couldn't be saved, or the file verifiably
+  // lacks it): revoked with a page write of its own, on an open page or a closed
+  // one, not tied to the request's cutoff. Every page the write is made over
+  // must still say what [read] said (sync may have brought the publication back,
+  // or the entry may be another code's now), at the place it was read from, else
+  // nothing is written. The plan ends only when the file is known to hold the
+  // tombstone.
+  Future<void> _revokeIssued(AiWriterCodePlan plan, _IssueMark mark, _IssuedRead read) async {
     final id = plan.recordedId;
-    if (id == null) {
-      plan.aliasProgress = AiAliasProgress.leftOver;
+    final pageId = plan.ask.page;
+    final place = read.place ?? _issuePlace(pageId);
+    if (id == null || place == null) return;
+    // The last write over this very text failed: it waits for the backoff's tick,
+    // so a file that keeps refusing it is not written in a loop.
+    if (mark.failedOver == read.text) {
+      mark.retry = true;
       return;
     }
     NotedPage? changed(NotedPage p) {
-      if (ifAbsent && _codeOnPage(p, pageId, plan.ask.box, id) != _CodeInFile.absent) return null;
+      if (_codeOnPage(p, plan) != read.found) return null;
       final live = _stewardLive(p, plan.ask.box, aiBoxTypeId);
       if (live == null || !live.codec.hasBoxSettings) return null;
       final data = live.codec.withBoxSettings(live.data, boxSettingsRevoke(live.codec.boxSettings(live.data), [id]));
@@ -14384,21 +14569,80 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
 
     NotedPage? published;
+    Object? failure;
     _stewardPublishing = pageId;
     try {
-      published = await _updateClosedPage(loc, pageId, changed, authorize: () => null, adoptMeta: false);
+      published = await _updateClosedPage(
+        place.loc,
+        pageId,
+        changed,
+        authorize: () {
+          if (_issuePlace(pageId) == place) return null;
+          mark.place = null; // settled again once it can be
+          return AiLinkCode.busy;
+        },
+        adoptMeta: false,
+      );
     } on Object catch (e) {
-      debugPrint('Revoking an unsaved alias code failed for page $pageId: ${e.runtimeType}');
+      debugPrint('Revoking an undelivered code failed for page $pageId: ${e.runtimeType}');
+      failure = e;
     } finally {
       _stewardPublishing = null;
     }
-    await _reconcileIssued(plan, loc, pageId, key, published, revoking: true);
-    try {
-      aiAccess?.store.dropLocal(id);
-    } on Object {
-      // The tombstone refuses the code already.
+    if (published != null) {
+      _issuedRevoked(plan, mark);
+      await _readIssued(plan, mark, published);
+    } else {
+      final again = await _readIssued(plan, mark, null);
+      if (again?.found == _CodeInFile.revoked) {
+        _issuedRevoked(plan, mark);
+      } else {
+        if (_isHeldFile(failure)) mark.retry = true;
+        if (failure is FileSystemException || failure is _UnconfirmedSave) mark.failedOver = read.text;
+        // The file says something else now (the publication came back): decided
+        // by a run of its own.
+        if (again != null && again.found != read.found && again.found != _CodeInFile.cantTell) mark.again = true;
+      }
+    }
+    if (read.found == _CodeInFile.held) {
+      try {
+        aiAccess?.store.dropLocal(id);
+      } on Object {
+        // The tombstone refuses the code already.
+      }
     }
     aiAccess?.changed();
+  }
+
+  // Whether [e] says that a file which is there could not be read or replaced
+  // now: held by another program, a folder that is busy, a binder file that was
+  // locked at the turn.
+  static bool _isHeldFile(Object? e) => switch (e) {
+    StorageBusy(:final reason) => reason != StorageBusyReason.dataless,
+    FileSystemException(:final osError) => e is! PathNotFoundException && osError?.errorCode != 2 && !(Platform.isWindows && osError?.errorCode == 3),
+    _BinderUnreadableNow() => true,
+    _ => false,
+  };
+
+  // The text of the page file at [path] as it is now, for a settlement. No text:
+  // [retry] when the file is there and could not be read; not when it is missing,
+  // not downloaded or not text, which only an event changes.
+  Future<({String? text, bool retry})> _readForSettle(String path) async {
+    var abandoned = false;
+    try {
+      return await _whileBusy(
+        () => _readUnderFolderLock(File(path).parent, () async {
+          final r = await _read(path);
+          return switch (r) {
+            StoredBytes() => (text: r.pageText, retry: false),
+            StoredFailed(:final error) => (text: null, retry: _isHeldFile(error)),
+            _ => (text: null, retry: false),
+          };
+        }, onAbandoned: () => abandoned = true),
+      ).then((r) => abandoned ? (text: null, retry: true) : r);
+    } on Object catch (e) {
+      return (text: null, retry: _isHeldFile(e));
+    }
   }
 
   // The text of [pageId]'s file as it is now, read the way the notebook reads
@@ -14418,27 +14662,31 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // [_codeOnPage] of the page file's [text].
-  _CodeInFile _codeInFile(String text, String pageId, String boxId, String codeId) {
+  _CodeInFile _codeInFile(String text, AiWriterCodePlan plan) {
     try {
-      return _codeOnPage(readPage(text), pageId, boxId, codeId);
+      return _codeOnPage(readPage(text), plan);
     } on Object {
       return _CodeInFile.cantTell;
     }
   }
 
-  // What [page], read from the file of [pageId], says of the code [codeId] of AI
-  // box [boxId]. [_CodeInFile.absent] only when the page parsed and the box's
-  // settings were read, every member and entry that could name the code
-  // included; anything that stops that is [_CodeInFile.cantTell].
-  _CodeInFile _codeOnPage(NotedPage page, String pageId, String boxId, String codeId) {
+  // What [page], read from the file of the plan's page, says of the plan's code.
+  // [_CodeInFile.held] only for the one entry with its id, issued for this box
+  // and page as a Writer, with the recorded code's hash. [_CodeInFile.absent]
+  // only when the page parsed and the box's settings were read. Both need every
+  // stored entry and tombstone to be readable, other codes' included; anything
+  // else is [_CodeInFile.cantTell]. A tombstone of the code itself decides alone,
+  // since nothing is written then.
+  _CodeInFile _codeOnPage(NotedPage page, AiWriterCodePlan plan) {
     try {
-      final b = page.node(boxId);
-      if (page.id != pageId || b is! BoxRecord) return _CodeInFile.cantTell;
+      final codeId = plan.recordedId;
+      final token = parseAiToken(plan.recordedToken ?? '');
+      if (page.id != plan.ask.page || codeId == null || token == null) return _CodeInFile.cantTell;
       final chain = [page.meta, ..._metaChain(page.id).skip(1)];
-      if (!effectiveBoxTypeAllowed(b.typeId, chain, binder: _aiBinderOf(page.id)).allowed) return _CodeInFile.cantTell;
-      final r = modules.codecs.resolve(b);
-      if (r is! LiveBox || !r.codec.hasBoxSettings) return _CodeInFile.cantTell;
-      final raw = r.codec.boxSettings(r.data);
+      if (!effectiveBoxTypeAllowed(aiBoxTypeId, chain, binder: _aiBinderOf(page.id)).allowed) return _CodeInFile.cantTell;
+      final live = _stewardLive(page, plan.ask.box, aiBoxTypeId);
+      if (live == null || !live.codec.hasBoxSettings) return _CodeInFile.cantTell;
+      final raw = live.codec.boxSettings(live.data);
       if (raw == null) return _CodeInFile.absent;
       final settings = BoxSettings.read(raw);
       if (settings == null) return _CodeInFile.cantTell;
@@ -14446,7 +14694,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (access == null) return settings.json.containsKey('access') ? _CodeInFile.cantTell : _CodeInFile.absent;
       if (access.revoked.contains(codeId)) return _CodeInFile.revoked;
       // [AiAccessSettings] skips what it can't read, so the stored lists are
-      // checked: an entry is another code's only with another code id.
+      // checked themselves.
       List<Object?>? stored(String key) {
         if (!access.json.containsKey(key)) return const [];
         final v = access.json[key];
@@ -14454,14 +14702,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
 
       final revoked = stored('revoked'), codes = stored('codes');
-      if (revoked == null || revoked.any((e) => e is! String) || codes == null) return _CodeInFile.cantTell;
-      if (access.code(codeId) != null) return _CodeInFile.held;
-      bool another(Object? e) {
-        final id = e is Map ? e['id'] : null;
-        return id is String && isAiCodeId(id) && id != codeId;
-      }
-
-      return codes.every(another) ? _CodeInFile.absent : _CodeInFile.cantTell;
+      if (revoked == null || revoked.any((e) => e is! String || !isAiCodeId(e)) || codes == null) return _CodeInFile.cantTell;
+      final entries = [for (final e in codes) BoxSettingsCode.fromJson(e)];
+      if (entries.contains(null)) return _CodeInFile.cantTell;
+      final named = entries.where((e) => e!.id == codeId);
+      if (named.isEmpty) return _CodeInFile.absent;
+      final code = named.first!;
+      final own =
+          named.length == 1 &&
+          code.boundTo(box: plan.ask.box, page: page.id) &&
+          code.role == AiCodeRole.writer &&
+          aiKeyMatches(token.key, code.hash);
+      return own ? _CodeInFile.held : _CodeInFile.cantTell;
     } on Object {
       return _CodeInFile.cantTell;
     }
@@ -15299,12 +15551,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var ok = false;
     try {
       final text = published != null ? (_known[key] ?? writePage(published)) : await _readForIssue(loc, pageId);
-      if (text != null) {
-        _known[key] = text;
-        ok = _absorbKnown(key, c);
-        final b = _base;
-        ok = ok && b != null && _baseFileText(b, text) == text;
-      }
+      if (text != null) ok = _absorbPageText(key, c, text);
     } on Object catch (e) {
       debugPrint('Taking in a rolled-over page $pageId failed: ${e.runtimeType}');
       ok = false;
@@ -15867,8 +16114,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // takes as "live".
   @override
   Future<AiAliasCodeState> aiCodeState(String codeId) async {
+    if (_undelivered.contains(codeId)) return AiAliasCodeState.revoked;
+    // The earlier Writers of a box keep their aliases until its replacement is
+    // settled; asked again after the pages were read.
+    if (_writerBeingReplaced(codeId)) throw const AiLookupBusy();
     final now = DateTime.now();
     final h = await _aiFindCodeInner(codeId, persisted: true);
+    if (_writerBeingReplaced(codeId)) throw const AiLookupBusy();
     if (h != null) {
       if (h.isRevoked) return AiAliasCodeState.revoked;
       return h.toAiCode(null).isExpired(now) ? AiAliasCodeState.expired : AiAliasCodeState.live;
@@ -15884,6 +16136,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   @override
   Future<DocCodeHit?> aiFindCode(String codeId) async {
+    if (_undelivered.contains(codeId)) return null;
     final h = await _aiFindCodeInner(codeId);
     // A code on a box a Writer code is being issued for is not looked up: the
     // screen may not have taken in what the published file retired.
@@ -17313,6 +17566,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return _mergeOpen(theirs, text, DateTime.now().millisecondsSinceEpoch);
   }
 
+  // The open page [c] takes in [text], read from its file at [key]. A text that
+  // can't be read or is another page's never becomes the known text, nor does
+  // one the page couldn't merge: a save over it would replace it unseen (the
+  // next save finds the file changed and checks it). True when the page's base
+  // is the file's text.
+  bool _absorbPageText(String key, CanvasController c, String text) {
+    if (readPage(text).id != c.page.id) return false;
+    final previous = _known[key];
+    _known[key] = text;
+    if (!_absorbKnown(key, c)) {
+      if (previous == null) {
+        _known.remove(key);
+      } else {
+        _known[key] = previous;
+      }
+      return false;
+    }
+    final b = _base;
+    return b != null && _baseFileText(b, text) == text;
+  }
+
   // A save did not land: the edits go to recovery (3.4), and the bar says so.
   Future<SaveResult> _saveFailed(
     String loc,
@@ -17895,7 +18169,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     _clearKeptNotice(saved.id);
     _backoff.reset();
-    if (rec != null && rec.indexEntries.any((e) => _keepsBackoff(rec, e))) _backoff.schedule();
+    if (rec != null && rec.indexEntries.any((e) => _keepsBackoff(rec, e)) || _issueRetries) _backoff.schedule();
   }
 
   // Deletes the entries holding generations [gens] (of [session], if given),
@@ -18261,21 +18535,29 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // a delete that relies on it. The read is the stored-read funnel between two
   // stamps; anything but the bytes (a placeholder, a stub, a failed or changed
   // read) is not held. A check never deletes anything itself.
-  bool Function() _pageHolds(String path, String text) => () {
+  bool Function() _pageHolds(String path, String text) =>
+      () => _checkPageHolds(path, text).holds;
+
+  // [_pageHolds], asked now. [retry]: not held only because a file that is there
+  // couldn't be read (or stamped) at this moment, which no event may follow.
+  ({bool holds, bool retry}) _checkPageHolds(String path, String text) {
+    const no = (holds: false, retry: false);
     try {
-      if (_isPlaceholder(path)) return false;
-      if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return false;
+      if (_isPlaceholder(path)) return no;
+      if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return no;
       final before = fileStamp(path);
       final read = _readSync(path);
       final after = fileStamp(path);
+      if (read is StoredFailed) return (holds: false, retry: _isHeldFile(read.error));
+      if (read is! StoredBytes) return no;
       // No stamps at all (FAT, exFAT, SMB: null means "read it"): the read
       // alone decides. Unequal or half-null stamps refuse.
-      if (before != after || read is! StoredBytes) return false;
-      return read.pageText == text;
-    } on Object {
-      return false;
+      if (before != after) return (holds: false, retry: before == null || after == null);
+      return (holds: read.pageText == text, retry: false);
+    } on Object catch (e) {
+      return (holds: false, retry: _isHeldFile(e));
     }
-  };
+  }
 
   // The same for a page that is gone: no file and no stub, the folder there.
   bool Function() _pageGone(String path, String folder) => () {
@@ -20188,6 +20470,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_pathId[key] != page.id) return;
     if (page.id != currentId) _setConflict(page.id, hasConflicts(page));
     _pageLanded(loc, page);
+    _wakeIssuing(page.id);
   }
 
   // Writes a page that is new (a fresh id): nothing may be at its path, and a
@@ -20209,9 +20492,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   //
   // [adoptMeta] false (an issued Writer code, which publishes the file and
   // never takes the header from it): a page a session shows keeps its own
-  // header and its own entry in the index. [onLastCheck] hears every answer of
-  // the last check made right before the OS publish, and `false` when a try did
-  // not land (the caller's record of a yes is then cleared).
+  // header and its own entry in the index. [onLastCheck] hears each yes of the
+  // last check made right before the OS publish, and `false` only when that try
+  // is known not to have installed the page (the caller's record of a yes is
+  // then cleared): a later no, a file found at the page's place or an error
+  // doesn't say so. With it, a try that may have installed the page after a yes
+  // counts as unconfirmed and is never made again.
   Future<NotedPage?> _updateClosedPage(
     String loc,
     String id,
@@ -20267,17 +20553,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // A steward's change (0239): its authority is asked again inside the
         // lock job and right before the replace (B2), and a delete hold that
         // began meanwhile writes nothing.
-        final w = await _writeIfUnchangedFull(loc, next, text, authorize: authorize, holdFor: id, adoptMeta: adoptMeta, onLastCheck: onLastCheck, stillRedundant: stillRedundant, onPublishedStamp: onPublishedStamp);
+        var saidYes = false;
+        void heard(bool ok) {
+          if (!ok) return;
+          saidYes = true;
+          onLastCheck?.call(true);
+        }
+
+        final w = await _writeIfUnchangedFull(loc, next, text, authorize: authorize, holdFor: id, adoptMeta: adoptMeta, onLastCheck: heard, stillRedundant: stillRedundant, onPublishedStamp: onPublishedStamp);
+        if (onLastCheck != null) {
+          if (saidYes && w.mayBeInstalled) throw const _UnconfirmedSave();
+          if (!w.landed && !w.unconfirmed) onLastCheck(false);
+        }
         if (w.denied != null) throw _StewardDenied(w.denied!);
         if (w.held) throw const NotebookException(_heldNotSaved);
         // Published but unconfirmed: the last check's yes stands (an issued
         // code may be in the file) and the change is never applied again
         // (discovery R-3, R-5).
         if (w.unconfirmed) throw const _UnconfirmedSave();
-        if (!w.landed) {
-          onLastCheck?.call(false);
-          continue;
-        }
+        if (!w.landed) continue;
       }
       // The page may have been opened meanwhile, from the file as it was before
       // this write: its editor takes the change too, or its next autosave would
@@ -20714,8 +21008,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       return r;
     }).whenComplete(ticket.done);
-    if (denied != null) return _WriteOutcome(landed: false, denied: denied);
-    if (held || (result?.refused ?? false)) return const _WriteOutcome(landed: false, held: true);
+    final mayBeInstalled =
+        result != null && (result.mayBeInstalled || result.keptPath != null && !result.replaced && result.outcome != ReplaceOutcome.publishedUnconfirmed);
+    if (denied != null) return _WriteOutcome(landed: false, denied: denied, mayBeInstalled: mayBeInstalled);
+    if (held || (result?.refused ?? false)) return _WriteOutcome(landed: false, held: true, mayBeInstalled: mayBeInstalled);
     if (pathMoved) return const _WriteOutcome(landed: false, pathMoved: true);
     if (result!.outcome == ReplaceOutcome.publishedUnconfirmed) {
       // Kept copies are merged as below; the page's cached stamp is no longer
@@ -20741,7 +21037,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (kept.endsWith('.canvas')) _spawnOutside(() => unawaited(checkFile(kept, nested: true)));
         }
       }
-      return const _WriteOutcome(landed: false);
+      return _WriteOutcome(landed: false, mayBeInstalled: mayBeInstalled);
     }
     onPublishedStamp?.call(pubStamp);
     if (atPath == null) {
@@ -20755,6 +21051,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // caller's reconciliation (adoptMeta false): not its header, not its
       // entry in the index.
       if (adoptMeta || _current?.page.id != page.id) onPageContent?.call(loc, page);
+      _wakeIssuing(page.id);
     }
     // A file the aside's final check kept (a version a sync client wrote into
     // the set-aside copy) is a conflict copy of this page: merge it now, on every
@@ -20903,6 +21200,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           _metas[id] = merged.meta;
           _touch(loc);
           _rebuildTree();
+          _wakeIssuing(id);
         }
         return RemoteMergeResult.merged(identityOfForTest(utf8.encode(text)), wrote: false);
       }
@@ -22031,6 +22329,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } finally {
       _expiryAfterCheck(path);
       _owedAfterCheck(path);
+      _wakeIssuingAt(path);
     }
   }
 
@@ -25472,6 +25771,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _busy[id] = _busyMoving;
     } else {
       _busy.remove(id);
+      _wakeIssuing(id);
     }
   }
 
@@ -25487,6 +25787,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_busy[id] != why) return;
     _busy.remove(id);
     _recheckChosen(id);
+    _wakeIssuing(id);
   }
 
   // Page [id] ended being busy for [why]: whatever waited for it can go on.
@@ -25494,6 +25795,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (why != null && _busy[id] != why) return;
     if (_busy.remove(id) == null) return;
     _recheckChosen(id);
+    _wakeIssuing(id);
     if (!_disposed) unawaited(_afterBusyCleared());
   }
 
@@ -25718,15 +26020,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _setTrouble(TroubleState.saved);
     final closing = _current?.page.id;
     _current?.dispose();
-    if (closing != null) {
-      // The marks kept after a failed reconciliation end with their session.
-      for (final l in _issuing.values.toList()) {
-        for (final m in l.toList()) {
-          if (m.page == closing && m.stale) _releaseOrSettle(m);
-        }
-      }
-    }
     _current = null;
+    // The marks kept after a failed reconciliation end with their session.
+    if (closing != null) _wakeIssuing(closing);
     if (closing != null) _dropGhostRow(closing);
     _attachments?.dispose();
     _attachments = null;
@@ -26173,6 +26469,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // and on a read-only page.
     controller.reflow();
     _rebuildTree();
+    // A plan that waited for the page to be read has a page to be taken in by.
+    _wakeIssuing(id);
     // The page's AI boxes take in the codes an older build kept only here.
     // Outside the job that opens the page: the migration saves through the
     // chain (a job never queues another, G2).
@@ -26481,6 +26779,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   Future<void> _backoffTick() async {
     if (_disposed) return;
+    _wakeIssueRetries();
     final rec = _recovery;
     var again = false;
     try {
@@ -26528,7 +26827,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       landed = (await _enqueueSave(c.page, s.seq)).end == SaveEnd.landed;
     } finally {
-      if (!landed) _backoff.schedule();
+      if (!landed || _issueRetries) _backoff.schedule();
     }
   }
 
@@ -27276,6 +27575,12 @@ class _UnconfirmedSave extends NotebookException {
 // What a page file says of an issued code: see [Notebook._codeInFile].
 enum _CodeInFile { held, revoked, absent, cantTell }
 
+// Where a page with a pending plan is saved: see [Notebook._issuePlace].
+typedef _IssuePlace = ({String loc, PageStore store, String path, String key});
+
+// What a run read of the plan's code; [place] is where, when it was known.
+typedef _IssuedRead = ({String text, _CodeInFile found, _IssuePlace? place});
+
 // An AI box a Writer code is being issued for: see [Notebook._issuing].
 class _IssueMark {
   _IssueMark(this.page, this.box);
@@ -27283,16 +27588,32 @@ class _IssueMark {
   final String page;
   final String box;
 
-  // The job's reconciliation failed: kept until a release point.
+  // The box's Writers the job replaces.
+  List<String> writers = const [];
+
+  // The page's session has not taken the publish in: kept until a release point.
   bool stale = false;
 
   // The job's plan, while the file can't tell what became of its code, or its
   // revocation isn't confirmed (verification R-3, R-5): the replacement code is
   // only here. A release point settles it instead of releasing the mark.
-  ({AiWriterCodePlan plan, String loc, String key})? pending;
+  AiWriterCodePlan? pending;
 
-  // A settle of [pending] is under way.
+  // A run for [pending] is queued or under way, and whether one more must follow.
   bool settling = false;
+  bool again = false;
+
+  // The last run stopped because the page's file is there but could not be read
+  // or replaced: the backoff's tick runs it again.
+  bool retry = false;
+
+  // The file text the last failed revocation was made over.
+  String? failedOver;
+
+  // Where the page was when the last run began; null: it could not be settled.
+  _IssuePlace? place;
+
+  bool get kept => stale || pending != null;
 }
 
 // What the first job of an open found: whether the page is open ([done]), the

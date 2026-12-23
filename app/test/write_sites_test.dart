@@ -629,7 +629,7 @@ const List<Site> uncoordinatedCallers = [
   ),
   (
     'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    'return await publishExclusiveUncoordinated(',
+    '() => publishExclusiveUncoordinated(',
     1,
     '_publishAllowed: $_inCoordinated',
   ),
