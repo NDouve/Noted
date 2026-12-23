@@ -175,6 +175,42 @@ void main() {
     expect(out.text, startsWith('The code or alias is not valid'));
   });
 
+  // Puts the raw `conflicts` [field] on box aiA.
+  void setRecords(String field) {
+    final page = readPage(File(path()).readAsStringSync());
+    final box = page.node('aiA')! as BoxRecord;
+    final fields = box.fields.set('noted', box.noted.set('conflicts', RawJson.trusted(field)).toRaw());
+    File(path()).writeAsStringSync(writePage(page.replaceNode(BoxRecord.tryRead(fields, fields.toRaw())!)));
+  }
+
+  String versionOf(String id) => (readPage(File(path()).readAsStringSync()).node(id)! as BoxRecord).withoutConflicts().toRaw().text;
+
+  // Discovery 2026-12-22, R-4: a recorded version with a field twice may revoke
+  // the code; this build can't tell.
+  test('a recorded version with a field twice: a code in the record neither reads nor writes', () async {
+    setSettings(settingsWith());
+    writeRows([approvedRow()]);
+    setRecords('[{"node":${versionOf('aiA')},"at":1,"at":1}]');
+    final before = File(path()).readAsStringSync();
+    final read = await toolbox().readBox('aiA', code: token(_id));
+    expect(read.isError, isTrue);
+    expect(read.text, startsWith('The code or alias is not valid'));
+    final out = await write();
+    expect(out.isError, isTrue);
+    expect(out.text, startsWith('The code or alias is not valid'));
+    expect(File(path()).readAsStringSync(), before);
+  });
+
+  test('a recorded version of a newer format: a code in the record reads and writes as before', () async {
+    setSettings(settingsWith());
+    writeRows([approvedRow()]);
+    setRecords('[{"at":5,"variant":{"text":"only here"}}]');
+    expect((await toolbox().readBox('aiA', code: token(_id))).isError, isFalse);
+    final out = await write();
+    expect(out.isError, isFalse, reason: out.text);
+    expect(File(path()).readAsStringSync(), contains('"variant":{"text":"only here"}'));
+  });
+
   test('a code whose record names another page or box is a copy and grants nothing', () async {
     setSettings(settingsWith(codes: [_code(_id, page: Ids.public)]));
     writeRows([approvedRow()]);
@@ -263,6 +299,19 @@ void main() {
       expect(File(path()).readAsStringSync(), before);
     });
 
+    test('a recorded version with a field twice refuses it, listed in the record or not', () async {
+      for (final codes in [null, <Map<String, Object?>>[]]) {
+        setSettings(settingsWith(codes: codes, permission: 'full'));
+        setRecords('[{"node":${versionOf('aiA')},"at":1,"at":1}]');
+        writeLegacy();
+        final before = File(path()).readAsStringSync();
+        final out = await replace();
+        expect(out.isError, isTrue);
+        expect(out.text, startsWith('The code or alias is not valid'));
+        expect(File(path()).readAsStringSync(), before);
+      }
+    });
+
     test('closed writes turned off in the record refuse it', () async {
       setSettings(settingsWith(closed: false, permission: 'full'));
       writeLegacy();
@@ -328,6 +377,20 @@ void main() {
       expect((await toolbox().readBox('aiA', code: token(_id))).isError, isTrue, reason: 'naming the page');
       store(page: null);
       expect((await toolbox().readBox('aiA', code: token(_id))).isError, isTrue, reason: 'naming no page');
+    });
+
+    test('a recorded version with a field twice refuses the read, whether the code names the page or not', () async {
+      setSettings({
+        'v': 1,
+        'access': {'codes': <Object?>[]},
+      });
+      setRecords('[{"node":${versionOf('aiA')},"at":1,"at":1}]');
+      for (final page in [Ids.aiOpen, null]) {
+        store(page: page);
+        final out = await toolbox().readBox('aiA', code: token(_id));
+        expect(out.isError, isTrue, reason: 'naming $page');
+        expect(out.text, startsWith('The code or alias is not valid'));
+      }
     });
 
     test('a sealed box keeps its tombstones: the revoked code still can\'t read it (task 6, R-2)', () async {

@@ -2142,7 +2142,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (hit != null) {
         listed = true;
         final c = hit.toAiCode(null);
-        if (hit.isRevoked || ai.hash.isEmpty || hit.code.hash != ai.hash) {
+        if (hit.isRefused || ai.hash.isEmpty || hit.code.hash != ai.hash) {
           return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
         }
         if (c.isExpired(now)) return const _AiCodeAnswer.refused('expired', AiLinkCode.expired);
@@ -12755,7 +12755,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // in a version recorded in its conflicts), listed or not.
   bool _aiTombstoned(NotedPage page, String boxId, String id) {
     final b = page.node(boxId);
-    return b is BoxRecord && b.typeId == aiBoxTypeId && revokedOver(settingsVersions(b, (x) => _aiSettingsOn(page, x))).contains(id);
+    return b is BoxRecord && b.typeId == aiBoxTypeId && boxRefusesCode(b, id, (x) => _aiSettingsOn(page, x));
   }
 
   // The settings of [box] as stored, decoded only when its type is allowed on
@@ -12778,7 +12778,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final h in findDocCode(page, code.id, (b) => _aiSettingsOn(page, b))) {
       if (h.box.id == boxId && h.bound) hit = h;
     }
-    if (hit == null || hit.isRevoked || hit.code.hash != code.hash) return AiLinkCode.badCode;
+    if (hit == null || hit.isRefused || hit.code.hash != code.hash) return AiLinkCode.badCode;
     if (hit.toAiCode(null).isExpired(DateTime.now())) return AiLinkCode.expired;
     if (!hit.access.writerPermission.allows(mode)) return AiLinkCode.notPermitted;
     final AiLocalRow? row;
@@ -15652,10 +15652,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final settings = r.codec.boxSettings(r.data);
     if (settings != null && !isKnownBoxSettings(settings)) return AiLinkCode.notWritable;
     // A tombstone over the box or any version in its conflicts.
-    if (revokedOver(settingsVersions(box, (x) => _aiSettingsOn(page, x))).contains(code.id)) return AiLinkCode.badCode;
+    if (boxRefusesCode(box, code.id, (x) => _aiSettingsOn(page, x))) return AiLinkCode.badCode;
     final hit = _legacyHit(page, code);
     if (hit == null) return null;
-    if (hit.isRevoked || hit.code.hash != code.hash) return AiLinkCode.badCode;
+    if (hit.isRefused || hit.code.hash != code.hash) return AiLinkCode.badCode;
     if (hit.toAiCode(null).isExpired(DateTime.now())) return AiLinkCode.expired;
     return null;
   }

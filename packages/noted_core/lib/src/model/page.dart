@@ -207,6 +207,18 @@ final class BoxRecord extends CanvasNode {
     }
   }
 
+  /// Whether an entry of the `conflicts` field is left out of [conflicts]
+  /// because a field is there twice ([BoxConflict.repeatsField]).
+  bool get hasRepeatingConflict {
+    final raw = noted['conflicts'];
+    if (raw == null || !raw.isArray) return false;
+    try {
+      return JsonSpanReader.readArray(raw.text).any(BoxConflict.repeatsField);
+    } on FormatException {
+      return false;
+    }
+  }
+
   /// Whether the box carries any recorded `conflicts` field, readable or not
   /// (a newer format's entry too). Such a box is never removed automatically.
   bool get hasRecordedConflicts => noted.containsKey('conflicts');
@@ -533,15 +545,31 @@ final class BoxConflict {
     if (!raw.isObject) return null;
     try {
       final o = RawObject.parse(raw.text);
-      if (_repeats(o, _entryNames)) return null;
+      if (_entryRepeats(o)) return null;
       final node = o['node'];
-      if (node != null && node.isObject && repeatsStructuralField(RawObject.parse(node.text), null)) return null;
       final deleted = o['deleted']?.text == 'true';
       if (node == null && !deleted) return null;
       return BoxConflict._(raw, node, deleted, o.integer('at') ?? 0, o.string('device'));
     } on FormatException {
       return null;
     }
+  }
+
+  /// Whether [tryRead] refuses the entry [raw] because a field is there twice,
+  /// not because it is malformed or of a newer format.
+  static bool repeatsField(RawJson raw) {
+    if (!raw.isObject) return false;
+    try {
+      return _entryRepeats(RawObject.parse(raw.text));
+    } on FormatException {
+      return false;
+    }
+  }
+
+  static bool _entryRepeats(RawObject entry) {
+    if (_repeats(entry, _entryNames)) return true;
+    final node = entry['node'];
+    return node != null && node.isObject && repeatsStructuralField(RawObject.parse(node.text), null);
   }
 
   /// The entry exactly as stored.

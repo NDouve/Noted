@@ -327,7 +327,7 @@ final class ClosedAccess {
     if (box is! BoxRecord || box.typeId != aiBoxTypeId) return null;
     // The type gate comes before any decode: a box the page or binder disallows is never read.
     if (!effectiveBoxTypeAllowed(aiBoxTypeId, [page.meta, ...parents], binder: binder).allowed) return const _Deny(AiLinkCode.notWritable);
-    return revokedOver(settingsVersions(box, _settingsOf)).contains(codeId) ? const _Deny(AiLinkCode.badCode) : null;
+    return boxRefusesCode(box, codeId, _settingsOf) ? const _Deny(AiLinkCode.badCode) : null;
   }
 
   // Why the code [codeId] may not write box [boxId] of [page] (the page as the
@@ -341,7 +341,7 @@ final class ClosedAccess {
     for (final h in findDocCode(page, codeId, _settingsOf)) {
       if (h.box.id == boxId && h.bound) hit = h;
     }
-    if (hit == null || hit.isRevoked) return const _Deny(AiLinkCode.badCode);
+    if (hit == null || hit.isRefused) return const _Deny(AiLinkCode.badCode);
     final row = view.localRow(codeId);
     if (row == null || !row.isApproved) {
       return const _Deny(AiLinkCode.notApproved, approveInNotedFirst, aiMcpResultPendingApproval);
@@ -378,7 +378,7 @@ final class ClosedAccess {
       if (json == null) return AiLinkCode.notWritable;
       final settings = settingsOfData(json);
       if (settings != null && !isKnownBoxSettings(settings)) return AiLinkCode.notWritable;
-      if (revokedOver(settingsVersions(box, _settingsOf)).contains(code.id)) return AiLinkCode.badCode;
+      if (boxRefusesCode(box, code.id, _settingsOf)) return AiLinkCode.badCode;
       return null;
     }
 

@@ -177,9 +177,21 @@ final class DocCodeHit {
 
   bool get isRevoked => revoked.contains(code.id);
 
-  /// The code as an [AiCode] with this machine's [local] row.
-  AiCode toAiCode(AiLocalRow? local) => code.toAiCode(local: local, revoked: isRevoked, copied: !bound);
+  /// Whether the code grants nothing: it is revoked, or a version recorded in
+  /// the box's conflicts has a field twice, so a revocation in it can't be seen.
+  /// The second may pass, so what is told or kept of the code asks [isRevoked].
+  bool get isRefused => isRevoked || box.hasRepeatingConflict;
+
+  /// The code as an [AiCode] with this machine's [local] row; revoked when it
+  /// [isRefused].
+  AiCode toAiCode(AiLocalRow? local) => code.toAiCode(local: local, revoked: isRefused, copied: !bound);
 }
+
+/// Whether [box] refuses the code [id], listed in its settings or not: a
+/// tombstone in the box or in a version recorded in its conflicts, or a recorded
+/// version with a field twice, whose tombstones can't be told.
+bool boxRefusesCode(BoxRecord box, String id, Object? Function(BoxRecord box) settingsOf) =>
+    box.hasRepeatingConflict || revokedOver(settingsVersions(box, settingsOf)).contains(id);
 
 /// The settings of [box] as stored, through [settingsOf], and of every version
 /// recorded in its conflicts.

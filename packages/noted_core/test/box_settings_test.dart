@@ -392,6 +392,41 @@ void main() {
     });
   });
 
+  // Discovery 2026-12-22, R-4.
+  group('a recorded version this build can not read', () {
+    BoxRecord recorded(String conflicts) {
+      final b = _box('b1', {'text': 'm', 'settings': _settingsWith([_code(_a)])});
+      final fields = b.fields.set('noted', b.noted.set('conflicts', RawJson.trusted(conflicts)).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    final node = _box('b1', {'text': 't', 'settings': boxSettingsRevoke(_settingsWith([_code(_a)]), [_a])}, rev: 'r2').toRaw().text;
+
+    test('with a field twice: its revocations can not be checked, so the box refuses every code, listed or not', () {
+      for (final entry in [
+        '{"node":$node,"at":1,"at":1}',
+        '{"node":${node.replaceFirst('{', '{"x":0,')},"at":1}',
+      ]) {
+        final box = recorded('[$entry]');
+        expect(box.hasRepeatingConflict, isTrue, reason: entry);
+        final hit = findDocCode(_page([box]), _a, _settingsOf).single;
+        expect(hit.isRefused, isTrue);
+        expect(hit.toAiCode(null).isRevoked, isTrue);
+        expect(hit.isRevoked, isFalse, reason: 'not told as revoked: it may pass');
+        expect(boxRefusesCode(box, 'another', _settingsOf), isTrue);
+      }
+    });
+
+    test('of a newer format: the codes work as without it', () {
+      for (final conflicts in ['[{"at":5,"variant":{"text":"x"}}]', '[7]', '{"v":2}', '[{"node":$node,"later":1,"later":2,"at":1}]']) {
+        expect(recorded(conflicts).hasRepeatingConflict, isFalse, reason: conflicts);
+      }
+      final box = recorded('[{"at":5,"variant":{"text":"x"}}]');
+      expect(findDocCode(_page([box]), _a, _settingsOf).single.isRefused, isFalse);
+      expect(boxRefusesCode(box, _a, _settingsOf), isFalse);
+    });
+  });
+
   group('undo', () {
     test('undo after a revoke keeps the revocation', () {
       final codecs = _registry();
