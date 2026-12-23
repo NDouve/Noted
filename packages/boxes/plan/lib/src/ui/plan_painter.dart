@@ -141,8 +141,8 @@ final class PlanPainter extends CustomPainter {
   PlanPen _wallPen(PlanShape shape) =>
       PlanPen(_color(shape), frame.wallWidth, shape.needsRepair ? PlanPattern.problem : PlanPattern.solid, 2);
 
-  /// Why an image has no picture, over everything in the middle of what shows of
-  /// its [outline].
+  /// Why an image has no picture, over everything, on the top edge of what shows
+  /// of its [outline]: there it hides the least of the drawing.
   void _whyNoPicture(Canvas canvas, Rect area, Path outline) {
     final text = pictureState.text, shown = outline.getBounds().intersect(area);
     if (text == null) return;
@@ -157,7 +157,7 @@ final class PlanPainter extends CustomPainter {
     if (room.width >= words.width && room.height >= words.height) {
       final at = Offset(
         shown.center.dx.clamp(room.left + half.dx, room.right - half.dx),
-        shown.center.dy.clamp(room.top + half.dy, room.bottom - half.dy),
+        (shown.top - half.dy - 8).clamp(room.top + half.dy, room.bottom - half.dy),
       );
       canvas.drawRRect(
         RRect.fromRectAndRadius(

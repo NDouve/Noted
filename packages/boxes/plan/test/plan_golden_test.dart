@@ -327,7 +327,7 @@ void main() {
 
       testWidgets('that is missing under walls, $look', (t) async {
         final w = await open(t, over(scan), brightness, window: const Size(560, 520), inFocusView: false);
-        await wordsMatch(t, w, 'missing_walls_words_$look', size: const Size(300, 100), middle: const PlanPoint(5.25, 3));
+        await wordsMatch(t, w, 'missing_walls_words_$look', size: const Size(480, 110), middle: const PlanPoint(5.25, 5.5));
       }, skip: skip);
 
       testWidgets('that is turned, on the page, $look', (t) async {
@@ -390,7 +390,7 @@ void main() {
             await loadFiles(t);
           }
           await matches('image_${name}_$look');
-          await wordsMatch(t, w, '${name}_words_$look');
+          await wordsMatch(t, w, '${name}_words_$look', middle: const PlanPoint(5.25, 6.2));
         }, skip: skip);
       }
     }
@@ -402,6 +402,14 @@ void main() {
       await Scrollable.ensureVisible(t.element(find.byKey(planFieldKey('image-opacity'))), alignment: 0.5);
       await t.pumpAndSettle();
       await matches('image_details_large_text');
+    }, skip: skip);
+
+    testWidgets('that is missing and larger than the view says so at its top', (t) async {
+      final w = await open(t, over(scan), Brightness.light, window: const Size(560, 520));
+      w.state.view.scaleTo(900);
+      await w.settle();
+      final top = w.viewport.toPlan(Offset(w.viewport.size.width / 2, 15));
+      await wordsMatch(t, w, 'missing_near_words', middle: top);
     }, skip: skip);
 
     testWidgets('that is hidden leaves the plan as it is without one', (t) async {
