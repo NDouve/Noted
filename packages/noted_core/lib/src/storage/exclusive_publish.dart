@@ -142,8 +142,8 @@ Future<ExclusivePublish> publishExclusiveIf(
 /// something is at the target, and throws a [FileSystemException] otherwise.
 /// With none registered, Android uses its own `link` as every POSIX system
 /// does: it fails safe (throws) and never replaces. Not exported by the
-/// package's libraries.
-bool Function(String from, String to, void Function()? beforeOsCall)?
+/// package's libraries. `retainLink` is that of [publishExclusiveUncoordinated].
+bool Function(String from, String to, void Function()? beforeOsCall, {bool retainLink})?
 nonLinkPublisher;
 
 /// A test seam: makes every `link` call of the publish fail with this errno
@@ -162,16 +162,22 @@ bool? debugPublishAsAndroid;
 /// [publishExclusive] without the coordination hook, for the primitives that
 /// are already inside their one coordinated call. Not exported by the
 /// package's libraries.
+///
+/// With [retainLink], a publish by `link` leaves [tmp] in place as a second
+/// hard link instead of unlinking it unchecked; the caller drops it with a
+/// checked delete. A publish by move or rename still consumes [tmp].
 Future<bool> publishExclusiveUncoordinated(
   File tmp,
   String target, {
   void Function()? beforeOsCall,
-}) async => _publishExclusiveSync(tmp, target, beforeOsCall: beforeOsCall);
+  bool retainLink = false,
+}) async => _publishExclusiveSync(tmp, target, beforeOsCall: beforeOsCall, retainLink: retainLink);
 
 bool _publishExclusiveSync(
   File tmp,
   String target, {
   void Function()? beforeOsCall,
+  bool retainLink = false,
 }) {
   final from = tmp.path;
   // A stubbed name (`.<name>.icloud`) is taken: nothing is published over a
@@ -184,8 +190,8 @@ bool _publishExclusiveSync(
     if (debugPublishAsAndroid ?? Platform.isAndroid) {
       final publisher = nonLinkPublisher;
       ok = publisher != null
-          ? publisher(from, target, beforeOsCall)
-          : _linkPosix(from, target, beforeOsCall);
+          ? publisher(from, target, beforeOsCall, retainLink: retainLink)
+          : _linkPosix(from, target, beforeOsCall, retainLink);
     } else if (Platform.isWindows) {
       checkWindowsName(target);
       final moved = _moveWindows(windowsPath(from), windowsPath(target), beforeOsCall);
@@ -195,7 +201,7 @@ bool _publishExclusiveSync(
         Platform.isMacOS ||
         Platform.isIOS ||
         Platform.isAndroid) {
-      ok = _linkPosix(from, target, beforeOsCall);
+      ok = _linkPosix(from, target, beforeOsCall, retainLink);
     } else {
       throw FileSystemException(
         'Exclusive publish is not supported here',
@@ -395,7 +401,7 @@ typedef _MallocD = Pointer<Void> Function(int);
 typedef _FreeVC = Void Function(Pointer<Void>);
 typedef _FreeVD = void Function(Pointer<Void>);
 
-bool _linkPosix(String from, String to, void Function()? hook) {
+bool _linkPosix(String from, String to, void Function()? hook, bool retainLink) {
   if (debugLinkErrno != null) {
     hook?.call();
     debugLinkCalls++;
@@ -415,7 +421,7 @@ bool _linkPosix(String from, String to, void Function()? hook) {
     // The target now exists with the full content; drop the temp name. If
     // this fails twice the page is still safely published, so don't report an
     // error; the temp name stays as a second link (see [publishExclusive]).
-    if (unlink(a) != 0) unlink(a);
+    if (!retainLink && unlink(a) != 0) unlink(a);
     return true;
   } finally {
     free(a.cast());

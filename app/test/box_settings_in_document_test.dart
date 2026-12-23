@@ -62,11 +62,11 @@ class _Machine {
       nb.handleAiLink(AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: mode, content: content));
 }
 
-BoxRecord _aiBox({Object? settings}) {
+BoxRecord _aiBox({Object? settings, String id = 'aibox'}) {
   final data = _codec.create();
   final d = settings == null ? data : _codec.withBoxSettings(data, settings)!;
   return BoxRecord.create(
-    id: 'aibox',
+    id: id,
     typeId: aiBoxTypeId,
     dataVersion: _codec.dataVersion,
     bounds: const Bounds(40, 40, 400, 120),
@@ -247,19 +247,28 @@ void main() {
     expect(BoxSettings.read(a.settings(idB))?.access?.code(issued.record.id), isNull);
   });
 
-  test('migration skips a conflicted box, which keeps working from its local entries', () async {
-    final a = await machine('a');
-    final id = await withBox(a);
-    final c = a.nb.current!;
-    final box = c.page.node('aibox')! as BoxRecord;
-    c.applyExternal(c.page.replaceNode(box.withConflicts([BoxConflict.other(node: box.toRaw(), at: 1)])));
-    await a.nb.flush();
-    final issued = a.service.store.issue(target: AiCodeTarget.box('aibox', page: id), role: AiCodeRole.reader, label: 'Old');
-    await reopen(a, id);
-    await a.nb.flush();
-    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
-    expect(a.service.connections('aibox').map((c) => c.id), contains(issued.record.id));
-  });
+  for (final unreadable in [false, true]) {
+    test('migration skips a box with ${unreadable ? 'an unreadable recorded version (area 2 R-6)' : 'a conflict'}, which keeps working from its local entries', () async {
+      final a = await machine('a');
+      final id = await withBox(a);
+      final c = a.nb.current!;
+      final box = c.page.node('aibox')! as BoxRecord;
+      c.applyExternal(
+        c.page.replaceNode(unreadable ? withRawRecords(box, '[$newerRecord]') : box.withConflicts([BoxConflict.other(node: box.toRaw(), at: 1)])),
+      );
+      c.insertBox(_aiBox(id: 'after'));
+      await a.nb.flush();
+      final issued = a.service.store.issue(target: AiCodeTarget.box('aibox', page: id), role: AiCodeRole.reader, label: 'Old');
+      final after = a.service.store.issue(target: AiCodeTarget.box('after', page: id), role: AiCodeRole.reader, label: 'Later');
+      await reopen(a, id);
+      await a.nb.flush();
+      // The other box comes after it, so once that has moved this was passed over.
+      AiCode code(String id) => a.service.store.codes().singleWhere((c) => c.id == id);
+      await until(() => isMovedToDocument(code(after.record.id)));
+      expect(isMovedToDocument(code(issued.record.id)), isFalse);
+      expect(a.service.connections('aibox').map((c) => c.id), contains(issued.record.id));
+    });
+  }
 
   test('an unreadable ai-access.json moves nothing and leaves the page as it was', () async {
     final a = await machine('a');
@@ -652,14 +661,21 @@ void main() {
     expect(file.readAsStringSync(), before);
   });
 
-  test('a recorded version of a newer format: a code of the box reads and writes as before', () async {
+  test('a recorded version of a newer format: a code of the box reads as before, and its write is refused, closed page and open (area 2 R-6)', () async {
     final a = await machine('a');
     final id = await withBox(a);
     final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
     expect((await a.write(code)).ok, isTrue);
     final file = await recordedOutside(a, id, (_) => newerRecord);
-    expect((await a.write(code, content: 'again')).ok, isTrue);
-    expect(rawRecords(file, 'aibox'), '[$newerRecord]');
+    final before = file.readAsStringSync();
+    for (final open in [false, true]) {
+      if (open) await a.nb.open(id);
+      final read = await a.nb.handleAiLink(AiLinkAccess(code: code, session: 's', app: 'Test', action: AiLinkAction.readBox, target: 'aibox'));
+      expect(read.ok, isTrue, reason: 'read, open: $open');
+      expect((await a.write(code, content: 'again') as AiLinkError).code, AiLinkCode.conflict, reason: 'write, open: $open');
+    }
+    await a.nb.flush();
+    expect(file.readAsStringSync(), before);
   });
 
   test('a recorded version with a field twice refuses an older build\'s unmarked entry: read, write, and a kept write at replay', () async {

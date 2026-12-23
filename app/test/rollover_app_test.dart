@@ -13,6 +13,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/raw_fields.dart';
 
 // rollover_box in the running app (task 8): one steward job copies a box's
 // entries to a sealed archive box, verifies it from the archive file and
@@ -574,19 +575,23 @@ void main() {
       }
     });
 
-    test('the box becomes conflicted between the copy and the clear', () async {
+    for (final unreadable in [false, true]) {
+    test('the box gets ${unreadable ? 'an unreadable recorded version (area 2 R-6)' : 'a conflict'} between the copy and the clear', () async {
       final id = await makeBox(p2, ['one', 'two', 'three']);
       nb.rolloverHookForTest = (step) async {
         if (step != 'verified') return;
         final p = saved(p2);
         final b = p.node(id)! as BoxRecord;
         final other = b.withContent(data: b.data!, dataVersion: 1, snapshotText: 'x', newRev: 'other');
-        fileOf(p2).writeAsStringSync(writePage(p.replaceNode(b.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))));
+        fileOf(p2).writeAsStringSync(
+          writePage(p.replaceNode(unreadable ? withRawRecords(b, '[$newerRecord]') : b.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))),
+        );
       };
       final r = await tool('rollover_box', args(p2, id, p1));
       expect(r.ok, isFalse);
       expect(texts(saved(p2).node(id)! as BoxRecord), ['one', 'two', 'three']);
     });
+    }
   });
 
   group('refusals', () {
@@ -678,16 +683,42 @@ void main() {
       expect(copies(p1), isEmpty);
     });
 
-    test('an archive page with a conflict is refused before the copy', () async {
+    for (final unreadable in [false, true]) {
+    test('an archive page with ${unreadable ? 'an unreadable recorded version (area 2 R-6)' : 'a conflict'} is refused before the copy', () async {
       final id = await makeBox(p2, ['a', 'b']);
       final box = await makeBox(p1, ['x']);
       await nb.flush();
       final p = saved(p1);
       final b = p.node(box)! as BoxRecord;
       final other = b.withContent(data: b.data!, dataVersion: 1, snapshotText: 'y', newRev: 'o');
-      fileOf(p1).writeAsStringSync(writePage(p.replaceNode(b.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))));
-      await refused(args(p2, id, p1), text: 'conflict', unchanged: false);
+      fileOf(p1).writeAsStringSync(
+        writePage(p.replaceNode(unreadable ? withRawRecords(b, '[$newerRecord]') : b.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))),
+      );
+      await refused(
+        args(p2, id, p1),
+        text: unreadable
+            ? "The archive page holds another version that can't be read here, so the box can't be rolled over."
+            : 'The archive page has a conflict to settle first.',
+        unchanged: false,
+      );
       expect(texts(saved(p2).node(id)! as BoxRecord), ['a', 'b']);
+      expect(copies(p1), isEmpty);
+    });
+    }
+
+    test('a box with an unreadable recorded version is not rolled over, moved or offered a rollover setting (area 2 R-6)', () async {
+      final id = await makeBox(p2, ['a', 'b']);
+      final p = saved(p2);
+      fileOf(p2).writeAsStringSync(writePage(p.replaceNode(withRawRecords(p.node(id)! as BoxRecord, '[$newerRecord]'))));
+      await refused(args(p2, id, p1), text: "This box holds another version that can't be read here");
+      final before = fileOf(p2).readAsStringSync();
+      expect((await tool('move_box', {'page_id': p2, 'box_id': id, 'x': 900, 'y': 900})).ok, isFalse);
+      expect((await tool('edit_box', {'page_id': p2, 'box_id': id, 'content': 'x', 'mode': 'append'})).ok, isFalse);
+      await nb.open(p2);
+      expect(nb.rolloverModeOf(id), isNull);
+      expect((await tool('move_box', {'page_id': p2, 'box_id': id, 'x': 900, 'y': 900})).ok, isFalse);
+      await nb.flush();
+      expect(fileOf(p2).readAsStringSync(), before);
     });
   });
 

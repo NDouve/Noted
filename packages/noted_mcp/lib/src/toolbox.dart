@@ -88,6 +88,7 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     AiLinkCode.noRequest =>
       'No such merge request: it may have expired (they last 10 minutes), been withdrawn by the user, or '
           'already been answered. Call merge_requests to see what is waiting.',
+    AiLinkCode.conflict when e.message == unreadableVersionText => unreadableVersionText,
     AiLinkCode.conflict => 'The box has a sync conflict in Noted and cannot be written to. Nothing was changed.',
     AiLinkCode.locked => 'The page cannot be edited right now (its binder is locked, or it is read-only). Nothing was changed.',
     AiLinkCode.notWritable when e.message == closedWritesOffText => closedWritesOffText,

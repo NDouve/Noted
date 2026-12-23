@@ -228,7 +228,7 @@ final class StewardInBinder extends EffectiveSteward {
     for (final b in box) {
       if (!b.typeAllowed) continue;
       final v = stewardBoxVersionsOf(b.box).versions;
-      if (v.isNotEmpty && !b.box.isConflicted) return v.first;
+      if (v.isNotEmpty && !blocksAiWrite(b.box)) return v.first;
     }
     return null;
   }
@@ -238,9 +238,26 @@ final class StewardInBinder extends EffectiveSteward {
   bool get mirrorPending {
     final d = boxData;
     if (d == null) return box.any((b) => b.typeAllowed);
-    return !d.revoked.containsAll(data.revoked) ||
-        (d.closedWrites && !data.closedWrites);
+    return _accepts(d);
   }
+
+  bool _accepts(StewardBoxData d) =>
+      !d.revoked.containsAll(data.revoked) ||
+      (d.closedWrites && !data.closedWrites);
+
+  /// Whether the box holds a recorded version that can't be read here.
+  bool get boxUnreadable =>
+      box.any((b) => b.typeAllowed && holdsUnreadableVersion(b.box));
+
+  /// What the user is told of [mirrorPending]: a box that [boxUnreadable] can't
+  /// be mirrored to, so it counts only when its own data lacks something.
+  bool get olderStillAccept => boxUnreadable
+      ? box.any((b) {
+          if (!b.typeAllowed) return false;
+          final v = stewardBoxVersionsOf(b.box).versions;
+          return v.isNotEmpty && _accepts(v.first);
+        })
+      : mirrorPending;
 }
 
 /// The text of a block for a copy that can't be read.

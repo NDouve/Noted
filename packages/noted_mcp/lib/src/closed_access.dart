@@ -674,7 +674,14 @@ final class ClosedAccess {
     // The library's own strict reading; after the binder file, whose refusal
     // says more.
     if (page.disallowed.contains(box.typeId)) return done(AiLinkCode.notWritable, page);
-    if (box.isConflicted) return done(AiLinkCode.conflict, page);
+    if (blocksAiWrite(box)) {
+      // A recorded version that can't be read may hold a tombstone of an older
+      // build's code: the code's own refusal comes first.
+      final refused = doc || box.isConflicted
+          ? null
+          : _legacyDenied(page.page, code.id, boxId, chain.metas.skip(1).toList(), page.location.binder, page.disallowed);
+      return refused != null ? done(refused.code, page) : done(AiLinkCode.conflict, page, aiConflictText(box));
+    }
     if (page.locked) return done(AiLinkCode.locked, page);
     _pruneSources(library, page, chain);
 
@@ -1202,6 +1209,8 @@ final class ClosedAccess {
     // A code in the document: its settings as these bytes hold them.
     final denied = docDenied?.call(page);
     if (denied != null) return denied;
+    // A recorded version that can't be read here.
+    if (blocksAiWrite(box)) return _Deny(AiLinkCode.conflict, aiConflictText(box));
     final json = _aiBoxJson(box);
     if (json == null || json['document'] is! Map) return AiLinkCode.notWritable;
     // The box as these exact bytes hold it, against what the AI read: the
@@ -1428,7 +1437,7 @@ final class ClosedAccess {
     final two = _binderBoxes(library, binderId, stewardBoxTypeId).length > 1 ||
         _binderBoxes(library, binderId, stewardInboxTypeId).length > 1;
     if (two && op != 'steward_info') return refuse(AiLinkError(AiLinkCode.notWritable, stewardTwoBoxesText));
-    if (hit.box.isConflicted) return refuse(_error(AiLinkCode.conflict));
+    if (blocksAiWrite(hit.box)) return refuse(AiLinkError(AiLinkCode.conflict, aiConflictText(hit.box)));
     if (hit.page.locked) return refuse(_error(AiLinkCode.locked));
     if (library.isAmbiguous(hit.page.id)) {
       return refuse(AiLinkError(AiLinkCode.notWritable, ambiguousPageText), aiMcpResultAmbiguous);
@@ -1586,7 +1595,7 @@ final class ClosedAccess {
     if (box == null || page == null) return AiLinkError(AiLinkCode.noBox, stewardNoInboxText);
     if (!_inboxTypeAllowed(library, page, page.page.meta)) return AiLinkError(AiLinkCode.notWritable, stewardTypeOffText);
     if (box.dataVersion != stewardInboxVersion) return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
-    if (box.isConflicted) return _error(AiLinkCode.conflict);
+    if (blocksAiWrite(box)) return AiLinkError(AiLinkCode.conflict, aiConflictText(box));
     final json = _boxJson(box, stewardInboxTypeId, stewardInboxVersion);
     if (json == null) return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
     try {
@@ -1848,7 +1857,7 @@ final class ClosedAccess {
           final box = parsed?.node(c.inbox!.id);
           if (text == null || parsed == null || box is! BoxRecord) return _error(AiLinkCode.noBox);
           if (!_inboxTypeAllowed(library, page, parsed.meta)) return AiLinkError(AiLinkCode.notWritable, stewardTypeOffText);
-          if (box.isConflicted) return _error(AiLinkCode.conflict);
+          if (blocksAiWrite(box)) return AiLinkError(AiLinkCode.conflict, aiConflictText(box));
           final json = _boxJson(box, stewardInboxTypeId, stewardInboxVersion);
           if (json == null) return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
           final now = change(StewardInboxData.decode(json));
@@ -2427,10 +2436,11 @@ final class ClosedAccess {
   // encrypted, not supported, conflicted, or its type is disallowed on the page
   // as the bytes hold it. Null: it can.
   AiLinkError? _writableRefusal(BoxRecord box, NotedPage parsed, LibraryPage page, _Chain chain) {
-    if (isEncrypted(box) || !isSupportedBox(box, page.disallowed) || box.isConflicted) return _error(AiLinkCode.notWritable);
+    if (isEncrypted(box) || !isSupportedBox(box, page.disallowed)) return _error(AiLinkCode.notWritable);
     if (!effectiveBoxTypeAllowed(box.typeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
       return _error(AiLinkCode.notWritable);
     }
+    if (blocksAiWrite(box)) return AiLinkError(AiLinkCode.conflict, aiConflictText(box));
     return null;
   }
 
@@ -2721,7 +2731,7 @@ final class ClosedAccess {
     if (!_typeAllowed(library, page, box.typeId)) return _error(AiLinkCode.notWritable);
     final why = rolloverRefusal(box, c.code.id, confirmedHere: c.confirmedAt(page.id, boxId), reason: reason, steward: c.ref);
     if (why != null) return _rolloverError(why);
-    if (hasConflicts(archive.page)) return AiLinkError(AiLinkCode.notWritable, 'The archive page has a conflict to settle first.');
+    if (archiveCopyRefusal(archive.page) case final why?) return AiLinkError(AiLinkCode.notWritable, why);
     if (!_typeAllowed(library, archive, box.typeId)) {
       return AiLinkError(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.');
     }
@@ -2769,7 +2779,7 @@ final class ClosedAccess {
     if (!_typeAllowed(library, entry, typeId, header: parsed.meta)) {
       return AiLinkError(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.');
     }
-    if (hasConflicts(parsed)) return AiLinkError(AiLinkCode.notWritable, 'The archive page has a conflict to settle first.');
+    if (archiveCopyRefusal(parsed) case final why?) return AiLinkError(AiLinkCode.notWritable, why);
     return null;
   }
 

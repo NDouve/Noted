@@ -112,6 +112,13 @@ void main() {
       });
     }
 
+    test('a recorded version of a newer format: the box is not read as the settings to mirror to (area 2 R-6)', () {
+      StewardInBinder of(BoxRecord box) =>
+          effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([box]))]) as StewardInBinder;
+      expect(of(_stewardBox(d)).boxData, isNotNull);
+      expect(of(_recorded(_stewardBox(d), '[{"at":5,"variant":{}}]')).boxData, isNull);
+    });
+
     test('inside another recorded version: blocked too; a readable one there blocks nothing', () {
       String around(String entry) => '[{"node":${_recorded(_stewardBox(d, rev: 'r3'), '[$entry]').toRaw().text},"at":1}]';
       EffectiveSteward of(String field) =>

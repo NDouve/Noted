@@ -876,6 +876,10 @@ extension NotebookSteward on Notebook {
         why = stewardVersionRefusedText;
         break;
       }
+      if (mine.any((b) => blocksAiWrite(b.box))) {
+        why = 'The steward box has another version that can\'t be read here, so its settings can\'t be moved yet.';
+        break;
+      }
       if (mine.any((b) => b.box.dataVersion > stewardBoxVersion)) {
         why = 'The steward box was made by a newer version of Noted.';
         break;
@@ -1433,7 +1437,7 @@ extension NotebookSteward on Notebook {
         .where(
           (b) =>
               b.typeAllowed &&
-              !b.box.isConflicted &&
+              !blocksAiWrite(b.box) &&
               b.box.dataVersion == stewardBoxVersion,
         )
         .firstOrNull;
@@ -1476,7 +1480,7 @@ extension NotebookSteward on Notebook {
     final published = await _stewardPublishPage(loc, pageId, (p) {
       changed = false;
       final b = p.node(boxId);
-      if (b is! BoxRecord || b.isConflicted || b.isSealed) return null;
+      if (b is! BoxRecord || blocksAiWrite(b) || b.isSealed) return null;
       if (!effectiveBoxTypeAllowed(b.typeId, [
         p.meta,
         ..._metaChain(p.id).skip(1),
@@ -1666,7 +1670,7 @@ extension NotebookSteward on Notebook {
   StewardInboxRead? _stewardInboxIn(NotedPage p, String boxId) {
     final n = p.node(boxId);
     if (n is! BoxRecord || n.typeId != stewardInboxTypeId) return null;
-    if (n.isConflicted || n.dataVersion != stewardInboxVersion) return null;
+    if (blocksAiWrite(n) || n.dataVersion != stewardInboxVersion) return null;
     if (!_stewardTypeAllowedOn(p, stewardInboxTypeId)) return null;
     try {
       return (
@@ -1834,7 +1838,7 @@ extension NotebookSteward on Notebook {
       for (final n in page.nodes) {
         if (n is! BoxRecord ||
             n.typeId != 'noted.note' ||
-            n.isConflicted ||
+            blocksAiWrite(n) ||
             isEncryptedBox(n) ||
             n.dataVersion != 1) {
           continue;
@@ -2252,6 +2256,7 @@ extension NotebookSteward on Notebook {
       return 'set up by a newer version of Noted';
     }
     if (b.isConflicted) return 'settle the conflict first';
+    if (blocksAiWrite(b)) return 'it has another version that can\'t be read here';
     if (b.isSealed) return sealedBoxText;
     if (_issuingNow(pageId, b.id)) return stewardReassignBusyText;
     return null;
@@ -2572,7 +2577,7 @@ extension NotebookSteward on Notebook {
         if (n is! BoxRecord ||
             !isStewardWritable(n.typeId, n.dataVersion) ||
             off.contains(n.typeId) ||
-            n.isConflicted ||
+            blocksAiWrite(n) ||
             isEncryptedBox(n)) {
           continue;
         }

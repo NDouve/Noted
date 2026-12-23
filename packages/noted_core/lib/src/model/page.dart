@@ -653,6 +653,64 @@ final class BoxLanded {
 bool hasConflicts(NotedPage page) =>
     page.nodes.any((n) => n is BoxRecord && (n.isConflicted || n.landed != null));
 
+/// Whether [entry] of a box's `conflicts` reads on this build as exactly one
+/// thing the dialog shows: a plain deletion, or another version as a node
+/// object. Any other entry is unreadable and is only ever kept as written.
+bool conflictEntryReadable(RawJson entry) {
+  final c = BoxConflict.tryRead(entry);
+  if (c == null) return false;
+  final node = c.node;
+  return c.deleted ? node == null : node != null && node.isObject;
+}
+
+/// Whether every entry of [box]'s recorded `conflicts` reads on this build as
+/// exactly one thing the dialog shows (true when none is recorded): a plain
+/// deletion, or another version as a node object. Settling rewrites the array
+/// from the entries read, so while one doesn't read, or is ambiguous (a
+/// deletion that also carries a node), no choice settles anything: it would
+/// be dropped unseen (invariant 2, storage R-2).
+bool conflictsAllReadable(BoxRecord box) {
+  final raw = box.noted['conflicts'];
+  if (raw == null) return true;
+  if (!raw.isArray) return false;
+  try {
+    return JsonSpanReader.readArray(raw.text).every(conflictEntryReadable);
+  } on FormatException {
+    return false;
+  }
+}
+
+/// Whether the conflicts recorded on [box] keep an AI and the steward from
+/// writing it: it is conflicted, or a recorded version can't be read here (a
+/// newer format's, a damaged one, or one with a field twice), so whether it
+/// is conflicted can't be told. For the app and the server; a box module has
+/// no use for it.
+bool blocksAiWrite(BoxRecord box) =>
+    box.isConflicted || !conflictsAllReadable(box);
+
+/// Whether [box] refuses writes only because a recorded version can't be read
+/// here: there is no conflict the user could settle.
+bool holdsUnreadableVersion(BoxRecord box) => !box.isConflicted && blocksAiWrite(box);
+
+/// The answer to a write to a box that [holdsUnreadableVersion].
+const String unreadableVersionText =
+    "The box holds another version that can't be read here, so it cannot be written to. Nothing was changed.";
+
+/// The words of a `conflict` refusal of [box], or null for the usual ones.
+String? aiConflictText(BoxRecord box) => holdsUnreadableVersion(box) ? unreadableVersionText : null;
+
+/// Whether [page] can't take the archive copy of a rollover: it shows an
+/// unresolved issue ([hasConflicts]), or a box on it [blocksAiWrite].
+bool blocksArchiveCopy(NotedPage page) =>
+    hasConflicts(page) || page.nodes.any((n) => n is BoxRecord && blocksAiWrite(n));
+
+/// Why [page] can't take the archive copy, or null ([blocksArchiveCopy]).
+String? archiveCopyRefusal(NotedPage page) => !blocksArchiveCopy(page)
+    ? null
+    : hasConflicts(page)
+    ? 'The archive page has a conflict to settle first.'
+    : "The archive page holds another version that can't be read here, so the box can't be rolled over.";
+
 /// Why [box] refuses a write, or null: [sealedBoxText] when it is sealed.
 /// Evaluate it on the record as read from the bytes being replaced.
 String? sealRefusal(BoxRecord box) => box.isSealed ? sealedBoxText : null;

@@ -271,7 +271,10 @@ String? rolloverRefusal(
   required StewardRef steward,
 }) {
   if (box.isSealed) return sealedBoxText;
-  if (box.isConflicted) return 'This box has a conflict to settle first, so it can\'t be rolled over.';
+  if (holdsUnreadableVersion(box)) {
+    return "This box holds another version that can't be read here, so it can't be rolled over.";
+  }
+  if (blocksAiWrite(box)) return 'This box has a conflict to settle first, so it can\'t be rolled over.';
   if (!_typeOk(box)) return 'Only note and AI boxes can be rolled over.';
   final data = box.data;
   final blocks = rolloverBlocksOf(data);
@@ -302,7 +305,7 @@ String? rolloverRefusal(
 /// Whether [box] is due for a rollover at a run boundary: Size mode, its
 /// document over the limit. A sealed or conflicted box is never due.
 bool rolloverDue(BoxRecord box) {
-  if (box.isSealed || box.isConflicted || !_typeOk(box)) return false;
+  if (box.isSealed || blocksAiWrite(box) || !_typeOk(box)) return false;
   final settings = _settingsOf(box);
   if (settings != null && !isKnownBoxSettings(settings)) return false;
   if (effectiveRolloverMode(box.typeId, settings) != RolloverMode.size) return false;

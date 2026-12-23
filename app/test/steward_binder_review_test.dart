@@ -254,7 +254,109 @@ void main() {
     }
   });
 
-  test('R-3: an ordinary failed publish (a box in conflict) keeps the filing marker', () async {
+  // Area 2, R-6: a recorded version this build can't read holds what a conflict
+  // holds, at each place a steward box, an inbox or a note is read to be written.
+  group('an unreadable recorded version (area 2 R-6)', () {
+    void record(String page, String box) {
+      final p = disk(page);
+      pageFile(page).writeAsStringSync(writePage(p.replaceNode(withRawRecords(p.node(box)! as BoxRecord, '[$newerRecord]'))));
+    }
+
+    Future<void> leave() async {
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+    }
+
+    test('on the steward box: not migrated, and its code is refused as in a conflict', () async {
+      final (box, token) = await olderBox();
+      final before = binderFile().readAsStringSync();
+      await leave();
+      binderFile().writeAsStringSync(before); // whatever migrated on its own is undone
+      record(home, box);
+      await nb.reopenForTest(binderPath);
+      expect(
+        await nb.migrateSteward(binderPath),
+        "The steward box has another version that can't be read here, so its settings can't be moved yet.",
+      );
+      expect(savedBinder().hasStewardMember, isFalse);
+      final page = pageFile(home).readAsStringSync();
+      for (final op in ['steward_info', 'add_inbox_entry']) {
+        final r = await tool(token, op, {'text': 'x', 'type': 'finding'});
+        expect(r, isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.conflict), reason: op);
+      }
+      expect(pageFile(home).readAsStringSync(), page);
+    });
+
+    test('on the steward box while a write of its code waits for its turn: refused, nothing written', () async {
+      final (box, token) = await olderBox();
+      final before = binderFile().readAsStringSync();
+      await leave();
+      binderFile().writeAsStringSync(before);
+      await nb.reopenForTest(binderPath);
+      expect((await tool(token, 'steward_info')).ok, isTrue);
+      final other = nb.currentId!;
+      final otherBefore = pageFile(other).readAsStringSync();
+      nb.stewardJobQueuedHook = (_) async => record(home, box);
+      final r = await tool(token, 'create_box', {'page_id': other, 'content': 'x'});
+      expect(r, isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.badCode));
+      await nb.flush();
+      expect(pageFile(other).readAsStringSync(), otherBefore);
+    });
+
+    test('on the migrated steward box: the mirror waits', () async {
+      final (box, _) = await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      await leave();
+      record(home, box);
+      final before = (disk(home).node(box)! as BoxRecord).toRaw().text;
+      final b = savedBinder();
+      binderFile().writeAsStringSync(b.withSteward(b.steward!.withRevoked([newAiToken().id]).json).write());
+      await nb.reopenForTest(binderPath);
+      await nb.stewardView(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+      expect((disk(home).node(box)! as BoxRecord).toRaw().text, before);
+    });
+
+    test('on the inbox: no entry is added, open page and closed', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'add_inbox_entry', {'text': 'First', 'type': 'finding'})).ok, isTrue);
+      final inbox = boxOf(stewardInboxTypeId)!;
+      await leave();
+      record(home, inbox);
+      await nb.reopenForTest(binderPath);
+      final before = pageFile(home).readAsStringSync();
+      for (final open in [false, true]) {
+        if (open) await nb.open(home);
+        expect((await tool(code, 'add_inbox_entry', {'text': 'Second', 'type': 'finding'})).ok, isFalse, reason: 'open: $open');
+      }
+      await nb.flush();
+      expect(pageFile(home).readAsStringSync(), before);
+    });
+
+    test('on a note: not offered to File, and Apply default level leaves it alone', () async {
+      await nb.connectBinderSteward(binderPath, 'Mine');
+      final away = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      final doc = {
+        'document': {'type': 'page', 'children': <Object?>[]},
+      };
+      final plain = rawBox('noted.note', 1, doc);
+      final held = withRawRecords(rawBox('noted.note', 1, doc), '[$newerRecord]');
+      writeInto(away, [plain, held]);
+      await nb.reopenForTest(binderPath);
+      final targets = (await nb.stewardFileTargets(binderPath)).map((t) => t.box).toSet();
+      expect(targets, contains(plain.id));
+      expect(targets, isNot(contains(held.id)));
+      final before = disk(away).node(held.id)!.toRaw().text;
+      await nb.setStewardDefaultLevel(binderPath, StewardLevel.write);
+      expect(await nb.applyStewardDefaultLevel(binderPath), 1, reason: 'the plain note');
+      expect(disk(away).node(held.id)!.toRaw().text, before);
+    });
+  });
+
+  for (final unreadable in [false, true]) {
+  test('R-3: an ordinary failed publish (a box ${unreadable ? 'with an unreadable recorded version' : 'in conflict'}) keeps the filing marker', () async {
     final code = await nb.connectBinderSteward(binderPath, 'Mine');
     expect((await tool(code, 'add_inbox_entry', {'text': 'Entry', 'type': 'finding'})).ok, isTrue);
     final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single;
@@ -271,7 +373,7 @@ void main() {
       final p = disk(away);
       final b = p.node(target.id)! as BoxRecord;
       pageFile(away).writeAsStringSync(
-        writePage(p.replaceNode(b.withConflicts([BoxConflict.other(node: b.toRaw(), at: 1)]))),
+        writePage(p.replaceNode(unreadable ? withRawRecords(b, '[$newerRecord]') : b.withConflicts([BoxConflict.other(node: b.toRaw(), at: 1)]))),
       );
     };
     await expectLater(
@@ -281,6 +383,7 @@ void main() {
     final left = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry.id)!;
     expect(left.filing, isNotNull);
   });
+  }
 
   group('Codex R-4: the binder file during a write', () {
     for (final migrated in [false, true]) {

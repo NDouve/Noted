@@ -384,6 +384,11 @@ String _asideName(String target) =>
 /// refused publish, and if that is refused too it stays under its aside name
 /// for the next sweep (never deleted).
 ///
+/// With [retainLink], a publish by hard link (POSIX) leaves [tmp] in place as a
+/// second link to the published file, for the caller to drop with
+/// [deleteFileIfMatches]; without it the link is removed unchecked. Windows
+/// moves and Android renames consume [tmp] either way.
+///
 /// It is one coordinated call (see `coordination.dart`): a write on the
 /// target's folder and a move of the target. A [StorageBusy] means nothing was
 /// written.
@@ -402,6 +407,7 @@ Future<ReplaceResult> replaceIfUnchanged(
   bool Function()? stillAllowed,
   bool Function()? stillRedundant,
   CoordinationCheck? expect,
+  bool retainLink = false,
 }) async {
   if (expected != null && identity != null) {
     throw ArgumentError('give at most one of expected and identity');
@@ -426,6 +432,7 @@ Future<ReplaceResult> replaceIfUnchanged(
       stillAllowed,
       stillRedundant,
       expect,
+      retainLink,
     ),
     expect: expect,
   );
@@ -439,9 +446,12 @@ Future<bool?> _publishAllowed(
   String target,
   void Function()? beforePublish,
   bool Function()? stillAllowed,
+  bool retainLink,
 ) async {
   if (stillAllowed == null) {
-    return _retry(() => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish));
+    return _retry(
+      () => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink),
+    );
   }
   var refused = false;
   final ok = await _retry(() async {
@@ -453,6 +463,7 @@ Future<bool?> _publishAllowed(
           beforePublish?.call();
           if (!stillAllowed()) throw const PublishRefused();
         },
+        retainLink: retainLink,
       );
     } on PublishRefused {
       refused = true;
@@ -477,6 +488,7 @@ Future<ReplaceResult> _replaceIfUnchanged(
   bool Function()? stillAllowed,
   bool Function()? stillRedundant,
   CoordinationCheck? expect,
+  bool retainLink,
 ) async {
   // R-10: the caller's coordination check rides with every OS call below.
   beforeRestore = _hookAndCheck(beforeRestore, expect);
@@ -488,8 +500,8 @@ Future<ReplaceResult> _replaceIfUnchanged(
   if (expected == null && identity == null) {
     // One attempt, no retry, when the caller asked for no last check.
     final bool? ok = stillAllowed == null
-        ? await publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish)
-        : await _publishAllowed(tmp, target, beforePublish, stillAllowed);
+        ? await publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink)
+        : await _publishAllowed(tmp, target, beforePublish, stillAllowed, retainLink);
     if (ok == null) {
       // Nothing was displaced: a lapsed coordination is busy, as at the entry.
       _requireHolds(expect, target);
@@ -593,7 +605,7 @@ Future<ReplaceResult> _replaceIfUnchanged(
 
   final bool? published;
   try {
-    published = await _publishAllowed(tmp, target, beforePublish, stillAllowed);
+    published = await _publishAllowed(tmp, target, beforePublish, stillAllowed, retainLink);
   } catch (_) {
     await _putBack(aside, target, beforeRestore);
     rethrow;

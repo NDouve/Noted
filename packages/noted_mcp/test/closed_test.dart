@@ -811,6 +811,25 @@ void main() {
       expect(readLog(data).single.result, 'conflict');
     });
 
+    // Area 2, R-6: a recorded version this build can't read holds the write.
+    for (final late in [false, true]) {
+      test('a box with an unreadable recorded version${late ? ', there before the retry,' : ''} is not written (area 2 R-6)', () async {
+        writeStore(data, [writer()], allowClosed());
+        final path = aiOpenPath();
+        if (!late) recordNewerVersion(path, 'aiA');
+        final out = await toolbox(
+          beforeReplace: (attempt) async {
+            if (late && attempt == 0) recordNewerVersion(path, 'aiA');
+          },
+        ).writeBox(boxId: 'aiA', code: token(idWriter), mode: 'append', content: 'must not land');
+        expect(out.isError, isTrue);
+        expect(out.text, contains("another version that can't be read here"));
+        expect(out.text, isNot(contains('sync conflict')));
+        expect(File(path).readAsStringSync(), allOf(isNot(contains('must not land')), contains(newerRecord)));
+        expect(readLog(data).single.result, 'conflict');
+      });
+    }
+
     test('a page that disallows AI boxes between the library load and the byte read is not written', () async {
       writeStore(data, [writer()], allowClosed());
       final path = aiOpenPath();
@@ -830,6 +849,34 @@ void main() {
       expect(File(path).readAsStringSync(), isNot(contains('must not land')));
       expect(readLog(data).single.result, 'not_writable');
     });
+
+    for (final (what, last) in [
+      ('the server can not read', '{"type":"paragraph","data":{"delta":{"insert":"recover me"}}}'),
+      // R-3 of 2026-12-23.
+      ('with a formula in an empty insert', '{"type":"paragraph","data":{"delta":[{"insert":"","attributes":{"formula":"x+1"}}]}}'),
+    ]) {
+    test('a last paragraph $what stays through append and replace_ai (area 2 R-2)', () async {
+      writeStore(data, [writer()], allowClosed('full'));
+      final path = aiOpenPath();
+      for (final mode in ['append', 'replace_ai']) {
+        final p = readPage(File(path).readAsStringSync());
+        final b = p.node('aiA')! as BoxRecord;
+        File(path).writeAsStringSync(
+          writePage(p.replaceNode(b.withContent(
+            data: RawJson.trusted('{"document":{"type":"page","children":[$last]}}'),
+            dataVersion: 1,
+            snapshotText: 'recover me',
+            newRev: 'r-$mode',
+          ))),
+        );
+        final out = await toolbox().writeBox(boxId: 'aiA', code: token(idWriter), mode: mode, content: 'added');
+        expect(out.isError, isFalse, reason: out.text);
+        final after = File(path).readAsStringSync();
+        expect(after, contains(last), reason: mode);
+        expect(after, contains('added'), reason: mode);
+      }
+    });
+    }
 
     final para = {
       'type': 'paragraph',
