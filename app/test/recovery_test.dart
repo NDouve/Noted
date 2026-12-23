@@ -3703,6 +3703,15 @@ void main() {
         landingTempOpener = null;
       });
 
+      test('a kept folder named like a landing temp lands with its files (R-4 of 2026-12-23)', () async {
+        await withNote();
+        Directory('${keptDir().path}/old.landing.tmp').createSync();
+        File('${keptDir().path}/old.landing.tmp/x.txt').writeAsBytesSync([7, 8]);
+        await launch();
+        expect(inAssets('old.landing.tmp/x.txt').readAsBytesSync(), [7, 8]);
+        expect(keptDir().existsSync(), isFalse);
+      });
+
       test('a taken temp name is left alone and another is drawn', () async {
         await withNote();
         inAssets(landName(one)).writeAsBytesSync([1, 2]);

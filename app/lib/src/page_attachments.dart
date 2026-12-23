@@ -329,7 +329,7 @@ class PageAttachments extends ChangeNotifier
     for (final p in walk.notDownloaded) {
       final base = p.substring(p.lastIndexOf(_sep) + 1);
       if (stubTargets.contains(p) && !_isOurName(base)) continue; // N8
-      if (isLandingTempName(base)) continue;
+      if (isLandingTempName(base) && !walk.folders.contains(p)) continue;
       found[rel(p)] = p;
     }
     _seen

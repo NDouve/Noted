@@ -347,6 +347,7 @@ class BinderZipShare {
     }
 
     // A landing temp in an attachments folder is neither shared nor waited for.
+    // For a file or a stub: a folder may be named so and hold attachments.
     bool landingTemp(List<String> rel) =>
         rel.length > 1 &&
         binderSetTop(rel.first, folder: true) == BinderSetTop.assets &&
@@ -354,7 +355,7 @@ class BinderZipShare {
 
     for (final p in walk.notDownloaded) {
       final rel = relOf(p);
-      if (landingTemp(rel)) continue;
+      if (!walk.folders.contains(p) && landingTemp(rel)) continue;
       if (rel.isEmpty || folderInBinderSet(rel) || inBinderSet(rel) || inBinderSet([...rel.take(rel.length - 1), stubTargetName(rel.last) ?? rel.last])) {
         (walk.unreadable.contains(p) ? unreadable : missing).add(p);
       }

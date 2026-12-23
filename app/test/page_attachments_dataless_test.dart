@@ -90,6 +90,27 @@ void main() {
     expect(asked, [kept]);
   });
 
+  test('a folder named like a landing temp that is not downloaded is asked for (R-4 of 2026-12-23)', () async {
+    final asked = <String>[];
+    final s = PageAttachments(
+      pageFolder: pages,
+      pageId: 'p',
+      storage: () => AttachmentStorage.folder,
+      cacheDirectory: Directory('${root.path}/cache2'),
+      watch: false,
+      requestDownload: (path) async {
+        asked.add(path.split(RegExp(r'[\\/]')).last);
+        return null;
+      },
+    );
+    addTearDown(s.dispose);
+    final folder = Directory(asset('old.landing.tmp').path)..createSync();
+    debugMarkDataless(folder.path);
+    s.filesChanged();
+    await s.scanIdle;
+    expect(asked, ['old.landing.tmp']);
+  });
+
   test('the stub is never itself an attachment', () async {
     File('${pages.path}/p.assets/.$name.icloud').writeAsStringSync('');
     expect(store.exists('.$name.icloud'), isFalse);
