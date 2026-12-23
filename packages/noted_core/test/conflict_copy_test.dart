@@ -728,6 +728,60 @@ void main() {
       expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
     });
 
+    // Two versions that each name the other as their base prove no ancestry
+    // either (area-3 R-1).
+    BoxRecord based(String rev, String baseRev, String data) =>
+        BoxRecord.create(
+          id: 'a',
+          typeId: a.typeId,
+          dataVersion: a.dataVersion,
+          bounds: a.bounds,
+          data: RawJson.encode(data),
+          snapshotText: 'snap:$data',
+          rev: baseRev,
+        ).withContent(
+          data: RawJson.encode(data),
+          dataVersion: a.dataVersion,
+          snapshotText: 'snap:$data',
+          newRev: rev,
+        );
+
+    test('reciprocal base revisions: the original is kept and the copy recorded once, in both orders', () {
+      final one = based('r1', 'r2', 'one');
+      final two = based('r2', 'r1', 'two');
+      for (final (o, c) in [(one, two), (two, one)]) {
+        final original = pageOf([o]);
+        final copy = pageOf([c]);
+        for (final forRecovery in [false, true]) {
+          PageMerge go(NotedPage into) => mergeConflictCopy(
+            into,
+            copy,
+            registry(),
+            copyTime: 777,
+            topOfChain: false,
+            forRecovery: forRecovery,
+          );
+          final m = go(original);
+          expect(m.conflictedIds, {'a'});
+          final x = m.page.node('a')! as BoxRecord;
+          expect(dataOf(x), dataOf(o));
+          expect(x.conflicts.single.node, c.toRaw());
+          final disk = readPage(writePage(m.page));
+          expect(verifyMerge(disk, original, copy, forRecovery: forRecovery), isNull);
+          expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
+          expect((go(disk).page.node('a')! as BoxRecord).conflicts, hasLength(1), reason: 'a repeat adds nothing');
+        }
+      }
+    });
+
+    test('reciprocal base revisions: verify and the consumed-copy recheck refuse a lone survivor', () {
+      final original = pageOf([based('r1', 'r2', 'one')]);
+      final copy = pageOf([based('r2', 'r1', 'two')]);
+      expect(verifyMerge(original, original, copy), contains('was lost'));
+      expect(verifyMerge(copy, original, copy), contains('was lost'));
+      expect(consumedCopyHeld(original, copy, topOfChain: false), contains('older'));
+    });
+
     test('same rev and same content records nothing', () {
       final original = pageOf([a]);
       final copy = pageOf([a.withBounds(const Bounds(3, 3, 100, 50))]);

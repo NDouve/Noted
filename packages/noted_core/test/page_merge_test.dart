@@ -129,6 +129,31 @@ void main() {
     expect(back.toRaw(), m.toRaw());
   });
 
+  test('versions that name each other as base: conflicted, never one side taken or a codec merge', () {
+    BoxRecord based(String rev, String baseRev, String data) =>
+        box('a', 'test.merge', data, rev: baseRev).withContent(
+          data: RawJson.encode(data),
+          dataVersion: 1,
+          snapshotText: 'snap:$data',
+          newRev: rev,
+        );
+    final one = based('r1', 'r2', 'one');
+    final two = based('r2', 'r1', 'two');
+    for (final (m, t) in [(one, two), (two, one)]) {
+      // The base is a third version, either side's own, or none.
+      for (final base in [pageOf([a]), pageOf([m]), pageOf([t]), pageOf([])]) {
+        final r = merge(base, pageOf([m]), pageOf([t]));
+        expect(r.conflictedIds, {'a'});
+        final n = r.page.node('a')! as BoxRecord;
+        expect(dataOf(n), dataOf(m));
+        expect(n.conflicts.single.node, t.toRaw());
+      }
+    }
+    // The same content on both sides loses nothing: no conflict.
+    final r = merge(pageOf([a]), pageOf([one]), pageOf([based('r2', 'r1', 'one')]));
+    expect(r.conflictedIds, isEmpty);
+  });
+
   test('merging the same theirs again does not duplicate the conflict', () {
     final mine = base.replaceNode(edit(b, 'mine'));
     final theirs = base.replaceNode(edit(b, 'their'));

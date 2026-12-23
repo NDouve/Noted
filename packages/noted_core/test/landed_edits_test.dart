@@ -112,6 +112,35 @@ void main() {
       expect(x.conflicts.single.node!.text, mine.node('a')!.toRaw().text);
     });
 
+    // Run-diff-2 R-6 and area-3 R-1: neither a box based on its own revision
+    // nor two boxes based on each other is an ancestry.
+    BoxRecord based(String rev, String baseRev, String data) =>
+        BoxRecord.create(
+          id: 'a',
+          typeId: 'test.plain',
+          dataVersion: 1,
+          bounds: const Bounds(0, 0, 100, 50),
+          data: RawJson.encode(data),
+          snapshotText: 'snap:$data',
+          rev: baseRev,
+        ).withContent(data: RawJson.encode(data), dataVersion: 1, snapshotText: 'snap:$data', newRev: rev);
+
+    test('a box whose base revision is its own is not derived from the landed one: it is recorded', () {
+      final mine = pageOf([based('r1', 'r0', 'mine'), b, c]);
+      final now = pageOf([based('r1', 'r1', 'theirs'), b, c]);
+      final x = boxOf(fix(base, mine, mine, now), 'a');
+      expect(x.data!.decode(), 'theirs');
+      expect(x.conflicts.single.node!.text, mine.node('a')!.toRaw().text);
+    });
+
+    test('a box and the landed one that name each other as base: the landed one is recorded', () {
+      final mine = pageOf([based('r1', 'r2', 'mine'), b, c]);
+      final now = pageOf([based('r2', 'r1', 'theirs'), b, c]);
+      final x = boxOf(fix(base, mine, mine, now), 'a');
+      expect(x.data!.decode(), 'theirs');
+      expect(x.conflicts.single.node!.text, mine.node('a')!.toRaw().text);
+    });
+
     test('an edit of another box, or of the box already conflicted, changes nothing', () {
       final other = pageOf([a1, edit(b, 'x'), c]);
       expect(identical(fix(base, mineA, mineA, other), other), isTrue);

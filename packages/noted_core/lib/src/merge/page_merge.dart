@@ -226,6 +226,11 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
       isConflict = true;
       recordOther = other;
     }
+  } else if (reciprocalBases(m, t) && !sameBoxContent(m, t)) {
+    // Each names the other as its base: neither is newer, so neither side is
+    // taken alone and the codec, which sees only `data`, doesn't merge them.
+    r = m;
+    isConflict = true;
   } else if (!theirsChanged) {
     r = m;
   } else if (!mineChanged) {
