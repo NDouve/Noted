@@ -242,6 +242,19 @@ final class PlanMachine extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Drops the line that is measured, or was, and what it is for.
+  void dropMeasured() {
+    if (plan.tool != PlanTool.measure) return;
+    _press = null;
+    _endLine();
+    _measured = null;
+    _awaitsScale = false;
+    _candidate = null;
+    _raw = null;
+    _held = null;
+    notifyListeners();
+  }
+
   /// Whether the last pointer was a finger, which hides what is under it.
   PlanAim get aim => _aim;
 

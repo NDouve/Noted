@@ -630,6 +630,73 @@ void main() {
       expect(from.distanceTo(to) * w.viewport.scale, near(7, 1e-3), reason: 'a pixel for each arrow');
     });
 
+    testWidgets('forget what was measured when the image changes or moves', (t) async {
+      final other = pngOf(20, 30), otherTracing = tracingOf(bytes, more: {'at': [1, 3]});
+      store.folder[fileNameOf(other)] = other;
+      store.toPick = [IncomingFile('b.png', other)];
+      await openPanel(t, _walls(image: tracingOf(bytes)));
+      Future<void> draw({required bool isWhole, required bool isArmed}) async {
+        w.plan.setTool(PlanTool.measure);
+        if (isArmed) w.plan.askScale(ofImage: true);
+        await w.settle();
+        await w.click(w.place(const PlanPoint(0.61, 1.13)));
+        if (isWhole) await w.click(w.place(const PlanPoint(2.27, 1.31)));
+        expect((w.plan.input.measured != null, w.plan.input.isBusy), (isWhole, !isWhole));
+      }
+
+      final changes = <(String, bool, Future<void> Function())>[
+        ('another place', true, () => type(t, 'image-x', '0.4')),
+        ('another angle', true, () => type(t, 'image-angle', '5')),
+        ('undo', true, () async => w.plan.undo()),
+        ('redo', true, () async => w.plan.redo()),
+        ('another file', true, () => run(t, PlanCommandIds.replaceImage)),
+        ('another scale', true, () async => w.plan.edit((c) => c.scaleImage(const PlanPoint(0, 0), const PlanPoint(1, 0), 2))),
+        ('locking it', false, () async => w.plan.setImage(locked: true)),
+        ('another opacity', false, () => type(t, 'image-opacity', '50')),
+        ('a change on another device', true, () async => w.outside(_walls(image: otherTracing))),
+      ];
+      for (final (name, isGone, change) in changes) {
+        for (final (isWhole, isArmed) in [(true, false), (false, false), (false, true)]) {
+          // Undo and redo need their step again.
+          if (name == 'undo' && (isWhole, isArmed) != (true, false)) w.plan.redo();
+          if (name == 'redo' && (isWhole, isArmed) != (true, false)) w.plan.undo();
+          if (w.plan.data.image!.isLocked) w.plan.setImage(locked: false);
+          if (const ['another place', 'another angle', 'another file', 'a change on another device'].contains(name)) {
+            w.outside(_walls(image: tracingOf(bytes)));
+          }
+          await w.settle();
+          await draw(isWhole: isWhole, isArmed: isArmed);
+          await change();
+          await w.settle();
+          final reason = '$name, ${isWhole ? 'a line' : isArmed ? 'a point for the scale' : 'a point'}';
+          expect(
+            (w.plan.input.measured != null, w.plan.input.isBusy, w.plan.input.awaitsScale),
+            isGone ? (false, false, false) : (isWhole, !isWhole, isArmed),
+            reason: reason,
+          );
+        }
+      }
+    });
+
+    testWidgets('drop a length that is typed for a line when the image is replaced', (t) async {
+      final other = pngOf(20, 30);
+      await openPanel(t, _walls(image: tracingOf(bytes)));
+      w.plan.select(['s']);
+      w.plan.setTool(PlanTool.measure);
+      await w.click(w.place(const PlanPoint(0.61, 1.13)));
+      await w.click(w.place(const PlanPoint(2.27, 1.31)));
+      final field = find.byKey(planFieldKey('scale'));
+      await t.ensureVisible(field);
+      await t.enterText(field, '7');
+      await w.settle();
+      expect(w.plan.text?.target, isA<ScaleLength>());
+      final before = image().file;
+      w.plan.edit((c) => c.replaceImage(fileOf(other), width: 20, height: 30));
+      await w.settle();
+      expect(image().file, isNot(before));
+      expect((w.plan.text, w.plan.input.measured), (null, null));
+    });
+
     testWidgets('measure it with the keyboard, on a phone and with the panel closed too', (t) async {
       store.folder[fileNameOf(bytes)] = bytes;
       w = PlanWorld(t, _walls(image: tracingOf(bytes)), store: store);

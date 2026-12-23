@@ -382,6 +382,8 @@ final class ActivePlan extends ChangeNotifier {
       _scalesImage = false;
       input.dropScale();
     }
+    // What was measured is for the image as it was.
+    if (!_isSamePlace(old.image, data.image)) input.dropMeasured();
     if (!offers(_tool)) _tool = PlanTool.select;
     _offerRemoval();
   }
@@ -426,7 +428,10 @@ final class ActivePlan extends ChangeNotifier {
             return null;
           }
           _live.own = record.data;
+          final before = this.data.image;
           _take(data);
+          // The length was typed for the image as it was.
+          if (_text?.target is ScaleLength && !_isSamePlace(before, data.image)) _endText();
           if (note != null) {
             _say(PlanNotice(note));
           } else if (done != null) {
@@ -1084,6 +1089,18 @@ final class ActivePlan extends ChangeNotifier {
 
   /// What a scale needs first.
   static const String scaleHint = 'Measure a line, or select a wall, whose length you know.';
+
+  // Whether two images are one file in one place.
+  static bool _isSamePlace(PlanImage? a, PlanImage? b) =>
+      identical(a, b) ||
+      (a != null &&
+          b != null &&
+          a.at == b.at &&
+          a.angle == b.angle &&
+          a.metersPerPixel == b.metersPerPixel &&
+          a.width == b.width &&
+          a.height == b.height &&
+          a.file['hash'] == b.file['hash']);
 
   PlanOutcome? _setScale(String typed, {bool ofImage = false}) {
     final line = scaleLine;
