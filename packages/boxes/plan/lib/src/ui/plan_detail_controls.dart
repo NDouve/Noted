@@ -387,7 +387,6 @@ class PlanDetailChoice<T> extends StatelessWidget {
                   textStyle: type.body,
                   backgroundColor: choice == value ? scheme.primaryContainer : null,
                   foregroundColor: choice == value ? scheme.primary : scheme.onSurface,
-                  backgroundBuilder: planFocusRing,
                 ),
                 child: Text(text),
               ),

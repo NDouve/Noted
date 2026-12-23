@@ -143,7 +143,7 @@ void main() {
         await w.settle();
         expect(await at(const PlanPoint(3.5, 2), const Offset(0, 0)), nearColor(look.accent));
         for (final by in [half + 1, half + 3.5]) {
-          expect(await at(const PlanPoint(3.5, 2), Offset(0, by)), nearColor(look.accentSoft, 40), reason: '$by');
+          expect(await at(const PlanPoint(3.5, 2), Offset(0, by)), nearColor(look.accentSoft, 10), reason: '$by');
         }
 
         w.plan.setTool(PlanTool.measure);
@@ -304,6 +304,26 @@ void main() {
       t.takeException();
       await t.pumpWidget(const SizedBox());
     }
+  });
+
+  testWidgets('a field keeps what is typed when its label goes beside it', (t) async {
+    final file = pngOf(40, 30);
+    store.folder[fileNameOf(file)] = file;
+    final w = await open(t, planOf(more: {'image': tracingOf(file)}), textScale: 2, details: true);
+    w.plan.showDetailsTab(PlanDetailsTab.plan);
+    await t.pumpAndSettle();
+    final field = find.byKey(planFieldKey('image-opacity')), label = find.text('Opacity');
+    await t.ensureVisible(field);
+    await t.enterText(field, '50');
+    await t.pumpAndSettle();
+    expect(t.getRect(label).bottom, lessThanOrEqualTo(t.getRect(field).top));
+    t.view.physicalSize = const Size(600, 800);
+    await t.pumpAndSettle();
+    expect(t.getRect(label).right, lessThanOrEqualTo(t.getRect(field).left));
+    expect(w.plan.text!.controller.text, '50');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await w.settle();
+    expect(w.saved.image!.opacity, 0.5);
   });
 
   for (final (size, textScale) in [

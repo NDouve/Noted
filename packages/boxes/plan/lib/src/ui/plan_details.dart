@@ -87,7 +87,6 @@ class PlanDetailsPanel extends StatelessWidget {
                     foregroundColor: tab == plan.detailsTab ? colors.primary : colors.onSurface,
                     textStyle: tab == plan.detailsTab ? type.bodyStrong : type.body,
                     shape: RoundedRectangleBorder(borderRadius: metrics.borderMd),
-                    backgroundBuilder: planFocusRing,
                   ),
                   child: Text(tab.label, maxLines: 1, overflow: TextOverflow.ellipsis),
                 ),

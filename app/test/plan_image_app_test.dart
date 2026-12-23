@@ -81,6 +81,9 @@ void main() {
   }
 
   testWidgets('a button of the image shows that it has the keyboard, in the app\'s theme', (t) async {
+    // As with a keyboard; a test begins as on a touch screen.
+    FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
+    addTearDown(() => FocusManager.instance.highlightStrategy = FocusHighlightStrategy.automatic);
     final w = await open(t);
     final plan = _view(t).plan!;
     plan
