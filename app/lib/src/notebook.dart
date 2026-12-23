@@ -13659,6 +13659,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @visibleForTesting
   int issuePassesForTest = 0;
 
+  /// Whether box [box] has an issued Writer code still to be settled. Asking is no
+  /// release point.
+  @visibleForTesting
+  bool issuePendingForTest(String box) => _issueMarks.any((m) => m.box == box && m.pending != null);
+
   // Something happened to page [pageId] or its file that can settle a pending
   // plan: each plan of the page runs again, or once more after the run under
   // way. Nothing is read here, and other pages' plans are left alone.

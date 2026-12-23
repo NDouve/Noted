@@ -41,11 +41,13 @@ class FlakyAliasStore extends AiAliasStore {
   FlakyAliasStore(super.dir);
 
   int failures = 0;
+  String? refused; // the code of the last failed save
 
   @override
   AiAliasSave save(String name, String code, {String? replacesCodeId}) {
     if (failures > 0) {
       failures--;
+      refused = code;
       return AiAliasSave.busy;
     }
     return super.save(name, code, replacesCodeId: replacesCodeId);
@@ -65,7 +67,7 @@ void main() {
   final asked = <AiApprovalRequest>[];
   Future<bool> Function(AiApprovalRequest r) decide = (_) async => true;
 
-  Future<void> boot({AiLinkTimings timings = const AiLinkTimings(), ModuleRegistry Function()? modules, AiAliasStore Function(Directory dir)? aliasStore}) async {
+  Future<void> boot({AiLinkTimings timings = const AiLinkTimings(), ModuleRegistry Function()? modules, AiAliasStore Function(Directory dir)? aliasStore, Duration backoffFirst = const Duration(seconds: 2), Duration busyReadWindow = const Duration(seconds: 10)}) async {
     root = await Directory.systemTemp.createTemp('noted_steward_issue');
     data = await Directory('${root.path}/data').create();
     service = AiAccessService(dataFolder: data, aliasStore: aliasStore?.call(aliasFolderOf(data)) ?? AiAliasStore(aliasFolderOf(data)));
@@ -83,6 +85,8 @@ void main() {
       aiAccess: service,
       aiTimings: timings,
       recoveryDirectory: Directory('${root.path}/recovery'),
+      backoffFirst: backoffFirst,
+      busyReadWindow: busyReadWindow,
     );
     asked.clear();
     gates.clear();
@@ -655,6 +659,47 @@ void main() {
       s.release.complete();
       await nb.flush();
       await service.connect(s.box, role: AiCodeRole.writer, label: 'C');
+    });
+
+    test('a marked box refuses busy at each place that asks for its mark: a new question, a write, a read, an older build\'s code, rollover, connect, revoke, expiry and the steward\'s level', () async {
+      await boot();
+      final code = await connected();
+      for (final page in [p1, p2]) {
+        final box = await makeAi(code, page: page);
+        await nb.open(page); // the code goes into the box's settings
+        final a = await service.connect(box, role: AiCodeRole.writer, label: 'A');
+        await nb.flush();
+        await nb.open(p1);
+        final legacy = await service.issue(AiCodeTarget.box(box, page: page), role: AiCodeRole.writer, label: 'legacy');
+        final row = service.store.read().code(parseAiToken(legacy)!.id)!;
+        await nb.flush();
+        final id = parseAiToken(a)!.id;
+        final before = File('$binderPath/$page.canvas').readAsStringSync();
+        asked.clear();
+        final mark = nb.holdIssuingForTest(page, box);
+        expect(mark != null, isTrue);
+        final where = page == p1 ? 'open page' : 'closed page';
+        expect(codeOf(await ask(code, one(page, box))), AiLinkCode.busy, reason: 'request_writer_code, $where');
+        expect(asked, isEmpty);
+        for (final mode in [AiLinkMode.append, AiLinkMode.replace]) {
+          expect(codeOf(await write(a, box, mode)), AiLinkCode.busy, reason: 'write_box ${mode.name}, $where');
+        }
+        expect(codeOf(await read(a, box)), AiLinkCode.busy, reason: 'read_box, $where');
+        await expectLater(nb.aiFindCode(id), throwsA(isA<AiLookupBusy>()), reason: 'aiFindCode, $where');
+        expect(await nb.aiLegacyCodeRefusal(row) == AiLinkCode.busy, isTrue, reason: 'aiLegacyCodeRefusal, $where');
+        final busy = throwsA(isA<AiAccessException>().having((e) => e.message, 'message', aiBoxIssuingText));
+        await expectLater(service.connect(box, role: AiCodeRole.writer, label: 'B'), busy, reason: 'connect, $where');
+        await expectLater(nb.aiCommitBoxSettings(box, (c) => c), busy, reason: 'aiCommitBoxSettings, $where');
+        await expectLater(service.revoke(parseAiToken(legacy)!.id), busy, reason: 'revoke, $where');
+        await expectLater(service.setExpires(parseAiToken(legacy)!.id, null), busy, reason: 'setExpires, $where');
+        final busyNb = throwsA(isA<NotebookException>().having((e) => e.message, 'message', aiBoxIssuingText));
+        await expectLater(nb.setStewardLevel(box, parseAiToken(code)!.id, StewardLevel.read), busyNb, reason: 'setStewardLevel, $where');
+        if (page == p1) await expectLater(nb.setBoxRollover(box, 'off'), busyNb, reason: 'setBoxRollover');
+        await nb.flush();
+        expect(File('$binderPath/$page.canvas').readAsStringSync() == before, isTrue, reason: 'nothing is written, $where');
+        nb.releaseIssuingForTest(mark);
+        expect(await write(a, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'and is accepted again, $where');
+      }
     });
 
     test('setStewardLevel, aiCommitBoxSettings (the migration\'s commit) and the panel\'s store fallback are refused busy while the box is marked', () async {
@@ -1469,6 +1514,362 @@ void main() {
         await savedAndWorking(s.box, s.alias, s.first);
       });
     }
+
+    // Whether the plan is still pending; asking settles nothing.
+    bool pending(String box) => nb.issuePendingForTest(box);
+
+    File page2() => File('$binderPath/$p2.canvas');
+
+    Future<void> changed(String path) async {
+      await nb.filesChanged([path]);
+      await ended();
+    }
+
+    test('R-1: the OS refuses the publication with nothing at the page\'s place: no tombstone and no alias, the plan goes and the earlier Writer works', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final first = codesOf(await ask(code, one(p2, box))).single;
+      await nb.flush();
+      final original = page2().readAsStringSync();
+      var refusals = 0;
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p2)) return;
+        nb.syncHook = null;
+        debugPublishAsAndroid = true;
+        nonLinkPublisher = (from, to, hook, {retainLink = false}) {
+          hook?.call();
+          if (from.endsWith('.tmp')) {
+            refusals++;
+            throw FileSystemException('the OS refused the publish', to, const OSError('', 5));
+          }
+          File(from).renameSync(to);
+          return true;
+        };
+      };
+      final args = one(p2, box);
+      final second = codesOf(await ask(code, args)).single;
+      debugPublishAsAndroid = null;
+      nonLinkPublisher = null;
+      await ended();
+      expect(refusals, greaterThan(0), reason: 'the publication was refused');
+      expect(second.containsKey('code'), isFalse);
+      expect(page2().readAsStringSync() == original, isTrue, reason: 'nothing is written, so nothing is revoked');
+      expect(pending(box), isFalse, reason: 'the plan is dropped');
+      expect(service.aliases!.read().named(args['alias']! as String) == null, isTrue);
+      expect(await write(first['code']! as String, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the earlier Writer works');
+    });
+
+    test('R-2: a reading that cannot tell runs once and starts no other; an unrelated page\'s event runs none and does not read the page', () async {
+      await boot();
+      final s = await pendingReplacement();
+      s.show(editedAccess(s.published, s.box, (a) => lastEntry(a)['box'] = 'other-box'));
+      var passes = nb.issuePassesForTest;
+      await changed(page2().path);
+      expect(nb.issuePassesForTest - passes, 1, reason: 'one run for one event');
+      expect(pending(s.box), isTrue);
+      expect(nb.backoffScheduledForTest, isFalse, reason: 'no retry: it waits for the page\'s event');
+      passes = nb.issuePassesForTest;
+      var reads = 0;
+      addTearDown(() => storedReadObserver = null);
+      storedReadObserver = (path) {
+        if (path.contains(p2)) reads++;
+      };
+      await changed('$binderPath/$p1.canvas');
+      storedReadObserver = null;
+      expect(nb.issuePassesForTest, passes, reason: 'no settlement for another page');
+      expect(reads, 0);
+    });
+
+    // Fails the reads of the page as a file another program holds, while [held].
+    void holdPageFile(bool Function() held) {
+      addTearDown(() => storedReadObserver = null);
+      storedReadObserver = (path) {
+        if (path.contains(p2) && held()) throw FileSystemException('held', path, const OSError('', 32));
+      };
+    }
+
+    test('ruling 1: a page file that is there but held by another program schedules the retry', () async {
+      await boot(busyReadWindow: Duration.zero);
+      final s = await pendingReplacement();
+      s.show(s.published);
+      holdPageFile(() => true);
+      await changed(page2().path);
+      expect(pending(s.box), isTrue);
+      expect(nb.backoffScheduledForTest, isTrue);
+      nb.cancelBackoffForTest();
+    });
+
+    test('ruling 1: the retry settles the plan once the file is let go, with no event', () async {
+      await boot(backoffFirst: const Duration(milliseconds: 1), busyReadWindow: Duration.zero);
+      final s = await pendingReplacement();
+      s.show(s.published);
+      var held = true;
+      holdPageFile(() => held);
+      final passes = nb.issuePassesForTest;
+      await changed(page2().path);
+      await realIoUntil(() => nb.issuePassesForTest - passes >= 3, 'the retry to run again');
+      expect(service.aliases!.read().named(s.alias) == null, isTrue);
+      held = false;
+      await realIoUntil(() => service.aliases!.read().named(s.alias) != null, 'the retry to settle the plan');
+      storedReadObserver = null;
+      await ended();
+      expect(nb.backoffScheduledForTest, isFalse, reason: 'nothing waits any more');
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
+
+    // The box's `noted` members, as the page file holds them.
+    String editedNoted(String text, String box, void Function(Map<String, dynamic> noted) edit) => editedJson(text, (top) {
+      final n = (top['nodes'] as List).cast<Map<String, dynamic>>().firstWhere((n) => n['id'] == box);
+      edit(n['noted'] as Map<String, dynamic>);
+    });
+
+    for (final MapEntry(key: what, value: damage) in <String, String? Function(String text, String box)>{
+      'missing': (text, box) => null,
+      'truncated': (text, box) => '{',
+      'sealed at the box': (text, box) => editedNoted(text, box, (n) => n['seal'] = {'box': box, 'at': 1}),
+      'in conflict at the box': (text, box) => editedNoted(text, box, (n) => n['conflicts'] = [{'deleted': true, 'at': 1}]),
+      'holding the code for another box': (text, box) => editedAccess(text, box, (a) => lastEntry(a)['box'] = 'other-box'),
+    }.entries) {
+      test('ruling 1: a page $what waits for its event, without a retry, and nothing is written; the valid page back saves the alias', () async {
+        await boot();
+        final s = await pendingReplacement();
+        final earlier = service.aliases!.read().aliases.length;
+        final bad = damage(s.published, s.box);
+        s.show(bad ?? '');
+        if (bad == null) page2().deleteSync();
+        await changed(page2().path);
+        await service.sweepAliases();
+        expect(pending(s.box), isTrue, reason: 'the plan stays');
+        expect(nb.backoffScheduledForTest, isFalse);
+        expect(service.aliases!.read().aliases.length, earlier, reason: 'the earlier alias is kept, and none is added');
+        expect(page2().existsSync(), bad != null);
+        if (bad != null) expect(page2().readAsStringSync() == bad, isTrue, reason: 'nothing is written');
+        page2().writeAsStringSync(s.published);
+        await changed(page2().path);
+        expect(pending(s.box), isFalse, reason: 'the event settled the plan');
+        await savedAndWorking(s.box, s.alias, s.first);
+      });
+    }
+
+    test('ruling 2: a restore landing while a revocation runs is settled by the run after it, with no other event', () async {
+      await boot();
+      final s = await pendingReplacement();
+      final h = holdRead(p2);
+      final passes = nb.issuePassesForTest;
+      s.show(s.original);
+      final first = nb.filesChanged([page2().path]);
+      await until(h.reached);
+      page2().writeAsStringSync(s.published);
+      final second = nb.filesChanged([page2().path]);
+      h.release.complete();
+      await first;
+      await second;
+      await ended();
+      expect(pending(s.box), isFalse, reason: 'settled');
+      expect(nb.issuePassesForTest - passes, greaterThan(1), reason: 'by a run after the first');
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
+
+    Future<String> otherBinder() async {
+      final other = (await nb.addBinder((await Directory('${root.path}/Other').create()).path)).path;
+      await nb.setBinderAiAccess(other, AiAccess.open);
+      return other;
+    }
+
+    test('R-3: the page moves while its revocation is under way: one tombstone, in the page at its new place only', () async {
+      await boot();
+      final s = await pendingReplacement();
+      final other = await otherBinder();
+      final h = holdRead(p2);
+      s.show(s.original);
+      final event = nb.filesChanged([page2().path]);
+      await until(h.reached);
+      final move = nb.moveToLocation(p2, binderPath: other);
+      h.release.complete();
+      await event;
+      expect(await move, isTrue);
+      await ended();
+      expect(page2().existsSync(), isFalse, reason: 'nothing is written back at the old place');
+      expect(revokedIn(File('$other/$p2.canvas').readAsStringSync(), s.box).length, 1);
+      expect(pending(s.box), isFalse);
+      expect(await write(s.first, s.box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the earlier Writer works');
+    });
+
+    test('R-3: a move that is rolled back: the plan is settled at the place the page kept', () async {
+      await boot();
+      final s = await pendingReplacement();
+      final other = await otherBinder();
+      s.show(s.published);
+      nb.syncHook = (point, path) async {
+        if (point != 'move-before-rename') return;
+        nb.syncHook = null;
+        throw const FileSystemException('the move failed');
+      };
+      try {
+        await nb.moveToLocation(p2, binderPath: other);
+      } on Object {
+        // Rolled back.
+      }
+      await ended();
+      expect(nb.syncHook == null, isTrue, reason: 'the move was tried');
+      expect(page2().existsSync(), isTrue);
+      expect(File('$other/$p2.canvas').existsSync(), isFalse);
+      expect(pending(s.box), isFalse, reason: 'settled');
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
+
+    test('R-3: an old copy put back at the place the page left is not read for the plan, nor written', () async {
+      await boot();
+      final s = await pendingReplacement();
+      final other = await otherBinder();
+      s.show(editedAccess(s.published, s.box, (a) => lastEntry(a)['box'] = 'other-box'));
+      await nb.moveToLocation(p2, binderPath: other);
+      await ended();
+      final now = File('$other/$p2.canvas');
+      expect(now.existsSync(), isTrue);
+      expect(pending(s.box), isTrue);
+      page2().writeAsStringSync(s.original);
+      final before = now.readAsStringSync();
+      await changed(page2().path);
+      expect(now.readAsStringSync() == before, isTrue, reason: 'the old copy revoked nothing');
+      expect(pending(s.box), isTrue);
+      if (page2().existsSync()) expect(page2().readAsStringSync() == s.original, isTrue);
+      now.writeAsStringSync(s.published);
+      await changed(now.path);
+      expect(pending(s.box), isFalse);
+      expect(service.aliases!.read().named(s.alias) != null, isTrue);
+    });
+
+    test('the page is deleted with a plan pending and put back by Undo: the plan is settled from the page put back', () async {
+      await boot();
+      final s = await pendingReplacement();
+      s.show(s.published);
+      final deleted = await nb.delete(p2);
+      await ended();
+      expect(service.aliases!.read().named(s.alias) == null || !page2().existsSync(), isTrue);
+      await nb.undoDelete(deleted);
+      await ended();
+      expect(pending(s.box), isFalse, reason: 'settled');
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
+
+    test('the binder is removed with a plan pending: it waits without a retry, and adding the binder again settles it', () async {
+      await boot();
+      final s = await pendingReplacement();
+      await nb.removeBinder(binderPath);
+      s.show(s.published);
+      await changed(page2().path);
+      expect(pending(s.box), isTrue);
+      expect(nb.backoffScheduledForTest, isFalse);
+      expect(service.aliases!.read().named(s.alias) == null, isTrue);
+      await nb.addBinder(binderPath);
+      await ended();
+      expect(pending(s.box), isFalse, reason: 'settled');
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
+
+    test('AI boxes disallowed in the binder with a plan pending: it waits without a retry, and allowing them settles it', () async {
+      await boot();
+      final s = await pendingReplacement();
+      await nb.setBinderBoxType(binderPath, aiBoxTypeId, false);
+      s.show(s.published);
+      await changed(page2().path);
+      expect(pending(s.box), isTrue);
+      expect(nb.backoffScheduledForTest, isFalse);
+      expect(page2().readAsStringSync() == s.published, isTrue);
+      await nb.setBinderBoxType(binderPath, aiBoxTypeId, null);
+      await ended();
+      expect(pending(s.box), isFalse, reason: 'settled');
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
+
+    test('the page is opened, its box deleted and put back with a plan pending: the plan is settled from the saved page', () async {
+      await boot();
+      final s = await pendingReplacement();
+      s.show(editedAccess(s.published, s.box, (a) => lastEntry(a)['box'] = 'other-box'));
+      await nb.open(p2);
+      nb.current!.delete(s.box);
+      await ended();
+      expect(readPage(page2().readAsStringSync()).node(s.box) == null, isTrue);
+      expect(pending(s.box), isTrue, reason: 'a page without the box cannot tell');
+      nb.current!.undo();
+      await ended();
+      expect(pending(s.box), isTrue);
+      page2().writeAsStringSync(s.published);
+      await changed(page2().path);
+      expect(pending(s.box), isFalse, reason: 'settled');
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
+
+    test('a held code whose alias cannot be saved is revoked, and stays refused when sync brings the publication back', () async {
+      late FlakyAliasStore aliases;
+      await boot(aliasStore: (dir) => aliases = FlakyAliasStore(dir));
+      final s = await pendingReplacement();
+      aliases.failures = 1;
+      s.show(s.published);
+      await changed(page2().path);
+      expect(pending(s.box), isFalse);
+      final revoked = revokedIn(page2().readAsStringSync(), s.box);
+      expect(service.aliases!.read().named(s.alias) == null, isTrue);
+      final token = aliases.refused!;
+      expect(revoked.contains(parseAiToken(token)!.id), isTrue, reason: 'the code nobody was given is tombstoned');
+      page2().writeAsStringSync(s.published);
+      await changed(page2().path);
+      expect(refused(await write(token, s.box, AiLinkMode.append)), isTrue);
+      expect(refused(await read(token, s.box)), isTrue);
+      expect(await nb.aiCodeState(parseAiToken(token)!.id) == AiAliasCodeState.revoked, isTrue);
+    });
+
+    test('a revocation the coordinator refuses is tried again by the retry, and revokes once', () async {
+      await boot(backoffFirst: const Duration(milliseconds: 1));
+      final s = await pendingReplacement();
+      for (final g in gates) {
+        g.failReplace = StorageBusy(StorageBusyReason.coordination, const []);
+      }
+      s.show(s.original);
+      final passes = nb.issuePassesForTest;
+      await changed(page2().path);
+      await realIoUntil(() => nb.issuePassesForTest - passes >= 2, 'the retry to run');
+      expect(pending(s.box), isTrue);
+      expect(page2().readAsStringSync() == s.original, isTrue);
+      for (final g in gates) {
+        g.failReplace = null;
+      }
+      await realIoUntil(() => !pending(s.box), 'the retry to revoke the code');
+      await ended();
+      expect(revokedIn(page2().readAsStringSync(), s.box).length, 1);
+      expect(nb.backoffScheduledForTest, isFalse);
+      expect(await write(s.first, s.box, AiLinkMode.append), isA<AiLinkWritten>());
+    });
+
+    for (final holds in [true, false]) {
+      test('on a volume without file stamps, a page that ${holds ? 'holds the code: the alias is saved' : 'lacks the code: it is revoked once'}', () async {
+        await boot();
+        final s = await pendingReplacement();
+        addTearDown(() => noFileStampsForTest = false);
+        noFileStampsForTest = true;
+        s.show(holds ? s.published : s.original);
+        await changed(page2().path);
+        expect(pending(s.box), isFalse, reason: 'settled');
+        if (holds) {
+          await savedAndWorking(s.box, s.alias, s.first);
+        } else {
+          expect(revokedIn(page2().readAsStringSync(), s.box).length, 1);
+          expect(service.aliases!.read().named(s.alias) == null, isTrue);
+          expect(await write(s.first, s.box, AiLinkMode.append), isA<AiLinkWritten>());
+        }
+      });
+    }
+
+    test('while a replacement is pending the earlier code is neither accepted nor called gone', () async {
+      await boot();
+      final s = await pendingReplacement();
+      s.show('{');
+      expect(refused(await write(s.first, s.box, AiLinkMode.append)), isTrue);
+      await expectLater(nb.aiCodeState(parseAiToken(s.first)!.id), throwsA(isA<AiLookupBusy>()));
+      expect(pending(s.box), isTrue);
+    });
   });
 
   group('the cutoff and the question', () {
