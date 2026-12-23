@@ -14668,9 +14668,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // What [page], read from the file of the plan's page, says of the plan's code.
   // [_CodeInFile.held] only for the one entry with its id, issued for this box
   // and page as a Writer, with the recorded code's hash. [_CodeInFile.absent]
-  // only when the page parsed and the box's settings were read, every member and
-  // entry that could name the code included; anything that stops that is
-  // [_CodeInFile.cantTell].
+  // only when the page parsed and the box's settings were read. Both need every
+  // stored entry and tombstone to be readable, other codes' included; anything
+  // else is [_CodeInFile.cantTell]. A tombstone of the code itself decides alone,
+  // since nothing is written then.
   _CodeInFile _codeOnPage(NotedPage page, AiWriterCodePlan plan) {
     try {
       final codeId = plan.recordedId;
@@ -14688,7 +14689,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (access == null) return settings.json.containsKey('access') ? _CodeInFile.cantTell : _CodeInFile.absent;
       if (access.revoked.contains(codeId)) return _CodeInFile.revoked;
       // [AiAccessSettings] skips what it can't read, so the stored lists are
-      // checked: an entry is another code's only with another code id.
+      // checked themselves.
       List<Object?>? stored(String key) {
         if (!access.json.containsKey(key)) return const [];
         final v = access.json[key];
@@ -14696,17 +14697,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
 
       final revoked = stored('revoked'), codes = stored('codes');
-      if (revoked == null || revoked.any((e) => e is! String) || codes == null) return _CodeInFile.cantTell;
-      bool another(Object? e) {
-        final id = e is Map ? e['id'] : null;
-        return id is String && isAiCodeId(id) && id != codeId;
-      }
-
-      if (codes.every(another)) return _CodeInFile.absent;
-      final code = access.code(codeId);
+      if (revoked == null || revoked.any((e) => e is! String || !isAiCodeId(e)) || codes == null) return _CodeInFile.cantTell;
+      final entries = [for (final e in codes) BoxSettingsCode.fromJson(e)];
+      if (entries.contains(null)) return _CodeInFile.cantTell;
+      final named = entries.where((e) => e!.id == codeId);
+      if (named.isEmpty) return _CodeInFile.absent;
+      final code = named.first!;
       final own =
-          code != null &&
-          codes.where((e) => e is Map && e['id'] == codeId).length == 1 &&
+          named.length == 1 &&
           code.boundTo(box: plan.ask.box, page: page.id) &&
           code.role == AiCodeRole.writer &&
           aiKeyMatches(token.key, code.hash);
