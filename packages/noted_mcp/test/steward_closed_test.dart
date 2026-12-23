@@ -149,6 +149,21 @@ void main() {
     expect((await call('list_binder')).text, startsWith('The code or alias is not valid'));
   });
 
+  // Area-2 2026-12-21, R-4.
+  test('a page file with a field twice is not renamed, edited or added to', () async {
+    install();
+    approve();
+    final file = File(pagePath(Ids.binderPriv));
+    final text = file.readAsStringSync().trimRight();
+    final twice = '${text.substring(0, text.length - 1)},"nodes":[]}';
+    file.writeAsStringSync(twice);
+    for (final op in ['rename_page', 'create_box', 'edit_box']) {
+      final out = await call(op, {'page_id': Ids.binderPriv, 'title': 'X', 'box_id': 'n11', 'content': 'x', 'mode': 'append'});
+      expect(out.isError, isTrue, reason: op);
+      expect(file.readAsStringSync(), twice, reason: op);
+    }
+  });
+
   test('a v2 steward box says Noted needs updating, and the file is unchanged', () async {
     install(version: 2);
     approve();

@@ -318,6 +318,53 @@ void main() {
       );
     });
 
+    // Run 2026-12-22-01, task 1: a page refused for a field that is there twice
+    // still holds the pages under it.
+    group('under a page with a field twice', () {
+      const parent = 'a200000000000001', child = 'a200000000000002', grandchild = 'a200000000000003';
+
+      void write(String dir, String field, {String ai = 'open'}) {
+        final p = page(parent, 'Parent', ai: ai);
+        final text = writePage(p.withMeta(p.meta.withBoxType('noted.image', false))).trimRight();
+        File(pagePath(parent, dir)).writeAsStringSync('${text.substring(0, text.length - 1)},$field}');
+        save(dir, page(child, 'Child', parent: parent, ai: 'open'));
+        save(dir, page(grandchild, 'Grandchild', parent: child, ai: 'open'));
+      }
+
+      for (final inBinder in [false, true]) {
+        for (final (what, field) in [
+          ('nodes', '"nodes":[]'),
+          ('a looser second header', '"noted":{"format":1,"pageId":"$parent","title":"P","order":0,"ai":"open"}'),
+        ]) {
+          test('$what, ${inBinder ? 'in an Open binder' : 'standalone'}: Guarded, the strictest box types', () async {
+            write(inBinder ? '${root.path}/Trips' : pagesDir(), field);
+            final lib = await load();
+            expect(lib.page(parent), isNull);
+            for (final id in [child, grandchild]) {
+              expect(lib.page(id)!.access, AiAccess.guarded, reason: id);
+              expect(lib.page(id)!.disallowed, contains('noted.image'), reason: id);
+              expect(await reads(id), isFalse, reason: id);
+            }
+          });
+        }
+      }
+
+      test('no header reads: Guarded by the file name', () async {
+        write(pagesDir(), '"nodes":[]');
+        File(pagePath(parent)).writeAsStringSync('{"nodes":[],"edges":[],"noted":{"format":1},"noted":{"format":1}}');
+        final lib = await load();
+        expect(lib.page(child)!.access, AiAccess.guarded);
+        expect(lib.page(grandchild)!.access, AiAccess.guarded);
+      });
+
+      test('a parent unreadable for another reason is as before', () async {
+        write(pagesDir(), '"nodes":[]');
+        File(pagePath(parent)).writeAsStringSync('not a page');
+        final lib = await load();
+        expect(lib.page(child)!.access, AiAccess.guarded);
+      });
+    });
+
     test('3. a binder page whose parent is ambiguous only through a copy in another tree is hidden', () async {
       final trips = '${root.path}/Trips';
       save(trips, page('a100000000000001', 'Parent', ai: 'open'));

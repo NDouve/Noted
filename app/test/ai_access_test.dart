@@ -9,6 +9,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
+import 'support/raw_fields.dart';
 
 void main() {
   late Directory root;
@@ -126,5 +127,101 @@ void main() {
     expect(nb.binderAiAccess(binder.path), isNull, reason: 'the app default, Guarded');
     await nb.setBinderAiAccess(binder.path, AiAccess.open);
     expect(nb.binders.single.binder!.aiAccess, AiAccess.open);
+  });
+
+  // Run 2026-12-22-01, task 1: a page refused for a field that is there twice
+  // still holds the pages under it.
+  group('under a page with a field twice', () {
+    // Open binder > [parent] (Guarded, images off) > child (Open) > grandchild.
+    late String binder;
+    late String parent;
+    late String child;
+    late String grandchild;
+    late File file;
+
+    setUp(() async {
+      final b = await nb.addBinder((await Directory('${root.path}/B').create()).path);
+      binder = b.path;
+      await nb.setBinderAiAccess(binder, AiAccess.open);
+      parent = await nb.createPage(binderPath: binder);
+      child = await nb.createPage(parentId: parent);
+      grandchild = await nb.createPage(parentId: child);
+      await nb.setBoxType(parent, 'noted.image', false);
+      await nb.setAiAccess(parent, AiAccess.guarded);
+      await nb.setAiAccess(child, AiAccess.open);
+      await nb.open(grandchild);
+      await nb.flush();
+      file = Directory(binder).listSync(recursive: true).whereType<File>().singleWhere((f) => f.path.endsWith('$parent.canvas'));
+    });
+
+    void expectHeld({bool types = true}) {
+      for (final id in [child, grandchild]) {
+        expect(nb.aiAccessFor(id).value, AiAccess.guarded, reason: id);
+        expect(nb.shownAiAccessFor(id).value, AiAccess.guarded, reason: id);
+        if (types) expect(nb.disallowedBoxTypesFor(id), contains('noted.image'), reason: id);
+      }
+    }
+
+    Future<void> reload() async {
+      nb.dispose();
+      nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: File('${root.path}/app/binders.json'),
+      );
+      await nb.load();
+    }
+
+    test('changed while listed, and after a restart', () async {
+      expectHeld();
+      addPageField(file, '"nodes":[]');
+      await nb.checkFile(file.path);
+      expectHeld();
+      await reload();
+      expectHeld();
+    });
+
+    test('open when its file changes', () async {
+      await nb.open(parent);
+      addPageField(file, '"nodes":[]');
+      await nb.checkFile(file.path);
+      expectHeld();
+    });
+
+    test('a loose second header does not loosen: the strictest reading counts', () async {
+      addPageField(file, '"noted":{"format":1,"pageId":"$parent","title":"P","order":0,"ai":"open"}');
+      await reload();
+      expectHeld();
+    });
+
+    test('no header reads: Guarded, the box types as under any unreadable page', () async {
+      file.writeAsStringSync('{"nodes":[],"edges":[],"noted":{"format":1},"noted":{"format":1}}');
+      await reload();
+      expectHeld(types: false);
+      expect(nb.disallowedBoxTypesFor(child), isNot(contains('noted.image')));
+    });
+
+    test('an open parent turns Guarded, and is itself again when the file reads', () async {
+      await nb.setAiAccess(parent, AiAccess.open);
+      await nb.flush();
+      final text = file.readAsStringSync();
+      expect(nb.aiAccessFor(child).value, AiAccess.open);
+      addPageField(file, '"nodes":[]');
+      await nb.checkFile(file.path);
+      expectHeld();
+      file.writeAsStringSync(text);
+      await nb.checkFile(file.path);
+      expect(nb.aiAccessFor(child).value, AiAccess.open);
+      expect(nb.aiAccessFor(grandchild).value, AiAccess.open);
+    });
+
+    test('a parent unreadable for another reason is as before', () async {
+      await nb.setAiAccess(parent, AiAccess.open);
+      await nb.flush();
+      file.writeAsStringSync('not a page');
+      await reload();
+      expect(nb.aiAccessFor(child).value, AiAccess.open);
+    });
   });
 }

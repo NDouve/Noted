@@ -823,4 +823,109 @@ void main() {
       expect(sameBoxVersion(u('{"k":1}'), u('{"k":1}')), isTrue);
     });
   });
+
+  // A recorded version this build can't read is still a version: the page that
+  // retires a copy must hold it as written (invariant 2).
+  group('recorded versions as written', () {
+    const newer = '{"at":5,"variant":{"text":"only here"}}';
+    const other = '{"at":6,"variant":{"text":"another"}}';
+    BoxRecord records(BoxRecord b, String field) {
+      final fields = b.fields.set('noted', b.noted.set('conflicts', RawJson.trusted(field)).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    test('holdsConflictRecords compares the entries as written, the same one once', () {
+      final plain = a;
+      final one = records(a, '[$newer]');
+      expect(holdsConflictRecords(plain, plain), isTrue);
+      expect(holdsConflictRecords(plain, records(a, '[]')), isTrue);
+      expect(holdsConflictRecords(plain, one), isFalse);
+      expect(holdsConflictRecords(one, plain), isTrue);
+      expect(holdsConflictRecords(records(a, '[$other, $newer]'), one), isTrue);
+      expect(holdsConflictRecords(one, records(a, '[$newer,$newer]')), isTrue);
+      expect(holdsConflictRecords(one, records(a, '[$newer,$other]')), isFalse);
+      // Not an array: only the same field holds it.
+      final odd = records(a, '{"v":2}');
+      expect(holdsConflictRecords(odd, odd), isTrue);
+      expect(holdsConflictRecords(one, odd), isFalse);
+      expect(holdsConflictRecords(odd, one), isFalse);
+    });
+
+    test('withoutConflictRecords drops the settled entries only', () {
+      final x = records(a, '[$newer,$other]');
+      expect(withoutConflictRecords(x, {other}).noted['conflicts']!.text, '[$newer]');
+      expect(withoutConflictRecords(x, {newer, other}).noted['conflicts'], isNull);
+      expect(identical(withoutConflictRecords(x, {'{}'}), x), isTrue);
+    });
+
+    test('a copy whose only extra is an unreadable record is not verified without it', () {
+      final original = pageOf([a, b]);
+      final copy = pageOf([records(a, '[$newer]'), b]);
+      expect(verifyMerge(original, original, copy), contains('recorded version'));
+      expect(consumedCopyHeld(original, copy, topOfChain: false), contains('recorded version'));
+      // The merge can't combine it either, so nothing it writes is accepted.
+      expect(verifyMerge(merge(original, copy).page, original, copy), contains('recorded version'));
+      expect(verifyMerge(copy, original, copy), isNull);
+      expect(consumedCopyHeld(copy, copy, topOfChain: false), isNull);
+    });
+
+    test('the original loses no unreadable record, whether the copy has the box or not', () {
+      final original = pageOf([records(a, '[$newer]'), b]);
+      expect(verifyMerge(pageOf([a, b]), original, pageOf([a, b])), contains('recorded version'));
+      expect(verifyMerge(pageOf([a, b]), original, pageOf([b])), contains('recorded version'));
+      expect(verifyMerge(original, original, pageOf([b])), isNull);
+    });
+
+    test('the same record twice verifies when it is held once; an absent one fails', () {
+      final readable = BoxConflict.other(node: edit(a, 'lost').toRaw(), at: 3).raw.text;
+      for (final x in [readable, newer]) {
+        final copy = pageOf([records(a, '[$x,$x]')]);
+        final disk = pageOf([records(a, '[$x]')]);
+        expect(verifyMerge(disk, pageOf([a]), copy), isNull);
+        expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
+        expect(verifyMerge(pageOf([a]), pageOf([a]), copy), isNotNull);
+        expect(verifyMerge(disk, pageOf([a]), pageOf([records(a, '[$x,$other]')])), isNotNull);
+      }
+      // The merge writes the readable one once.
+      final original = pageOf([a]);
+      final copy = pageOf([records(a, '[$readable,$readable]')]);
+      final disk = readPage(writePage(merge(original, copy).page));
+      expect((disk.node('a')! as BoxRecord).conflicts, hasLength(1));
+      expect(verifyMerge(disk, original, copy), isNull);
+    });
+
+    test('a box that took a new id keeps its records; another box can not lend them', () {
+      final c = records(b, '[$newer]');
+      final copy = pageOf([a, c]);
+      final original = pageOf([a]);
+      expect(verifyMerge(pageOf([a, c.withId('n')]), original, copy), isNull);
+      expect(consumedCopyHeld(pageOf([a, c.withId('n')]), copy, topOfChain: false), isNull);
+      expect(verifyMerge(pageOf([a, b.withId('n')]), original, copy), isNotNull);
+      expect(consumedCopyHeld(pageOf([a, b.withId('n')]), copy, topOfChain: false), isNotNull);
+      final lent = pageOf([records(a, '[$newer]'), b.withId('n')]);
+      expect(verifyMerge(lent, original, copy), isNotNull);
+      expect(consumedCopyHeld(lent, copy, topOfChain: false), isNotNull);
+    });
+
+    test('twins of one version: the plain one does not take the node the other needs', () {
+      final c1 = b.withId('c1');
+      final c2 = records(b, '[$newer]').withId('c2');
+      final original = pageOf([a]);
+      final copy = pageOf([c1, c2]);
+      final disk = pageOf([a, c2.withId('n1'), c1.withId('n2')]);
+      expect(verifyMerge(disk, original, copy), isNull);
+      expect(consumedCopyHeld(disk, copy, topOfChain: false), isNull);
+    });
+
+    test('a box the original already holds without the record is not dropped from the merge as held', () {
+      const f = '{"id":"x","type":"text","x":0,"y":0,"width":5,"height":5,"text":"A"}';
+      final x = records(box('x', 'v'), '[$newer]');
+      final original = pageOf([raw(f, 'x'), box('x', 'v').withId('k')]);
+      final copy = pageOf([x]);
+      final disk = readPage(writePage(merge(original, copy).page));
+      expect(disk.nodes.whereType<BoxRecord>().where((d) => holdsConflictRecords(d, x)), hasLength(1));
+      expect(verifyMerge(disk, original, copy), isNull);
+      expect(verifyMerge(original, original, copy), isNotNull);
+    });
+  });
 }

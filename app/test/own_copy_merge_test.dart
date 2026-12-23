@@ -25,6 +25,7 @@ import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart' show realIoUntil;
 import 'support/marked_file.dart';
+import 'support/raw_fields.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -809,4 +810,32 @@ void main() {
     await expectMerged(a, [e]);
     readMarkedPage(File(originalPath()));
   });
+
+  // Area-2 2026-12-21, R-3.
+  for (final stamps in [true, false]) {
+    test('a recorded version of the original this build can not read stops the merge (${stamps ? 'stamped' : 'no file stamps'})', () async {
+      await start();
+      noFileStampsForTest = !stamps;
+      addTearDown(() => noFileStampsForTest = false);
+      final a = originalArrives();
+      File(originalPath()).writeAsStringSync(
+        writePage(read(originalPath()).replaceNode(withRawRecords(baseBox, '[$newerRecord]'))),
+      );
+      final originalText = File(originalPath()).readAsStringSync();
+      final e = type('E');
+      await nb.checkFile(copyPath()).timeout(within);
+      await nb.flush();
+      await nb.folderTickForTest().timeout(within);
+      // The page on screen lacks the record, so it can't take the original's place.
+      expect(File(originalPath()).readAsStringSync(), originalText);
+      expectNotMerged(a);
+      expect(ids(read(copyPath())), contains(e.id));
+      final p = nb.pendingReconcileForTest.single;
+      expect(p.cause, PendingCause.dropsData);
+      final tried = p.retries;
+      await nb.folderTickForTest().timeout(within);
+      await nb.checkFolders();
+      expect(nb.pendingReconcileForTest.single.retries, tried, reason: 'not tried again until a file changes');
+    });
+  }
 }

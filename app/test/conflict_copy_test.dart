@@ -16,6 +16,7 @@ import 'support/counting_io.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/marked_file.dart';
+import 'support/raw_fields.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -872,5 +873,162 @@ void main() {
     await recheck();
     expect(await entries(), isEmpty);
     expect(readMarkedPage(File(pathOf(id))).nodes, hasLength(2));
+  });
+
+  // Area-2 2026-12-21, R-3: a recorded version this build can't read is held as
+  // written, or the copy and its entry stay.
+  group('a copy with a recorded version this build can not read', () {
+    Future<void> restart() async {
+      nb.dispose();
+      nb = makeNotebook(PageStore(dir));
+      await nb.load();
+      if (nb.pendingReconcileForTest.isEmpty) await nb.createPage(); // the merged page is closed
+    }
+
+    // How the files are told apart, and a handle another program holds on both.
+    for (final (how, stamps, held) in [
+      ('stamped', true, false),
+      ('no file stamps', false, false),
+      ('open handles (POSIX)', true, true),
+    ]) {
+      test('$how: as its only extra, it keeps the copy and the page file as they are', () async {
+        await start();
+        final (id, box) = await closedPageWithBox();
+        final path = copyPath(id, 'DESKTOP-4QK2N8L');
+        final disk = await other.load(id);
+        await writeCopy(path, disk.replaceNode(withRawRecords(box, '[$newerRecord]')));
+        final copyText = File(path).readAsStringSync();
+        final before = File(pathOf(id)).readAsStringSync();
+        noFileStampsForTest = !stamps;
+        addTearDown(() => noFileStampsForTest = false);
+        final handles = [if (held) ...[File(path).openSync(), File(pathOf(id)).openSync()]];
+        addTearDown(() {
+          for (final h in handles) {
+            h.closeSync();
+          }
+        });
+
+        await nb.checkFile(path);
+        for (var i = 0; i < 4; i++) {
+          await nb.checkFolders();
+          await recheck();
+        }
+        expect(File(path).readAsStringSync(), copyText);
+        expect(File(pathOf(id)).readAsStringSync(), before);
+        final p = nb.pendingReconcileForTest.single;
+        expect(p.cause, PendingCause.dropsData);
+        expect(p.retries, 1, reason: 'not tried again until a file changes');
+        expect(await entries(), isEmpty);
+
+        await restart();
+        expect(File(path).readAsStringSync(), copyText);
+        expect(File(pathOf(id)).readAsStringSync(), before);
+      }, skip: held && Platform.isWindows ? 'a held file can not be replaced on Windows' : false);
+    }
+
+    test('the page file takes the record: the copy is retired', () async {
+      await start();
+      final (id, box) = await closedPageWithBox();
+      final path = copyPath(id, 'DESKTOP-4QK2N8L');
+      final withRecord = (await other.load(id)).replaceNode(withRawRecords(box, '[$newerRecord]'));
+      await writeCopy(path, withRecord);
+      await nb.checkFile(path);
+      expect(File(path).existsSync(), isTrue);
+      await saveAsOther(withRecord);
+      await nb.filesChanged([pathOf(id)]);
+      expect(File(path).existsSync(), isFalse);
+      await recheck();
+      expect(await entries(), isEmpty);
+      expect(rawRecords(File(pathOf(id)), box.id), '[$newerRecord]');
+    });
+
+    test('the same recorded version twice is one: the copy merges and retires', () async {
+      await start();
+      final (id, box) = await closedPageWithBox();
+      final path = copyPath(id, 'DESKTOP-4QK2N8L');
+      final x = BoxConflict.other(node: withText(box, 'lost').toRaw(), at: 3).raw.text;
+      await writeCopy(path, (await other.load(id)).replaceNode(withRawRecords(box, '[$x,$x]')));
+      await nb.checkFile(path);
+      expect(File(path).existsSync(), isFalse);
+      expect(nb.unreadable, isEmpty);
+      expect((onDisk(id).node(box.id)! as BoxRecord).conflicts, hasLength(1));
+      await recheck();
+      expect(await entries(), isEmpty);
+    });
+
+    test('a merged box with one: an older page file put back is merged again after a restart, until parked, with one entry', () async {
+      await start();
+      final (id, _) = await closedPageWithBox();
+      final before = File(pathOf(id)).readAsStringSync();
+      final added = withRawRecords(noteBox('new', at: const Bounds(400, 10, 200, 40)), '[$newerRecord]');
+      final path = copyPath(id, 'DESKTOP-4QK2N8L');
+      await writeCopy(path, (await other.load(id)).insertNode(added));
+      await nb.checkFile(path);
+      expect(File(path).existsSync(), isFalse);
+      expect(rawRecords(File(pathOf(id)), added.id), '[$newerRecord]');
+      await restart(); // the consumed mark is read back
+
+      for (var round = 0; round < 3; round++) {
+        await busyRetry(() => File(pathOf(id)).writeAsString(before));
+        await recheck();
+        expect(rawRecords(File(pathOf(id)), added.id), '[$newerRecord]', reason: 'round $round');
+        expect(await entries(), hasLength(1), reason: 'round $round');
+      }
+      expect(nb.consumedCopiesForTest.values, [true], reason: 'parked');
+      // One more round for a change of the file, then no more.
+      await busyRetry(() => File(pathOf(id)).writeAsString(before));
+      await nb.filesChanged([pathOf(id)]);
+      await recheck();
+      expect(rawRecords(File(pathOf(id)), added.id), '[$newerRecord]');
+      await busyRetry(() => File(pathOf(id)).writeAsString(before));
+      for (var i = 0; i < 3; i++) {
+        await recheck();
+      }
+      expect(await entries(), hasLength(1), reason: 'kept, once');
+      expect(File(pathOf(id)).readAsStringSync(), before, reason: 'parked: no more rounds');
+    });
+
+    test('the page file loses only the record: the entry is kept, the file is not written', () async {
+      await start();
+      final (id, _) = await closedPageWithBox();
+      final added = withRawRecords(noteBox('new', at: const Bounds(400, 10, 200, 40)), '[$newerRecord]');
+      final path = copyPath(id, 'DESKTOP-4QK2N8L');
+      await writeCopy(path, (await other.load(id)).insertNode(added));
+      await nb.checkFile(path);
+      await saveAsOther(onDisk(id).replaceNode(added.withoutConflicts()));
+      final without = File(pathOf(id)).readAsStringSync();
+      await nb.filesChanged([pathOf(id)]);
+      for (var i = 0; i < 4; i++) {
+        await recheck();
+      }
+      expect(await entries(), hasLength(1));
+      expect(rawRecordsOf((await entries()).single.page, added.id), '[$newerRecord]');
+      expect(File(pathOf(id)).readAsStringSync(), without);
+    });
+
+    test('a box settled since: only what the user settled is let go', () async {
+      await start();
+      final (id, _) = await closedPageWithBox();
+      final plain = noteBox('new', at: const Bounds(400, 10, 200, 40));
+      final lost = BoxConflict.other(node: withText(plain, 'lost').toRaw(), at: 3).raw.text;
+      final added = withRawRecords(plain, '[$lost,$newerRecord]');
+      final path = copyPath(id, 'DESKTOP-4QK2N8L');
+      await writeCopy(path, (await other.load(id)).insertNode(added));
+      await nb.checkFile(path);
+      expect(File(path).existsSync(), isFalse);
+      // Another device drops the entry this build can't read; the user settles
+      // the one that is left.
+      await saveAsOther(onDisk(id).replaceNode(withRawRecords(plain, '[$lost]')));
+      await nb.filesChanged([pathOf(id)]);
+      await nb.open(id);
+      nb.current!.resolveKeepMine(plain.id);
+      await nb.flush();
+      expect((onDisk(id).node(plain.id)! as BoxRecord).isConflicted, isFalse);
+      await nb.createPage();
+      await recheck();
+      expect(await entries(), hasLength(1), reason: 'the unreadable record is nowhere else');
+      expect(rawRecordsOf((await entries()).single.page, plain.id), contains(newerRecord));
+      expect((onDisk(id).node(plain.id)! as BoxRecord).isConflicted, isFalse, reason: 'what was settled stays settled');
+    });
   });
 }

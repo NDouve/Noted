@@ -410,6 +410,26 @@ void main() {
   });
 
   group('closed writes', () {
+    // Area-2 2026-12-21, R-4.
+    for (final (what, field) in [
+      ('nodes', '"nodes":[]'),
+      ('nodes, escaped', r'"n\u006fdes":[]'),
+      ('a second, newer header', '"noted":{"format":99,"pageId":"p"}'),
+    ]) {
+      test('a page file with a field twice ($what) takes no write and stays as it is', () async {
+        writeStore(data, [writer()], allowClosed());
+        final path = aiOpenPath();
+        final text = File(path).readAsStringSync().trimRight();
+        final twice = '${text.substring(0, text.length - 1)},$field}';
+        File(path).writeAsStringSync(twice);
+        for (final mode in ['append', 'replace']) {
+          final out = await toolbox().writeBox(boxId: 'aiA', code: token(idWriter), mode: mode, content: 'lost');
+          expect(out.isError, isTrue, reason: mode);
+          await expectNothingChanged(path, twice);
+        }
+      });
+    }
+
     test('append goes into the page file: only the box changes, rev and baseRev move, the log records it', () async {
       writeStore(data, [writer()], allowClosed());
       final path = aiOpenPath();

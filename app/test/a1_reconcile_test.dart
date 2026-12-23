@@ -22,6 +22,7 @@ import 'support/gate_store.dart';
 import 'support/icloud_world.dart';
 import 'support/notebook_folder.dart';
 import 'support/pending_excuse.dart';
+import 'support/raw_fields.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -1662,5 +1663,35 @@ void main() {
       await nb.checkFolders();
       expectMerged(s);
     });
+  });
+
+  // Area-2 2026-12-21, R-3.
+  test('a page replaced at copy-merged by one without the unreadable record of the copy: nothing is lost, nothing is tried forever', () async {
+    final s = await closedWithCopy();
+    final x = withRawRecords(s.x, '[$newerRecord]');
+    File(s.copy).writeAsStringSync(writePage(s.base.insertNode(x)));
+    var merges = 0;
+    nb.syncHook = (point, path) async {
+      if (point != 'copy-merged') return;
+      merges++;
+      if (merges > 1) return;
+      File(pathOf(s.id)).writeAsStringSync(writePage(s.base.insertNode(s.x)));
+    };
+    await nb.checkFile(s.copy);
+    for (var i = 0; i < 5; i++) {
+      await nb.checkFolders();
+    }
+    expect(merges, greaterThan(0));
+    final tried = merges;
+    // The record is in the copy or in its entry, once, and on no written page.
+    final entries = (await nb.recoveryStoreForTest!.list()).entries;
+    final kept = [
+      if (File(s.copy).existsSync()) rawRecords(File(s.copy), s.x.id),
+      for (final e in entries) rawRecordsOf(e.page, s.x.id),
+    ];
+    expect(kept, ['[$newerRecord]']);
+    expect(textOf(onDisk(s.id), s.x.id), s.x.snapshotText);
+    await nb.checkFolders();
+    expect(merges, tried, reason: 'not tried again until a file changes');
   });
 }

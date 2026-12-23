@@ -525,12 +525,17 @@ final class BoxConflict {
   factory BoxConflict.deleted({required int at}) =>
       BoxConflict._(RawJson.trusted('{"deleted":true,"at":$at}'), null, true, at, null);
 
-  /// Reads one entry of a `conflicts` array, or returns null if malformed.
+  /// Reads one entry of a `conflicts` array, or returns null if malformed or
+  /// ambiguous: a field of the entry, or a structural one of its recorded node
+  /// ([repeatsStructuralField]), is there twice. Such an entry is kept as
+  /// written, like one of a newer format, and never becomes a page node.
   static BoxConflict? tryRead(RawJson raw) {
     if (!raw.isObject) return null;
     try {
       final o = RawObject.parse(raw.text);
+      if (_repeats(o, _entryNames)) return null;
       final node = o['node'];
+      if (node != null && node.isObject && repeatsStructuralField(RawObject.parse(node.text), null)) return null;
       final deleted = o['deleted']?.text == 'true';
       if (node == null && !deleted) return null;
       return BoxConflict._(raw, node, deleted, o.integer('at') ?? 0, o.string('device'));
@@ -619,6 +624,41 @@ String? sealRefusal(BoxRecord box) => box.isSealed ? sealedBoxText : null;
 /// level beyond Read. Every code and level lookup, in the app and in the MCP
 /// server, reads settings through this.
 Object? grantingSettings(BoxRecord box, Object? settings) => box.isSealed ? null : settings;
+
+// The names Noted reads of a node, of its `noted` object and of a recorded
+// conflict, by bit.
+const _nodeNames = {
+  'id': 1, 'type': 1 << 1, 'x': 1 << 2, 'y': 1 << 3, 'width': 1 << 4, 'height': 1 << 5, 'text': 1 << 6, //
+  'noted': 1 << 7, 'color': 1 << 8,
+};
+const _notedNames = {
+  'type': 1, 'v': 1 << 1, 'rev': 1 << 2, 'baseRev': 1 << 3, 'data': 1 << 4, 'device': 1 << 5, 'at': 1 << 6, //
+  'fixedHeight': 1 << 7, 'conflicts': 1 << 8, 'landed': 1 << 9, 'layout': 1 << 10, 'label': 1 << 11, //
+  'seal': 1 << 12, 'encrypted': 1 << 13, 'cipher': 1 << 14,
+};
+const _entryNames = {'node': 1, 'deleted': 1 << 1, 'at': 1 << 2, 'device': 1 << 3};
+
+bool _repeats(RawObject o, Map<String, int> names) {
+  var seen = 0;
+  for (final (k, _) in o.entries) {
+    final bit = names[k];
+    if (bit == null) continue;
+    if (seen & bit != 0) return true;
+    seen |= bit;
+  }
+  return false;
+}
+
+/// Whether a field Noted reads is twice in the node [fields] or in its `noted`
+/// object ([noted] when it was read already), whatever kind of node it is.
+/// Names Noted gives no meaning may repeat; the module's `data` is not looked
+/// into.
+bool repeatsStructuralField(RawObject fields, RawObject? noted) {
+  if (_repeats(fields, _nodeNames)) return true;
+  final raw = noted == null ? fields['noted'] : null;
+  final own = noted ?? (raw != null && raw.isObject ? RawObject.parse(raw.text) : null);
+  return own != null && _repeats(own, _notedNames);
+}
 
 /// Reads one node of a page: a [BoxRecord] if it is a well-formed Noted box,
 /// otherwise a [ForeignNode].

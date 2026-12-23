@@ -4,7 +4,9 @@
 
 import 'dart:convert';
 
+import '../ai/ai_access.dart';
 import '../json/raw_json.dart';
+import '../model/box_types.dart';
 import '../model/page.dart';
 
 /// The page file isn't a readable Noted page.
@@ -24,6 +26,19 @@ final class UnsupportedPageFormatException extends PageFormatException {
     : super('page format $format is newer than $pageFormatVersion');
 
   final int format;
+}
+
+/// A field Noted reads is there twice (compared decoded, so an escaped
+/// spelling counts): one value would be taken and the other dropped at the
+/// next save, so the file is not opened and never overwritten.
+final class DuplicatePageFieldException extends PageFormatException {
+  const DuplicatePageFieldException(this.headers) : super('duplicate page field');
+
+  /// The page headers that read: each `noted` object of the file, and for a
+  /// header with a field twice one reading per value. For what must stay at
+  /// least as strict as the page was ([AiAccess], the box types allowed);
+  /// never to open the page. Empty when none reads.
+  final List<PageMeta> headers;
 }
 
 /// How many times [readPage] has parsed a page since [resetPageParseCount].
@@ -65,11 +80,14 @@ NotedPage readPage(String source) {
     throw PageFormatException('not valid JSON: ${e.message} at ${e.offset}');
   }
 
+  if (_hasDuplicate(top)) throw DuplicatePageFieldException(_headerReadings(top));
   final notedRaw = top['noted'];
   if (notedRaw == null || !notedRaw.isObject) {
     throw const PageFormatException('no Noted page header');
   }
-  final meta = PageMeta.tryRead(RawObject.parse(notedRaw.text));
+  final header = RawObject.parse(notedRaw.text);
+  if (_hasDuplicate(header)) throw DuplicatePageFieldException(_headerReadings(top));
+  final meta = PageMeta.tryRead(header);
   if (meta == null) throw const PageFormatException('malformed page header');
   if (meta.format > pageFormatVersion) {
     throw UnsupportedPageFormatException(meta.format);
@@ -86,10 +104,50 @@ NotedPage readPage(String source) {
   for (var i = 0; i < items.length; i++) {
     final raw = items[i];
     BoxRecord? box;
-    if (raw.isObject) box = BoxRecord.tryRead(RawObject.parse(raw.text), raw);
+    if (raw.isObject) {
+      final fields = RawObject.parse(raw.text);
+      box = BoxRecord.tryRead(fields, raw);
+      // Also for a node that isn't a box: kept as foreign, it would hide what
+      // the second value says (an id, a seal, a cipher).
+      if (repeatsStructuralField(fields, box?.noted)) throw DuplicatePageFieldException([meta]);
+    }
     nodes.add(box ?? ForeignNode.read(raw, fallbackId: '#node$i'));
   }
   return NotedPage.fromParts(top, meta, nodes);
+}
+
+bool _hasDuplicate(RawObject o) {
+  final seen = <String>{};
+  return o.entries.any((e) => !seen.add(e.$1));
+}
+
+// What a reading of a refused page's header is asked for.
+const _headerReadingNames = {'format', 'pageId', 'parentId', aiAccessKey, boxTypesKey};
+
+// [DuplicatePageFieldException.headers] of the page object [top]. The n-th
+// reading of a header takes the n-th value of each field (the last one when it
+// has fewer), so every value is in one, in linear time.
+List<PageMeta> _headerReadings(RawObject top) {
+  final out = <PageMeta>[];
+  for (final (k, raw) in top.entries) {
+    if (k != 'noted' || !raw.isObject) continue;
+    final header = RawObject.parse(raw.text);
+    final values = <String, List<RawJson>>{};
+    var most = 0;
+    for (final (name, v) in header.entries) {
+      if (!_headerReadingNames.contains(name)) continue;
+      final all = values[name] ??= [];
+      all.add(v);
+      if (all.length > most) most = all.length;
+    }
+    for (var i = 0; i < most; i++) {
+      final m = PageMeta.tryRead(
+        RawObject([for (final e in values.entries) (e.key, e.value[i < e.value.length ? i : e.value.length - 1])]),
+      );
+      if (m != null) out.add(m);
+    }
+  }
+  return out;
 }
 
 /// Writes a page file. Top-level fields keep their order, each node is

@@ -264,7 +264,10 @@ final class NotedLibrary {
       for (final e in counts.entries)
         if (e.value.length > 1) e.key,
     };
-    bool isAmb(String id) => allAmbiguous || ambiguous.contains(id);
+    // A page refused for a field that is there twice holds the pages under it
+    // as an ambiguous one does.
+    final refused = {for (final s in scans.values) ...s.refusedIds};
+    bool isAmb(String id) => allAmbiguous || ambiguous.contains(id) || refused.contains(id);
     // By the spelling `distinct` fixed for each folder.
     _FolderScan scanOf(String path) => bySpelling[path] ?? _FolderScan(FolderState.failed, const [], const {});
 
@@ -272,10 +275,12 @@ final class NotedLibrary {
     // Standalone folders share one tree, as in the app.
     final loose = <(NotedPage, LibraryLocation, String)>[];
     // Every header found, copies [choosePages] drops included: they count for
-    // the box type rules (strict reading), though they are not served.
+    // the box type rules (strict reading), though they are not served. So do
+    // those of a page refused for a field that is there twice.
     final looseHeaders = <PageMeta>[];
     for (final path in standalone) {
       final loc = LibraryLocation(path);
+      looseHeaders.addAll(scanOf(path).refused);
       for (final (p, _) in scanOf(path).found) {
         looseHeaders.add(p.meta);
       }
@@ -320,7 +325,7 @@ final class NotedLibrary {
         binder: binder,
         locked: isLockedBinder(binder),
         isAmb: isAmb,
-        allHeaders: [for (final (p, _) in scanOf(path).found) p.meta],
+        allHeaders: [for (final (p, _) in scanOf(path).found) p.meta, ...scanOf(path).refused],
       );
       for (final p in made) {
         if (standalone.contains(path) && p.path != null) alsoStandalone[p.path!] = pages.length;
@@ -705,6 +710,8 @@ final class NotedLibrary {
   static Future<_FolderScan> _scanFolder(LockIdentity identity, String path, LibrarySources? kept) async {
     final dir = Directory(path);
     final found = <(NotedPage, String)>[];
+    final refused = <PageMeta>[];
+    final refusedIds = <String>{};
     final carried = <String, FileIds>{};
     final stats = <String, String>{};
     try {
@@ -739,6 +746,9 @@ final class NotedLibrary {
             final page = readPage(_decode(bytes));
             parsed = page.id;
             found.add((page, e.path));
+          } on DuplicatePageFieldException catch (ex) {
+            refused.addAll(ex.headers);
+            refusedIds.addAll([...ex.headers.map((m) => m.id), ...fileIdsOf(e.path, bytes).ids]);
           } on Object {
             // Doesn't parse: not given out, but it may be a copy (fileIdsOf).
           }
@@ -753,19 +763,24 @@ final class NotedLibrary {
       return _FolderScan(FolderState.failed, const [], const {});
     }
     kept?.listings[dir.path] = FolderListing(FolderState.listed, carried, stats);
-    return _FolderScan(FolderState.listed, found, carried);
+    return _FolderScan(FolderState.listed, found, carried, refused: refused, refusedIds: refusedIds);
   }
 }
 
 /// What listing one folder found.
 final class _FolderScan {
-  _FolderScan(this.state, this.found, this.carried);
+  _FolderScan(this.state, this.found, this.carried, {this.refused = const [], this.refusedIds = const {}});
 
   final FolderState state;
 
   /// Every file that reads as a page (before [choosePages] drops copies).
   final List<(NotedPage, String)> found;
   final Map<String, FileIds> carried;
+
+  /// The headers and the ids of the files refused for a field that is there
+  /// twice ([DuplicatePageFieldException]).
+  final List<PageMeta> refused;
+  final Set<String> refusedIds;
 }
 
 final RegExp _idShape = RegExp(r'^[0-9a-f]{16}$');

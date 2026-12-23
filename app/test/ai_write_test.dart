@@ -21,6 +21,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
 import 'support/marked_file.dart';
+import 'support/raw_fields.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart' show realIoScale;
 
@@ -494,6 +495,23 @@ void main() {
           expect(box.snapshotText, content);
         }
         expect(t.nb.trouble.isTrouble, isFalse);
+      });
+    }
+
+    // Area-2 2026-12-21, R-4.
+    for (final open in [true, false]) {
+      test('a write to ${open ? 'the open' : 'a closed'} page whose file has a field twice is refused, the file as it was', () async {
+        final t = await withBox();
+        final file = File('${pages.path}/${t.a}.canvas');
+        if (!open) await t.nb.createPage();
+        await t.nb.flush();
+        final text = addPageField(file, '"nodes":[]');
+        final r = await t.nb.handleAiLink(req('ba', t.code, content: 'lost'));
+        expect(r.ok, isFalse);
+        await t.nb.checkFile(file.path);
+        await t.nb.handleAiLink(req('ba', t.code, content: 'lost'));
+        await t.nb.flush();
+        expect(file.readAsStringSync(), text);
       });
     }
 

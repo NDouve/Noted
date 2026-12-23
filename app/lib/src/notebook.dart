@@ -2916,6 +2916,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   String? _diskBlockReason;
   // The short cause of the block (it isn't a valid page file, ...).
   String? _diskBlockWhy;
+  // The open pages whose file was refused for a field that is there twice, with
+  // the headers it can be read with (see [_heldByRefused]), until the file is
+  // read or listed again. The page itself keeps its last readable header.
+  final Map<String, List<PageMeta>> _refusedOpen = {};
 
   // R-1 v5: failed saves never lose edits ------------------------------------
 
@@ -4129,6 +4133,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         continue;
       }
       _metas[e.meta.id] = e.meta;
+      _refusedOpen.remove(e.meta.id);
       _loc[e.meta.id] = _standalone;
       _pathId[_key(e.path)] = e.meta.id;
       _recordStamp(_key(e.path), e.stamp);
@@ -4359,8 +4364,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The page AI access (0100) -------------------------------------------------
 
   /// Page [id]'s header, then its parents' up to the top, nearest first. The
-  /// open page's header comes from its controller.
-  List<PageMeta> _metaChain(String id) {
+  /// open page's header comes from its controller. [loc] is where a page that
+  /// isn't listed would be.
+  List<PageMeta> _metaChain(String id, {String? loc}) {
     final tree = _treeOf(_loc[id] ?? _standalone);
     final chain = <PageMeta>[];
     final seen = <String>{};
@@ -4371,7 +4377,58 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       chain.add(m);
       at = tree.parentIdOf(at);
     }
-    return chain;
+    return _heldByRefused(id, loc ?? _loc[id] ?? _standalone, chain);
+  }
+
+  // [chain] of page [id], tightened when a page above it (or its own file) was
+  // refused for a field that is there twice: every header that page can be read
+  // with counts, as Guarded, so its AI access and the box types it disallows
+  // still reach the pages under it. The tree ends a chain at a page it doesn't
+  // list, so the parents are taken from the headers. Page [id] stays first.
+  List<PageMeta> _heldByRefused(String id, String loc, List<PageMeta> chain) {
+    final refused = _refusedPagesIn(loc);
+    if (refused.isEmpty) return chain;
+    final out = <PageMeta>[];
+    var held = false;
+    final seen = <String>{};
+    final next = [id];
+    while (next.isNotEmpty) {
+      final at = next.removeLast();
+      if (!seen.add(at)) continue;
+      final own = (at == currentId ? _current?.page.meta : null) ?? _metas[at];
+      final readings = refused[at];
+      if (own != null && (readings == null || at == id)) out.add(own);
+      if (readings != null) {
+        held = true;
+        final all = [?own, ...readings];
+        if (all.isEmpty) all.add(PageMeta.create(id: at, title: '', order: 0));
+        out.addAll(all.map((m) => m.withAiAccess(AiAccess.guarded)));
+      }
+      next.addAll([?own, ...?readings].map((m) => m.parentId).nonNulls);
+    }
+    return held ? out : chain;
+  }
+
+  // The pages of the tree [loc] is in whose file was refused for a field that
+  // is there twice, by id, each with the headers it can be read with (maybe
+  // none). A refused file beside a page that is read from another one is a
+  // copy: it holds nothing.
+  Map<String, List<PageMeta>> _refusedPagesIn(String loc) {
+    final out = {..._refusedOpen};
+    final rows = _isStandaloneLoc(loc) ? unreadable : (_binders[loc]?.unreadable ?? const <UnreadablePage>[]);
+    for (final row in rows) {
+      final headers = row.refused;
+      if (headers == null) continue;
+      final name = row.path.split(RegExp(r'[\\/]')).last;
+      final ids = {
+        for (final h in headers) h.id,
+        if (name.endsWith('.canvas')) name.substring(0, name.length - '.canvas'.length),
+      };
+      for (final id in ids) {
+        if (!_metas.containsKey(id)) (out[id] = [...?out[id]]).addAll(headers);
+      }
+    }
+    return out;
   }
 
   Binder? _binderOf(String id) => _binders[_loc[id] ?? _standalone]?.binder;
@@ -10197,6 +10254,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           continue;
         }
         _metas[e.meta.id] = e.meta;
+        _refusedOpen.remove(e.meta.id);
         _loc[e.meta.id] = path;
         _pathId[_key(e.path)] = e.meta.id;
         _recordStamp(_key(e.path), e.stamp);
@@ -11721,6 +11779,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           continue;
         }
         _metas[e.meta.id] = e.meta;
+        _refusedOpen.remove(e.meta.id);
         _loc[e.meta.id] = path;
         _pathId[_key(e.path)] = e.meta.id;
         _recordStamp(_key(e.path), e.stamp);
@@ -17267,9 +17326,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final off = disallowedBoxTypesFor(id);
     for (final v in vs) {
       final p = v.meta.parentId;
-      final known = p != null && (p == currentId || _metas.containsKey(p));
-      final parent = known ? p : _treeOf(_loc[id] ?? _standalone).parentIdOf(id);
-      final chain = [v.meta, if (parent != null) ..._metaChain(parent)];
+      final loc = _loc[id] ?? _standalone;
+      final known = p != null && (p == currentId || _metas.containsKey(p) || _refusedPagesIn(loc).containsKey(p));
+      final parent = known ? p : _treeOf(loc).parentIdOf(id);
+      final chain = [v.meta, if (parent != null) ..._metaChain(parent, loc: _loc[parent] ?? loc)];
       for (final t in switchableBoxTypes) {
         if (!effectiveBoxTypeAllowed(t, chain, binder: _binderOf(id)).allowed) off.add(t);
       }
@@ -18696,13 +18756,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (r != null) {
       final own = n.toRaw();
       final bare = n.withConflicts(const []).toRaw();
-      if (r.any((k) => k.node == own || k.node == bare)) return null;
-      if (n.conflicts.any(r.contains)) {
-        b = b.withConflicts([
-          for (final k in n.conflicts)
-            if (!r.contains(k)) k,
-        ]);
-      }
+      // A record this build can't read was never settled: the box stays required.
+      if (r.any((k) => k.node == own || k.node == bare) && conflictsAllReadable(n)) return null;
+      b = withoutConflictRecords(b, {for (final k in r) k.raw.text});
     }
     if (m.dismissed.contains(n.id) && b.landed != null) b = b.withoutLanded();
     return b;
@@ -19268,6 +19324,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // The time of now.
       }
       final r = recordLostEdits(base, mine, merged, now, at: at, structure: !noBase);
+      if (r.recordsLost) {
+        // Nothing is written: the entry stays and is merged again.
+        _landedText.remove(e.gen);
+        await _clearMark(rec, e.gen);
+        throw _ReplayFailure(_notAllKept(label), detail: "a recorded version this build can't read was lost");
+      }
       if (identical(r.page, now)) {
         await _applyClosed(now, loc, key, path);
         if (r.foreignBack) {
@@ -21843,6 +21905,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (wasBlocked) {
         // Nothing left to protect: the next save writes the page again.
+        _refusedOpen.remove(openId);
         _clearDiskBlock();
         final cp = _current;
         if (cp != null && cp.page.id == openId) _pageChanged(cp.page);
@@ -21893,6 +21956,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     if (_known[key] == text && !wasBlocked) {
+      _refusedOpen.remove(_pathId[key]);
       if (_pathId[key] != null) _recordStamp(key, readStamp);
       return false;
     }
@@ -21924,6 +21988,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           _known[key] = previous;
         }
         debugPrint('Page file $path is not readable: ${e.message}');
+        if (e is DuplicatePageFieldException) {
+          _refusedOpen[openId] = e.headers;
+        } else {
+          _refusedOpen.remove(openId);
+        }
         return _blockOpen(
           loc,
           key,
@@ -21933,7 +22002,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           openId,
         );
       }
-      _knownUnreadable(loc, key, path, e.message);
+      _knownUnreadable(loc, key, path, e.message, refused: e is DuplicatePageFieldException ? e.headers : null);
       return false;
     }
     if (isOpen && page.id != openId) {
@@ -21945,6 +22014,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       return _blockOpen(loc, key, 'it holds a different page', openId);
     }
+    _refusedOpen.remove(page.id);
     // A chosen file seen missing before and back now is taken back.
     if (_goneChosen[page.id] case final g? when _key(g) == key) _goneChosen.remove(page.id);
     // The file holds this page: another page's choice of it is let go first,
@@ -23438,9 +23508,31 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   //
   // [pending] says what a conflict copy that is not merged waits for (A1): the
   // only place besides [_recordOwnCopyRefusal] that sets `_pending`.
-  void _knownUnreadable(String loc, String key, String path, String reason, {PendingReconcile? pending}) {
+  //
+  // [refused]: the headers of a file refused for a field that is there twice.
+  // The last readable header of its page counts with them.
+  void _knownUnreadable(
+    String loc,
+    String key,
+    String path,
+    String reason, {
+    PendingReconcile? pending,
+    List<PageMeta>? refused,
+  }) {
     final id = _pathId[key];
     if (id != null && id == currentId) return;
+    if (refused != null) {
+      final row = _rowsAt(loc).where((u) => _key(u.path) == key).firstOrNull;
+      final all = [?(_loc[id] == loc ? _metas[id] : null), ...?_refusedOpen[id], ...?row?.refused, ...refused];
+      final texts = <String>{};
+      refused = [
+        for (final m in all)
+          if (texts.add(m.fields.toRaw().text)) m,
+      ];
+      // Another version of the file: its headers count too.
+      if (row != null && row.refused?.length != refused.length) _dropUnreadable(loc, path, rebuild: false);
+    }
+    _refusedOpen.remove(id);
     final p = pending?.after(_pending[key], failedSeq: ++_mergeAttemptSeq);
     // Already listed for this reason and not in the index: nothing changes, so
     // no touch and no rebuild (a damaged chosen file is looked at every tick).
@@ -23462,7 +23554,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _pathId.remove(key);
     _dropUnreadable(loc, path, rebuild: false);
     if (p != null) _pending[key] = p;
-    final entry = UnreadablePage(path, reason);
+    final entry = UnreadablePage(path, reason, refused: refused);
     if (loc == _standalone) {
       _unreadable = [..._unreadable, entry];
     } else if (_folders[loc] case final f?) {
@@ -23718,16 +23810,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final NotedPage merged;
     try {
       final loc = _loc[c.page.id] ?? _orphanLoc ?? _standalone;
+      final top = _topOfChain(loc, theirs);
       merged = base == null
           ? mergeConflictCopy(
               theirs,
               c.page,
               _mergeCodecs(c.page.id, [theirs, c.page]),
               copyTime: time,
-              topOfChain: _topOfChain(loc, theirs),
+              topOfChain: top,
               forRecovery: true,
             ).page
           : mergePage(base, c.page, theirs, _mergeCodecs(c.page.id, [base, c.page, theirs]), theirsTime: time).page;
+      if (base == null) {
+        final why = verifyConflictCopyMerge(merged, theirs, c.page, topOfChain: top, forRecovery: true);
+        if (why != null) throw StateError(why);
+      }
     } on Object catch (e) {
       debugPrint('Merging the changed file of page ${c.page.id} failed: $e');
       return false;
@@ -24948,7 +25045,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return page.id != id ? 'it holds a different page' : "it isn't a page this version of Noted can read";
     } on UnsupportedPageFormatException {
       return 'it is from a newer version of Noted';
-    } on PageFormatException {
+    } on PageFormatException catch (e) {
+      if (e is DuplicatePageFieldException) _refusedOpen[id] = e.headers;
       return "it isn't a valid page file";
     } on FormatException {
       return "it isn't a valid page file";
@@ -25821,14 +25919,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // With a file there, replay merges an entry with no base as a conflict
         // copy (0053); the preview shows what replay would land.
         if (page != null) {
-          merged = mergeConflictCopy(
+          final top = _topOfChain(loc, merged);
+          final next = mergeConflictCopy(
             merged,
             e.page,
             _mergeCodecs(id, [merged, e.page]),
             copyTime: e.time.millisecondsSinceEpoch,
-            topOfChain: _topOfChain(loc, merged),
+            topOfChain: top,
             forRecovery: true,
           ).page;
+          if (verifyConflictCopyMerge(next, merged, e.page, topOfChain: top, forRecovery: true) == null) {
+            merged = next;
+          } else {
+            unlandable = 'the kept changes can not be combined safely with the page file';
+          }
           continue;
         }
         eb = NotedPage.create(e.page.meta);

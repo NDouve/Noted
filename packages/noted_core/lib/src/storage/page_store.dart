@@ -51,9 +51,14 @@ final class ConflictCopyPage extends PageEntry {
 
 /// A file that couldn't be read. The store never overwrites it.
 final class UnreadablePage extends PageEntry {
-  const UnreadablePage(super.path, this.reason);
+  const UnreadablePage(super.path, this.reason, {this.refused});
 
   final String reason;
+
+  /// The headers of a page refused for a field that is there twice
+  /// ([DuplicatePageFieldException.headers], maybe none); null for a file that
+  /// can't be read for another reason. The pages under it are held by them.
+  final List<PageMeta>? refused;
 }
 
 /// Page files in one local folder, one `<pageId>.canvas` file per page.
@@ -193,7 +198,7 @@ class PageStore {
           if (before != null && before == after && rawFileInfo(f.path)?.isLink == false) stamped[f.path] = before;
         }
       } on PageFormatException catch (e) {
-        entries.add(UnreadablePage(f.path, e.message));
+        entries.add(UnreadablePage(f.path, e.message, refused: e is DuplicatePageFieldException ? e.headers : null));
       } on FileSystemException catch (e) {
         entries.add(UnreadablePage(f.path, e.message));
       }

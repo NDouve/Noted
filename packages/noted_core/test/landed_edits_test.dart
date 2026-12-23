@@ -70,6 +70,36 @@ void main() {
   final a1 = edit(a, 'mine');
   final mineA = pageOf([a1, b, c]);
 
+  group('recordLostEdits: a recorded version this build can not read', () {
+    const newer = '{"at":5,"variant":{"text":"only here"}}';
+    BoxRecord records(BoxRecord x) {
+      final fields = x.fields.set('noted', x.noted.set('conflicts', RawJson.trusted('[$newer]')).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    bool lost(NotedPage base, NotedPage mine, NotedPage landed, NotedPage now) =>
+        recordLostEdits(base, mine, landed, now, at: 500).recordsLost;
+
+    test('one of mine that the file read back lost is reported; one it holds is not', () {
+      final mine = pageOf([records(a1), b, c]);
+      expect(lost(base, mine, mine, base), isTrue);
+      expect(lost(base, mine, mine, pageOf([a1, b, c])), isTrue);
+      expect(lost(base, mine, mine, mine), isFalse);
+      // The base had it: another writer settled it.
+      expect(lost(pageOf([records(a), b, c]), mine, mine, pageOf([a1, b, c])), isFalse);
+    });
+
+    test('one of the file is never dropped by recording the landed version unnoticed', () {
+      final now = pageOf([records(edit(a, 'theirs')), b, c]);
+      expect(lost(base, mineA, mineA, now), isTrue);
+    });
+
+    test('nothing unreadable: nothing is reported', () {
+      expect(lost(base, mineA, mineA, base), isFalse);
+      expect(lost(base, mineA, mineA, mineA), isFalse);
+    });
+  });
+
   group('recordLostEdits: boxes', () {
     test('content put back as it was is recorded, the other version displayed', () {
       final r = fix(base, mineA, mineA, base);

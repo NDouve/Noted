@@ -858,6 +858,36 @@ void main() {
       }
     });
 
+    test('a field twice in an entry or its recorded node: kept as written, never settled or promoted', () {
+      final other = commitBox(a, _plain, 'unseen').toRaw().text;
+      final twice = '{"text":"only here",${other.substring(1)}';
+      final deep = other.replaceFirst('"noted":{', '"noted":{"rev":"r-only",');
+      for (final entry in [
+        '{"node":$other,"node":$twice,"at":4}',
+        r'{"node":' + other + r',"n\u006fde":null,"at":4}',
+        '{"deleted":true,"deleted":false,"at":4}',
+        '{"node":$twice,"at":4}',
+        '{"node":$deep,"at":4}',
+      ]) {
+        expect(BoxConflict.tryRead(RawJson.trusted(entry)), isNull, reason: entry);
+        final fields = a.fields.set('noted', a.noted.set('conflicts', RawJson.trusted('[$entry]')).toRaw());
+        final p = readPage(writePage(pageOf([BoxRecord.tryRead(fields, fields.toRaw())!])));
+        expect(writePage(p), contains('[$entry]'), reason: entry);
+        expect(conflictsAllReadable(boxOf(p, 'a')), isFalse, reason: entry);
+        final choices = <String, NotedPage Function()>{
+          'keepBox': () => keepBox(p, 'a'),
+          'keepMine': () => keepMine(p, 'a', codec: _plain, device: 'ME', at: 50),
+          'keepOther': () => keepOther(p, 'a', codec: _plain),
+          'placeBoth': () => placeBoth(p, 'a', codec: _plain),
+          'deleteBox': () => deleteBox(p, 'a'),
+          'acceptMerged': () => acceptMerged(p, 'a', _plain, 'merged'),
+        };
+        for (final MapEntry(key: name, value: choose) in choices.entries) {
+          expect(choose(), same(p), reason: '$name, $entry');
+        }
+      }
+    });
+
     test('acceptMerged commits through the codec as one new revision', () {
       final r = acceptMerged(page, 'a', _plain, 'merged', device: 'ME', at: 50);
       final m = boxOf(r, 'a');
