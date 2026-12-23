@@ -13595,10 +13595,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   Future<void> _settlePass(_IssueMark m, AiWriterCodePlan plan) async {
-    var started = false, over = false;
+    var started = false;
     try {
       await _afterSaves(() async {
-        if (over) return;
         started = true;
         // What changed until now is read by this run.
         _passBegins(m, plan);
@@ -13607,9 +13606,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object catch (e) {
       debugPrint('Settling an issued Writer code failed for page ${m.page}: ${e.runtimeType}');
       // A job that started ends its own run, also when the queue left it behind.
-      if (started) return;
-      over = true;
-      _passEnded(m);
+      if (!started) _passEnded(m);
     }
   }
 
