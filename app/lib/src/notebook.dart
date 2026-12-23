@@ -13716,7 +13716,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   void _wakeIssueRetries() {
     for (final m in _issueMarks) {
-      if (m.pending == null || !m.retry || m.settling) continue;
+      if (m.settling) {
+        // The tick is not lost on a run under way: a failed write may be made again.
+        if (m.failedOver != null) {
+          m.failedOver = null;
+          m.again = true;
+        }
+        continue;
+      }
+      if (m.pending == null || !m.retry) continue;
       m.failedOver = null;
       _releaseOrSettle(m);
     }
@@ -25719,6 +25727,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _busy[id] = _busyMoving;
     } else {
       _busy.remove(id);
+      _wakeIssuing(id);
     }
   }
 

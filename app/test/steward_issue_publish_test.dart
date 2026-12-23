@@ -688,7 +688,7 @@ void main() {
         await expectLater(nb.aiFindCode(id), throwsA(isA<AiLookupBusy>()), reason: 'aiFindCode, $where');
         expect(await nb.aiLegacyCodeRefusal(row) == AiLinkCode.busy, isTrue, reason: 'aiLegacyCodeRefusal, $where');
         final busy = throwsA(isA<AiAccessException>().having((e) => e.message, 'message', aiBoxIssuingText));
-        await expectLater(service.connect(box, role: AiCodeRole.writer, label: 'B'), busy, reason: 'connect, $where');
+        await expectLater(service.connect(box, role: AiCodeRole.writer, label: 'B').then((_) => null), busy, reason: 'connect, $where');
         await expectLater(nb.aiCommitBoxSettings(box, (c) => c), busy, reason: 'aiCommitBoxSettings, $where');
         await expectLater(service.revoke(parseAiToken(legacy)!.id), busy, reason: 'revoke, $where');
         await expectLater(service.setExpires(parseAiToken(legacy)!.id, null), busy, reason: 'setExpires, $where');
@@ -1671,6 +1671,74 @@ void main() {
       await savedAndWorking(s.box, s.alias, s.first);
     });
 
+    test('ruling 2: a wake while a run is under way is followed by exactly one more run', () async {
+      await boot();
+      final s = await pendingReplacement();
+      final h = holdRead(p2);
+      final passes = nb.issuePassesForTest;
+      s.show(s.original);
+      final event = nb.filesChanged([page2().path]);
+      await until(h.reached);
+      final bad = editedAccess(s.published, s.box, (a) => lastEntry(a)['box'] = 'other-box');
+      page2().writeAsStringSync(bad);
+      for (var i = 0; i < 2; i++) {
+        nb.setBusyForTest(p2, true);
+        nb.setBusyForTest(p2, false); // the page is let go: a wake
+      }
+      h.release.complete();
+      await event;
+      await ended();
+      expect(nb.issuePassesForTest - passes, 2);
+      expect(pending(s.box), isTrue);
+      expect(page2().readAsStringSync() == bad, isTrue, reason: 'nothing is written over it');
+    });
+
+    test('R-3: the page is held by something else while its revocation is under way: nothing is written, and letting it go settles the plan', () async {
+      await boot();
+      final s = await pendingReplacement();
+      final h = holdRead(p2);
+      s.show(s.original);
+      final event = nb.filesChanged([page2().path]);
+      await until(h.reached);
+      nb.setBusyForTest(p2, true);
+      h.release.complete();
+      await event;
+      await ended();
+      expect(page2().readAsStringSync() == s.original, isTrue, reason: 'nothing is written');
+      expect(pending(s.box), isTrue);
+      nb.setBusyForTest(p2, false);
+      await ended();
+      expect(revokedIn(page2().readAsStringSync(), s.box).length, 1);
+      expect(pending(s.box), isFalse);
+    });
+
+    test('ruling 1: the retry\'s tick coming while a run waits its turn is not lost: that run writes the revocation', () async {
+      await boot(backoffFirst: const Duration(milliseconds: 200));
+      final s = await pendingReplacement();
+      void failing(Object? e) {
+        for (final g in gates) {
+          g.failReplace = e;
+        }
+      }
+
+      failing(const FileSystemException('the page cannot be written'));
+      s.show(s.original);
+      await changed(page2().path);
+      await realIoUntil(() => nb.backoffScheduledForTest, 'the retry to be scheduled');
+      expect(pending(s.box), isTrue);
+      failing(null);
+      final turn = Completer<void>();
+      final before = nb.runOnChainForTest(() => turn.future);
+      nb.aiBoxIssuing(s.box); // a lookup: a run is queued
+      await realIoUntil(() => !nb.backoffScheduledForTest, 'the tick');
+      turn.complete();
+      await before;
+      await ended();
+      expect(pending(s.box), isFalse, reason: 'settled');
+      expect(nb.backoffScheduledForTest, isFalse);
+      expect(revokedIn(page2().readAsStringSync(), s.box).length, 1);
+    });
+
     Future<String> otherBinder() async {
       final other = (await nb.addBinder((await Directory('${root.path}/Other').create()).path)).path;
       await nb.setBinderAiAccess(other, AiAccess.open);
@@ -1865,7 +1933,8 @@ void main() {
     test('while a replacement is pending the earlier code is neither accepted nor called gone', () async {
       await boot();
       final s = await pendingReplacement();
-      s.show('{');
+      s.show(editedAccess(s.published, s.box, (a) => lastEntry(a)['box'] = 'other-box'));
+      await changed(page2().path);
       expect(refused(await write(s.first, s.box, AiLinkMode.append)), isTrue);
       await expectLater(nb.aiCodeState(parseAiToken(s.first)!.id), throwsA(isA<AiLookupBusy>()));
       expect(pending(s.box), isTrue);
