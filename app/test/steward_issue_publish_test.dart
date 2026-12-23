@@ -990,6 +990,9 @@ void main() {
       await Future<void>.delayed(Duration.zero);
     }
 
+    // The conflict copies of the closed page.
+    List<File> keptCopies() => Directory(binderPath).listSync().whereType<File>().where((f) => f.path.contains('$p2-conflict-')).toList();
+
     // Verification R-3 (VR-3): reading the page for the replacement code has
     // three answers: held, verified absent, or can't tell. Only a verified
     // absence starts a revocation; the plan outlives everything else.
@@ -997,7 +1000,12 @@ void main() {
     // A replacement Writer left unconfirmed, its page unreadable through the
     // reconciliation, so the plan is pending. [published] holds the replacement,
     // [original] only the first Writer. The page stays unreadable until [show].
-    Future<({String box, String first, String alias, String original, String published, void Function(String) show})> pendingReplacement() async {
+    //
+    // The unconfirmed publication keeps the version it replaced as a conflict
+    // copy, which waits for the page and is merged into it at its next event: a
+    // write of the page that is not the settlement's. The copy is removed here,
+    // and the checks the publication queued have ended, unless [keepCopy].
+    Future<({String box, String first, String alias, String original, String published, void Function(String) show})> pendingReplacement({bool keepCopy = false}) async {
       final code = await connected();
       final box = await makeAi(code, page: p2);
       final first = codesOf(await ask(code, one(p2, box))).single;
@@ -1022,6 +1030,10 @@ void main() {
       codesOf(await ask(code, args));
       expect(marked, isNotNull, reason: 'the page went unreadable after the publication');
       expect(nb.aiBoxIssuing(box), isTrue, reason: 'the plan is pending');
+      final copy = keptCopies().single;
+      expect(copy.readAsStringSync() == original, isTrue, reason: 'the replaced version is kept');
+      if (!keepCopy) copy.deleteSync();
+      await nb.filesChanged([copy.path]);
       await ended();
       return (
         box: box,
@@ -1207,7 +1219,7 @@ void main() {
     test('R-1: with the page open, the page holding the replacement is restored during the revocation: nothing is revoked, and the alias is saved', () async {
       await boot();
       final s = await pendingReplacement();
-      replaceAtRevocationRead(s.published);
+      final h = holdRead(p2);
       s.show(s.original);
       await nb.open(p2);
       // With the page open, a save is its release point.
@@ -1226,11 +1238,23 @@ void main() {
         },
       ];
       expect(nb.current!.replaceBoxData({s.box: codec.decode({...d, 'document': doc}, 1)}), 1);
-      await realIoUntil(() => nb.syncHook == null, 'a revocation to be tried');
-      await ended();
+      await until(h.reached); // a revocation is under way
+      File('$binderPath/$p2.canvas').writeAsStringSync(s.published);
+      // A job queued behind the revocation: it is over, and the run that follows
+      // it waits.
+      final over = Completer<void>();
+      final turn = Completer<void>();
+      final behind = nb.runOnChainForTest(() {
+        over.complete();
+        return turn.future;
+      });
+      h.release.complete();
+      await until(over);
       expect(nb.current!.page.id, p2);
       expect(revokedIn(File('$binderPath/$p2.canvas').readAsStringSync(), s.box).length, revokedIn(s.published, s.box).length, reason: 'the replacement is not tombstoned');
       expect(nb.aiBoxIssuing(s.box), isTrue, reason: 'the plan is kept');
+      turn.complete();
+      await behind;
       await nb.open(p1); // leaving the page settles it again
       await realIoUntil(() => !nb.aiBoxIssuing(s.box), 'the plan to be settled');
       await ended();
@@ -1542,7 +1566,21 @@ void main() {
     // Whether the plan is still pending; asking settles nothing.
     bool pending(String box) => nb.issuePendingForTest(box);
 
-    File page2() => File('$binderPath/$p2.canvas');
+    // [text]'s replacement code, by its id: the last entry of the box's codes.
+    String lastCodeOf(String text, String box) {
+      late String id;
+      editedAccess(text, box, (a) => id = lastEntry(a)['id'] as String);
+      return id;
+    }
+
+    // The code of the page [published] can't be used, whatever its file says now.
+    Future<void> neverValid(String published, String box) async {
+      expect(await nb.aiCodeState(lastCodeOf(published, box)) == AiAliasCodeState.revoked, isTrue, reason: 'the undelivered code is revoked');
+      expect(pending(box), isFalse);
+    }
+
+    // With the platform's separator, as an event names it.
+    File page2() => File('$binderPath${Platform.pathSeparator}$p2.canvas');
 
     Future<void> changed(String path) async {
       await nb.filesChanged([path]);
@@ -1675,6 +1713,42 @@ void main() {
         await savedAndWorking(s.box, s.alias, s.first);
       });
     }
+
+    test('ruling 1: the version kept by the publication is merged into a page sealed at the box: the codes and the seal stay, and so does the plan; the valid page back saves the alias', () async {
+      await boot();
+      final s = await pendingReplacement(keepCopy: true);
+      s.show(editedNoted(s.published, s.box, (n) => n['seal'] = {'box': s.box, 'at': 1}));
+      await changed(page2().path);
+      expect(keptCopies(), isEmpty, reason: 'the copy is merged');
+      final merged = page2().readAsStringSync();
+      final top = jsonDecode(merged) as Map<String, dynamic>;
+      final noted = (top['nodes'] as List).cast<Map<String, dynamic>>().firstWhere((n) => n['id'] == s.box)['noted'] as Map<String, dynamic>;
+      expect(noted['seal'] != null, isTrue);
+      expect(noted['conflicts'] as List, hasLength(1), reason: 'the kept version, for the user to choose');
+      expect(merged.contains(lastCodeOf(s.published, s.box)), isTrue, reason: 'the replacement is still in the page');
+      expect(revokedIn(merged, s.box).contains(lastCodeOf(s.published, s.box)), isFalse, reason: 'nothing is revoked');
+      expect(pending(s.box), isTrue, reason: 'the plan stays');
+      page2().writeAsStringSync(s.published);
+      await changed(page2().path);
+      expect(pending(s.box), isFalse);
+      await savedAndWorking(s.box, s.alias, s.first);
+    });
+
+    test('0305: the page is gone and the version kept by the publication is its file now: the code is revoked there, and stays so when the published version comes back', () async {
+      await boot();
+      final s = await pendingReplacement(keepCopy: true);
+      s.show(s.published);
+      page2().deleteSync();
+      await changed(page2().path);
+      final copy = keptCopies().single;
+      expect(page2().existsSync(), isFalse);
+      expect(revokedIn(copy.readAsStringSync(), s.box).contains(lastCodeOf(s.published, s.box)), isTrue);
+      await neverValid(s.published, s.box);
+      expect(service.aliases!.read().named(s.alias) == null, isTrue);
+      page2().writeAsStringSync(s.published);
+      await changed(page2().path);
+      await neverValid(s.published, s.box);
+    });
 
     test('ruling 2: a restore landing while a revocation runs is settled by the run after it, with no other event', () async {
       await boot();
@@ -2334,19 +2408,6 @@ void main() {
       expect(revokedIn(page2().readAsStringSync(), s.box).length, lessThanOrEqualTo(1), reason: 'at most the earlier Writer');
       await savedAndWorking(s.box, s.alias, s.first);
     });
-
-    // [text]'s replacement code, by its id: the last entry of the box's codes.
-    String lastCodeOf(String text, String box) {
-      late String id;
-      editedAccess(text, box, (a) => id = lastEntry(a)['id'] as String);
-      return id;
-    }
-
-    // The code of the page [published] can't be used, whatever its file says now.
-    Future<void> neverValid(String published, String box) async {
-      expect(await nb.aiCodeState(lastCodeOf(published, box)) == AiAliasCodeState.revoked, isTrue, reason: 'the undelivered code is revoked');
-      expect(pending(box), isFalse);
-    }
 
     // Verification 3, R-9: a publish that reports another file at the page's
     // place may have installed the page all the same, so the file is read as any
