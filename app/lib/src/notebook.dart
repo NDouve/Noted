@@ -16035,12 +16035,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // What the saved file holds of box [boxId] on page [pageId], read the same
   // way: whether it is over its rollover limit, and its content revision (null
-  // when the file can't be read or the box has none).
+  // when the file can't be read or holds another page, or the box has none).
   Future<({bool due, String? revision})> _savedBoxState(String pageId, String boxId) async {
     final loc = _loc[pageId];
     if (loc == null) return (due: false, revision: null);
     try {
-      final page = readPage(await _stewardPageRead(() => _storeOf(loc).readText(pageId)));
+      final page = await _stewardPageRead(() => _storeOf(loc).load(pageId));
       final box = page.node(boxId);
       return (due: box is BoxRecord && rolloverDue(box), revision: _contentRevision(page, boxId));
     } on Object {
@@ -16633,19 +16633,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     //
     // The folder is looked at first: when it is gone, the page may have been
     // forgotten with it (_folderGone), which is not a delete or a move, so the
-    // save must still reach _write and recovery.
-    var folderGone = false;
-    Future<void> assertStillHere(String? text) async {
-      folderGone = !await st.directory.exists();
-      if (folderGone) return;
+    // save must still reach recovery. False: the folder is gone.
+    Future<bool> stillHere(String? text) async {
+      if (!await st.directory.exists()) return false;
       if (_loc[id] != loc) throw _SaveRefused(AiLinkResponse.error(AiLinkCode.noBox));
       if (text == null) throw _SaveRefused(AiLinkResponse.error(AiLinkCode.noBox));
+      return true;
     }
 
     for (var attempt = 0; attempt < 5; attempt++) {
       await syncHook?.call('closed-reread', path);
       final seen = await _readClosedPage(id, path);
-      await assertStillHere(seen.text);
+      await stillHere(seen.text);
       var toSave = mine;
       var recoveryBase = base;
       final theirs = seen.page;
@@ -16658,17 +16657,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       await syncHook?.call('closed-before-write', path);
       final again = await _readClosedPage(id, path);
-      if (again.text != seen.text) continue;
-      await assertStillHere(again.text);
+      final here = await stillHere(again.text);
+      if (here && again.text != seen.text) continue;
       // The rules are run on what is about to be written, every round, with
       // nothing awaited between this and the write.
       // [onFile] is the box as the file holds it, the bytes the publish below
-      // guards (the page read as [base] while the file is unchanged): what a
-      // write's `expect_revision` is compared with, never [toSave].
-      final onFile = again.page ?? base;
+      // guards (with the folder gone, the page last read there): what a write's
+      // `expect_revision` is compared with, never [toSave].
+      final onFile = again.page ?? recoveryBase;
       final refused = check(toSave, onFile);
       if (refused != null) throw _SaveRefused(_aiRefusal(toSave, origin.box, refused, staleOn: onFile));
-      if (_loc[id] != loc && !folderGone) throw _SaveRefused(AiLinkResponse.error(AiLinkCode.noBox));
+      // The folder was gone at the last look: the write goes to recovery and
+      // never to the folder. One that is there again, empty, is no sign that the
+      // page may be made anew (area 3, R-3).
+      if (!here) throw await _keptAnswer(loc, st, toSave, recoveryBase, origin);
+      if (_loc[id] != loc) throw _SaveRefused(AiLinkResponse.error(AiLinkCode.noBox));
       try {
         // Over exactly the file that was read and merged, checked at the
         // moment of replacing (0128); a file that changed since is merged again.
