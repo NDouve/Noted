@@ -31,9 +31,10 @@ void main() {
     }
   });
 
-  test('the package pins both exactly', () {
+  test('the package pins what it imports exactly', () {
     final pubspec = read('pubspec.yaml');
     expect(pubspec, contains('\n  flutter_map: 8.4.0\n'));
+    expect(pubspec, contains('\n  latlong2: 0.10.1\n'));
     expect(pubspec, contains('\n  proj4dart: 3.0.1\n'));
   });
 }
