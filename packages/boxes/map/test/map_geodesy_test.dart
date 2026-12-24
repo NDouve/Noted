@@ -1,0 +1,201 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_map/map_model.dart';
+
+import 'map_reference.dart';
+
+typedef _Place = (double, double);
+
+(Float64List, Int32List) _parts(List<List<_Place>> parts) => (
+  Float64List.fromList([
+    for (final part in parts)
+      for (final (x, y) in part) ...[x, y],
+  ]),
+  Int32List.fromList([
+    0,
+    for (var i = 1; i <= parts.length; i++) parts.take(i).fold(0, (sum, part) => sum + part.length),
+  ]),
+);
+
+({double? area, double? perimeter}) _measure(List<List<_Place>> rings) {
+  final (coordinates, starts) = _parts(rings);
+  return measurePolygon(coordinates, starts, 0, rings.length);
+}
+
+/// A closed square with its middle at [x], [y].
+List<_Place> _square(double x, double y, double half) => [
+  (x - half, y - half), (x + half, y - half), (x + half, y + half), (x - half, y + half), (x - half, y - half), //
+];
+
+void main() {
+  final reference = readReference('geodesic.json');
+
+  test('lengths agree with GeographicLib', () {
+    var compared = 0;
+    final without = <double>[];
+    for (final [lon1, lat1, lon2, lat2, meters] in (reference['lengths'] as List<dynamic>).map(doubles)) {
+      final length = geodesicDistance(lon1, lat1, lon2, lat2);
+      if (length == null) {
+        without.add(meters);
+      } else {
+        expect(length, closeTo(meters, 0.001), reason: '$lon1, $lat1 to $lon2, $lat2');
+      }
+      compared++;
+    }
+    expect(compared, 48);
+    // 0, 0 to 179.7, 0.5: nearly opposite.
+    expect(without, [19944127.420750458]);
+  });
+
+  test('areas and perimeters agree with GeographicLib', () {
+    final areas = (reference['areas'] as List<dynamic>).cast<Map<String, dynamic>>();
+    expect(areas, hasLength(35));
+    for (final polygon in areas) {
+      final ring = [for (final place in polygon['ring'] as List<dynamic>) (doubles(place)[0], doubles(place)[1])];
+      final area = polygon['area'] as double;
+      for (final way in [
+        ring,
+        ring.reversed.toList(),
+        [...ring, ring.first],
+      ]) {
+        final measured = _measure([way]);
+        expect(measured.area, closeTo(area, area * 1e-6));
+        expect(measured.perimeter, closeTo(polygon['perimeter'] as double, 0.001));
+      }
+    }
+  });
+
+  test('nearly opposite places have no length, and nothing with them has', () {
+    expect(geodesicDistance(0, 0, 179.9, 0.1), isNull);
+    expect(geodesicDistance(0, 0, 180, 0), isNull);
+    expect(geodesicDistance(20, 30, -160, -30), isNull);
+    final (coordinates, starts) = _parts([
+      [(1, 1), (0, 0), (179.9, 0.1)],
+    ]);
+    expect(measureLine(coordinates, starts, 0, 1), isNull);
+    expect(
+      _measure([
+        [(0, 0), (179.9, 0.1), (1, 1)],
+      ]),
+      (area: null, perimeter: null),
+    );
+    expect(geodesicDistance(double.nan, 0, 1, 1), isNull);
+  });
+
+  test('the same place is no distance', () {
+    for (final (x, y) in [(0.0, 0.0), (-77.0, 40.0), (180.0, 90.0)]) {
+      expect(geodesicDistance(x, y, x, y), 0);
+    }
+    expect(geodesicDistance(180, 12, -180, 12), 0);
+  });
+
+  test('a line in parts is the sum of them, without the gaps', () {
+    final (coordinates, starts) = _parts([
+      [(9, 9), (8, 8)],
+      [(0, 0), (0, 1), (0, 2)],
+      [(5, 0), (5, 1)],
+      [(7, 7)],
+    ]);
+    final degree = geodesicDistance(0, 0, 0, 1)!;
+    expect(measureLine(coordinates, starts, 1, 4), closeTo(3 * degree, 50));
+    expect(measureLine(coordinates, starts, 3, 4), 0);
+  });
+
+  group('rings', () {
+    final outer = _square(-77, 40, 0.5), hole = _square(-77, 40, 0.2), island = _square(-77, 40, 0.1);
+    double area(List<List<_Place>> rings) => _measure(rings).area!;
+    final whole = area([outer]), cut = area([hole]), land = area([island]);
+
+    test('count by nesting, whichever way they run and in any order', () {
+      for (final a in [outer, outer.reversed.toList()]) {
+        for (final b in [hole, hole.reversed.toList()]) {
+          expect(area([a, b]), closeTo(whole - cut, 1));
+          expect(area([b, a]), closeTo(whole - cut, 1));
+          expect(area([b, island, a]), closeTo(whole - cut + land, 1));
+        }
+      }
+    });
+
+    test('beside each other add up, also with an edge in common', () {
+      expect(area([outer, _square(-70, 40, 0.5)]), closeTo(2 * whole, 1));
+      expect(area([outer, _square(-76, 40, 0.5)]), closeTo(2 * whole, 1));
+    });
+
+    test('a hole that touches the outline is a hole', () {
+      final touching = <_Place>[(-77.5, 39.5), (-77.2, 39.7), (-77.3, 39.8), (-77.5, 39.5)];
+      expect(area([outer, touching]), closeTo(whole - area([touching]), 1));
+    });
+
+    test('drawn twice cancel, as they are drawn', () => expect(area([outer, outer]), 0));
+
+    test('of no area count for nothing', () {
+      expect(
+        area([
+          outer,
+          [(-77, 40), (-76.9, 40), (-77, 40)],
+          [(-77, 40)],
+          [],
+        ]),
+        closeTo(whole, 1),
+      );
+      expect(area([]), 0);
+    });
+
+    test('the perimeter has the holes in it', () {
+      expect(
+        _measure([outer, hole]).perimeter,
+        closeTo(_measure([outer]).perimeter! + _measure([hole]).perimeter!, 1e-6),
+      );
+    });
+
+    test('over 2,000 have no area but a perimeter', () {
+      List<List<_Place>> many(int count) => [for (var i = 0; i < count; i++) _square(i / 100, i / 100, 0.001)];
+      expect(_measure(many(maxAreaRings)).area, isNotNull);
+      final over = _measure(many(maxAreaRings + 1));
+      expect(over.area, isNull);
+      expect(over.perimeter, isNotNull);
+    });
+
+    test('many holes in a long outline are quick', () {
+      const corners = 200000;
+      final circle = [
+        for (var i = 0; i <= corners; i++)
+          (10 * math.cos(2 * math.pi * i / corners), 10 * math.sin(2 * math.pi * i / corners)),
+      ];
+      final holes = [for (var i = 0; i < 1999; i++) _square(i % 50 / 10 - 2.5, i ~/ 50 / 10 - 2, 0.01)];
+      final watch = Stopwatch()..start();
+      expect(area([circle, ...holes]), lessThan(area([circle])));
+      expect(watch.elapsed, lessThan(const Duration(seconds: 20)));
+    });
+
+    test('made to take for ever have no area', () {
+      // Every edge passes every ring's middle.
+      List<_Place> comb(int i) => [for (var k = 0; k < 400; k++) (k * 1e-5, k.isEven ? -1 - i * 1e-6 : 1 + i * 1e-6)];
+      expect(_measure([for (var i = 0; i < 1000; i++) comb(i)]).area, isNull);
+    });
+  });
+
+  test('a ring round a pole has the area on the pole\'s side', () {
+    final north = _measure([
+      [(-90, 80), (0, 80), (90, 80), (180, 80)],
+    ]).area!;
+    // From GeographicLib 2.1.
+    expect(north, closeTo(2507270031169.875, 1000));
+    final south = _measure([
+      [(-90, -80), (180, -80), (90, -80), (0, -80)],
+    ]).area!;
+    expect(south, closeTo(north, 1));
+  });
+
+  test('a ring across the 180° meridian is the small one', () {
+    final across = <_Place>[(179.5, 10), (-179.5, 10), (-179.5, 11), (179.5, 11)];
+    final same = <_Place>[(9.5, 10), (10.5, 10), (10.5, 11), (9.5, 11)];
+    expect(_measure([across]).area, closeTo(_measure([same]).area!, 100));
+  });
+}
