@@ -773,6 +773,8 @@ class RecoveryStore {
 
     final metas = <String, String>{};
     final canvases = <String, String>{};
+    final metaAsides = <String, List<String>>{}; // the same under set-aside names
+    final canvasAsides = <String, List<String>>{};
     final pages = <String>{}; // stems with a `.canvas` read, malformed or not
     final sep = Platform.pathSeparator;
     for (final n in names) {
@@ -819,7 +821,10 @@ class RecoveryStore {
             metas[kind.stem] = text;
           case '.canvas':
             canvases[kind.stem] = text;
+          case '.canvas aside':
+            (canvasAsides[kind.stem] ??= []).add(text);
           case '.json.tmp' || '.json aside' || '.json.tmp aside':
+            if (kind.kind == '.json aside') (metaAsides[kind.stem] ??= []).add(text);
             final m = _legacyMeta(jsonDecode(text));
             if (kind.stem == _legacyName(m.folder, m.id)) reserve(m.folder);
         }
@@ -830,22 +835,37 @@ class RecoveryStore {
       }
     }
     // Old two-file entries: a pair is checked as the migration checks it; a
-    // lone metadata file reserves its location, a lone page reserves nothing.
-    for (final e in metas.entries) {
+    // lone metadata file reserves its location, a lone page reserves nothing. A
+    // half under a set-aside name counts where its own name is free: the next
+    // listing puts it back there and migrates the pair.
+    void check(void Function() f) {
       try {
-        final m = _legacyMeta(jsonDecode(e.value));
-        if (pages.contains(e.key)) {
-          final page = canvases[e.key];
-          if (page == null) continue; // a page that is not UTF-8: the pair is malformed
-          _checkIdentity(e.key, _legacyName(m.folder, m.id), m.id, readPage(page), m.base);
-        } else if (e.key != _legacyName(m.folder, m.id)) {
-          continue;
-        }
-        reserve(m.folder);
+        f();
       } on UnsupportedPageFormatException {
-        unresolved = true; // a newer build's page: whose it is is unknown
+        unresolved = true; // a newer build's page or base: whose it is is unknown
       } on Object {
         // Malformed: contributes nothing.
+      }
+    }
+
+    for (final stem in {...metas.keys, ...metaAsides.keys}) {
+      final pageTexts = pages.contains(stem)
+          ? [?canvases[stem]] // none: a page that is not UTF-8, the pair is malformed
+          : canvasAsides[stem] ?? const <String>[];
+      for (final text in metas.containsKey(stem) ? [metas[stem]!] : metaAsides[stem]!) {
+        check(() {
+          final m = _legacyMeta(jsonDecode(text));
+          final name = _legacyName(m.folder, m.id);
+          for (final page in pageTexts) {
+            check(() {
+              _checkIdentity(stem, name, m.id, readPage(page), m.base);
+              reserve(m.folder);
+            });
+          }
+          if (pages.contains(stem) || stem != name) return;
+          reserve(m.folder);
+          if (m.base case final base?) readPage(base);
+        });
       }
     }
     try {

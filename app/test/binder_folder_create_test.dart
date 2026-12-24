@@ -433,6 +433,45 @@ void main() {
       });
     });
 
+    // 2026-12-20 run-diff R-4: the next listing puts a set-aside half back, and
+    // the pair is migrated then.
+    for (final (what, json, canvas, page, base) in [
+      ('page is newer and set aside (.cas-old)', '', '.12-ab-cd.cas-old', true, false),
+      ('page is newer and set aside (.cas-verified)', '', '.12-ab-cd.cas-verified', true, false),
+      ('page is newer and metadata is set aside', '.12-ab-cd.cas-old', '', true, false),
+      ('base is newer and metadata is set aside', '.12-ab-cd.cas-old', '', false, true),
+      ('base is newer and page is set aside', '', '.12-ab-cd.cas-old', false, true),
+      ('page is newer, both halves set aside', '.12-ab-cd.cas-old', '.12-ab-cd.cas-old', true, false),
+    ]) {
+      test('R-4. a legacy pair whose $what refuses New binder and is left', () async {
+        await newerRefuses((nb) async {
+          final work = inBinders(nb, 'Work');
+          final stem = _legacyName(work, pageId);
+          final dir = Directory(recDir('c'))..createSync(recursive: true);
+          final text = writePage(stray());
+          return [
+            File('${dir.path}$sep$stem.canvas$canvas')..writeAsStringSync(page ? newer(text) : text),
+            File('${dir.path}$sep$stem.json$json')..writeAsStringSync(
+              jsonEncode({'format': 1, 'folder': work, 'pageId': pageId, 'time': DateTime.now().toUtc().toIso8601String(), 'base': base ? newer(text) : null}),
+            ),
+          ];
+        });
+      });
+    }
+
+    test('R-4. a legacy pair under a numbered name whose page is set aside reserves its folder', () async {
+      await container('c');
+      final nb = build('c');
+      await nb.load();
+      final work = inBinders(nb, 'Work');
+      final stem = '${_legacyName(work, pageId)}_dup2';
+      final dir = Directory(recDir('c'))..createSync(recursive: true);
+      File('${dir.path}$sep$stem.canvas.12-ab-cd.cas-old').writeAsStringSync(writePage(stray()));
+      File('${dir.path}$sep$stem.json').writeAsStringSync(
+        jsonEncode({'format': 1, 'folder': work, 'pageId': pageId, 'time': DateTime.now().toUtc().toIso8601String(), 'base': null}),
+      );
+      expect(last((await nb.createBinder(name: 'Work')).path), 'Work 2');
+    });
     test('D-2. a dotted legacy pair (<stem>.backup.json and .canvas) reserves nothing, replays nothing and is left', () async {
       await dottedIsForeign((nb) async {
         final work = inBinders(nb, 'Work');
