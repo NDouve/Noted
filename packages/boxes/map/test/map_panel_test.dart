@@ -147,6 +147,22 @@ void main() {
     await undoes(w, before);
   });
 
+  testWidgets('a shapefile has no style of its own: its choice is Default', (t) async {
+    final w = await open(t);
+    await w.tap(inTile('plots', find.text('Plots')));
+    expect(inTile('plots', find.text('File\'s own')), findsNWidgets(2), reason: 'color and line width');
+    expect(find.text('Default'), findsNothing);
+
+    final folder = MapFolder();
+    final shape = MapWorld(t, sparMap(folder), folder: folder, panel: true);
+    await t.pumpWidget(const SizedBox());
+    await shape.pump();
+    await shape.enter();
+    await shape.tap(inTile('s', find.text('Spar')));
+    expect(inTile('s', find.text('Default')), findsNWidgets(2));
+    expect(find.text('File\'s own'), findsNothing);
+  });
+
   testWidgets('remove, and undo brings the layer back with its file', (t) async {
     final w = await open(t);
     final before = w.saved, files = w.folder.files.length;

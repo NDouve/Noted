@@ -49,5 +49,8 @@ final class TileBusy extends TileReply {
 /// No tile: an error, a refusal or a timeout. The reason isn't kept, so that
 /// no address reaches a log.
 final class TileMissing extends TileReply {
-  const TileMissing();
+  const TileMissing({this.isAbsent = false});
+
+  /// The service answered that it has no tile there (404).
+  final bool isAbsent;
 }

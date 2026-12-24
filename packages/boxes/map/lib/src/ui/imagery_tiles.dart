@@ -15,6 +15,7 @@ import 'package:flutter_map/flutter_map.dart' as fm;
 import 'package:latlong2/latlong.dart' as ll;
 
 import 'imagery_address.dart';
+import 'imagery_status.dart';
 import 'imagery_store.dart';
 
 /// Web Mercator ends here; a latitude beyond it has no place on the map.
@@ -71,11 +72,14 @@ final class ImageryView {
 /// The tiles under [view], filling the space given. It takes no pointer, no
 /// focus and no semantics: the camera is the caller's.
 class ImageryTiles extends StatefulWidget {
-  const ImageryTiles({super.key, required this.session, required this.view});
+  const ImageryTiles({super.key, required this.session, required this.view, this.status});
 
   /// Give the widget a key of the session: it keeps the first one.
   final ImagerySession session;
   final ImageryView view;
+
+  /// Told what becomes of each tile.
+  final ImageryStatus? status;
 
   @override
   State<ImageryTiles> createState() => _ImageryTilesState();
@@ -83,7 +87,7 @@ class ImageryTiles extends StatefulWidget {
 
 class _ImageryTilesState extends State<ImageryTiles> {
   final _controller = fm.MapController();
-  late final _source = _TileSource(widget.session);
+  late final _source = _TileSource(widget.session, widget.status);
 
   @override
   void didUpdateWidget(ImageryTiles oldWidget) {
@@ -132,9 +136,10 @@ class _ImageryTilesState extends State<ImageryTiles> {
 // `TileLayer` writes a User-Agent into [headers], so they stay the default
 // changeable map (`flutter_map` issue 2306). Nothing sends them.
 final class _TileSource extends fm.TileProvider {
-  _TileSource(this.session);
+  _TileSource(this.session, this.status);
 
   final ImagerySession session;
+  final ImageryStatus? status;
 
   @override
   bool get supportsCancelLoading => true;
@@ -144,7 +149,7 @@ final class _TileSource extends fm.TileProvider {
     fm.TileCoordinates coordinates,
     fm.TileLayer options,
     Future<void> cancelLoading,
-  ) => _TileImageProvider(session, TileAddress.at(coordinates.z, coordinates.y, coordinates.x), cancelLoading);
+  ) => _TileImageProvider(session, status, TileAddress.at(coordinates.z, coordinates.y, coordinates.x), cancelLoading);
 }
 
 /// An image that notes every copy the stream gives its listeners.
@@ -164,9 +169,10 @@ class _TileInfo extends ImageInfo {
 /// One tile as an image, kept out of Flutter's global image cache, which would
 /// keep it whatever the service said.
 final class _TileImageProvider extends ImageProvider<_TileImageProvider> {
-  _TileImageProvider(this.session, this.address, this.cancelled);
+  _TileImageProvider(this.session, this.status, this.address, this.cancelled);
 
   final ImagerySession session;
+  final ImageryStatus? status;
   final TileAddress? address;
   final Future<void> cancelled;
 
@@ -193,11 +199,14 @@ final class _TileImageProvider extends ImageProvider<_TileImageProvider> {
     var gone = false;
     final address = this.address;
     final wish = address == null ? null : session.want(address);
+    // A place the service can't have is no tile to speak of.
+    final mark = address == null ? null : status?.add(address);
     // `flutter_map` never disposes the image it takes from the stream, which
     // would leave the pixels to the garbage collector.
     final taken = <ImageInfo>[];
     cancelled.then((_) {
       gone = true;
+      mark?.gone();
       wish?.cancel();
       // After a frame: the tile's widget may be built once more before it goes.
       final binding = WidgetsBinding.instance;
@@ -213,9 +222,15 @@ final class _TileImageProvider extends ImageProvider<_TileImageProvider> {
         : wish.bytes.then(_decode);
     // A tile that is gone gets no answer: its stream may be disposed.
     decoded.then(
-      (image) => gone ? image.dispose() : answer.complete(_TileInfo(image.image, taken)),
-      onError: (Object _, StackTrace stack) {
-        if (!gone) answer.completeError(const TileUnavailable(), stack);
+      (image) {
+        if (gone) return image.dispose();
+        mark?.arrived();
+        answer.complete(_TileInfo(image.image, taken));
+      },
+      onError: (Object error, StackTrace stack) {
+        if (gone) return;
+        mark?.failed(isAbsent: error is TileUnavailable && error.isAbsent);
+        answer.completeError(const TileUnavailable(), stack);
       },
     );
     return OneFrameImageStreamCompleter(answer.future);

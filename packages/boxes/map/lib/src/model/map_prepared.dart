@@ -5,6 +5,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'map_anchors.dart';
 import 'map_camera.dart';
 import 'map_features.dart';
 import 'map_geodesy.dart';
@@ -56,6 +57,7 @@ final class MapPreparedLayer {
     this.levels,
     this.bounds,
     this.ringGroup,
+    this.anchors,
   );
 
   factory MapPreparedLayer(MapFeatures features) {
@@ -128,6 +130,7 @@ final class MapPreparedLayer {
           ? MapBounds.tryOf(math.max(-180, west), math.max(-90, south), math.min(180, east), math.min(90, north))
           : null,
       _ringGroups(features),
+      labelAnchors(world, count, features.kindOf, full.featureParts, full.partStarts, full.vertexAt),
     );
   }
 
@@ -151,6 +154,9 @@ final class MapPreparedLayer {
   /// is filled with: see [ringGroups]. -1 for the rings of an area where that
   /// isn't worked out, which are filled together. Null without such an area.
   final Int32List? ringGroup;
+
+  /// Where each feature's label goes, x and y in Web Mercator: [labelAnchors].
+  final Float64List anchors;
 
   /// The group of the ring that has vertex [v], of such an area.
   int groupOfVertex(int v) {
@@ -186,7 +192,7 @@ final class MapPreparedLayer {
 
   /// About all the bytes this keeps in memory.
   late final int heldBytes = () {
-    var bytes = features.heldBytes + world.lengthInBytes + boxes.lengthInBytes + index.heldBytes;
+    var bytes = features.heldBytes + world.lengthInBytes + boxes.lengthInBytes + anchors.lengthInBytes + index.heldBytes;
     // A level can share its lists with another, or with the features.
     final counted = <Object>{features.featureParts, features.partStarts};
     for (final level in [full, ...levels]) {

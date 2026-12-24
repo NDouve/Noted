@@ -91,6 +91,13 @@ void main() {
     });
   }
 
+  test('only a 404 says the service has no tile there', () async {
+    for (final (status, isAbsent) in [(404, true), (500, false), (302, false)]) {
+      final reply = await _replyTo(FakeResponse(status: status, chunks: const []));
+      expect((reply as TileMissing).isAbsent, isAbsent, reason: '$status');
+    }
+  });
+
   test('what isn\'t an image is not read', () async {
     final response = FakeResponse(headers: {'content-type': 'text/html'}, chunks: [
       [1],
