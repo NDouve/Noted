@@ -38,27 +38,32 @@ final class MapImporter {
   _Import? _running;
   bool get isImporting => _running != null;
 
-  /// Ends the running import with nothing added: its dialog closes and the
-  /// user is told. With [target], only an import into it. A map's view calls
-  /// this when it goes, so it is safe while the view is disposed.
+  /// Ends the running import with nothing added: its dialog closes, the user
+  /// is told, and another import can start. With [target], only an import into
+  /// the same box. A map's view calls this when it goes, so it is safe while
+  /// the view is disposed.
   void cancel([MapImportTarget? target]) {
     final running = _running;
-    if (running == null || (target != null && !identical(target, running.target))) return;
+    if (running == null || (target != null && target.box != running.target.box)) return;
+    _running = null;
     running.flow?.leave();
     running.left.value = true;
   }
 
   /// Asks for files and imports them. Null when another import runs.
   Future<MapImportEnd?> pick(BuildContext context, MapImportTarget target) => _only(target, (running) async {
-    final List<OfferedFile> files;
+    var files = const <OfferedFile>[];
+    var failed = false;
     try {
       files = await pickFiles?.call() ?? const [];
     } on Object catch (e) {
       debugPrint('Noted: picking map files failed: ${e.runtimeType}');
-      return _told(target, const MapImportRefused(MapImportText.unpicked));
+      failed = true;
     }
-    if (files.isEmpty) return const MapImportCanceled();
+    // What the picker answers after a cancel is dropped.
     if (running.left.value) return _told(target, const MapImportRefused(MapImportText.closed));
+    if (failed) return _told(target, const MapImportRefused(MapImportText.unpicked));
+    if (files.isEmpty) return const MapImportCanceled();
     if (!context.mounted) return _told(target, const MapImportRefused(MapImportText.gone));
     return _show(context, running, files);
   });
@@ -78,7 +83,8 @@ final class MapImporter {
     try {
       return await import(running);
     } finally {
-      _running = null;
+      // After a cancel, another import may be the one that runs.
+      if (identical(_running, running)) _running = null;
     }
   }
 

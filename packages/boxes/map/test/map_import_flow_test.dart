@@ -603,6 +603,9 @@ final class _Refusing implements MapImportTarget {
   final MapImportTarget inner;
 
   @override
+  Object get box => inner.box;
+
+  @override
   AttachmentStore? get attachments => inner.attachments;
 
   @override

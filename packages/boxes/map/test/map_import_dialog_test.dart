@@ -461,12 +461,16 @@ void main() {
       await w.settle();
     }
 
-    void expectNothing(ImportWorld w) {
+    void expectNothingFor(ImportWorld w) {
       expect(w.t.takeException(), isNull);
-      expect(find.byType(Dialog), findsNothing);
       expect(w.end, isA<MapImportRefused>().having((end) => end.reason, 'reason', MapImportText.closed));
       expect(w.page.store.notices, [notice]);
       expect(w.page.saved.layers, isEmpty);
+    }
+
+    void expectNothing(ImportWorld w) {
+      expectNothingFor(w);
+      expect(find.byType(Dialog), findsNothing);
       expect(w.importer.isImporting, isFalse);
     }
 
@@ -531,8 +535,65 @@ void main() {
       await w.pump();
       await w.drop([survey()]);
       await leave(w, MapPage().target);
+      await leave(w, CanvasMapImportTarget(w.page.c, 'another box', attachments: w.page.store));
       expect(find.text(MapImportText.reportTitle), findsOneWidget);
       expect(w.page.store.notices, isEmpty);
+    });
+
+    testWidgets('a target made anew for the same box ends it', (t) async {
+      final w = ImportWorld(t);
+      await w.pump();
+      await w.drop([survey()]);
+      await leave(w, CanvasMapImportTarget(w.page.c, w.page.id, attachments: w.page.store));
+      expectNothing(w);
+    });
+
+    testWidgets('another map can import in the same turn', (t) async {
+      final w = ImportWorld(t), other = MapPage();
+      await w.pump();
+      await w.drop([survey()]);
+      w.importer.cancel(w.page.target);
+      unawaited(w.importer.import(w.context, other.target, [survey().file]));
+      await w.settle();
+      expect(other.store.notices, isEmpty);
+      expect(find.byType(Dialog), findsOneWidget);
+      expect((w.end as MapImportRefused?)?.reason, MapImportText.closed);
+      await w.tap(w.button(MapImportText.add));
+      expect((other.saved.layers.length, w.page.saved.layers.length), (1, 0));
+    });
+
+    testWidgets('another map can import while the first picker is open, whose answer is dropped', (t) async {
+      final open = Completer<List<OfferedFile>>(), other = MapPage(), third = MapPage();
+      final w = ImportWorld(t, pickFiles: () => open.future);
+      await w.pump();
+      await w.pick();
+      await leave(w);
+      MapImportEnd? end;
+      unawaited(w.importer.import(w.context, other.target, [survey().file]).then((value) => end = value));
+      await w.settle();
+      expect(find.text(MapImportText.reportTitle), findsOneWidget);
+
+      open.complete([survey().file]);
+      await w.settle();
+      expect(find.byType(Dialog), findsOneWidget);
+      expectNothingFor(w);
+      // The dropped import doesn't free the one that runs.
+      expect(w.importer.isImporting, isTrue);
+      expect(await w.importer.import(w.context, third.target, [survey().file]), isNull);
+      expect(third.store.notices, [MapImportText.busy]);
+      await w.tap(w.button(MapImportText.add));
+      expect(end, isA<MapImportAdded>());
+    });
+
+    testWidgets('a picker that fails after it is not said to have failed', (t) async {
+      final open = Completer<List<OfferedFile>>();
+      final w = ImportWorld(t, pickFiles: () => open.future);
+      await w.pump();
+      await w.pick();
+      await leave(w);
+      open.completeError(const FileSystemException('no'));
+      await w.settle();
+      expectNothing(w);
     });
   });
 

@@ -11,6 +11,9 @@ import '../../../map_model.dart';
 /// The map an import adds to. An import waits for files and for the user, so
 /// it asks again before every step that matters.
 abstract interface class MapImportTarget {
+  /// The box it imports into: equal for every target of that box.
+  Object get box;
+
   /// The map as the page holds it now, or null when its box, its page or the
   /// right to edit it is gone.
   MapData? current();
@@ -45,6 +48,9 @@ final class CanvasMapImportTarget implements MapImportTarget {
 
   @override
   final AttachmentStore? attachments;
+
+  @override
+  Object get box => (canvas, boxId);
 
   @override
   Listenable get changes => canvas;
