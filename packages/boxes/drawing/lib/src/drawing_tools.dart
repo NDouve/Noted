@@ -287,6 +287,9 @@ class _EraserSession extends ToolSession {
   /// Each touched box as it was before this drag.
   final Map<String, BoxRecord> _before = {};
 
+  /// Each touched box's [DrawingData.storedErased] before this drag.
+  final Map<String, ({Object? json})?> _storedErased = {};
+
   @override
   void update(ToolPointer pointer) {
     final from = _at;
@@ -312,6 +315,7 @@ class _EraserSession extends ToolSession {
       if (hits.isEmpty) continue;
       final ids = {for (final s in hits) s.id};
       _before.putIfAbsent(box.id, () => box);
+      _storedErased.putIfAbsent(box.id, () => data.storedErased);
       c.editBox(
         box.id,
         data.copyWith(
@@ -342,7 +346,7 @@ class _EraserSession extends ToolSession {
         // Emptied: delete it, and let one undo bring it back with its ink.
         c.delete(id, undoTo: _before[id]);
       } else {
-        c.recordChange(PageChange.content(id, StrokeEdit(add: strokes)));
+        c.recordChange(PageChange.content(id, StrokeEdit(add: strokes, storedErased: _storedErased[id])));
       }
     }
   }
