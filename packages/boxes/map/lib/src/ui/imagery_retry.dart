@@ -15,11 +15,14 @@ const Duration imageryRetryPause = Duration(seconds: 10);
 
 /// Calls [retry] once the view has moved and then stood still, and the pause
 /// since the last asking is over. A service that asked for a longer wait gets
-/// it from the store, which sends nothing before.
+/// it from the store, which sends nothing before. A view that still waits for
+/// tiles then stays wanted until it has [ended].
 final class ImageryRetry {
   ImageryRetry(this.retry);
 
-  final void Function() retry;
+  /// Asks for the view again if nothing came of it; false while that isn't
+  /// known yet.
+  final bool Function() retry;
   Timer? _rest;
   Timer? _pause;
   bool _wanted = false;
@@ -44,10 +47,12 @@ final class ImageryRetry {
     });
   }
 
+  /// Tiles came or failed: a view that was waited for may be known now.
+  void ended() => _retryIfDue();
+
   void _retryIfDue() {
     if (!_wanted || _rest != null || _pause != null) return;
-    _wanted = false;
-    retry();
+    if (retry()) _wanted = false;
   }
 
   /// Imagery may not be fetched: no timer runs, and nothing is wanted. The
