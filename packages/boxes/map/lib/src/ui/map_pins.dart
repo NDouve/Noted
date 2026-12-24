@@ -143,7 +143,7 @@ void _paintMark(Canvas canvas, Offset tip, MapLook look, {required bool isSelect
   // A ring too, so that the selected pin doesn't differ by color alone.
   canvas.drawCircle(
     head,
-    mapPinHeadRadius + 5,
+    mapPinRingRadius,
     Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2

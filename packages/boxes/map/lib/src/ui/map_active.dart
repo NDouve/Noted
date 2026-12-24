@@ -791,6 +791,7 @@ final class ActiveMap extends ChangeNotifier {
   }
 
   void _select(String id, int feature) {
+    view.letPinGo();
     _selected = id;
     _feature = feature;
     _tab = MapPanelTab.features;
@@ -826,6 +827,9 @@ final class ActiveMap extends ChangeNotifier {
     panel.isOpen = true;
     _wantsName = true;
     _select(outcome.created.single, -1);
+    // The panel that opens takes room from the drawing.
+    final pin = selectedPin!;
+    view.keepPinInSight(pin.longitude, pin.latitude);
   }
 
   /// Takes the pin away: the name typed for it is written first.
@@ -842,10 +846,23 @@ final class ActiveMap extends ChangeNotifier {
     final pin = selectedPin;
     if (pin == null || _isReadOnly) return;
     commitText();
-    view.hold();
+    view
+      ..hold()
+      ..letPinGo();
     final from = view.camera.toScreen(pin.longitude, pin.latitude);
-    final to = view.camera.toLonLat(from.x + by.dx, from.y + by.dy);
+    final to = _movedTo(pin, Offset(from.x, from.y), by);
     edit((c) => c.movePin(pin.id, to.longitude, to.latitude), done: 'Pin moved');
+  }
+
+  /// Where [pin], with its tip at [from] of the view, is after a move by [by].
+  /// What the move has no part in stays as stored: a place past the latitude
+  /// the drawing ends at, say.
+  ({double longitude, double latitude}) _movedTo(MapPin pin, Offset from, Offset by) {
+    final to = view.camera.toLonLat(from.dx + by.dx, from.dy + by.dy);
+    return (
+      longitude: by.dx == 0 ? pin.longitude : to.longitude,
+      latitude: by.dy == 0 ? pin.latitude : to.latitude,
+    );
   }
 
   // The pin a press took, and where its tip was on the view.
@@ -859,14 +876,16 @@ final class ActiveMap extends ChangeNotifier {
     if (!hitsMapPin(view.camera, pin, at.dx, at.dy, radius: radius)) return false;
     final tip = view.camera.toScreen(pin.longitude, pin.latitude);
     _grab = (pin: pin.id, from: Offset(tip.x, tip.y));
+    view.letPinGo();
     return true;
   }
 
   /// The pin is [by] from where it was taken.
   void dragPin(Offset by) {
     final grab = _grab;
-    if (grab == null) return;
-    final at = view.camera.toLonLat(grab.from.dx + by.dx, grab.from.dy + by.dy);
+    final pin = grab == null ? null : data[grab.pin];
+    if (grab == null || pin is! MapPin) return;
+    final at = _movedTo(pin, grab.from, by);
     dragged.value = (pin: grab.pin, longitude: at.longitude, latitude: at.latitude);
   }
 
@@ -950,6 +969,7 @@ final class ActiveMap extends ChangeNotifier {
   }
 
   void _deselect() {
+    view.letPinGo();
     _selected = null;
     _feature = -1;
     _hits = const [];

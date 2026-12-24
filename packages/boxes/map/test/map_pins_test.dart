@@ -138,8 +138,10 @@ void main() {
       (w.map.tool, w.map.selectedPin?.id, w.map.tab, w.map.panel.isOpen),
       (MapTool.select, pin.id, MapPanelTab.features, true),
     );
-    // The map doesn't move under the pin that was just put down.
-    expect((w.view.camera.longitude, w.view.camera.zoom), (camera.longitude, camera.zoom));
+    // The view doesn't fit itself to the new pin. The panel took the side it
+    // was on, so it is panned just back into view.
+    expect((w.view.camera.latitude, w.view.camera.zoom), (camera.latitude, camera.zoom));
+    expect(w.view.camera.toScreen(pin.longitude, pin.latitude).x, closeTo(mapPinRingRadius + 8, 0.01));
     final field = t.widget<TextField>(_nameField);
     expect(field.focusNode!.hasPrimaryFocus, isTrue, reason: 'the name is ready to type');
     await t.enterText(_nameField, 'Slip');
@@ -563,9 +565,78 @@ void main() {
     final w = MapWorld(t, seaMap(folder), folder: folder, sealed: true);
     await w.pump();
     await w.enter();
+    final before = w.record!.data!.text;
+    // Not by the command, the key or the tool set from code.
+    expect(w.canvas.currentState!.commands[MapCommandIds.tool(MapTool.pin)]!.enabled, isFalse);
+    await w.key(LogicalKeyboardKey.keyP);
     w.map.setTool(MapTool.pin);
+    await w.settle();
+    expect(w.map.tool, MapTool.select);
     await w.click(w.middle);
-    expect(w.saved.pins, isEmpty);
+    expect(w.map.edit((c) => c.addPin(seaLon, seaLat)), isNull);
+    expect(w.record!.data!.text, before);
+  });
+
+  for (final share in [0.1, 0.85]) {
+    testWidgets('a pin dropped at $share of a phone\'s height stays in view when the panel opens', (t) async {
+      final folder = MapFolder();
+      final w = MapWorld(t, seaMap(folder), folder: folder);
+      await w.pump(window: const Size(390, 700), touch: true);
+      await w.enter();
+      w.map.setTool(MapTool.pin);
+      await w.settle();
+      final before = t.getRect(w.surface);
+      await w.click(Offset(before.center.dx, before.top + before.height * share));
+      final after = t.getRect(w.surface);
+      expect(after.height, lessThan(before.height / 2), reason: 'the panel took the room');
+      final pin = w.saved.pins.single;
+      final tip = w.view.camera.toScreen(pin.longitude, pin.latitude);
+      expect(tip.x, inInclusiveRange(mapPinRingRadius, after.width - mapPinRingRadius));
+      expect(tip.y, inInclusiveRange(mapPinHeadRise + mapPinRingRadius, after.height));
+    });
+  }
+
+  testWidgets('a pin dropped where it stays in view doesn\'t pan the map', (t) async {
+    final w = await _open(t, pins: []);
+    w.map.setTool(MapTool.pin);
+    await w.settle();
+    final camera = w.view.camera;
+    await w.click(w.middle);
+    expect(w.map.panel.isOpen, isTrue);
+    expect((w.view.camera.longitude, w.view.camera.latitude), (camera.longitude, camera.latitude));
+  });
+
+  testWidgets('a pin chosen in the list from outside the view is shown', (t) async {
+    final folder = MapFolder();
+    final w = MapWorld(t, seaMap(folder, more: {'pins': _pins}), folder: folder, panel: true);
+    await w.pump(window: const Size(390, 700), touch: true);
+    await w.enter();
+    await w.tap(find.text('Features'));
+    w.view.panBy(const Offset(2000, 2000));
+    await w.settle();
+    await w.tap(find.descendant(of: find.byKey(mapFeatureListKey), matching: find.text('Mooring')));
+    final tip = w.view.camera.toScreen(seaLon + 0.0042, seaLat + 0.0035);
+    expect(tip.x, inInclusiveRange(mapPinRingRadius, w.view.camera.width - mapPinRingRadius));
+    expect(tip.y, inInclusiveRange(mapPinHeadRise + mapPinRingRadius, w.view.camera.height));
+  });
+
+  testWidgets('a move with no part up or across keeps what is stored there', (t) async {
+    // Past the latitude the drawing ends at.
+    final w = await _open(t, pins: [_pin('p', seaLon, 89)]);
+    w.map.selectPin('p');
+    await w.settle();
+    await _altKey(w, LogicalKeyboardKey.arrowRight);
+    expect((_saved(w, 'p').longitude > seaLon, _saved(w, 'p').latitude), (true, 89));
+    final longitude = _saved(w, 'p').longitude;
+    await _drag(w, _head(w, 'p'), const Offset(40, 0));
+    expect((_saved(w, 'p').longitude > longitude, _saved(w, 'p').latitude), (true, 89));
+    final across = _saved(w, 'p').longitude;
+    await _drag(w, _head(w, 'p'), const Offset(0, 40));
+    expect((_saved(w, 'p').longitude, _saved(w, 'p').latitude < 89), (across, true));
+    w.c.undo();
+    await w.settle();
+    await _altKey(w, LogicalKeyboardKey.arrowDown);
+    expect((_saved(w, 'p').longitude, _saved(w, 'p').latitude < 89), (across, true));
   });
 
   testWidgets('a pin that cannot be used is listed, kept and only deletable', (t) async {
