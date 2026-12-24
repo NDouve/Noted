@@ -2480,7 +2480,7 @@ class RecoveryStore {
     final remaining = {...aliases};
     for (final ag in aliases) {
       if (tx?.abandoned ?? false) break;
-      if (await _retireAlias(ag)) remaining.remove(ag);
+      if (await _retireAlias(ag, entry.ai)) remaining.remove(ag);
     }
     for (final g in aliases.difference(remaining)) {
       _aliasFile.remove(g); // _retireAlias removed the paths it finished with
@@ -2513,18 +2513,19 @@ class RecoveryStore {
   }
 
   // Whether the aliases of generation [gen] are no longer copies to keep: each
-  // file is gone, was deleted, or now holds another generation. A path that is
-  // finished is dropped from the record; the rest stay.
-  Future<bool> _retireAlias(String gen) async {
+  // file is gone, was deleted, or now holds another generation or another AI
+  // authority than [ai], the twin's (0235). A path that is finished is dropped
+  // from the record; the rest stay.
+  Future<bool> _retireAlias(String gen, RecoveryAiOrigin? ai) async {
     final paths = _aliasFile[gen];
     if (paths == null || paths.isEmpty) return false;
     for (final p in paths.toList()) {
-      if (await _retireAliasPath(gen, p)) paths.remove(p);
+      if (await _retireAliasPath(gen, ai, p)) paths.remove(p);
     }
     return paths.isEmpty;
   }
 
-  Future<bool> _retireAliasPath(String gen, String path) async {
+  Future<bool> _retireAliasPath(String gen, RecoveryAiOrigin? ai, String path) async {
     final file = File(path);
     try {
       if (!_occupied(file)) return true;
@@ -2532,6 +2533,12 @@ class RecoveryStore {
       final env = _envOfBytes(file, bytes);
       if (env == null) return false;
       if (_generationOf(env.folder, env.time, env.base, env.text) != gen) return true;
+      if (env.ai != ai) {
+        // An entry of its own now, which landed nowhere: the next listing offers it.
+        _landedOld.remove(gen);
+        _landed.remove(gen);
+        return true;
+      }
       final r = await (deleteForTest ?? deleteFileIfUnchanged)(path, bytes);
       return r.deleted || r.outcome == DeleteOutcome.absent;
     } on StorageBusy {
