@@ -7,6 +7,7 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'imagery_address.dart';
@@ -96,8 +97,12 @@ final class _Request implements TileRequest {
       request.cookies.clear();
       request.headers.set(HttpHeaders.acceptHeader, 'image/*');
       final response = await request.close();
-      if (_reply.isCompleted) return _discard(response);
-      _read(response);
+      // A body nobody listens to would hold its connection.
+      try {
+        if (!_reply.isCompleted) _read(response);
+      } finally {
+        if (_body == null) _discard(response);
+      }
     } catch (_) {
       _end(const TileMissing());
     }
@@ -111,13 +116,9 @@ final class _Request implements TileRequest {
     final status = response.statusCode;
     final headers = response.headers;
     if (status == HttpStatus.tooManyRequests || status == HttpStatus.serviceUnavailable) {
-      _discard(response);
       return _end(TileBusy(_retryAfter(headers)));
     }
-    if (status != HttpStatus.ok ||
-        headers.contentType?.primaryType != 'image' ||
-        response.contentLength > maxTileBytes) {
-      _discard(response);
+    if (status != HttpStatus.ok || !_isImage(headers) || response.contentLength > maxTileBytes) {
       return _end(const TileMissing());
     }
     final keep = _keep(headers);
@@ -133,46 +134,68 @@ final class _Request implements TileRequest {
     );
   }
 
-  DateTime? _date(String? value) {
-    if (value == null) return null;
+  // A service may send a header twice, which `HttpHeaders.value` and
+  // `HttpHeaders.contentType` throw on or can't read: every line is taken here.
+  List<String> _lines(HttpHeaders headers, String name) => [
+    for (final line in headers[name] ?? const <String>[]) line.trim(),
+  ];
+
+  // Every line has to say so. Whether it is one is seen from its bytes.
+  bool _isImage(HttpHeaders headers) {
+    final types = _lines(headers, HttpHeaders.contentTypeHeader);
+    return types.isNotEmpty && types.every((type) => type.toLowerCase().startsWith('image/'));
+  }
+
+  DateTime? _date(String value) {
     try {
       return HttpDate.parse(value);
-    } on Exception {
+    } catch (_) {
       return null;
     }
   }
 
+  // The longest wait any line names.
   Duration _retryAfter(HttpHeaders headers) {
-    final value = headers.value(HttpHeaders.retryAfterHeader)?.trim();
-    final seconds = int.tryParse(value ?? '');
-    final wait = seconds != null
-        ? Duration(seconds: seconds.clamp(0, maxRetryAfter.inSeconds))
-        : _date(value)?.difference(_now());
-    if (wait == null) return defaultRetryAfter;
-    if (wait > maxRetryAfter) return maxRetryAfter;
-    return wait < const Duration(seconds: 1) ? const Duration(seconds: 1) : wait;
+    Duration? longest;
+    for (final value in _lines(headers, HttpHeaders.retryAfterHeader)) {
+      final seconds = int.tryParse(value);
+      final wait = seconds == null
+          ? _date(value)?.difference(_now())
+          : Duration(seconds: seconds.clamp(0, maxRetryAfter.inSeconds));
+      if (wait != null && (longest == null || wait > longest)) longest = wait;
+    }
+    if (longest == null) return defaultRetryAfter;
+    if (longest > maxRetryAfter) return maxRetryAfter;
+    return longest < const Duration(seconds: 1) ? const Duration(seconds: 1) : longest;
   }
 
   // `Cache-Control` decides over `Expires`. Without conditional requests,
   // `no-cache` is the same as `no-store`.
   Duration _keep(HttpHeaders headers) {
     final control = [
-      for (final line in headers[HttpHeaders.cacheControlHeader] ?? const <String>[])
+      for (final line in _lines(headers, HttpHeaders.cacheControlHeader))
         for (final part in line.split(',')) part.trim().toLowerCase(),
     ];
     if (control.any((d) => d == 'no-store' || d.startsWith('no-cache'))) return Duration.zero;
-    for (final directive in control) {
-      if (!directive.startsWith('max-age=')) continue;
-      final age = int.tryParse(headers.value(HttpHeaders.ageHeader) ?? '') ?? 0;
-      final left = (int.tryParse(directive.substring(8)) ?? 0) - age;
+    // Of lines that differ, the one that keeps for the shortest time.
+    final ages = [
+      for (final directive in control)
+        if (directive.startsWith('max-age=')) int.tryParse(directive.substring(8)) ?? 0,
+    ];
+    if (ages.isNotEmpty) {
+      final age = _lines(headers, HttpHeaders.ageHeader).map((a) => int.tryParse(a) ?? 0).fold(0, max);
+      final left = ages.reduce(min) - age;
       return Duration(seconds: left.clamp(0, const Duration(days: 365).inSeconds));
     }
-    final expires = headers.value(HttpHeaders.expiresHeader);
-    if (expires == null) return unstatedKeep;
-    // A date that can't be read (`0`, `-1`) means already expired.
-    final end = _date(expires);
-    if (end == null) return Duration.zero;
-    final left = end.difference(_date(headers.value(HttpHeaders.dateHeader)) ?? _now());
-    return left.isNegative ? Duration.zero : left;
+    final expires = _lines(headers, HttpHeaders.expiresHeader);
+    if (expires.isEmpty) return unstatedKeep;
+    final date = _lines(headers, HttpHeaders.dateHeader).map(_date).nonNulls.firstOrNull ?? _now();
+    var shortest = const Duration(days: 365);
+    for (final line in expires) {
+      // A date that can't be read (`0`, `-1`) means already expired.
+      final left = _date(line)?.difference(date) ?? Duration.zero;
+      if (left < shortest) shortest = left;
+    }
+    return shortest.isNegative ? Duration.zero : shortest;
   }
 }

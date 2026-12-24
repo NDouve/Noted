@@ -29,7 +29,7 @@ Future<TileReply> _replyTo(FakeResponse response) async {
   return request.reply;
 }
 
-Future<Duration> _keep(Map<String, String> headers) async =>
+Future<Duration> _keep(Map<String, Object> headers) async =>
     ((await _replyTo(FakeResponse(headers: headers, chunks: [
               [1],
             ])))
@@ -156,6 +156,65 @@ void main() {
     expect(await _keep({}), unstatedKeep);
   });
 
+  test('an Age sent twice is read, the older one counting', () async {
+    expect(
+      await _keep({'cache-control': 'max-age=600', 'age': ['100', '200']}),
+      const Duration(seconds: 400),
+    );
+  });
+
+  test('of max-age or Expires lines that differ, the shortest keeps', () async {
+    expect(await _keep({'cache-control': ['max-age=600', 'max-age=60']}), const Duration(seconds: 60));
+    final date = HttpDate.format(_now);
+    String after(int minutes) => HttpDate.format(_now.add(Duration(minutes: minutes)));
+    expect(
+      await _keep({'date': [date, date], 'expires': [after(9), after(3)]}),
+      const Duration(minutes: 3),
+    );
+    expect(await _keep({'expires': [after(9), '0']}), Duration.zero);
+  });
+
+  test('a Content-Type sent twice is an image if every line says so', () async {
+    Future<TileReply> reply(List<String> types) => _replyTo(FakeResponse(
+      headers: {'content-type': types},
+      chunks: [
+        [1],
+      ],
+    ));
+    expect(await reply(['image/jpeg', 'image/png']), isA<TileBytes>());
+    expect(await reply(['image/jpeg', 'text/html']), isA<TileMissing>());
+  });
+
+  test('a Content-Type that can\'t be parsed is not thrown on', () async {
+    final reply = await _replyTo(FakeResponse(
+      headers: {'content-type': 'image/jpeg; ="'},
+      chunks: [
+        [1],
+      ],
+    ));
+    expect(reply, isA<TileBytes>());
+  });
+
+  test('a body is let go when reading its headers throws', () async {
+    final response = FakeResponse(broken: true, chunks: [
+      [1],
+    ]);
+    expect(await _replyTo(response), isA<TileMissing>());
+    expect(response.cancelled, isTrue);
+  });
+
+  for (final status in [429, 503]) {
+    test('of two Retry-After lines on a $status the longest valid one counts', () async {
+      Future<Duration> wait(List<String> after) async =>
+          ((await _replyTo(FakeResponse(status: status, headers: {'retry-after': after}))) as TileBusy).wait;
+      expect(await wait(['12', '90']), const Duration(seconds: 90));
+      expect(await wait(['soon', '20']), const Duration(seconds: 20));
+      expect(await wait(['-4', '20']), const Duration(seconds: 20));
+      expect(await wait(['100000', '5']), maxRetryAfter);
+      expect(await wait(['soon', 'later']), defaultRetryAfter);
+    });
+  }
+
   testWidgets('a request ends after 15 seconds in all', (tester) async {
     final (:http, :request) = _ask();
     TileReply? reply;
@@ -277,22 +336,41 @@ class FakeHttpRequest implements HttpClientRequest {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// Headers as `dart:io` has them: a value is a line, or a list of lines for a
+/// header sent twice, which [value] throws on.
 class FakeHeaders implements HttpHeaders {
-  FakeHeaders(this.values);
+  FakeHeaders(this.values, {this.broken = false});
 
-  final Map<String, String> values;
+  final Map<String, Object> values;
+
+  /// Reading any line throws.
+  final bool broken;
 
   @override
   void set(String name, Object value, {bool preserveHeaderCase = false}) => values[name] = '$value';
 
   @override
-  String? value(String name) => values[name];
+  String? value(String name) {
+    final lines = this[name];
+    if (lines != null && lines.length > 1) throw HttpException('More than one value for header $name');
+    return lines?.first;
+  }
 
   @override
-  List<String>? operator [](String name) => values.containsKey(name) ? [values[name]!] : null;
+  List<String>? operator [](String name) {
+    if (broken) throw const HttpException('unreadable');
+    return switch (values[name]) {
+      null => null,
+      final List<String> lines => lines,
+      final line => ['$line'],
+    };
+  }
 
   @override
-  ContentType? get contentType => values['content-type'] == null ? null : ContentType.parse(values['content-type']!);
+  ContentType? get contentType {
+    final lines = this['content-type'];
+    return lines == null ? null : ContentType.parse(lines.first);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -302,11 +380,12 @@ class FakeHeaders implements HttpHeaders {
 class FakeResponse extends Stream<List<int>> implements HttpClientResponse {
   FakeResponse({
     this.status = 200,
-    Map<String, String> headers = const {},
+    Map<String, Object> headers = const {},
     this.chunks = const [],
     this.contentLength = -1,
     this.ends = true,
-  }) : headers = FakeHeaders({'content-type': 'image/jpeg', ...headers});
+    bool broken = false,
+  }) : headers = FakeHeaders({'content-type': 'image/jpeg', ...headers}, broken: broken);
 
   final int status;
   final List<List<int>> chunks;

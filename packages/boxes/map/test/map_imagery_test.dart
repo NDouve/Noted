@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:ui' as ui;
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -328,6 +330,90 @@ void main() {
     expect(view(180, 0).longitude, 180);
     expect(view(0, 90).latitude, closeTo(85.0511, 0.0001));
     expect(view(0, -90).latitude, closeTo(-85.0511, 0.0001));
+  });
+
+  testWidgets('from half a level out, nothing is built or asked for', (tester) async {
+    final page = _Page(tester)..size = const Size(800, 600);
+    for (final zoom in [-0.5, -11.0, -14.0]) {
+      page.zoom = zoom;
+      await page.show();
+      expect(find.byType(FlutterMap), findsNothing, reason: '$zoom');
+      expect(page.client.requests, isEmpty, reason: '$zoom');
+    }
+    page.zoom = -0.49;
+    await page.show();
+    expect(page.client.requests, hasLength(1));
+  });
+
+  // Tiles are smallest half a level above the one they are taken from: 181
+  // pixels, so at most 23 by 13 of them cross a 4K window.
+  for (final zoom in [-0.49, 0.0, 0.5, 1.5, 2.5, 4.5, 8.5, 12.49, 15.5, 16.0, 19.0, 30.0]) {
+    testWidgets('a 4K window at zoom $zoom asks for and builds a bounded number of tiles', (tester) async {
+      const window = Size(3840, 2160);
+      tester.view
+        ..physicalSize = window
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final page = _Page(tester)
+        ..size = window
+        ..zoom = zoom;
+      await page.show();
+      // Failed tiles are not asked for again, so this ends.
+      while (page.client.open.isNotEmpty && page.client.requests.length <= 299) {
+        for (final request in page.client.open) {
+          request.answer(const TileMissing());
+        }
+        await tester.pump();
+      }
+      final built = find.byType(RawImage).evaluate().length;
+      expect(built, inInclusiveRange(1, 299));
+      expect(page.client.requests.length, inInclusiveRange(1, 299));
+    });
+  }
+
+  for (final (name, answer) in <(String, TileReply)>[
+    ('arrives', TileBytes(tile(), keep: Duration.zero)),
+    ('fails', const TileMissing()),
+  ]) {
+    testWidgets('a tile shown in several copies of the world is asked for once when it $name', (tester) async {
+      final page = _Page(tester)
+        ..zoom = 0
+        ..size = const Size(600, 256);
+      await page.show();
+      page.client.requests.single.answer(answer);
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(page.client.requests, hasLength(1));
+      final drawn = tester.widgetList<RawImage>(find.byType(RawImage)).where((i) => i.image != null);
+      expect(drawn, hasLength(answer is TileBytes ? 3 : 0));
+    });
+  }
+
+  testWidgets('a tile\'s image is released when the tile leaves the layer', (tester) async {
+    final page = _Page(tester);
+    List<ui.Image> drawn() => [
+      for (final raw in tester.widgetList<RawImage>(find.byType(RawImage))) ?raw.image,
+    ];
+    Future<List<ui.Image>> answered() async {
+      await page.show();
+      page.client.answerAll();
+      await settle(tester);
+      final images = drawn();
+      expect(images, hasLength(4));
+      expect(images.where((i) => i.debugDisposed), isEmpty);
+      return images;
+    }
+
+    // Pruned as the view moves on, with the layer staying.
+    final first = await answered();
+    page.longitude = 90;
+    final second = await answered();
+    expect(first.map((i) => i.debugDisposed), everyElement(isTrue));
+    // Gone with the layer.
+    page.pan = const Offset(-300, 0);
+    await page.show();
+    expect(second.map((i) => i.debugDisposed), everyElement(isTrue));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('the layer takes no pointer and no focus', (tester) async {

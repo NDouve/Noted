@@ -20,8 +20,10 @@ import 'imagery_store.dart';
 /// Web Mercator ends here; a latitude beyond it has no place on the map.
 const double _mercatorLatitude = 85.05112877980659;
 
-/// Zooms and sizes beyond these have no use, and would have no end of tiles.
-const double _lowestZoom = -20;
+/// Zooms and sizes beyond these have no use. From [_noZoom] down, `TileLayer`
+/// draws nothing and still asks for a tile, and it builds every copy of the
+/// world across the view: seconds of a frozen UI a few levels further down.
+const double _noZoom = -0.5;
 const double _highestZoom = 30;
 const double _largestSide = 16384;
 
@@ -41,7 +43,7 @@ final class ImageryView {
     required Size size,
   }) {
     if (!longitude.isFinite || !latitude.isFinite || !zoom.isFinite) return null;
-    if (zoom < _lowestZoom || zoom > _highestZoom) return null;
+    if (zoom <= _noZoom || zoom > _highestZoom) return null;
     if (!(size.width > 0 && size.width <= _largestSide && size.height > 0 && size.height <= _largestSide)) {
       return null;
     }
@@ -145,6 +147,20 @@ final class _TileSource extends fm.TileProvider {
   ) => _TileImageProvider(session, TileAddress.at(coordinates.z, coordinates.y, coordinates.x), cancelLoading);
 }
 
+/// An image that notes every copy the stream gives its listeners.
+class _TileInfo extends ImageInfo {
+  _TileInfo(ui.Image image, this.taken) : super(image: image);
+
+  final List<ImageInfo> taken;
+
+  @override
+  ImageInfo clone() {
+    final copy = ImageInfo(image: image.clone(), scale: scale, debugLabel: debugLabel);
+    taken.add(copy);
+    return copy;
+  }
+}
+
 /// One tile as an image, kept out of Flutter's global image cache, which would
 /// keep it whatever the service said.
 final class _TileImageProvider extends ImageProvider<_TileImageProvider> {
@@ -157,6 +173,10 @@ final class _TileImageProvider extends ImageProvider<_TileImageProvider> {
   @override
   Future<_TileImageProvider> obtainKey(ImageConfiguration configuration) => SynchronousFuture(this);
 
+  // `flutter_map` loads a tile once for every copy of the world it shows in.
+  // The cache would give each load the same stream; without it, this does.
+  ImageStreamCompleter? _stream;
+
   // The default puts the stream into the cache.
   @override
   void resolveStreamForKey(
@@ -165,7 +185,7 @@ final class _TileImageProvider extends ImageProvider<_TileImageProvider> {
     _TileImageProvider key,
     ImageErrorListener handleError,
   ) {
-    if (stream.completer == null) stream.setCompleter(_load());
+    if (stream.completer == null) stream.setCompleter(_stream ??= _load());
   }
 
   ImageStreamCompleter _load() {
@@ -173,16 +193,27 @@ final class _TileImageProvider extends ImageProvider<_TileImageProvider> {
     var gone = false;
     final address = this.address;
     final wish = address == null ? null : session.want(address);
+    // `flutter_map` never disposes the image it takes from the stream, which
+    // would leave the pixels to the garbage collector.
+    final taken = <ImageInfo>[];
     cancelled.then((_) {
       gone = true;
       wish?.cancel();
+      // After a frame: the tile's widget may be built once more before it goes.
+      final binding = WidgetsBinding.instance;
+      binding.addPostFrameCallback((_) {
+        for (final image in taken) {
+          image.dispose();
+        }
+      });
+      binding.ensureVisualUpdate();
     });
     final decoded = wish == null
         ? Future<ImageInfo>.error(const TileUnavailable())
         : wish.bytes.then(_decode);
     // A tile that is gone gets no answer: its stream may be disposed.
     decoded.then(
-      (image) => gone ? image.dispose() : answer.complete(image),
+      (image) => gone ? image.dispose() : answer.complete(_TileInfo(image.image, taken)),
       onError: (Object _, StackTrace stack) {
         if (!gone) answer.completeError(const TileUnavailable(), stack);
       },
