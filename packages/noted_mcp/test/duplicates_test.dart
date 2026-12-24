@@ -494,16 +494,48 @@ void main() {
         expect(File(pagePath(child)).readAsStringSync(), before);
       });
 
-      test('its restricting header changes under the hold: the refused file is looked at again', () async {
-        File(pagePath(parent)).writeAsStringSync(twoIds('T'));
-        save(pagesDir(), aiPage(child, 'aiC', parent: second));
-        writeStore(data, [writerBox('aiC', child)], allowClosed('aiC'));
-        final before = File(pagePath(child)).readAsStringSync();
-        final out = await append(toolbox(beforeRecheck: (attempt) async {
-          if (attempt == 0) File(pagePath(parent)).writeAsStringSync(twoIds('T', firstField: aiOff));
-        }), 'aiC');
-        expect(out.isError, isTrue);
-        expect(File(pagePath(child)).readAsStringSync(), before);
+      // The same size and modified time, so only the bytes the load kept tell.
+      for (final changes in [true, false]) {
+        test('its restricting header ${changes ? 'changes' : 'stays'} under the hold: the refused file is looked at again', () async {
+          const aiOn = ',"boxTypes":{"$aiBoxTypeId":true }';
+          final file = File(pagePath(parent))..writeAsStringSync(twoIds('T', firstField: aiOn));
+          final time = DateTime.utc(2026, 1, 2, 3, 4, 6);
+          file.setLastModifiedSync(time);
+          save(pagesDir(), aiPage(child, 'aiC', parent: second));
+          writeStore(data, [writerBox('aiC', child)], allowClosed('aiC'));
+          final before = File(pagePath(child)).readAsStringSync();
+          final signature = await fileSignature(file.path);
+          final out = await append(toolbox(beforeRecheck: (attempt) async {
+            if (attempt > 0 || !changes) return;
+            file.writeAsStringSync(twoIds('T', firstField: aiOff));
+            file.setLastModifiedSync(time);
+            expect(await fileSignature(file.path), signature);
+          }), 'aiC');
+          expect(out.isError, changes);
+          expect(File(pagePath(child)).readAsStringSync() == before, changes);
+        });
+      }
+
+      test('it is parsed once in a scan, and so is a file that isn\'t a page', () async {
+        File(pagePath(parent)).writeAsStringSync(twoIds('T', firstField: aiOff));
+        File(pagePath(child)).writeAsStringSync('{"nodes":1}');
+        final bytes = {for (final id in [parent, child]) '$id.canvas': File(pagePath(id)).readAsBytesSync()};
+        for (final e in bytes.entries) {
+          resetPageParseCount();
+          final ids = fileIdsOf(e.key, e.value).ids;
+          expect(ids, e.key.startsWith(parent) ? {parent, second} : {child});
+          expect(pageParseCount, 1, reason: e.key);
+        }
+        resetPageParseCount();
+        final lib = await NotedLibrary.load(data, keepSources: true);
+        expect(lib.sources!.refused.values.single, {parent, second});
+        expect(pageParseCount, lib.sources!.files.keys.where((f) => f.endsWith('.canvas')).length);
+        final b = Binder.create(title: 'B', color: binderPalette.first);
+        resetPageParseCount();
+        NotedLibrary.fromFolders([
+          BinderFolder(b.id, 'f', FolderState.listed, {binderFileName: utf8.encode(b.write()), ...bytes}, granted: true),
+        ]);
+        expect(pageParseCount, 2);
       });
 
       // Discovery 2026-12-22, R-11: a parent that can't be read, in an Open binder.

@@ -529,16 +529,15 @@ final class NotedLibrary {
       if (!name.endsWith('.canvas')) continue;
       final path = '${folder.folderId}/$name';
       final bytes = e.value;
-      final parsed = bytes == null ? null : _readFound(path, bytes, found, refused);
-      carried[path] = fileIdsOf(path, bytes, parsedId: parsed);
+      carried[path] = bytes == null ? fileIdsOf(path, null) : _readFound(path, bytes, found, refused);
     }
     return _FolderScan(folder.state, found, carried, refused: refused);
   }
 
   // Reads the page file [path] into [found], or if it is refused for a field
   // that is there twice, its headers into [refused] by every id it may carry.
-  // Returns the id it parsed as.
-  static String? _readFound(
+  // Returns the ids it counts for, as [fileIdsOf] would, from this one parse.
+  static FileIds _readFound(
     String path,
     List<int> bytes,
     List<(NotedPage, String)> found,
@@ -548,17 +547,18 @@ final class NotedLibrary {
     try {
       final page = readPage(decodePageBytes(bytes));
       found.add((page, path));
-      return page.id;
+      return FileIds({page.id});
     } on DuplicatePageFieldException catch (ex) {
-      final ids = fileIdsOf(path, bytes).ids;
+      final ids = {..._unusableIds(path, bytes), ..._refusedIds(path, ex.headers)};
       kept?.refused[path] = ids;
       for (final id in ids) {
         (refused[id] ??= []).addAll(ex.headers);
       }
+      return FileIds(ids);
     } on Object {
-      // Doesn't parse: not given out, but it may be a copy (fileIdsOf).
+      // Doesn't parse: not given out, but it may be a copy.
+      return FileIds(_unusableIds(path, bytes));
     }
-    return null;
   }
 
   static List<LibraryPage> _withAccess(
@@ -877,11 +877,12 @@ final class NotedLibrary {
         }
         final bytes = await identity.readBytes(e.path);
         kept?.files[e.path] = bytes;
-        final parsed = bytes == null ? null : _readFound(e.path, bytes, found, refused, kept);
+        if (bytes != null) {
+          carried[e.path] = _readFound(e.path, bytes, found, refused, kept);
+          continue;
+        }
         // The lock file (or a link to it) is not a page file: it counts for nothing.
-        carried[e.path] = bytes == null && await identity.isLockFile(e.path)
-            ? const FileIds({})
-            : fileIdsOf(e.path, bytes, parsedId: parsed);
+        carried[e.path] = await identity.isLockFile(e.path) ? const FileIds({}) : fileIdsOf(e.path, null);
       }
     } on FileSystemException {
       kept?.listings[dir.path] = FolderListing(FolderState.failed);
@@ -925,27 +926,35 @@ final RegExp _idShape = RegExp(r'^[0-9a-f]{16}$');
 FileIds fileIdsOf(String path, List<int>? bytes, {String? parsedId}) {
   if (parsedId != null) return FileIds({parsedId});
   if (bytes != null) {
-    final scanned = scanHeaderId(utf8.decode(bytes, allowMalformed: true));
-    return FileIds({?scanned, ...nameIds(path), ..._refusedIds(path, bytes)});
+    var refused = const <String>{};
+    try {
+      readPage(decodePageBytes(bytes));
+    } on DuplicatePageFieldException catch (e) {
+      refused = _refusedIds(path, e.headers);
+    } on Object {
+      // Damaged another way.
+    }
+    return FileIds({..._unusableIds(path, bytes), ...refused});
   }
   final ids = nameIds(path);
   return FileIds(ids, unknown: ids.isEmpty);
 }
 
-// The ids [fileIdsOf] adds for a file refused for a field that is there twice.
-Set<String> _refusedIds(String path, List<int> bytes) {
-  try {
-    readPage(decodePageBytes(bytes));
-  } on DuplicatePageFieldException catch (e) {
-    final name = path.split(RegExp(r'[\\/]')).last;
-    return {
-      for (final h in e.headers) h.id,
-      if (name.endsWith('.canvas')) name.substring(0, name.length - '.canvas'.length),
-    };
-  } on Object {
-    // Damaged another way.
-  }
-  return const {};
+// The ids a file that reads but doesn't parse counts for: its header's and its
+// name's.
+Set<String> _unusableIds(String path, List<int> bytes) => {
+  ?scanHeaderId(utf8.decode(bytes, allowMalformed: true)),
+  ...nameIds(path),
+};
+
+// The ids [fileIdsOf] adds for a file refused for a field that is there twice,
+// with the [headers] it can be read with.
+Set<String> _refusedIds(String path, List<PageMeta> headers) {
+  final name = path.split(RegExp(r'[\\/]')).last;
+  return {
+    for (final h in headers) h.id,
+    if (name.endsWith('.canvas')) name.substring(0, name.length - '.canvas'.length),
+  };
 }
 
 /// The page ids the file name of [path] starts with: `<id>.canvas`, a sync
