@@ -1,0 +1,215 @@
+# Makes a test release of one commit, by hand only: the Windows installer and
+# zip, the macOS zip and the Android apk, with SHA-256 sums and notes, as a
+# DRAFT pre-release on GitHub. It never publishes; the maintainer does that on
+# the release's page, which also makes the tag.
+#
+# A dry run (the default) builds the same files and keeps them as an artifact.
+# Nothing is signed (docs/testing/signing.md).
+name: Test release
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The full id of a commit whose CI is green
+        required: true
+        type: string
+      dry_run:
+        description: Only build the files; make no release
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: test-release
+  cancel-in-progress: false
+
+env:
+  COMMIT: ${{ inputs.commit }}
+  DRY_RUN: ${{ inputs.dry_run }}
+
+jobs:
+  check:
+    name: Check the commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      flutter: ${{ steps.check.outputs.flutter }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+
+      - name: Test the check itself
+        run: bash .github/scripts/test/release_check_test.sh
+
+      - name: Version, main and CI
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: bash .github/scripts/release_check.sh >> "$GITHUB_OUTPUT"
+
+  # Built and tested by the installer's own workflow, so what ships is what was
+  # installed, upgraded and removed there.
+  windows:
+    name: Windows
+    needs: check
+    uses: ./.github/workflows/windows-installer.yml
+    with:
+      ref: ${{ inputs.commit }}
+
+  macos:
+    name: macOS
+    needs: check
+    # The Intel machines: GitHub often has no Apple Silicon one free. The app
+    # is built for both processors either way.
+    runs-on: macos-15-intel
+    timeout-minutes: 100
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ needs.check.outputs.flutter }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Build
+        working-directory: app
+        env:
+          NOTED_MS_CLIENT_ID: ${{ vars.NOTED_MS_CLIENT_ID }}
+        run: |
+          flutter build macos --release \
+            --dart-define=NOTED_MS_CLIENT_ID="$NOTED_MS_CLIENT_ID" \
+            --dart-define=NOTED_COMMIT="${COMMIT:0:8}"
+      - name: Zip and check it runs on both processors
+        working-directory: app/build/macos/Build/Products/Release
+        run: |
+          lipo Noted.app/Contents/MacOS/Noted -verify_arch x86_64 arm64
+          ditto -c -k --keepParent Noted.app "$GITHUB_WORKSPACE/Noted-macos-$VERSION.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: Noted-macos-*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    name: Android
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ needs.check.outputs.flutter }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Build
+        working-directory: app
+        env:
+          NOTED_MS_CLIENT_ID: ${{ vars.NOTED_MS_CLIENT_ID }}
+        run: |
+          flutter build apk --release \
+            --dart-define=NOTED_MS_CLIENT_ID="$NOTED_MS_CLIENT_ID" \
+            --dart-define=NOTED_COMMIT="${COMMIT:0:8}"
+          mv build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/Noted-android-$VERSION.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: Noted-android-*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  collect:
+    name: Sums and notes
+    needs: [check, windows, macos, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: Noted-windows-installer
+          path: files
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: files
+      # Exactly the four files, each named for this version.
+      - name: Check the files, write the sums and the notes
+        run: |
+          set -euo pipefail
+          want=("Noted-setup-$VERSION.exe" "Noted-windows-x64-$VERSION.zip" "Noted-macos-$VERSION.zip" "Noted-android-$VERSION.apk")
+          diff <(printf '%s\n' "${want[@]}" | sort) <(cd files && find . -type f -printf '%P\n' | sort)
+          (cd files && sha256sum "${want[@]}" > SHA256SUMS.txt)
+          sed -e "s/{VERSION}/$VERSION/g" -e "s/{COMMIT}/$COMMIT/g" docs/testing/release-notes.md > notes.md
+          { echo; echo '```'; cat files/SHA256SUMS.txt; echo '```'; } >> notes.md
+          if grep -nE '\{[A-Z]+\}' notes.md; then echo '::error::A placeholder is left in the notes.'; exit 1; fi
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Noted-test-release
+          path: |
+            files/*
+            notes.md
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    name: Draft pre-release
+    needs: [check, collect]
+    # The only job that can write, and never in a dry run.
+    if: ${{ !inputs.dry_run && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Noted-test-release
+          path: release
+      - name: Make the draft
+        run: |
+          set -euo pipefail
+          # This token sees drafts; the check job's didn't.
+          used=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if grep -qxF "$TAG" <<< "$used"; then
+            echo "::error title=Not released::There is a release or draft $TAG already."
+            exit 1
+          fi
+          (cd release/files && sha256sum -c SHA256SUMS.txt)
+          gh release create "$TAG" release/files/* \
+            --draft --prerelease --target "$COMMIT" \
+            --title "Noted $VERSION (test build)" --notes-file release/notes.md
