@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'dbf_reader.dart';
 import 'map_features.dart';
 import 'map_limits.dart';
+import 'map_text.dart';
 
 /// The parts of one shapefile, and its [name] without an extension. The `.prj`
 /// isn't here: whoever reads it gives [readShapefile] a projector.

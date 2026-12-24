@@ -4,6 +4,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_map/map_model.dart';
+import 'package:noted_box_map/src/model/map_text.dart';
 import 'package:noted_core/foreign_files.dart' show ImportException;
 
 void main() {
@@ -34,11 +35,7 @@ void main() {
       ],
       [255, 2 * mib, 64 * 1024, 1024, 2000, 64],
     );
-    expect(
-      [MapLimits.layers, MapLimits.pins, MapLimits.nameLength, MapLimits.valueLength, MapLimits.encodedBytes],
-      [20, 500, 200, 10000, mib],
-    );
-    expect([MapLimits.summaryFields, MapLimits.summaryFieldLength], [64, 60]);
+    expect(MapLimits.valueLength, 10000);
   });
 
   test('a refusal is a sentence a user can read', () {

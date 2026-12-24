@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'map_features.dart';
 import 'map_limits.dart';
+import 'map_text.dart';
 
 /// What a `Style` says; null is what it doesn't say.
 final class KmlStyle {

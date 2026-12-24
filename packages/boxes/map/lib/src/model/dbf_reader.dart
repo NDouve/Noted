@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'map_features.dart';
 import 'map_limits.dart';
+import 'map_text.dart';
 
 /// How a table's text is written.
 enum DbfText { utf8, windows1252, latin1 }
