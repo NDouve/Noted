@@ -104,6 +104,24 @@ void main() {
     expect(dots.length, inInclusiveRange(150, 260));
   });
 
+  test('a line\'s small parts stay as dots beside a large one', () {
+    final layer = MapPreparedLayer(
+      featuresOf([
+        (
+          kind: MapFeatureKind.line,
+          parts: [
+            [(-80.0, 40.0), (-75.0, 41.0)],
+            for (var i = 0; i < 2000; i++) [(-80 + i * 0.01, 42.0), (-80 + i * 0.01 + 0.001, 42.0)],
+          ],
+        ),
+      ]),
+    );
+    final parts = partsAt(layer.levelFor(4), 0);
+    expect(parts.first.length, greaterThan(1));
+    expect(parts.skip(1), everyElement(hasLength(1)));
+    expect(parts.length, inInclusiveRange(150, 260));
+  });
+
   test('a hole never reaches past its outline at any level', () {
     final random = math.Random(3);
     for (var round = 0; round < 40; round++) {

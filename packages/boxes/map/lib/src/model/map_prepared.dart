@@ -206,15 +206,21 @@ MapLevel _simplify(MapFeatures features, Float64List world, Float64List boxes, M
     } else if (first < end) {
       final small = math.max(boxes[4 * f + 2] - boxes[4 * f], boxes[4 * f + 3] - boxes[4 * f + 1]) < 2 * tolerance;
       // Which parts are large enough to have a shape.
-      final large = <int>[];
+      final large = <int>{};
       if (!small) {
         for (var p = first; p < end; p++) {
           if (_extent(world, from, p) >= 2 * tolerance) large.add(p);
         }
       }
-      if (large.isEmpty) {
-        var x = double.infinity, y = double.infinity;
-        for (var p = first; p < end; p++) {
+      // A line's small parts stay as dots, and so do all the parts of what has
+      // no large one; a small hole or island beside a large ring goes.
+      final keepsSmall = large.isEmpty || kind == MapFeatureKind.line;
+      var x = double.infinity, y = double.infinity;
+      for (var p = first; p < end; p++) {
+        if (large.contains(p)) {
+          _simplifyPart(world, from, p, tolerance, keep);
+          close();
+        } else if (keepsSmall) {
           final v = from.vertexAt(from.partStarts[p]);
           if ((world[2 * v] - x).abs() < tolerance && (world[2 * v + 1] - y).abs() < tolerance) continue;
           x = world[2 * v];
@@ -223,11 +229,6 @@ MapLevel _simplify(MapFeatures features, Float64List world, Float64List boxes, M
           close();
           // A small feature is one dot.
           if (small) break;
-        }
-      } else {
-        for (final p in large) {
-          _simplifyPart(world, from, p, tolerance, keep);
-          close();
         }
       }
     }
