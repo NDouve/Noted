@@ -150,6 +150,10 @@ final class EffectiveAiAccess {
 /// the result is the strictest of what it inherits and its own choice, so a
 /// looser own choice is ignored. The source is the level whose value ended
 /// up in force.
+///
+/// A chain that ends at a page that records a parent is not whole: that parent
+/// is missing, unreadable or looping. It starts from the app default (Guarded),
+/// in a binder too (0109).
 EffectiveAiAccess effectiveAiAccess(Iterable<PageMeta> chain, {Binder? binder}) =>
     _resolveAiAccess(chain.toList(), binder, firstIsSelf: true);
 
@@ -159,7 +163,7 @@ EffectiveAiAccess effectiveAiAccess(Iterable<PageMeta> chain, {Binder? binder}) 
 EffectiveAiAccess? inheritedAiAccess(Iterable<PageMeta> chain, {Binder? binder}) {
   final list = chain.toList();
   if (binder == null && list.isNotEmpty && list.length == 1 && list.first.parentId == null) return null;
-  return _resolveAiAccess(list.skip(1).toList(), binder, firstIsSelf: false);
+  return _resolveAiAccess(list.skip(1).toList(), binder, firstIsSelf: false, whole: _isWhole(list));
 }
 
 /// The own values a page (or binder) may choose, given what it inherits
@@ -170,11 +174,18 @@ List<AiAccess> allowedOwnAiAccess(AiAccess? inherited) => [
     if (inherited == null || a.strictness >= inherited.strictness) a,
 ];
 
+// Whether [chain] reaches the top: its last page records no parent. No chain
+// at all asks about the binder alone.
+bool _isWhole(List<PageMeta> chain) => chain.isEmpty || chain.last.parentId == null;
+
 EffectiveAiAccess _resolveAiAccess(
   List<PageMeta> chain,
   Binder? binder, {
   required bool firstIsSelf,
+  bool? whole,
 }) {
+  // Nothing is stricter than the default, so no page of the chain changes it.
+  if (!(whole ?? _isWhole(chain))) return const EffectiveAiAccess(defaultAiAccess, ConfigSource.appDefault);
   var value = defaultAiAccess;
   var source = ConfigSource.appDefault;
   final fromBinder = binder?.aiAccess;
@@ -185,9 +196,8 @@ EffectiveAiAccess _resolveAiAccess(
   for (var i = chain.length - 1; i >= 0; i--) {
     final own = chain[i].aiAccess;
     if (own == null) continue;
-    // Only a page that records no parent is the top: one whose recorded parent
-    // is missing or unreadable starts from the app default and can only tighten.
-    final isTop = binder == null && i == chain.length - 1 && chain[i].parentId == null;
+    // The top page of no binder may choose any value.
+    final isTop = binder == null && i == chain.length - 1;
     if (isTop || own.strictness > value.strictness) {
       value = own;
       source = i == 0 && firstIsSelf ? ConfigSource.own : ConfigSource.page(chain[i].id);

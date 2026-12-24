@@ -430,6 +430,108 @@ void main() {
         expect(lib.page(grandchild)!.access, AiAccess.guarded);
       });
 
+      // Run-diff 2026-12-23, R-1. The file of [parent] has two headers, one with
+      // the id [parent] and one with [second]; each header counts for both ids.
+      const second = 'a200000000000005';
+      String twoIds(String name, {String first = parent, String other = second, String firstField = '', String otherField = ''}) =>
+          '{"nodes":[],"edges":[],'
+          '"noted":{"format":1,"pageId":"$first","title":"P","order":0,"ai":"open"$firstField},'
+          '"noted":{"format":1,"pageId":"$other","title":"$name","order":0,"ai":"open"$otherField}}';
+      const aiOff = ',"boxTypes":{"$aiBoxTypeId":false}';
+
+      test('the restriction field in these tests is the one the core writes', () {
+        final p = page(parent, 'P');
+        expect(writePage(p.withMeta(p.meta.withBoxType(aiBoxTypeId, false))).replaceAll(RegExp(r'\s'), ''), contains(aiOff.substring(1)));
+      });
+
+      for (final (what, under, firstOff) in [
+        ('the first id, the second header restricts', parent, false),
+        ('the second id, the first header restricts', second, true),
+      ]) {
+        test('two headers with two ids, a child of $what: the type is off, a closed append is refused before the hold', () async {
+          File(pagePath(parent)).writeAsStringSync(twoIds('T', firstField: firstOff ? aiOff : '', otherField: firstOff ? '' : aiOff));
+          save(pagesDir(), aiPage(child, 'aiC', parent: under));
+          expect((await load()).page(child)!.disallowed, contains(aiBoxTypeId));
+          writeStore(data, [writerBox('aiC', child)], allowClosed('aiC'));
+          final before = File(pagePath(child)).readAsStringSync();
+          var holds = 0;
+          final out = await append(toolbox(beforeHold: (_) async => holds++), 'aiC');
+          expect(out.isError, isTrue);
+          expect(holds, 0);
+          expect(File(pagePath(child)).readAsStringSync(), before);
+        });
+      }
+
+      test('the file name\'s id gets the headers of another id: the type is off for a child', () async {
+        // The headers name other pages; only the name says [parent].
+        const third = 'a200000000000006';
+        File(pagePath(parent)).writeAsStringSync(twoIds('T', first: second, other: third, otherField: aiOff));
+        save(pagesDir(), aiPage(child, 'aiC', parent: parent));
+        final p = (await load()).page(child)!;
+        expect(p.disallowed, contains(aiBoxTypeId));
+        expect(p.access, AiAccess.guarded);
+      });
+
+      for (final under in [parent, second]) {
+        test('two headers with two ids, one Guarded: a child of $under is Guarded', () async {
+          File(pagePath(parent)).writeAsStringSync(twoIds('T', otherField: '').replaceFirst('"ai":"open"', '"ai":"guarded"'));
+          save(pagesDir(), aiPage(child, 'aiC', parent: under));
+          expect((await load()).page(child)!.access, AiAccess.guarded);
+          expect(await reads(child), isFalse);
+        });
+      }
+
+      // The id only the second header names becomes the parent's under the hold.
+      test('a file with two headers arrives under the hold, the second one naming the parent: the write is refused', () async {
+        const other = 'a200000000000007';
+        aiUnder(pagesDir(), twice: false, off: false);
+        writeStore(data, [writerBox('aiC', child)], allowClosed('aiC'));
+        final before = File(pagePath(child)).readAsStringSync();
+        final out = await append(toolbox(beforeRecheck: (attempt) async {
+          if (attempt == 0) File(pagePath(other)).writeAsStringSync(twoIds('T', first: other, other: parent, firstField: aiOff));
+        }), 'aiC');
+        expect(out.isError, isTrue);
+        expect(File(pagePath(child)).readAsStringSync(), before);
+      });
+
+      test('its restricting header changes under the hold: the refused file is looked at again', () async {
+        File(pagePath(parent)).writeAsStringSync(twoIds('T'));
+        save(pagesDir(), aiPage(child, 'aiC', parent: second));
+        writeStore(data, [writerBox('aiC', child)], allowClosed('aiC'));
+        final before = File(pagePath(child)).readAsStringSync();
+        final out = await append(toolbox(beforeRecheck: (attempt) async {
+          if (attempt == 0) File(pagePath(parent)).writeAsStringSync(twoIds('T', firstField: aiOff));
+        }), 'aiC');
+        expect(out.isError, isTrue);
+        expect(File(pagePath(child)).readAsStringSync(), before);
+      });
+
+      // Discovery 2026-12-22, R-11: a parent that can't be read, in an Open binder.
+      for (final (what, damage) in <(String, void Function(File))>[
+        ('missing', (f) => f.deleteSync()),
+        ('not a page', (f) => f.writeAsStringSync('not a page')),
+        ('not downloaded', (f) {
+          f.deleteSync();
+          File('${f.parent.path}/.$parent.canvas.icloud').writeAsStringSync('');
+        }),
+        ('looping', (f) => f.writeAsStringSync(writePage(page(parent, 'Parent', parent: grandchild, ai: 'open')))),
+      ]) {
+        test('a parent that is $what, in an Open binder: the pages under it are Guarded', () async {
+          final trips = '${root.path}/Trips';
+          save(trips, page(parent, 'Parent', ai: 'open'));
+          save(trips, page(child, 'Child', parent: parent, ai: 'open'));
+          save(trips, page(grandchild, 'Grandchild', parent: child, ai: 'open'));
+          expect((await load()).page(child)!.access, AiAccess.open);
+          damage(File(pagePath(parent, trips)));
+          final lib = await load();
+          for (final id in [child, grandchild]) {
+            expect(lib.page(id)!.access, AiAccess.guarded, reason: id);
+            expect(await reads(id), isFalse, reason: id);
+          }
+          expect(lib.page(Ids.binderPage)!.access, AiAccess.open, reason: 'a page at the top of the binder is as before');
+        });
+      }
+
       test('a parent unreadable for another reason is as before', () async {
         write(pagesDir(), '"nodes":[]');
         File(pagePath(parent)).writeAsStringSync('not a page');
@@ -1476,8 +1578,9 @@ void main() {
 
     // C in B2 (listed both ways, its binder and header Open), its parent P in
     // Trips (listed both ways): whatever tightens P tightens C in both of C's
-    // entries, so no tool serves it.
-    for (final row in ['damaged', 'guarded', 'control']) {
+    // entries, so no tool serves it. Nor when nothing does: in its own binder C's
+    // parent is missing (0109). The control has P in C's own binder.
+    for (final row in ['damaged', 'guarded', 'open', 'control']) {
       test('a child in a second shared folder, parent\'s binder $row: every tool agrees', () async {
         const p = 'f000000000000090';
         const c = 'f000000000000091';
@@ -1485,7 +1588,7 @@ void main() {
         final b2 = mk('B2');
         final b2Binder = Binder.create(title: 'B2', color: binderPalette.first).withAiAccess(AiAccess.open);
         File('${b2.path}/$binderFileName').writeAsStringSync(b2Binder.write());
-        save(trips, page(p, 'Parent in Trips', ai: 'open'));
+        save(row == 'control' ? b2.path : trips, page(p, 'Parent', ai: 'open'));
         save(
           b2.path,
           page(c, 'Child in B2', parent: p, ai: 'open', nodes: [box('qn', 'noted.note', simpleNote('quokka'), _small)]),
