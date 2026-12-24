@@ -6,6 +6,7 @@ import 'dart:math' as math;
 
 import 'map_camera.dart';
 import 'map_features.dart';
+import 'map_limits.dart' show MapReadMeter;
 import 'map_prepared.dart';
 import 'map_scene.dart';
 
@@ -13,41 +14,73 @@ import 'map_scene.dart';
 const double mapHitRadius = 8;
 const double mapTouchHitRadius = 16;
 
+/// The most features one click gives: what a user can go through by clicking.
+const int mapMostHits = 50;
+
 /// A feature under a point; [distance] is in logical pixels, 0 inside an area.
 typedef MapHit = ({String layer, int feature, MapFeatureKind kind, double distance});
 
-/// Every feature within [radius] of the point of the view, the one a click
-/// takes first: points before lines before areas, then the topmost layer, then
-/// the nearest, then the one drawn last. It measures the file's own geometry,
-/// whatever is drawn.
+/// The [most] first features within [radius] of the point of the view, the one a
+/// click takes first: points before lines before areas, then the topmost layer,
+/// then the nearest, then the one drawn last. It measures the file's own
+/// geometry, whatever is drawn. [meter] counts the features measured and the
+/// places compared to order them.
 List<MapHit> hitTestMap(
   List<MapSceneLayer> layers,
   MapCamera camera,
   double x,
   double y, {
   double radius = mapHitRadius,
+  int most = mapMostHits,
+  MapReadMeter? meter,
 }) {
-  if (camera.isEmpty || !x.isFinite || !y.isFinite || !(radius >= 0 && radius.isFinite)) return const [];
+  if (camera.isEmpty || !x.isFinite || !y.isFinite || !(radius >= 0 && radius.isFinite) || most <= 0) return const [];
   final scale = camera.scale;
   final px = camera.worldX(x), py = camera.worldY(y), reach = radius / scale;
-  final found = <({MapHit hit, int place})>[];
-  for (final (place, layer) in layers.indexed) {
-    final prepared = layer.prepared;
-    for (final f in prepared.index.query(px - reach, py - reach, px + reach, py + reach)) {
-      final kind = prepared.features.kindOf(f);
-      final distance = _distance(prepared, f, kind, px, py);
-      if (distance <= reach) {
-        found.add((hit: (layer: layer.id, feature: f, kind: kind, distance: distance * scale), place: place));
-      }
-    }
-  }
-  found.sort((a, b) {
+  final best = <({MapHit hit, int place})>[];
+
+  // Negative when [a] comes before [b].
+  int compare(({MapHit hit, int place}) a, ({MapHit hit, int place}) b) {
+    meter?.steps++;
     var order = a.hit.kind.index - b.hit.kind.index;
     if (order == 0) order = b.place - a.place;
     if (order == 0) order = a.hit.distance.compareTo(b.hit.distance);
     return order == 0 ? b.hit.feature - a.hit.feature : order;
-  });
-  return [for (final entry in found) entry.hit];
+  }
+
+  // The topmost layer and the last feature first: what comes later seldom gets
+  // in, and often needn't be measured.
+  for (var place = layers.length - 1; place >= 0; place--) {
+    final layer = layers[place], prepared = layer.prepared;
+    final found = prepared.index.query(px - reach, py - reach, px + reach, py + reach);
+    for (var i = found.length - 1; i >= 0; i--) {
+      final f = found[i], kind = prepared.features.kindOf(f);
+      if (best.length == most) {
+        final worst = best.last;
+        if (kind.index > worst.hit.kind.index) continue;
+        if (kind == worst.hit.kind && place < worst.place) continue;
+        // Nothing is nearer than inside.
+        if (kind == worst.hit.kind && place == worst.place && worst.hit.distance == 0) continue;
+      }
+      meter?.steps++;
+      final distance = _distance(prepared, f, kind, px, py);
+      if (!(distance <= reach)) continue;
+      final entry = (hit: (layer: layer.id, feature: f, kind: kind, distance: distance * scale), place: place);
+      if (best.length == most && compare(entry, best.last) > 0) continue;
+      var low = 0, high = best.length;
+      while (low < high) {
+        final middle = (low + high) >> 1;
+        if (compare(entry, best[middle]) < 0) {
+          high = middle;
+        } else {
+          low = middle + 1;
+        }
+      }
+      best.insert(low, entry);
+      if (best.length > most) best.removeLast();
+    }
+  }
+  return [for (final entry in best) entry.hit];
 }
 
 /// The distance in Web Mercator from the point to feature [f].

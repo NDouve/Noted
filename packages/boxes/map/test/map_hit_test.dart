@@ -79,6 +79,31 @@ void main() {
     expect(hitTestMap(layers, MapCamera(longitude: -77, latitude: 40, zoom: 15), 0, 0), isEmpty);
   });
 
+  test('many features at one place give the first ones, without sorting or measuring them all', () {
+    final areas = layerOf([
+      for (var i = 0; i < 200000; i++) polygon([square(-77.001, 39.999, 0.002)]),
+    ], id: 'areas');
+    final meter = MapReadMeter();
+    final found = hitTestMap([areas], camera, 400, 300, meter: meter);
+    expect(found.map((h) => h.feature), [for (var i = 0; i < mapMostHits; i++) 199999 - i]);
+    // Fifty measured and placed; the rest can't get in.
+    expect(meter.steps, lessThan(mapMostHits * 8));
+
+    final points = layerOf([for (var i = 0; i < 200000; i++) point(-77, 40)], id: 'points');
+    meter.steps = 0;
+    final both = hitTestMap([points, areas], camera, 400, 300, meter: meter);
+    expect(both.map((h) => h.layer).toSet(), {'points'});
+    expect(both.first.feature, 199999);
+    // Each point is measured once and compared once with the last kept.
+    expect(meter.steps, lessThan(200000 * 2 + mapMostHits * 8));
+  });
+
+  test('a nearer feature met last still comes first, and pushes the farthest out', () {
+    final layer = layerOf([point(-77, 40), for (var i = 0; i < 5; i++) point(-77 + (i + 1) * pixel, 40)]);
+    expect(hitTestMap([layer], camera, 400, 300, most: 3).map((h) => h.feature), [0, 1, 2]);
+    expect(hitTestMap([layer], camera, 400, 300, most: 0), isEmpty);
+  });
+
   test('a click in a layer at the cap tests few boxes', () {
     final layer = MapSceneLayer('a', MapPreparedLayer(parcels()));
     final near = MapCamera(longitude: -76.93, latitude: 40.05, zoom: 18, width: 800, height: 600);
