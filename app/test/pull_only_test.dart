@@ -1226,6 +1226,31 @@ void main() {
       expect(seen, isNotEmpty);
       expect(seen, everyElement(AiAccess.guarded));
     });
+
+    for (final back in ['its own file', 'another file of its folder']) {
+      test('open, its file gone, then back in $back: gone again once closed, it holds', () async {
+        final text = File(own).readAsStringSync();
+        final file = back == 'its own file' ? own : '${w.work.path}/other.canvas';
+        await nb.open(w.pB);
+        await w.engineDelete(nb, own);
+        await nb.checkFile(own);
+        expect(nb.aiAccessFor(w.pB2).value, AiAccess.guarded);
+        await w.engineWrite(nb, file, text);
+        await nb.checkFile(file);
+        expect(nb.aiAccessFor(w.pB2).value, AiAccess.open);
+        await w.engineDelete(nb, file);
+        await nb.checkFile(file);
+        expect(nb.aiAccessFor(w.pB2).value, AiAccess.guarded, reason: 'gone again while open');
+        await w.engineWrite(nb, file, text);
+        await nb.checkFile(file);
+        expect(nb.aiAccessFor(w.pB2).value, AiAccess.open);
+        expect(nb.registeredPathForTest(w.pB), isNotNull);
+        await nb.open(w.pB2);
+        await w.engineWrite(nb, file, 'not a page');
+        await nb.checkFile(file);
+        expect(nb.aiAccessFor(w.pB2).value, AiAccess.guarded, reason: 'closed, its file not a page');
+      });
+    }
   });
 }
 

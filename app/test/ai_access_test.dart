@@ -429,6 +429,75 @@ void main() {
         expect(nb.aiAccessFor(child).value, AiAccess.open);
       });
 
+      // Its file is the page's again: gone once more after the page is closed, it holds the child.
+      Future<void> goneAgainWhenClosed() async {
+        expect(nb.aiAccessFor(child).value, AiAccess.open);
+        expect(nb.registeredPathForTest(parent), endsWith('$parent.canvas'));
+        await nb.open(grandchild);
+        expect(nb.aiAccessFor(child).value, AiAccess.open);
+        file.deleteSync();
+        await nb.checkFile(file.path);
+        expectHeld(types: false);
+      }
+
+      for (final (what, back) in <(String, Future<void> Function())>[
+        ('and back', () async {
+          file.writeAsStringSync(text);
+          await nb.checkFile(file.path);
+        }),
+        ('then not a page, then back', () async {
+          file.writeAsStringSync('not a page');
+          await nb.checkFile(file.path);
+          expect(nb.current!.readOnly, isTrue);
+          file.writeAsStringSync(text);
+          await nb.checkFile(file.path);
+        }),
+        ('then back when a save looks at it', () async {
+          file.writeAsStringSync(text);
+          await nb.rename(parent, 'Again');
+          await nb.flush();
+        }),
+        ('then closed, back and opened before its event', () async {
+          await nb.open(grandchild);
+          file.writeAsStringSync(text);
+          await nb.open(parent);
+        }),
+        ('then back with a conflict copy, merged before its event', () async {
+          file.writeAsStringSync(text);
+          final copy = File('${file.parent.path}/$parent-conflict-0123abcd.canvas')..writeAsStringSync(text);
+          await nb.checkFile(copy.path);
+          await nb.checkFile(file.path);
+          expect(copy.existsSync(), isFalse, reason: 'merged');
+        }),
+      ]) {
+        test('open, its file gone, $what: gone again once closed, it holds', () async {
+          await nb.open(parent);
+          file.deleteSync();
+          await nb.checkFile(file.path);
+          expectHeld(types: false);
+          await back();
+          await goneAgainWhenClosed();
+        });
+      }
+
+      test('open, its file gone, then another file holds the page: held until its own is back', () async {
+        await nb.open(parent);
+        file.deleteSync();
+        await nb.checkFile(file.path);
+        watch();
+        final other = File('${file.parent.path}/other.canvas')..writeAsStringSync(text);
+        await nb.checkFile(other.path);
+        expectHeld(types: false);
+        await nb.open(grandchild);
+        other.deleteSync();
+        await nb.checkFile(other.path);
+        expectHeld(types: false);
+        expect(seen, everyElement(AiAccess.guarded));
+        file.writeAsStringSync(text);
+        await nb.checkFile(file.path);
+        expect(nb.aiAccessFor(child).value, AiAccess.open);
+      });
+
       test('open, its file gone, then another page is opened: still held', () async {
         await nb.open(parent);
         file.deleteSync();
@@ -523,44 +592,58 @@ void main() {
         });
       }
 
-      test('listed and unread, then rewritten by a rename: no moment sees Open', () async {
+      // The two ways a listed page holds its children: its file can't be read, or
+      // was gone while the page was open.
+      Future<void> unread() async {
         addTearDown(() => debugDatalessPaths = null);
         debugMarkDataless(file.path);
         await nb.checkFile(file.path);
-        expectHeld(types: false);
         debugUnmarkDataless(file.path);
-        file.writeAsStringSync(guarded());
-        watch();
-        final content = nb.onPageContent;
-        nb.onPageContent = (loc, page) {
-          if (page.id == parent) seen.add(nb.aiAccessFor(child).value);
-          content?.call(loc, page);
-        };
-        await nb.rename(parent, 'New name');
-        expect(nb.ownAiAccess(parent), AiAccess.guarded);
-        expect(seen, isNotEmpty);
-        expect(seen, everyElement(AiAccess.guarded));
-      });
+      }
 
-      test('listed and unread, then a conflict copy is merged into it: no moment sees Open', () async {
-        addTearDown(() => debugDatalessPaths = null);
-        debugMarkDataless(file.path);
+      Future<void> goneOpen() async {
+        await nb.open(parent);
+        file.deleteSync();
         await nb.checkFile(file.path);
-        expectHeld(types: false);
-        debugUnmarkDataless(file.path);
-        final copy = File('${file.parent.path}/$parent-conflict-0123abcd.canvas')..writeAsStringSync(guarded());
-        watch();
-        final content = nb.onPageContent;
-        nb.onPageContent = (loc, page) {
-          if (page.id == parent) seen.add(nb.aiAccessFor(child).value);
-          content?.call(loc, page);
-        };
-        await nb.checkFile(copy.path);
-        expect(copy.existsSync(), isFalse, reason: 'merged');
-        expect(nb.ownAiAccess(parent), AiAccess.guarded);
-        expect(seen, isNotEmpty);
-        expect(seen, everyElement(AiAccess.guarded));
-      });
+        await nb.open(grandchild);
+      }
+
+      for (final (start, hold) in [('unread', unread), ('gone while it was open', goneOpen)]) {
+        test('listed and $start, then rewritten by a rename: no moment sees Open', () async {
+          await hold();
+          expectHeld(types: false);
+          file.writeAsStringSync(guarded());
+          watch();
+          final content = nb.onPageContent;
+          nb.onPageContent = (loc, page) {
+            if (page.id == parent) seen.add(nb.aiAccessFor(child).value);
+            content?.call(loc, page);
+          };
+          await nb.rename(parent, 'New name');
+          expect(nb.ownAiAccess(parent), AiAccess.guarded);
+          expect(seen, isNotEmpty);
+          expect(seen, everyElement(AiAccess.guarded));
+        });
+
+        test('listed and $start, then a conflict copy is merged into it: no moment sees Open', () async {
+          await hold();
+          expectHeld(types: false);
+          if (!file.existsSync()) file.writeAsStringSync(text);
+          final copy = File('${file.parent.path}/$parent-conflict-0123abcd.canvas')..writeAsStringSync(guarded());
+          watch();
+          final content = nb.onPageContent;
+          nb.onPageContent = (loc, page) {
+            if (page.id == parent) seen.add(nb.aiAccessFor(child).value);
+            content?.call(loc, page);
+          };
+          await nb.checkFile(copy.path);
+          expect(copy.existsSync(), isFalse, reason: 'merged');
+          await nb.checkFile(file.path);
+          expect(nb.ownAiAccess(parent), AiAccess.guarded);
+          expect(seen, isNotEmpty);
+          expect(seen, everyElement(AiAccess.guarded));
+        });
+      }
 
       test('listed and unread, then moved with the page above it: still held', () async {
         final top = await nb.createPage(binderPath: binder);
@@ -597,6 +680,7 @@ void main() {
           grandchild = await nb.createPage(parentId: child);
           await nb.open(top);
           await nb.flush();
+          final topText = File('${extra.path}/$top.canvas').readAsStringSync();
           expect(nb.aiAccessFor(grandchild).value, AiAccess.open);
           final away = Directory('${root.path}/Elsewhere-away');
           await extra.rename(away.path);
@@ -611,6 +695,14 @@ void main() {
           expect(nb.current!.readOnly, there);
           expectHeld(types: false);
           expect(seen, everyElement(AiAccess.guarded));
+          final back = File('${extra.path}/$top.canvas')..writeAsStringSync(topText);
+          await nb.checkFile(back.path);
+          expect(nb.aiAccessFor(child).value, AiAccess.open);
+          expect(nb.registeredPathForTest(top), endsWith('$top.canvas'));
+          await nb.open(grandchild);
+          back.deleteSync();
+          await nb.checkFile(back.path);
+          expectHeld(types: false);
         });
       }
     });
