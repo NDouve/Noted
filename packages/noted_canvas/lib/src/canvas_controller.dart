@@ -918,7 +918,13 @@ class CanvasController extends ChangeNotifier {
   void commitMerged(NotedPage page) {
     if (_readOnly) return;
     _history.changedElsewhere(_page, page);
-    _noteTakenIn(_page, page);
+    // The boxes whose content this changed, or placed, may shrink at their next
+    // measurement; another box's permission still waits for its own.
+    for (final n in page.nodes) {
+      if (n is! BoxRecord) continue;
+      final was = _page.node(n.id);
+      if (was is! BoxRecord || was.rev != n.rev || was.data != n.data) _mayShrink.add(n.id);
+    }
     _page = _reflowed(page);
     onChanged?.call(_page);
     if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
