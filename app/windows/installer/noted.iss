@@ -159,6 +159,10 @@ var
   // The files this setup installs, and the folders it couldn't empty.
   NewFiles: TStringList;
   KeptFolders: String;
+  // A partly removed version that was set aside whole.
+  SetAside: String;
+  // Recover has changed something, so a refusal can't say nothing was.
+  Recovered: Boolean;
   // The shortcut and uninstall entry as they were before the move.
   HadShortcut, HadEntry: Boolean;
   EntryNames, EntryText: TArrayOfString;
@@ -228,7 +232,7 @@ end;
 // it writes <folder>\paused and waits for <folder>\go, two minutes at most.
 function HookIs(const Name: String): Boolean;
 begin
-  Result := (not IsUninstaller) and (ExpandConstant('{param:HOOK|}') = Name);
+  Result := ExpandConstant('{param:HOOK|}') = Name;
 end;
 
 procedure HookPause(const Name: String);
@@ -546,6 +550,9 @@ end;
 
 procedure TellKept;
 begin
+  if SetAside <> '' then
+    SuppressibleMsgBox('An earlier version of Noted was only partly removed. What was left of it is in ' + SetAside + '. If you need nothing from it, you can delete it.', mbInformation, MB_OK, IDOK);
+  SetAside := '';
   if KeptFolders <> '' then
     SuppressibleMsgBox('Some files in Noted''s old folder weren''t part of the new version and couldn''t be moved to it. They are in:' + KeptFolders, mbInformation, MB_OK, IDOK);
   KeptFolders := '';
@@ -572,10 +579,13 @@ end;
 // An earlier setup stopped midway when P exists. Returns why this setup can't
 // go on, or ''.
 function Recover: String;
+var
+  Kept: String;
 begin
   Result := '';
   if not Exists(PreviousDir) then
     Exit;
+  Recovered := True;
   if HasMarker(AppDir) then begin
     Note('an earlier setup stopped while cleaning up');
     CleanFolder(PreviousDir, False);
@@ -585,6 +595,14 @@ begin
     Note('an earlier setup stopped while installing');
     if not PutBack then
       Result := 'An earlier setup stopped midway, and the version you had couldn''t be put back. It is in ' + PreviousDir + '. Close the programs that use that folder and run this again.';
+  end else if not Exists(AppDir) then begin
+    // Stopped while cleaning up, and the complete version was then removed.
+    Note('a partly removed version is left');
+    Kept := FreeName('kept');
+    if MoveItem(PreviousDir, Kept, 10) then
+      SetAside := Kept
+    else
+      Result := 'Another program is using ' + PreviousDir + '. Close it and run this again.';
   end else
     Result := 'An earlier setup stopped midway, and neither folder holds a complete Noted:' + #13#10 + AppDir + #13#10 + PreviousDir + #13#10 + 'Move away what you want to keep, delete both folders and run this again. Nothing was changed.';
 end;
@@ -603,6 +621,14 @@ begin
     Result := GetPackedVersion(AppDir + '\noted.exe', Version);
 end;
 
+// The end of a refusal that comes after Recover.
+function NothingChanged: String;
+begin
+  Result := '';
+  if not Recovered then
+    Result := ' Nothing was changed.';
+end;
+
 function WhyNotVersion: String;
 var
   OldVersion, NewVersion: Int64;
@@ -616,7 +642,7 @@ begin
   if not WizardSilent then
     if SuppressibleMsgBox('The Noted you have is newer than this one. Replace it with the older one?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
       Exit;
-  Result := 'The Noted you have is newer than this one. Nothing was changed.';
+  Result := 'The Noted you have is newer than this one, so this one wasn''t installed.' + NothingChanged;
 end;
 
 procedure SaveShortcutAndEntry;
@@ -674,7 +700,7 @@ begin
   // Fails while anything in A is open.
   Moved := MoveItem(AppDir, PreviousDir, 10);
   if not Moved then
-    Result := 'Another program is using ' + AppDir + '. Close it and run this again. Nothing was changed.';
+    Result := 'Another program is using ' + AppDir + '. Close it and run this again.' + NothingChanged;
 end;
 
 // Puts the old version back after a failed install and says so.
@@ -741,7 +767,7 @@ var
 begin
   // Inno looks at SetupMutex only after this function.
   if CheckForMutexes('{#SetupMutexName}') then
-    Why := 'Noted''s setup is already running. Nothing was changed.'
+    Why := 'Noted is already being installed or removed. Wait until that ends and run this again. Nothing was changed.'
   else
     Why := WhyNotSetup;
   Result := Why = '';
@@ -888,7 +914,7 @@ var
   Why: String;
 begin
   if CheckForMutexes('{#SetupMutexName}') then
-    Why := 'Noted''s setup is running. Wait until it ends and run this again. Nothing was changed.'
+    Why := 'Noted is already being installed or removed. Wait until that ends and run this again. Nothing was changed.'
   else
     Why := WhyNotUninstall;
   Result := Why = '';
@@ -916,6 +942,9 @@ begin
       SuppressibleMsgBox(Text, mbError, MB_OK, IDOK);
       Abort;
     end;
+#ifdef TestHooks
+    HookPause('pause-uninstall');
+#endif
   end else if CurUninstallStep = usDone then begin
     Text := KeptText;
     if DirExists(AppDir) then

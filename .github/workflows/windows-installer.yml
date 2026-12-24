@@ -9,18 +9,24 @@ on:
       - app/windows/**
       - app/scripts/build-installer.ps1
       - app/scripts/package-windows.ps1
+      - app/scripts/mcp-install.ps1
+      - app/scripts/register-mcp.ps1
       - app/scripts/test/installer.runner.ps1
       - app/scripts/test/build-installer.smoke.ps1
       - app/pubspec.yaml
+      - LICENSE
       - .github/workflows/windows-installer.yml
   pull_request:
     paths:
       - app/windows/**
       - app/scripts/build-installer.ps1
       - app/scripts/package-windows.ps1
+      - app/scripts/mcp-install.ps1
+      - app/scripts/register-mcp.ps1
       - app/scripts/test/installer.runner.ps1
       - app/scripts/test/build-installer.smoke.ps1
       - app/pubspec.yaml
+      - LICENSE
       - .github/workflows/windows-installer.yml
   workflow_call:
     inputs:
