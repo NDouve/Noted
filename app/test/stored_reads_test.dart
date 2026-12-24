@@ -91,6 +91,7 @@ const Map<String, _Allowed> _allowed = {
 
   // A source the user or the OS picked (the OS downloads it first).
   'app/lib/src/attachment_platform.dart::pickAttachments::readAsBytes': (count: 1, reason: _picked),
+  'app/lib/src/attachment_platform.dart::offeredFile::readAsBytes': (count: 1, reason: _picked),
   'app/lib/src/attachment_platform.dart::readClipboardFiles::readAsBytes': (count: 1, reason: _picked),
   'app/lib/src/open_files.dart::openExistingFile::readAsString': (count: 1, reason: _picked),
 

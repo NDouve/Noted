@@ -27,15 +27,10 @@ final class MapData {
   factory MapData.read(Object? source) {
     if (source is! Map) throw const FormatException('A Map box holds an object.');
     final json = freezeJson(source)! as Map<String, Object?>;
-    void check(String key, bool Function(Object? value) fits) {
-      if (json.containsKey(key) && !fits(json[key])) throw FormatException('Not a map\'s "$key".');
-    }
-
-    check('title', (value) => value is String);
-    check('imagery', (value) => value is Map);
-    check('view', (value) => value is Map);
-    for (final list in MapList.values) {
-      check(list.name, (value) => value is List);
+    // Everything else only says how the map shows: what can't be read of it is
+    // read as absent, and stays until an edit sets it.
+    for (final MapList(name: key) in MapList.values) {
+      if (json.containsKey(key) && json[key] is! List) throw FormatException('Not a map\'s "$key".');
     }
     return MapData._read(json);
   }
@@ -91,7 +86,10 @@ final class MapData {
   /// Whether an entry has [id], one this version can't use too.
   bool hasId(String id) => _ids.contains(id);
 
-  String get title => json['title'] as String? ?? '';
+  String get title => switch (json['title']) {
+    final String title => title,
+    _ => '',
+  };
 
   /// Metric for units this version doesn't know.
   late final MapUnits units = MapUnits.tryParse(json['units']) ?? MapUnits.metric;
@@ -105,7 +103,10 @@ final class MapData {
     _ => null,
   };
 
-  Map<String, Object?> get _imagery => json['imagery'] as Map<String, Object?>? ?? const {};
+  Map<String, Object?> get _imagery => switch (json['imagery']) {
+    final Map<String, Object?> imagery => imagery,
+    _ => const {},
+  };
 
   /// Whether imagery is switched on in the data. That alone fetches nothing:
   /// see [isImageryKnown], and the device has its own say.

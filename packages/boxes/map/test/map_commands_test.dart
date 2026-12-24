@@ -73,6 +73,60 @@ void main() {
       );
     });
 
+    test('refuses what isn\'t the files of one layer', () {
+      final shp = {'shp': fileRef('s')}, zip = {'zip': fileRef('z', 'zip')}, kml = {'kml': fileRef('k', 'kml')};
+      Object? deep = 1;
+      for (var i = 0; i < 200; i++) {
+        deep = [deep];
+      }
+      const prj = MapLayerSystem.prj('x'), file = MapLayerSystem.file();
+      for (final (name, format, files, member, system) in [
+        ('a zip with a loose .prj', MapLayerFormat.shapefile, {...zip, 'prj': fileRef('p', 'prj')}, 'a', prj),
+        ('a zip without a member', MapLayerFormat.shapefile, zip, null, prj),
+        ('a zip with an empty member', MapLayerFormat.shapefile, zip, '', prj),
+        ('no files', MapLayerFormat.shapefile, <String, Map<String, Object?>>{}, null, prj),
+        ('no .shp', MapLayerFormat.shapefile, {'dbf': fileRef('d', 'dbf')}, null, prj),
+        ('a KML as a KMZ', MapLayerFormat.kmz, kml, null, file),
+        ('a KML with a .shp', MapLayerFormat.kml, {...kml, ...shp}, null, file),
+        ('a KML in a system of its own', MapLayerFormat.kml, kml, null, const MapLayerSystem.user('EPSG:4326', 'x')),
+        ('a shapefile without a system', MapLayerFormat.shapefile, shp, null, file),
+        ('a file without a hash', MapLayerFormat.kml, {'kml': <String, Object?>{'file': 'a.kml'}}, null, file),
+        ('a file kept nowhere', MapLayerFormat.kml, {'kml': <String, Object?>{'hash': 'a'}}, null, file),
+        ('no JSON', MapLayerFormat.shapefile, {'shp': {...fileRef('s'), 'at': DateTime(2000)}}, null, prj),
+        ('nested too deep', MapLayerFormat.shapefile, {'shp': {...fileRef('s'), 'at': deep}}, null, prj),
+      ]) {
+        final layer = NewMapLayer(
+          name: name,
+          format: format,
+          files: files,
+          member: member,
+          system: system,
+          summary: MapSummary(),
+        );
+        final refused = expectRefused(
+          some(),
+          MapRefusalReason.invalidFiles,
+          (c) => c.addLayers([newLayer('Good'), layer]),
+        );
+        expect(refused.message, 'Those files don\'t make a layer.');
+      }
+      expectRefused(
+        some(),
+        MapRefusalReason.unwritable,
+        (c) => c.addLayers([
+          NewMapLayer(
+            name: 'x',
+            format: MapLayerFormat.shapefile,
+            files: {
+              'shp': {...fileRef('s'), 'size': double.nan},
+            },
+            system: prj,
+            summary: MapSummary(),
+          ),
+        ]),
+      );
+    });
+
     test('puts a name from a file on one line and cuts it', () {
       final data = after(
         codec.create(),
@@ -299,7 +353,12 @@ void main() {
       expect(edit(zips()).storeFiles({'other': (file: 'x', data: null)}), isA<MapUnchanged>());
       expect(edit(codec.create()).storeFiles({'z': (file: 'x', data: null)}), isA<MapUnchanged>());
       expectRefused(zips(), MapRefusalReason.notFound, (c) => c.storeFiles(const {}, id: 'gone'));
-      expect(() => edit(zips()).storeFiles({'z': (file: null, data: null)}), throwsArgumentError);
+    });
+
+    test('nowhere is refused', () {
+      for (final place in <MapFilePlace>[(file: null, data: null), (file: '', data: null)]) {
+        expectRefused(zips(), MapRefusalReason.invalidFiles, (c) => c.storeFiles({'z': place}));
+      }
     });
   });
 
@@ -407,5 +466,10 @@ void main() {
     final (held, inverse) = change.undo!.applyTo(other);
     expect(held, same(other));
     expect(inverse.applyTo(other).$1, same(other));
+  });
+
+  test('a removed layer leaves the entries that need repair', () {
+    final data = mapOf(layers: [5, layer('a'), 6]);
+    expect(after(data, (c) => c.removeLayer('a')).json['layers'], [5, 6]);
   });
 }

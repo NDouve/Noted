@@ -29,10 +29,14 @@ enum MapNote {
   tracks,
   tours,
   regions,
+
+  /// Fields that hold bytes and not text.
+  binaryFields,
 }
 
-/// One note, with how often, and where a link goes (its host, never fetched).
-typedef MapNoteCount = ({MapNote note, int count, List<String> hosts});
+/// One note, with how often, and what it is about where that has a name: the
+/// hosts of links (never fetched), or fields.
+typedef MapNoteCount = ({MapNote note, int count, List<String> names});
 
 enum MapFieldType { text, number, date, yesNo }
 
@@ -53,7 +57,9 @@ abstract interface class MapFieldValues {
 /// Feature `f` has the parts `featureParts[f]` to `featureParts[f + 1]`; part
 /// `p` has the vertices `partStarts[p]` to `partStarts[p + 1]`; vertex `v` is
 /// `coordinates[2 * v]`, `coordinates[2 * v + 1]`. A point's part has one
-/// vertex. A polygon's part is a ring that ends where it starts.
+/// vertex. A polygon's part is a ring that ends where it starts. A file can give
+/// a line of one vertex and a ring of fewer than four: they have no length and
+/// no area.
 final class MapFeatures {
   const MapFeatures({
     required this.kinds,
@@ -88,6 +94,17 @@ final class MapFeatures {
 
   int get length => kinds.length;
   int get vertexCount => coordinates.length ~/ 2;
+
+  /// About the bytes this holds in memory.
+  int get heldBytes =>
+      kinds.lengthInBytes +
+      featureParts.lengthInBytes +
+      partStarts.lengthInBytes +
+      coordinates.lengthInBytes +
+      (styleOf?.lengthInBytes ?? 0) +
+      values.heldBytes +
+      (descriptions ?? const []).fold(0, (sum, text) => sum + 8 + (text == null ? 0 : 24 + 2 * text.length));
+
   MapFeatureKind kindOf(int feature) => MapFeatureKind.values[kinds[feature]];
 }
 
