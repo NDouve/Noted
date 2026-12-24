@@ -60,7 +60,9 @@ final class MapPreparedLayer {
       hasEmptyPart = hasEmptyPart || features.partStarts[p] == features.partStarts[p - 1];
     }
     // A vertex that is no number is in no level, and no part is empty.
-    final full = bad || hasEmptyPart ? _finiteOnly(features, world) : MapLevel(features.featureParts, features.partStarts, null);
+    final full = bad || hasEmptyPart
+        ? _finiteOnly(features, world)
+        : MapLevel(features.featureParts, features.partStarts, null);
 
     final count = features.length;
     final boxes = Float64List(4 * count);
