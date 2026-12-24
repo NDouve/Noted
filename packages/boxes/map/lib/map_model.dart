@@ -4,3 +4,10 @@
 
 /// The data side of the Map box: pure Dart, no Flutter.
 library;
+
+export 'src/model/map_crs.dart';
+export 'src/model/map_crs_list.dart';
+export 'src/model/map_features.dart';
+export 'src/model/map_geodesy.dart';
+export 'src/model/map_projector.dart' show MapProjection, MapProjectionMethod;
+export 'src/model/map_units.dart';
