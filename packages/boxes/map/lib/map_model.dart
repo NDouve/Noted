@@ -4,3 +4,10 @@
 
 /// The data side of the Map box: pure Dart, no Flutter.
 library;
+
+export 'src/model/dbf_reader.dart' show DbfHead;
+export 'src/model/kml_reader.dart';
+export 'src/model/map_features.dart';
+export 'src/model/map_files.dart';
+export 'src/model/map_limits.dart';
+export 'src/model/shapefile_reader.dart';
