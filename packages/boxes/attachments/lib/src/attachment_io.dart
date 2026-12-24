@@ -191,7 +191,7 @@ Future<AttachmentRef?> convertAttachment(
         overLimit.add(ref.name);
         return null;
       }
-      return ref.embedded(bytes);
+      return ref.embedded(bytes).withSize(bytes.length);
     case AttachmentStorage.folder:
       final bytes = ref.bytes;
       if (bytes == null) return null;
@@ -223,7 +223,7 @@ Future<AttachmentRef?> convertAttachment(
       if (v.state != AttachmentState.ok) {
         throw FileSystemException('"${ref.name}" was not stored in the page folder', s.fileName);
       }
-      return ref.inFolder(s.fileName);
+      return ref.inFolder(s.fileName).withSize(bytes.length);
   }
 }
 

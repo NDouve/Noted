@@ -137,6 +137,19 @@ final class AttachmentRef {
   /// The same file embedded as [data].
   AttachmentRef embedded(Uint8List data) => _moved(bytes: data);
 
+  /// This reference with [length], the real length of its bytes, as its size:
+  /// a move writes it over a stored size that says anything else.
+  AttachmentRef withSize(int length) => AttachmentRef(
+    name: name,
+    size: length,
+    hash: hash,
+    file: file,
+    bytes: bytes,
+    damagedData: damagedData,
+    asStored: {...asStored}..remove('size'),
+    extra: extra,
+  );
+
   // `file` and `data` are replaced, every other stored value stays.
   AttachmentRef _moved({String? file, Uint8List? bytes}) => AttachmentRef(
     name: name,

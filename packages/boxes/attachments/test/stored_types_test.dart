@@ -198,23 +198,52 @@ void main() {
     Future<(AttachmentConversion, BoxRecord, BoxRecord, FakeStore)> convert(
       WidgetTester t,
       BoxRecord box,
-      AttachmentStorage to,
-    ) async {
-      final store = PageFolderFakeStore()..folder['$hash.png'] = redPng;
+      AttachmentStorage to, {
+      bool fail = false,
+    }) async {
+      final store = PageFolderFakeStore()
+        ..folder['$hash.png'] = redPng
+        ..failPut = fail;
       final c = CanvasController(pageOf([box]), attachmentModules());
       final r = await t.runAsync(() => convertPageAttachments(c, store, to, failedDestinations: store.failedDestinations));
       return (r!, box, c.page.node('b')! as BoxRecord, store);
     }
 
     for (final MapEntry(:key, value: codec) in codecs.entries) {
-      testWidgets('to the folder of a $key box with embedded data and size 999.0 works', (t) async {
-        final box = recordOf(codec, stored(key, {...embedded, 'size': 999.0}));
-        final (r, _, after, store) = await convert(t, box, AttachmentStorage.folder);
-        expect((r.changed, r.failed), (1, 0));
-        final now = (after.data!.decode()! as Map)[key] as Map;
-        expect((now['file'], now['size']), ('$hash.png', 999.0));
-        expect(store.folder['$hash.png'], redPng);
-      });
+      for (final size in [999.0, redPng.length.toDouble(), 'abc', null]) {
+        testWidgets('to the folder of a $key box with size $size writes the real one, and a failed one keeps it', (t) async {
+          final box = recordOf(codec, stored(key, {...embedded, 'size': size}));
+          final (r, _, after, store) = await convert(t, box, AttachmentStorage.folder);
+          expect((r.changed, r.failed), (1, 0));
+          expect(jsonEncode((after.data!.decode()! as Map)[key]), jsonEncode(folder));
+          expect(store.folder['$hash.png'], redPng);
+          final (failed, before, same, _) = await convert(t, box, AttachmentStorage.folder, fail: true);
+          expect((failed.changed, failed.failed), (0, 1));
+          expect(same.toRaw().text, before.toRaw().text);
+        });
+      }
+
+      for (final size in [999.0, 'abc']) {
+        testWidgets('to the folder of a $key box with size $size: the box shows its file', (t) async {
+          final box = recordOf(codec, stored(key, {...embedded, 'size': size}));
+          final (_, _, after, store) = await convert(t, box, AttachmentStorage.folder);
+          await pumpPage(t, CanvasController(pageOf([after]), attachmentModules()), store);
+          await settleReal(t);
+          expect(find.byKey(const ValueKey('still-syncing')), findsNothing);
+          if (key == 'image') expect(find.byKey(const ValueKey('image-box-picture')), findsOneWidget);
+          final read = await readAttachment(AttachmentRef.fromJson((after.data!.decode()! as Map)[key])!, store);
+          expect(read.bytes, redPng);
+        });
+      }
+
+      for (final size in [redPng.length.toDouble(), 'abc', 1]) {
+        testWidgets('to embedded of a $key box with size $size writes the real one', (t) async {
+          final box = recordOf(codec, stored(key, {...folder, 'size': size}));
+          final (r, _, after, _) = await convert(t, box, AttachmentStorage.embedded);
+          expect(r.changed, 1);
+          expect(jsonEncode((after.data!.decode()! as Map)[key]), jsonEncode(embedded));
+        });
+      }
 
       for (final (to, ref) in [
         (AttachmentStorage.embedded, {...folder, 'data': chunks}),
