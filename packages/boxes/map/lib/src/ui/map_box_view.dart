@@ -216,7 +216,9 @@ class MapBoxViewState extends State<MapBoxView> {
       onAnnounce: _announce,
       isReadOnly: isReadOnly,
     )..addListener(_mapChanged);
-    _syncTaker(map);
+    // The canvas itself drops nothing on a box that can't be changed.
+    _taker = map.import;
+    canvas.addFileTaker(widget.box.boxId, _taker!);
     _afterFrame(() {
       if (!identical(map, _map)) return;
       module.active.enter(map);
@@ -227,23 +229,12 @@ class MapBoxViewState extends State<MapBoxView> {
   void _setReadOnly(ActiveMap map, bool value) {
     if (value == map.isReadOnly) return;
     map.isReadOnly = value;
-    _syncTaker(map);
     // A page's own switch has written the name already; nothing is written
     // while the tree is built.
     if (value) {
       _afterFrame(() {
         if (identical(map, _map)) map.commitText();
       });
-    }
-  }
-
-  // Files are dropped only on a map that takes them.
-  void _syncTaker(ActiveMap map) {
-    if (map.isReadOnly) {
-      if (_taker case final taker?) _canvas?.removeFileTaker(widget.box.boxId, taker);
-      _taker = null;
-    } else if (_taker == null) {
-      _canvas?.addFileTaker(widget.box.boxId, _taker = map.import);
     }
   }
 

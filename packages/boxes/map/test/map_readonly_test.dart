@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_map/map_model.dart';
 import 'package:noted_box_map/noted_box_map.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 
 import 'imagery_support.dart' show FakePermission, blockNetwork;
 import 'map_ui_support.dart';
@@ -213,6 +214,30 @@ void main() {
     w.c.readOnly = true;
     await t.pumpAndSettle();
     expect(find.byType(Dialog), findsNothing);
+  });
+
+  testWidgets('an import under way ends with a page that turns read-only', (t) async {
+    final w = await open(t);
+    final before = w.saved;
+    final bytes = trackKml();
+    w.c.fileTaker!([OfferedFile('far.kml', length: bytes.length, read: () async => bytes)]);
+    await t.pumpAndSettle();
+    expect(find.byType(Dialog), findsOneWidget);
+    w.c.readOnly = true;
+    await t.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    expect(w.saved, before);
+  });
+
+  testWidgets('a layer whose system the user chose has no button to change it', (t) async {
+    final folder = MapFolder();
+    final w = MapWorld(t, sparMap(folder), folder: folder, panel: true);
+    w.c.readOnly = true;
+    await w.pump();
+    await w.enter();
+    await w.tap(inTile('s', find.text('Spar')));
+    expect(find.text('From spar.shp'), findsOneWidget);
+    expect(find.text('Change coordinate system'), findsNothing);
   });
 
   testWidgets('entries that can\'t be saved are not offered for removal', (t) async {

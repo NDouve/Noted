@@ -137,10 +137,7 @@ final class ActiveMap extends ChangeNotifier {
   set isReadOnly(bool value) {
     if (value == _isReadOnly) return;
     _isReadOnly = value;
-    if (value) {
-      endImport();
-      _endRead();
-    }
+    if (value) endImport();
     _gone.value = value;
     _tell();
   }
