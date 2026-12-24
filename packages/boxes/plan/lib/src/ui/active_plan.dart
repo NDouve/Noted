@@ -1549,17 +1549,17 @@ final class ActivePlan extends ChangeNotifier {
       _ => '',
     },
     WallLength(:final id) => switch (data[id]) {
-      PlanWall(:final length) => data.labels.length(length),
+      PlanWall(:final length) => data.labels.editableLength(length),
       _ => '',
     },
     ItemNumber(:final id, :final number) => switch (numberOf(data[id], number)) {
-      final value? => number == PlanNumber.angle ? angleLabel(value) : placeLabel(value, data.labels),
+      final value? => number == PlanNumber.angle ? angleLabel(value) : editablePlace(value, data.labels),
       null => '',
     },
     ImageNumber(:final number) => switch ((data.image, number)) {
       (null, _) => '',
-      (final image?, PlanImageNumber.x) => placeLabel(image.at.x, data.labels),
-      (final image?, PlanImageNumber.y) => placeLabel(image.at.y, data.labels),
+      (final image?, PlanImageNumber.x) => editablePlace(image.at.x, data.labels),
+      (final image?, PlanImageNumber.y) => editablePlace(image.at.y, data.labels),
       (final image?, PlanImageNumber.angle) => angleLabel(image.angle),
       (final image?, PlanImageNumber.opacity) => opacityLabel(image.opacity),
     },

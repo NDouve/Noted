@@ -56,10 +56,11 @@ double? parseOpacity(String text) {
   return percent == null || !percent.isFinite ? null : percent / 100;
 }
 
-/// [meters] as a label that may be below 0.
-String placeLabel(double meters, PlanLabels labels) => meters < 0 && labels.length(-meters) != labels.length(0)
-    ? '-${labels.length(-meters)}'
-    : labels.length(meters.abs());
+/// [meters], which may be below 0, as a field shows it.
+String editablePlace(double meters, PlanLabels labels) {
+  final size = labels.editableLength(meters.abs());
+  return meters < 0 && size.contains(RegExp('[1-9]')) ? '-$size' : size;
+}
 
 /// Why a number with a comma wasn't taken: it may be a decimal or a thousands
 /// separator.

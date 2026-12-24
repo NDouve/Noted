@@ -63,12 +63,15 @@ class SettingsMenu extends StatelessWidget {
             final theme = themeCommands(settings);
             final toolbar = toolbarCommands(settings);
             final contextMenu = contextMenuCommands(settings);
+            final units = newBoxUnitsCommands(settings);
             if (theme[id] != null) {
               theme.invoke(id);
             } else if (contextMenu[id] != null) {
               contextMenu.invoke(id);
             } else if (toolbar[id] != null) {
               toolbar.invoke(id);
+            } else if (units[id] != null) {
+              units.invoke(id);
             } else if (nb != null) {
               _guard(context, () => folderSettingsCommands(nb).invoke(id));
             }
@@ -77,6 +80,7 @@ class SettingsMenu extends StatelessWidget {
             final theme = themeCommands(settings);
             final toolbar = toolbarCommands(settings);
             final contextMenu = contextMenuCommands(settings);
+            final units = newBoxUnitsCommands(settings);
             Widget check(Command c) => SizedBox(
               width: NotedMetrics.of(context).icon,
               child: (c.checked ?? false)
@@ -114,6 +118,14 @@ class SettingsMenu extends StatelessWidget {
                 label: 'Radial context menu',
                 leading: check(contextMenu[AppCommands.contextMenuId(ContextMenuStyle.radial)]!),
               ),
+              const NotedMenuHeading('Units for new plans'),
+              for (final s in UnitSystem.values)
+                NotedMenuItem<String>(
+                  key: ValueKey('new-box-units-${s.value}'),
+                  value: AppCommands.newBoxUnitsId(s),
+                  label: units[AppCommands.newBoxUnitsId(s)]!.label,
+                  leading: check(units[AppCommands.newBoxUnitsId(s)]!),
+                ),
               if (canPick) ...[
                 const NotedMenuHeading('Default page folder'),
                 NotedMenuItem<String>(

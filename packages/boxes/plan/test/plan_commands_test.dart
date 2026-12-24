@@ -62,9 +62,9 @@ void main() {
     test('a new one, at a step', () {
       final change = changed(
         planOf(),
-        edit(planOf()).addWall(const PlanPoint(-0.0, 0.1234564), const PlanPoint(4, 0.1234565)),
+        edit(planOf()).addWall(const PlanPoint(-0.0, 0.1234567894), const PlanPoint(4, 0.1234567895)),
       );
-      expect(jsonEncode(change.data['new1']!.json), '{"id":"new1","a":[0,0.123456],"b":[4,0.123457]}');
+      expect(jsonEncode(change.data['new1']!.json), '{"id":"new1","a":[0,0.123456789],"b":[4,0.12345679]}');
       expect(change.created, ['new1']);
     });
 
@@ -521,7 +521,8 @@ void main() {
     expect(after.labels.length(4), '4.00 m');
     expect(edit(after).acceptScale(), isA<PlanUnchanged>());
     after = changed(after, edit(after).setUnits(PlanUnits.imperial)).data;
-    after = changed(after, edit(after).setDisplay(decimals: 1)).data;
+    expect(after.labels.length(4), '13\' 1 1/2"');
+    after = changed(after, edit(after).setDisplay(decimals: 1, feetInches: false)).data;
     expect(after.labels.length(4), '13.1 ft');
     after = changed(after, edit(after).setDisplay(feetInches: true)).data;
     expect(after.labels.length(4), '13\' 1 1/2"');
@@ -530,6 +531,34 @@ void main() {
     for (final decimals in [-1, 5]) {
       expectRefused(data, PlanRefusalReason.invalidDecimals, (c) => c.setDisplay(decimals: decimals));
     }
+  });
+
+  test('imperial comes with feet and inches, in one step, and leaves the drawing to the byte', () {
+    final data = planOf(
+      walls: [wall('a', 0.1, 0.0841375, 4.123456789, 1 / 3), wall('b', 1e-7, 5, 99999.999999999, 5.5)],
+      openings: [door('d', 'a', 0.123456789, 0.9)],
+      symbols: [symbol('s', 'bed', 'furniture', 1.23456789, 2)],
+      pins: [pin('p', 0.000396875, 1)],
+      more: {
+        'display': {'decimals': 3, 'later': 1.0},
+      },
+    );
+    String drawing(PlanData data) =>
+        jsonEncode({...data.json}..removeWhere((key, _) => key == 'units' || key == 'display'));
+    final first = changed(data, edit(data).setUnits(PlanUnits.imperial));
+    expect(jsonEncode(first.data.json['display']), '{"decimals":3,"later":1.0,"feetInches":true}');
+    expect(encoded(first.undo!.applyTo(first.data).$1), encoded(data));
+    var now = first.data;
+    for (var i = 0; i < 20; i++) {
+      now = reread(changed(now, edit(now).setUnits(now.units == PlanUnits.metric ? PlanUnits.imperial : PlanUnits.metric)).data);
+      expect(drawing(now), drawing(data));
+    }
+    // Decimal feet stays a choice until imperial is chosen again.
+    now = changed(first.data, edit(first.data).setDisplay(feetInches: false)).data;
+    expect(edit(now).setUnits(PlanUnits.imperial), isA<PlanUnchanged>());
+    now = changed(now, edit(now).setUnits(PlanUnits.metric)).data;
+    expect(now.labels.feetInches, isFalse);
+    expect(changed(now, edit(now).setUnits(PlanUnits.imperial)).data.labels.feetInches, isTrue);
   });
 
   group('a scale', () {
@@ -744,7 +773,7 @@ void main() {
       );
     });
 
-    test('of ends stored a step apart, which become one', () {
+    test('of ends stored 0.000001 m apart, which become one', () {
       final data = planOf(walls: [wall('a', 0, 0, 1, 0), wall('b', 1.000001, 0, 1, 1)]);
       final after = changed(data, edit(data).setScale(origin, const PlanPoint(1, 0), 1000)).data;
       expect(wallOf(after, 'a').b, wallOf(after, 'b').a);

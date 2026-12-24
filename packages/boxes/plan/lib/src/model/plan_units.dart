@@ -4,6 +4,9 @@
 
 import 'dart:math' as math;
 
+import 'plan_geometry.dart';
+import 'plan_limits.dart';
+
 enum PlanUnits {
   metric,
   imperial;
@@ -74,7 +77,7 @@ final class PlanLabels {
 
   final int decimals;
 
-  /// Lengths in feet and inches, to the nearest 1/8 in, on an imperial plan.
+  /// Lengths in feet and inches, to the nearest 1/16 in, on an imperial plan.
   final bool feetInches;
 
   /// Without a scale a number has no unit.
@@ -83,29 +86,50 @@ final class PlanLabels {
   /// `4.00 m`, `13.12 ft`, `13' 1 1/2"`, or `4.00` without a scale.
   String length(double meters) {
     if (units == PlanUnits.metric) return _number(meters, 'm');
-    if (feetInches && scaled) return _feetInches(meters);
+    if (_isFeetInches) return _feetInches(meters, 16);
     return _number(meters / metersPerFoot, 'ft');
   }
+
+  /// [length] for a field, where it can be typed again, so a typed length never
+  /// shows as another: feet and inches to the nearest 1/64 in, and more than the
+  /// chosen decimals, up to [PlanLimits.decimals], until they say the length.
+  String editableLength(double meters) {
+    if (_isFeetInches) return _feetInches(meters, 64);
+    final (unit, name) = units == PlanUnits.metric ? (1.0, 'm') : (metersPerFoot, 'ft');
+    // A file can hold a length that is no finite number of feet.
+    if (!(meters / unit).isFinite) return length(meters);
+    var places = decimals;
+    // Rounded ends make a slanted wall a hair longer or shorter than it was
+    // typed: nearer than touching is the same length.
+    while (places < PlanLimits.decimals &&
+        !((double.parse(fixed(meters / unit, places)) * unit - meters).abs() <= touchDistance)) {
+      places++;
+    }
+    return _number(meters / unit, name, places);
+  }
+
+  bool get _isFeetInches => units == PlanUnits.imperial && feetInches && scaled;
 
   /// `12.00 m²`.
   String area(double squareMeters) => units == PlanUnits.metric
       ? _number(squareMeters, 'm²')
       : _number(squareMeters / (metersPerFoot * metersPerFoot), 'ft²');
 
-  String _number(double value, String unit) {
-    final number = fixed(value, decimals);
+  String _number(double value, String unit, [int? places]) {
+    final number = fixed(value, places ?? decimals);
     return scaled ? '$number $unit' : number;
   }
 
-  static String _feetInches(double meters) {
-    final count = _roundHalfUp(meters / metersPerInch * 8);
+  /// To the nearest of [parts] in an inch, in the fewest that say it.
+  static String _feetInches(double meters, int parts) {
+    final count = _roundHalfUp(meters / metersPerInch * parts);
     // A file can hold any length, and past this a double holds no inches.
     if (!(count.abs() < 1e15)) return '${fixed(meters / metersPerFoot, 0)}\'';
-    final eighths = count.toInt();
-    final feet = eighths ~/ 96, inches = eighths % 96 ~/ 8, rest = eighths % 8;
+    final whole = count ~/ parts, rest = (count % parts).toInt();
+    final feet = whole ~/ 12, inches = whole % 12;
     if (rest == 0) return '$feet\' $inches"';
-    final common = rest.gcd(8);
-    final fraction = '${rest ~/ common}/${8 ~/ common}';
+    final common = rest.gcd(parts);
+    final fraction = '${rest ~/ common}/${parts ~/ common}';
     return inches == 0 ? '$feet\' $fraction"' : '$feet\' $inches $fraction"';
   }
 }

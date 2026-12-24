@@ -548,8 +548,13 @@ final class PlanCommands {
     return _finish(_withKey('layers', changedJson(layers, {layer.name: next.isEmpty ? null : next})));
   });
 
-  PlanOutcome setUnits(PlanUnits units) =>
-      _edit(addsNothing: true, () => _finish(data.change(keys: {'units': units.name})));
+  /// Imperial comes with feet and inches; decimal feet is set after it.
+  PlanOutcome setUnits(PlanUnits units) => _edit(addsNothing: true, () {
+    final after = data.change(keys: {'units': units.name});
+    if (units != PlanUnits.imperial || data.units == units) return _finish(after);
+    final display = data.json['display'] as Map<String, Object?>? ?? const {};
+    return _finish(after.change(keys: {'display': freezeJson(changedJson(display, {'feetInches': true}))}));
+  });
 
   /// Null leaves one as it is.
   PlanOutcome setDisplay({int? decimals, bool? feetInches}) => _edit(addsNothing: true, () {
@@ -596,7 +601,7 @@ final class PlanCommands {
           PlanList.openings: _mapItems<PlanOpening>(PlanList.openings, (opening) {
             final (start, end) = intervals[opening.id] ?? (opening.offset * factor, opening.far * factor);
             final width = normalize(end) - normalize(start);
-            if (width < planStep / 2) throw const _Refusal(PlanRefusalReason.tinySegment);
+            if (width < _leastSize) throw const _Refusal(PlanRefusalReason.tinySegment);
             return {'offset': _numberJson(start), 'width': _sizeJson(width)};
           }),
           PlanList.rooms: _mapItems<PlanRoom>(PlanList.rooms, (room) => {'at': _pointJson(scaled(room.at))}),
@@ -733,8 +738,10 @@ final class PlanCommands {
     }
     return _finishImage(
       changedJson(image.json, {
-        if (opacity != null && normalize(opacity) != image.opacity)
-          'opacity': normalize(opacity) == PlanImage.newOpacity ? null : _numberJson(opacity),
+        if (opacity != null && normalizeNumber(opacity) != image.opacity)
+          'opacity': normalizeNumber(opacity) == PlanImage.newOpacity
+              ? null
+              : jsonNumber(normalizeNumber(opacity)),
         if (visible != null && visible != image.isVisible) 'visible': visible ? null : false,
         if (locked != null && locked != image.isLocked) 'locked': locked ? true : null,
       }),
@@ -990,9 +997,14 @@ final class PlanCommands {
 
   static num _sizeJson(double value) {
     if (!(value > 0) || !value.isFinite) throw const _Refusal(PlanRefusalReason.invalidLength);
-    final size = normalize(value);
-    return size > 0 ? jsonNumber(size) : throw const _Refusal(PlanRefusalReason.tinySegment);
+    return value >= _leastSize
+        ? jsonNumber(normalize(value))
+        : throw const _Refusal(PlanRefusalReason.tinySegment);
   }
+
+  /// The least width of an opening or side of a symbol, in meters. Less counts
+  /// as nothing, not as less of it.
+  static const double _leastSize = touchDistance / 2;
 
   static num _angleJson(double degrees) =>
       degrees.isFinite ? jsonNumber(normalizeAngle(degrees)) : throw const _Refusal(PlanRefusalReason.invalidAngle);

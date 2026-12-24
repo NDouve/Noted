@@ -91,7 +91,7 @@ PlanSnap snapPoint(
   };
 }
 
-/// Less than a step, more than the noise of a double.
+/// More than the noise of a double, and no more than a step of what is saved.
 const double _hair = 1e-9;
 
 /// The grid line nearest to [value], the one away from 0 when two are.
