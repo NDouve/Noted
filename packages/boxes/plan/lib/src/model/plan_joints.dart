@@ -59,10 +59,10 @@ PlanPoint _putBack(PlanPoint point, List<(PlanPoint, PlanPoint)> walls) {
       walls.map((wall) => from.distanceTo(nearestOn(from, wall.$1, wall.$2))).reduce(math.max);
   final rounded = target.normalized;
   var best = rounded, least = off(rounded);
-  // The nearest step can be off one of several walls where the next isn't.
+  // The nearest point can be off one of several walls where one beside it isn't.
   for (var dx = -2; dx <= 2 && least > joinDistance; dx++) {
     for (var dy = -2; dy <= 2; dy++) {
-      final near = PlanPoint(rounded.x + dx * planStep, rounded.y + dy * planStep).normalized;
+      final near = PlanPoint(rounded.x + dx * touchDistance, rounded.y + dy * touchDistance).normalized;
       if (off(near) >= least) continue;
       best = near;
       least = off(near);

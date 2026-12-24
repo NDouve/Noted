@@ -115,7 +115,7 @@ final class WallGraph {
     }
 
     // Each end looks for others in its own cell and the ones around it.
-    const cell = 4 * planStep;
+    const cell = 4 * touchDistance;
     final cells = <(double, double), List<int>>{};
     for (final (i, end) in ends.indexed) {
       final column = (end.x / cell).floorToDouble(), row = (end.y / cell).floorToDouble();
@@ -323,9 +323,9 @@ final class _FaceFinder {
     }
   }
 
-  /// Three walls through one point cross in three places a few steps apart
-  /// once their ends are rounded: those are one.
-  static const double _crossingWeld = 5 * planStep;
+  /// Three walls through one point can cross in three places a hair apart, as
+  /// their ends are rounded: those are one.
+  static const double _crossingWeld = 5 * touchDistance;
 
   final WallGraph graph;
   final List<PlanPoint> _nodes = [];
