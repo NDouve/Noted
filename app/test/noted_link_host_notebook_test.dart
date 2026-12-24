@@ -144,6 +144,14 @@ void main() {
     expect(problems, hasLength(2));
   });
 
+  test('a link in Focus view that fails with its page still there leaves the telling to the box', () async {
+    nb.failOpen = true;
+    expect(nb.current!.enterFocusView(_dup), isTrue);
+    expect(await host.open(const NotedLink(NotedLinkKind.page, _b)), NotedLinkResult.pageUnavailable);
+    expect(problems, isEmpty);
+    expect(nb.current!.focusViewId, _dup);
+  });
+
   test('a click is dropped when another page opened while the other pages were read', () async {
     final pending = host.open(const NotedLink(NotedLinkKind.box, _only));
     await nb.open(_b);

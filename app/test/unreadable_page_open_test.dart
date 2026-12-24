@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/notebook_link_host.dart';
 import 'package:noted/src/save_trouble.dart' show KeptNotice;
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_note/src/note_link.dart' show openLink;
@@ -283,6 +284,25 @@ void main() {
       await finish(t);
     });
   }
+
+  test('a link answers that the user stayed, for a page and for a box', () async {
+    await make();
+    addTearDown(remove);
+    nb.questioner = (q, title) async => false;
+    recovery().writeAsStringSync('in the way');
+    store.failWith = accessDenied();
+    nb.current!.insertBox(shellNote('b100000000000003', 'Edited'));
+    final reveals = ValueNotifier<BoxRevealRequest?>(null);
+    addTearDown(reveals.dispose);
+    final problems = <String>[];
+    final host = NotebookLinkHost(nb, reveals: reveals, onProblem: problems.add);
+    for (final link in const [NotedLink(NotedLinkKind.page, _bad), NotedLink(NotedLinkKind.box, _badBox)]) {
+      expect(await host.open(link), NotedLinkResult.cancelled, reason: link.href);
+    }
+    expect((nb.currentId, reveals.value), (_here, null));
+    expect(problems, isEmpty);
+    recovery().deleteSync();
+  });
 
   group('the page left can\'t be opened again either', () {
     Matcher told(String message) => throwsA(isA<NotebookException>().having((e) => e.message, 'message', message));
