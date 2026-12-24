@@ -12,9 +12,13 @@ import 'map_scene.dart';
 /// The most labels of one picture.
 const int mapMostLabels = 300;
 
-/// The most values that are decoded to place them: where most don't fit, the
-/// rest aren't tried.
+/// The most texts that are tried: where most don't fit, the rest aren't.
 const int mapLabelTries = 1500;
+
+/// The most empty values that are read on the way. They cost little, and are
+/// counted apart, so that features without a value don't take the labels from
+/// those with one.
+const int mapLabelEmptyTries = 20000;
 
 /// The most characters of a label.
 const int mapLabelLength = 40;
@@ -48,6 +52,7 @@ final class MapLabelJob {
   /// Whether a feature in view went without a label for want of room.
   bool get isLeftOut => _leftOut;
   bool _leftOut = false;
+  int _empty = 0;
 
   late final Iterator<int> _work;
   bool _done = false;
@@ -79,7 +84,7 @@ final class MapLabelJob {
       );
       final boxes = prepared.boxes, level = prepared.levelFor(camera.zoom), world = prepared.world;
       for (final f in found) {
-        if (placed.length >= mapMostLabels || decoded >= mapLabelTries) {
+        if (placed.length >= mapMostLabels || decoded - _empty >= mapLabelTries || _empty >= mapLabelEmptyTries) {
           _leftOut = true;
           return;
         }
@@ -114,7 +119,11 @@ final class MapLabelJob {
         }
         decoded++;
         final text = _oneLine(prepared.features.values.valueOf(f, field));
-        if (text.isEmpty) continue;
+        if (text.isEmpty) {
+          _empty++;
+          yield 4;
+          continue;
+        }
         final size = measure(text);
         // Measuring a text costs as much as drawing many vertices.
         yield _measureCost;

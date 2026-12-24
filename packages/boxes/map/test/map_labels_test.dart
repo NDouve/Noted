@@ -69,7 +69,28 @@ void main() {
     final job = placeAll(camera, [
       layerOf([for (var i = 0; i < 5000; i++) point(-77, 40)], labelField: 0, values: empty),
     ]);
-    expect(empty.read, mapLabelTries);
+    expect(empty.read, 5000);
+    expect(job.isLeftOut, isFalse);
+    final wide = Names((_) => 'x' * 30);
+    final crowded = placeAll(camera, [
+      // Each is over the one before, but not under its middle: all are measured.
+      layerOf(
+        [for (var i = 0; i < 5000; i++) point(-77 + (i == 0 ? 0 : 200 * pixel), 40)],
+        labelField: 0,
+        values: wide,
+      ),
+    ]);
+    expect(wide.read, mapLabelTries);
+    expect(crowded.isLeftOut, isTrue);
+  });
+
+  test('empty values use none of the tries, and are bounded on their own', () {
+    Names after(int empties) => Names((f) => f < empties ? '' : 'named');
+    final layer = [for (var i = 0; i < 30000; i++) point(-77, 40)];
+    expect(placeAll(camera, [layerOf(layer, labelField: 0, values: after(5000))]).placed.single.text, 'named');
+    final endless = after(30000);
+    final job = placeAll(camera, [layerOf(layer, labelField: 0, values: endless)]);
+    expect(endless.read, mapLabelEmptyTries);
     expect(job.isLeftOut, isTrue);
   });
 
