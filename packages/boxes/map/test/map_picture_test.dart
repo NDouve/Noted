@@ -307,6 +307,7 @@ void main() {
   ], id: id);
 
   testWidgets('a large selection is drawn in slices, and the one before is scaled meanwhile', (tester) async {
+    final alive = Alive();
     final selection = MapSelectionPicture(slice: 30000);
     addTearDown(selection.dispose);
     var told = 0;
@@ -333,6 +334,13 @@ void main() {
     expect(await finish(), greaterThan(2));
     expect(told, 1);
     expect(await edge(447) >> 8, 0xFFD43B);
+    // The slices are one image, so painting it replays none of them.
+    await tester.pump();
+    final recorder = ui.PictureRecorder(), before = (alive.images, alive.pictures);
+    expect(before, (1, 0));
+    paint(Canvas(recorder));
+    recorder.endRecording().dispose();
+    expect((alive.images, alive.pictures), before);
 
     // Zoomed: the drawing before, twice as large, until the new one is whole.
     view = view.zoomedTo(16, 400, 300);

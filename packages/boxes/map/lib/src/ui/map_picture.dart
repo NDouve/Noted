@@ -63,6 +63,7 @@ final class MapPicture extends ChangeNotifier {
   _Run? _run;
   _Run? _shown;
   MapCamera? _wanted;
+  double _ratio = 1;
   int? _callback;
   bool _isDisposed = false;
 
@@ -97,6 +98,7 @@ final class MapPicture extends ChangeNotifier {
       return;
     }
     _wanted = camera;
+    _ratio = pixelRatio;
     final _Content content = (
       layers: List.unmodifiable(layers),
       look: look,
@@ -162,25 +164,7 @@ final class MapPicture extends ChangeNotifier {
   }
 
   /// Paints the last whole picture where its map is in [camera]'s view.
-  void paint(Canvas canvas, MapCamera camera) {
-    final shown = _shown;
-    final image = shown?.image;
-    if (shown == null || image == null || camera.isEmpty) return;
-    final of = shown.camera;
-    if ((of.zoom - camera.zoom).abs() > _farZoom) return;
-    final at = camera.screenOfWorld(of.worldX(-shown.marginX), of.worldY(-shown.marginY));
-    final scale = camera.scale / of.scale / shown.ratio;
-    canvas
-      ..save()
-      ..clipRect(Offset.zero & Size(camera.width, camera.height))
-      ..drawImageRect(
-        image,
-        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
-        Rect.fromLTWH(at.x, at.y, image.width * scale, image.height * scale),
-        Paint()..filterQuality = FilterQuality.low,
-      )
-      ..restore();
-  }
+  void paint(Canvas canvas, MapCamera camera) => _shown?.paintAt(canvas, camera);
 
   @override
   void dispose() {
@@ -192,33 +176,21 @@ final class MapPicture extends ChangeNotifier {
   }
 }
 
-/// One picture as it is drawn.
-final class _Run {
-  _Run(this.camera, this.content) : marginX = camera.width * _marginShare, marginY = camera.height * _marginShare {
+/// An image of the view and a margin around it, drawn a slice at a time.
+abstract class _Raster {
+  _Raster(this.camera, double asked) : marginX = camera.width * _marginShare, marginY = camera.height * _marginShare {
     final width = camera.width + 2 * marginX, height = camera.height + 2 * marginY;
-    ratio = math.min(content.ratio, _mostPixels / math.max(width, height));
+    ratio = math.min(asked, _mostPixels / math.max(width, height));
     pixelWidth = math.max(1, (width * ratio).ceil());
     pixelHeight = math.max(1, (height * ratio).ceil());
-    draw = MapDrawJob(camera, content.layers, marginX: marginX, marginY: marginY);
-    labels = MapLabelJob(
-      camera,
-      content.layers,
-      (text) => measureMapLabel(text, content.look),
-      marginX: marginX,
-      marginY: marginY,
-    );
   }
 
   final MapCamera camera;
-  final _Content content;
   final double marginX;
   final double marginY;
   late final double ratio;
   late final int pixelWidth;
   late final int pixelHeight;
-  late final MapDrawJob draw;
-  late final MapLabelJob labels;
-  final MapCanvasSink sink = MapCanvasSink();
 
   /// What is drawn so far. Each slice is put on the one before, so a frame
   /// rasterizes the paths finished in its slice. A path holds about
@@ -229,7 +201,8 @@ final class _Run {
   /// rasterized whole in one frame.
   ui.Image? image;
 
-  bool step(int slice) {
+  /// Puts what [draw] paints, in the view's coordinates, on the image.
+  void compose(void Function(Canvas canvas) draw) {
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, pixelWidth.toDouble(), pixelHeight.toDouble()));
     final before = image;
@@ -237,24 +210,68 @@ final class _Run {
     canvas
       ..scale(ratio)
       ..translate(marginX, marginY);
-    sink.canvas = canvas;
-    var isDone = draw.step(slice, sink);
-    sink.flush();
-    if (isDone) {
-      isDone = labels.step(slice);
-      if (isDone) paintMapLabels(canvas, labels.placed, content.look);
-    }
-    sink.canvas = null;
+    draw(canvas);
     final picture = recorder.endRecording();
     image = picture.toImageSync(pixelWidth, pixelHeight);
     picture.dispose();
     before?.dispose();
-    return isDone;
+  }
+
+  /// Paints the image where its map is in [view]'s view.
+  void paintAt(Canvas canvas, MapCamera view) {
+    final image = this.image;
+    if (image == null || view.isEmpty || (camera.zoom - view.zoom).abs() > _farZoom) return;
+    final at = view.screenOfWorld(camera.worldX(-marginX), camera.worldY(-marginY));
+    final scale = view.scale / camera.scale / ratio;
+    canvas
+      ..save()
+      ..clipRect(Offset.zero & Size(view.width, view.height))
+      ..drawImageRect(
+        image,
+        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+        Rect.fromLTWH(at.x, at.y, image.width * scale, image.height * scale),
+        Paint()..filterQuality = FilterQuality.low,
+      )
+      ..restore();
   }
 
   void dispose() {
     image?.dispose();
     image = null;
+  }
+}
+
+/// One picture as it is drawn.
+final class _Run extends _Raster {
+  _Run(MapCamera camera, this.content) : super(camera, content.ratio) {
+    draw = MapDrawJob(camera, content.layers, marginX: marginX, marginY: marginY);
+    labels = MapLabelJob(
+      camera,
+      content.layers,
+      (text) => measureMapLabel(text, content.look),
+      marginX: marginX,
+      marginY: marginY,
+    );
+  }
+
+  final _Content content;
+  late final MapDrawJob draw;
+  late final MapLabelJob labels;
+  final MapCanvasSink sink = MapCanvasSink();
+
+  bool step(int slice) {
+    var isDone = false;
+    compose((canvas) {
+      sink.canvas = canvas;
+      isDone = draw.step(slice, sink);
+      sink.flush();
+      if (isDone) {
+        isDone = labels.step(slice);
+        if (isDone) paintMapLabels(canvas, labels.placed, content.look);
+      }
+      sink.canvas = null;
+    });
+    return isDone;
   }
 }
 
@@ -280,43 +297,37 @@ final class _Selected {
       look == this.look;
 }
 
-/// A selection as it is drawn, or drawn: the pictures of its slices.
-final class _Selecting {
-  _Selecting(this.camera, this.of, MapSceneLayer layer)
+/// A selection as it is drawn, or drawn.
+final class _Selecting extends _Raster {
+  _Selecting(MapCamera camera, this.of, MapSceneLayer layer, this.asked)
     : sink = MapCanvasSink(of.look),
-      job = MapDrawJob(
-        camera,
-        [layer],
-        marginX: camera.width * _marginShare,
-        marginY: camera.height * _marginShare,
-        only: of.feature,
-      );
+      super(camera, asked) {
+    job = MapDrawJob(camera, [layer], marginX: marginX, marginY: marginY, only: of.feature);
+  }
 
-  final MapCamera camera;
   final _Selected of;
+  final double asked;
   final MapCanvasSink sink;
 
   /// Null when all is drawn: it holds the layer.
   MapDrawJob? job;
-  final List<ui.Picture> pictures = [];
 
   bool step(int slice) {
-    final recorder = ui.PictureRecorder();
-    sink.canvas = Canvas(recorder);
-    final isDone = job!.step(slice, sink);
-    sink.flush();
-    sink.canvas = null;
-    pictures.add(recorder.endRecording());
+    var isDone = false;
+    compose((canvas) {
+      sink.canvas = canvas;
+      isDone = job!.step(slice, sink);
+      sink.flush();
+      sink.canvas = null;
+    });
     if (isDone) job = null;
     return isDone;
   }
 
+  @override
   void dispose() {
-    for (final picture in pictures) {
-      picture.dispose();
-    }
-    pictures.clear();
     job = null;
+    super.dispose();
   }
 }
 
@@ -346,7 +357,14 @@ final class MapSelectionPicture extends ChangeNotifier {
 
   /// Paints feature [feature] of [layer] as selected; without one, nothing, and
   /// what was drawn is dropped.
-  void paint(Canvas canvas, MapCamera camera, MapSceneLayer? layer, int feature, MapLook look) {
+  void paint(
+    Canvas canvas,
+    MapCamera camera,
+    MapSceneLayer? layer,
+    int feature,
+    MapLook look, {
+    double pixelRatio = 1,
+  }) {
     if (_isDisposed) return;
     if (layer == null || feature < 0 || camera.isEmpty) {
       clear();
@@ -364,22 +382,11 @@ final class MapSelectionPicture extends ChangeNotifier {
             _isFar(run.camera, camera)) {
       _cancel();
     }
-    if (_run == null && !(_shown != null && _covers(_shown!.camera, camera))) {
-      _run = _Selecting(camera, _Selected(layer, feature, look), layer);
+    if (_run == null && !(_shown != null && _shown!.asked == pixelRatio && _covers(_shown!.camera, camera))) {
+      _run = _Selecting(camera, _Selected(layer, feature, look), layer, pixelRatio);
       _step();
     }
-    final shown = _shown;
-    if (shown == null || (shown.camera.zoom - camera.zoom).abs() > _farZoom) return;
-    final at = camera.screenOfWorld(shown.camera.worldX(0), shown.camera.worldY(0));
-    canvas
-      ..save()
-      ..clipRect(Offset.zero & Size(camera.width, camera.height))
-      ..translate(at.x, at.y)
-      ..scale(camera.scale / shown.camera.scale);
-    for (final picture in shown.pictures) {
-      canvas.drawPicture(picture);
-    }
-    canvas.restore();
+    _shown?.paintAt(canvas, camera);
   }
 
   /// One slice; whether that finished the drawing.
@@ -445,7 +452,7 @@ final class MapPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     picture.paint(canvas, camera);
-    selection?.paint(canvas, camera, selected, feature, look);
+    selection?.paint(canvas, camera, selected, feature, look, pixelRatio: picture._ratio);
   }
 
   @override
