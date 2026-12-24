@@ -27,6 +27,7 @@ final class Stroke {
     this.size = 3,
     this.hasPressure = false,
     this.t0 = 0,
+    this.kept = const {},
   }) : assert(points.length % 4 == 0 && points.isNotEmpty);
 
   final String id;
@@ -48,6 +49,10 @@ final class Stroke {
   /// Four values per point: x, y (content coordinates, see [DrawingData]),
   /// pressure (0 to 1) and time (ms since [t0]).
   final Float64List points;
+
+  /// Stored values written back as they are: keys this version doesn't know,
+  /// and known ones whose value has a type it doesn't expect.
+  final Map<String, Object?> kept;
 
   int get length => points.length ~/ 4;
   double x(int i) => points[i * 4];
@@ -85,13 +90,18 @@ final class DrawingData {
     this.originY = 0,
     Iterable<Stroke> strokes = const [],
     Set<String> erased = const {},
+    Map<String, Object?> kept = const {},
   }) : strokes = List.unmodifiable(
          strokes.toList()..sort((a, b) {
            final c = a.t0.compareTo(b.t0);
            return c != 0 ? c : a.id.compareTo(b.id);
          }),
        ),
-       erased = Set.unmodifiable(erased);
+       erased = Set.unmodifiable(erased),
+       kept = Map.unmodifiable({
+         for (final e in kept.entries)
+           if (e.key != 'erased' || erased.isEmpty) e.key: e.value,
+       });
 
   final double originX;
   final double originY;
@@ -101,12 +111,21 @@ final class DrawingData {
   final List<Stroke> strokes;
   final Set<String> erased;
 
+  /// Stored values written back as they are, as in [Stroke.kept]. A stored
+  /// `erased` that isn't a list is here until a stroke is erased.
+  final Map<String, Object?> kept;
+
+  /// The stored `erased` that isn't a list, or null.
+  ({Object? json})? get storedErased => _valueAt(kept, 'erased');
+
   DrawingData copyWith({
     double? originX,
     double? originY,
     Iterable<Stroke>? strokes,
     Set<String>? erased,
+    Map<String, Object?>? kept,
   }) => DrawingData(
+    kept: kept ?? this.kept,
     originX: originX ?? this.originX,
     originY: originY ?? this.originY,
     strokes: strokes ?? this.strokes,
@@ -130,6 +149,35 @@ final class DrawingData {
     return (minX, minY, maxX, maxY);
   }
 }
+
+/// The value of [key] in [map], or null if the key is absent (a stored null is
+/// a value).
+({Object? json})? _valueAt(Map<String, Object?> map, String key) => map.containsKey(key) ? (json: map[key]) : null;
+
+bool _sameValue(({Object? json})? a, ({Object? json})? b) =>
+    a == null || b == null ? a == null && b == null : _jsonEquals(a.json, b.json);
+
+/// Whether two JSON values are equal in depth. The order of keys doesn't
+/// matter.
+bool _jsonEquals(Object? a, Object? b) {
+  if (a is Map && b is Map) {
+    return a.length == b.length && a.keys.every((k) => b.containsKey(k) && _jsonEquals(a[k], b[k]));
+  }
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_jsonEquals(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return a == b;
+}
+
+/// The entries of [json] that [known] doesn't name.
+Map<String, Object?> _unknown(Map<Object?, Object?> json, Set<String> known) => {
+  for (final MapEntry(:key, :value) in json.entries)
+    if (key is String && !known.contains(key)) key: value,
+};
 
 /// The data side of the drawing box (0016).
 final class DrawingCodec extends BoxCodec<DrawingData> {
@@ -168,6 +216,10 @@ final class DrawingCodec extends BoxCodec<DrawingData> {
       originY: (origin[1] as num).toDouble(),
       strokes: [for (final s in strokes) _decodeStroke(s)],
       erased: {if (erased is List) ...erased.cast<String>()},
+      kept: {
+        if (json.containsKey('erased') && erased is! List) 'erased': erased,
+        ..._unknown(json, const {'origin', 'strokes', 'erased'}),
+      },
     );
   }
 
@@ -177,50 +229,61 @@ final class DrawingCodec extends BoxCodec<DrawingData> {
     if (pts is! List || pts.isEmpty || pts.length % 4 != 0) {
       throw const FormatException('bad stroke points');
     }
+    final t0 = s['t0'] as num?;
     return Stroke(
       id: s['id'] as String,
       tool: s['tool'] as String? ?? 'pen',
       color: int.parse((s['color'] as String).substring(1), radix: 16),
       size: (s['size'] as num).toDouble(),
       hasPressure: s['pressure'] == true,
-      t0: (s['t0'] as num?)?.toInt() ?? 0,
+      t0: t0?.toInt() ?? 0,
       points: Float64List.fromList([
         for (final v in pts) (v as num).toDouble(),
       ]),
+      kept: {
+        if (s.containsKey('tool') && s['tool'] == null) 'tool': null,
+        if (s.containsKey('pressure') && s['pressure'] is! bool) 'pressure': s['pressure'],
+        if (s.containsKey('t0') && t0 != t0?.toInt()) 't0': t0,
+        if (s.containsKey('t0') && t0 == null) 't0': null,
+        ..._unknown(s, const {'id', 'tool', 'color', 'size', 'pressure', 't0', 'pts'}),
+      },
     );
   }
+
+  static Map<String, Object?> _encodeStroke(Stroke s) => {
+    'id': s.id,
+    'tool': s.tool,
+    'color': '#${s.color.toRadixString(16).padLeft(8, '0')}',
+    'size': _num(s.size),
+    'pressure': s.hasPressure,
+    't0': s.t0,
+    'pts': [
+      for (var i = 0; i < s.length; i++) ...[
+        _round(s.x(i), 10),
+        _round(s.y(i), 10),
+        _round(s.pressure(i), 100),
+        s.time(i).round(),
+      ],
+    ],
+    ...s.kept, // a known key keeps its place
+  };
 
   @override
   Object? encode(DrawingData data) => {
     'origin': [_num(data.originX), _num(data.originY)],
-    'strokes': [
-      for (final s in data.strokes)
-        {
-          'id': s.id,
-          'tool': s.tool,
-          'color': '#${s.color.toRadixString(16).padLeft(8, '0')}',
-          'size': _num(s.size),
-          'pressure': s.hasPressure,
-          't0': s.t0,
-          'pts': [
-            for (var i = 0; i < s.length; i++) ...[
-              _round(s.x(i), 10),
-              _round(s.y(i), 10),
-              _round(s.pressure(i), 100),
-              s.time(i).round(),
-            ],
-          ],
-        },
-    ],
+    'strokes': [for (final s in data.strokes) _encodeStroke(s)],
     if (data.erased.isNotEmpty) 'erased': (data.erased.toList()..sort()),
+    ...data.kept,
   };
 
   /// A drawing has no text.
   @override
   String snapshotText(DrawingData data) => '';
 
+  /// Not while it holds something this version doesn't know: an empty box is
+  /// removed without asking.
   @override
-  bool isEmpty(DrawingData data) => data.strokes.isEmpty;
+  bool isEmpty(DrawingData data) => data.strokes.isEmpty && data.kept.isEmpty;
 
   /// No handwriting recognition yet: the AI only learns there is a drawing.
   @override
@@ -230,6 +293,10 @@ final class DrawingCodec extends BoxCodec<DrawingData> {
   /// Content coordinates don't depend on [DrawingData.origin] (only the
   /// box's anchor does), so the strokes need no conversion; [mine]'s origin
   /// is kept, and [mergeFrame] fits it to the merged bounds.
+  ///
+  /// A stroke both sides have with other content, and every value written back
+  /// as it is stored ([DrawingData.kept]), is the side's that changed it. Both
+  /// changed it differently: a conflict.
   @override
   MergeResult<DrawingData> merge(
     DrawingData base,
@@ -237,12 +304,58 @@ final class DrawingCodec extends BoxCodec<DrawingData> {
     DrawingData theirs,
   ) {
     final erased = {...mine.erased, ...theirs.erased};
-    final byId = <String, Stroke>{
-      for (final s in theirs.strokes) s.id: s,
-      for (final s in mine.strokes) s.id: s,
-    }..removeWhere((id, _) => erased.contains(id));
-    return Merged(mine.copyWith(strokes: byId.values, erased: erased));
+    final baseById = {for (final s in base.strokes) s.id: s};
+    final byId = {for (final s in theirs.strokes) s.id: s};
+    for (final s in mine.strokes) {
+      final other = byId[s.id];
+      if (other != null && !erased.contains(s.id) && !_sameStroke(s, other)) {
+        final was = baseById[s.id];
+        if (was == null) return const Conflicted();
+        if (_sameStroke(s, was)) continue; // theirs changed it
+        if (!_sameStroke(other, was)) return const Conflicted();
+      }
+      byId[s.id] = s;
+    }
+    byId.removeWhere((id, _) => erased.contains(id));
+
+    final kept = <String, Object?>{};
+    for (final key in {...mine.kept.keys, ...theirs.kept.keys}) {
+      if (key == 'erased') continue;
+      final m = _valueAt(mine.kept, key), t = _valueAt(theirs.kept, key), b = _valueAt(base.kept, key);
+      final ({Object? json})? value;
+      if (_sameValue(m, t) || _sameValue(t, b)) {
+        value = m;
+      } else if (_sameValue(m, b)) {
+        value = t;
+      } else {
+        return const Conflicted();
+      }
+      if (value != null) kept[key] = value.json;
+    }
+
+    // Two lists of erased ids are a union. A stored `erased` that isn't a list
+    // can't be joined with anything.
+    if (mine.storedErased == null && theirs.storedErased == null) {
+      return Merged(mine.copyWith(strokes: byId.values, erased: erased, kept: kept));
+    }
+    final DrawingData from;
+    if (_sameErased(mine, theirs) || _sameErased(theirs, base)) {
+      from = mine;
+    } else if (_sameErased(mine, base)) {
+      from = theirs;
+    } else {
+      return const Conflicted();
+    }
+    if (from.storedErased case final stored?) kept['erased'] = stored.json;
+    return Merged(mine.copyWith(strokes: byId.values, erased: from.erased, kept: kept));
   }
+
+  static bool _sameStroke(Stroke a, Stroke b) => identical(a, b) || _jsonEquals(_encodeStroke(a), _encodeStroke(b));
+
+  static bool _sameErased(DrawingData a, DrawingData b) =>
+      _sameValue(a.storedErased, b.storedErased) &&
+      a.erased.length == b.erased.length &&
+      a.erased.containsAll(b.erased);
 
   /// Merges, per axis, the anchor (where content zero is on the page: position
   /// plus origin) and the frame (the box's edges in content coordinates). A
@@ -391,11 +504,15 @@ final class _Axis {
 /// and optionally a new origin. Removing records the ids as erased; adding
 /// clears them.
 final class StrokeEdit implements BoxEdit {
-  const StrokeEdit({this.add = const [], this.remove = const {}, this.origin});
+  const StrokeEdit({this.add = const [], this.remove = const {}, this.origin, this.storedErased});
 
   final List<Stroke> add;
   final Set<String> remove;
   final (double, double)? origin;
+
+  /// The stored `erased` that recording erased ids replaced
+  /// ([DrawingData.storedErased]), put back once no id is left.
+  final ({Object? json})? storedErased;
 
   @override
   (Object?, BoxEdit) apply(Object? data) {
@@ -414,8 +531,10 @@ final class StrokeEdit implements BoxEdit {
         ...add,
       ],
       erased: {...d.erased.difference(addIds), ...remove},
+      kept: {...d.kept, if (storedErased case final stored?) 'erased': stored.json},
     );
     final inverse = StrokeEdit(
+      storedErased: d.storedErased,
       add: removed,
       remove: addIds,
       origin: origin == null ? null : (d.originX, d.originY),
