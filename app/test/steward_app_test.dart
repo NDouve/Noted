@@ -592,6 +592,67 @@ void main() {
     expect((after.node(boxId)! as BoxRecord).snapshotText, 'one\ntwo', reason: 'appended once');
   });
 
+  // The merge of a conflict copy removes it on its own time: a steward's
+  // reading that listed it finds nothing there.
+  test('a steward write lands when a copy is removed between the listing of the pages and its read', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final page = nb.currentId!;
+    final copy = File('$binderPath/$page-conflict-0123abcd.canvas');
+    var removed = false;
+    nb.stewardJobQueuedHook = (_) async {
+      File('$binderPath/$page.canvas').copySync(copy.path);
+      NotebookSteward.filesListedHookForTest = (_) async {
+        if (removed) return;
+        removed = true;
+        copy.deleteSync();
+      };
+    };
+    addTearDown(() => NotebookSteward.filesListedHookForTest = null);
+    final made = await tool(code, 'create_box', {'page_id': page, 'content': 'one'});
+    expect(removed, isTrue, reason: 'the copy was listed, then gone');
+    expect(made.ok, isTrue, reason: made is AiLinkError ? made.message : '$made');
+  });
+
+  // Asks for a box while [nameOf] names the file each listing finds and the
+  // read after it misses: a new one for each listing, null for none.
+  Future<(AiLinkResponse, int)> createWhileGone(String? Function(String page, int listing) nameOf) async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final page = nb.currentId!;
+    final bytes = File('$binderPath/$page.canvas').readAsBytesSync();
+    var listings = 0;
+    void put() {
+      final name = nameOf(page, listings + 1);
+      if (name != null) File('$binderPath/$name').writeAsBytesSync(bytes);
+    }
+
+    nb.stewardJobQueuedHook = (_) async {
+      put();
+      NotebookSteward.filesListedHookForTest = (_) async {
+        listings++;
+        final name = nameOf(page, listings);
+        if (name != null) File('$binderPath/$name').deleteSync();
+        put();
+      };
+    };
+    addTearDown(() => NotebookSteward.filesListedHookForTest = null);
+    return (await tool(code, 'create_box', {'page_id': page, 'content': 'one'}), listings);
+  }
+
+  test('a copy gone at every listing: refused after the fourth', () async {
+    final (made, listings) = await createWhileGone((page, n) => '$page-conflict-0000000$n.canvas');
+    expect(made.ok, isFalse);
+    expect(listings, 4);
+  });
+
+  // It may be absent only for a moment, and hold the steward's box.
+  test("a page's own file gone between the listing and its read: refused, never listed without it", () async {
+    final (made, listings) = await createWhileGone((page, n) => n == 1 ? '$page.canvas' : null);
+    expect(made.ok, isFalse);
+    expect(listings, 1);
+  });
+
   test('reload equivalence: an edit through the open page and through the closed page give the same box', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);
