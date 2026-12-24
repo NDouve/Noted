@@ -23,6 +23,9 @@ const Map<String, PlanRefusalReason> disputedVectors = {
   'P-HIDDEN': PlanRefusalReason.layerHidden,
 };
 
+/// The step coordinates are saved to, and the noise of a double.
+const double _step = 1.0000001e-9;
+
 typedef Json = Map<String, Object?>;
 
 Json _file(String path) => jsonDecode(File('test/fixtures/$path').readAsStringSync()) as Json;
@@ -53,9 +56,9 @@ String _kebab(String name) => name.replaceAllMapped(RegExp('[A-Z]'), (match) => 
 void _expectWall(PlanWall wall, Object? expected, PlanLabels labels) {
   final json = expected! as Json;
   final a = _point(json['a']), b = _point(json['b']);
-  expectPoint(wall.a, a.x, a.y);
-  expectPoint(wall.b, b.x, b.y);
-  expect(wall.length, near(json['lengthM']! as num));
+  expectPoint(wall.a, a.x, a.y, _step);
+  expectPoint(wall.b, b.x, b.y, _step);
+  expect(wall.length, near(json['lengthM']! as num, 2 * _step));
   expect(labels.length(wall.length), json['label']);
 }
 
@@ -107,7 +110,7 @@ void _wallEnd(String id, Json input, Json expected) {
   if (disputedVectors[id] case final gives?) {
     expect((outcome as PlanRefused).reason, gives, reason: '$id is no longer disputed');
     final wall = expected['wall']! as Json, end = _point(wall['b']);
-    expectPoint(snap.point, end.x, end.y);
+    expectPoint(snap.point, end.x, end.y, _step);
     expect(data.labels.length(anchor.distanceTo(snap.point)), wall['label']);
     return;
   }

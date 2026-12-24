@@ -62,9 +62,9 @@ void main() {
     test('a new one, at a step', () {
       final change = changed(
         planOf(),
-        edit(planOf()).addWall(const PlanPoint(-0.0, 0.1234564), const PlanPoint(4, 0.1234565)),
+        edit(planOf()).addWall(const PlanPoint(-0.0, 0.1234567894), const PlanPoint(4, 0.1234567895)),
       );
-      expect(jsonEncode(change.data['new1']!.json), '{"id":"new1","a":[0,0.123456],"b":[4,0.123457]}');
+      expect(jsonEncode(change.data['new1']!.json), '{"id":"new1","a":[0,0.123456789],"b":[4,0.12345679]}');
       expect(change.created, ['new1']);
     });
 
@@ -744,7 +744,7 @@ void main() {
       );
     });
 
-    test('of ends stored a step apart, which become one', () {
+    test('of ends stored 0.000001 m apart, which become one', () {
       final data = planOf(walls: [wall('a', 0, 0, 1, 0), wall('b', 1.000001, 0, 1, 1)]);
       final after = changed(data, edit(data).setScale(origin, const PlanPoint(1, 0), 1000)).data;
       expect(wallOf(after, 'a').b, wallOf(after, 'b').a);

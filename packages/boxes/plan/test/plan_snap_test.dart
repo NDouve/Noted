@@ -64,8 +64,8 @@ void main() {
   });
 
   test('a snapped point is at a step and never -0', () {
-    final found = snap(planOf(), -0.0000001, 0.12345678, kinds: const {});
-    expect(found.point, const PlanPoint(0, 0.123457));
+    final found = snap(planOf(), -0.0000000001, 0.12345678949, kinds: const {});
+    expect(found.point, const PlanPoint(0, 0.123456789));
     expect(found.point.x.isNegative, isFalse);
   });
 
