@@ -124,7 +124,7 @@ void main() {
       expect(features.styles, [(line: 0xFF448822, width: 3.0, fill: 0x66448822)]);
       expect(features.styleOf, [0, 0, 0, -1]);
       final note = features.notes.single;
-      expect((note.note, note.count, note.hosts.single), (MapNote.networkLinks, 1, 'example.invalid'));
+      expect((note.note, note.count, note.names.single), (MapNote.networkLinks, 1, 'example.invalid'));
     });
   }
 

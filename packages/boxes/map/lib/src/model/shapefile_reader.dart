@@ -99,11 +99,13 @@ MapFeatures readShapefile(
     fields: table?.head.fields ?? const [],
     values: table ?? const _NoValues(),
     notes: [
-      if (size.zValues > 0) (note: MapNote.zValues, count: size.zValues, hosts: const []),
-      if (size.mValues > 0) (note: MapNote.mValues, count: size.mValues, hosts: const []),
-      if (shx == null) (note: MapNote.noIndex, count: 1, hosts: const []),
-      if (table == null) (note: MapNote.noFields, count: 1, hosts: const []),
-      if (deleted > 0) (note: MapNote.deletedRows, count: deleted, hosts: const []),
+      if (size.zValues > 0) (note: MapNote.zValues, count: size.zValues, names: const []),
+      if (size.mValues > 0) (note: MapNote.mValues, count: size.mValues, names: const []),
+      if (shx == null) (note: MapNote.noIndex, count: 1, names: const []),
+      if (table == null) (note: MapNote.noFields, count: 1, names: const []),
+      if (deleted > 0) (note: MapNote.deletedRows, count: deleted, names: const []),
+      if (table != null && table.head.leftOut.isNotEmpty)
+        (note: MapNote.binaryFields, count: table.head.leftOut.length, names: table.head.leftOut),
     ],
   );
 }

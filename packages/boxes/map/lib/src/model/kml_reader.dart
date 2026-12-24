@@ -626,7 +626,7 @@ final class _KmlReader implements XmlHandler {
       notes: [
         for (final note in MapNote.values)
           if (_notes[note] case final count?)
-            (note: note, count: count, hosts: note == MapNote.networkLinks ? _hosts.toList() : const []),
+            (note: note, count: count, names: note == MapNote.networkLinks ? _hosts.toList() : const []),
       ],
     );
   }

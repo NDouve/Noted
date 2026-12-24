@@ -73,7 +73,7 @@ void main() {
       'T.dbf',
       buildDbf([
         for (final (name, type, length) in [
-          ('A', 'C', 1), ('A', 'N', 1), ('', 'L', 1), ('D', 'D', 8), ('E', 'I', 4), ('F', '@', 8), ('G', 'I', 3), //
+          ('A', 'C', 1), ('A', 'N', 1), ('', 'L', 1), ('D', 'D', 8), ('E', 'I', 4), ('F', '@', 8), ('G', 'M', 10), //
         ])
           (name: name, type: type, length: length),
       ], []),
@@ -87,6 +87,114 @@ void main() {
       (name: 'F', type: MapFieldType.date),
       (name: 'G', type: MapFieldType.text),
     ]);
+  });
+
+  group('fields that hold bytes are left out by name', () {
+    // The columns between two that are read, each with bytes that aren't text.
+    void leftOut(List<(String, int)> types, {required int version}) {
+      final table = buildDbf(
+        [
+          (name: 'FIRST', type: 'C', length: 5),
+          for (final (type, length) in types) (name: 'X$type$length', type: type, length: length),
+          (name: 'LAST', type: 'N', length: 3),
+        ],
+        [
+          [
+            'one',
+            for (final (_, length) in types) [for (var i = 0; i < length; i++) 0x90 + i],
+            '7',
+          ],
+        ],
+        version: version,
+      );
+      final shapes = [pointShape(1, 2)];
+      final parts = partsOf(buildShp(1, shapes), shx: buildShx(1, shapes), dbf: table);
+      final features = readShapefile(parts, MapLimits.desktop, projector: null);
+      expect([for (final field in features.fields) field.name], ['FIRST', 'LAST']);
+      expect([features.values.valueOf(0, 0), features.values.valueOf(0, 1)], ['one', '7']);
+      final note = features.notes.single;
+      expect((note.note, note.count), (MapNote.binaryFields, types.length));
+      expect(note.names, [for (final (type, length) in types) 'X$type$length']);
+      expect(readShapefileHead(parts, MapLimits.desktop).fields, features.fields);
+    }
+
+    test('in each of FoxPro’s versions', () {
+      for (final version in [0x30, 0x31, 0x32]) {
+        leftOut([
+          ('B', 8), ('T', 8), ('Y', 8), ('M', 4), ('G', 4), ('P', 4), ('W', 4), ('Q', 9), ('V', 9), ('0', 1), ('Z', 2), //
+        ], version: version);
+      }
+    });
+
+    test('in dBASE tables', () {
+      leftOut([('B', 8), ('T', 8), ('Y', 8), ('M', 4), ('G', 4), ('+', 4), ('I', 2), ('O', 4), ('@', 4)], version: 3);
+    });
+
+    test('and so is FoxPro’s text that is marked as bytes', () {
+      final table = buildDbf([(name: 'A', type: 'C', length: 1)], [], version: 0x30);
+      expect(readDbf('T.dbf', table).head.leftOut, isEmpty);
+      expect(readDbf('T.dbf', changed(table, (d) => d.setUint8(50, 4))).head.leftOut, ['A']);
+    });
+  });
+
+  group('a code page that is read as far as it is ASCII', () {
+    test('by the language byte and by the .cpg', () {
+      for (final language in [0x01, 0x02, 0x26, 0xC8, 0xC9]) {
+        expect(valueOf('C', utf8.encode('Main St'), language: language), 'Main St', reason: '$language');
+      }
+      for (final cpg in ['437', 'CP850', 'IBM866', 'OEM 852', 'windows-1251', 'ISO-8859-2', '885915', '28597']) {
+        expect(valueOf('C', utf8.encode('Main St'), cpg: cpg), 'Main St', reason: cpg);
+      }
+    });
+
+    test('is refused by name for any other text', () {
+      final cases = <(String Function(), String)>[
+        (() => valueOf('C', [0x61, 0x82], language: 1), 'code page 437'),
+        (() => valueOf('N', [0x31, 0x82], language: 2), 'code page 850'),
+        (() => valueOf('C', [0x82], cpg: 'CP866'), 'code page 866'),
+        (() => valueOf('C', [0xFF], cpg: '28592'), 'ISO 8859-2'),
+      ];
+      for (final (read, page) in cases) {
+        expect(read, refuses(MapFileProblem.unsupported, 'T.dbf has text in $page that isn’t plain ASCII'));
+      }
+    });
+
+    test('is refused for a field’s name, from the header alone', () {
+      final table = buildDbf([(name: 'N\u0082', type: 'C', length: 1)], [], language: 1);
+      expect(() => readDbfHead('T.dbf', table, table.length), refuses(MapFileProblem.unsupported, 'code page 437'));
+    });
+
+    test('is read when the other bytes aren’t text that shows', () {
+      final table = buildDbf(
+        [(name: 'A', type: 'C', length: 3), (name: 'I', type: 'I', length: 4), (name: 'Y', type: 'Y', length: 8)],
+        [
+          [
+            [0x61, 0, 0x82],
+            [0xFE, 0xFF, 0xFF, 0xFF],
+            List.filled(8, 0x82),
+          ],
+          [
+            null,
+            [0x82],
+            List.filled(4, 0x82),
+            List.filled(8, 0x82),
+          ],
+        ],
+        language: 1,
+      );
+      final values = readDbf('T.dbf', table);
+      expect([values.valueOf(0, 0), values.valueOf(0, 1), values.valueOf(1, 0)], ['a', '-2', '']);
+    });
+
+    test('is looked through once', () {
+      final table = textTable(List.filled(1000, 'Main St'), language: 1);
+      final meter = MapReadMeter();
+      final values = readDbf('T.dbf', table, meter: meter);
+      expect(meter.steps, inInclusiveRange(1000 * 20, table.length + 1000));
+      final after = meter.steps;
+      values.valueOf(5, 0);
+      expect(meter.steps, after);
+    });
   });
 
   group('text', () {
@@ -107,10 +215,19 @@ void main() {
     });
 
     test('another encoding is refused by name', () {
-      expect(
-        () => valueOf('C', [1], language: 0x26),
-        refuses(MapFileProblem.unsupported, 'T.dbf has text in code page 866'),
-      );
+      // Not on the list of those that are read when they hold only ASCII.
+      for (final (language, name) in [(0x13, '932'), (0x4D, '936'), (0x04, 'Macintosh')]) {
+        expect(
+          () => valueOf('C', utf8.encode('a'), language: language),
+          refuses(MapFileProblem.unsupported, 'T.dbf has text in code page $name'),
+        );
+      }
+      for (final cpg in ['864', '932', 'ISO-8859-12', 'KOI8-R', 'UTF-16']) {
+        expect(
+          () => valueOf('C', utf8.encode('a'), cpg: cpg),
+          refuses(MapFileProblem.unsupported, 'T.cpg names the text encoding “$cpg”'),
+        );
+      }
       expect(() => valueOf('C', [1], language: 0xF0), refuses(MapFileProblem.unsupported, 'language code 240'));
       expect(
         () => valueOf('C', [1], cpg: 'Shift_JIS'),

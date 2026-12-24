@@ -22,7 +22,9 @@ final class DbfHead {
     required this.rowLength,
     required this.columns,
     required this.fields,
+    required this.leftOut,
     required this.text,
+    required this.asciiPage,
   });
 
   /// The most bytes a header has: 255 fields, the end mark and FoxPro's link to
@@ -35,10 +37,22 @@ final class DbfHead {
   final int length;
   final int rowLength;
 
+  /// The columns that are read, each the field at the same index.
   final List<DbfColumn> columns;
   final List<MapField> fields;
+
+  /// The names of the columns that hold bytes and not text.
+  final List<String> leftOut;
+
   final DbfText text;
+
+  /// The table's code page when it is one that is only read as far as it is
+  /// ASCII; null for one of [text].
+  final String? asciiPage;
 }
+
+/// How a table's text is read, and [DbfHead.asciiPage].
+typedef _Encoding = ({DbfText text, String? asciiPage});
 
 /// The number of rows the header in [bytes] states, checked against [length],
 /// the file's whole length.
@@ -71,9 +85,11 @@ DbfHead readDbfHead(String file, Uint8List bytes, int length, {String cpgFile = 
   final data = ByteData.sublistView(bytes);
   final head = data.getUint16(8, Endian.little);
   final rowLength = data.getUint16(10, Endian.little);
-  final text = _cpgText(cpgFile, cpg) ?? _languageText(file, bytes[29]);
+  final (:text, :asciiPage) = _cpgEncoding(cpgFile, cpg) ?? _languageEncoding(file, bytes[29]);
+  final foxPro = bytes[0] & 0xF0 == 0x30;
   final columns = <DbfColumn>[];
   final fields = <MapField>[];
+  final leftOut = <String>[];
   final names = FieldNames();
   var at = 32;
   var offset = 1;
@@ -83,15 +99,22 @@ DbfHead readDbfHead(String file, Uint8List bytes, int length, {String cpgFile = 
     if (at + 32 > head || at + 32 > bytes.length) {
       throw MapFileException.damaged(file, 'has a list of fields without an end.');
     }
-    if (columns.length == MapLimits.fields) throw MapFileException.tooManyFields(file);
+    final position = fields.length + leftOut.length;
+    if (position == MapLimits.fields) throw MapFileException.tooManyFields(file);
     final type = bytes[at + 11];
     final fieldLength = bytes[at + 16];
     if (offset + fieldLength > rowLength) {
       throw MapFileException.damaged(file, 'has fields that are longer than its rows.');
     }
-    columns.add((offset: offset, length: fieldLength, type: type));
-    final name = _decode(text, Uint8List.sublistView(bytes, at, at + 11));
-    fields.add((name: names.unique(name, fields.length), type: _typeOf(type, fieldLength)));
+    final rawName = Uint8List.sublistView(bytes, at, at + 11);
+    if (asciiPage != null && !_isAscii(rawName)) throw _notAscii(file, asciiPage);
+    final name = names.unique(_decode(text, rawName), position);
+    if (_isBinary(type, fieldLength, foxPro: foxPro, flags: bytes[at + 18])) {
+      leftOut.add(name);
+    } else {
+      columns.add((offset: offset, length: fieldLength, type: type));
+      fields.add((name: name, type: _typeOf(type)));
+    }
     offset += fieldLength;
     at += 32;
   }
@@ -100,10 +123,19 @@ DbfHead readDbfHead(String file, Uint8List bytes, int length, {String cpgFile = 
   final rest = head - at - 1;
   if (!(rest == 0 ||
       (rest == 1 && at + 1 < bytes.length && bytes[at + 1] == 0) ||
-      (rest == 263 && bytes[0] & 0xF0 == 0x30))) {
+      (rest == 263 && foxPro))) {
     throw MapFileException.damaged(file, 'has a header that can’t be right.');
   }
-  return DbfHead(rows: rows, length: head, rowLength: rowLength, columns: columns, fields: fields, text: text);
+  return DbfHead(
+    rows: rows,
+    length: head,
+    rowLength: rowLength,
+    columns: columns,
+    fields: fields,
+    leftOut: leftOut,
+    text: text,
+    asciiPage: asciiPage,
+  );
 }
 
 /// Reads a whole table: its header, and that each row is one.
@@ -125,6 +157,7 @@ DbfValues readDbf(String file, Uint8List bytes, {String cpgFile = '', Uint8List?
     }
   }
   meter?.steps += head.rows;
+  if (head.asciiPage case final page?) _checkAscii(file, bytes, head, page, meter);
   // A part of a zip is a view of the whole zip, which would be held with it.
   final own = bytes.lengthInBytes == bytes.buffer.lengthInBytes ? bytes : Uint8List.fromList(bytes);
   return DbfValues._(head, own, deleted);
@@ -132,6 +165,38 @@ DbfValues readDbf(String file, Uint8List bytes, {String cpgFile = '', Uint8List?
 
 const int _live = 0x20;
 const int _deleted = 0x2A;
+
+/// Refuses a table of [page] with text that isn't ASCII. What is never shown as
+/// text doesn't count: deleted rows, and numbers and times written as bytes.
+void _checkAscii(String file, Uint8List bytes, DbfHead head, String page, MapReadMeter? meter) {
+  final written = [
+    for (final column in head.columns)
+      if (column.length > 0 && !const {_integer, _double, _time}.contains(column.type)) column,
+  ];
+  for (var row = 0; row < head.rows; row++) {
+    final start = head.length + row * head.rowLength;
+    if (bytes[start] == _deleted) continue;
+    for (final column in written) {
+      final from = start + column.offset;
+      if (!_isAscii(Uint8List.sublistView(bytes, from, from + column.length))) throw _notAscii(file, page);
+    }
+    meter?.steps += head.rowLength;
+  }
+}
+
+/// Whether [raw] is ASCII up to its first zero byte, where its text ends.
+bool _isAscii(Uint8List raw) {
+  for (final byte in raw) {
+    if (byte == 0) return true;
+    if (byte >= 0x80) return false;
+  }
+  return true;
+}
+
+MapFileException _notAscii(String file, String page) => MapFileException.unsupported(
+  file,
+  'has text in $page that isn’t plain ASCII, which a map can’t read. Save it as UTF-8.',
+);
 
 /// A table's values: its bytes, and each value decoded when it is asked for.
 final class DbfValues implements MapFieldValues {
@@ -159,9 +224,9 @@ final class DbfValues implements MapFieldValues {
     final text = switch (column.type) {
       _yesNo => _yesOrNo(raw),
       _date => _dateText(raw),
-      _integer when raw.length == 4 => '${data.getInt32(0, Endian.little)}',
-      _double when raw.length == 8 => _doubleText(data.getFloat64(0, Endian.little)),
-      _time when raw.length == 8 => _timeText(data.getInt32(0, Endian.little), data.getInt32(4, Endian.little)),
+      _integer => '${data.getInt32(0, Endian.little)}',
+      _double => _doubleText(data.getFloat64(0, Endian.little)),
+      _time => _timeText(data.getInt32(0, Endian.little), data.getInt32(4, Endian.little)),
       _number || _float => _numberText(raw),
       _ => _decode(head.text, raw).trimRight(),
     };
@@ -177,14 +242,27 @@ const int _integer = 0x49; // I
 const int _double = 0x4F; // O
 const int _time = 0x40; // @
 
-MapFieldType _typeOf(int type, int length) => switch (type) {
-  _number || _float => MapFieldType.number,
-  _integer when length == 4 => MapFieldType.number,
-  _double when length == 8 => MapFieldType.number,
+MapFieldType _typeOf(int type) => switch (type) {
+  _number || _float || _integer || _double => MapFieldType.number,
   _yesNo => MapFieldType.yesNo,
-  _date => MapFieldType.date,
-  _time when length == 8 => MapFieldType.date,
+  _date || _time => MapFieldType.date,
   _ => MapFieldType.text,
+};
+
+/// Whether a column holds bytes that aren't text and that this can't read. A
+/// letter this doesn't know is text, but not in FoxPro's tables, whose other
+/// types are all bytes. [flags] are FoxPro's: 4 marks text that is bytes.
+bool _isBinary(int type, int length, {required bool foxPro, required int flags}) => switch (type) {
+  0x43 => foxPro && flags & 4 != 0, // C
+  _number || _float || _yesNo || _date => false,
+  _integer => length != 4,
+  _double || _time => length != 8,
+  // B, G and M: dBASE writes the number of a memo block in ten digits.
+  0x42 || 0x47 || 0x4D => foxPro || length != 10,
+  // Y a sum of money, T a time, W a blob, P a picture, Q and V text of varying
+  // length with its length in bytes, + a counter, 0 which values are absent.
+  0x59 || 0x54 || 0x57 || 0x50 || 0x51 || 0x56 || 0x2B || 0x30 => true,
+  _ => foxPro,
 };
 
 /// A number as it was written. Stars are how a table writes none.
@@ -248,32 +326,56 @@ const List<int> _windows1252 = [
 ];
 
 /// The encoding a `.cpg` names; null without one.
-DbfText? _cpgText(String file, Uint8List? cpg) {
+_Encoding? _cpgEncoding(String file, Uint8List? cpg) {
   if (cpg == null) return null;
   checkFileLength(file, cpg.length, MapLimits.cpgBytes);
   final name = utf8.decode(cpg, allowMalformed: true).replaceAll(RegExp('[\u0000\uFEFF]'), '').trim();
   if (name.isEmpty) return null;
   final plain = name.toUpperCase().replaceAll(RegExp('[^A-Z0-9]'), '');
-  return switch (plain.replaceFirst(RegExp(r'^(ANSI|OEM|CP|WINDOWS)(?=\d)'), '')) {
-    'UTF8' || '65001' => DbfText.utf8,
-    '1252' || 'ASCII' || 'USASCII' || '20127' => DbfText.windows1252,
-    'ISO88591' || '88591' || 'LATIN1' || '28591' => DbfText.latin1,
-    _ => throw MapFileException.unsupported(
-      file,
-      'names the text encoding “${cutText(name, 40).replaceAll(_controls, ' ')}”, which a map can’t read.',
-    ),
-  };
+  final page = plain.replaceFirst(RegExp(r'^(ANSI|OEM|IBM|CP|WINDOWS)(?=\d)'), '');
+  switch (page) {
+    case 'UTF8' || '65001':
+      return (text: DbfText.utf8, asciiPage: null);
+    case '1252' || 'ASCII' || 'USASCII' || '20127':
+      return (text: DbfText.windows1252, asciiPage: null);
+    case 'ISO88591' || '88591' || 'LATIN1' || '28591':
+      return (text: DbfText.latin1, asciiPage: null);
+  }
+  if (_asciiPages.contains(page)) return (text: DbfText.latin1, asciiPage: 'code page $page');
+  // ISO-8859-2, 88592, or Windows' number for it, 28592.
+  final part = int.tryParse(RegExp(r'^(?:ISO)?8859(\d{1,2})$').firstMatch(page)?[1] ?? '') ?? _isoPart(page);
+  if (_asciiIsoParts.contains(part)) return (text: DbfText.latin1, asciiPage: 'ISO 8859-$part');
+  throw MapFileException.unsupported(
+    file,
+    'names the text encoding “${cutText(name, 40).replaceAll(_controls, ' ')}”, which a map can’t read.',
+  );
 }
 
-DbfText _languageText(String file, int language) {
-  if (const {0x00, 0x03, 0x57, 0x58, 0x59}.contains(language)) return DbfText.windows1252;
+/// The part of ISO 8859 that Windows numbers 28590 and up.
+int? _isoPart(String page) => switch (int.tryParse(page)) {
+  final number? when number > 28590 && number <= 28606 => number - 28590,
+  _ => null,
+};
+
+_Encoding _languageEncoding(String file, int language) {
+  if (const {0x00, 0x03, 0x57, 0x58, 0x59}.contains(language)) return (text: DbfText.windows1252, asciiPage: null);
   for (final MapEntry(key: page, value: languages) in _codePages.entries) {
-    if (languages.contains(language)) {
-      throw MapFileException.unsupported(file, 'has text in code page $page, which a map can’t read.');
-    }
+    if (!languages.contains(language)) continue;
+    if (_asciiPages.contains(page)) return (text: DbfText.latin1, asciiPage: 'code page $page');
+    throw MapFileException.unsupported(file, 'has text in code page $page, which a map can’t read.');
   }
   throw MapFileException.unsupported(file, 'has text in an encoding a map doesn’t know (language code $language).');
 }
+
+/// The DOS and Windows code pages of one byte whose first half is ASCII. Not
+/// 864, where `%` is another sign, nor those with characters of two bytes.
+const Set<String> _asciiPages = {
+  '437', '720', '737', '775', '850', '852', '855', '857', '858', '860', '861', '862', '863', '865', '866', '869', //
+  '874', '1250', '1251', '1253', '1254', '1255', '1256', '1257', '1258',
+};
+
+/// The parts of ISO 8859 but the first, which is read whole. There is no 12.
+const Set<int> _asciiIsoParts = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16};
 
 /// The code pages the language byte stands for, by their names.
 const Map<String, List<int>> _codePages = {
