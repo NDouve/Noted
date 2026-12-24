@@ -14,7 +14,14 @@ import 'map_pins.dart';
 /// The colors and the text size a map is painted with, over whatever is under
 /// it: it paints no background.
 final class MapLook {
-  const MapLook({required this.text, required this.halo, required this.selection, this.scaler = TextScaler.noScaling});
+  const MapLook({
+    required this.text,
+    required this.halo,
+    required this.selection,
+    this.scaler = TextScaler.noScaling,
+    this.fontFamily,
+    this.fontFamilyFallback,
+  });
 
   /// Over imagery, whatever the theme.
   static const MapLook imagery = MapLook(
@@ -30,16 +37,21 @@ final class MapLook {
   final Color selection;
   final TextScaler scaler;
 
+  /// The app's typeface; null for the system's.
+  final String? fontFamily;
+  final List<String>? fontFamilyFallback;
+
   @override
   bool operator ==(Object other) =>
       other is MapLook &&
       other.text == text &&
       other.halo == halo &&
       other.selection == selection &&
-      other.scaler == scaler;
+      other.scaler == scaler &&
+      other.fontFamily == fontFamily;
 
   @override
-  int get hashCode => Object.hash(text, halo, selection, scaler);
+  int get hashCode => Object.hash(text, halo, selection, scaler, fontFamily);
 }
 
 /// How wide the edge around a label's letters is, on each side.
@@ -49,7 +61,13 @@ const double mapHaloWidth = 2;
 TextPainter mapLabelWords(String text, MapLook look, Paint? stroke) => TextPainter(
   text: TextSpan(
     text: text,
-    style: TextStyle(fontSize: 12, color: stroke == null ? look.text : null, foreground: stroke),
+    style: TextStyle(
+      fontSize: 12,
+      fontFamily: look.fontFamily,
+      fontFamilyFallback: look.fontFamilyFallback,
+      color: stroke == null ? look.text : null,
+      foreground: stroke,
+    ),
   ),
   textDirection: TextDirection.ltr,
   textScaler: look.scaler,

@@ -191,6 +191,7 @@ final class MapWorld {
     MapFolder? folder,
     this.permission,
     this.pickFiles,
+    PickMapPage? pickPage,
     this.tiles,
     ImageryUnavailable? unavailable,
     bool panel = false,
@@ -204,6 +205,7 @@ final class MapWorld {
     module = MapModule(
       imagery: permission,
       pickFiles: pickFiles,
+      pickPage: pickPage,
       limits: limits,
       runner: runner ?? readHere,
       importRunner: importRunner ?? importHere,

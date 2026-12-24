@@ -23,6 +23,7 @@ import 'package:noted_box_map/map_model.dart';
 import 'package:noted_box_map/noted_box_map.dart';
 import 'package:noted_box_map/src/ui/map_box_view.dart';
 import 'package:noted_box_map/src/ui/map_loader.dart';
+import 'package:noted_box_map/src/ui/map_panel_pins.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -40,6 +41,24 @@ final class _NoNetwork extends HttpOverrides {
     clients++;
     throw StateError('A test used the network.');
   }
+}
+
+const _cantOpen = 'This page isn\'t available.';
+
+/// The app's link host, for a user who may not open any page.
+final class _Denies implements NotedLinkHost {
+  _Denies(this.host);
+
+  final NotedLinkHost host;
+
+  @override
+  Future<NotedLinkResult> open(NotedLink link) async => NotedLinkResult.pageUnavailable;
+
+  @override
+  Future<List<LinkablePage>> pages() => host.pages();
+
+  @override
+  Future<List<LinkableBox>> boxesOn(String pageId) => host.boxesOn(pageId);
 }
 
 const _kml = '''<?xml version="1.0" encoding="UTF-8"?>
@@ -384,6 +403,62 @@ void main() {
       search.dispose();
       again.dispose();
     });
+    await w.close(t);
+  });
+
+  testWidgets('a pin links through the app\'s page picker, opens its page, and says little of one it can\'t', (t) async {
+    final w = await ShellWorld.open(t, size: const Size(1440, 900));
+    await _insert(t, w);
+    w.canvas(t).commands[MapCommandIds.tool(MapTool.pin)]!.run();
+    await w.settle(t);
+    await t.tapAt(t.getCenter(find.byKey(mapSurfaceKey)));
+    await w.settle(t);
+    expect(_saved(w).pins, hasLength(1));
+    Future<void> press(Finder button) async {
+      await t.tap(button);
+      await w.settle(t);
+      await w.settle(t);
+    }
+
+    await press(find.byKey(mapLinkPinKey));
+    await press(find.byKey(ValueKey('link-picker-item-${w.second}')));
+    expect(_saved(w).pins.single.href, notedPageLink(w.second));
+    Finder inMap(String text) => find.descendant(of: find.byType(MapBoxView), matching: find.textContaining(text));
+    for (final secret in [w.second, 'noted:', 'Beta']) {
+      expect(inMap(secret), findsNothing, reason: secret);
+    }
+
+    await press(find.byKey(mapOpenPinKey));
+    await _until(t, () => w.nb.currentId == w.second, 'the page to open');
+    expect(find.text(_cantOpen), findsNothing);
+    await w.openPage(t, w.first);
+
+    // A page this user may not open, as a binder that is away gives it, and then
+    // one that is deleted.
+    Future<void> saysOnlyThat(String why) async {
+      expect(w.nb.current!.enterFocusView(_box(w).id), isTrue);
+      await w.settle(t);
+      // The place the pin was left at is kept for the session.
+      await t.tapAt(t.getCenter(find.byKey(mapSurfaceKey)) - const Offset(0, mapPinHeadRise));
+      await w.settle(t);
+      await press(find.byKey(mapOpenPinKey));
+      expect(find.text(_cantOpen), findsOneWidget, reason: why);
+      expect(find.text(pageGoneNotice), findsNothing, reason: why);
+      expect(find.text(pageUnavailableNotice), findsNothing, reason: why);
+      expect(inMap(w.second), findsNothing, reason: why);
+      expect(inMap('Beta'), findsNothing, reason: why);
+      expect(w.nb.currentId, w.first, reason: why);
+      w.nb.current!.leaveFocusView();
+      await w.settle(t);
+    }
+
+    final host = notedLinkHost!;
+    notedLinkHost = _Denies(host);
+    await saysOnlyThat('denied');
+    notedLinkHost = host;
+    await w.run(t, () => w.nb.delete(w.second));
+    await w.settle(t);
+    await saysOnlyThat('gone');
     await w.close(t);
   });
 

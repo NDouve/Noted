@@ -1,0 +1,555 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Pins: what the user drops, sees, moves, names, links and deletes. The places
+// are invented, in open sea.
+
+import 'dart:ui' as ui;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_map/map_model.dart';
+import 'package:noted_box_map/noted_box_map.dart';
+import 'package:noted_box_map/src/ui/map_painting.dart';
+import 'package:noted_box_map/src/ui/map_panel.dart';
+import 'package:noted_box_map/src/ui/map_panel_features.dart';
+import 'package:noted_box_map/src/ui/map_panel_pins.dart';
+import 'package:noted_box_map/src/ui/map_words.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'map_ui_support.dart';
+
+const _page = '0123456789abcdef';
+
+Map<String, Object?> _pin(String id, double lon, double lat, {String? name, String? href}) => {
+  'id': id,
+  'lon': lon,
+  'lat': lat,
+  'name': ?name,
+  'href': ?href,
+};
+
+/// A buoy inside the north plot, and a mooring off the plots.
+final _pins = [
+  _pin('p', seaLon + 0.002, seaLat + 0.0005, name: 'Buoy'),
+  _pin('q', seaLon + 0.0042, seaLat + 0.0035, name: 'Mooring'),
+];
+
+/// The host of the links, with what it was asked to open.
+final class _Host implements NotedLinkHost {
+  _Host(this.result);
+
+  NotedLinkResult result;
+  final List<String> opened = [];
+
+  @override
+  Future<NotedLinkResult> open(NotedLink link) async {
+    opened.add(link.href);
+    return result;
+  }
+
+  @override
+  Future<List<LinkablePage>> pages() async => const [];
+
+  @override
+  Future<List<LinkableBox>> boxesOn(String pageId) async => const [];
+}
+
+_Host _host([NotedLinkResult result = NotedLinkResult.opened]) {
+  final host = notedLinkHost = _Host(result);
+  addTearDown(() => notedLinkHost = null);
+  return host;
+}
+
+Future<MapWorld> _open(
+  WidgetTester t, {
+  List<Map<String, Object?>>? pins,
+  bool panel = false,
+  bool focus = true,
+  PickMapPage? pickPage,
+  MapData? data,
+}) async {
+  final folder = MapFolder();
+  final w = MapWorld(
+    t,
+    data ?? seaMap(folder, more: {'pins': pins ?? _pins}),
+    folder: folder,
+    panel: panel,
+    pickPage: pickPage,
+  );
+  await w.pump();
+  if (focus) await w.enter();
+  return w;
+}
+
+/// The place in the window of the head of the pin [id].
+Offset _head(MapWorld w, String id) {
+  final pin = w.saved[id]! as MapPin;
+  return w.place(pin.longitude, pin.latitude) - const Offset(0, mapPinHeadRise);
+}
+
+MapPin _saved(MapWorld w, String id) => w.saved[id]! as MapPin;
+
+String? _text(WidgetTester t) => t
+    .widgetList<SelectableText>(find.descendant(of: find.byKey(mapPanelKey), matching: find.byType(SelectableText)))
+    .map((text) => text.data)
+    .join('\n');
+
+Future<void> _drag(MapWorld w, Offset from, Offset by, {PointerDeviceKind kind = PointerDeviceKind.mouse}) async {
+  final gesture = await w.t.startGesture(from, kind: kind, buttons: kPrimaryButton);
+  await w.t.pump();
+  for (var i = 1; i <= 4; i++) {
+    await gesture.moveTo(from + by * (i / 4));
+    await w.t.pump();
+  }
+  await gesture.up();
+  await w.settle();
+}
+
+Future<void> _altKey(MapWorld w, LogicalKeyboardKey key) async {
+  await w.t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+  await w.t.sendKeyEvent(key);
+  await w.t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+  await w.settle();
+}
+
+Finder get _nameField => find.descendant(of: find.byKey(mapPinNameKey), matching: find.byType(TextField));
+
+void main() {
+  testWidgets('a click with the pin tool drops one pin, selects it and takes its name', (t) async {
+    final w = await _open(t, pins: []);
+    final command = w.canvas.currentState!.commands[MapCommandIds.tool(MapTool.pin)]!;
+    expect((command.enabled, command.tooltip), (true, 'Drop a pin (P)'));
+    await w.key(LogicalKeyboardKey.keyP);
+    expect(w.map.tool, MapTool.pin);
+    final at = w.middle + const Offset(-80, 40);
+    final camera = w.view.camera;
+    final expected = camera.toLonLat((at - t.getTopLeft(w.surface)).dx, (at - t.getTopLeft(w.surface)).dy);
+    await w.click(at);
+    final pin = w.saved.pins.single;
+    expect(pin.longitude, closeTo(expected.longitude, 1e-8));
+    expect(pin.latitude, closeTo(expected.latitude, 1e-8));
+    expect((w.map.tool, w.map.selectedPin?.id, w.map.tab, w.map.panel.isOpen), (
+      MapTool.select,
+      pin.id,
+      MapPanelTab.features,
+      true,
+    ));
+    // The map doesn't move under the pin that was just put down.
+    expect((w.view.camera.longitude, w.view.camera.zoom), (camera.longitude, camera.zoom));
+    final field = t.widget<TextField>(_nameField);
+    expect(field.focusNode!.hasPrimaryFocus, isTrue, reason: 'the name is ready to type');
+    await t.enterText(_nameField, 'Slip');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await w.settle();
+    expect(w.saved.pins.single.name, 'Slip');
+    w.c.undo();
+    await w.settle();
+    expect(w.saved.pins.single.name, '');
+    w.c.undo();
+    await w.settle();
+    expect(w.saved.pins, isEmpty);
+    expect(w.map.selectedPin, isNull);
+    expect(find.byKey(mapPinDetailsKey), findsNothing);
+  });
+
+  testWidgets('at 500 pins the refusal shows and nothing is added', (t) async {
+    final pins = [for (var i = 0; i < 500; i++) _pin('p$i', seaLon + i * 1e-5, seaLat)];
+    final w = await _open(t, pins: pins);
+    w.map.setTool(MapTool.pin);
+    final before = w.record!.data!.text;
+    await w.click(w.middle);
+    expect(find.text('A map holds 500 pins.'), findsOneWidget);
+    expect(w.record!.data!.text, before);
+  });
+
+  testWidgets('pins are on the page and in Focus view, over the layers, the same size at every zoom', (t) async {
+    final w = await _open(t, focus: false);
+    expect(find.byKey(mapPinsKey), findsOneWidget, reason: 'on the page');
+    expect(w.status, contains('2 pins'));
+    await w.enter();
+    // Over the layers' drawing, which is painted by the surface.
+    final stack = t.widget<Stack>(find.ancestor(of: find.byKey(mapPinsKey), matching: find.byType(Stack)).first);
+    int indexOf(Key key) => stack.children.indexWhere(
+      (child) => find.descendant(of: find.byWidget(child), matching: find.byKey(key)).evaluate().isNotEmpty,
+    );
+    expect(indexOf(mapPinsKey), greaterThan(indexOf(mapSurfaceKey)));
+    expect(w.state.pinWords.laidOut, 2);
+    await w.wheel(w.middle, -200);
+    await w.wheel(w.middle, 100);
+    w.view.panBy(const Offset(10, 0));
+    await w.settle();
+    expect(w.state.pinWords.laidOut, 2, reason: 'a pan and a zoom lay out no name again');
+  });
+
+  testWidgets('a pin is painted over an area, at one size, with its name beside it', (t) async {
+    const look = MapLook(text: Color(0xFF000000), halo: Color(0xFFFFFFFF), selection: Color(0xFF0000FF));
+    final data = MapData.read({
+      'pins': [_pin('p', seaLon, seaLat, name: 'Buoy'), _pin('u', seaLon + 0.001, seaLat)],
+    });
+    for (final zoom in [12.0, 17.0]) {
+      final camera = MapCamera(longitude: seaLon, latitude: seaLat, zoom: zoom, width: 400, height: 300);
+      final image = await t.runAsync(() async {
+        final recorder = ui.PictureRecorder(), canvas = Canvas(recorder);
+        paintMapNow(canvas, camera, const [], look, pins: data.pins);
+        final picture = recorder.endRecording().toImageSync(400, 300);
+        return (await picture.toByteData())!;
+      });
+      int at(int x, int y) => image!.getUint32((y * 400 + x) * 4);
+      final tip = camera.toScreen(seaLon, seaLat);
+      final x = tip.x.round(), y = tip.y.round();
+      expect(at(x - 5, y - 18), 0x000000FF, reason: 'the head, $zoom');
+      expect(at(x - 12, y - 18), 0, reason: 'nothing left of the head, $zoom');
+      var isNamed = false;
+      for (var dx = 11; dx < 40; dx++) {
+        for (var dy = 12; dy < 24; dy++) {
+          isNamed |= at(x + dx, y - dy) == 0x000000FF;
+        }
+      }
+      expect(isNamed, isTrue, reason: 'the name, $zoom');
+    }
+  });
+
+  testWidgets('pins count in what fits all, on the page and in a template', (t) async {
+    final w = await _open(t, pins: [_pin('far', seaLon + 0.3, seaLat)]);
+    final far = w.view.camera.toScreen(seaLon + 0.3, seaLat);
+    expect(far.x, inInclusiveRange(0, w.view.camera.width));
+    final data = MapData.read({
+      'pins': [_pin('a', seaLon, seaLat), _pin('b', seaLon + 0.02, seaLat + 0.005)],
+    });
+    final size = w.module.templateSize(data, const Size(400, 400))!;
+    expect(size.width, greaterThan(size.height));
+    expect(mapContentBounds(const [], (_) => throw StateError(''), pins: data.pins)!.east, seaLon + 0.02);
+  });
+
+  testWidgets('a pin wins over the feature under it, and the next click takes the feature', (t) async {
+    final w = await _open(t, panel: true);
+    final said = announced(t);
+    final handle = t.ensureSemantics();
+    await w.click(_head(w, 'p'));
+    expect((w.map.selectedPin?.id, w.map.selected), ('p', null));
+    expect(w.map.tab, MapPanelTab.features);
+    expect(said.last, 'Selected pin Buoy, 1 of 2 here');
+    expect(_text(t), contains(mapDegrees(seaLon + 0.002, seaLat + 0.0005)));
+    expect(find.bySemanticsLabel(RegExp('2 pins. Selected pin: Buoy')), findsOneWidget);
+    await w.click(_head(w, 'p'));
+    expect((w.map.selectedPin, w.map.selectedFeature), (null, 0));
+    handle.dispose();
+  });
+
+  testWidgets('a touch finds a pin from farther than a mouse', (t) async {
+    final w = await _open(t);
+    final beside = _head(w, 'q') + const Offset(-18, 0);
+    await w.click(beside);
+    expect(w.map.selectedPin, isNull);
+    await w.click(beside, kind: PointerDeviceKind.touch);
+    expect(w.map.selectedPin?.id, 'q');
+  });
+
+  testWidgets('pins are found by name in the list and by the keyboard at the middle', (t) async {
+    final w = await _open(t, panel: true);
+    await w.tap(find.text('Features'));
+    expect(find.text('Filter pins and features'), findsOneWidget);
+    expect(find.textContaining('2 pins, '), findsOneWidget);
+    await t.enterText(find.byKey(mapFilterKey), 'moor');
+    await w.settle();
+    expect(find.text('1 pin'), findsOneWidget);
+    expect(find.text('Buoy'), findsNothing);
+    await w.tap(find.descendant(of: find.byKey(mapFeatureListKey), matching: find.text('Mooring')));
+    expect(w.map.selectedPin?.id, 'q');
+    final at = w.view.camera.toScreen(seaLon + 0.0042, seaLat + 0.0035);
+    expect((at.x - w.view.camera.width / 2).abs(), lessThan(1), reason: 'the list shows it');
+
+    // The pin's head at the middle, for Enter.
+    w.map.clearSelection();
+    w.view.panBy(const Offset(0, mapPinHeadRise));
+    w.state.surfaceFocus.requestFocus();
+    await w.settle();
+    await w.key(LogicalKeyboardKey.enter);
+    expect(w.map.selectedPin?.id, 'q');
+  });
+
+  testWidgets('dragging a selected pin moves it as one undo step', (t) async {
+    final w = await _open(t);
+    final before = w.record!.data!.text, camera = w.view.camera;
+    await w.click(_head(w, 'q'));
+    final from = _head(w, 'q');
+    await _drag(w, from, const Offset(60, -30));
+    final moved = _head(w, 'q') - from;
+    expect(moved.dx, closeTo(60, 0.1));
+    expect(moved.dy, closeTo(-30, 0.1));
+    expect((w.view.camera.longitude, w.view.camera.latitude), (camera.longitude, camera.latitude));
+    expect(w.map.selectedPin?.id, 'q');
+    w.c.undo();
+    await w.settle();
+    expect(w.record!.data!.text, before);
+  });
+
+  testWidgets('a pin that is not selected is not dragged: the map pans', (t) async {
+    final w = await _open(t);
+    final before = w.record!.data!.text, longitude = w.view.camera.longitude;
+    await _drag(w, _head(w, 'q'), const Offset(60, 0));
+    expect(w.record!.data!.text, before);
+    expect(w.view.camera.longitude, lessThan(longitude));
+  });
+
+  testWidgets('Escape, a second finger and a change from outside end a drag without a write', (t) async {
+    final w = await _open(t);
+    await w.click(_head(w, 'q'));
+    final before = w.record!.data!.text;
+
+    Future<TestGesture> start(PointerDeviceKind kind) async {
+      final from = _head(w, 'q');
+      final gesture = await t.startGesture(from, kind: kind, buttons: kPrimaryButton);
+      await gesture.moveTo(from + const Offset(50, 0));
+      await w.settle();
+      expect(w.map.dragged.value?.pin, 'q');
+      return gesture;
+    }
+
+    var gesture = await start(PointerDeviceKind.mouse);
+    await w.key(LogicalKeyboardKey.escape);
+    expect(w.map.dragged.value, isNull);
+    await gesture.up();
+    await w.settle();
+    expect((w.record!.data!.text, w.map.selectedPin?.id), (before, 'q'));
+
+    gesture = await start(PointerDeviceKind.touch);
+    final second = await t.startGesture(w.middle, kind: PointerDeviceKind.touch);
+    expect(w.map.dragged.value, isNull);
+    await gesture.up();
+    await second.up();
+    await w.settle();
+    expect(w.record!.data!.text, before);
+    w.view.fitAll();
+    await w.settle();
+
+    gesture = await start(PointerDeviceKind.mouse);
+    final outside = MapCommands(w.saved).renamePin('p', 'Other') as MapChanged;
+    await w.outside(outside.data);
+    expect(w.map.dragged.value, isNull);
+    final after = w.record!.data!.text;
+    await gesture.moveTo(w.middle);
+    await gesture.up();
+    await w.settle();
+    expect(w.record!.data!.text, after);
+  });
+
+  testWidgets('a pin deleted by sync loses its selection, its open name and its drag', (t) async {
+    final w = await _open(t);
+    await w.click(_head(w, 'q'));
+    w.map.togglePanel();
+    await w.settle();
+    final from = _head(w, 'q');
+    final gesture = await t.startGesture(from, kind: PointerDeviceKind.mouse, buttons: kPrimaryButton);
+    await gesture.moveTo(from + const Offset(50, 0));
+    await w.settle();
+    // A press on the drawing writes a name, so it is typed after.
+    await t.enterText(_nameField, 'Half typed');
+    await w.settle();
+    expect((w.map.text?.item, w.map.dragged.value?.pin), ('q', 'q'));
+    await w.outside((MapCommands(w.saved).deletePin('q') as MapChanged).data);
+    expect((w.map.selectedPin, w.map.text, w.map.dragged.value), (null, null, null));
+    expect(find.text('The map changed, so what you were typing was dropped.'), findsOneWidget);
+    final after = w.record!.data!.text;
+    await gesture.up();
+    await w.settle();
+    expect(w.record!.data!.text, after);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('a name typed is written when Focus view is left', (t) async {
+    final w = await _open(t, panel: true);
+    await w.click(_head(w, 'q'));
+    await t.enterText(_nameField, 'Anchorage');
+    w.c.leaveFocusView(w.id);
+    await w.settle();
+    expect(_saved(w, 'q').name, 'Anchorage');
+  });
+
+  testWidgets('Alt and an arrow nudge the selected pin, an arrow alone still pans', (t) async {
+    final w = await _open(t);
+    await w.click(_head(w, 'q'));
+    final from = _head(w, 'q');
+    await _altKey(w, LogicalKeyboardKey.arrowRight);
+    expect((_head(w, 'q') - from).dx, closeTo(1, 0.01));
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await _altKey(w, LogicalKeyboardKey.arrowUp);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    expect((_head(w, 'q') - from).dy, closeTo(-10, 0.01));
+    final data = w.record!.data!.text, latitude = w.view.camera.latitude;
+    await w.key(LogicalKeyboardKey.arrowUp);
+    expect(w.record!.data!.text, data);
+    expect(w.view.camera.latitude, greaterThan(latitude));
+  });
+
+  testWidgets('Delete takes the selected pin, from the drawing and from the panel', (t) async {
+    final w = await _open(t, panel: true);
+    await w.click(_head(w, 'q'));
+    // Not while its name is typed.
+    await t.enterText(_nameField, 'Moorin');
+    await w.key(LogicalKeyboardKey.delete);
+    await w.key(LogicalKeyboardKey.backspace);
+    expect(w.saved.pins, hasLength(2));
+    w.state.surfaceFocus.requestFocus();
+    await w.settle();
+    await w.key(LogicalKeyboardKey.delete);
+    expect([for (final pin in w.saved.pins) pin.id], ['p']);
+    w.c.undo();
+    await w.settle();
+    expect(w.saved.pins, hasLength(2));
+
+    w.map.selectPin('p');
+    await w.settle();
+    await w.tap(find.byKey(mapDeletePinKey));
+    expect([for (final pin in w.saved.pins) pin.id], ['q']);
+
+    // With a button of the panel focused, and after the pin is gone.
+    w.map.selectPin('q');
+    await w.settle();
+    Focus.of(t.element(find.text('Zoom to it'))).requestFocus();
+    await w.settle();
+    await w.key(LogicalKeyboardKey.delete);
+    expect(w.saved.pins, isEmpty);
+    Focus.of(t.element(find.text('Layers').last)).requestFocus();
+    await w.settle();
+    await w.key(LogicalKeyboardKey.delete);
+    expect(w.record, isNotNull, reason: 'the box stays');
+  });
+
+  testWidgets('a pin links to a picked page, opens it and unlinks, showing no id or title', (t) async {
+    final host = _host();
+    final asked = <NotedLinkHost>[];
+    final w = await _open(
+      t,
+      panel: true,
+      pickPage: (context, of) async {
+        asked.add(of);
+        return const LinkablePage(_page, ['Secret title']);
+      },
+    );
+    await w.click(_head(w, 'q'));
+    expect(find.byKey(mapOpenPinKey), findsNothing);
+    expect(find.byKey(mapUnlinkPinKey), findsNothing);
+    await w.tap(find.byKey(mapLinkPinKey));
+    expect(asked, [host]);
+    expect(_saved(w, 'q').href, notedPageLink(_page));
+    for (final secret in [_page, 'noted:', 'Secret title']) {
+      expect(find.textContaining(secret), findsNothing, reason: secret);
+      expect(w.record!.snapshotText, isNot(contains(secret)));
+    }
+    await w.tap(find.byKey(mapOpenPinKey));
+    expect(host.opened, [notedPageLink(_page)]);
+    await w.tap(find.byKey(mapUnlinkPinKey));
+    expect(_saved(w, 'q').href, isNull);
+    expect(find.byKey(mapOpenPinKey), findsNothing);
+  });
+
+  testWidgets('a canceled picker, or one that fails, links nothing', (t) async {
+    _host();
+    var fails = false;
+    final w = await _open(t, panel: true, pickPage: (context, of) async => fails ? throw StateError('x') : null);
+    await w.click(_head(w, 'q'));
+    final before = w.record!.data!.text;
+    await w.tap(find.byKey(mapLinkPinKey));
+    fails = true;
+    await w.tap(find.byKey(mapLinkPinKey));
+    expect(w.record!.data!.text, before);
+  });
+
+  testWidgets('a pin whose page does not open says the same, whatever the reason', (t) async {
+    final host = _host();
+    final w = await _open(
+      t,
+      panel: true,
+      pins: [
+        _pin('q', seaLon + 0.0042, seaLat + 0.0035, href: notedPageLink(_page)),
+        _pin('w', seaLon, seaLat + 0.0035, href: 'https://example.org/secret'),
+      ],
+    );
+    for (final (id, result) in [
+      ('q', NotedLinkResult.pageGone),
+      ('q', NotedLinkResult.pageUnavailable),
+      ('w', NotedLinkResult.opened),
+    ]) {
+      host.result = result;
+      w.map.selectPin(id);
+      await w.settle();
+      await w.tap(find.byKey(mapOpenPinKey));
+      expect(find.text('This page isn\'t available.'), findsOneWidget, reason: '$id $result');
+      expect(find.textContaining('example.org'), findsNothing);
+      expect(find.textContaining(_page), findsNothing);
+      w.map.closeNotice();
+      await w.settle();
+    }
+    expect(host.opened, hasLength(2), reason: 'what is no page link is not opened');
+  });
+
+  testWidgets('a read-only page lists, selects and opens pins and changes none', (t) async {
+    final host = _host(NotedLinkResult.pageGone);
+    final w = await _open(
+      t,
+      panel: true,
+      pickPage: (context, of) async => null,
+      pins: [_pin('q', seaLon + 0.0042, seaLat + 0.0035, name: 'Mooring', href: notedPageLink(_page))],
+    );
+    w.map.setTool(MapTool.pin);
+    w.frozen.value = true;
+    await w.settle();
+    final before = w.record!.data!.text;
+    expect(w.map.tool, MapTool.select, reason: 'the pin tool goes');
+    expect(w.canvas.currentState!.commands[MapCommandIds.tool(MapTool.pin)]!.enabled, isFalse);
+    await w.key(LogicalKeyboardKey.keyP);
+    expect(w.map.tool, MapTool.select);
+    await w.click(_head(w, 'q'));
+    expect(w.map.selectedPin?.id, 'q');
+    expect(_text(t), contains('Mooring'));
+    expect(_nameField, findsNothing);
+    for (final key in [mapLinkPinKey, mapUnlinkPinKey, mapDeletePinKey]) {
+      expect(find.byKey(key), findsNothing, reason: '$key');
+    }
+    final longitude = w.view.camera.longitude;
+    await _drag(w, _head(w, 'q'), const Offset(40, 0));
+    expect(w.view.camera.longitude, lessThan(longitude), reason: 'a drag pans');
+    await w.key(LogicalKeyboardKey.delete);
+    await _altKey(w, LogicalKeyboardKey.arrowRight);
+    w.map.deleteSelectedPin();
+    w.map.nudgePin(const Offset(5, 5));
+    w.map.unlinkPin();
+    await w.map.linkPin();
+    expect(w.map.grabPin(_head(w, 'q') - t.getTopLeft(w.surface)), isFalse);
+    await w.settle();
+    expect(w.record!.data!.text, before);
+    await w.tap(find.byKey(mapOpenPinKey));
+    expect(host.opened, [notedPageLink(_page)]);
+    expect(find.text('This page isn\'t available.'), findsOneWidget);
+  });
+
+  testWidgets('a sealed box takes no pin', (t) async {
+    final folder = MapFolder();
+    final w = MapWorld(t, seaMap(folder), folder: folder, sealed: true);
+    await w.pump();
+    await w.enter();
+    w.map.setTool(MapTool.pin);
+    await w.click(w.middle);
+    expect(w.saved.pins, isEmpty);
+  });
+
+  testWidgets('a pin that cannot be used is listed, kept and only deletable', (t) async {
+    final bad = {'id': 'z', 'name': 'Wreck', 'lon': 500, 'lat': 0, 'extra': 1};
+    final w = await _open(t, panel: true, pins: [..._pins, bad]);
+    expect(find.text('Wreck needs repair: this version of Noted can\'t use it.'), findsOneWidget);
+    w.map.setTool(MapTool.pin);
+    await w.click(w.middle);
+    expect(w.record!.data!.text, contains('"name":"Wreck","lon":500,"lat":0,"extra":1'));
+    await w.tap(find.text('All features'));
+    expect(find.descendant(of: find.byKey(mapFeatureListKey), matching: find.text('Wreck')), findsNothing);
+    await w.tap(find.text('Layers'));
+    await w.tap(find.byTooltip('Delete the entry that needs repair'));
+    expect(w.record!.data!.text, isNot(contains('Wreck')));
+  });
+}

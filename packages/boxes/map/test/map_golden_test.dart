@@ -47,6 +47,7 @@ void main() {
         Map<String, Object?> more = const {},
         ImageryStore? tiles,
         FakePermission? permission,
+        PickMapPage? pickPage,
       }) async {
         final folder = MapFolder();
         final w = MapWorld(
@@ -58,6 +59,7 @@ void main() {
           permission: permission,
           size: width == 'phone' ? const Size(320, 240) : newMapBoxSize,
           pickFiles: noPick,
+          pickPage: pickPage,
         );
         await w.pump(window: window, brightness: brightness, touch: width == 'phone');
         if (focus) await w.enter();
@@ -100,6 +102,31 @@ void main() {
           await w.click(w.place(seaLon + lon, seaLat + lat));
         }
         await matches(t, 'measure');
+      }, skip: skip);
+
+      // A linked pin, one over an area, one without a name and one off the
+      // plots.
+      final pins = {
+        'pins': [
+          {'id': 'p', 'lon': seaLon + 0.002, 'lat': seaLat + 0.0005, 'name': 'Buoy'},
+          {'id': 'q', 'lon': seaLon + 0.0042, 'lat': seaLat + 0.0035, 'name': 'Mooring', 'href': 'noted:page/${'0' * 16}'},
+          {'id': 'u', 'lon': seaLon + 0.007, 'lat': seaLat + 0.0025},
+          {'id': 'f', 'lon': seaLon - 0.0015, 'lat': seaLat + 0.0045, 'name': 'Fish trap'},
+        ],
+      };
+
+      testWidgets('pins on the page, $look', (t) async {
+        await open(t, focus: false, more: pins);
+        await matches(t, 'pins_page');
+      }, skip: skip);
+
+      testWidgets('a selected pin, $look', (t) async {
+        final w = await open(t, more: pins, pickPage: (context, host) async => null);
+        w.map.selectPin('q');
+        await w.settle();
+        w.view.fitAll();
+        await w.settle();
+        await matches(t, 'pin');
       }, skip: skip);
 
       testWidgets('imagery on, $look', (t) async {

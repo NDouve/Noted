@@ -550,15 +550,16 @@ class MapBoxViewState extends State<MapBoxView> {
 
   MapLook _look(BuildContext context) {
     final colors = Theme.of(context).colorScheme, scaler = MediaQuery.textScalerOf(context);
-    if (_showsImagery) {
-      return MapLook(
-        text: MapLook.imagery.text,
-        halo: MapLook.imagery.halo,
-        selection: MapLook.imagery.selection,
-        scaler: scaler,
-      );
-    }
-    return MapLook(text: colors.onSurface, halo: colors.surface, selection: colors.primary, scaler: scaler);
+    final type = NotedTypography.of(context).small;
+    final isOverImagery = _showsImagery;
+    return MapLook(
+      text: isOverImagery ? MapLook.imagery.text : colors.onSurface,
+      halo: isOverImagery ? MapLook.imagery.halo : colors.surface,
+      selection: isOverImagery ? MapLook.imagery.selection : colors.primary,
+      scaler: scaler,
+      fontFamily: type.fontFamily,
+      fontFamilyFallback: type.fontFamilyFallback,
+    );
   }
 
   Widget _layers(BuildContext context, Size size) {
