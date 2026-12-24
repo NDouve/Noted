@@ -6,6 +6,7 @@ import 'dart:convert';
 
 import 'package:noted_core/noted_core_read.dart';
 
+import 'connection.dart' show Permission;
 import 'library.dart';
 
 /// What a tool returns: text for the AI, and whether it is an error.
@@ -96,16 +97,34 @@ final class NotedTools {
     this.openPages = true,
     this.decode = decodeBoxData,
   }) :
-       granted = Set.unmodifiable(granted);
+       granted = Set.unmodifiable(granted),
+       _permissions = null;
+
+  /// The read tools of a remote connection ([RemoteTools]), which may read the
+  /// Open and Privileged pages of the binders in [permissions] (by binder id)
+  /// and knows of nothing else: a box link that could lead to several boxes, the
+  /// source of a seal that isn't readable, and a link to a hidden page anywhere
+  /// in a flow box are left out too, from the text and from the search.
+  NotedTools.remote(this.library, Map<String, Permission> permissions, {this.decode = decodeBoxData})
+    : granted = const {},
+      openPages = false,
+      _permissions = Map.unmodifiable(permissions);
 
   final NotedLibrary library;
   final Set<String> granted;
   final bool openPages;
+
+  // The binders a remote connection may read; null for the local server.
+  final Map<String, Permission>? _permissions;
+
   /// How box data is decoded (a test counts the calls).
   final BoxDecode decode;
 
   bool _canRead(LibraryPage p) {
     if (p.locked) return false;
+    if (_permissions case final permissions?) {
+      return p.access != AiAccess.guarded && permissions.containsKey(p.location.binder?.id);
+    }
     return switch (p.access) {
       AiAccess.open => openPages,
       AiAccess.privileged => granted.contains(p.id),
@@ -130,7 +149,11 @@ final class NotedTools {
   /// The page tree AI can see: each page's id, title, parent (its nearest
   /// visible ancestor, so a hidden page in between is not revealed), access
   /// and folder or binder, as JSON.
-  ToolOutput listPages() {
+  ToolOutput listPages() =>
+      (text: const JsonEncoder.withIndent('  ').convert({'pages': pageEntries()}), isError: false);
+
+  /// What [listPages] lists.
+  List<Map<String, Object?>> pageEntries() {
     final shown = {for (final p in visible) p.id: p};
     final metas = {for (final q in library.pages) q.id: q.page.meta};
     String? parentOf(LibraryPage p) {
@@ -157,7 +180,7 @@ final class NotedTools {
       final l = '${a['location']}'.compareTo('${b['location']}');
       return l != 0 ? l : '${a['title']}'.compareTo('${b['title']}');
     });
-    return (text: const JsonEncoder.withIndent('  ').convert({'pages': pages}), isError: false);
+    return pages;
   }
 
   // ---------------------------------------------------------------------------
@@ -291,7 +314,7 @@ final class NotedTools {
       if (s.reason case final reason?) 'reason: ${plainMarkdownText(reason)}',
     ];
     final source = s.source;
-    if (source != null && (source.page != null || source.box != null)) {
+    if (source != null && (source.page != null || source.box != null) && (_permissions == null || _reaches(source.page, source.box))) {
       final page = source.page;
       final title = source.title;
       parts.add([
@@ -304,6 +327,16 @@ final class NotedTools {
     if (parts.isNotEmpty) b.write('\n${parts.join(' · ')}');
     return b.toString();
   }
+
+  // Whether a remote connection can read page [page] and box [box] on it (a box
+  // without a page: the one readable box with that id).
+  bool _reaches(String? page, String? box) {
+    if (page == null) return box != null && _boxesReadable(box) == 1;
+    final p = _visiblePage(page);
+    return p != null && (box == null || p.page.node(box) is BoxRecord);
+  }
+
+  int _boxesReadable(String box) => visible.where((p) => p.page.node(box) is BoxRecord).length;
 
   static String _isoTime(int ms) {
     try {
@@ -365,7 +398,8 @@ final class NotedTools {
   String _flowText(Object? data, {required bool ai, LibraryPage? page, String? boxId}) {
     try {
       final flow = FlowData.fromJson(data);
-      if (!ai) return flowSnapshot(flow);
+      final shown = _permissions == null ? flow : FlowData.fromJson(_flowWithoutHiddenLinks(data, keepExit: ai));
+      if (!ai) return flowSnapshot(shown);
       // A flow box lists the proposals for it (the binder file's and its
       // counting copies'), each with its derived state. The box is on a page
       // this reader may read, so its proposals are too; their text goes through
@@ -373,11 +407,40 @@ final class NotedTools {
       final proposals = page != null && boxId != null
           ? trackerProposalViews(page.location.proposals, pageId: page.id, boxId: boxId, box: flow, now: DateTime.now().millisecondsSinceEpoch)
           : const <TrackerProposalView>[];
-      return flowAiText(flow, linkTarget: _linkTarget, proposals: proposals);
+      return flowAiText(shown, linkTarget: _linkTarget, proposals: proposals);
     } on Object {
       return '[unreadable flow box]';
     }
   }
+
+  // A flow's data with every link in any of its texts through [_linkTarget], for
+  // a remote connection. With [keepExit] the exit lines stay as saved:
+  // [flowAiText] filters those itself, after it has checked their hash.
+  Object? _flowWithoutHiddenLinks(Object? data, {required bool keepExit}) {
+    String text(String s) => s
+        .replaceAllMapped(_markdownLink, (m) {
+          final href = _linkTarget(m[2]!);
+          return href == null ? m[1]! : '[${m[1]}]($href)';
+        })
+        .replaceAllMapped(_bareLink, (m) => _linkTarget(m[0]!) ?? '');
+    Object? walk(Object? v, bool item) => switch (v) {
+      final String s => text(s),
+      final List<Object?> l => [for (final e in l) walk(e, false)],
+      final Map<Object?, Object?> m => {
+        for (final e in m.entries)
+          text('${e.key}'): item && keepExit && e.key == 'exit' && e.value is String ? e.value : walk(e.value, false),
+      },
+      _ => v,
+    };
+    if (data is! Map) return data;
+    return {
+      for (final e in data.entries)
+        text('${e.key}'): e.key == 'items' && e.value is List ? [for (final i in e.value as List) walk(i, true)] : walk(e.value, false),
+    };
+  }
+
+  static final RegExp _markdownLink = RegExp(r'\[([^\]\n]*)\]\(([^)\s]+)\)');
+  static final RegExp _bareLink = RegExp(r'noted:[^\s)\]]+', caseSensitive: false);
 
   // What search matches in box [n]: a flow's snapshot, any other box's text.
   String _searchText(CanvasNode n) =>
@@ -406,6 +469,8 @@ final class NotedTools {
       case NotedLinkKind.page:
         return _visiblePage(link.id) == null ? null : href;
       case NotedLinkKind.box:
+        // A remote connection is not told that a hidden page has the id too.
+        if (_permissions != null) return _boxesReadable(link.id) == 1 ? href : null;
         var found = false;
         for (final p in library.pages) {
           if (p.page.node(link.id) is! BoxRecord) continue;
@@ -422,8 +487,17 @@ final class NotedTools {
   /// Pages whose title or text holds every word of [query], as JSON with a
   /// snippet of each match. Only visible pages are looked at.
   ToolOutput search(String query) {
+    final results = searchEntries(query);
+    if (results == null) return (text: noSearchWords, isError: true);
+    return (text: const JsonEncoder.withIndent('  ').convert({'query': query, 'results': results}), isError: false);
+  }
+
+  static const String noSearchWords = 'Give one or more words to search for.';
+
+  /// The results of [search], or null when [query] has no word.
+  List<Map<String, Object?>>? searchEntries(String query) {
     final q = SearchQuery.parse(query);
-    if (q.isEmpty) return (text: 'Give one or more words to search for.', isError: true);
+    if (q.isEmpty) return null;
     final results = <Map<String, Object?>>[];
     for (final p in visible) {
       final matches = <String>[];
@@ -439,7 +513,7 @@ final class NotedTools {
         results.add({'id': p.id, 'title': p.title, 'access': p.access.value, 'matches': matches});
       }
     }
-    return (text: const JsonEncoder.withIndent('  ').convert({'query': query, 'results': results}), isError: false);
+    return results;
   }
 }
 
