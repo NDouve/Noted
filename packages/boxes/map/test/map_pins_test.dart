@@ -154,6 +154,10 @@ void main() {
     expect(w.saved.pins, isEmpty);
     expect(w.map.selectedPin, isNull);
     expect(find.byKey(mapPinDetailsKey), findsNothing);
+    // A pin that comes back is not selected again.
+    w.c.redo();
+    await w.settle();
+    expect((w.saved.pins.length, w.map.selectedPin), (1, null));
   });
 
   testWidgets('at 500 pins the refusal shows and nothing is added', (t) async {
@@ -313,6 +317,11 @@ void main() {
     await _drag(w, _head(w, 'q'), const Offset(60, 0));
     expect(w.record!.data!.text, before);
     expect(w.view.camera.longitude, lessThan(longitude));
+
+    // Nor is the selected one by a press beside it.
+    await w.click(_head(w, 'q'));
+    await _drag(w, _head(w, 'q') + const Offset(0, 120), const Offset(60, 0));
+    expect(w.record!.data!.text, before);
   });
 
   testWidgets('Escape, a second finger and a change from outside end a drag without a write', (t) async {
