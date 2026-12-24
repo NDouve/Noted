@@ -114,8 +114,8 @@ final class _Refusal implements Exception {
 /// [data] stays as it is.
 ///
 /// An edit may not take the map over a cap. A stored map that is over one takes
-/// only edits that make it smaller. One that can't be saved takes
-/// [removeUnwritable] only.
+/// only edits that make it smaller, and [storeFiles] to the folder. One that
+/// can't be saved takes [removeUnwritable] only.
 final class MapCommands {
   const MapCommands(this.data, {String Function()? newId}) : _newId = newId ?? core.newId;
 
@@ -177,15 +177,17 @@ final class MapCommands {
   });
 
   MapOutcome showLayer(String id, {required bool visible}) => _edit(() {
-    final layer = _item<MapLayer>(id);
-    return layer.isVisible == visible ? const MapUnchanged() : _change(layer, {'visible': visible ? null : false});
+    final layer = _item<MapLayer>(id), isRead = _isRead(layer.json, 'visible', layer.json['visible'] is bool);
+    if (isRead && layer.isVisible == visible) return const MapUnchanged();
+    return _change(layer, {'visible': visible ? null : false});
   });
 
   /// Sets a layer's color, 0xRRGGBB; null for the file's own.
   MapOutcome setLayerColor(String id, int? color) => _edit(() {
     final layer = _item<MapLayer>(id);
     if (color != null && (color < 0 || color > 0xffffff)) throw const _Refusal(MapRefusalReason.invalidColor);
-    if (color == layer.color) return const MapUnchanged();
+    // Null too is a choice, over a color that can't be read.
+    if (_isRead(layer.json, 'color', layer.color != null) && color == layer.color) return const MapUnchanged();
     return _change(layer, {
       'color': color == null ? null : '#${color.toRadixString(16).toUpperCase().padLeft(6, '0')}',
     });
@@ -207,7 +209,8 @@ final class MapCommands {
     if (field != null && (field.isEmpty || field.length > MapDataLimits.nameLength)) {
       throw const _Refusal(MapRefusalReason.invalidField);
     }
-    return field == layer.label ? const MapUnchanged() : _change(layer, {'label': field});
+    final isRead = _isRead(layer.json, 'label', layer.json['label'] is String);
+    return isRead && field == layer.label ? const MapUnchanged() : _change(layer, {'label': field});
   });
 
   /// Takes another of the listed systems for a layer whose system the user
@@ -218,10 +221,11 @@ final class MapCommands {
         final layer = _item<MapLayer>(id);
         if (layer.system.from != MapSystemSource.user) throw const _Refusal(MapRefusalReason.systemFromFile);
         if (!_epsg.hasMatch(system)) throw const _Refusal(MapRefusalReason.invalidSystem);
-        final summary = layer.json['summary'];
+        final summary = _or(layer.json, 'summary', const <String, Object?>{});
         return _change(layer, {
           'crs': changedJson(layer.json['crs']! as Map<String, Object?>, {'id': system, 'name': oneLine(name)}),
-          'summary': changedJson(summary is Map<String, Object?> ? summary : const {}, {'bounds': bounds?.toJson()}),
+          // One that can't be read has no bounds to correct, and stays.
+          if (summary is Map<String, Object?>) 'summary': changedJson(summary, {'bounds': bounds?.toJson()}),
         });
       });
 
@@ -230,11 +234,9 @@ final class MapCommands {
   /// Keeps files another way, for "Embed attachments" and "Move attachments to
   /// folder": [places] has them by content hash. Changes every reference with
   /// such a hash, of the layer with [id] or of all layers, and nothing else of
-  /// it.
+  /// it. A move to the folder is no subject of the caps: the added file names
+  /// are nothing beside the bytes that leave the page.
   MapOutcome storeFiles(Map<String, MapFilePlace> places, {String? id}) => _edit(() {
-    for (final place in places.values) {
-      if (place.file == null && place.data == null) throw ArgumentError.value(places, 'places', 'keeps no file');
-    }
     final only = id == null ? null : _item<MapLayer>(id);
     MapItem stored(MapItem item) {
       if (item is! MapLayer || (only != null && !identical(item, only))) return item;
@@ -252,6 +254,7 @@ final class MapCommands {
           if (data.layers.isNotEmpty) MapList.layers: [for (final item in data.itemsOf(MapList.layers)) stored(item)],
         },
       ),
+      isCapped: places.values.any((place) => place.data != null),
     );
   });
 
@@ -274,7 +277,8 @@ final class MapCommands {
   /// An empty [name] takes it away.
   MapOutcome renamePin(String id, String name) => _edit(() {
     final pin = _item<MapPin>(id), typed = _nameJson(name);
-    return typed == pin.name ? const MapUnchanged() : _change(pin, {'name': typed.isEmpty ? null : typed});
+    if (_isRead(pin.json, 'name', pin.json['name'] is String) && typed == pin.name) return const MapUnchanged();
+    return _change(pin, {'name': typed.isEmpty ? null : typed});
   });
 
   /// Links a pin to a page: [href] is a `noted:page/` link, or null for none.
@@ -311,7 +315,8 @@ final class MapCommands {
   /// An empty [title] takes it away.
   MapOutcome setTitle(String title) => _edit(() {
     final typed = _nameJson(title);
-    return typed == data.title ? const MapUnchanged() : _setKey('title', typed.isEmpty ? null : typed);
+    if (_isRead(data.json, 'title', data.json['title'] is String) && typed == data.title) return const MapUnchanged();
+    return _setKey('title', typed.isEmpty ? null : typed);
   });
 
   MapOutcome setUnits(MapUnits units) => _edit(
@@ -328,7 +333,7 @@ final class MapCommands {
       _rounded(bounds.north),
     );
     if (view == null || !view.isArea) throw const _Refusal(MapRefusalReason.emptyView);
-    final old = data.json['view'] as Map<String, Object?>? ?? const {};
+    final stored = data.json['view'], old = stored is Map<String, Object?> ? stored : const <String, Object?>{};
     return _setKey('view', changedJson(old, {'bounds': view.toJson()}));
   });
 
@@ -338,9 +343,11 @@ final class MapCommands {
   /// Switches imagery on or off. Whether this device fetches any is not in the
   /// data.
   MapOutcome setImagery({required bool on}) => _edit(() {
-    if (on == data.isImageryOn) return const MapUnchanged();
+    final stored = _or(data.json, 'imagery', const <String, Object?>{});
+    final old = stored is Map<String, Object?> ? stored : const <String, Object?>{};
+    final isRead = identical(old, stored) && _isRead(old, 'on', old['on'] is bool);
+    if (isRead && on == data.isImageryOn) return const MapUnchanged();
     if (on && !data.isImageryKnown) throw const _Refusal(MapRefusalReason.unknownImagery);
-    final old = data.json['imagery'] as Map<String, Object?>? ?? const {};
     return _setKey('imagery', changedJson(old, {'on': on, if (on) 'source': usgsImagery}));
   });
 
@@ -399,11 +406,17 @@ final class MapCommands {
   MapItem _changed(MapList list, UsableMapItem item, Map<String, Object?> changes) =>
       _read(list, changedJson(item.json, changes));
 
-  /// The entry the next read makes of [json].
+  /// The entry the next read makes of [json]. Only a layer's files, member and
+  /// system come from outside unchecked, so only they can make it unusable.
   MapItem _read(MapList list, Map<String, Object?> json) {
-    final item = readItem(list, freezeJson(json), {});
-    if (item is UnusableMapItem) throw StateError('An edit made an entry no map can use.');
-    return item;
+    final Object? kept;
+    try {
+      kept = freezeJson(json);
+    } on FormatException {
+      throw const _Refusal(MapRefusalReason.invalidFiles);
+    }
+    final item = readItem(list, kept, {});
+    return item is UnusableMapItem ? throw const _Refusal(MapRefusalReason.invalidFiles) : item;
   }
 
   MapOutcome _delete(MapList list, MapItem gone) {
@@ -430,11 +443,13 @@ final class MapCommands {
   MapOutcome _setKey(String key, Object? value) => _finish(data.change(keys: {key: freezeJson(value)}));
 
   /// The checks every edit ends with.
-  MapOutcome _finish(MapData after, {List<String> created = const []}) {
+  MapOutcome _finish(MapData after, {List<String> created = const [], bool isCapped = true}) {
     if (after == data) return const MapUnchanged();
     if (!after.isWritable) return const MapRefused(MapRefusalReason.unwritable);
-    if (data.overCap case final cap?) {
-      // With the embedded files: moving those to the folder is smaller too.
+    if (!isCapped) {
+      // Nothing to check.
+    } else if (data.overCap case final cap?) {
+      // With the embedded files: embedding makes the page bigger.
       if (after.totalBytes >= data.totalBytes) return MapRefused(cap, isOverCap: true);
     } else if (after.overCap case final cap?) {
       return MapRefused(cap);
@@ -447,6 +462,13 @@ final class MapCommands {
   }
 
   // Values as the data holds them
+
+  static Object? _or(Map<String, Object?> json, String key, Object absent) =>
+      json.containsKey(key) ? json[key] : absent;
+
+  /// Whether what [key] shows as is what [json] says: it is absent or
+  /// [readable]. Else setting it to what it shows as still writes it.
+  static bool _isRead(Map<String, Object?> json, String key, bool readable) => readable || !json.containsKey(key);
 
   static Map<String, Object?> _placeJson(double longitude, double latitude) {
     if (!isLongitude(longitude) || !isLatitude(latitude)) throw const _Refusal(MapRefusalReason.outOfBounds);
