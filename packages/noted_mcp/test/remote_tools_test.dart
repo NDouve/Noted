@@ -531,6 +531,64 @@ void main() {
       expect((await w.call('search', {'query': _hiddenPage})).$2, isEmpty);
       expect((await w.call('search', {'query': 'label'})).$2, hasLength(1));
     });
+
+    test('a bare address with its scheme in any case is gone from a flow box\'s exit line and proposals too', () async {
+      const hidden = 'NOTED:page/$_hiddenPage', mine = 'Noted:page/$_page', exit = 'Done $hidden or $mine';
+      final p = TrackerProposal.filed(
+        id: 'pr1',
+        page: _page,
+        box: _box,
+        by: const TrackerProposalBy(steward: 's', code: 'c', label: 'By nOTED:page/$_hiddenPage'),
+        at: DateTime.now().millisecondsSinceEpoch,
+        reason: 'See $hidden and $mine',
+        ops: const [
+          {
+            'op': 'updateItem',
+            'id': 'p1',
+            'fields': {'title': 'To $hidden'},
+          },
+        ],
+      );
+      final (w, trips, _) = world(
+        [
+          page(
+            _page,
+            'Trip page',
+            nodes: [
+              box(_box, 'noted.flow', {
+                'view': 'timeline',
+                'tracker': {'v': flowTrackerVersion},
+                'items': [
+                  {'id': 'p1', 'title': 'Phase', 'kind': 'phase', 'exit': exit, 'exitConfirmed': flowExitHash(exit), 'order': 'b'},
+                ],
+                'links': <Object?>[],
+              }, _at),
+            ],
+          ),
+        ],
+        [_note(_hiddenPage, 'Vault page', _hiddenBox, _hiddenWord)],
+      );
+      final json = jsonDecode(trips.binder.write()) as Map<String, Object?>;
+      trips.files[binderFileName] = utf8.encode(jsonEncode({
+        ...json,
+        trackerProposalsKey: [p.json],
+      }));
+      for (final (tool, args) in [
+        ('read_page', {'page_id': _page}),
+        ('read_box', {'box_id': _box}),
+      ]) {
+        final (status, text) = await w.call(tool, args);
+        expect(status, 'ok');
+        expect(text, allOf(contains('Proposals (1):'), contains('See  and $mine'), contains('Done  or $mine')), reason: tool);
+        expect(text, contains('(confirmed)'), reason: 'checked against the line as saved');
+        expect(text, isNot(contains(_hiddenPage)), reason: tool);
+      }
+      // The local server's answer is as it was.
+      final open = BinderFolder(trips.binder.id, trips.folder, trips.state, trips.files, granted: true);
+      final local = NotedTools(NotedLibrary.fromFolders([open])).readBox(_box);
+      expect(local.isError, isFalse);
+      expect(local.text, contains('Done $hidden or $mine'));
+    });
   });
 
   group('filing', () {

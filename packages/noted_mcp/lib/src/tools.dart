@@ -417,7 +417,7 @@ final class NotedTools {
       final proposals = page != null && boxId != null
           ? trackerProposalViews(page.location.proposals, pageId: page.id, boxId: boxId, box: flow, now: DateTime.now().millisecondsSinceEpoch)
           : const <TrackerProposalView>[];
-      return flowAiText(shown, linkTarget: _linkTarget, proposals: proposals);
+      return flowAiText(shown, linkTarget: _linkTarget, anyCase: _permissions != null, proposals: proposals);
     } on Object {
       return '[unreadable flow box]';
     }
