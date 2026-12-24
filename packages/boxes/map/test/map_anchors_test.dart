@@ -42,6 +42,14 @@ void main() {
     }
   });
 
+  test('not in a hole that is wider than the ring around it at every height', () {
+    final outer = square(-40, 40, 0.004);
+    final hole = [(-39.9995, 40.0002), (-39.9965, 40.0002), (-39.9965, 40.0038), (-39.9995, 40.0038), (-39.9995, 40.0002)];
+    final (lon, lat) = anchorOf(polygon([outer, hole]));
+    expect(within(outer, lon, lat), isTrue);
+    expect(within(hole, lon, lat), isFalse);
+  });
+
   test('in the largest of two parts, not between them', () {
     final small = square(-40, 40, 0.001), large = square(-39.99, 40, 0.003);
     final (lon, lat) = anchorOf(polygon([small, large]));
