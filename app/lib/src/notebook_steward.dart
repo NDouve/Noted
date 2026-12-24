@@ -66,6 +66,9 @@ const String stewardForeignBoxText =
 
 final RegExp _stewardIdInName = RegExp(r'^([0-9a-f]{16})');
 
+// A page's own file, not a copy of it.
+final RegExp _stewardOwnPageFile = RegExp(r'^[0-9a-f]{16}\.canvas$');
+
 /// A note, flow or AI box a steward made (its owner is a steward) that no
 /// steward of the binder resolves to now (task 4b): reassign recovers it.
 final class StewardOrphan {
@@ -221,9 +224,11 @@ extension NotebookSteward on Notebook {
       if (!name.endsWith('.canvas')) continue;
       final m = _stewardIdInName.firstMatch(name);
       switch (await _stewardPageRead(() => _read(e.path))) {
-        // Listed, then gone (a copy merged and removed meanwhile): the folder
-        // is listed again, a few times.
-        case StoredMissing() when listing < 4:
+        // A copy listed, then gone (merged and removed meanwhile): the folder
+        // is listed again, a few times. Never for a page's own file: it may be
+        // absent for a moment in a replace, and the next listing would miss it.
+        case StoredMissing()
+            when listing < 4 && !_stewardOwnPageFile.hasMatch(name):
           return _stewardFilesOf(s, binder, listing: listing + 1);
         case final StoredBytes r:
           try {
@@ -244,8 +249,8 @@ extension NotebookSteward on Notebook {
             out.add(StewardPageFile.unreadable(e.path, mayBe: {?m?.group(1)}));
           }
         default:
-          // Still gone after the last listing, or not readable: it may hold
-          // the box.
+          // A page's own file that is gone, a copy gone after the last listing,
+          // or a file that can't be read: it may hold the box.
           out.add(StewardPageFile.unreadable(e.path, mayBe: {?m?.group(1)}));
       }
     }
