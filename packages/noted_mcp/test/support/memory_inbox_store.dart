@@ -1,0 +1,80 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:typed_data';
+
+import 'package:noted_mcp/noted_mcp.dart';
+
+/// An [InboxStore] in memory, as a store with conditional writes would be: it
+/// follows [nextInboxStep], keeps [receipts] across a "restart" (a new store
+/// over the same maps) and writes only at the version it read.
+final class MemoryInboxStore implements InboxStore {
+  MemoryInboxStore({Map<String, InboxContents>? files, Map<String, InboxReceipt>? receipts, DateTime Function()? clock})
+    : files = files ?? {},
+      receipts = receipts ?? {},
+      clock = clock ?? (() => DateTime.utc(2026, 12, 24, 10));
+
+  /// The inbox of each folder id.
+  final Map<String, InboxContents> files;
+  final Map<String, InboxReceipt> receipts;
+  final DateTime Function() clock;
+  final List<InboxRequest> requests = [];
+
+  /// Runs after the receipt is kept and before each write.
+  void Function()? beforeWrite;
+
+  /// Throws instead of the next write, as a stop before it does.
+  bool stopBeforeWrite = false;
+
+  /// Loses the answer of the next write, which lands.
+  bool loseReply = false;
+
+  /// The file can't be read.
+  bool unreadable = false;
+
+  int writes = 0;
+  Future<void> _claim = Future.value();
+
+  void put(String folderId, List<int> bytes) =>
+      files[folderId] = (bytes: Uint8List.fromList(bytes), version: '${int.parse(files[folderId]?.version ?? '0') + 1}');
+
+  @override
+  Future<InboxOutcome> append(InboxRequest request) {
+    requests.add(request);
+    final mine = _claim.then((_) => _append(request));
+    _claim = mine.then<void>((_) {}, onError: (_) {});
+    return mine;
+  }
+
+  Future<InboxOutcome> _append(InboxRequest r) async {
+    final id = '${r.connectionId}\n${r.entryId}';
+    for (var tries = 0; tries < 5; tries++) {
+      await null;
+      final current = unreadable ? null : files[r.folderId];
+      switch (nextInboxStep(r, receipt: receipts[id], current: current, now: clock())) {
+        case InboxDone(:final outcome, :final landed):
+          if (landed) receipts[id] = receipts[id]!.asLanded();
+          return outcome;
+        case InboxWrite(:final receipt, :final bytes):
+          receipts[id] = receipt;
+          beforeWrite?.call();
+          if (stopBeforeWrite) {
+            stopBeforeWrite = false;
+            throw StateError('stopped');
+          }
+          if (files[r.folderId]?.version != receipt.version) continue;
+          put(r.folderId, bytes);
+          writes++;
+          if (loseReply) {
+            loseReply = false;
+            return InboxOutcome.unknown;
+          }
+          receipts[id] = receipt.asLanded();
+          return InboxOutcome.filed;
+      }
+    }
+    // Every try found the file changed, so none was written.
+    return InboxOutcome.notFiled;
+  }
+}

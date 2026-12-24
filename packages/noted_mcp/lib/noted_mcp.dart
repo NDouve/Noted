@@ -13,6 +13,7 @@ export 'src/alias_reader.dart';
 export 'src/closed_access.dart';
 export 'src/closed_writer.dart';
 export 'src/connection.dart';
+export 'src/inbox_append.dart';
 export 'src/library.dart';
 export 'src/link_client.dart';
 export 'src/running_probe.dart';
