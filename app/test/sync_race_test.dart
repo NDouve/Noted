@@ -2717,6 +2717,125 @@ void main() {
       });
     }
 
+    // R-6 of the 2026-12-19 data-integrity review: the chain of this app's own
+    // edits since the merge, one save each or all in one.
+    group('(g) a box from the copy edited here', () {
+      late BoxCodec<Object?> codec;
+      late String away;
+
+      Future<void> merged() async {
+        await start();
+        codec = modules.codecs.codecFor('noted.note')!;
+        await withCopy();
+        await nb.checkFile(copy);
+        away = nb.currentId!;
+        await nb.open(id);
+      }
+
+      void editTo(String text) => nb.current!.editBox(extra.id, codec.decode(doc(text), 1));
+      BoxRecord here(String boxId) => nb.current!.page.node(boxId)! as BoxRecord;
+
+      for (final each in [true, false]) {
+        test('twice, ${each ? 'a save each' : 'one save'}: the entry retires, no conflict', () async {
+          await merged();
+          editTo('one');
+          if (each) await nb.flush();
+          editTo('two');
+          await nb.flush();
+          await nb.open(away);
+          final text = File(pathOf(id)).readAsStringSync();
+          await recheck();
+          expect(diskBox(extra.id).conflicts, isEmpty);
+          expect(File(pathOf(id)).readAsStringSync(), text, reason: 'the page is not written again');
+          expect(await entries(), isEmpty);
+        });
+      }
+
+      test('twice, then the pre-merge file is back: the merge is done again', () async {
+        await merged();
+        editTo('one');
+        editTo('two');
+        await nb.flush();
+        await nb.open(away);
+        revert();
+        await recheck();
+        expect(diskBox(extra.id).rev, extra.rev);
+        expect(await entries(), hasLength(1));
+      });
+
+      test('twice, then the file holds the last revision with other content: not held', () async {
+        await merged();
+        editTo('one');
+        editTo('two');
+        await nb.flush();
+        await nb.open(away);
+        final other = sameRevOther(diskBox(extra.id), 'another editor');
+        File(pathOf(id)).writeAsStringSync(writePage(onDisk(id).replaceNode(other)));
+        await recheck();
+        expect(diskBox(extra.id).conflicts.single.node, extra.toRaw());
+        expect(await entries(), hasLength(1));
+      });
+
+      for (final seen in ['open', 'open with an edit waiting', 'closed']) {
+        test('once, then a step another writer made, seen $seen: not held', () async {
+          await merged();
+          editTo('one');
+          await nb.flush();
+          if (seen == 'closed') await nb.open(away);
+          final theirs = commitBox(diskBox(extra.id), codec, codec.decode(doc('from another device'), 1));
+          final file = writePage(onDisk(id).replaceNode(theirs));
+          if (seen == 'open with an edit waiting') nb.current!.editBox(box.id, codec.decode(doc('waiting'), 1));
+          File(pathOf(id)).writeAsStringSync(file);
+          await nb.checkFile(pathOf(id));
+          if (seen == 'closed') await nb.open(id);
+          expect(here(extra.id).rev, theirs.rev);
+          // A change of another box reports the page with their step in it.
+          nb.current!.editBox(box.id, codec.decode(doc('elsewhere'), 1));
+          await nb.flush();
+          await nb.open(away);
+          await recheck();
+          expect(diskBox(extra.id).conflicts.single.node, extra.toRaw());
+          expect(await entries(), hasLength(1));
+        });
+      }
+      test('twice, then a restart: the merge is done again, nothing is lost', () async {
+        await merged();
+        editTo('one');
+        editTo('two');
+        await nb.flush();
+        final last = diskBox(extra.id);
+        await restart();
+        await recheck();
+        expect(diskBox(extra.id).rev, last.rev);
+        expect(diskBox(extra.id).conflicts.single.node, extra.toRaw());
+      });
+    });
+
+    test('(g) a deleted box another writer put back does not stand for a missing one', () async {
+      await start();
+      late BoxRecord twin;
+      await withCopy(
+        shape: (c) {
+          twin = extra.withId('d0000000000000f1');
+          return c.insertNode(twin);
+        },
+      );
+      await nb.checkFile(copy);
+      final away = nb.currentId!;
+      await nb.open(id);
+      nb.current!.delete(twin.id);
+      await nb.flush();
+      await nb.open(away);
+      expect(ids(), {box.id, extra.id});
+      // The other writer's file has the deleted box and lacks its twin.
+      File(pathOf(id)).writeAsStringSync(writePage(onDisk(id).removeNode(extra.id).insertNode(twin)));
+      await recheck();
+      expect(ids(), {box.id, extra.id, twin.id}, reason: 'merged again; theirs is left alone');
+      expect(await entries(), hasLength(1));
+      await recheck();
+      expect(await entries(), isEmpty);
+    });
+
     test('(f2) shown as a preview when the re-check is due: it waits, and runs once the preview is closed', () async {
       await start();
       await withCopy();
