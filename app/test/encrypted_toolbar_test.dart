@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -97,11 +98,18 @@ void main() {
   }
 
   testWidgets('Lock all encrypted boxes tapped in the toolbar locks all', (t) async {
+    // The input mode is app-wide and outlives a test (a tap leaves it on touch,
+    // where the bar wraps). Set it: with a mouse the button is in More.
+    InputModeNotifier.instance.value = false;
+    addTearDown(() => InputModeNotifier.instance.value = false);
     await withApp(t, ToolbarStyle.contextual, (nb, access) async {
       var locks = 0;
       access.lockAll.addListener(() => locks++);
-      await t.tap(find.byKey(const ValueKey(EncryptedCommands.lockAll)));
-      await t.pump();
+      await t.tap(find.byKey(const ValueKey('toolbar-more')), kind: PointerDeviceKind.mouse);
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('menu-${EncryptedCommands.lockAll}')), kind: PointerDeviceKind.mouse);
+      // Settled inside the test, so the menu is gone before the app is.
+      await t.pumpAndSettle();
       expect(locks, 1);
     });
   });
