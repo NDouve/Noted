@@ -115,23 +115,24 @@ final class ImageCodec extends BoxCodec<ImageData?> {
     ImageData? mine,
     ImageData? theirs,
   ) {
-    if (mine == null || theirs == null) {
-      return mine == null && theirs == null
-          ? const Merged(null)
-          : const Conflicted();
-    }
+    // A side that can't be read may still hold a recoverable file, also when
+    // both can't: writing a merged null would lose it.
+    if (mine == null || theirs == null) return const Conflicted();
     // Both sides changed the box, so unless they ended up identical the user
     // chooses: merging the picture of one side with the alt text of the
     // other would pair a text with the wrong picture (search and AI read
     // the alt text).
-    final same =
-        mine.ref == theirs.ref &&
-        mine.width == theirs.width &&
-        mine.height == theirs.height &&
-        mine.alt == theirs.alt &&
-        jsonEncode(mine.extra) == jsonEncode(theirs.extra);
-    return same ? Merged(mine) : const Conflicted();
+    return sameImage(mine, theirs) ? Merged(mine) : const Conflicted();
   }
+
+  /// Whether [a] and [b] are the same image with the same alt text: what
+  /// [merge] takes as one edit made on both sides.
+  static bool sameImage(ImageData a, ImageData b) =>
+      a.ref == b.ref &&
+      a.width == b.width &&
+      a.height == b.height &&
+      a.alt == b.alt &&
+      jsonEncode(a.extra) == jsonEncode(b.extra);
 
   /// Reads and writes the page's assets folder.
   @override
@@ -203,11 +204,8 @@ final class FileCodec extends BoxCodec<FileData?> {
     FileData? mine,
     FileData? theirs,
   ) {
-    if (mine == null || theirs == null) {
-      return mine == null && theirs == null
-          ? const Merged(null)
-          : const Conflicted();
-    }
+    // An unreadable side is never merged away (see [ImageCodec.merge]).
+    if (mine == null || theirs == null) return const Conflicted();
     // Both sides changed it: only identical results merge.
     final same =
         mine.ref == theirs.ref &&

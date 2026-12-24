@@ -30,6 +30,7 @@ final class AttachmentRef {
     this.file,
     this.bytes,
     this.damagedData,
+    this.extra = const {},
   });
 
   /// The name the user sees, with its extension.
@@ -51,6 +52,10 @@ final class AttachmentRef {
   /// or null. It is not used, but written back unchanged so the damaged copy
   /// is kept in the page (invariant 2: the hash is the identity).
   final String? damagedData;
+
+  /// Keys this version doesn't know, written back unchanged. They stay with
+  /// the file when it moves between the folder and the page.
+  final Map<String, Object?> extra;
 
   bool get isEmbedded => bytes != null;
 
@@ -94,6 +99,7 @@ final class AttachmentRef {
       file: file is String ? file : null,
       bytes: bytes,
       damagedData: damaged,
+      extra: extraKeys(json, const {'name', 'size', 'hash', 'file', 'data'}),
     );
   }
 
@@ -103,15 +109,16 @@ final class AttachmentRef {
     'hash': hash,
     'file': ?file,
     if (bytes != null) 'data': base64Encode(bytes!) else 'data': ?damagedData,
+    ...extra,
   };
 
   /// The same file kept in the assets folder as [fileName].
   AttachmentRef inFolder(String fileName) =>
-      AttachmentRef(name: name, size: size, hash: hash, file: fileName);
+      AttachmentRef(name: name, size: size, hash: hash, file: fileName, extra: extra);
 
   /// The same file embedded as [data].
   AttachmentRef embedded(Uint8List data) =>
-      AttachmentRef(name: name, size: size, hash: hash, bytes: data);
+      AttachmentRef(name: name, size: size, hash: hash, bytes: data, extra: extra);
 
   @override
   bool operator ==(Object other) =>
@@ -121,7 +128,8 @@ final class AttachmentRef {
       other.hash == hash &&
       other.file == file &&
       other.isEmbedded == isEmbedded &&
-      other.damagedData == damagedData;
+      other.damagedData == damagedData &&
+      jsonEncode(other.extra) == jsonEncode(extra);
 
   @override
   int get hashCode => Object.hash(name, size, hash, file, isEmbedded, damagedData);
