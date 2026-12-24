@@ -19,6 +19,7 @@ import 'brand_mark.dart';
 import 'microsoft_account.dart';
 import 'notebook.dart';
 import 'notebook_search.dart';
+import 'problem_report_dialog.dart';
 import 'shortcuts_dialog.dart';
 
 /// The height of the menu bar row (`menu-bar-height`, its bottom rule included).
@@ -333,26 +334,38 @@ class AppMenuBarState extends State<AppMenuBar> {
           icon: Icons.keyboard_rounded,
           invoke: () => showShortcutsDialog(context, _shortcutRegistries()),
         ),
+      )
+      ..register(
+        Command(
+          id: AppCommands.helpReportProblem,
+          label: 'Report a problem…',
+          icon: Icons.bug_report_outlined,
+          invoke: () => showProblemReport(
+            context,
+            notebook: widget.notebook,
+            settings: widget.settings,
+            microsoftSignIn: widget.microsoft != null,
+          ),
+        ),
+      )
+      ..register(
+        Command(
+          id: AppCommands.helpAbout,
+          label: 'About Noted',
+          icon: Icons.info_outline_rounded,
+          invoke: () => showAboutNoted(context),
+        ),
       );
     final ms = widget.microsoft;
     if (ms != null) {
-      r
-        ..register(
-          Command(
-            id: AppCommands.helpAccounts,
-            label: 'Accounts…',
-            icon: Icons.account_circle_outlined,
-            invoke: () => showAccounts(context, ms),
-          ),
-        )
-        ..register(
-          Command(
-            id: AppCommands.helpAbout,
-            label: 'About Noted',
-            icon: Icons.info_outline_rounded,
-            invoke: () => showAboutNoted(context),
-          ),
-        );
+      r.register(
+        Command(
+          id: AppCommands.helpAccounts,
+          label: 'Accounts…',
+          icon: Icons.account_circle_outlined,
+          invoke: () => showAccounts(context, ms),
+        ),
+      );
     }
     _appRegistries.add(r);
     // A check mark or label that changes (theme, toolbar, panel) redraws the bar.
@@ -955,10 +968,9 @@ class AppMenuBarState extends State<AppMenuBar> {
 
   List<_Entry> _help() => [
     _appItem(AppCommands.helpShortcuts),
-    if (widget.microsoft != null) ...[
-      _appItem(AppCommands.helpAccounts),
-      _appItem(AppCommands.helpAbout),
-    ],
+    if (widget.microsoft != null) _appItem(AppCommands.helpAccounts),
+    _appItem(AppCommands.helpReportProblem),
+    _appItem(AppCommands.helpAbout),
   ];
 
   // Choosing an item ---------------------------------------------------------

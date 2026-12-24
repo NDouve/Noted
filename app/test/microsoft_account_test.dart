@@ -98,7 +98,6 @@ void main() {
     await pumpMenu(t, null);
     await t.tap(find.byKey(const ValueKey('settings-menu')));
     await t.pumpAndSettle();
-    expect(find.byKey(const ValueKey('settings-about')), findsNothing);
     expect(find.byKey(const ValueKey('settings-accounts')), findsNothing);
     expect(find.textContaining('Microsoft'), findsNothing);
   });

@@ -8,14 +8,15 @@ import 'package:flutter/material.dart';
 import 'package:noted_auth/noted_auth.dart' show AuthState;
 import 'package:noted_canvas/noted_canvas.dart' show NotedMetrics;
 
+import 'app_version.dart';
 import 'microsoft_account.dart';
 import 'onedrive_section.dart';
 import 'onedrive_sync.dart' show OneDriveScope;
 import 'webdav_section.dart';
 import 'webdav_sync.dart' show WebDavScope;
 
-/// "About Noted". Offered in a build that has a client id or a WebDAV
-/// controller (the WebDAV section lives here).
+/// "About Noted": the version, the licences and, on a phone or tablet, the
+/// WebDAV section.
 Future<void> showAboutNoted(BuildContext context) =>
     showDialog<void>(context: context, builder: (context) => const AboutNotedDialog());
 
@@ -24,12 +25,30 @@ Future<void> showAboutNoted(BuildContext context) =>
 Future<void> showAccounts(BuildContext context, MicrosoftAccount microsoft) =>
     showDialog<void>(context: context, builder: (context) => AccountsDialog(microsoft: microsoft));
 
-class AboutNotedDialog extends StatelessWidget {
+class AboutNotedDialog extends StatefulWidget {
   const AboutNotedDialog({super.key});
 
   @override
+  State<AboutNotedDialog> createState() => _AboutNotedDialogState();
+}
+
+class _AboutNotedDialogState extends State<AboutNotedDialog> {
+  String? _version;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(
+      loadAppVersion().then((v) {
+        if (v != null && mounted) setState(() => _version = v.describe());
+      }),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final text = theme.textTheme;
     return AlertDialog(
       title: const Text('About Noted'),
       content: SizedBox(
@@ -44,6 +63,12 @@ class AboutNotedDialog extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Text('Noted, an open-source notebook', style: text.bodyMedium),
               ),
+              if (_version != null)
+                SelectableText(
+                  'Version $_version',
+                  key: const ValueKey('about-version'),
+                  style: text.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                ),
               // Mobile builds only: the controller is null elsewhere.
               if (WebDavScope.maybeOf(context) != null) WebDavSection(sync: WebDavScope.maybeOf(context)!),
             ],
@@ -51,6 +76,11 @@ class AboutNotedDialog extends StatelessWidget {
         ),
       ),
       actions: [
+        TextButton(
+          key: const ValueKey('about-licences'),
+          onPressed: () => showLicensePage(context: context, applicationName: 'Noted', applicationVersion: _version),
+          child: const Text('Licences'),
+        ),
         TextButton(
           key: const ValueKey('about-close'),
           onPressed: () => Navigator.pop(context),

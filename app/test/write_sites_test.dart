@@ -40,6 +40,8 @@ const String _zipStaging =
 const String _exportOut =
     'export to a user-chosen file outside binder storage: the exclusive create of the export code, never replacing';
 const String _primitive = 'the checked primitive itself';
+const String _userReport =
+    'the problem report, to the file the user picked in the save dialog (which confirms a replace); never a page or binder write';
 const String _notFile = 'not a file: the system clipboard';
 const String _testSeam =
     'a test seam: the marker beside a gate file a test made';
@@ -74,6 +76,12 @@ const List<Site> writeSites = [
     _private,
   ),
   ('app/lib/src/ai/ai_link_server.dart', 'tmp.writeAsStringSync(', 1, _private),
+  (
+    'app/lib/src/problem_report_dialog.dart',
+    'await File(path).writeAsString(report, flush: true);',
+    1,
+    _userReport,
+  ),
   (
     'app/lib/src/ai/ai_running_lock.dart',
     'file = File(\'\${dataFolder.path}\${Platform.pathSeparator}\$aiRunningLockFileName\').openSync(mode: FileMode.append);',
@@ -903,6 +911,7 @@ void main() {
       _primitive,
       _notFile,
       _testSeam,
+      _userReport,
     };
     for (final s in writeSites) {
       expect(
