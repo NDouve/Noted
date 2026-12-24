@@ -589,6 +589,26 @@ void main() {
       );
     });
 
+    test('a text its heading takes over the limit is refused as too large, not as not filed', () async {
+      w.grants = [w.grant(a, Permission.readAndFile)];
+      for (final text in ['x' * (inboxEntryMaxBytes - 20), 'a\n' * ((inboxEntryMaxBytes >> 1) - 40), '## 2026-12-24\n' * (2184)]) {
+        final (status, why) = await w.file(text: text, title: 'T');
+        expect(status, 'invalid_arguments');
+        expect(why, contains('too large'));
+      }
+      expect(w.inbox.requests, isEmpty);
+      expect((await w.file(text: 'x' * (inboxEntryMaxBytes - 200))).$1, 'filed');
+    });
+
+    test('the tool says what each answer means, and what to do when it can\'t be told', () {
+      final text = RemoteTools.tools.singleWhere((t) => t.name == 'file_to_inbox').description!;
+      for (final o in InboxOutcome.values.skip(1)) {
+        expect(text, contains(o.wire));
+      }
+      expect(text, allOf(contains('look in the inbox'), contains('under a new entry_id without asking')));
+      expect(text, isNot(contains('lands at most once')), reason: 'an entry_id used twice is the only promise');
+    });
+
     test('the binder file\'s adoption goes with the request', () async {
       final json = jsonDecode(a.binder.write()) as Map<String, Object?>;
       json[inboxStateKey] = {

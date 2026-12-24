@@ -12,7 +12,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 import 'support/memory_inbox_store.dart';
 
 // Filing to a binder's inbox: the entry's bytes against the real parser, and
-// what a retry of a filing does (PM ruling 3 of run 2026-12-24-01).
+// what a retry of a filing does (PM rulings 13 and 14 of run 2026-12-24-01).
 
 const _folder = 'folder-1';
 final _now = DateTime.utc(2026, 12, 24, 10);
@@ -23,11 +23,13 @@ InboxRequest _request({
   String entryId = 'e1',
   String connection = 'c1',
   String label = 'Claude',
+  String binder = 'b1',
+  String folder = _folder,
   bool adopted = false,
 }) => InboxRequest(
   connectionId: connection,
-  binderId: 'b1',
-  folderId: _folder,
+  binderId: binder,
+  folderId: folder,
   revision: '1',
   entryId: entryId,
   label: label,
@@ -121,13 +123,22 @@ void main() {
         );
       }
       expect(inboxTextProblem('tab\tand\r\nlines 😀', 'A title 😀'), isNull);
-      expect(inboxTextProblem('x' * inboxEntryMaxBytes, null), isNull);
-      expect(inboxTextProblem('x' * (inboxEntryMaxBytes + 1), null), isNotNull);
-      expect(
-        inboxEntryBytes(time: _now, label: 'x', text: 'x' * inboxEntryMaxBytes),
-        isNull,
-        reason: 'too large with its heading',
-      );
+    });
+
+    test('a text is too large when the entry is, with its heading, escapes and line ends', () {
+      final longest = DateTime.utc(2026, 12, 24, 10, 0, 0, 0, 1); // microseconds are written out
+      for (final (unit, title) in [('x', null), ('x', 'A title 😀'), ('é', null), ('a\n', null), ('## 2026-12-24\n', 'T'), ('a\r\n', null)]) {
+        // The most units that pass, and one more.
+        var fits = 0, over = inboxEntryMaxBytes + 1;
+        while (over - fits > 1) {
+          final n = (fits + over) >> 1;
+          inboxTextProblem(unit * n, title, label: 'Claude') == null ? fits = n : over = n;
+        }
+        Uint8List? entry(int n) => inboxEntryBytes(time: longest, label: 'Claude', text: unit * n, title: title, eol: '\r\n');
+        expect(entry(fits), isNotNull, reason: jsonEncode([unit, title]));
+        expect(entry(over), isNull, reason: jsonEncode([unit, title]));
+        expect(inboxTextProblem(unit * over, title, label: 'Claude'), contains('too large'));
+      }
     });
   });
 
@@ -220,13 +231,83 @@ void main() {
       expect(copies('Buy a tent.'), 1);
     });
 
-    test('after a stop, when the file has changed, is built again on the new file', () async {
+    test('after a stop, when the file has changed, is unknown now and on every later retry, and writes nothing', () async {
       store.stopBeforeWrite = true;
       await expectLater(store.append(_request()), throwsStateError);
-      store.put(_folder, _utf('${file()}## 2026-12-24T10:05:00Z · Other\n\nTheirs.\n'));
+      for (var n = 1; n < 4; n++) {
+        store.put(_folder, _utf('${file()}## 2026-12-24T10:0$n:00Z · Other\n\nTheirs $n.\n'));
+        store = MemoryInboxStore(files: store.files, receipts: store.receipts);
+        expect(await store.append(_request()), InboxOutcome.unknown);
+        expect(copies('Buy a tent.'), 0);
+      }
+    });
+
+    for (final (what, change) in [
+      ('edited', (String s) => s.replaceFirst('Buy a tent.', 'Bought a tent.')),
+      ('cleared', (String s) => '$inboxHeaderLine\n'),
+    ]) {
+      test('after a lost reply, when the user has $what the entry, is unknown and doesn\'t file it again', () async {
+        store.loseReply = true;
+        expect(await store.append(_request()), InboxOutcome.unknown);
+        store.put(_folder, _utf(change(file())));
+        final after = file();
+        for (var n = 0; n < 3; n++) {
+          expect(await store.append(_request()), InboxOutcome.unknown);
+        }
+        expect(file(), after);
+      });
+    }
+
+    test('whose own write is refused doesn\'t take that as proof that the first one was', () async {
+      store.stopBeforeWrite = true;
+      await expectLater(store.append(_request()), throwsStateError);
+      // The first write was still on its way: it lands, and the user edits the entry.
+      store.beforeWrite = () {
+        store.beforeWrite = null;
+        store.put(_folder, _utf('${file()}## 2026-12-24T10:00:00.000Z · Claude\n\nBought a tent.\n'));
+      };
+      expect(await store.append(_request()), InboxOutcome.unknown);
+      expect(await store.append(_request()), InboxOutcome.unknown);
+      expect(copies('Buy a tent.'), 0);
+      expect(entries(), hasLength(1));
+    });
+
+    test('of a filing whose every write was refused files it on the newer file', () async {
+      store.beforeWrite = () => store.put(_folder, _utf('${file()}x\n'));
+      expect(await store.append(_request()), InboxOutcome.notFiled);
+      store = MemoryInboxStore(files: store.files, receipts: store.receipts)..unreadable = true;
+      expect(await store.append(_request()), InboxOutcome.notFiled, reason: 'it is certain that it isn\'t there');
+      store.unreadable = false;
       expect(await store.append(_request()), InboxOutcome.filed);
-      expect(copies('Theirs.'), 1);
       expect(copies('Buy a tent.'), 1);
+    });
+
+    for (final other in ['Buy teabags', 'Buy tea\nand cake', 'Buy tea']) {
+      test('doesn\'t take another filing for its own: ${jsonEncode(other)}', () async {
+        store.stopBeforeWrite = true;
+        await expectLater(store.append(_request(text: 'Buy tea')), throwsStateError);
+        expect(await store.append(_request(text: other, entryId: 'e2', connection: 'c2')), InboxOutcome.filed);
+        expect(utf8.decode(store.receipts['c1\ne1']!.entry), startsWith('## 2026-12-24T10:00:00.000Z · Claude\n'));
+        expect(entries().single.heading.trimRight(), '## 2026-12-24T10:00:00.001Z · Claude', reason: 'the pending heading is taken');
+        expect(await store.append(_request(text: 'Buy tea')), InboxOutcome.unknown);
+        expect(entries(), hasLength(1));
+      });
+    }
+
+    test('matches an entry on whole lines only', () async {
+      for (final (after, outcome) in [
+        ('Buy tea', InboxOutcome.alreadyFiled),
+        ('Buy tea\n', InboxOutcome.alreadyFiled),
+        ('Buy tea\nand cake\n', InboxOutcome.alreadyFiled),
+        ('Buy teabags\n', InboxOutcome.unknown),
+        ('Buy tea and cake\n', InboxOutcome.unknown),
+      ]) {
+        store = MemoryInboxStore()..put(_folder, inboxNewFileBytes());
+        store.stopBeforeWrite = true;
+        await expectLater(store.append(_request(text: 'Buy tea')), throwsStateError);
+        store.put(_folder, _utf('$inboxHeaderLine\n## 2026-12-24T10:00:00.000Z · Claude\n\n$after'));
+        expect(await store.append(_request(text: 'Buy tea')), outcome, reason: jsonEncode(after));
+      }
     });
 
     test('while the file can\'t be read is unknown, never not filed', () async {
@@ -239,7 +320,22 @@ void main() {
       expect(await store.append(_request()), InboxOutcome.unknown);
     });
 
-    test('with another text, title or binder is refused; another connection\'s same id is another entry', () async {
+    test('for another folder or binder is refused, whether the first one landed or not, and writes nothing there', () async {
+      const copy = 'folder-2';
+      for (final landed in [true, false]) {
+        store = MemoryInboxStore()
+          ..put(_folder, inboxNewFileBytes())
+          ..put(copy, inboxNewFileBytes());
+        store.stopBeforeWrite = !landed;
+        await store.append(_request()).catchError((Object _) => InboxOutcome.unknown);
+        expect(await store.append(_request(folder: copy)), InboxOutcome.notFiled);
+        expect(await store.append(_request(binder: 'b2')), InboxOutcome.notFiled);
+        expect(store.files[copy]!.bytes, inboxNewFileBytes());
+        expect(await store.append(_request()), landed ? InboxOutcome.alreadyFiled : InboxOutcome.filed);
+      }
+    });
+
+    test('with another text or title is refused; another connection\'s same id is another entry', () async {
       await store.append(_request(title: 'A'));
       expect(await store.append(_request(title: 'A', text: 'Other.')), InboxOutcome.notFiled);
       expect(await store.append(_request(title: 'B')), InboxOutcome.notFiled);

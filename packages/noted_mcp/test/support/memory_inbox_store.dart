@@ -52,29 +52,37 @@ final class MemoryInboxStore implements InboxStore {
     for (var tries = 0; tries < 5; tries++) {
       await null;
       final current = unreadable ? null : files[r.folderId];
-      switch (nextInboxStep(r, receipt: receipts[id], current: current, now: clock())) {
+      final others = [
+        for (final e in receipts.entries)
+          if (e.key != id) e.value,
+      ];
+      switch (nextInboxStep(r, receipt: receipts[id], others: others, current: current, now: clock())) {
         case InboxDone(:final outcome, :final landed):
-          if (landed) receipts[id] = receipts[id]!.asLanded();
+          if (landed) receipts[id] = receipts[id]!.withProgress(InboxProgress.landed);
           return outcome;
-        case InboxWrite(:final receipt, :final bytes):
+        case InboxWrite(:final receipt, :final bytes, :final ifLanded, :final ifRefused):
           receipts[id] = receipt;
           beforeWrite?.call();
           if (stopBeforeWrite) {
             stopBeforeWrite = false;
             throw StateError('stopped');
           }
-          if (files[r.folderId]?.version != receipt.version) continue;
+          if (files[r.folderId]?.version != receipt.version) {
+            receipts[id] = ifRefused;
+            continue;
+          }
           put(r.folderId, bytes);
           writes++;
           if (loseReply) {
             loseReply = false;
             return InboxOutcome.unknown;
           }
-          receipts[id] = receipt.asLanded();
+          receipts[id] = ifLanded;
           return InboxOutcome.filed;
       }
     }
-    // Every try found the file changed, so none was written.
+    // Every try was the first write of its receipt and was refused, so none was
+    // written: a write sent again is refused once at most, and then decided.
     return InboxOutcome.notFiled;
   }
 }

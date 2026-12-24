@@ -52,10 +52,13 @@ enum InboxOutcome {
   /// An earlier call with this entry id had put it there.
   alreadyFiled('already_filed'),
 
-  /// The entry is not in the file and won't appear.
+  /// The entry is not in the file and won't appear by itself. Sending the call
+  /// again may file it.
   notFiled('not_filed'),
 
-  /// The write may have landed. The same call again settles it.
+  /// The write may have landed. The same call again never adds a second copy: it
+  /// answers [alreadyFiled] when the entry is there, writes it when the file
+  /// hasn't changed since, and answers this again when it can't be told.
   unknown('unknown');
 
   const InboxOutcome(this.wire);
@@ -92,13 +95,23 @@ bool _wellFormed(String s) {
   return true;
 }
 
-/// Why [text] and [title] can't be an entry, as a fixed text that holds
-/// neither, or null.
-String? inboxTextProblem(String text, String? title) {
+/// Why [text] and [title] can't be an entry of a connection named [label], as a
+/// fixed text that holds none of them, or null. The size is the whole entry's at
+/// its longest: with its heading, its escapes and CRLF line ends.
+String? inboxTextProblem(String text, String? title, {String label = ''}) {
+  final problem = _characterProblem(text, title);
+  if (problem != null) return problem;
+  final longest = _entryBytes(time: _longestTime, label: label, text: text, title: title, eol: '\r\n');
+  return longest.length > inboxEntryMaxBytes ? 'The entry is too large (32 KB at most, with its heading).' : null;
+}
+
+// A heading writes the microseconds only when there are any.
+final DateTime _longestTime = DateTime.utc(2000, 1, 1, 0, 0, 0, 0, 1);
+
+String? _characterProblem(String text, String? title) {
   if (text.trim().isEmpty) return 'text is empty.';
   if (!_wellFormed(text) || _control.hasMatch(text)) return 'text has characters an entry can\'t hold.';
   if (title != null && (!_wellFormed(title) || _lineControl.hasMatch(title))) return 'title must be one line of plain text.';
-  if (utf8.encode(text).length + utf8.encode(title ?? '').length > inboxEntryMaxBytes) return 'The entry is too large (32 KB at most).';
   return null;
 }
 
@@ -108,7 +121,12 @@ String? inboxTextProblem(String text, String? title) {
 /// it, in fenced code too, so an entry is always one entry. Null when an entry
 /// can't hold them.
 Uint8List? inboxEntryBytes({required DateTime time, required String label, required String text, String? title, String eol = '\n'}) {
-  if (inboxTextProblem(text, title) != null || !_wellFormed(label) || _lineControl.hasMatch(label)) return null;
+  if (_characterProblem(text, title) != null || !_wellFormed(label) || _lineControl.hasMatch(label)) return null;
+  final bytes = _entryBytes(time: time, label: label, text: text, title: title, eol: eol);
+  return bytes.length > inboxEntryMaxBytes ? null : bytes;
+}
+
+Uint8List _entryBytes({required DateTime time, required String label, required String text, required String? title, required String eol}) {
   final name = label.trim(), head = title?.trim() ?? '';
   final lines = [
     '## ${time.toUtc().toIso8601String()}${name.isEmpty ? '' : ' · $name'}',
@@ -116,19 +134,43 @@ Uint8List? inboxEntryBytes({required DateTime time, required String label, requi
     if (head.isNotEmpty) ...['### $head', ''],
     for (final line in text.split(RegExp('\r\n|\r|\n'))) isInboxHeading(line) ? '\\$line' : line,
   ];
-  final bytes = Uint8List.fromList(utf8.encode('${lines.join(eol)}$eol'));
-  return bytes.length > inboxEntryMaxBytes ? null : bytes;
+  return Uint8List.fromList(utf8.encode('${lines.join(eol)}$eol'));
 }
 
-/// `Inbox.md` as read, with the storage's version of it.
+/// `Inbox.md` as read, with the storage's version of it. A version never comes
+/// back for later contents, also when they are the same bytes again: a hash of
+/// the bytes alone isn't one, an entity tag or a counter is.
 typedef InboxContents = ({Uint8List bytes, String version});
+
+/// How far a filing is known to have come.
+enum InboxProgress {
+  /// Its write may have landed, or may still land.
+  pending,
+
+  /// Its write went through.
+  landed,
+
+  /// Its only write was refused for certain: the storage answered that the file
+  /// had changed.
+  refused,
+}
 
 /// What a store remembers of one filing, by connection and entry id: kept
 /// before the first write, and across a restart.
 final class InboxReceipt {
-  const InboxReceipt({required this.binderId, required this.content, required this.entry, required this.version, this.landed = false});
+  const InboxReceipt({
+    required this.binderId,
+    required this.folderId,
+    required this.content,
+    required this.entry,
+    required this.version,
+    this.progress = InboxProgress.pending,
+  });
 
   final String binderId;
+
+  /// The folder the entry is for: a copied folder can hold the same binder.
+  final String folderId;
 
   /// The SHA-256 of the title and text ([inboxContentHash]).
   final String content;
@@ -139,9 +181,10 @@ final class InboxReceipt {
   /// The file version the write was conditional on.
   final String version;
 
-  final bool landed;
+  final InboxProgress progress;
 
-  InboxReceipt asLanded() => InboxReceipt(binderId: binderId, content: content, entry: entry, version: version, landed: true);
+  InboxReceipt withProgress(InboxProgress progress) =>
+      InboxReceipt(binderId: binderId, folderId: folderId, content: content, entry: entry, version: version, progress: progress);
 }
 
 /// The SHA-256 of the JSON `[title, text]` of [request].
@@ -152,7 +195,8 @@ sealed class InboxStep {
   const InboxStep();
 }
 
-/// Nothing more to write. With [landed] the receipt is marked so first.
+/// Nothing more to write. With [landed] the receipt is kept as
+/// [InboxProgress.landed] first.
 final class InboxDone extends InboxStep {
   const InboxDone(this.outcome, {this.landed = false});
 
@@ -160,54 +204,104 @@ final class InboxDone extends InboxStep {
   final bool landed;
 }
 
-/// Keep [receipt], then replace the file with [bytes] only if it is still at
-/// the receipt's version. If it isn't, decide again; if the answer is lost,
-/// the outcome is unknown.
+/// One conditional write. The store keeps [receipt], and only once it is kept
+/// replaces the file with [bytes] if the file is still at the receipt's version.
+/// Then, by what the storage answered:
+/// - it went through: keep [ifLanded], and the outcome is [InboxOutcome.filed].
+///   Without it, an entry the user clears later answers unknown;
+/// - refused for certain, because the file had changed, and the request went out
+///   once (a client that resends by itself can be refused by its own first try):
+///   keep [ifRefused], read the file and decide again. A store that stops trying after such a refusal
+///   answers [InboxOutcome.notFiled] when [ifRefused] is refused, else
+///   [InboxOutcome.unknown];
+/// - anything else (no answer, a time-out, an error that doesn't say which): keep
+///   the receipt as it is, and the outcome is [InboxOutcome.unknown]. Never
+///   write again without deciding again.
+///
+/// One filing is decided and written at a time for each folder, so the receipts
+/// [nextInboxStep] is given are all there are.
 final class InboxWrite extends InboxStep {
-  const InboxWrite(this.receipt, this.bytes);
+  const InboxWrite(this.receipt, this.bytes, {required this.ifRefused});
 
   final InboxReceipt receipt;
   final Uint8List bytes;
+
+  InboxReceipt get ifLanded => receipt.withProgress(InboxProgress.landed);
+
+  /// [receipt] as refused when this is its first write. A write that is sent
+  /// again proves nothing about the one before it, which may be why the file
+  /// changed: the receipt stays pending.
+  final InboxReceipt ifRefused;
 }
 
 /// The next step for [request], from the [receipt] kept for it (null: none) and
-/// the file as it is [now] (null: missing, or it can't be read).
-InboxStep nextInboxStep(InboxRequest request, {required InboxReceipt? receipt, required InboxContents? current, required DateTime now}) {
+/// the file as it is [now] (null: missing, or it can't be read). [others] are the
+/// other receipts the store keeps, of every connection: the headings of those
+/// still pending for the folder are not used again.
+///
+/// An entry that may have landed is never written on a guess: when it isn't in
+/// a file that has changed since, the user may have edited or cleared it.
+InboxStep nextInboxStep(
+  InboxRequest request, {
+  required InboxReceipt? receipt,
+  required Iterable<InboxReceipt> others,
+  required InboxContents? current,
+  required DateTime now,
+}) {
   const refused = InboxDone(InboxOutcome.notFiled);
+  const unknown = InboxDone(InboxOutcome.unknown);
   final content = inboxContentHash(request);
   if (receipt != null) {
-    if (receipt.binderId != request.binderId || receipt.content != content) return refused;
-    if (receipt.landed) return const InboxDone(InboxOutcome.alreadyFiled);
+    if (receipt.binderId != request.binderId || receipt.folderId != request.folderId || receipt.content != content) return refused;
+    if (receipt.progress == InboxProgress.landed) return const InboxDone(InboxOutcome.alreadyFiled);
   }
+  final pending = receipt?.progress == InboxProgress.pending ? receipt : null;
   final file = current == null ? null : InboxFile.parse(current.bytes, adopted: request.adopted);
   if (current == null || file == null || file.problem != null) {
     // An earlier write may be in there.
-    return receipt == null ? refused : const InboxDone(InboxOutcome.unknown);
+    return pending == null ? refused : unknown;
   }
-  if (receipt != null && _holds(file, receipt.entry)) return const InboxDone(InboxOutcome.alreadyFiled, landed: true);
-  if (file.hasHeader && file.version != inboxFormatVersion) return refused;
-  if (receipt != null && receipt.version == current.version) {
+  if (pending != null) {
+    if (_holds(file, pending.entry)) return const InboxDone(InboxOutcome.alreadyFiled, landed: true);
+    if (pending.version != current.version) return unknown;
     // The same conditional write again: it lands once, whichever try does.
-    final bytes = _appended(current.bytes, file, receipt.entry, request.adopted);
-    return bytes == null ? refused : InboxWrite(receipt, bytes);
+    final bytes = _appended(current.bytes, file, pending.entry, request.adopted);
+    return bytes == null ? unknown : InboxWrite(pending, bytes, ifRefused: pending);
   }
-  final headings = {for (final e in file.entries) e.heading.trimRight()};
+  if (file.hasHeader && file.version != inboxFormatVersion) return refused;
+  final headings = {
+    for (final e in file.entries) e.heading.trimRight(),
+    for (final o in others)
+      if (o.progress == InboxProgress.pending && o.folderId == request.folderId) _split(o.entry).heading,
+  };
   for (var time = now.toUtc(); ; time = time.add(const Duration(milliseconds: 1))) {
     final entry = inboxEntryBytes(time: time, label: request.label, text: request.text, title: request.title, eol: _eolOf(current.bytes));
     if (entry == null) return refused;
     if (headings.contains(_split(entry).heading)) continue;
     final bytes = _appended(current.bytes, file, entry, request.adopted);
     if (bytes == null) return refused;
-    return InboxWrite(InboxReceipt(binderId: request.binderId, content: content, entry: entry, version: current.version), bytes);
+    final made = InboxReceipt(
+      binderId: request.binderId,
+      folderId: request.folderId,
+      content: content,
+      entry: entry,
+      version: current.version,
+    );
+    return InboxWrite(made, bytes, ifRefused: made.withProgress(InboxProgress.refused));
   }
 }
 
 // Whether [entry] is in [file]: an entry starts at its heading line and goes on
-// with its text. What follows, up to the next heading, was added by someone
-// else later.
+// with its text, in whole lines. What follows, up to the next heading, was added
+// by someone else later.
 bool _holds(InboxFile file, Uint8List entry) {
   final ours = _split(entry);
-  return file.entries.any((e) => !e.pseudo && e.heading.trimRight() == ours.heading && _lf(e.body).startsWith(ours.body));
+  return file.entries.any((e) {
+    if (e.pseudo || e.heading.trimRight() != ours.heading) return false;
+    final body = _lf(e.body);
+    // Only spaces may be left on our last line, as [_split] leaves them out.
+    return body.startsWith(ours.body) && body.substring(ours.body.length).split('\n').first.trim().isEmpty;
+  });
 }
 
 // The heading line and the rest of an entry's bytes, without trailing space,

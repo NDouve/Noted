@@ -119,8 +119,10 @@ final class RemoteTools {
     _tool(
       'file_to_inbox',
       'Adds one entry to a binder\'s inbox. If the answer is unknown or lost, send the same call again with the same entry_id: '
-          'the entry lands at most once, and one that had landed answers already_filed. not_filed means it was not added; an '
-          'entry_id already used for another text or binder answers that too.',
+          'it never adds the entry twice. already_filed means an earlier call had added it. not_filed means it was not added; an '
+          'entry_id already used for another text or binder answers that too. unknown again means it can\'t be told whether it was '
+          'added, because the inbox has changed since: tell the user to look in the inbox, and don\'t file it again under a '
+          'new entry_id without asking them.',
       {
         'binder': Schema.string(description: 'The binder\'s name, as list_pages gives it. Optional when you may file to exactly one.'),
         'title': Schema.string(description: 'Optional: a title for the entry, on one line.'),
@@ -153,7 +155,7 @@ final class RemoteTools {
     if (definition == null) return _answer('no_such_tool');
     final key = arguments['project_key'];
     final args = {...arguments}..remove('project_key');
-    final problem = _argumentProblem(definition, key, args);
+    final problem = _argumentProblem(definition, key, args, snapshot.connection.label);
     if (problem != null) return _answer('invalid_arguments', problem);
 
     final permissions = await _permissions(snapshot, key as String?);
@@ -185,13 +187,13 @@ final class RemoteTools {
   // Revoked or changed since [before] was read: its answer isn't given out.
   Future<bool> _stillGranted(GrantSnapshot before) async => (await _grantsOf(before.connection.id))?.revision == before.revision;
 
-  static String? _argumentProblem(Tool tool, Object? key, Map<String, Object?> args) {
+  static String? _argumentProblem(Tool tool, Object? key, Map<String, Object?> args, String label) {
     if (key != null && key is! String) return 'project_key must be text.';
     // Neither the value nor an unknown name is repeated: either may be a key.
     if (tool.inputSchema.validate(args).isNotEmpty) return 'The arguments don\'t fit the tool. See its schema.';
     if (tool.name != 'file_to_inbox') return null;
     if (!isAiEntryId(args['entry_id']! as String)) return 'entry_id must be 1 to 64 letters, digits, "-" or "_".';
-    return inboxTextProblem(args['text']! as String, args['title'] as String?);
+    return inboxTextProblem(args['text']! as String, args['title'] as String?, label: label);
   }
 
   // The derived key of [phrase] for one connection, from [_keys] or worked out
