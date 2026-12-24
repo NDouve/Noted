@@ -2225,6 +2225,11 @@ class RecoveryStore {
     }
   }
 
+  // Whether [env] is [entry]: its generation, kept under the same AI authority
+  // or under none (0235: the generation leaves the `ai` key out).
+  static bool _holds(_Env env, RecoveryEntry entry) =>
+      env.ai == entry.ai && _generationOf(env.folder, env.time, env.base, env.text) == entry.gen;
+
   // Step A: publishes [entry]'s file with [mark] set (cleared when null), only
   // while it holds the bytes just read and the same generation. [stillAllowed]
   // (synchronous) is asked at the last moment. Never throws.
@@ -2256,7 +2261,7 @@ class RecoveryStore {
       }
       final env = _envOfBytes(f, bytes);
       if (env == null) return no(LandedMarkOutcome.failed);
-      if (_generationOf(env.folder, env.time, env.base, env.text) != entry.gen) return no(LandedMarkOutcome.newer);
+      if (!_holds(env, entry)) return no(LandedMarkOutcome.newer);
       // done is terminal: neither a settle mark nor a clear replaces it.
       if (env.landed?.done == true && !(mark?.done ?? false)) return no(LandedMarkOutcome.refused);
       // A landed mark beats the merged-copy mark: it is not changed any more.
@@ -2341,7 +2346,7 @@ class RecoveryStore {
       // answer; the same generation is tried once more.
       final now = await _peek(f);
       if (now == null) return no(_occupied(f) ? LandedMarkOutcome.failed : LandedMarkOutcome.gone);
-      if (_generationOf(now.folder, now.time, now.base, now.text) != entry.gen) return no(LandedMarkOutcome.newer);
+      if (!_holds(now, entry)) return no(LandedMarkOutcome.newer);
     }
     return no(LandedMarkOutcome.failed);
   }
@@ -2630,7 +2635,7 @@ class RecoveryStore {
       }
       return;
     }
-    if (e.text == entry.pageText && e.base == entry.baseText && e.time == entry.time) {
+    if (e.text == entry.pageText && e.base == entry.baseText && e.time == entry.time && e.ai == entry.ai) {
       await hook?.call('delete');
       if (tx?.abandoned ?? false) throw const RecoveryTimeout();
       // The page check, then the unlink, with nothing awaited between.
@@ -2696,7 +2701,7 @@ class RecoveryStore {
       }
       if (tx?.abandoned ?? false) throw const RecoveryTimeout();
       final now = await _peek(f);
-      if (now != null && _generationOf(now.folder, now.time, now.base, now.text) != entry.gen) {
+      if (now != null && !_holds(now, entry)) {
         note(RetireOutcome.newer);
         return;
       }

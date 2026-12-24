@@ -1799,6 +1799,39 @@ void main() {
       expect(files('.tmp'), isEmpty);
     });
 
+    // 2026-12-23 run-diff R-3: the authority is part of what a delete was asked for.
+    for (final (what, had, now) in [
+      ('another authority', origin, const {'code': 'c2', 'hash': 'h2', 'box': 'b1', 'mode': 'replace'}),
+      ('no authority', origin, null),
+      ('an authority where there was none', null, const {'code': 'c1', 'hash': 'h1', 'box': 'b1', 'mode': 'replace'}),
+    ]) {
+      for (final marks in [false, true]) {
+        test('a delete of an entry whose file now holds $what${marks ? ', put there before the done mark' : ''}: the file stays as it is', () async {
+          late String path;
+          late List<int> bytes;
+          void swap() {
+            final j = jsonDecode(File(path).readAsStringSync()) as Map<String, dynamic>..remove('ai');
+            File(path).writeAsStringSync(jsonEncode({...j, 'ai': ?now}));
+            bytes = File(path).readAsBytesSync();
+          }
+
+          final s = store(hook: (p) async {
+            if (marks && p == 'mark-landed') swap();
+          });
+          final e = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, ai: had);
+          path = e.file.path;
+          // A legacy page with the same text: the delete writes the done mark instead.
+          if (marks) File('${dir.path}/old.canvas').writeAsStringSync(e.pageText);
+          if (!marks) swap();
+
+          s.guardRetire(e.gen, () => true);
+          await s.delete(e, guarded: true);
+
+          expect(s.takeRetire(e.gen), RetireOutcome.newer);
+          expect(File(path).readAsBytesSync(), bytes);
+        });
+      }
+    }
     test('mobile: the re-key keeps the origin, and an entry identical but for its origin is not taken for the same generation', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       addTearDown(() {

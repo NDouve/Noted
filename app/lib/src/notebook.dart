@@ -2349,8 +2349,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   String _damagedAiTitle(DamagedAiWrite d) => _titleOrUntitled(_metas[d.pageId]?.title ?? d.title);
 
+  // Names what a delete question asked about: the generation of [e] and the AI
+  // authority it is kept under, which the generation leaves out (0235).
+  static String _agreedKey(RecoveryEntry e) => e.ai == null ? e.gen : '${e.gen} ${jsonEncode(e.ai!.toJson())}';
+
   // What is kept in recovery for the pages [ids] and goes with them when they are
-  // deleted: the generations of edits that wait, and the held AI writes (one whose
+  // deleted: the edits that wait, and the held AI writes, by [_agreedKey] (one whose
   // details can't be read by its [DamagedAiWrite.key]).
   ({Set<String> edits, Set<String> aiWrites}) _keptOf(List<String> ids, String loc) {
     final rec = _recovery;
@@ -2359,12 +2363,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       edits: {
         for (final p in ids)
           for (final e in rec.entriesOfPage(p))
-            if (_waitingEntry(rec, e) && _keptFor(e.folder, _folderKeyOf(p, loc))) e.gen,
+            if (_waitingEntry(rec, e) && _keptFor(e.folder, _folderKeyOf(p, loc))) _agreedKey(e),
       },
       aiWrites: {
         for (final p in ids) ...[
           for (final e in rec.entriesOfPage(p))
-            if (_isHeldAi(e) && _keptFor(e.folder, _folderKeyOf(p, loc))) e.gen,
+            if (_isHeldAi(e) && _keptFor(e.folder, _folderKeyOf(p, loc))) _agreedKey(e),
           for (final d in rec.damagedAiOfPage(p))
             if (_goesWithPage(d, _folderKeyOf(p, loc))) d.key,
         ],
@@ -6699,22 +6703,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final rec = _recovery;
     if (rec == null) return;
     final folder = _key(_normalizePath(st.directory.path));
-    final gens = [
-      for (final e in rec.indexEntries)
-        if (pageIds.contains(e.pageId) &&
-            !_consumedCopies.containsKey(e.gen) &&
-            _keptFor(e.folder, folder) &&
-            (agreed.contains(e.gen) || (!_waitingEntry(rec, e) && !_isHeldAi(e))))
-          e.gen,
-    ];
-    if (gens.isNotEmpty) await _deleteGens(rec, gens, null);
+    bool goes(RecoveryEntry e) =>
+        pageIds.contains(e.pageId) &&
+        !_consumedCopies.containsKey(e.gen) &&
+        _keptFor(e.folder, folder) &&
+        (agreed.contains(_agreedKey(e)) || (!_waitingEntry(rec, e) && !_isHeldAi(e)));
+    final gens = {for (final e in rec.indexEntries) if (goes(e)) e.gen};
+    if (gens.isNotEmpty) await _deleteGens(rec, gens, null, only: goes);
     // One that is still there (it changed, or can't be read or removed now) is
     // kept, and the user is told. Without the lock the generations are deleted
     // once it is back.
     final left = <String, String>{ // by page: its title
       if (_lockProblem() == null)
         for (final e in rec.indexEntries)
-          if (pageIds.contains(e.pageId) && asked.contains(e.gen) && !_consumedCopies.containsKey(e.gen) && !e.isDone)
+          if (pageIds.contains(e.pageId) && asked.contains(_agreedKey(e)) && !_consumedCopies.containsKey(e.gen) && !e.isDone)
             e.pageId: e.page.meta.title,
     };
     final damaged = [
@@ -18182,12 +18184,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // or gone: a kept one (refused, a throw, no lock) waits for the next landed
   // save. With no lock the generations are therefore not marked landed, so a
   // page reopened before the lock returns opens as a preview and replays them.
-  Future<void> _deleteGens(RecoveryStore rec, Iterable<String> gens, SaveSession? session, {bool Function()? pageHolds}) async {
+  // [only]: of two entries with one generation, those that go.
+  Future<void> _deleteGens(RecoveryStore rec, Iterable<String> gens, SaveSession? session, {bool Function()? pageHolds, bool Function(RecoveryEntry e)? only}) async {
     final justified = pageHolds != null;
     final entries = [
       for (final g in gens)
         for (final e in rec.indexEntries)
-          if (e.gen == g) e,
+          if (e.gen == g && (only?.call(e) ?? true)) e,
     ];
     // Page-justified: a generation with no entry is already gone.
     if (justified) {
