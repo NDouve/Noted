@@ -2798,6 +2798,21 @@ void main() {
           expect(await entries(), hasLength(1));
         });
       }
+      test('once, on a step another writer made from the copy\'s version: the entry retires, no conflict', () async {
+        await merged();
+        final theirs = commitBox(diskBox(extra.id), codec, codec.decode(doc('from another device'), 1));
+        File(pathOf(id)).writeAsStringSync(writePage(onDisk(id).replaceNode(theirs)));
+        await nb.checkFile(pathOf(id));
+        expect(here(extra.id).rev, theirs.rev);
+        editTo('here');
+        await nb.flush();
+        await nb.open(away);
+        final text = File(pathOf(id)).readAsStringSync();
+        await recheck();
+        expect(File(pathOf(id)).readAsStringSync(), text, reason: 'the page is not written again');
+        expect(await entries(), isEmpty);
+      });
+
       test('twice, then a restart: the merge is done again, nothing is lost', () async {
         await merged();
         editTo('one');

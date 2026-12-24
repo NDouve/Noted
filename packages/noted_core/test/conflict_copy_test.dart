@@ -638,7 +638,12 @@ void main() {
       expect(step(e1, e1, e2), same(e2));
       expect(step(e2, e2, e2.withBounds(const Bounds(9, 9, 9, 9))), same(e2), reason: 'a move is no step');
       expect(step(e1, e2, e3), isNull, reason: 'a step is missing');
-      expect(step(null, e1, e2), isNull, reason: 'e1 was not this app\'s');
+      expect(step(null, e1, e2), same(e2), reason: 'e1 is one step from the copy, whoever made it');
+      expect(step(null, e2, e3), isNull, reason: 'e2 is two steps from it, and was not this app\'s');
+      final sealed = a.withSeal(BoxSeal(rev: a.rev, at: 5, by: 'steward'));
+      expect(nextOwnEnd(copied: sealed, end: null, from: e1, to: e2), isNull, reason: 'changed after sealing');
+      final back = e1.withContent(data: RawJson.encode('back'), dataVersion: 1, snapshotText: 'back', newRev: a.rev!);
+      expect(nextOwnEnd(copied: back, end: null, from: e1, to: e2), isNull, reason: 'each names the other as its base');
       final taken = e1.withConflict(BoxConflict.other(node: e2.toRaw(), at: 1));
       expect(step(e1, taken, e2), isNull, reason: 'a recorded version taken over');
       final copy = pageOf([a]);

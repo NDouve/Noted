@@ -756,9 +756,10 @@ String? consumedCopyHeld(
 
 /// The version this app's own edits of a merged copy's box end at, after one
 /// change this app made itself, [from] to [to]: [to] when it was edited directly
-/// from [from] and [from] is the copy's version ([copied]) or the [end] so far;
-/// null when the chain is broken. A change that left the version alone, or that
-/// is already the end, keeps [end].
+/// from [from] and [from] is the copy's version ([copied]), one step from it
+/// (which [consumedCopyHeld] accepts from any writer) or the [end] so far; null
+/// when the chain is broken. A change that left the version alone, or that is
+/// already the end, keeps [end].
 ///
 /// Never call it for a change that came from a file: a revision can claim any
 /// base there. For the same reason a version taken from [from]'s recorded
@@ -770,7 +771,8 @@ BoxRecord? nextOwnEnd({
   required BoxRecord to,
 }) {
   if (sameBoxVersion(from, to) || (end != null && sameBoxVersion(to, end))) return end;
-  final known = sameBoxVersion(from, copied) || (end != null && sameBoxVersion(from, end));
+  final known =
+      sameBoxVersion(from, copied) || _derivedFrom(from, copied) || (end != null && sameBoxVersion(from, end));
   final taken = from.conflicts.any((k) => k.node != null && _nodeIsVersion(k.node!, to));
   return known && !taken && directlyDescends(to, from) ? to : null;
 }
