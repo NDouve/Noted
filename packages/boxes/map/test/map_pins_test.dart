@@ -133,12 +133,10 @@ void main() {
     final pin = w.saved.pins.single;
     expect(pin.longitude, closeTo(expected.longitude, 1e-8));
     expect(pin.latitude, closeTo(expected.latitude, 1e-8));
-    expect((w.map.tool, w.map.selectedPin?.id, w.map.tab, w.map.panel.isOpen), (
-      MapTool.select,
-      pin.id,
-      MapPanelTab.features,
-      true,
-    ));
+    expect(
+      (w.map.tool, w.map.selectedPin?.id, w.map.tab, w.map.panel.isOpen),
+      (MapTool.select, pin.id, MapPanelTab.features, true),
+    );
     // The map doesn't move under the pin that was just put down.
     expect((w.view.camera.longitude, w.view.camera.zoom), (camera.longitude, camera.zoom));
     final field = t.widget<TextField>(_nameField);

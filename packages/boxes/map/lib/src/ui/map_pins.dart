@@ -153,8 +153,7 @@ void _paintMark(Canvas canvas, Offset tip, MapLook look, {required bool isSelect
 
 /// Paints a map's pins for [camera].
 class MapPinPainter extends CustomPainter {
-  MapPinPainter(this.pins, this.camera, this.look, this.words, {this.selected, this.dragged})
-    : super(repaint: dragged);
+  MapPinPainter(this.pins, this.camera, this.look, this.words, {this.selected, this.dragged}) : super(repaint: dragged);
 
   final List<MapPin> pins;
   final MapCamera camera;
