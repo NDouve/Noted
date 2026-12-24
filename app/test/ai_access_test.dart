@@ -379,5 +379,41 @@ void main() {
       await nb.checkFile(file.path);
       expect(nb.aiAccessFor(child).value, AiAccess.open);
     });
+
+    // Codex R-21: only what reads the file on a change lets the refusal go.
+    test('a closed parent repaired and shown as a recovery preview: a folder check does not let go', () async {
+      final guarded = file.readAsStringSync();
+      await nb.flush();
+      nb.dispose();
+      nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: const Duration(hours: 1),
+        bindersFile: File('${root.path}/app/binders.json'),
+        recoveryDirectory: Directory('${root.path}/recovery'),
+        folderCheckInterval: Duration.zero,
+      );
+      await nb.load();
+      await nb.open(parent);
+      await nb.setAiAccess(parent, AiAccess.open);
+      addPageField(file, '"nodes":[]');
+      await nb.checkFile(file.path);
+      expectHeld(types: false);
+      await nb.open(grandchild);
+      expectHeld(types: false);
+      // The kept change can't land, so the page opens as a preview of it.
+      nb.syncHook = (point, _) async {
+        if (point == 'recover-reread') throw const FileSystemException('held');
+      };
+      file.writeAsStringSync(guarded);
+      await nb.open(parent);
+      expect(nb.trouble.kind.name, 'preview');
+      expect(nb.ownAiAccess(parent), AiAccess.open);
+      expectHeld(types: false);
+      for (var i = 0; i < 2; i++) {
+        await nb.checkFolders();
+        expectHeld(types: false);
+      }
+    });
   });
 }

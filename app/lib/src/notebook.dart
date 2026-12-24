@@ -22397,10 +22397,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The files [_markUnread] marked are read again at each folder check: a read
-  // that failed for a moment may be followed by no change event.
+  // that failed for a moment may be followed by no change event. Not a page
+  // refused for a field that is there twice: only a change of its file lets go.
   Future<void> _recheckUnread() async {
     for (final u in _unreadFiles.values.toList()) {
       if (_disposed) return;
+      if (_refusedOpen.containsKey(u.id)) continue;
       if (notDownloaded(u.path)) continue; // asked for once; its change event follows
       try {
         await _checkFile(u.path);
