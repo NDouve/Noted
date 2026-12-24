@@ -281,6 +281,7 @@ const ToolbarLayout _insertTools = [
     'noted.flow.makeTracker',
     'noted.sheet.insert',
     'noted.plan.insert',
+    'noted.map.insert',
     'noted.ai.insertDecisionLog',
     'noted.steward.insert',
     'noted.encrypted.insert',
@@ -376,6 +377,15 @@ const ToolbarLayout planTools = [
   ['noted.plan.zoomOut', 'noted.plan.zoomIn', 'noted.plan.fit'],
 ];
 
+/// The commands of the Map box that is edited in Focus view: in the toolbar
+/// while there is one.
+const ToolbarLayout mapTools = [
+  ['noted.map.select', 'noted.map.distance', 'noted.map.area'],
+  ['noted.map.addLayer', 'noted.map.layers', 'noted.map.features', 'noted.map.imagery'],
+  ['noted.map.zoomOut', 'noted.map.zoomIn', 'noted.map.fit', 'noted.map.zoomToSelection'],
+  ['noted.map.showOnPage', 'noted.map.fitOnPage', 'noted.map.units', 'noted.map.panel'],
+];
+
 /// The commands that act on the box being worked in, for its context menu. A
 /// box gets those of its own type (their ids start with the type's), while any
 /// of them is on.
@@ -391,8 +401,9 @@ const List<String> _layeringTools = [
 ];
 
 /// Tabs (OneNote-style): Home, Insert, Draw and View, Sheet while a Sheet box
-/// is active, and Plan while a Plan box is edited, with Undo and Redo left of the tabs and Search all pages at
-/// the right, always visible.
+/// is active, Plan while a Plan box is edited and Map while a Map box is, with
+/// Undo and Redo left of the tabs and Search all pages at the right, always
+/// visible.
 const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
   leading: [_undoRedo],
   tabs: [
@@ -418,6 +429,7 @@ const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
     ),
     ToolbarTab(id: 'sheet', label: 'Sheet', whileEnabled: true, groups: sheetTools),
     ToolbarTab(id: 'plan', label: 'Plan', whileEnabled: true, groups: planTools),
+    ToolbarTab(id: 'map', label: 'Map', whileEnabled: true, groups: mapTools),
   ],
   trailing: [
     ['app.search'],
@@ -428,7 +440,8 @@ const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
 /// Search, Fit all, the zoom level and the page background; between them
 /// the pen's colors and widths while the pen is active, the text tools
 /// while the caret is in a note, the sheet tools while a Sheet box is active,
-/// the plan tools while a Plan box is edited, and the insert tools otherwise.
+/// the plan tools while a Plan box is edited, the map tools while a Map box
+/// is, and the insert tools otherwise.
 const ContextualToolbarLayout contextualToolbarLayout = ContextualToolbarLayout(
   leading: [_tools, _undoRedo],
   sections: [
@@ -464,6 +477,7 @@ const ContextualToolbarLayout contextualToolbarLayout = ContextualToolbarLayout(
     ),
     ContextualSection(id: 'sheet', whileEnabled: true, groups: sheetTools),
     ContextualSection(id: 'plan', whileEnabled: true, groups: planTools),
+    ContextualSection(id: 'map', whileEnabled: true, groups: mapTools),
     ContextualSection(id: 'insert', groups: [..._insertTools, _layeringTools]),
   ],
   trailing: [
