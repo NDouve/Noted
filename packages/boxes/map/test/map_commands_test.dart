@@ -467,4 +467,9 @@ void main() {
     expect(held, same(other));
     expect(inverse.applyTo(other).$1, same(other));
   });
+
+  test('a removed layer leaves the entries that need repair', () {
+    final data = mapOf(layers: [5, layer('a'), 6]);
+    expect(after(data, (c) => c.removeLayer('a')).json['layers'], [5, 6]);
+  });
 }
