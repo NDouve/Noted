@@ -114,6 +114,10 @@ class _BoxHostState extends State<BoxHost> {
   bool _decodedOff = false;
   BoxResolution? _resolution;
 
+  // The record the module last got from a build or committed: what its next
+  // commit is based on.
+  BoxRecord? _shown;
+
   Offset? _gestureStart;
   Bounds? _gestureBounds;
 
@@ -206,6 +210,7 @@ class _BoxHostState extends State<BoxHost> {
       final r = _resolve(node);
       if (r is LiveBox && !widget.disallowedTypes.contains(node.typeId)) {
         live = r;
+        _shown = node;
         module = c.modules.moduleFor(node.typeId);
       }
     }
@@ -856,10 +861,75 @@ class _BoxHostState extends State<BoxHost> {
   }
 
   void _commit(String id, BoxCodec<Object?> codec, Object? data) {
-    final next = widget.controller.commit(id, data);
+    final c = widget.controller;
+    final base = _shown;
+    final now = c.page.node(id);
+    if (base != null && now is BoxRecord && _replaced(base, now) && !c.readOnly && !c.disallowedTypes.contains(base.typeId)) {
+      return _commitOver(c, base, codec, data);
+    }
+    final next = c.commit(id, data);
     if (next == null) return;
-    _decodedFrom = next.data;
+    _took(next, codec, data);
+  }
+
+  // The module's own object is cached, so the next build hands it back.
+  void _took(BoxRecord record, BoxCodec<Object?> codec, Object? data) {
+    _shown = record;
+    _decodedFrom = record.data;
     _resolution = LiveBox(codec, data);
+  }
+
+  // Whether the page's box holds other content than the module was given or
+  // last committed.
+  static bool _replaced(BoxRecord shown, BoxRecord now) =>
+      now.typeId != shown.typeId || (!identical(now.data, shown.data) && now.data != shown.data);
+
+  // The box was replaced (a sync, an AI write) and the module hasn't been
+  // rebuilt with it, so its [data] doesn't know the replacement. It is merged
+  // as another device's change is: both changes, or this one with the
+  // replacement recorded as a conflict (0051).
+  void _commitOver(CanvasController c, BoxRecord base, BoxCodec<Object?> codec, Object? data) {
+    // A sealed box is shown read-only and never written.
+    if (base.isSealed) return;
+    // Stamped as the controller stamps an edit.
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final mine = commitBox(base, codec, data, device: c.deviceName, at: c.deviceName == null ? null : now);
+    _shown = mine;
+    void apply() {
+      final theirs = c.page.node(base.id);
+      if (theirs is! BoxRecord) return;
+      final page = c.page;
+      final from = page.replaceNode(base);
+      final edited = page.replaceNode(mine);
+      var merged = mergePage(
+        from,
+        edited,
+        page,
+        c.modules.codecs,
+        theirsTime: theirs.editedAt ?? now,
+        markLanded: false,
+      ).page;
+      if (mergeLosesRecord(base: from, mine: edited, theirs: page, merged: merged) != null) {
+        // The box holds a recorded version this build can't read, which the
+        // merge would drop (invariant 2): it stays as it is, with this version
+        // beside it as Place both puts it.
+        final other = BoxConflict.other(node: mine.withoutConflicts().toRaw(), at: now);
+        final both = page.replaceNode(theirs.withoutConflicts().withConflict(other));
+        merged = placeBoth(both, base.id, codec: codec).replaceNode(theirs);
+      }
+      c.applyExternal(merged);
+      // This version stayed: the module goes on with it. Otherwise the next
+      // build hands it the merged one.
+      final after = c.page.node(base.id);
+      if (after is BoxRecord && !_replaced(mine, after)) _took(after, codec, data);
+    }
+
+    // Never change the model in the middle of build, layout or paint.
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => apply());
+    } else {
+      apply();
+    }
   }
 
   void _requestBounds(String id, Rect r) {
