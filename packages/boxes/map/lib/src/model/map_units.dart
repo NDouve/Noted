@@ -13,7 +13,7 @@ const double squareMetersPerAcre = 4046.8564224;
 typedef _Unit = ({String name, double size});
 
 /// The units a map writes its lengths and areas in: small ones, and large ones
-/// from 1 of them up.
+/// from 1 of them up. The name is the value in the data.
 enum MapUnits {
   metric(
     (name: 'm', size: 1),
