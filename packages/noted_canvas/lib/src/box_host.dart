@@ -118,6 +118,13 @@ class _BoxHostState extends State<BoxHost> {
   // commit is based on.
   BoxRecord? _shown;
 
+  // The box placed beside a replaced one for the edits made before a build
+  // (see [_mergedOver]).
+  String? _besideId;
+
+  // The merge waiting for the end of the frame (see [_commitOver]).
+  VoidCallback? _applyLater;
+
   Offset? _gestureStart;
   Bounds? _gestureBounds;
 
@@ -211,6 +218,7 @@ class _BoxHostState extends State<BoxHost> {
       if (r is LiveBox && !widget.disallowedTypes.contains(node.typeId)) {
         live = r;
         _shown = node;
+        _besideId = null;
         module = c.modules.moduleFor(node.typeId);
       }
     }
@@ -892,32 +900,15 @@ class _BoxHostState extends State<BoxHost> {
     // A sealed box is shown read-only and never written.
     if (base.isSealed) return;
     // Stamped as the controller stamps an edit.
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final mine = commitBox(base, codec, data, device: c.deviceName, at: c.deviceName == null ? null : now);
-    _shown = mine;
+    final at = c.deviceName == null ? null : DateTime.now().millisecondsSinceEpoch;
+    final mine = commitBox(base, codec, data, device: c.deviceName, at: at);
     void apply() {
-      final theirs = c.page.node(base.id);
-      if (theirs is! BoxRecord) return;
-      final page = c.page;
-      final from = page.replaceNode(base);
-      final edited = page.replaceNode(mine);
-      var merged = mergePage(
-        from,
-        edited,
-        page,
-        c.modules.codecs,
-        theirsTime: theirs.editedAt ?? now,
-        markLanded: false,
-      ).page;
-      if (mergeLosesRecord(base: from, mine: edited, theirs: page, merged: merged) != null) {
-        // The box holds a recorded version this build can't read, which the
-        // merge would drop (invariant 2): it stays as it is, with this version
-        // beside it as Place both puts it.
-        final other = BoxConflict.other(node: mine.withoutConflicts().toRaw(), at: now);
-        final both = page.replaceNode(theirs.withoutConflicts().withConflict(other));
-        merged = placeBoth(both, base.id, codec: codec).replaceNode(theirs);
-      }
+      final merged = _mergedOver(c, base, mine, codec);
+      if (merged == null) return;
       c.applyExternal(merged);
+      // Rebuilt since: the module has other data than [base] now.
+      if (!identical(_shown, base)) return;
+      _shown = mine;
       // This version stayed: the module goes on with it. Otherwise the next
       // build hands it the merged one.
       final after = c.page.node(base.id);
@@ -925,11 +916,54 @@ class _BoxHostState extends State<BoxHost> {
     }
 
     // Never change the model in the middle of build, layout or paint.
-    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
-      SchedulerBinding.instance.addPostFrameCallback((_) => apply());
-    } else {
-      apply();
+    final building = SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks;
+    if (!building && !c.isDisposed) return apply();
+    // The save gets it now, as from [CanvasController.commit]: the page can be
+    // closed before the frame ends, and a closed one takes nothing.
+    final merged = _mergedOver(c, base, mine, codec);
+    if (merged != null) c.onChanged?.call(merged);
+    if (!building) return;
+    // Only the last commit of the frame is applied: it holds the earlier ones.
+    if (_applyLater == null) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        final last = _applyLater;
+        _applyLater = null;
+        if (!c.isDisposed) last?.call();
+      });
     }
+    _applyLater = apply;
+  }
+
+  // [c]'s page with its box merged with [mine], which was made from [base].
+  // Null when the box is gone.
+  NotedPage? _mergedOver(CanvasController c, BoxRecord base, BoxRecord mine, BoxCodec<Object?> codec) {
+    final page = c.page;
+    final theirs = page.node(base.id);
+    if (theirs is! BoxRecord) return null;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final from = page.replaceNode(base);
+    final edited = page.replaceNode(mine);
+    final merged = mergePage(
+      from,
+      edited,
+      page,
+      c.modules.codecs,
+      theirsTime: theirs.editedAt ?? now,
+      markLanded: false,
+    ).page;
+    if (mergeLosesRecord(base: from, mine: edited, theirs: page, merged: merged) == null) return merged;
+    // The box holds a recorded version this build can't read, which the merge
+    // would drop (invariant 2): it stays as it is, with this version beside it
+    // as Place both puts it. The next commit before a rebuild replaces that copy.
+    final id = _besideId ??= newId();
+    final other = BoxConflict.other(node: mine.withoutConflicts().toRaw(), at: now);
+    final both = placeBoth(
+      page.removeNode(id).replaceNode(theirs.withoutConflicts().withConflict(other)),
+      base.id,
+      codec: codec,
+    );
+    final copy = both.nodes[both.indexOf(base.id) + 1] as BoxRecord;
+    return both.removeNode(copy.id).insertNode(copy.withId(id), both.indexOf(base.id) + 1).replaceNode(theirs);
   }
 
   void _requestBounds(String id, Rect r) {

@@ -144,9 +144,16 @@ void main() {
 
   testWidgets('ordinary typing, a move of the box and a hover rebuild never merge', (t) async {
     final editor = await open(t, ['one']);
+    // A merge tells the canvas to rebuild; a plain commit doesn't.
+    var told = 0;
+    void count() => told++;
+    c.addListener(count);
     await type(editor, 0, 3, 'x');
+    expect(told, 0);
     c.requestBounds('n', const Bounds(120, 100, 400, 80));
+    told = 0;
     await type(editor, 0, 4, 'y');
+    expect(told, 0, reason: 'only moved, not replaced');
     await frames(t);
     await type(editor, 0, 5, 'z');
     await frames(t);
@@ -178,6 +185,16 @@ void main() {
       ['replaced'],
       ['onex'],
     ]);
+    // Later keystrokes of the same frame go into that copy, not into more.
+    final copy = c.page.nodes.last.id;
+    await type(editor, 0, 4, 'y');
+    await type(editor, 0, 5, 'z');
+    expect(c.page.node('n')!.toRaw(), theirs.toRaw());
+    expect([for (final n in c.page.nodes) _lines(n as BoxRecord)], [
+      ['replaced'],
+      ['onexyz'],
+    ]);
+    expect(c.page.nodes.last.id, copy);
     await frames(t);
     expect(find.text('replaced', findRichText: true), findsWidgets);
     expect(t.takeException(), isNull);
