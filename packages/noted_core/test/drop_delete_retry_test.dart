@@ -108,6 +108,8 @@ void main() {
     bool Function()? stillRedundant,
     bool Function()? publicationHolds,
     bool Function()? stillAllowed,
+    Future<void> Function(String path)? beforeFinalCheck,
+    Future<void> Function(String path)? afterFinalRead,
   }) {
     final aside = File('${dir.path}/a.bin')..writeAsBytesSync([1, 2, 3]);
     bool same(File f) => f.readAsBytesSync().join(',') == '1,2,3';
@@ -120,6 +122,8 @@ void main() {
         stillRedundant: stillRedundant,
         publicationHolds: publicationHolds,
         stillAllowed: stillAllowed,
+        beforeFinalCheck: beforeFinalCheck,
+        afterFinalRead: afterFinalRead,
       ),
       onDelete,
     );
@@ -171,6 +175,23 @@ void main() {
     expect(r.error, isA<FileSystemException>());
     expect(tries, 5);
     expect(names(), ['a$verifiedSuffix']);
+  });
+
+  test('the hooks run once however often the delete is tried', () async {
+    var before = 0;
+    var read = 0;
+    var tries = 0;
+    final r = await drop(
+      (f) {
+        tries++;
+        refuse(f);
+      },
+      beforeFinalCheck: (_) async => before++,
+      afterFinalRead: (_) async => read++,
+    );
+    expect(r.kind, DropKind.failed);
+    expect(tries, 5);
+    expect((before, read), (1, 1));
   });
 
   test('a file changed between two tries is kept, never deleted', () async {
