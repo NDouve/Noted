@@ -499,4 +499,114 @@ void main() {
     );
     expect(at('linux', {}), isNull);
   });
+
+  group('no copy is made under a linked folder (run-diff-2 R-4)', () {
+    // [at] becomes a link to a folder elsewhere, which takes over what was
+    // there. False where links can't be made.
+    bool relink(String at) {
+      final target = Directory('${root.path}/target');
+      final there = Directory(at);
+      there.existsSync() ? there.renameSync(target.path) : target.createSync();
+      there.parent.createSync(recursive: true);
+      try {
+        Link(at).createSync(target.path);
+      } on FileSystemException {
+        markTestSkipped('This system does not allow creating links here.');
+        return false;
+      }
+      return true;
+    }
+
+    // The files below the folder a link leads to.
+    List<File> written() =>
+        Directory('${root.path}/target').listSync(recursive: true).whereType<File>().toList();
+
+    for (final (what, at) in [
+      ('the app data folder', 'device'),
+      ('a folder above it', 'above'),
+    ]) {
+      for (final slash in ['', '/']) {
+        test('$what is a link${slash.isEmpty ? '' : ', written with a slash at its end'}', () async {
+          if (!relink('${root.path}/$at')) return;
+          final below = at == 'above' ? '/data' : '';
+          final copies = Directory('${root.path}/$at$slash$below/Noted/open');
+          await make(copies: copies).openCopy(source());
+          expect(opened, isEmpty);
+          expect(notices, [openCopyFailedNotice]);
+          expect(Directory('${root.path}/target').listSync(), isEmpty, reason: 'not even a folder');
+        });
+      }
+    }
+
+    test('the folder of this attachment\'s copies is a link', () async {
+      if (!relink('${copiesRoot().path}/${WorkingCopies.keyOf('p', 'b', hash)}')) return;
+      await store.openCopy(source());
+      expect(opened, isEmpty);
+      expect(notices, [openCopyFailedNotice]);
+      expect(Directory('${root.path}/target').listSync(), isEmpty);
+      await store.openCopy(source('other'));
+      expect(opened, hasLength(1), reason: 'only that one is refused');
+    });
+
+    test('an edit made before the folder was a link is still listed and read; no new copy is made', () async {
+      await store.openCopy(source());
+      inPlace(opened.single);
+      if (!relink('${root.path}/device')) return;
+      final before = written().length;
+      final e = (await store.copies(source())).single;
+      expect(e.state, CopyState.edited);
+      expect((await store.snapshot(source(), e)).bytes, edited);
+      await store.openCopy(source());
+      expect(opened, hasLength(1));
+      expect(notices, [openCopyFailedNotice]);
+      expect(written(), hasLength(before));
+    });
+
+    // A store whose copies are in [root], where [linked] says what is a link.
+    PageAttachments pretending(bool Function(String path) linked) {
+      final s = PageAttachments(
+        pageFolder: Directory('${root.path}/pages'),
+        pageId: 'p',
+        storage: () => AttachmentStorage.folder,
+        cacheDirectory: Directory('${root.path}/cache'),
+        onNotice: notices.add,
+        opener: (f) async => opened.add(f),
+        workingCopies: WorkingCopies(
+          copiesRoot(),
+          legacyRoot: Directory('${root.path}/legacy'),
+          settle: () async {},
+          typeAt: (path) => linked(path)
+              ? FileSystemEntityType.link
+              : FileSystemEntityType.directory,
+        ),
+        watch: false,
+      );
+      addTearDown(s.dispose);
+      return s;
+    }
+
+    test('a link directly under the root is the system\'s own, except on Windows; one below it is refused', () async {
+      // The folders above the copies, the one directly under the root first.
+      final above = <String>[];
+      for (var at = copiesRoot().absolute; at.parent.path != at.path; at = at.parent) {
+        above.insert(0, at.path);
+      }
+      await pretending((path) => path == above.first).openCopy(source());
+      expect(opened, hasLength(Platform.isWindows ? 0 : 1));
+      expect(notices, Platform.isWindows ? [openCopyFailedNotice] : isEmpty);
+      opened.clear();
+      notices.clear();
+      await pretending((path) => path == above[1]).openCopy(source('other'));
+      expect(opened, isEmpty);
+      expect(notices, [openCopyFailedNotice]);
+    });
+
+    test('a folder that becomes a link while the copy\'s folders are made: no bytes are written', () async {
+      final own = RegExp(r'copy-[^\\/]*$');
+      await pretending(own.hasMatch).openCopy(source());
+      expect(opened, isEmpty);
+      expect(notices, [openCopyFailedNotice]);
+      expect(copiesRoot().listSync(recursive: true).whereType<File>(), isEmpty);
+    });
+  });
 }
