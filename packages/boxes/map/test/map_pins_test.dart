@@ -216,6 +216,9 @@ void main() {
     final w = await _open(t, pins: [_pin('far', seaLon + 0.3, seaLat)]);
     final far = w.view.camera.toScreen(seaLon + 0.3, seaLat);
     expect(far.x, inInclusiveRange(0, w.view.camera.width));
+    // A map with nothing but pins doesn't say it has nothing.
+    expect(find.textContaining('to start'), findsNothing);
+    expect(w.status, 'No layers · 1 pin');
     final data = MapData.read({
       'pins': [_pin('a', seaLon, seaLat), _pin('b', seaLon + 0.02, seaLat + 0.005)],
     });
@@ -237,6 +240,16 @@ void main() {
     await w.click(_head(w, 'p'));
     expect((w.map.selectedPin, w.map.selectedFeature), (null, 0));
     handle.dispose();
+  });
+
+  testWidgets('a pin that is gone is under no place any more', (t) async {
+    final w = await _open(t, panel: true);
+    await w.click(_head(w, 'p'));
+    expect(w.map.atPlace, (1, 2));
+    await w.outside((MapCommands(w.saved).deletePin('p') as MapChanged).data);
+    w.map.cycle();
+    await w.settle();
+    expect((w.map.selectedPin, w.map.atPlace.$2), (null, 0));
   });
 
   testWidgets('a touch finds a pin from farther than a mouse', (t) async {
