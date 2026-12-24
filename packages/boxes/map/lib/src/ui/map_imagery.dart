@@ -190,7 +190,6 @@ class _MapImageryState extends State<MapImagery> with WidgetsBindingObserver {
       _close();
     } else {
       _session ??= ImagerySession(_store, _failed, _absent);
-      _retry.resume();
     }
   }
 

@@ -24,9 +24,6 @@ final class ImageryRetry {
   Timer? _pause;
   bool _wanted = false;
 
-  /// The pause was cut short by [stop], and begins again at [resume].
-  bool _owesPause = false;
-
   /// A tile was asked for: the pause begins again.
   void asked() {
     _pause?.cancel();
@@ -53,17 +50,12 @@ final class ImageryRetry {
     retry();
   }
 
-  /// Imagery may not be fetched: no timer runs, and nothing is wanted.
+  /// Imagery may not be fetched: no timer runs, and nothing is wanted. The
+  /// layer built on return asks for its tiles, which begins the pause again.
   void stop() {
-    _owesPause = _owesPause || _pause != null;
     _rest?.cancel();
     _pause?.cancel();
     _rest = _pause = null;
     _wanted = false;
-  }
-
-  void resume() {
-    if (_owesPause) asked();
-    _owesPause = false;
   }
 }

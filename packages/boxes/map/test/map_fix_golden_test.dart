@@ -97,6 +97,8 @@ void main() {
 
       testWidgets('imagery loading, ${brightness.name} $width', (t) async {
         await open(t);
+        // A line of small words is within the pictures' tolerance.
+        expect(find.text(imageryLoadingText), findsOneWidget);
         await matches(t, 'imagery_loading_$width');
       }, skip: skip);
 
@@ -108,6 +110,7 @@ void main() {
           }
           await settle(t);
         }
+        expect(find.text(imageryFailedText), findsOneWidget);
         await matches(t, 'imagery_failed_$width');
       }, skip: skip);
     }
