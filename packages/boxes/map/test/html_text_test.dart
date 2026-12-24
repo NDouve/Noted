@@ -2,9 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:isolate';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_map/map_model.dart';
 import 'package:noted_box_map/src/model/html_text.dart';
+
+void _readHtml((SendPort, String) work) => work.$1.send(textOfHtml(work.$2).length);
 
 void main() {
   const cases = <String, (String, String)>{
@@ -30,8 +34,25 @@ void main() {
     test(name, () => expect(textOfHtml(html), text));
   }
 
+  // The meter sees only the steps it is told of, so this is timed. It takes
+  // milliseconds; looking for an `&` in all the rest takes most of a minute. The
+  // isolate can be stopped, where a loop in the test itself couldn't.
+  for (final piece in ['x<b>', 'x< ']) {
+    test('640 KB of "$piece" is read in seconds', () async {
+      final done = ReceivePort();
+      final reader = await Isolate.spawn(_readHtml, (done.sendPort, piece * (640 * 1024 ~/ piece.length)));
+      final length = await done.first.timeout(const Duration(seconds: 10), onTimeout: () => null);
+      reader.kill(priority: Isolate.immediate);
+      expect(length, isNotNull, reason: 'not read in 10 seconds');
+    });
+  }
+
   test('the work grows with the text, not faster, whatever is left open', () {
     for (final piece in [
+      // Without an `&`, each run between tags must not look for one in the rest.
+      'x<b>',
+      'x< ',
+      'x&amp;<b>',
       '<a ">" ',
       '<a "\'>',
       '<',

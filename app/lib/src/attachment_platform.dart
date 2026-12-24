@@ -28,6 +28,45 @@ Future<List<IncomingFile>> pickAttachments({required bool imagesOnly}) async {
   return [for (final f in files) IncomingFile(f.name, await f.readAsBytes())];
 }
 
+/// A picked or dropped file with its size, not read. Throws a
+/// `FileSystemException` for a folder and for a file whose size can't be read.
+Future<OfferedFile> offeredFile(XFile f) async => OfferedFile(
+  f.name.split(RegExp(r'[\\/]')).last,
+  length: await f.length(),
+  read: f.readAsBytes,
+);
+
+/// Asks for files with one of [extensions] (without a dot) with the system's
+/// file dialog; empty if the user cancels. Throws a `FileSystemException` when
+/// the size of one can't be read.
+///
+/// Nothing is read here, except on Android: `file_selector_android` reads every
+/// picked file whole before it returns, so there a size check comes too late to
+/// save the memory.
+///
+/// Only Windows and Linux filter by extension. iOS wants uniform type
+/// identifiers, and macOS and Android turn an extension into a type or MIME
+/// type that many files don't have, which would leave them unpickable: all files are
+/// offered there, so the caller checks the names. [platform]
+/// (`Platform.operatingSystem`) is a seam for tests.
+Future<List<OfferedFile>> pickOfferedFiles({
+  required List<String> extensions,
+  @visibleForTesting String? platform,
+}) async {
+  final system = platform ?? Platform.operatingSystem;
+  final files = await openFiles(
+    acceptedTypeGroups: [
+      if (system == 'windows' || system == 'linux')
+        XTypeGroup(
+          label: 'Supported files',
+          // The Linux dialog matches case, and many files come in capitals.
+          extensions: [...extensions, if (system == 'linux') ...extensions.map((e) => e.toUpperCase())],
+        ),
+    ],
+  );
+  return [for (final f in files) await offeredFile(f)];
+}
+
 /// Opens [file] with the system's default app. Throws when the system could not
 /// open it.
 Future<void> openWithDefaultApp(File file) async {

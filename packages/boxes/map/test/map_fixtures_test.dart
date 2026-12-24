@@ -11,9 +11,8 @@ import 'package:noted_box_map/map_model.dart';
 
 import 'reader_support.dart';
 
-/// The projector for the text of a `.prj`: null until the projector is merged.
-/// Return it here and the skipped tests run.
-MapProjector? projectorFor(String prj) => null;
+/// The projector the text of a `.prj` asks for.
+MapProjector projectorFor(String prj) => (readMapCrs(prj) as MapCrsRead).crs.projector();
 
 typedef Expected = ({
   int records,
@@ -83,13 +82,13 @@ void main() {
       expect(head.fields, features.fields);
     });
 
-    final MapProjector? projector = projected.contains(name) ? projectorFor(utf8.decode(fixture('$name.prj'))) : null;
     test('$name: bounds', () {
+      final projector = projected.contains(name) ? projectorFor(utf8.decode(fixture('$name.prj'))) : null;
       final bounds = boundsOf(readShapefile(fixtureParts(name), MapLimits.desktop, projector: projector));
       for (var i = 0; i < 4; i++) {
         expect(bounds[i], closeTo(expected.bounds[i], tolerance));
       }
-    }, skip: projected.contains(name) && projector == null ? 'needs the projector: see projectorFor' : null);
+    });
   }
 
   test('the projected sets give the projector what the files hold', () {
@@ -124,7 +123,7 @@ void main() {
       expect(features.styles, [(line: 0xFF448822, width: 3.0, fill: 0x66448822)]);
       expect(features.styleOf, [0, 0, 0, -1]);
       final note = features.notes.single;
-      expect((note.note, note.count, note.hosts.single), (MapNote.networkLinks, 1, 'example.invalid'));
+      expect((note.note, note.count, note.names.single), (MapNote.networkLinks, 1, 'example.invalid'));
     });
   }
 

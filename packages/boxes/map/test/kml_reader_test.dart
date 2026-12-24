@@ -76,7 +76,11 @@ void main() {
     });
 
     test('shapes elsewhere than in a placemark don’t count', () {
-      expect(read(doc('<PhotoOverlay>${point()}</PhotoOverlay><Folder>${point()}</Folder>')).length, 0);
+      // One that did would show in the placemark after it.
+      final features = read(
+        doc('<PhotoOverlay>${point()}</PhotoOverlay><Folder>${point()}${placemark('')}</Folder>${placemark('')}'),
+      );
+      expect(features.kinds, [MapFeatureKind.empty.index, MapFeatureKind.empty.index]);
     });
 
     test('a hole without an outline, and a point with two positions, are refused', () {
@@ -135,7 +139,7 @@ void main() {
 
     test('a height is dropped and counted, unless it is zero', () {
       final features = read(doc(placemark(point('1,2,0')) + placemark(point('1,2,5'))));
-      expect(features.notes, [(note: MapNote.zValues, count: 1, hosts: const <String>[])]);
+      expect(features.notes, [(note: MapNote.zValues, count: 1, names: const <String>[])]);
     });
   });
 
@@ -293,7 +297,7 @@ void main() {
         MapNote.regions: 2,
       },
     );
-    expect(features.notes.singleWhere((note) => note.note == MapNote.networkLinks).hosts, ['a.example.invalid']);
+    expect(features.notes.singleWhere((note) => note.note == MapNote.networkLinks).names,['a.example.invalid']);
   });
 
   group('encodings', () {

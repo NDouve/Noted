@@ -6,7 +6,9 @@ import 'dart:typed_data';
 
 import 'package:noted_core/foreign_files.dart';
 
+import 'map_data_limits.dart';
 import 'map_limits.dart';
+import 'map_text.dart';
 import 'shapefile_reader.dart';
 
 /// The parts of a shapefile a map keeps.
@@ -204,11 +206,11 @@ final class ShapefileZip {
 }
 
 void _checkLayers(String file, int count) {
-  if (count > MapLimits.layers) {
+  if (count > MapDataLimits.layers) {
     throw MapFileException(
       file,
       MapFileProblem.tooLarge,
-      'has ${groupedCount(count)} layers. A map holds ${MapLimits.layers}.',
+      'has ${groupedCount(count)} layers. A map holds ${MapDataLimits.layers}.',
     );
   }
 }

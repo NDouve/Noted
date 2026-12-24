@@ -4,11 +4,15 @@
 
 import 'package:noted_core/foreign_files.dart' show ImportException, ZipLimits;
 
+import 'map_data_limits.dart';
+import 'map_text.dart';
+
 const int _kib = 1024;
 const int _mib = 1024 * _kib;
 
 /// What a map reads and holds. Plain numbers, so it crosses to the reading
-/// isolate. The caps that are the same on every device are constants.
+/// isolate. The caps that are the same on every device are constants; those of
+/// the saved data are in [MapDataLimits].
 final class MapLimits {
   const MapLimits({
     required this.shpBytes,
@@ -81,24 +85,12 @@ final class MapLimits {
   static const int zipEntries = 2000;
   static const int xmlDepth = 64;
 
-  static const int layers = 20;
-  static const int pins = 500;
-
-  /// The most characters (UTF-16 code units) in a name, and in a field's value
-  /// or a description.
-  static const int nameLength = 200;
+  /// The most characters (UTF-16 code units) in a field's value or a
+  /// description.
   static const int valueLength = 10000;
 
   /// The most hosts of network links that are listed.
   static const int hosts = 20;
-
-  /// The most UTF-8 bytes of the box's encoded data, embedded files not
-  /// counted.
-  static const int encodedBytes = _mib;
-
-  /// The fields a layer's summary lists, and the most characters of each.
-  static const int summaryFields = 64;
-  static const int summaryFieldLength = 60;
 
   /// What a zip may hold when no entry read of it is over [entryBytes].
   ZipLimits zip({required int entryBytes}) =>
@@ -176,9 +168,6 @@ void checkFileLength(String file, int length, int most) {
   if (length > most) throw MapFileException.tooManyBytes(file, length, most);
 }
 
-/// `1,000`.
-String groupedCount(int count) => count.toString().replaceAllMapped(RegExp(r'(?<=\d)(?=(\d{3})+$)'), (_) => ',');
-
 /// Rounded up, so that what is over a cap never reads as the cap.
 String _size(int bytes) =>
     bytes < _mib ? '${groupedCount((bytes / _kib).ceil())} KB' : '${groupedCount((bytes / _mib).ceil())} MB';
@@ -208,13 +197,6 @@ String wellFormed(String text) {
   return out == null ? text : (out..write(text.substring(from))).toString();
 }
 
-/// The first [most] characters of [text], never half of a surrogate pair.
-String cutText(String text, int most) {
-  if (text.length <= most) return text;
-  final split = text.codeUnitAt(most - 1) & 0xFC00 == 0xD800;
-  return text.substring(0, split ? most - 1 : most);
-}
-
 /// Counts the steps a reader takes, so that a test can hold the work to the
 /// size of the file without a clock.
 final class MapReadMeter {
@@ -227,7 +209,7 @@ final class FieldNames {
   final Map<String, int> _next = {};
 
   String unique(String name, int position) {
-    final trimmed = cutText(name.trim(), MapLimits.nameLength);
+    final trimmed = cutText(name.trim(), MapDataLimits.nameLength);
     final wanted = trimmed.isEmpty ? 'Field ${position + 1}' : trimmed;
     var given = wanted;
     while (!_used.add(given)) {

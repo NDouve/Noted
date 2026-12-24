@@ -166,7 +166,6 @@ void main() {
         {key: <String, Object?>{}},
         {key: null},
       ],
-      {'title': 5}, {'title': null}, {'imagery': true}, {'view': <Object?>[]}, //
     ]) {
       expect(() => decoded(json), throwsFormatException, reason: '$json');
     }
@@ -238,6 +237,189 @@ void main() {
     }
   });
 
+  group('what this version can\'t read of how a map shows is absent, and stays until it is set:', () {
+    /// Each value as what is stored at [path] of a map with the layer `u` and
+    /// the pin `p`: the map shows it as [shown] says, another edit leaves it,
+    /// and each of [sets] writes over it.
+    void check(
+      String name,
+      List<Object> path,
+      List<Object?> values,
+      Object? Function(MapData data) shown,
+      Object? expected,
+      Map<MapOutcome Function(MapCommands commands), Object?> sets,
+    ) {
+      test(name, () {
+        Object? at(Map<String, Object?> json) => path.fold<Object?>(
+          json,
+          (node, key) => key is int ? (node! as List<Object?>)[key] : (node! as Map<String, Object?>)[key],
+        );
+        for (final value in values) {
+          final json =
+              jsonDecode(
+                    jsonEncode({
+                      'layers': [
+                        layer('u', more: {'crs': userSystem('EPSG:2272')}),
+                      ],
+                      'pins': [pin('p')],
+                    }),
+                  )
+                  as Map<String, Object?>;
+          final node = path.take(path.length - 1).fold<Object?>(
+            json,
+            (node, key) => key is int ? (node! as List<Object?>)[key] : (node! as Map<String, Object?>)[key],
+          );
+          (node! as Map<String, Object?>)[path.last as String] = value;
+
+          final data = decoded(json);
+          expect(data.problems, isEmpty, reason: '$value');
+          expect((data.layers.length, data.pins.length), (1, 1));
+          expect(shown(data), expected, reason: '$value');
+          expect(encoded(data), jsonEncode(json));
+          expect(codec.snapshotText(data), isNotEmpty);
+          // Another edit leaves it.
+          final other = after(data, (c) => c.addPin(5, 5));
+          expect(jsonEncode(at(other.json)), jsonEncode(value));
+          final moved = after(data, (c) => c.movePin('p', 5, 5));
+          expect(jsonEncode(at(moved.json)), jsonEncode(value));
+          sets.forEach((set, written) => expect(at(after(data, set).json), written, reason: '$value'));
+        }
+      });
+    }
+
+    const inLayer = ['layers', 0], inPin = ['pins', 0];
+    check(
+      'a layer\'s color',
+      [...inLayer, 'color'],
+      ['#FF000080', '#fff', '#gggggg', 'red', 5, null],
+      (data) => data.layers.single.color,
+      null,
+      {(c) => c.setLayerColor('u', 1): '#000001', (c) => c.setLayerColor('u', null): null},
+    );
+    check(
+      'a layer\'s width',
+      [...inLayer, 'width'],
+      ['thin', '2', true, null],
+      (data) => data.layers.single.width,
+      null,
+      {(c) => c.setLayerWidth('u', 3): 3, (c) => c.setLayerWidth('u', null): null},
+    );
+    check(
+      'a layer\'s label',
+      [...inLayer, 'label'],
+      [
+        5,
+        null,
+        ['A', 'B'],
+      ],
+      (data) => data.layers.single.label,
+      null,
+      {(c) => c.setLayerLabel('u', 'A'): 'A', (c) => c.setLayerLabel('u', null): null},
+    );
+    check(
+      'whether a layer is visible',
+      [...inLayer, 'visible'],
+      ['no', 0, null],
+      (data) => data.layers.single.isVisible,
+      true,
+      {(c) => c.showLayer('u', visible: false): false, (c) => c.showLayer('u', visible: true): null},
+    );
+    check(
+      'a layer\'s name',
+      [...inLayer, 'name'],
+      [5, null],
+      (data) => data.layers.single.name,
+      '',
+      {(c) => c.renameLayer('u', 'Lots'): 'Lots'},
+    );
+    check(
+      'the name of a layer\'s system',
+      [...inLayer, 'crs', 'name'],
+      [5, null],
+      (data) => data.layers.single.system.name,
+      '',
+      {(c) => c.changeLayerSystem('u', 'EPSG:4326', name: 'WGS84', bounds: null): 'WGS84'},
+    );
+    check(
+      'a layer\'s summary',
+      [...inLayer, 'summary'],
+      [5, null, 'x'],
+      (data) => data.layers.single.summary.features,
+      0,
+      const {},
+    );
+    test('a summary that can\'t be read stays when the system changes', () {
+      final data = mapOf(
+        layers: [
+          layer('u', more: {'crs': userSystem('EPSG:2272'), 'summary': 'x'}),
+        ],
+      );
+      final changed = after(data, (c) => c.changeLayerSystem('u', 'EPSG:4326', name: 'WGS84', bounds: null));
+      expect(changed['u']!.json['summary'], 'x');
+    });
+    for (final key in ['name', 'size']) {
+      check(
+        'the $key of a layer\'s file',
+        [...inLayer, 'files', 'shp', key],
+        [
+          <Object?>[],
+          -1.5,
+          null,
+        ],
+        (data) => data.layers.single.files['shp']!['hash'],
+        'hu',
+        const {},
+      );
+    }
+    check(
+      'a pin\'s name',
+      [...inPin, 'name'],
+      [5, null],
+      (data) => data.pins.single.name,
+      '',
+      {(c) => c.renamePin('p', 'Well'): 'Well', (c) => c.renamePin('p', ''): null},
+    );
+    check(
+      'a pin\'s page',
+      [...inPin, 'href'],
+      [5, null],
+      (data) => data.pins.single.href,
+      null,
+      {(c) => c.linkPin('p', pageLink): pageLink, (c) => c.linkPin('p', null): null},
+    );
+    check('the title', ['title'], [5, null], (data) => data.title, '', {
+      (c) => c.setTitle('Site'): 'Site',
+      (c) => c.setTitle(''): null,
+    });
+    check('the units', ['units'], ['furlong', 5, null], (data) => data.units, MapUnits.metric, {
+      (c) => c.setUnits(MapUnits.imperial): 'imperial',
+      (c) => c.setUnits(MapUnits.metric): 'metric',
+    });
+    check('the view', ['view'], ['x', <Object?>[], null], (data) => data.view, null, {
+      (c) => c.setView(MapBounds.tryOf(0, 0, 1, 1)!): {
+        'bounds': [0, 0, 1, 1],
+      },
+    });
+    test('the view is cleared too', () {
+      expect(encoded(after(decoded({'title': 'a', 'view': 5}), (c) => c.clearView())), '{"title":"a"}');
+    });
+    check('the imagery', ['imagery'], [true, 'usgs-imagery', null], (data) => data.isImageryOn, false, {
+      (c) => c.setImagery(on: true): {'on': true, 'source': 'usgs-imagery'},
+      (c) => c.setImagery(on: false): {'on': false},
+    });
+    test('whether imagery is on', () {
+      for (final on in <Object?>['yes', 1, null]) {
+        final data = decoded({
+          'imagery': {'on': on, 'k': 1},
+        });
+        expect(data.isImageryOn, isFalse);
+        expect(jsonEncode(after(data, (c) => c.addPin(1, 1)).json['imagery']), jsonEncode({'on': on, 'k': 1}));
+        expect(after(data, (c) => c.setImagery(on: false)).json['imagery'], {'on': false, 'k': 1});
+        expect(after(data, (c) => c.setImagery(on: true)).isImageryOn, isTrue);
+      }
+    });
+  });
+
   group('an entry this version can\'t use', () {
     final good = {MapList.layers: layer('x'), MapList.pins: pin('x')};
     Map<String, Object?> files(Map<String, Object?> files) => {...good[MapList.layers]!, 'files': files};
@@ -253,22 +435,13 @@ void main() {
         ('an empty id', list, {...good[list]!, 'id': ''}, MapUnusableReason.noId),
         ('a number for an id', list, {...good[list]!, 'id': 5}, MapUnusableReason.noId),
         ('a repeated id', list, {...good[list]!, 'id': 'first'}, MapUnusableReason.repeatedId),
-        ('a number for a name', list, {...good[list]!, 'name': 5}, MapUnusableReason.badValue),
       ],
       for (final (name, json) in [
-        ('no name', without(MapList.layers, 'name')),
-        ('a text for visible', having('visible', 'yes')),
-        ('a short color', having('color', '#fff')),
-        ('a color without digits', having('color', '#gggggg')),
-        ('a null color', having('color', null)),
-        ('a text width', having('width', '2')),
-        ('a number for a label', having('label', 5)),
         ('an unknown format', having('format', 'geojson')),
         ('no format', without(MapList.layers, 'format')),
         ('no system', without(MapList.layers, 'crs')),
         ('a system from nowhere', having('crs', {'from': 'later', 'name': 'x'})),
         ('a picked system without an id', having('crs', {'from': 'user', 'name': 'x'})),
-        ('a number for a system\'s name', having('crs', {'from': 'prj', 'name': 5})),
         ('a shapefile that says its own system', having('crs', {'from': 'file'})),
         ('a KML with a picked system', {...kmlLayer('x'), 'crs': userSystem('EPSG:4326')}),
         ('no files', without(MapList.layers, 'files')),
@@ -292,27 +465,9 @@ void main() {
         ),
         ('a null file', files({'shp': ref, 'dbf': null})),
         (
-          'a file without a name',
-          files({
-            'shp': {...ref}..remove('name'),
-          }),
-        ),
-        (
           'a file without a hash',
           files({
             'shp': {...ref}..remove('hash'),
-          }),
-        ),
-        (
-          'a file of a negative size',
-          files({
-            'shp': {...ref, 'size': -1},
-          }),
-        ),
-        (
-          'a file of half a byte',
-          files({
-            'shp': {...ref, 'size': 1.5},
           }),
         ),
         (
@@ -328,8 +483,6 @@ void main() {
         ('a text latitude', {...pin('x'), 'lat': '2'}),
         ('a longitude past 180', {...pin('x'), 'lon': 180.0001}),
         ('a latitude past 90', {...pin('x'), 'lat': -91}),
-        ('a number for an address', {...pin('x'), 'href': 5}),
-        ('a null address', {...pin('x'), 'href': null}),
       ])
         (name, MapList.pins, json, MapUnusableReason.badValue),
     ];
@@ -501,7 +654,7 @@ void main() {
       }
     });
 
-    test('numbers that aren\'t any make an entry unusable, and never a place', () {
+    test('numbers that aren\'t any are never a width, a count or a place', () {
       for (final number in [double.nan, double.infinity, double.negativeInfinity]) {
         final data = codec.decode({
           'layers': [
@@ -521,8 +674,8 @@ void main() {
             {...pin('q'), 'lat': number},
           ],
         }, 1);
-        expect(data.layers.single.id, 'b');
-        expect(data.layers.single.summary.bounds, isNull);
+        expect(data.layers.map((layer) => layer.width), [null, null]);
+        expect((data.layers.last.summary.features, data.layers.last.summary.bounds), (0, null));
         expect(data.pins, isEmpty);
         expect(codec.snapshotText(data), isNot(contains('$number')));
       }

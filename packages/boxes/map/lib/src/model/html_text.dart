@@ -17,11 +17,9 @@ String textOfHtml(String html, {MapReadMeter? meter}) {
   // again from every tag would take the square of the length.
   var quotes = true;
   while (i < html.length) {
-    final open = html.indexOf('<', i);
-    final stop = open < 0 ? html.length : open;
-    meter?.steps += stop - i;
-    _resolveInto(out, html, i, stop);
-    if (open < 0) break;
+    final open = _find(_less, html, i, html.length, meter);
+    _resolveInto(out, html, i, open, meter);
+    if (open == html.length) break;
     final name = _tagName.matchAsPrefix(html, open);
     if (name == null) {
       out.add('<');
@@ -30,24 +28,20 @@ String textOfHtml(String html, {MapReadMeter? meter}) {
     }
     if (html.startsWith('<!--', open)) {
       final end = html.indexOf('-->', open + 4);
+      meter?.steps += (end < 0 ? html.length : end) - open;
       if (end < 0) break;
-      meter?.steps += end - open;
       i = end + 3;
       continue;
     }
-    var close = -1;
+    var close = html.length;
     if (quotes) {
-      close = _tagEnd(html, name.end);
-      meter?.steps += (close < 0 ? html.length : close) - open;
-      quotes = close >= 0;
+      close = _tagEnd(html, name.end, meter);
+      quotes = close < html.length;
     }
-    if (close < 0) {
-      close = html.indexOf('>', name.end);
-      meter?.steps += (close < 0 ? html.length : close) - open;
-    }
-    if (close < 0) {
+    if (close == html.length) close = _find(_greater, html, name.end, html.length, meter);
+    if (close == html.length) {
       // No tag ends any more.
-      _resolveInto(out, html, open, html.length);
+      _resolveInto(out, html, open, html.length, meter);
       break;
     }
     i = close + 1;
@@ -76,27 +70,45 @@ const Set<String> _lineTags = {
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'article', 'header', 'footer', 'title',
 };
 
-/// The `>` that ends a tag, not one inside a quoted value; -1 without one.
-int _tagEnd(String html, int from) {
+const int _less = 0x3C;
+const int _greater = 0x3E;
+const int _ampersand = 0x26;
+
+/// The first [unit] from [from] and before [to], or [to] without one. Unlike
+/// `indexOf`, it doesn't look on past [to], and it counts what it looks at.
+int _find(int unit, String html, int from, int to, MapReadMeter? meter) {
+  var i = from;
+  while (i < to && html.codeUnitAt(i) != unit) {
+    i++;
+  }
+  meter?.steps += i - from + 1;
+  return i;
+}
+
+/// The `>` that ends a tag, not one inside a quoted value; the length without
+/// one.
+int _tagEnd(String html, int from, MapReadMeter? meter) {
   var quote = 0;
-  for (var i = from; i < html.length; i++) {
+  var i = from;
+  for (; i < html.length; i++) {
     final unit = html.codeUnitAt(i);
     if (quote != 0) {
       if (unit == quote) quote = 0;
-    } else if (unit == 0x3E) {
-      return i;
+    } else if (unit == _greater) {
+      break;
     } else if (unit == 0x22 || unit == 0x27) {
       quote = unit;
     }
   }
-  return -1;
+  meter?.steps += i - from + 1;
+  return i;
 }
 
-void _resolveInto(_Lines out, String html, int from, int to) {
+void _resolveInto(_Lines out, String html, int from, int to, MapReadMeter? meter) {
   var i = from;
   while (i < to) {
-    final amp = html.indexOf('&', i);
-    if (amp < 0 || amp >= to) break;
+    final amp = _find(_ampersand, html, i, to, meter);
+    if (amp == to) break;
     final match = _entity.matchAsPrefix(html, amp);
     final resolved = match == null || match.end > to ? null : _character(match[1]!);
     out.add(html.substring(i, amp));

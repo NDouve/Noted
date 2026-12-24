@@ -6,8 +6,9 @@ import 'dart:math' as math;
 
 import 'map_camera.dart';
 import 'map_features.dart';
-import 'map_limits.dart';
+import 'map_limits.dart' show wellFormed;
 import 'map_scene.dart';
+import 'map_text.dart' show cutText;
 
 /// The most labels of one picture.
 const int mapMostLabels = 300;

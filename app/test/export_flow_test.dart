@@ -77,7 +77,7 @@ class _NoticeModule extends SpyModule<NoteData> {
   _NoticeModule() : super('test.notice', const NoteModule());
 
   @override
-  List<ExportFormat> exportFormats(NoteData data) => const [ExportFormat.xlsx, ExportFormat.png];
+  List<ExportFormat> exportFormats(NoteData data) => const [ExportFormat.xlsx, ExportFormat.kml, ExportFormat.png];
 
   @override
   Future<ExportedFile?> export(NoteData data, ExportFormat format, ExportContext context) async =>
@@ -327,6 +327,8 @@ void main() {
     testWidgets('is shown with the news that the file is saved, a picture made from its PNG too', (t) async {
       final w = await withBox(t, _NoticeModule());
       expect(await export(t, w, 'n', 'xlsx'), allOf(startsWith('Exported '), endsWith('.xlsx. One sheet left out.')));
+      expect(await export(t, w, 'n', 'kml'), endsWith('.kml. One sheet left out.'));
+      expect(picked.last, endsWith('.kml'));
       expect(await export(t, w, 'n', 'jpeg'), endsWith('.jpg. One sheet left out.'));
       await w.close(t);
     });

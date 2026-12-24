@@ -172,7 +172,7 @@ Entries that need repair: 1''');
           expect(at >= 0, whole > 0);
           if (whole == 0) continue;
           final items = lines.skip(at + 1).takeWhile((line) => line.startsWith('- ')).length;
-          final more = RegExp(r'^… and ([\d,]+) more$').firstMatch(lines[at + 1 + items]);
+          final more = RegExp(r'^… and (\d{1,3}(?:,\d{3})*) more$').firstMatch(lines[at + 1 + items]);
           expect(items, greaterThan(0));
           expect(items + (more == null ? 0 : int.parse(more[1]!.replaceAll(',', ''))), whole, reason: title);
         }

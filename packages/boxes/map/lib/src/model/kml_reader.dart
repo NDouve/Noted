@@ -10,8 +10,10 @@ import 'package:noted_core/foreign_files.dart';
 import 'html_text.dart';
 import 'kml_coordinates.dart';
 import 'kml_parts.dart';
+import 'map_data_limits.dart';
 import 'map_features.dart';
 import 'map_limits.dart';
+import 'map_text.dart';
 
 /// Reads the KML in a KMZ: `doc.kml`, else the first `.kml` at its top level.
 /// Nothing else in it is read.
@@ -455,7 +457,7 @@ final class _KmlReader implements XmlHandler {
         if (_open.last == _In.placemark) {
           _name = name;
         } else {
-          _folders.setName(_openFolders.last, cutText(name, MapLimits.nameLength));
+          _folders.setName(_openFolders.last, cutText(name, MapDataLimits.nameLength));
         }
       case _In.description:
         final text = textOfHtml(_text.toString(), meter: _meter);
@@ -626,7 +628,7 @@ final class _KmlReader implements XmlHandler {
       notes: [
         for (final note in MapNote.values)
           if (_notes[note] case final count?)
-            (note: note, count: count, hosts: note == MapNote.networkLinks ? _hosts.toList() : const []),
+            (note: note, count: count, names: note == MapNote.networkLinks ? _hosts.toList() : const []),
       ],
     );
   }

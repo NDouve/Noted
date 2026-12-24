@@ -29,10 +29,14 @@ enum MapNote {
   tracks,
   tours,
   regions,
+
+  /// Fields that hold bytes and not text.
+  binaryFields,
 }
 
-/// One note, with how often, and where a link goes (its host, never fetched).
-typedef MapNoteCount = ({MapNote note, int count, List<String> hosts});
+/// One note, with how often, and what it is about where that has a name: the
+/// hosts of links (never fetched), or fields.
+typedef MapNoteCount = ({MapNote note, int count, List<String> names});
 
 enum MapFieldType { text, number, date, yesNo }
 

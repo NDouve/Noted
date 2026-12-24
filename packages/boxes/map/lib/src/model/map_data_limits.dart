@@ -47,6 +47,9 @@ enum MapRefusalReason {
   /// The area to show has no width or no height.
   emptyView,
 
+  /// The files, with their member and system, aren't those of one layer.
+  invalidFiles,
+
   /// Not an `EPSG:` code.
   invalidSystem,
 
@@ -80,6 +83,7 @@ String refusalMessage(MapRefusalReason reason) => switch (reason) {
   MapRefusalReason.invalidLink => 'A pin links to a page.',
   MapRefusalReason.outOfBounds => 'A longitude is within 180 degrees, a latitude within 90.',
   MapRefusalReason.emptyView => 'That area is too small to show.',
+  MapRefusalReason.invalidFiles => 'Those files don\'t make a layer.',
   MapRefusalReason.invalidSystem => 'Pick a coordinate system from the list.',
   MapRefusalReason.systemFromFile => 'The layer\'s coordinate system comes from its file.',
   MapRefusalReason.unknownImagery => 'This map uses imagery this version of Noted doesn\'t know.',
