@@ -319,6 +319,12 @@ class _ImageBox extends StatefulWidget {
 
 class _ImageBoxState extends State<_ImageBox> {
   Uint8List? _pixels;
+
+  // The content hash [_pixels] and [_state] are for.
+  String? _shownHash;
+
+  // The load key of what the box holds, also while an earlier load runs.
+  String? _wanted;
   String? _loadedHash;
   bool _loading = false;
   bool _retry = false;
@@ -412,19 +418,39 @@ class _ImageBoxState extends State<_ImageBox> {
     }
   }
 
-  // What a load is for: the hash and the folder file the box names, so a
-  // corrected file name with the same hash is loaded again.
-  String _loadKey(AttachmentRef ref) => '${ref.hash}|${ref.file}';
+  // What a load is for: the attachment the box holds and where it is kept, so
+  // a corrected file name, size or embedded copy with the same hash is loaded
+  // again.
+  String _loadKey(AttachmentRef ref) =>
+      '${ref.hash}|${ref.file}|${ref.size}|${ref.isEmbedded}|${ref.damagedData != null}';
 
+  // Shows the box's attachment. The pixels and state shown are only ever those
+  // of the hash the box holds now: another hash clears them at once, before
+  // the next build. Pixels of the same hash stay, wherever its file is kept.
   Future<void> _load() async {
     final data = widget.box.data;
-    if (data == null || _loading || _loadedHash == _loadKey(data.ref)) return;
+    if (data?.ref.hash != _shownHash) {
+      _shownHash = data?.ref.hash;
+      _pixels = null;
+      _state = null;
+      _stateHash = null;
+      _loadedHash = null;
+    }
+    // A load under way is for what the box held when it began: when it ends,
+    // the one for what the box holds then starts.
+    final hash = _wanted = data == null ? null : _loadKey(data.ref);
+    if (data == null || _loading || _pixels != null || _loadedHash == hash) return;
     _loading = true;
-    final hash = _loadKey(data.ref);
-    final read = await loadDisplayCopyChecked(data.ref, widget.box.attachments);
+    _retry = false;
+    final AttachmentRead read;
+    try {
+      read = await loadDisplayCopyChecked(data.ref, widget.box.attachments);
+    } finally {
+      _loading = false;
+      if (mounted && _wanted != hash) unawaited(_load());
+    }
+    if (!mounted || _wanted != hash) return;
     final pixels = read.bytes;
-    _loading = false;
-    if (!mounted) return;
     // A damaged file stays "damaged" while it is missing (it was set aside):
     // "Still syncing" would suggest it will mend itself. A good file
     // arriving replaces it.
