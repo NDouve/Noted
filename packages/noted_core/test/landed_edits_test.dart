@@ -421,6 +421,20 @@ void main() {
         reason: 'the box is back with its recorded version',
       );
     });
+
+    test('a page that would be nested deeper than the reader goes is reported as lost', () {
+      BoxRecord deep(int depth, String rev) => a.withContent(
+        data: RawJson.trusted('${'[' * depth}1${']' * depth}'),
+        dataVersion: 1,
+        snapshotText: rev,
+        newRev: rev,
+      );
+      final mine = pageOf([deep(506, 'm1'), b, c]);
+      final now = pageOf([deep(1, 't1'), b, c]);
+      final r = recordLostEdits(base, mine, mine, now, at: 9);
+      expect(() => readPage(text(r.page)), throwsA(isA<PageFormatException>()));
+      expect(r.recordsLost, isTrue);
+    });
   });
 
   group('recordLostEdits: position, order and header', () {

@@ -161,6 +161,37 @@ void main() {
     });
   });
 
+  test('pageReadProblem says what readPage would refuse, without reading the page', () {
+    final page = readPage(source);
+    NotedPage at(int depth) => page.replaceNode((page.nodes.first as BoxRecord).withContent(
+      data: RawJson.trusted('${'[' * depth}1${']' * depth}'),
+      dataVersion: 7,
+      snapshotText: '',
+      newRev: 'r2',
+    ));
+    final twice = ForeignNode.read(const RawJson.trusted('{"id":"t","type":"text","type":"file"}'), fallbackId: 't');
+    final (top, meta) = (page.top, page.meta);
+    final cases = {
+      'as read': (page, null),
+      'at the limit': (at(508), null),
+      'past the limit': (at(509), 'Nesting too deep'),
+      'a node field twice': (page.insertNode(twice), 'duplicate page field'),
+      'a top-level field twice': (
+        NotedPage.fromParts(RawObject([...top.entries, ('other', RawJson.nullValue)]), meta, page.nodes),
+        'duplicate page field',
+      ),
+      'nodes twice, written once': (
+        NotedPage.fromParts(RawObject([...top.entries, ('nodes', RawJson.nullValue)]), meta, page.nodes),
+        null,
+      ),
+    };
+    for (final MapEntry(key: name, value: (p, why)) in cases.entries) {
+      expect(pageReadProblem(p), why == null ? isNull : contains(why), reason: name);
+      final Matcher reads = why == null ? returnsNormally : throwsA(isA<PageFormatException>());
+      expect(() => readPage(writePage(p)), reads, reason: name);
+    }
+  });
+
   test('rejects files that are not Noted pages', () {
     expect(() => readPage('not json'), throwsA(isA<PageFormatException>()));
     expect(() => readPage('{"nodes":[]}'), throwsA(isA<PageFormatException>()));

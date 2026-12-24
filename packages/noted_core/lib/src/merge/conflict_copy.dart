@@ -7,7 +7,7 @@ import 'dart:math';
 import '../ai/ai_access.dart';
 import '../box_api/codec_registry.dart';
 import '../format/conflict_names.dart';
-import '../format/page_format.dart' show writePage;
+import '../format/page_format.dart' show pageReadProblem, writePage;
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/ids.dart';
@@ -279,9 +279,11 @@ bool _holdsUnreadable(BoxRecord x, BoxRecord source) {
 }
 
 /// What the merge [merged] of [mine] and [theirs] lost of the versions recorded
-/// in their boxes, or null when it holds them all. Asked, with the pages as they
-/// were given to the merge, before the result is published, shown or scheduled
-/// for saving; when it isn't null the file and the edits stay as they are.
+/// in their boxes, or null when it holds them all and can be read back
+/// ([pageReadProblem]: a page that can't would lose every box). Asked, with the
+/// pages as they were given to the merge, before the result is published, shown
+/// or scheduled for saving; when it isn't null the file and the edits stay as
+/// they are.
 ///
 /// Every entry of a box's `conflicts` on either side must be there as written, in
 /// that box: in the one with its id, also inside a recorded version of it that is
@@ -353,7 +355,7 @@ String? mergeLosesRecord({
       if (!matched.containsKey(i)) return loss(moved[i].$1);
     }
   }
-  return null;
+  return pageReadProblem(merged);
 }
 
 /// Whether [d], a box of the merge of [side] and [other], may be [side]'s box [x]
@@ -538,7 +540,8 @@ bool sameBoxContent(BoxRecord x, BoxRecord y) =>
 /// The AI access on disk must be at least as strict as either side's
 /// ([aiAccessRank] at [topOfChain]).
 ///
-/// Returns null if all is well, otherwise what is missing.
+/// Returns null if all is well, otherwise what is missing, or that the page can't
+/// be read back ([pageReadProblem]), for a merge checked before it is written.
 String? verifyConflictCopyMerge(
   NotedPage onDisk,
   NotedPage original,
@@ -644,7 +647,7 @@ String? verifyConflictCopyMerge(
     if (!covered(o) || !covered(c)) return 'a version of box ${o.id} was lost';
     if (!holdsConflictRecords(d, c)) return 'a recorded version of box ${o.id} was lost';
   }
-  return null;
+  return pageReadProblem(onDisk);
 }
 
 /// Checks, on the page file read again some time after a conflict [copy] was
@@ -860,8 +863,9 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
 /// nothing is lost, whether a foreign node [mine] deleted is back (a
 /// deletion holds no data, so it stays, and the caller says so), and whether a
 /// recorded version this build can't read, one [mine] added or one of [now], is
-/// not in the returned page ([recordsLost]: it can't be combined, so the caller
-/// writes nothing and keeps [mine]).
+/// not in the returned page, or that page can't be read back ([pageReadProblem])
+/// ([recordsLost]: it can't be combined, so the caller writes nothing and keeps
+/// [mine]).
 ///
 /// A box [mine] changed or added: another writer's deletion of it puts it back,
 /// flagged `deleted`; a version of its content that isn't derived from it
@@ -1078,7 +1082,8 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
   }
 
   if (!changed) return (page: now, foreignBack: foreignBack, recordsLost: recordsLost);
-  return (page: NotedPage.fromParts(top, meta, out), foreignBack: foreignBack, recordsLost: recordsLost);
+  final page = NotedPage.fromParts(top, meta, out);
+  return (page: page, foreignBack: foreignBack, recordsLost: recordsLost || pageReadProblem(page) != null);
 }
 
 /// The [mine] that replay merges into [theirs], with what the file learned

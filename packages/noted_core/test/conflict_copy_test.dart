@@ -922,6 +922,20 @@ void main() {
       expect(consumedCopyHeld(disk, copy, touched: {'x'}, topOfChain: false), isNull);
     });
 
+    test('a merge nested deeper than the reader goes is refused', () {
+      final deep = box('u', 'x').withContent(
+        data: RawJson.trusted('${'[' * 506}1${']' * 506}'),
+        dataVersion: 1,
+        snapshotText: 'deep',
+        newRev: 'd1',
+      );
+      final original = pageOf([edit(box('u', 'x'), 'mine')]);
+      final copy = readPage(writePage(pageOf([deep])));
+      final m = merge(original, copy).page;
+      expect(() => readPage(writePage(m)), throwsA(isA<PageFormatException>()));
+      expect(verifyMerge(m, original, copy), contains('Nesting too deep'));
+    });
+
     test('twins of one version: the plain one does not take the node the other needs', () {
       final c1 = b.withId('c1');
       final c2 = records(b, '[$newer]').withId('c2');

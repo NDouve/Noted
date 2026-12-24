@@ -116,6 +116,36 @@ NotedPage readPage(String source) {
   return NotedPage.fromParts(top, meta, nodes);
 }
 
+/// Why [readPage] would refuse [page] as [writePage] writes it, or null when it
+/// can be read back. A page put together from pages that read may not: recording
+/// a box's other version puts that version's node four levels deeper, and the
+/// reader stops at a fixed depth ([JsonSpanReader.tooDeep]). Ask before a merged
+/// page is published, shown or scheduled for saving, and leave the file and the
+/// edits as they are when it isn't null; [mergeLosesRecord] and
+/// [verifyConflictCopyMerge] ask it.
+///
+/// Costs one write and one pass over the text, about a quarter of [readPage]:
+/// a box's fields are looked at as they were read, not parsed again.
+String? pageReadProblem(NotedPage page) {
+  try {
+    RawJson.parse(writePage(page));
+    // [writePage] writes `nodes` and `noted` once, whatever `top` holds.
+    final top = [for (final e in page.top.entries) if (e.$1 != 'nodes' && e.$1 != 'noted') e];
+    final repeats =
+        _hasDuplicate(RawObject(top)) ||
+        _hasDuplicate(page.meta.fields) ||
+        page.nodes.any(
+          (n) => switch (n) {
+            BoxRecord() => repeatsStructuralField(n.fields, n.noted),
+            ForeignNode() => n.raw.isObject && repeatsStructuralField(RawObject.parse(n.raw.text), null),
+          },
+        );
+    return repeats ? 'the page could not be read back: duplicate page field' : null;
+  } on FormatException catch (e) {
+    return 'the page could not be read back: ${e.message}';
+  }
+}
+
 bool _hasDuplicate(RawObject o) {
   final seen = <String>{};
   return o.entries.any((e) => !seen.add(e.$1));

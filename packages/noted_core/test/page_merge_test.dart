@@ -271,6 +271,25 @@ void main() {
       expect(lost(null, pageOf([x]), pageOf([foreign('a'), x.withId('n')]), pageOf([foreign('a'), x.withId('n')])), isNull);
     });
 
+    test('a merge nested deeper than the reader goes is refused', () {
+      final u = box('u', 'x.unknown', 'zzz');
+      BoxRecord deep(int depth, String rev) => u.withContent(
+        data: RawJson.trusted('${'[' * depth}1${']' * depth}'),
+        dataVersion: 1,
+        snapshotText: rev,
+        newRev: rev,
+      );
+      final b0 = pageOf([u]);
+      final mine = pageOf([deep(1, 'm1')]);
+      for (final (depth, fits) in [(504, true), (505, false), (508, false)]) {
+        final theirs = readPage(writePage(pageOf([deep(depth, 't1')])));
+        final m = merge(b0, mine, theirs).page;
+        final Matcher reads = fits ? returnsNormally : throwsA(isA<PageFormatException>());
+        expect(() => readPage(writePage(m)), reads, reason: '$depth');
+        expect(lost(b0, mine, theirs, m), fits ? isNull : contains('Nesting too deep'), reason: '$depth');
+      }
+    });
+
     test('a box under a new id, or recorded whole, holds its records', () {
       final x = records(a, '[$newer,$other]');
       final m = pageOf([x]);
