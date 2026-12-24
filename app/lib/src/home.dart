@@ -278,7 +278,8 @@ class _HomeState extends State<Home> {
   Widget _droppable(Widget canvas) => isMobilePlatform ? canvas : DropTarget(onDragDone: _dropped, child: canvas);
 
   // Files dropped on the canvas go to the box in Focus view if it takes files,
-  // and otherwise become boxes where they were dropped. The target (page, store, point) is taken first; a document asks how to import.
+  // and otherwise become boxes where they were dropped. The target (page, store,
+  // point) is taken first; a document asks how to import.
   Future<void> _dropped(DropDoneDetails d) async {
     final canvas = _canvasKey?.currentState;
     // Only the viewport takes drops, not the toolbar, the header, the strip or Details.
