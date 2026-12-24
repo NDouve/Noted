@@ -53,6 +53,9 @@ void main() {
 
   Finder theSwitch() => find.widgetWithText(SwitchListTile, 'Imagery');
 
+  /// The button of the question the card's Show asks.
+  final confirm = find.widgetWithText(FilledButton, 'Show');
+
   Future<void> toSettings(MapWorld w) => w.tap(find.text('Map'));
 
   testWidgets('it is off by default: nothing is fetched and nothing credited', (t) async {
@@ -71,6 +74,7 @@ void main() {
     await toSettings(w);
     await w.tap(theSwitch());
     expect(find.text(imageryConsentText), findsNWidgets(2), reason: 'under the switch, and in the question');
+    expect(find.text('Turn on imagery?'), findsOneWidget);
     await w.tap(find.text('Cancel'));
     expect(w.saved.isImageryOn, isFalse);
     expect(permission.isAllowed(w.id), isFalse);
@@ -109,7 +113,10 @@ void main() {
     expect(find.byKey(mapCreditKey), findsNothing);
     final data = w.record!.data;
     await w.tap(find.text('Show'));
-    await w.tap(find.text('Turn on'));
+    expect(find.text('Show imagery?'), findsOneWidget);
+    expect(find.text(imageryConsentText), findsOneWidget);
+    expect(find.text('Turn on'), findsNothing);
+    await w.tap(confirm);
     expect(client.requests, isNotEmpty);
     expect(find.text(imageryCredit), findsOneWidget);
     expect(find.byKey(mapAskKey), findsNothing);
@@ -147,11 +154,13 @@ void main() {
         expect(find.text(imageryConsentText), findsOneWidget);
         expect(sent(), isFalse);
         await w.tap(find.text('Cancel'));
+        // The question's own Show goes with it.
+        await t.pumpAndSettle();
         expect(sent(), isFalse);
         expect(find.byKey(mapAskKey), findsOneWidget);
         expect(identical(w.record!.data, data), isTrue);
         await w.tap(find.text('Show'));
-        await w.tap(find.text('Turn on'));
+        await w.tap(confirm);
         expect(permission.isAllowed(w.id), isTrue);
         expect(identical(w.record!.data, data), isTrue);
       });
@@ -168,7 +177,7 @@ void main() {
     final text = find.text(imageryConsentText);
     expect(find.ancestor(of: text, matching: find.byType(Scrollable)), findsOneWidget);
     expect(find.text('Cancel').hitTestable(), findsOneWidget);
-    expect(find.text('Turn on').hitTestable(), findsOneWidget);
+    expect(confirm.hitTestable(), findsOneWidget);
     expect(t.takeException(), isNull);
     await w.tap(find.text('Cancel'));
     expect(permission.isAllowed(w.id), isFalse);
@@ -179,7 +188,7 @@ void main() {
     final w = await open(t, permission: permission, more: on, focus: false);
     await w.tap(find.text('Show'));
     await w.outside((MapCommands(w.saved).setImagery(on: false) as MapChanged).data);
-    await w.tap(find.text('Turn on'));
+    await w.tap(confirm);
     expect(permission.isAllowed(w.id), isFalse);
   });
 

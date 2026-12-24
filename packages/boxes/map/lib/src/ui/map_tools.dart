@@ -120,7 +120,7 @@ List<Command> mapCommands(MapModule module, CommandHost host) {
       command(
         MapCommandIds.addLayer,
         'Add layer',
-        Icons.add_location_alt_outlined,
+        Icons.note_add_outlined,
         (map) => map.import(),
         edits: true,
       ),
@@ -174,7 +174,7 @@ List<Command> mapCommands(MapModule module, CommandHost host) {
     command(
       MapCommandIds.units,
       'Units',
-      Icons.square_foot_outlined,
+      Icons.numbers_rounded,
       (map) {},
       menu: [for (final units in MapUnits.values) MapCommandIds.unitsOf(units)],
       edits: true,
@@ -183,7 +183,7 @@ List<Command> mapCommands(MapModule module, CommandHost host) {
       command(
         MapCommandIds.unitsOf(units),
         units == MapUnits.metric ? 'Meters and kilometers' : 'Feet and miles',
-        Icons.square_foot_outlined,
+        Icons.numbers_rounded,
         (map) => map.setUnits(units),
         checked: (map) => map.data.units == units,
         edits: true,

@@ -683,7 +683,7 @@ class MapBoxViewState extends State<MapBoxView> {
   // and only its answer allows this device to.
   Future<void> _askToShow() async {
     final boxId = widget.box.boxId;
-    if (!await askImagery(context) || !mounted || widget.box.boxId != boxId) return;
+    if (!await askImagery(context, isOn: true) || !mounted || widget.box.boxId != boxId) return;
     // The map may have changed while it was read.
     if (_data.isImageryOn && _data.isImageryKnown) widget.module.imagery?.allow(boxId);
   }

@@ -16,19 +16,24 @@ import 'imagery_text.dart';
 import 'import/map_crs_question.dart';
 import 'import/map_import_flow.dart';
 
-/// Whether the user turns imagery on: what it sends, and where.
-Future<bool> askImagery(BuildContext context) async {
+/// Whether the user turns imagery on, or with [isOn] shows the imagery a map
+/// already has on: what it sends, and where.
+Future<bool> askImagery(BuildContext context, {bool isOn = false}) async {
   final size = NotedMetrics.of(context).controlSize;
   final style = ButtonStyle(minimumSize: WidgetStatePropertyAll(Size(size, size)));
   final answer = await showDialog<bool>(
     context: context,
     useRootNavigator: true,
     builder: (context) => AlertDialog(
-      title: const Text('Turn on imagery?'),
+      title: Text(isOn ? 'Show imagery?' : 'Turn on imagery?'),
       content: const SingleChildScrollView(child: Text(imageryConsentText)),
       actions: [
         TextButton(style: style, onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-        FilledButton(style: style, onPressed: () => Navigator.pop(context, true), child: const Text('Turn on')),
+        FilledButton(
+          style: style,
+          onPressed: () => Navigator.pop(context, true),
+          child: Text(isOn ? 'Show' : 'Turn on'),
+        ),
       ],
     ),
   );
