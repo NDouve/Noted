@@ -125,6 +125,14 @@ void main() {
       }
     });
 
+    test('a number of over 100 characters is refused, whole or in pieces', () {
+      final digits = '0.${'1' * 98}';
+      expect(read(doc(placemark(point('$digits,2')))).vertexCount, 1);
+      expect(() => read(doc(placemark(point('${digits}1,2')))), damaged);
+      expect(() => read(doc(placemark(point('$digits<!---->1,2')))), damaged);
+      expect(() => read(doc(placemark(point('0<!---->$digits,2')))), damaged);
+    });
+
     test('a height is dropped and counted, unless it is zero', () {
       final features = read(doc(placemark(point('1,2,0')) + placemark(point('1,2,5'))));
       expect(features.notes, [(note: MapNote.zValues, count: 1, hosts: const <String>[])]);
@@ -236,8 +244,11 @@ void main() {
     });
 
     test('maps that go round, a style that isn’t there, and one in another file, are no style', () {
-      final maps = map('a', '#b') + map('b', '#c') + map('c', '#b') + map('self', '#self');
-      for (final url in ['#a', '#b', '#self', '#gone', '#', '', 'https://example.invalid/a.kml#a', 'other.kml#a']) {
+      final maps =
+          '${map('a', '#b')}${map('b', '#c')}${map('c', '#b')}${map('self', '#self')}'
+          '<Style id="s">${line('ff0000ff')}</Style>';
+      expect(read(doc('$maps${placemark('<styleUrl>#s</styleUrl>')}')).styleOf, [0]);
+      for (final url in ['#a', '#b', '#self', '#gone', '#', '', 'https://example.invalid/a.kml#s', 'other.kml#s']) {
         expect(read(doc('$maps${placemark('<styleUrl>$url</styleUrl>')}')).styleOf, isNull, reason: url);
       }
     });
@@ -383,6 +394,11 @@ void main() {
       expect(
         () => read(doc(many)),
         refuses(MapFileProblem.tooLarge, 'a.kml has more than 200,000 features. A layer holds 200,000.'),
+      );
+      // Reading stops there: the damage in the placemark over the cap isn't met.
+      expect(
+        () => read(doc(placemark('') + placemark(point('x'))), limits: smallLimits(features: 1)),
+        refuses(MapFileProblem.tooLarge, 'has more than 1 features'),
       );
     });
 

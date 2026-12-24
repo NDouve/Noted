@@ -149,16 +149,14 @@ final class CoordinateScanner {
     if (_carry.length + rest.length > _numberLength) _bad();
     final text = _carry + rest;
     _carry = '';
+    final value = double.tryParse(text);
     // "NaN" and "Infinity" are numbers to the parser.
-    final value = _digits.hasMatch(text) ? double.tryParse(text) : null;
     if (value == null || !value.isFinite) _bad();
     if (_count > 0 && !_comma) _vertex();
     if (_count == 3) _bad();
     _tuple[_count++] = value;
     _comma = false;
   }
-
-  static final RegExp _digits = RegExp(r'^[-+0-9.eE]+$');
 
   void _vertex() {
     if (_count < 2) _bad();

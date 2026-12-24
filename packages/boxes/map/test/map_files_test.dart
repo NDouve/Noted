@@ -54,6 +54,8 @@ void main() {
       final cases = <String, (List<String>, String)>{
         'a part without a .shp': (['b.kml', 'a.dbf'], 'a.dbf is part of a shapefile whose a.shp isn’t there.'),
         'two files for one part': (['a.shp', 'a.dbf', 'A.DBF'], 'A.DBF is there twice: a shapefile has one .dbf.'),
+        'a loose .prj beside its zip': (['a.zip', 'A.prj'], 'A.prj is loose beside a.zip.'),
+        'a whole shapefile beside its zip': (['a.shp', 'a.dbf', 'a.zip'], 'a.shp is loose beside a.zip.'),
         'another type': (['a.shp', 'notes.txt'], 'notes.txt isn’t a file a map reads'),
         'no type': (['shp'], 'shp isn’t a file a map reads'),
         'companions alone': (['a.sbn'], 'a.sbn has no map in it'),

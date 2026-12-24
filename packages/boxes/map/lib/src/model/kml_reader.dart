@@ -440,9 +440,7 @@ final class _KmlReader implements XmlHandler {
 
   /// HTML that isn't escaped, as some programs write it.
   _In _enterDescriptionTag(String name) {
-    final tag = name.toLowerCase();
-    if (tag == 'script' || tag == 'style') return _In.skip;
-    _text.write('<$tag>');
+    _text.write('<$name>');
     return _In.descriptionTag;
   }
 

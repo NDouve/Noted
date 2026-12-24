@@ -81,6 +81,19 @@ List<MapFileGroup> groupMapFiles(List<MapFileInfo> files, MapLimits limits) {
     throw MapFileException.unsupported(files.firstOrNull?.name ?? 'The selection', 'has no map in it.');
   }
   _checkLayers('The selection', groups.length);
+  // Whether they are the zip's own parts, or meant for what is in it, isn't
+  // said anywhere.
+  for (final group in groups) {
+    if (group is! SingleMapFile || group.kind != SingleMapFileKind.zip) continue;
+    final zip = files[group.index].name;
+    final loose = sets[_FileName(zip).key];
+    if (loose != null) {
+      throw MapFileException.unsupported(
+        files[loose.parts.values.first].name,
+        'is loose beside ${shownFileName(zip)}. Put it in the zip, or import one of the two.',
+      );
+    }
+  }
   return [
     for (final group in groups)
       if (group is _Set) group.whole(files, limits) else group as SingleMapFile,
