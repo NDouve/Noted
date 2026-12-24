@@ -1055,6 +1055,26 @@ void main() {
       expect(await logged(() => w.file()), [('file_to_inbox', a.binder.id, 'started'), ('file_to_inbox', a.binder.id, 'filed')]);
     });
 
+    test('names the page a box was read on, asked for by it or found', () async {
+      a = _Served(_binder('Trips'), [_note(_page, 'Trip page', _box, 'one'), _note('aa00000000000003', 'Second', _box, 'two')]);
+      w = _World([a]);
+      w.grants = [w.grant(a)];
+      for (final (args, on, text) in [
+        ({'box_id': _box, 'page_id': _page}, _page, 'one'),
+        ({'box_id': _box, 'page_id': 'aa00000000000003'}, 'aa00000000000003', 'two'),
+        ({'box_id': _box}, _page, 'one'),
+        ({'box_id': _box, 'page_id': ''}, _page, 'one'),
+      ]) {
+        w.log.clear();
+        expect((await w.call('read_box', args)).$2, endsWith(text));
+        final target = AiMcpLogEntry.fromJson(jsonDecode(w.log.single.encode()))!.target;
+        expect((target.kindName, target.id, target.page), ('box', _box, on), reason: '$args');
+      }
+      w.log.clear();
+      await w.call('read_box', {'box_id': 'none', 'page_id': _page});
+      expect((w.log.single.target.id, w.log.single.target.page), ('-', null), reason: 'nothing was reached');
+    });
+
     test('that can\'t be written stops a read, and a filing before it is sent; a filing\'s outcome is still told', () async {
       w.logFails = (_) => true;
       expect(await w.call('read_page', {'page_id': _page}), ('unavailable', null));

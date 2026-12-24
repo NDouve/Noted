@@ -205,13 +205,23 @@ final class NotedTools {
   /// without it, if several visible pages have the id, the first page by id
   /// answers.
   ToolOutput readBox(String boxId, {String? pageId}) {
+    final found = _findBox(boxId, pageId);
+    if (found == null) return (text: noSuchBox(boxId), isError: true);
+    final (p, n) = found;
+    return (text: _boxBlock(n, p.disallowed, p), isError: false);
+  }
+
+  /// The id of the page [readBox] reads the box on, or null when it finds none.
+  String? pageOfBox(String boxId, {String? pageId}) => _findBox(boxId, pageId)?.$1.id;
+
+  (LibraryPage, CanvasNode)? _findBox(String boxId, String? pageId) {
     for (final p in visible) {
       if (pageId != null && pageId.isNotEmpty && p.id != pageId) continue;
       for (final n in p.page.nodes) {
-        if (n.id == boxId) return (text: _boxBlock(n, p.disallowed, p), isError: false);
+        if (n.id == boxId) return (p, n);
       }
     }
-    return (text: noSuchBox(boxId), isError: true);
+    return null;
   }
 
   /// The AI box a box code was granted, read from its saved page. Nothing of

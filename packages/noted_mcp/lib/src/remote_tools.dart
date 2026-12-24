@@ -263,8 +263,10 @@ final class RemoteTools {
         return out.isError ? _Result('no_such_page') : _Result('ok', out.text, [AiCodeTarget.page(id)]);
       default:
         final id = args['box_id']! as String;
-        final out = tools.readBox(id, pageId: args['page_id'] as String?);
-        return out.isError ? _Result('no_such_box') : _Result('ok', out.text, [AiCodeTarget.box(id)]);
+        final on = args['page_id'] as String?;
+        final page = tools.pageOfBox(id, pageId: on);
+        if (page == null) return _Result('no_such_box');
+        return _Result('ok', tools.readBox(id, pageId: on).text, [AiCodeTarget.box(id, page: page)]);
     }
   }
 
