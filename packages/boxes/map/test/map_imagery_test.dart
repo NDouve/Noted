@@ -109,6 +109,16 @@ void main() {
     expect(page.client.requests.map((r) => r.address.level), everyElement(16));
   });
 
+  testWidgets('Noted\'s tile provider takes the header flutter_map writes into it (issue 2306)', (tester) async {
+    final page = _Page(tester);
+    await page.show();
+    expect(tester.takeException(), isNull);
+    final headers = tester.widget<TileLayer>(find.byType(TileLayer)).tileProvider.headers;
+    expect(headers, contains('User-Agent'));
+    // And nothing Noted keeps in them could be lost to it.
+    expect(() => headers['another'] = '1', returnsNormally);
+  });
+
   testWidgets('tiles never enter the global image cache', (tester) async {
     final cache = PaintingBinding.instance.imageCache..clear();
     cache.clearLiveImages();
