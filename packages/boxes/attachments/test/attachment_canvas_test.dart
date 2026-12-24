@@ -1539,6 +1539,26 @@ void main() {
       expect(saves, 0);
     });
 
+    testWidgets('a merge the page reader could not read back: nothing written, the field shows the box', (t) async {
+      await focusAlt(t, device: 'PC');
+      final b = image('B', rev: 'r-2');
+      final nested = '${'[' * 505}1${']' * 505}';
+      final theirs = b.withContent(
+        data: RawJson.trusted(b.data!.text.replaceFirst('{', '{"x":$nested,')),
+        dataVersion: b.dataVersion,
+        snapshotText: b.snapshotText!,
+        newRev: 'r-3',
+      );
+      c.applyExternal(c.page.replaceNode(theirs), save: false);
+      expect(pageReadProblem(c.page), isNull);
+      saves = 0;
+      t.testTextInput.enterText('A2');
+      expect(field(t), 'B');
+      await t.pump();
+      expect(now().toRaw().text, theirs.toRaw().text);
+      expect(saves, 0);
+    });
+
     testWidgets('the same edit before the rebuild mints nothing (discovery D-3)', (t) async {
       await focusAlt(t, device: 'PC');
       final theirs = image('C', rev: 'r-2');
