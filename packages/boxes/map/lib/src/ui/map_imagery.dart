@@ -98,7 +98,7 @@ class _MapImageryState extends State<MapImagery> with WidgetsBindingObserver {
     super.initState();
     _store.hold();
     widget.permission?.addListener(_changed);
-    widget.status?.onAsked = _retry.asked;
+    _listen(widget.status);
     WidgetsBinding.instance.addObserver(this);
     _decide();
   }
@@ -111,8 +111,8 @@ class _MapImageryState extends State<MapImagery> with WidgetsBindingObserver {
       widget.permission?.addListener(_changed);
     }
     if (!identical(widget.status, oldWidget.status)) {
-      oldWidget.status?.onAsked = null;
-      widget.status?.onAsked = _retry.asked;
+      _unlisten(oldWidget.status);
+      _listen(widget.status);
     }
     if (!identical(widget.store, oldWidget.store)) {
       _close();
@@ -156,20 +156,33 @@ class _MapImageryState extends State<MapImagery> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.permission?.removeListener(_changed);
-    widget.status?.onAsked = null;
+    _unlisten(widget.status);
     _close();
     _store.release();
     super.dispose();
   }
 
-  // The view rested after it moved, and nothing had come.
-  void _askAgain() {
-    if (_session == null || widget.status?.phaseOf(_view, widget.size) != ImageryPhase.failed) return;
+  void _listen(ImageryStatus? status) => status
+    ?..onAsked = _retry.asked
+    ..onChanged = _retry.ended;
+
+  void _unlisten(ImageryStatus? status) => status
+    ?..onAsked = null
+    ..onChanged = null;
+
+  // The view rested after it moved, and nothing had come of the one before.
+  // False while this one is still loading.
+  bool _askAgain() {
+    if (_session == null) return true;
+    final phase = widget.status?.phaseOf(_view, widget.size);
+    if (phase == ImageryPhase.loading) return false;
+    if (phase != ImageryPhase.failed) return true;
     setState(() {
       _attempt++;
       _failed.clear();
       _absent.clear();
     });
+    return true;
   }
 
   // Opens or closes the session at once, not at the next build: a hidden app

@@ -135,6 +135,46 @@ void main() {
     expect(map.sent, 3 * first);
   });
 
+  /// Moves a tile's width, so that new tiles are asked for, and stops there
+  /// with them still on their way when the pause is over.
+  Future<void> moveAndWait(_Drag map) async {
+    map.longitude += 300 * map.pixel;
+    await map.draw();
+    await map.t.pump();
+    expect(map.client.open, isNotEmpty);
+    await map.t.pump(const Duration(seconds: 11));
+  }
+
+  testWidgets('a move whose new tile is late still asks again once, when it fails', (t) async {
+    final map = _Drag(t);
+    final first = await map.start();
+    await map.rest(11000);
+    await moveAndWait(map);
+    final late = map.sent;
+    await map.fail();
+    await map.rest(1); // the queue sends four at a time
+    final again = map.sent;
+    expect(again, late + first, reason: 'each tile of the view, once more');
+    // It always fails: without another move nothing more is sent.
+    for (var i = 0; i < 5; i++) {
+      await map.rest(60000);
+    }
+    expect(map.sent, again);
+  });
+
+  testWidgets('a late tile that arrives drops the wish', (t) async {
+    final map = _Drag(t);
+    await map.start();
+    await map.rest(11000);
+    await moveAndWait(map);
+    final before = map.sent;
+    map.client.answerAll();
+    await settle(t);
+    await map.rest(60000);
+    expect(map.sent, before);
+    expect(map.status.phaseOf(map.view, const Size(768, 512)), ImageryPhase.shown);
+  });
+
   testWidgets('the wait the service asked for wins when it is longer', (t) async {
     final map = _Drag(t);
     const busy = TileBusy(Duration(seconds: 40));

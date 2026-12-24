@@ -48,6 +48,10 @@ final class ImageryStatus extends ChangeNotifier {
   /// Told of each tile as it is asked for.
   VoidCallback? onAsked;
 
+  /// Told, soon after, that tiles came, failed or were let go, whatever was
+  /// last [read].
+  VoidCallback? onChanged;
+
   /// The phase for [view], remembered to compare later changes with.
   ImageryPhase read(ImageryView? view, Size size) {
     _view = view;
@@ -102,6 +106,7 @@ final class ImageryStatus extends ChangeNotifier {
     scheduleMicrotask(() {
       _queued = false;
       if (_isDisposed) return;
+      onChanged?.call();
       final now = phaseOf(_view, _size);
       if (now == _last) return;
       _last = now;

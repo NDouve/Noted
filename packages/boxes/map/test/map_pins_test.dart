@@ -614,6 +614,52 @@ void main() {
     expect((w.view.camera.longitude, w.view.camera.latitude), (held.longitude, held.latitude));
   });
 
+  /// Drops a pin near the left edge, where the panel that opens would hide it.
+  Future<MapWorld> dropAtEdge(WidgetTester t) async {
+    final w = await _open(t);
+    w.map.setTool(MapTool.pin);
+    await w.settle();
+    await w.click(t.getTopLeft(w.surface) + const Offset(20, 60));
+    expect(w.saved.pins, hasLength(3));
+    return w;
+  }
+
+  // Narrower, so that the left of the view as it was is outside it.
+  Future<void> narrow(MapWorld w) async {
+    w.t.view.physicalSize = const Size(900, 800);
+    await w.settle();
+  }
+
+  ({double longitude, double latitude}) middleOf(MapWorld w) =>
+      (longitude: w.view.camera.longitude, latitude: w.view.camera.latitude);
+
+  testWidgets('a dropped pin is let go when the user moves the view', (t) async {
+    final w = await dropAtEdge(t);
+    final camera = w.view.camera;
+    w.view.panBy(const Offset(-300, 0));
+    final panned = w.view.camera;
+    expect(panned.longitude, greaterThan(camera.longitude));
+    await w.settle();
+    expect(w.view.camera, panned, reason: 'not brought back');
+    await narrow(w);
+    expect(middleOf(w), (longitude: panned.longitude, latitude: panned.latitude));
+  });
+
+  for (final (what, then) in <(String, Future<void> Function(MapWorld))>[
+    ('the drop is undone', (w) async => w.c.undo()),
+    ('it is deselected', (w) async => w.map.clearSelection()),
+    ('another pin is selected', (w) async => w.map.click(_head(w, 'q') - w.t.getTopLeft(w.surface))),
+  ]) {
+    testWidgets('a dropped pin is let go when $what', (t) async {
+      final w = await dropAtEdge(t);
+      await then(w);
+      await w.settle();
+      final middle = middleOf(w);
+      await narrow(w);
+      expect(middleOf(w), middle);
+    });
+  }
+
   testWidgets('a pin chosen in the list from outside the view is shown', (t) async {
     final folder = MapFolder();
     final w = MapWorld(t, seaMap(folder, more: {'pins': _pins}), folder: folder, panel: true);
