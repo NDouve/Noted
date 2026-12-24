@@ -22,6 +22,7 @@ import 'support/alias_helpers.dart';
 
 import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
+import 'support/raw_fields.dart';
 import 'support/real_io.dart';
 
 // Replace, the end of a steward, and reassign (task 4b): what keeps and what
@@ -666,16 +667,25 @@ void main() {
       expect(boxEntry().enabled, isFalse);
     }
 
-    test('the box entry is off for a conflicted box', () async {
-      final (_, boxes) = await orphaned();
-      await nb.flush();
-      final f = pageFile(p1);
-      final page = readPage(f.readAsStringSync());
-      final n = page.node(boxes.flow)! as BoxRecord;
-      f.writeAsStringSync(writePage(page.replaceNode(n.withConflicts([BoxConflict.other(node: n.toRaw(), at: 1)]))));
-      await reload();
-      await expectOffButControlOn(boxes.flow, boxes.ai1);
-    });
+    for (final unreadable in [false, true]) {
+      test('the box entry is off for a box with ${unreadable ? 'an unreadable recorded version (area 2 R-6)' : 'a conflict'}, and reassign skips it', () async {
+        final (_, boxes) = await orphaned();
+        await nb.flush();
+        final f = pageFile(p1);
+        final page = readPage(f.readAsStringSync());
+        final n = page.node(boxes.flow)! as BoxRecord;
+        f.writeAsStringSync(
+          writePage(page.replaceNode(unreadable ? withRawRecords(n, '[$newerRecord]') : n.withConflicts([BoxConflict.other(node: n.toRaw(), at: 1)]))),
+        );
+        await reload();
+        await expectOffButControlOn(boxes.flow, boxes.ai1);
+        final r = await nb.reassignStewardOrphans(binderPath);
+        expect(
+          {for (final s in r.skipped) s.box: s.reason}[boxes.flow],
+          unreadable ? "it has another version that can't be read here" : 'settle the conflict first',
+        );
+      });
+    }
 
     test('the box entry is off for a box a Writer code is being issued for', () async {
       final (_, boxes) = await orphaned();

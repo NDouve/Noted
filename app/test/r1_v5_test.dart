@@ -444,6 +444,21 @@ void main() {
       },
     );
 
+    test('a kept file that can not be read any more is kept, and the user is told (R-5 of 2026-12-23)', () async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      w.storeFor(w.pages).failWith = accessDenied();
+      await nb.flush();
+      w.recFiles().single.writeAsStringSync('{ not an entry');
+      await expectLater(
+        nb.discardChanges(),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('so they were kept'))),
+      );
+      expect(w.recFiles().single.readAsStringSync(), '{ not an entry');
+      expect(boxCount(nb.current!.page), 1, reason: 'nothing was discarded');
+      expect(nb.isBusy(id), isFalse);
+    });
+
     test('a retry already in file I/O when Discard is clicked lands and is kept, with a notice; Discard writes nothing', () async {
       final nb = w.make();
       final id = await w.editedPage(nb);
@@ -1374,13 +1389,37 @@ void main() {
           asked.add(q);
           return answer;
         };
-        await nb.discardKept();
+        // While a retry holds the page, Discard refuses and asks nothing.
+        final store = w.storeFor(w.pages);
+        final gate = store.stall = Completer<void>();
+        final held = store.attempts;
+        await until(() => store.attempts > held, what: 'a retry to hold the page');
+        await expectLater(nb.discardKept(), throwsA(isA<NotebookException>()));
+        expect(asked, isEmpty);
+        store.stall = null;
+        gate.complete();
+        // The write keeps failing, so retries go on: press until one is not running.
+        Future<void> discardBetweenRetries() async {
+          final end = DateTime.now().add(const Duration(seconds: 10));
+          for (;;) {
+            asked.clear();
+            try {
+              return await nb.discardKept();
+            } on NotebookException catch (e) {
+              if (!e.message.startsWith('Noted is still trying') || DateTime.now().isAfter(end)) rethrow;
+              await Future<void>.delayed(const Duration(milliseconds: 5));
+            }
+          }
+        }
+
+        await discardBetweenRetries();
         expect(asked, [UserQuestion.discardKept]);
         expect(w.recFiles(), hasLength(1), reason: 'Cancel changes nothing');
         answer = true;
-        w.storeFor(w.pages).failWith = null;
-        await nb.discardKept();
+        await discardBetweenRetries();
         expect(w.recFiles(), isEmpty);
+        // Only now: a retry that lands before the discard would keep the box.
+        store.failWith = null;
         await until(
           () => nb.trouble.kind == TroubleKind.saved,
           what: 'the page to open editable',

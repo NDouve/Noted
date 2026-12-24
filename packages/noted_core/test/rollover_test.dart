@@ -36,6 +36,12 @@ BoxRecord _box({
   );
 }
 
+/// [b] with a recorded version of a newer format, which this build can't read.
+BoxRecord _unreadable(BoxRecord b) {
+  final fields = b.fields.set('noted', b.noted.set('conflicts', RawJson.trusted('[{"at":5,"variant":{}}]')).toRaw());
+  return BoxRecord.tryRead(fields, fields.toRaw())!;
+}
+
 Map<String, Object?> _settings({String? mode = 'steward', int? limitKb, Map<String, Object?>? extra, bool owned = true, String? stewardText}) => {
   'v': 1,
   if (owned) 'owner': {'kind': 'steward', 'code': 'c1'},
@@ -170,9 +176,38 @@ void main() {
       bool holds(List<int> b, {String page = 'arch'}) =>
           archiveHoldsBytes(b, pageId: page, boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef');
       expect(holds(bytes), isTrue);
+      const mark = [0xEF, 0xBB, 0xBF];
+      expect(holds([...mark, ...bytes]), isTrue, reason: 'one byte order mark');
+      expect(holds([...mark, ...mark, ...bytes]), isFalse, reason: 'two: no reader takes it for a page');
       expect(holds(bytes, page: 'nope'), isFalse);
       expect(holds([1, 2, 3]), isFalse);
       expect(holds(const []), isFalse);
+    });
+
+    test('file: no file stamps, both times, leaves it to the bytes; doubt, or one stamp, is false', () {
+      final dir = Directory.systemTemp.createTempSync('noted_archive');
+      addTearDown(() {
+        noFileStampsForTest = false;
+        stampDoubtForTest = false;
+        archiveReadHookForTest = null;
+        dir.deleteSync(recursive: true);
+      });
+      final c = _copy(_box());
+      final file = File('${dir.path}/arch.canvas')..writeAsStringSync(writePage(_page('arch', [c.box])));
+      bool holds() =>
+          archiveHoldsSync(file.path, pageId: 'arch', boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef');
+      expect(holds(), isTrue, reason: 'a stamp (control)');
+      stampDoubtForTest = true;
+      expect(holds(), isFalse, reason: 'doubt');
+      stampDoubtForTest = false;
+      noFileStampsForTest = true;
+      expect(holds(), isTrue, reason: 'no stamps');
+      archiveReadHookForTest = (_) => noFileStampsForTest = false;
+      expect(holds(), isFalse, reason: 'none, then a stamp');
+      archiveReadHookForTest = null;
+      noFileStampsForTest = true;
+      file.writeAsStringSync(writePage(_page('arch', [])));
+      expect(holds(), isFalse, reason: 'no stamps, the copy missing');
     });
   });
 
@@ -312,7 +347,12 @@ void main() {
       final conflicted = _box(settings: _settings()).withConflicts([
         BoxConflict.other(node: _box(settings: _settings(), rev: 'z').toRaw(), at: 1),
       ]);
-      expect(why(conflicted), isNotNull);
+      expect(why(conflicted), "This box has a conflict to settle first, so it can't be rolled over.");
+      expect(
+        why(_unreadable(_box(settings: _settings()))),
+        "This box holds another version that can't be read here, so it can't be rolled over.",
+        reason: 'area 2 R-6; no conflict to settle (U-1 of 2026-12-23)',
+      );
       expect(why(_box(blocks: const [''], settings: _settings())), 'This box is empty.');
     });
 
@@ -335,6 +375,7 @@ void main() {
     test('a sealed box is never due', () {
       final big = _box(blocks: [''.padRight(5000, 'x')], settings: _settings(mode: 'size', limitKb: 1));
       expect(rolloverDue(big), isTrue);
+      expect(rolloverDue(_unreadable(big)), isFalse, reason: 'area 2 R-6');
       final copy = _copy(big).box;
       expect(rolloverDue(copy), isFalse);
     });

@@ -207,6 +207,7 @@ void main() {
     final sealedId = await note(page, const Bounds(0, 450, 300, 100), content: 'sealed');
     final malformedId = await note(page, const Bounds(0, 500, 300, 100), content: 'malformed');
     final conflictedId = await note(page, const Bounds(0, 550, 300, 100), content: 'conflicted');
+    final unreadableId = await note(page, const Bounds(0, 575, 300, 100), content: 'unreadable version');
     final newerId = await note(page, const Bounds(0, 600, 300, 100), content: 'newer settings');
     final disallowedAi = await call('create_ai_box', {'page_id': page, 'x': 0, 'y': 650, 'width': 300, 'height': 100});
     final aiId = json(disallowedAi)['box']! as String;
@@ -238,6 +239,7 @@ void main() {
     );
     p = p.replaceNode(edit(malformedId, (b) => b.withRawLayout(RawJson.encode({'col': 99, 'span': 1, 'order': 'a'}))));
     p = p.replaceNode(edit(conflictedId, (b) => b.withConflict(BoxConflict.deleted(at: 5))));
+    p = p.replaceNode(edit(unreadableId, withNewerRecord));
     p = p.replaceNode(
       edit(newerId, (b) {
         final d = (b.data!.decode()! as Map).cast<String, Object?>();
@@ -286,12 +288,13 @@ void main() {
     // The AI box's type is disallowed on this page.
     p = p.withMeta(p.meta.withBoxType('noted.ai', false));
     save(page, p);
-    final keep = ['pin', 'sealed', 'malformed', 'conflicted', 'newer', 'userPlain', 'userRead', 'userWrite', 'userOrganize', 'enc', 'unk', 'fx', 'ai'];
+    final keep = ['pin', 'sealed', 'malformed', 'conflicted', 'unreadable', 'newer', 'userPlain', 'userRead', 'userWrite', 'userOrganize', 'enc', 'unk', 'fx', 'ai'];
     final ids = {
       'pin': pinnedId,
       'sealed': sealedId,
       'malformed': malformedId,
       'conflicted': conflictedId,
+      'unreadable': unreadableId,
       'newer': newerId,
       'userPlain': 'userPlain',
       'userRead': 'userRead',

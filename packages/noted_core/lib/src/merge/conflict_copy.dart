@@ -7,6 +7,7 @@ import 'dart:math';
 import '../ai/ai_access.dart';
 import '../box_api/codec_registry.dart';
 import '../format/conflict_names.dart';
+import '../format/page_format.dart' show writePage;
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/ids.dart';
@@ -184,13 +185,14 @@ RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
   } else if (bothRev && o.rev == c.rev) {
     // The same revision with other content (0199): never ancestry, recorded.
     isConflict = true;
-  } else if (c.ancestorRev != null && c.ancestorRev == o.rev) {
+  } else if (directlyDescends(c, o)) {
     r = c; // the copy is newer
-  } else if (o.ancestorRev != null && o.ancestorRev == c.rev) {
+  } else if (directlyDescends(o, c)) {
     // the original is newer
   } else if (!bothRev && sameBoxContent(o, c)) {
     // No revisions to go by, but the content is the same.
   } else {
+    // Also two versions that name each other as base: neither is newer.
     isConflict = true;
   }
 
@@ -242,6 +244,186 @@ BoxRecord _mergeLayout(BoxRecord r, BoxRecord o, BoxRecord c) {
   return r.withRawLayout(w.rawLayout).withBounds(Bounds(b.x, b.y, b.width, r.bounds.height));
 }
 
+// The entries of a `conflicts` field as written, or null when it can't be split
+// (not an array).
+Set<String>? _recordTexts(RawJson raw) {
+  if (!raw.isArray) return null;
+  try {
+    return {for (final item in JsonSpanReader.readArray(raw.text)) item.text};
+  } on FormatException {
+    return null;
+  }
+}
+
+/// Whether [disk] holds every entry of [source]'s `conflicts`, as written, so
+/// also one this build can't read. The same entry twice is one record. A field
+/// that can't be split into entries must be there unchanged.
+bool holdsConflictRecords(BoxRecord disk, BoxRecord source) {
+  final want = source.noted['conflicts'];
+  final have = disk.noted['conflicts'];
+  if (want == null || want.text == have?.text) return true;
+  final texts = _recordTexts(want);
+  if (texts == null) return false;
+  return texts.isEmpty || (have != null && (_recordTexts(have)?.containsAll(texts) ?? false));
+}
+
+// As [holdsConflictRecords], for the entries this build can't read only.
+bool _holdsUnreadable(BoxRecord x, BoxRecord source) {
+  final want = source.noted['conflicts'];
+  final have = x.noted['conflicts'];
+  if (want == null || want.text == have?.text) return true;
+  final texts = _recordTexts(want);
+  if (texts == null) return false;
+  texts.removeWhere((t) => conflictEntryReadable(RawJson.trusted(t)));
+  return texts.isEmpty || (have != null && (_recordTexts(have)?.containsAll(texts) ?? false));
+}
+
+/// What the merge [merged] of [mine] and [theirs] lost of the versions recorded
+/// in their boxes, or null when it holds them all. Asked, with the pages as they
+/// were given to the merge, before the result is published, shown or scheduled
+/// for saving; when it isn't null the file and the edits stay as they are.
+///
+/// Every entry of a box's `conflicts` on either side must be there as written:
+/// in the box with its id, in one of the same version (it took a new id), or
+/// inside a recorded version that is the whole box. A readable entry
+/// ([conflictEntryReadable]) with only the known fields may be there as an equal
+/// one (the same node, or another deletion), or be the box's own version.
+///
+/// Not lost, with a [base] (null: none): a readable entry the base's box held and
+/// the other side's box no longer does (it was settled there), and the entries of
+/// a box one side left as in the base and the other removed. A side that is the
+/// base itself merges nothing: the other is taken as it is.
+String? mergeLosesRecord({
+  required NotedPage? base,
+  required NotedPage mine,
+  required NotedPage theirs,
+  required NotedPage merged,
+}) {
+  bool same(NotedPage a, NotedPage b) => identical(a, b) || writePage(a) == writePage(b);
+  final all = merged.nodes.whereType<BoxRecord>().toList();
+  for (final (side, other) in [(mine, theirs), (theirs, mine)]) {
+    for (final x in side.nodes) {
+      if (x is! BoxRecord) continue;
+      final field = x.noted['conflicts'];
+      if (field == null) continue;
+      final at = merged.node(x.id);
+      if (at is BoxRecord && at.noted['conflicts']?.text == field.text) continue;
+      final b = base?.node(x.id);
+      final o = other.node(x.id);
+      if (b is BoxRecord && o is! BoxRecord && (b.toRaw() == x.toRaw() || onlyReflowMoved(b, x))) continue;
+      final holders = [
+        for (final d in all)
+          if (d.id == x.id || sameBoxVersion(d, x)) d,
+      ];
+      if (all.any((d) => d.conflicts.any((k) => k.node == x.toRaw()))) continue;
+      final texts = _recordTexts(field);
+      if (texts == null) {
+        // Not a list: only the whole field can be compared.
+        if (holders.any((d) => d.noted['conflicts']?.text == field.text)) continue;
+      } else {
+        final before = b is BoxRecord ? _entriesOf(b) : const <String>{};
+        final there = o is BoxRecord ? _entriesOf(o) : null;
+        bool settled(String e) =>
+            there != null && before.contains(e) && !there.contains(e) && conflictEntryReadable(RawJson.trusted(e));
+        final want = [
+          for (final e in texts)
+            if (!settled(e)) e,
+        ];
+        if (want.isEmpty || holders.any((d) => want.every((e) => _holdsEntry(d, e)))) continue;
+      }
+      // The merge has nothing of its own when a side is the base.
+      if (base != null && (same(merged, theirs) && same(mine, base) || same(merged, mine) && same(theirs, base))) {
+        return null;
+      }
+      return 'a recorded version of box ${x.id} would be lost';
+    }
+  }
+  return null;
+}
+
+Set<String> _entriesOf(BoxRecord b) {
+  final raw = b.noted['conflicts'];
+  return raw == null ? const {} : _recordTexts(raw) ?? const {};
+}
+
+// Whether [d] holds [entry] as written or, for a readable one that has only the
+// known fields, as an equal record or as its own version.
+bool _holdsEntry(BoxRecord d, String entry) {
+  if (_entriesOf(d).contains(entry)) return true;
+  final raw = RawJson.trusted(entry);
+  if (!conflictEntryReadable(raw)) return false;
+  const known = {'node', 'at', 'device', 'deleted'};
+  if (RawObject.parse(entry).entries.any((e) => !known.contains(e.$1))) return false;
+  final c = BoxConflict.tryRead(raw)!;
+  if (c.deleted) return d.conflicts.any((k) => k.deleted && k.node == null);
+  return d.conflicts.any((k) => k.node == c.node) || _nodeIsVersion(c.node!, d);
+}
+
+/// Returns [b] without the entries of its `conflicts` written as one of
+/// [settled]; every other entry stays as written. [b] itself when the field
+/// can't be split.
+BoxRecord withoutConflictRecords(BoxRecord b, Set<String> settled) {
+  final raw = b.noted['conflicts'];
+  if (raw == null || !(_recordTexts(raw)?.any(settled.contains) ?? false)) return b;
+  final rest = [
+    for (final item in JsonSpanReader.readArray(raw.text))
+      if (!settled.contains(item.text)) item.text,
+  ];
+  if (rest.isEmpty) return b.withoutConflicts();
+  final noted = b.noted.set('conflicts', RawJson.trusted('[${rest.join(',')}]'));
+  final fields = b.fields.set('noted', noted.toRaw());
+  return BoxRecord.tryRead(fields, fields.toRaw()) ?? b;
+}
+
+// [boxes] with those that hold the most records first, so a box without any
+// can't claim the node one with records needs.
+List<BoxRecord> _mostRecordsFirst(Iterable<BoxRecord> boxes) {
+  int count(BoxRecord b) {
+    final raw = b.noted['conflicts'];
+    return raw == null ? 0 : (_recordTexts(raw)?.length ?? 1);
+  }
+
+  final list = [for (final (i, b) in boxes.indexed) (i, count(b), b)]
+    ..sort((x, y) => x.$2 != y.$2 ? y.$2 - x.$2 : x.$1 - y.$1);
+  return [for (final e in list) e.$3];
+}
+
+/// Matches each of [count] nodes to an own one of [places], by index: as many as
+/// can be ([fits]: which place may take which node). The nodes are matched in
+/// order, and one matched before moves to another place when a later one needs
+/// its own, so the number matched never depends on the order.
+Map<int, int> _matchNodes(int count, int places, bool Function(int node, int place) fits) {
+  final options = [
+    for (var i = 0; i < count; i++)
+      [
+        for (var j = 0; j < places; j++)
+          if (fits(i, j)) j,
+      ],
+  ];
+  final taker = <int, int>{};
+  bool place(int i, Set<int> tried) {
+    for (final j in options[i]) {
+      if (!taker.containsKey(j) && tried.add(j)) {
+        taker[j] = i;
+        return true;
+      }
+    }
+    for (final j in options[i]) {
+      if (!tried.add(j)) continue;
+      if (place(taker[j]!, tried)) {
+        taker[j] = i;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  for (var i = 0; i < count; i++) {
+    place(i, {});
+  }
+  return {for (final e in taker.entries) e.value: e.key};
+}
+
 /// Whether [n] has an id the page reader made up (from its position, or
 /// because the id repeats) rather than one in its own `id` field.
 bool _synthetic(ForeignNode n) {
@@ -262,7 +444,9 @@ bool _synthetic(ForeignNode n) {
 /// Counted, not just looked for: a node of [original] that the copy has at the
 /// same id is already accounted for, and each other node accounts for at most
 /// one copy node, so a copy with more equal nodes than the original keeps the
-/// rest. The set holds the nodes themselves (by identity).
+/// rest. As many as can be are matched ([_matchNodes]): a plain version never
+/// takes the node one with recorded versions needs. The set holds the nodes
+/// themselves (by identity).
 Set<CanvasNode> _heldCopyNodes(NotedPage original, NotedPage copy) {
   final nodes = original.nodes;
   final copyById = {for (final n in copy.nodes) n.id: n};
@@ -271,32 +455,33 @@ Set<CanvasNode> _heldCopyNodes(NotedPage original, NotedPage copy) {
     for (var i = 0; i < nodes.length; i++)
       if (_pairedAt(nodes[i], copyById)) i,
   };
-  final held = Set<CanvasNode>.identity();
-  bool find(CanvasNode c) {
-    for (var i = 0; i < nodes.length; i++) {
-      if (claimed.contains(i)) continue;
-      final n = nodes[i];
-      final same = switch (c) {
-        BoxRecord() => n is BoxRecord && sameBoxVersion(n, c),
-        ForeignNode() => _sameModuloId(n, c),
-      };
-      if (!same) continue;
-      claimed.add(i);
-      return true;
-    }
-    return false;
-  }
-
+  final free = [
+    for (var i = 0; i < nodes.length; i++)
+      if (!claimed.contains(i)) nodes[i],
+  ];
+  final wanted = <CanvasNode>[];
   for (final o in nodes) {
     final c = copyById[o.id];
     if (c == null || o is BoxRecord || o.toRaw() == c.toRaw()) continue;
-    if (find(c)) held.add(c);
+    wanted.add(c);
   }
   for (final c in copy.nodes) {
     if (originalIds.contains(c.id) || c is! ForeignNode || !_synthetic(c)) continue;
-    if (find(c)) held.add(c);
+    wanted.add(c);
   }
-  return held;
+  // Those with recorded versions first, so they are the ones kept matched.
+  final ordered = [
+    ..._mostRecordsFirst(wanted.whereType<BoxRecord>()),
+    ...wanted.whereType<ForeignNode>(),
+  ];
+  final matched = _matchNodes(ordered.length, free.length, (i, j) {
+    final n = free[j];
+    return switch (ordered[i]) {
+      final BoxRecord c => n is BoxRecord && sameBoxVersion(n, c) && holdsConflictRecords(n, c),
+      final ForeignNode c => _sameModuloId(n, c),
+    };
+  });
+  return Set<CanvasNode>.identity()..addAll(matched.keys.map((i) => ordered[i]));
 }
 
 bool _sameModuloId(CanvasNode n, ForeignNode c) =>
@@ -316,7 +501,8 @@ bool sameBoxContent(BoxRecord x, BoxRecord y) =>
 /// [original] lost nothing: every node of both sides is there, each matched to
 /// its own node on disk, and for each box both sides have, the saved content is
 /// one side's version and the other is either its ancestor (by revision) or
-/// recorded in the box's `conflicts`.
+/// recorded in the box's `conflicts`. The box that holds a version also holds
+/// its recorded `conflicts`, as written ([holdsConflictRecords]).
 ///
 /// A node Noted doesn't own is matched by its raw text, since its id may be
 /// synthetic (from its position): the original's must be there byte for byte,
@@ -364,6 +550,10 @@ String? verifyConflictCopyMerge(
     if (o is! ForeignNode && !take((d) => d is BoxRecord && d.id == o.id)) {
       return 'node ${o.id} is missing';
     }
+    final d = onDisk.node(o.id);
+    if (o is BoxRecord && d is BoxRecord && !holdsConflictRecords(d, o)) {
+      return 'a recorded version of box ${o.id} was lost';
+    }
   }
   for (final o in original.nodes) {
     if (o is ForeignNode && !take((d) => d.toRaw() == o.toRaw())) {
@@ -386,26 +576,26 @@ String? verifyConflictCopyMerge(
       }
     } else if (c is BoxRecord && o is! BoxRecord) {
       // Only the copy has this box, or the original has a foreign node by its
-      // id and the box took a new id.
-      boxes.add(c);
+      // id and the box took a new id. One an earlier merge kept needs no node.
+      if (!held.contains(c)) boxes.add(c);
     }
   }
-  // A copy-only box is claimed by the same version (revision and content;
-  // content alone without a revision), or by a disk box that records it. Boxes
-  // with a revision go first, so a content match can't take a node a later
-  // revision match needs, and the records last.
-  final lacking = <BoxRecord>[];
-  for (final byRev in [true, false]) {
-    for (final c in boxes) {
-      if ((c.rev != null) != byRev) continue;
-      if (!take((d) => d is BoxRecord && sameBoxVersion(d, c))) lacking.add(c);
-    }
-  }
-  for (final c in lacking) {
-    if (!take((d) => d is BoxRecord && d.conflicts.any((k) => k.node == _recordedForm(c, forRecovery))) &&
-        !held.contains(c)) {
-      return 'box ${c.id} is missing';
-    }
+  // A copy-only box needs a disk box of its own: the same version (revision and
+  // content; content alone without a revision), or one that records it, with its
+  // recorded versions.
+  final free = [
+    for (var i = 0; i < disk.length; i++)
+      if (!used.contains(i)) disk[i],
+  ];
+  final matched = _matchNodes(boxes.length, free.length, (i, j) {
+    final c = boxes[i];
+    final d = free[j];
+    return d is BoxRecord &&
+        (sameBoxVersion(d, c) || d.conflicts.any((k) => k.node == _recordedForm(c, forRecovery))) &&
+        holdsConflictRecords(d, c);
+  });
+  for (var i = 0; i < boxes.length; i++) {
+    if (!matched.containsKey(i)) return 'box ${boxes[i].id} is missing';
   }
   for (final o in original.nodes) {
     final c = copyById[o.id];
@@ -418,7 +608,7 @@ String? verifyConflictCopyMerge(
     bool covered(BoxRecord x) =>
         isVersion(x) ||
         d.conflicts.any((k) => k.node == _recordedForm(x, forRecovery)) ||
-        (x.rev != null && d.ancestorRev == x.rev);
+        directlyDescends(d, x);
     // A hold the copy has (held or pinned) must still be a hold in the result
     // (N5): otherwise the copy is kept.
     if ((c.layout == null || c.layout!.pinned) && d.layout != null && !d.layout!.pinned) {
@@ -426,6 +616,7 @@ String? verifyConflictCopyMerge(
     }
     if (!isVersion(o) && !isVersion(c)) return 'box ${o.id} holds neither version';
     if (!covered(o) || !covered(c)) return 'a version of box ${o.id} was lost';
+    if (!holdsConflictRecords(d, c)) return 'a recorded version of box ${o.id} was lost';
   }
   return null;
 }
@@ -472,12 +663,10 @@ String? consumedCopyHeld(
 
   String? holds(BoxRecord c, BoxRecord d) {
     final same = sameBoxVersion(d, c);
-    final derived = c.rev != null && d.ancestorRev == c.rev;
+    final derived = directlyDescends(d, c);
     final recorded = d.conflicts.any((k) => k.node == _recordedForm(c, false) || k.node == _recordedForm(c, true));
     if (!same && !derived && !recorded) return 'box ${c.id} holds an older version';
-    for (final x in c.conflicts) {
-      if (!d.conflicts.contains(x)) return 'a recorded version of box ${c.id} is missing';
-    }
+    if (!holdsConflictRecords(d, c)) return 'a recorded version of box ${c.id} is missing';
     if (c.landed != null && d.landed == null) return 'the landed marker of box ${c.id} is missing';
     return null;
   }
@@ -496,32 +685,30 @@ String? consumedCopyHeld(
     final why = holds(c, disk[i] as BoxRecord);
     if (why != null) return why;
   }
-  // A box that took a new id: by the same version first (revision and content),
-  // then by revision alone (an edited or recording box, which holds() checks),
-  // then, without a revision, by content; so a looser match can't take a node a
-  // stricter one needs.
-  final claimedAt = <BoxRecord, int>{};
-  for (final pass in [0, 1, 2]) {
-    for (final c in unmatched) {
-      if (claimedAt.containsKey(c) || (pass == 2) != (c.rev == null)) continue;
-      final i = claim(
-        (d) =>
-            d is BoxRecord &&
-            switch (pass) {
-              0 => sameBoxVersion(d, c),
-              1 => d.rev == c.rev,
-              _ => sameBoxContent(d, c),
-            },
-      );
-      if (i != null) claimedAt[c] = i;
+  // A box that took a new id: a node of its own with the same version (revision
+  // and content; content alone without a revision) or the same revision (an
+  // edited or recording box), that holds what it held.
+  final free = [
+    for (var i = 0; i < disk.length; i++)
+      if (!used.contains(i)) i,
+  ];
+  bool alike(BoxRecord c, CanvasNode d) =>
+      d is BoxRecord && (sameBoxVersion(d, c) || (c.rev != null && d.rev == c.rev));
+  final matched = _matchNodes(unmatched.length, free.length, (i, j) {
+    final d = disk[free[j]];
+    return alike(unmatched[i], d) && holds(unmatched[i], d as BoxRecord) == null;
+  });
+  for (var i = 0; i < unmatched.length; i++) {
+    if (matched.containsKey(i)) continue;
+    final c = unmatched[i];
+    for (final j in free) {
+      final d = disk[j];
+      final why = alike(c, d) ? holds(c, d as BoxRecord) : null;
+      if (why != null) return why;
     }
+    return 'box ${c.id} is missing';
   }
-  for (final c in unmatched) {
-    final i = claimedAt[c];
-    if (i == null) return 'box ${c.id} is missing';
-    final why = holds(c, disk[i] as BoxRecord);
-    if (why != null) return why;
-  }
+  used.addAll(matched.values.map((j) => free[j]));
   for (final c in copy.nodes) {
     if (c is! ForeignNode || touched.contains(c.id)) continue;
     final at = onDisk.node(c.id);
@@ -554,7 +741,7 @@ bool sameBoxVersion(BoxRecord a, BoxRecord b) =>
 /// rev on a sealed box is "changed after sealing", not a newer version that
 /// replaces it.
 bool _derivedFrom(BoxRecord x, BoxRecord m) =>
-    x.rev != null && m.rev != null && x.ancestorRev == m.rev && !m.isSealed;
+    x.rev != null && directlyDescends(x, m) && !m.isSealed;
 
 /// Whether the recorded [node] is [m]'s version (by the revision guards, not
 /// by raw text).
@@ -638,8 +825,11 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
 /// What replay's merge [landed] (of [base], [mine] and a file) lost when
 /// another writer replaced the file right after it landed: [now] is the page
 /// read back. Returns [now] with everything put right, or [now] itself when
-/// nothing is lost, and whether a foreign node [mine] deleted is back (a
-/// deletion holds no data, so it stays, and the caller says so).
+/// nothing is lost, whether a foreign node [mine] deleted is back (a
+/// deletion holds no data, so it stays, and the caller says so), and whether a
+/// recorded version this build can't read, one [mine] added or one of [now], is
+/// not in the returned page ([recordsLost]: it can't be combined, so the caller
+/// writes nothing and keeps [mine]).
 ///
 /// A box [mine] changed or added: another writer's deletion of it puts it back,
 /// flagged `deleted`; a version of its content that isn't derived from it
@@ -652,7 +842,7 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
 /// [at] is when the recorded versions were saved (ms since the epoch). Boxes
 /// are compared and copied by their raw text and revisions only; no box data
 /// is decoded.
-({NotedPage page, bool foreignBack}) recordLostEdits(
+({NotedPage page, bool foreignBack, bool recordsLost}) recordLostEdits(
   NotedPage base,
   NotedPage mine,
   NotedPage landed,
@@ -838,8 +1028,25 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
     }
   }
 
-  if (!changed) return (page: now, foreignBack: foreignBack);
-  return (page: NotedPage.fromParts(top, meta, out), foreignBack: foreignBack);
+  // The unreadable records of [now]'s boxes the result dropped, and those of
+  // [mine]'s that neither the base nor the result holds.
+  var recordsLost = false;
+  final outById = {for (final n in out) n.id: n};
+  for (final n in now.nodes) {
+    final x = outById[n.id];
+    if (n is BoxRecord && x is BoxRecord && !_holdsUnreadable(x, n)) recordsLost = true;
+  }
+  for (final m in landed.nodes) {
+    final mn = mine.node(m.id) ?? reid[m.id];
+    if (m is! BoxRecord || mn is! BoxRecord || !mn.hasRecordedConflicts || conflictsAllReadable(mn)) continue;
+    final b = base.node(mn.id);
+    if (b is BoxRecord && holdsConflictRecords(b, mn)) continue;
+    final x = outById[m.id];
+    if (x is! BoxRecord || !_holdsUnreadable(x, mn)) recordsLost = true;
+  }
+
+  if (!changed) return (page: now, foreignBack: foreignBack, recordsLost: recordsLost);
+  return (page: NotedPage.fromParts(top, meta, out), foreignBack: foreignBack, recordsLost: recordsLost);
 }
 
 /// The [mine] that replay merges into [theirs], with what the file learned

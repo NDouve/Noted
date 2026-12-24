@@ -6,12 +6,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart' show conflictCopyOriginalNames, sweepAsideFiles;
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugResetDataless;
-import 'package:noted_core/src/storage/exclusive_publish.dart' show publishExclusive;
+import 'package:noted_core/src/storage/drop_verified.dart' show noStampsHere, verifiedSuffix;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError, publicationStamp, publishExclusive;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'ai_test.dart' show FakeNoted;
@@ -66,6 +68,33 @@ void writeStore(Directory data, List<AiCode> codes, [Map<String, Object?> boxes 
 List<AiMcpLogEntry> readLog(Directory data) {
   final f = File('${data.path}/$aiMcpLogFileName');
   return f.existsSync() ? parseAiMcpLog(f.readAsStringSync()) : [];
+}
+
+/// The dropped aside as the writer sees it: its synchronous read runs [onRead],
+/// then fails as a lock does; the rest is forwarded.
+class _HeldFile implements File {
+  _HeldFile(this._f, this.onRead);
+
+  final File _f;
+  final void Function() onRead;
+
+  @override
+  String get path => _f.path;
+
+  @override
+  Future<FileStat> stat() => _f.stat();
+
+  @override
+  Future<Uint8List> readAsBytes() => _f.readAsBytes();
+
+  @override
+  Uint8List readAsBytesSync() {
+    onRead();
+    throw const FileSystemException('injected hold');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError('${invocation.memberName}');
 }
 
 void main() {
@@ -381,6 +410,26 @@ void main() {
   });
 
   group('closed writes', () {
+    // Area-2 2026-12-21, R-4.
+    for (final (what, field) in [
+      ('nodes', '"nodes":[]'),
+      ('nodes, escaped', r'"n\u006fdes":[]'),
+      ('a second, newer header', '"noted":{"format":99,"pageId":"p"}'),
+    ]) {
+      test('a page file with a field twice ($what) takes no write and stays as it is', () async {
+        writeStore(data, [writer()], allowClosed());
+        final path = aiOpenPath();
+        final text = File(path).readAsStringSync().trimRight();
+        final twice = '${text.substring(0, text.length - 1)},$field}';
+        File(path).writeAsStringSync(twice);
+        for (final mode in ['append', 'replace']) {
+          final out = await toolbox().writeBox(boxId: 'aiA', code: token(idWriter), mode: mode, content: 'lost');
+          expect(out.isError, isTrue, reason: mode);
+          await expectNothingChanged(path, twice);
+        }
+      });
+    }
+
     test('append goes into the page file: only the box changes, rev and baseRev move, the log records it', () async {
       writeStore(data, [writer()], allowClosed());
       final path = aiOpenPath();
@@ -435,6 +484,28 @@ void main() {
       final big = await toolbox().writeBox(boxId: 'aiB', code: token(idWriter), mode: 'append', content: 'y' * 2000);
       expect(big.isError, isFalse, reason: big.text);
       expect(big.text, contains('rollover_due'));
+    });
+
+    // Discovery 2026-12-22, R-9: readPage takes one mark, as in the app.
+    test('a page with two byte order marks: not read, not served, not written, there from the start or put there under the hold', () async {
+      writeStore(data, [writer(box: 'aiB')], allowClosed('append', 'aiB'));
+      final path = aiOpenPath();
+      final plain = File(path).readAsBytesSync();
+      const mark = [0xEF, 0xBB, 0xBF];
+      final two = [...mark, ...mark, ...plain];
+      expect(NotedLibrary.pageIdOf([...mark, ...plain]), Ids.aiOpen);
+      expect(NotedLibrary.pageIdOf(two), isNull);
+
+      // Under the hold: read by the write itself, after the library allowed it.
+      final late = await toolbox(beforeRead: (_) async => File(path).writeAsBytesSync(two))
+          .writeBox(boxId: 'aiB', code: token(idWriter), mode: 'append', content: 'more');
+      expect(late.isError, isTrue);
+      expect(File(path).readAsBytesSync(), two);
+
+      expect((await NotedLibrary.load(data)).page(Ids.aiOpen), isNull);
+      final out = await toolbox().writeBox(boxId: 'aiB', code: token(idWriter), mode: 'append', content: 'more');
+      expect(out.isError, isTrue);
+      expect(File(path).readAsBytesSync(), two);
     });
 
     test('the owner and the box\'s other pages are kept; a page with a BOM keeps it', () async {
@@ -740,6 +811,25 @@ void main() {
       expect(readLog(data).single.result, 'conflict');
     });
 
+    // Area 2, R-6: a recorded version this build can't read holds the write.
+    for (final late in [false, true]) {
+      test('a box with an unreadable recorded version${late ? ', there before the retry,' : ''} is not written (area 2 R-6)', () async {
+        writeStore(data, [writer()], allowClosed());
+        final path = aiOpenPath();
+        if (!late) recordNewerVersion(path, 'aiA');
+        final out = await toolbox(
+          beforeReplace: (attempt) async {
+            if (late && attempt == 0) recordNewerVersion(path, 'aiA');
+          },
+        ).writeBox(boxId: 'aiA', code: token(idWriter), mode: 'append', content: 'must not land');
+        expect(out.isError, isTrue);
+        expect(out.text, contains("another version that can't be read here"));
+        expect(out.text, isNot(contains('sync conflict')));
+        expect(File(path).readAsStringSync(), allOf(isNot(contains('must not land')), contains(newerRecord)));
+        expect(readLog(data).single.result, 'conflict');
+      });
+    }
+
     test('a page that disallows AI boxes between the library load and the byte read is not written', () async {
       writeStore(data, [writer()], allowClosed());
       final path = aiOpenPath();
@@ -759,6 +849,34 @@ void main() {
       expect(File(path).readAsStringSync(), isNot(contains('must not land')));
       expect(readLog(data).single.result, 'not_writable');
     });
+
+    for (final (what, last) in [
+      ('the server can not read', '{"type":"paragraph","data":{"delta":{"insert":"recover me"}}}'),
+      // R-3 of 2026-12-23.
+      ('with a formula in an empty insert', '{"type":"paragraph","data":{"delta":[{"insert":"","attributes":{"formula":"x+1"}}]}}'),
+    ]) {
+    test('a last paragraph $what stays through append and replace_ai (area 2 R-2)', () async {
+      writeStore(data, [writer()], allowClosed('full'));
+      final path = aiOpenPath();
+      for (final mode in ['append', 'replace_ai']) {
+        final p = readPage(File(path).readAsStringSync());
+        final b = p.node('aiA')! as BoxRecord;
+        File(path).writeAsStringSync(
+          writePage(p.replaceNode(b.withContent(
+            data: RawJson.trusted('{"document":{"type":"page","children":[$last]}}'),
+            dataVersion: 1,
+            snapshotText: 'recover me',
+            newRev: 'r-$mode',
+          ))),
+        );
+        final out = await toolbox().writeBox(boxId: 'aiA', code: token(idWriter), mode: mode, content: 'added');
+        expect(out.isError, isFalse, reason: out.text);
+        final after = File(path).readAsStringSync();
+        expect(after, contains(last), reason: mode);
+        expect(after, contains('added'), reason: mode);
+      }
+    });
+    }
 
     final para = {
       'type': 'paragraph',
@@ -896,6 +1014,164 @@ void main() {
       expect(jsonEncode(modes), contains('replace_ai'));
       expect(jsonEncode(modes), contains('Full'));
     });
+  });
+
+  test('R-2: an append whose page is put back during the cleanup is busy, keeps the old bytes and stays started', () async {
+    writeStore(data, [writer()], allowClosed());
+    final path = aiOpenPath();
+    final before = File(path).readAsStringSync();
+    final access = ClosedAccess(data, app: 'Test App')
+      ..beforeAsideDelete = (_) async => File(path).writeAsStringSync(before);
+    final r = await access.write(
+      token: token(idWriter),
+      boxId: 'aiA',
+      mode: AiLinkMode.append,
+      content: 'wombat entry',
+      entryId: 'e1',
+    );
+    expect(r.response, isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.busy));
+    expect(File(path).readAsStringSync(), before, reason: 'the rival is untouched');
+    final kept = [
+      for (final f in File(path).parent.listSync())
+        if (f.path.contains('${Ids.aiOpen}-NOTED-MCP-') && f.path.endsWith(verifiedSuffix)) File(f.path).readAsStringSync(),
+    ];
+    expect(kept, [before], reason: 'the old bytes stay beside the page');
+    final log = File('${data.path}/$aiMcpLogFileName');
+    final rows = parseAiEntryRows(log.readAsStringSync()).where((e) => e.entry == 'e1');
+    expect([for (final e in rows) e.state], [AiEntryState.started], reason: 'never counted as landed');
+  });
+
+  // Verification 2, R-2 (VR-2): the drop's final reads all fail; the page is put
+  // back to its version before the append during the fourth.
+  test('VR-2: all four final reads of the aside fail, the page replaced during the fourth: busy, never landed, and the retry applies', () async {
+    writeStore(data, [writer()], allowClosed());
+    final path = aiOpenPath();
+    final before = File(path).readAsStringSync();
+    Future<ClosedWriteResult> append() => ClosedAccess(data, app: 'Test App').write(
+      token: token(idWriter),
+      boxId: 'aiA',
+      mode: AiLinkMode.append,
+      content: 'wombat entry',
+      entryId: 'e1',
+    );
+    List<AiEntryState> states() => [
+      for (final e in parseAiEntryRows(File('${data.path}/$aiMcpLogFileName').readAsStringSync()))
+        if (e.entry == 'e1') e.state,
+    ];
+    var reads = 0;
+    final r = await IOOverrides.runZoned(
+      append,
+      createFile: (p) {
+        final f = Zone.root.run(() => File(p));
+        if (!p.endsWith(verifiedSuffix)) return f;
+        return _HeldFile(f, () {
+          if (++reads == 4) Zone.root.run(() => File(path).writeAsStringSync(before));
+        });
+      },
+    );
+    expect(reads, 4);
+    expect(r.response, isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.busy).having((e) => e.message, 'message', aiPublicationUnsureText));
+    expect(File(path).readAsStringSync(), before, reason: 'the page was put back');
+    final kept = [
+      for (final f in File(path).parent.listSync())
+        if (f.path.endsWith(verifiedSuffix)) File(f.path).readAsStringSync(),
+    ];
+    expect(kept, [before], reason: 'the old bytes stay beside the page');
+    expect(states(), [AiEntryState.started], reason: 'never counted as landed');
+
+    final again = await append();
+    expect(again.response, isNot(isA<AiLinkError>()));
+    final box = readPage(File(path).readAsStringSync()).node('aiA')! as BoxRecord;
+    expect('wombat entry'.allMatches(box.snapshotText), hasLength(1));
+    expect(states().last, AiEntryState.landed);
+  });
+
+  // The page's volume answers "no file ids" (87) or fails (5), and the page is
+  // left as published or changed during the cleanup.
+  for (final (name, error, rival, lands) in <(String, int, bool, bool)>[
+    ('no file stamps, the page as published: saved, no conflict copy', 87, false, true),
+    ('no file stamps, other bytes at the page: busy, never landed', 87, true, false),
+    ('the identity in doubt, the page as published: busy, never landed', 5, false, false),
+  ]) {
+    test(name, () async {
+      writeStore(data, [writer()], allowClosed());
+      final path = aiOpenPath();
+      final before = File(path).readAsStringSync();
+      debugFileIdError = error;
+      addTearDown(() => debugFileIdError = null);
+      final access = ClosedAccess(data, app: 'Test App');
+      if (rival) access.beforeAsideDelete = (_) async => File(path).writeAsStringSync('$before ');
+      final r = await access.write(
+        token: token(idWriter),
+        boxId: 'aiA',
+        mode: AiLinkMode.append,
+        content: 'wombat entry',
+        entryId: 'e1',
+      );
+      final kept = [
+        for (final f in File(path).parent.listSync())
+          if (f.path.contains('${Ids.aiOpen}-NOTED-MCP-')) File(f.path).readAsStringSync(),
+      ];
+      final rows = parseAiEntryRows(File('${data.path}/$aiMcpLogFileName').readAsStringSync()).where((e) => e.entry == 'e1');
+      final saved = readLog(data).where((l) => l.op != aiEntryLogOp && l.result == aiMcpResultOk);
+      if (lands) {
+        expect(r.response, isNot(isA<AiLinkError>()));
+        expect(File(path).readAsStringSync(), contains('wombat entry'));
+        expect(kept, isEmpty);
+        expect([for (final e in rows) e.state], [AiEntryState.started, AiEntryState.landed]);
+        expect(saved, hasLength(1));
+      } else {
+        expect(r.response, isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.busy));
+        expect(kept, [before], reason: 'the old bytes stay beside the page');
+        expect([for (final e in rows) e.state], [AiEntryState.started]);
+        expect(saved, isEmpty);
+      }
+    });
+  }
+
+  // Discovery R-7: a publication that can't be confirmed may have landed. The
+  // answer says so, nothing counts it as landed, and nothing retries it.
+  for (final entry in [null, 'e7']) {
+    test('R-7: the page unreadable during the cleanup (${entry == null ? 'no entry_id' : 'with entry_id'}): busy, "may have been saved", no landed row', () async {
+      writeStore(data, [writer()], allowClosed());
+      final path = aiOpenPath();
+      final before = File(path).readAsStringSync();
+      var replaces = 0;
+      final access = ClosedAccess(data, app: 'Test App')
+        ..beforeAsideDelete = (_) async {
+          replaces++;
+          File(path).deleteSync();
+          Directory(path).createSync();
+        };
+      final r = await access.write(
+        token: token(idWriter),
+        boxId: 'aiA',
+        mode: AiLinkMode.append,
+        content: 'wombat entry',
+        entryId: entry,
+      );
+      final e = r.response;
+      expect(e, isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.busy).having((e) => e.message, 'message', aiPublicationUnsureText));
+      // The public text, through the exact-message allowlist.
+      expect(linkErrorOutput(e! as AiLinkError).text, 'The change may have been saved. Read the box before retrying.');
+      expect(replaces, 1, reason: 'never retried');
+      final kept = [
+        for (final f in File(path).parent.listSync())
+          if (f.path.contains('${Ids.aiOpen}-NOTED-MCP-') && f.path.endsWith(verifiedSuffix)) File(f.path).readAsStringSync(),
+      ];
+      expect(kept, [before], reason: 'the old bytes stay beside the page');
+      expect(readLog(data).where((l) => l.op != aiEntryLogOp && l.result == aiMcpResultOk), isEmpty, reason: 'not logged as written');
+      final log = File('${data.path}/$aiMcpLogFileName');
+      final rows = log.existsSync() ? parseAiEntryRows(log.readAsStringSync()) : <AiEntryRow>[];
+      expect(rows.where((e) => e.state == AiEntryState.landed), isEmpty, reason: 'no landed row');
+      if (entry != null) expect([for (final e in rows.where((e) => e.entry == entry)) e.state], [AiEntryState.started]);
+    });
+  }
+
+  test('R-7: busy keeps its exact-message allowlist: an unlisted text gets the generic one', () {
+    expect(linkErrorOutput(AiLinkError(AiLinkCode.busy, aiPublicationUnsureText)).text, aiPublicationUnsureText);
+    expect(linkErrorOutput(AiLinkError(AiLinkCode.saveFailed, aiPublicationUnsureText)).text, aiPublicationUnsureText);
+    expect(linkErrorOutput(AiLinkError(AiLinkCode.busy, 'The change may have been saved.')).text, startsWith('Noted is busy'));
   });
 
   group('the narrow writer', () {
@@ -1266,6 +1542,184 @@ void main() {
       expect(names(), ['p.canvas']);
     });
 
+    // R-2: right before the aside goes, the page's path must still hold exactly
+    // the new text; otherwise the aside stays and the answer is unconfirmed.
+    group('the publication is re-checked before the aside goes', () {
+      // What a rival does to the page's path during the cleanup.
+      void older(File f) => f.writeAsStringSync('old');
+      final rivals = <(String, void Function(File f))>[
+        ('the expected (older) bytes', older),
+        ('newer bytes', (f) => f.writeAsStringSync('newer')),
+        ('nothing', (f) => f.deleteSync()),
+        ('a folder', (f) {
+          f.deleteSync();
+          Directory(f.path).createSync();
+        }),
+        ('a stub beside it', (f) => File('${folder.path}/.p.canvas.icloud').writeAsStringSync('')),
+        ('equal-length other bytes with the time put back', (f) {
+          final time = f.lastModifiedSync();
+          f.writeAsStringSync('xyz');
+          f.setLastModifiedSync(time);
+        }),
+      ];
+      for (final (name, rival) in rivals) {
+        test('$name at the page: unconfirmed, and the old bytes stay beside it', () async {
+          final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+          w.beforeAsideDelete = (_) async => rival(f);
+          expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+          final copies = names().where((n) => n != 'p.canvas' && !n.startsWith('.')).toList();
+          expect(copies, hasLength(1), reason: names().join(', '));
+          expect(verifiedText(copies.single), 'old');
+        });
+      }
+
+      test('the expected bytes at the page: the rival is untouched', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        w.beforeAsideDelete = (_) async => f.writeAsStringSync('rival');
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+        expect(f.readAsStringSync(), 'rival');
+      });
+
+      test('replaced between the final check and the unlink: unconfirmed', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        w.beforeFinalCheck = (_) async => older(f);
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+        expect(verified(), hasLength(1));
+        expect(verifiedText(verified().single), 'old');
+      });
+
+      // The aside's own doubt, with the page as published or not.
+      for (final (aside, change) in <(String, void Function(File aside))>[
+        ('changed', (a) => a.writeAsStringSync('other')),
+        ('missing', (a) => a.deleteSync()),
+        ('throwing', (_) => throw StateError('hook')),
+      ]) {
+        test('aside $aside, page as published: done', () async {
+          final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+          w.beforeAsideDelete = (a) async => change(a);
+          expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.done);
+          expect(f.readAsStringSync(), 'new');
+        });
+
+        test('aside $aside, older bytes at the page: unconfirmed', () async {
+          final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+          w.beforeAsideDelete = (a) async {
+            older(f);
+            change(a);
+          };
+          expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+          expect(f.readAsStringSync(), 'old');
+        });
+      }
+
+      // Discovery R-1: the page's identity brackets the publication read.
+      test('R-1: the page swapped for an equal copy right after the publication read: unconfirmed, the aside stays', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        var calls = 0;
+        w.stampOf = (p) {
+          // The second stamp of the page is taken right after its read: a sync
+          // client has put an identical copy (same bytes, same time) there.
+          if (p == f.path && ++calls == 2) {
+            final time = f.lastModifiedSync();
+            File('${f.path}.swap')
+              ..writeAsBytesSync(f.readAsBytesSync())
+              ..setLastModifiedSync(time)
+              ..renameSync(f.path);
+          }
+          return publicationStamp(p);
+        };
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+        expect(calls, greaterThanOrEqualTo(2));
+        expect(verified(), hasLength(1));
+        expect(verifiedText(verified().single), 'old');
+      });
+
+      test('R-1: the page\'s identity unavailable: unconfirmed, nothing deleted', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        w.stampOf = (_) => null;
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+        expect(f.readAsStringSync(), 'new');
+        expect(verified(), hasLength(1));
+        expect(verifiedText(verified().single), 'old');
+      });
+
+      test('no file stamps, the page as published: done, the aside goes', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        w.stampOf = (_) => noStampsHere;
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.done);
+        expect(names(), ['p.canvas']);
+      });
+
+      test('no file stamps, other bytes at the page: unconfirmed, the aside stays', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        w.stampOf = (_) => noStampsHere;
+        w.beforeAsideDelete = (_) async => f.writeAsStringSync('newer');
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+        expect(verifiedText(verified().single), 'old');
+      });
+
+      test('no file stamps once, then a stamp: unconfirmed, the aside stays', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        var calls = 0;
+        w.stampOf = (p) => p == f.path && ++calls > 1 ? publicationStamp(p) : noStampsHere;
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+        expect(calls, greaterThan(1));
+        expect(verifiedText(verified().single), 'old');
+      });
+
+      // Verification R-2 (V-2): the publication confirmed, then the aside's
+      // final read fails on a lock; during the wait before the retry the page
+      // is put back to its older version, and the lock outlasts the retry's
+      // reads. The first verdict must not stand.
+      test('V-2: the page put back during a lock retry of the aside: unconfirmed, the aside stays', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        RandomAccessFile? hold;
+        addTearDown(() => hold?.closeSync());
+        w.afterFinalRead = (path) async {
+          if (hold != null) return;
+          hold = File(path).openSync()..lockSync(FileLock.exclusive);
+        };
+        var stamps = 0;
+        w.stampOf = (p) {
+          // Right after the first try's publication check: the put back lands
+          // in the wait before the retry.
+          if (p == f.path && ++stamps == 2) Timer.run(() => older(f));
+          return publicationStamp(p);
+        };
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+        expect(f.readAsStringSync(), 'old', reason: 'the page was put back');
+        hold?.closeSync();
+        hold = null;
+        expect(verified(), hasLength(1));
+        expect(verifiedText(verified().single), 'old');
+      }, skip: Platform.isWindows ? false : 'needs a read that fails (lock, Windows)');
+
+      test('R-1 control: the real identity, nothing changes: done, the aside goes', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.done);
+        expect(names(), ['p.canvas']);
+      });
+
+      test('rollover keeps the aside, page as published: done', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        expect(
+          await w.replacePage(f.path, expected: old, text: fresh, stillRedundant: () => false),
+          PageReplace.done,
+        );
+        expect(verified(), hasLength(1));
+      });
+
+      test('rollover keeps the aside, older bytes at the page: unconfirmed', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        w.beforeAsideDelete = (_) async => older(f);
+        expect(
+          await w.replacePage(f.path, expected: old, text: fresh, stillRedundant: () => false),
+          PageReplace.unconfirmed,
+        );
+        expect(verifiedText(verified().single), 'old');
+      });
+    });
+
     test('changed bytes: nothing is written', () async {
       final f = File('${folder.path}/p.canvas')..writeAsStringSync('someone else');
       expect(await w.replacePage(f.path, expected: utf8.encode('old'), text: utf8.encode('new')), PageReplace.changed);
@@ -1436,6 +1890,15 @@ void main() {
       expect(names(), ['.p.canvas.icloud', 'p.canvas']);
       expect(f.readAsStringSync(), 'old');
     });
+
+    test('R-2: a page that is not downloaded when the aside goes is unconfirmed; the aside stays', () async {
+      final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+      w.beforeFinalCheck = (_) async => failClosed();
+      expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.unconfirmed);
+      debugDatalessAbi = null;
+      expect(names(), hasLength(2));
+      expect(f.readAsStringSync(), 'new');
+    }, skip: skipOnMac);
 
     test('an ordinary replace still drops its aside', () async {
       final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');

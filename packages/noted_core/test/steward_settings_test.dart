@@ -85,7 +85,74 @@ StewardPageFile _file(NotedPage p, {String? path, bool allowed = true}) =>
 Binder _migrated(StewardBoxData d, {String id = 'stw'}) => _binder()
     .withSteward(stewardMigration(existing: null, boxId: id, versions: [d])!);
 
+/// [b] with its `conflicts` written as [field].
+BoxRecord _recorded(BoxRecord b, String field) {
+  final fields = b.fields.set('noted', b.noted.set('conflicts', RawJson.trusted(field)).toRaw());
+  return BoxRecord.tryRead(fields, fields.toRaw())!;
+}
+
 void main() {
+  group('a recorded version with a field twice', () {
+    final d = _boxData();
+    final revoking = _stewardBox(d.withRevoked([_k1]), rev: 'r2').toRaw().text;
+    final repeats = {
+      'the entry': '[{"node":$revoking,"at":1,"at":1}]',
+      'its box': '[{"node":${revoking.replaceFirst('{', '{"id":"stw",')},"at":1}]',
+    };
+    for (final MapEntry(key: name, value: field) in repeats.entries) {
+      test('$name: its tombstones can\'t be told, so nothing is authorized, in the binder file or in the box', () {
+        final box = _recorded(_stewardBox(d), field);
+        expect(box.conflicts, isEmpty, reason: 'the entry is refused');
+        expect(stewardBoxVersionsOf(box).unreadable, isTrue);
+        for (final binder in [_migrated(d), _binder()]) {
+          final e = effectiveSteward(binder: binder, copies: const [], files: [_file(_page([box]))]);
+          expect(e, isA<StewardBlocked>(), reason: 'member: ${binder.hasStewardMember}');
+          expect((e as StewardBlocked).reason, stewardVersionRefusedText);
+        }
+      });
+    }
+
+    test('a recorded version of a newer format: the box is not read as the settings to mirror to (area 2 R-6)', () {
+      StewardInBinder of(BoxRecord box) =>
+          effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([box]))]) as StewardInBinder;
+      expect(of(_stewardBox(d)).boxData, isNotNull);
+      expect(of(_recorded(_stewardBox(d), '[{"at":5,"variant":{}}]')).boxData, isNull);
+    });
+
+    test('inside another recorded version: blocked too; a readable one there blocks nothing', () {
+      String around(String entry) => '[{"node":${_recorded(_stewardBox(d, rev: 'r3'), '[$entry]').toRaw().text},"at":1}]';
+      EffectiveSteward of(String field) =>
+          effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([_recorded(_stewardBox(d), field)]))]);
+      final e = of(around('{"node":$revoking,"at":1,"at":1}'));
+      expect(e, isA<StewardBlocked>());
+      expect((e as StewardBlocked).reason, stewardVersionRefusedText);
+      expect(of(around('{"node":$revoking,"at":1}')), isA<StewardInBinder>());
+      expect(of(around('{"at":5,"variant":{"text":"only here"}}')), isA<StewardInBinder>());
+    });
+
+    test('a conflict copy that holds it blocks too', () {
+      final e = effectiveSteward(
+        binder: _migrated(d),
+        copies: const [],
+        files: [
+          _file(_page([_stewardBox(d)])),
+          _file(_page([_recorded(_stewardBox(d), repeats.values.first)]), path: 'p1-HOST.canvas'),
+        ],
+      );
+      expect(e, isA<StewardBlocked>());
+    });
+
+    test('a box whose type is off, a foreign box and a newer entry block nothing', () {
+      final box = _recorded(_stewardBox(d), repeats.values.first);
+      EffectiveSteward of(BoxRecord b, {bool allowed = true, List<CanvasNode> more = const []}) =>
+          effectiveSteward(binder: _migrated(d), copies: const [], files: [_file(_page([b, ...more]), allowed: allowed)]);
+      expect(of(box, allowed: false), isA<StewardInBinder>());
+      final foreign = _recorded(_stewardBox(d, id: 'f'), repeats.values.first);
+      expect(of(_stewardBox(d), more: [foreign]), isA<StewardInBinder>());
+      expect(of(_recorded(_stewardBox(d), '[{"at":5,"variant":{"text":"only here"}}]')), isA<StewardInBinder>());
+    });
+  });
+
   group('migration', () {
     test('a box with two codes, one revoked, closed writes on and rules migrates to an equal steward; a second run is a no-op', () {
       final d = _boxData();

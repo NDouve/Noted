@@ -322,6 +322,13 @@ class ExportWriter {
           ExportWriteKind.failed,
           '$name was replaced by another app meanwhile. Nothing was exported.${kept == null ? '' : ' Your previous $name is kept as $kept.'}$also',
         );
+      // Only for a page file (`.canvas`): the export may have landed.
+      case ReplaceOutcome.publishedUnconfirmed:
+        onPublished();
+        return ExportWriteResult(
+          ExportWriteKind.failed,
+          '$name may have been exported, but another app changed it meanwhile. Check it before exporting again.${kept == null ? '' : ' Your previous $name is kept as $kept.'}$also',
+        );
     }
   }
 

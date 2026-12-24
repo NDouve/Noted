@@ -8,6 +8,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/src/storage/drop_verified.dart' show noStampsHere;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugFileIdError;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'closed_test.dart' show token;
@@ -443,7 +445,89 @@ void main() {
       expect(strays(livePage), hasLength(1));
     });
 
-    test('2d: after a race and a crash every removed entry is in a file on disk', () async {
+    // Verification R-1 (V-1): the older archive renamed over its path while
+    // the drop's own archive read is under way (on POSIX the open handle still
+    // gives the copy): the read's identity bracket sees the replace.
+    test('V-1: the archive replaced during the drop\'s archive read itself: the set-aside is kept', () async {
+      final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
+      var replaced = false;
+      addTearDown(() => ClosedWriter.archiveReadHookForTest = null);
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'live-writer') return;
+          w.afterFinalRead = (p) async {
+            // The next archive read is stillRedundant's, inside the drop.
+            ClosedWriter.archiveReadHookForTest = (path) {
+              ClosedWriter.archiveReadHookForTest = null;
+              final older = File('$path.older')..writeAsStringSync(archiveBefore);
+              older.renameSync(path);
+              replaced = true;
+            };
+          };
+        },
+      );
+      expect(replaced, isTrue, reason: 'the archive was replaced during its read');
+      expect(out.isError, isFalse, reason: out.text);
+      final kept = strays(livePage);
+      expect(kept, hasLength(1), reason: 'the old live bytes stay as a conflict copy');
+      final keptBox = readPage(File(kept.single).readAsStringSync()).node(_log)! as BoxRecord;
+      expect(texts(keptBox), ['one', 'two', 'three']);
+    });
+
+    // Verification 2, R-1 (VR-1): the identity brackets the validation too.
+    test('VR-1: the archive replaced while its bytes are validated, after the read: the set-aside is kept', () async {
+      final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
+      var replaced = false;
+      addTearDown(() => ClosedWriter.archiveValidatedHookForTest = null);
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'live-writer') return;
+          w.afterFinalRead = (p) async {
+            // The next archive check is stillRedundant's, inside the drop.
+            ClosedWriter.archiveValidatedHookForTest = (path) {
+              ClosedWriter.archiveValidatedHookForTest = null;
+              final older = File('$path.older')..writeAsStringSync(archiveBefore);
+              older.renameSync(path);
+              replaced = true;
+            };
+          };
+        },
+      );
+      expect(replaced, isTrue, reason: 'the archive was replaced during its validation');
+      expect(out.isError, isFalse, reason: out.text);
+      final kept = strays(livePage);
+      expect(kept, hasLength(1), reason: 'the old live bytes stay as a conflict copy');
+      final keptBox = readPage(File(kept.single).readAsStringSync()).node(_log)! as BoxRecord;
+      expect(texts(keptBox), ['one', 'two', 'three']);
+    });
+
+    test('a volume with no file stamps: the rollover lands and leaves no conflict copy', () async {
+      debugFileIdError = 87;
+      addTearDown(() => debugFileIdError = null);
+      final out = await roll();
+      expect(out.isError, isFalse, reason: out.text);
+      expect(texts(liveBox()), ['']);
+      expect(copies(), hasLength(1));
+      expect(strays(livePage), isEmpty);
+      expect(strays(archivePage), isEmpty);
+    });
+
+    test('the archive\'s identity in doubt at the drop: the set-aside is kept', () async {
+      addTearDown(() => debugFileIdError = null);
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'live-writer') return;
+          // The live page's own answers stay clear; only the archive's fail.
+          w.stampOf = (_) => noStampsHere;
+          w.afterFinalRead = (_) async => debugFileIdError = 5;
+        },
+      );
+      expect(debugFileIdError, 5);
+      expect(out.isError, isFalse, reason: out.text);
+      expect(strays(livePage), hasLength(1));
+    });
+
+    test('2d:after a race and a crash every removed entry is in a file on disk', () async {
       final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
       await roll(
         seam: (step, w) async {
@@ -538,6 +622,24 @@ void main() {
       expect(texts(liveBox()), ['one', 'two', 'three']);
     });
 
+    for (final (name, id) in [('live', livePage), ('archive', archivePage)]) {
+      test('the $name page comes under a page with a field twice that turns the box type off, between the copy and the clear: nothing is cleared (discovery R-3)', () async {
+        const parent = 'a300000000000001';
+        final out = await roll(
+          seam: (step, w) async {
+            if (step != 'verified') return;
+            final p = page(parent, 'Parent', ai: 'open');
+            final text = writePage(p.withMeta(p.meta.withBoxType('noted.note', false))).trimRight();
+            File(pagePath(parent)).writeAsStringSync('${text.substring(0, text.length - 1)},"nodes":[]}');
+            final under = read(id);
+            File(pagePath(id)).writeAsStringSync(writePage(under.withMeta(under.meta.withPlacement(parentId: parent, order: 1))));
+          },
+        );
+        expect(out.isError, isTrue);
+        expect(texts(liveBox()), ['one', 'two', 'three']);
+      });
+    }
+
     test('rollover turned off between the copy and the clear', () async {
       final out = await roll(
         seam: (step, w) async {
@@ -557,6 +659,16 @@ void main() {
           File(pagePath(livePage)).writeAsStringSync(
             writePage(read(livePage).replaceNode(b.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))),
           );
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+
+    test('the box gets an unreadable recorded version between the copy and the clear (area 2 R-6)', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'verified') recordNewerVersion(pagePath(livePage), _log);
         },
       );
       expect(out.isError, isTrue);
@@ -727,8 +839,37 @@ void main() {
       final box = BoxRecord.create(id: 'cbox', typeId: 'noted.note', dataVersion: 1, bounds: const Bounds(0, 0, 10, 10), data: RawJson.encode({'document': {'type': 'page', 'children': <Object?>[]}}), snapshotText: '', rev: 'a');
       final other = box.withContent(data: box.data!, dataVersion: 1, snapshotText: 'b', newRev: 'b');
       File(pagePath(archivePage)).writeAsStringSync(writePage(p.insertNode(box.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))));
-      await refused(roll(), text: 'conflict');
+      await refused(roll(), text: 'The archive page has a conflict to settle first.');
     });
+
+    test('a live box with an unreadable recorded version (area 2 R-6)', () async {
+      recordNewerVersion(pagePath(livePage), _log);
+      await refused(roll(), text: "This box holds another version that can't be read here");
+    });
+
+    for (final late in [false, true]) {
+      test('an archive page with an unreadable recorded version${late ? ', there after the first look' : ''} (area 2 R-6)', () async {
+        replaceArchive((p) => p.insertNode(BoxRecord.create(id: 'cbox', typeId: 'noted.note', dataVersion: 1, bounds: const Bounds(0, 0, 10, 10), data: RawJson.encode({'document': {'type': 'page', 'children': <Object?>[]}}), snapshotText: '', rev: 'a')));
+        void record() => recordNewerVersion(pagePath(archivePage), 'cbox');
+        if (!late) record();
+        var recorded = !late;
+        final out = await NotedToolbox(
+          data,
+          session: 's',
+          app: 'Test App',
+          greetingTimeout: const Duration(milliseconds: 500),
+          responseTimeout: const Duration(seconds: 5),
+          beforeClosedRead: (_) async {
+            if (!recorded) record();
+            recorded = true;
+          },
+        ).steward('rollover_box', code: token(_id), args: args());
+        expect(out.isError, isTrue);
+        expect(out.text, contains("The archive page holds another version that can't be read here, so the box can't be rolled over."));
+        expect(texts(liveBox()), ['one', 'two', 'three']);
+        expect(copies(), isEmpty);
+      });
+    }
 
     test('the write is logged', () async {
       expect((await roll()).isError, isFalse);

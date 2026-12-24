@@ -7,7 +7,8 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'exclusive_publish.dart' show windowsPath;
+import 'drop_verified.dart' show noStampsHere;
+import 'exclusive_publish.dart' show publicationStamp, windowsPath;
 
 /// A file's identity by metadata alone: the volume, the file id, the size and
 /// the modification time. It says nothing about the content, and taking it
@@ -52,8 +53,22 @@ final class FileStamp {
 }
 
 /// A test seam: true makes [fileStamp] answer null for every path, as on a platform
-/// that can't give a stamp.
+/// that can't give a stamp, and [publicationIdentity] answer [noStampsHere] for a
+/// plain, downloaded file.
 bool noFileStampsForTest = false;
+
+/// A test seam: true makes [fileStamp] and [publicationIdentity] answer null for
+/// every path, as when the metadata call fails (doubt). It wins over
+/// [noFileStampsForTest].
+bool stampDoubtForTest = false;
+
+/// `publicationStamp` behind the test seams, for the core's own brackets: a
+/// stamp, [noStampsHere], or null for doubt.
+Object? publicationIdentity(String path) {
+  if (stampDoubtForTest) return null;
+  final stamp = publicationStamp(path);
+  return noFileStampsForTest && stamp != null ? noStampsHere : stamp;
+}
 
 /// The stamp of the file or folder at [path] (a link is stamped, not followed),
 /// from metadata only; no data access and no write call.
@@ -63,7 +78,7 @@ bool noFileStampsForTest = false;
 /// example no file id on FAT, or a 32-bit ABI): a null stamp only means "read
 /// it".
 FileStamp? fileStamp(String path) {
-  if (noFileStampsForTest) return null;
+  if (noFileStampsForTest || stampDoubtForTest) return null;
   try {
     return rawFileInfo(path)?.stamp;
   } catch (_) {

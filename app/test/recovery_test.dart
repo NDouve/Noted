@@ -12,6 +12,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/attachment_copy.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
+import 'package:noted/src/export/exclusive_create.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -19,6 +20,8 @@ import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, d
 import 'support/page_save.dart';
 import 'support/scripted_coordinator.dart';
 import 'support/notebook_folder.dart';
+import 'support/marked_file.dart';
+import 'support/raw_fields.dart';
 
 /// A store whose saves lose the page's boxes: a recovery that goes through it
 /// can't pass the check.
@@ -42,6 +45,26 @@ class _LossyStore extends PageStore {
     bool Function()? stillRedundant,
     CoordinationCheck? expect,
   }) => super.saveIfUnchanged(NotedPage.create(page.meta), expectedText, onPublishStamp: onPublishStamp, expect: expect);
+}
+
+/// A descriptor whose disk is full after one byte.
+class _HalfFile implements ExclusiveFile {
+  _HalfFile(this.raf);
+
+  final RandomAccessFile raf;
+
+  @override
+  int write(Uint8List bytes, int offset) {
+    if (offset > 0) throw const FileSystemException('the disk is full');
+    raf.writeFromSync(bytes, 0, 1);
+    return 1;
+  }
+
+  @override
+  void sync() => raf.flushSync();
+
+  @override
+  void close() => raf.closeSync();
 }
 
 /// A store whose read-back throws while [fail] says so.
@@ -97,6 +120,15 @@ class _FlakyFile implements File {
 
   @override
   RandomAccessFile openSync({FileMode mode = FileMode.read}) => _f.openSync(mode: mode);
+
+  @override
+  Future<int> length() => _f.length();
+
+  @override
+  Stream<List<int>> openRead([int? start, int? end]) => _f.openRead(start, end);
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) => _f.open(mode: mode);
 
   @override
   Future<DateTime> lastModified() => _f.lastModified();
@@ -661,6 +693,150 @@ void main() {
       expect(p.node(by.id), isNotNull, reason: 'the box only the page holds is kept');
       expect((p.node(bx.id)! as BoxRecord).conflicts, isNotEmpty, reason: 'the differing version is recorded');
       expect(recFiles().where((f) => f.endsWith('.entry')), isEmpty, reason: 'retired');
+    });
+
+    // Area-2 2026-12-21, R-3.
+    test('a base-less entry with a recorded version this build can not read, over a page without it: nothing is written, the entry stays', () async {
+      final (x, baseText) = await twoBoxes();
+      final base = readPage(baseText);
+      final bx = base.nodes.first as BoxRecord;
+      final entryPage = base.replaceNode(withRawRecords(bx, '[$newerRecord]'));
+      await RecoveryStore(rec).write(folder: pages.path, page: entryPage, baseText: null, time: DateTime.now());
+      final nb = make();
+      await nb.load();
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      expect(pageFile(pages, x).readAsStringSync(), baseText);
+      expect(recFiles().where((f) => f.endsWith('.entry')), hasLength(1));
+      expect((await nb.pendingRecovery()).entries, hasLength(1), reason: 'offered');
+
+      // The page shown with what is kept is the file's, and says it can't land.
+      await nb.open(x);
+      await nb.flush();
+      expect(nb.trouble.canDiscardKept, isTrue);
+      expect(pageFile(pages, x).readAsStringSync(), baseText);
+      expect(recFiles().where((f) => f.endsWith('.entry')), hasLength(1));
+      quit(nb);
+
+      // The file takes the record: the entry has landed.
+      pageFile(pages, x).writeAsStringSync(writePage(entryPage));
+      final again = make();
+      await again.load();
+      await again.recoverNowForTest();
+      expect(rawRecords(pageFile(pages, x), bx.id), '[$newerRecord]');
+      expect(recFiles().where((f) => f.endsWith('.entry')), isEmpty);
+    });
+
+    // Discovery 2026-12-22 R-1 and RV-1: refused before the publish, not after.
+    for (final withBase in [false, true]) {
+      test('an entry ${withBase ? 'with' : 'without'} a base whose merge would drop a recorded version of the file: nothing is published, the entry stays', () async {
+        final (x, baseText) = await twoBoxes();
+        final base = readPage(baseText);
+        final bx = base.nodes.first as BoxRecord;
+        final by = base.nodes.last as BoxRecord;
+        final theirs = base.replaceNode(withRawRecords(bx, '[$newerRecord]'));
+        final theirsText = writePage(theirs);
+        pageFile(pages, x).writeAsStringSync(theirsText);
+        final entryPage = base.replaceNode(edited(bx, 'mine')).replaceNode(edited(by, 'mine'));
+        await RecoveryStore(rec).write(
+          folder: pages.path,
+          page: entryPage,
+          baseText: withBase ? baseText : null,
+          time: DateTime.now(),
+        );
+        final nb = make();
+        var published = 0;
+        nb.syncHook = (point, _) async {
+          if (point == 'recover-published') published++;
+        };
+        await nb.load();
+        await nb.recoverNowForTest();
+        await nb.recoverNowForTest();
+        expect(published, 0);
+        expect(pageFile(pages, x).readAsStringSync(), theirsText);
+        expect(recFiles().where((f) => f.endsWith('.entry')), hasLength(1));
+        expect(nb.recoveryProblems, isNotEmpty);
+
+        // The preview shows the file, not a merge that can't land.
+        await nb.open(x);
+        await nb.flush();
+        expect(rawRecordsOf(nb.current!.page, bx.id), '[$newerRecord]');
+        expect(nb.trouble.canDiscardKept, isTrue);
+        expect(pageFile(pages, x).readAsStringSync(), theirsText);
+      });
+    }
+
+    // Reviewer, RV-2: a kept move is on the screen, the file (and the tree)
+    // still has the page under another parent.
+    test('a preview whose kept header moves the page under a page with a field twice: the restrictions of both parents count', () async {
+      final (x, _) = await twoBoxes();
+      final setup = make();
+      await setup.load();
+      final refused = await setup.createPage(folderPath: pages.path);
+      final listed = await setup.createPage(folderPath: pages.path);
+      await setup.setBoxType(refused, 'noted.image', false);
+      await setup.setBoxType(listed, aiBoxTypeId, false);
+      await setup.flush();
+      quit(setup);
+      addPageField(pageFile(pages, refused), '"nodes":[]');
+      final start = readPage(pageFile(pages, x).readAsStringSync());
+      final base = start.withMeta(start.meta.withPlacement(parentId: listed, order: 0));
+      pageFile(pages, x).writeAsStringSync(writePage(base));
+      await RecoveryStore(rec).write(
+        folder: pages.path,
+        page: base.withMeta(base.meta.withPlacement(parentId: refused, order: 0)),
+        baseText: writePage(base),
+        time: DateTime.now(),
+      );
+      final nb = make();
+      nb.syncHook = (point, _) async {
+        if (point == 'recover-reread') throw const FileSystemException('the replay stops');
+      };
+      await nb.load();
+      await nb.open(x);
+      expect(nb.current!.page.meta.parentId, refused, reason: 'the preview shows the kept move');
+      expect(readPage(pageFile(pages, x).readAsStringSync()).meta.parentId, listed);
+      expect(nb.aiAccessFor(x).value, AiAccess.guarded);
+      expect(nb.disallowedBoxTypesFor(x), containsAll(['noted.image', aiBoxTypeId]));
+    });
+
+    test('a closed keep whose fold would drop a recorded version is refused, and the entry stays', () async {
+      final (x, baseText) = await twoBoxes();
+      final base = readPage(baseText);
+      final bx = base.nodes.first as BoxRecord;
+      final nb = make();
+      await nb.load();
+      final first = await nb.keepClosedForTest(base.replaceNode(withRawRecords(bx, '[$newerRecord]')), base, pages.path);
+      expect(first.kind, KeepKind.kept, reason: first.why);
+      final before = recFiles();
+      final outcome = await nb.keepClosedForTest(base.replaceNode(edited(bx, 'mine')), base, pages.path);
+      expect(outcome.kind, KeepKind.refused);
+      expect(outcome.why, contains('a recorded version of box ${bx.id} would be lost'));
+      expect(recFiles(), before);
+      expect(pageFile(pages, x).readAsStringSync(), baseText);
+    });
+
+    test('a landed box whose unreadable record another writer drops before the read-back: the entry stays, the file is theirs', () async {
+      final (x, baseText) = await twoBoxes();
+      final base = readPage(baseText);
+      final by = base.nodes.last as BoxRecord;
+      final entryPage = base.replaceNode(withRawRecords(by, '[$newerRecord]'));
+      pageFile(pages, x).writeAsStringSync(writePage(base.removeNode(by.id)));
+      await RecoveryStore(rec).write(folder: pages.path, page: entryPage, baseText: null, time: DateTime.now());
+      final nb = make();
+      String? landed;
+      nb.syncHook = (point, path) async {
+        if (point != 'recover-published' || landed != null) return;
+        landed = rawRecords(pageFile(pages, x), by.id);
+        pageFile(pages, x).writeAsStringSync(baseText);
+      };
+      await nb.load();
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      expect(landed, '[$newerRecord]');
+      expect(pageFile(pages, x).readAsStringSync(), baseText);
+      expect(recFiles().where((f) => f.endsWith('.entry')), hasLength(1));
+      expect(nb.recoveryProblems, isNotEmpty);
     });
 
     test('with a legacy .canvas holding the entry\'s text, the replayed entry is retired as done, not deleted', () async {
@@ -3451,6 +3627,228 @@ void main() {
       expect(nb.recoveryDamaged, isEmpty);
     });
 
+    // Landing deletes only what it proved redundant (area 3 R-2): the bytes at
+    // `note.txt.landing.tmp` are someone's unless they are the kept file's.
+    group('a landing temp with bytes of its own is never deleted:', () {
+      final other = [9, 8, 7, 6, 5];
+      File legacy() => File('${assetsOf(id).path}/note.txt.landing.tmp');
+
+      Future<void> withLegacy() async {
+        await pageOnly();
+        keep(name: 'note.txt');
+        assetsOf(id).createSync();
+        legacy().writeAsBytesSync(other);
+      }
+
+      test('the target already holds the kept file', () async {
+        await withLegacy();
+        File(tPath('note.txt')).writeAsBytesSync(bytes);
+        final nb = await launch();
+        expect(legacy().readAsBytesSync(), other);
+        expect(File(tPath('note.txt')).readAsBytesSync(), bytes);
+        expect(keptDir().existsSync(), isFalse, reason: 'the kept file was redundant');
+        expect(nb.recoveryDamaged, isEmpty);
+      });
+
+      test('the target is missing', () async {
+        await withLegacy();
+        final nb = await launch();
+        expect(legacy().readAsBytesSync(), other);
+        expect(File(tPath('note.txt')).readAsBytesSync(), bytes);
+        expect(namesIn(assetsOf(id)), ['note.txt', 'note.txt.landing.tmp'], reason: 'no temp of this landing stays');
+        expect(keptDir().existsSync(), isFalse);
+        expect(nb.recoveryDamaged, isEmpty);
+      });
+
+      test('another file takes the target right before the publish', () async {
+        await withLegacy();
+        Notebook.landBeforePublishHook = () => File(tPath('note.txt')).writeAsBytesSync([4, 3, 2, 1]);
+        addTearDown(() => Notebook.landBeforePublishHook = null);
+        final nb = await launch();
+        expect(legacy().readAsBytesSync(), other);
+        expect(File(tPath('note.txt')).readAsBytesSync(), [4, 3, 2, 1]);
+        expect(namesIn(assetsOf(id)), ['note.txt', 'note.txt.landing.tmp']);
+        expect(File('${keptDir().path}/note.txt').readAsBytesSync(), bytes);
+        expect(problemHas(nb, 'a different note.txt is already there; both are kept'), isTrue);
+      });
+
+      test('the publish throws', () async {
+        await withLegacy();
+        Notebook.landBeforePublishHook = () => throw const FileSystemException('no hard links here');
+        addTearDown(() => Notebook.landBeforePublishHook = null);
+        await launch();
+        expect(legacy().readAsBytesSync(), other);
+        expect(namesIn(assetsOf(id)), ['note.txt.landing.tmp']);
+        expect(File('${keptDir().path}/note.txt').readAsBytesSync(), bytes);
+      });
+    });
+
+    group('landing through a temp of its own:', () {
+      final digest = contentHash(bytes);
+      const one = '0123456789abcdef';
+      String landName(String id16, [String? hash]) => '.noted-land-${hash ?? digest}-$id16.landing.tmp';
+      File inAssets(String name) => File('${assetsOf(id).path}/$name');
+      File keptNote() => File('${keptDir().path}/note.txt');
+
+      Future<void> withNote() async {
+        await pageOnly();
+        keep(name: 'note.txt');
+        assetsOf(id).createSync();
+      }
+
+      tearDown(() {
+        Notebook.landBeforePublishHook = null;
+        Notebook.landBeforeTempDropHook = null;
+        Notebook.landingIdForTest = null;
+        landingTempOpener = null;
+      });
+
+      test('a kept folder named like a landing temp lands with its files (R-4 of 2026-12-23)', () async {
+        await withNote();
+        Directory('${keptDir().path}/old.landing.tmp').createSync();
+        File('${keptDir().path}/old.landing.tmp/x.txt').writeAsBytesSync([7, 8]);
+        await launch();
+        expect(inAssets('old.landing.tmp/x.txt').readAsBytesSync(), [7, 8]);
+        expect(keptDir().existsSync(), isFalse);
+      });
+
+      test('a taken temp name is left alone and another is drawn', () async {
+        await withNote();
+        inAssets(landName(one)).writeAsBytesSync([1, 2]);
+        final ids = [one, 'fedcba9876543210'];
+        Notebook.landingIdForTest = () => ids.removeAt(0);
+        await launch();
+        expect(ids, isEmpty);
+        expect(inAssets(landName(one)).readAsBytesSync(), [1, 2]);
+        expect(inAssets('note.txt').readAsBytesSync(), bytes);
+        expect(keptDir().existsSync(), isFalse);
+      });
+
+      test('five taken temp names keep the kept file and overwrite nothing', () async {
+        await withNote();
+        inAssets(landName(one)).writeAsBytesSync([1, 2]);
+        var draws = 0;
+        Notebook.landingIdForTest = () {
+          draws++;
+          return one;
+        };
+        final nb = await launch();
+        expect(draws, 5);
+        expect(namesIn(assetsOf(id)), [landName(one)]);
+        expect(inAssets(landName(one)).readAsBytesSync(), [1, 2]);
+        expect(keptNote().readAsBytesSync(), bytes);
+        expect(problemHas(nb, 'no temporary name is free for note.txt'), isTrue);
+      });
+
+      test('a write that stops part way leaves the partial temp and the kept file, also after the next landing', () async {
+        await withNote();
+        Notebook.landingIdForTest = () => one;
+        landingTempOpener = (path) {
+          final f = File(path)..createSync(exclusive: true);
+          return _HalfFile(f.openSync(mode: FileMode.writeOnly));
+        };
+        final nb = await launch();
+        expect(namesIn(assetsOf(id)), [landName(one)]);
+        expect(inAssets(landName(one)).lengthSync(), 1);
+        expect(keptNote().readAsBytesSync(), bytes);
+
+        landingTempOpener = null;
+        Notebook.landingIdForTest = null;
+        await nb.checkFolders();
+        expect(namesIn(assetsOf(id)), [landName(one), 'note.txt']);
+        expect(inAssets('note.txt').readAsBytesSync(), bytes);
+        expect(keptDir().existsSync(), isFalse);
+      });
+
+      test('a complete crash leftover goes once the file has landed; other bytes or another hash stay', () async {
+        await withNote();
+        final partial = landName('b' * 16);
+        final otherHash = landName('c' * 16, contentHash([5]));
+        inAssets(landName('a' * 16)).writeAsBytesSync(bytes);
+        inAssets(partial).writeAsBytesSync(bytes.sublist(1));
+        inAssets(otherHash).writeAsBytesSync(bytes);
+        inAssets('note.txt.landing.tmp').writeAsBytesSync(bytes);
+        await launch();
+        expect(namesIn(assetsOf(id)), unorderedEquals([partial, otherHash, 'note.txt']));
+        expect(inAssets('note.txt').readAsBytesSync(), bytes);
+        expect(keptDir().existsSync(), isFalse);
+      });
+
+      test('a file named by its hash clears a complete crash leftover too', () async {
+        await pageOnly();
+        keep();
+        assetsOf(id).createSync();
+        inAssets(landName(one)).writeAsBytesSync(bytes);
+        await launch();
+        expect(namesIn(assetsOf(id)), [keptName]);
+      });
+
+      test('a temp another writer changed is not published and stays', () async {
+        await withNote();
+        Notebook.landingIdForTest = () => one;
+        Notebook.landBeforePublishHook = () => inAssets(landName(one)).writeAsBytesSync([6, 6]);
+        final nb = await launch();
+        expect(namesIn(assetsOf(id)), [landName(one)]);
+        expect(inAssets(landName(one)).readAsBytesSync(), [6, 6]);
+        expect(keptNote().readAsBytesSync(), bytes);
+        expect(problemHas(nb, 'The copy of note.txt differs from the kept file'), isTrue);
+      });
+
+      test('a kept file that changes before the publish is not landed; both versions stay', () async {
+        await withNote();
+        Notebook.landingIdForTest = () => one;
+        Notebook.landBeforePublishHook = () => keptNote().writeAsBytesSync([6, 6]);
+        final nb = await launch();
+        Notebook.landBeforePublishHook = null;
+        expect(keptNote().readAsBytesSync(), [6, 6]);
+        expect(namesIn(assetsOf(id)), [landName(one)], reason: 'the only copy of the bytes read');
+        expect(inAssets(landName(one)).readAsBytesSync(), bytes);
+        expect(problemHas(nb, 'The copy of note.txt differs from the kept file'), isTrue);
+      });
+
+      for (final gone in ['the landed file', 'the kept file']) {
+        test('a leftover stays when $gone changes right before its delete', () async {
+          await withNote();
+          inAssets('note.txt').writeAsBytesSync(bytes);
+          inAssets(landName(one)).writeAsBytesSync(bytes);
+          var ran = 0;
+          Notebook.landBeforeTempDropHook = (_) async {
+            if (ran++ > 0) return;
+            (gone == 'the landed file' ? inAssets('note.txt') : keptNote()).writeAsBytesSync([6]);
+          };
+          await launch();
+          expect(ran, 1);
+          expect(inAssets(landName(one)).readAsBytesSync(), bytes);
+        });
+      }
+
+      test('a refused publish lands nothing, leaves no temp and is tried again', () async {
+        await withNote();
+        final c = ScriptedCoordinator()
+          ..refuse = (w) => w.intents.any((i) => i.path.endsWith('note.txt') && i.kind == CoordinationKind.move);
+        registerScripted(root, c);
+        final nb = await launch();
+        expect(namesIn(assetsOf(id)), isEmpty, reason: 'the complete temp doubled the kept file');
+        await landsAfterRefusal(c, nb, 'note.txt');
+      });
+
+      test('a link in the kept folder is not followed and keeps the folder', () async {
+        await withNote();
+        final elsewhere = Directory('${root.path}/linked')..createSync();
+        File('${elsewhere.path}/private.txt').writeAsBytesSync([1]);
+        try {
+          Link('${keptDir().path}/link').createSync(elsewhere.path);
+        } on FileSystemException {
+          markTestSkipped('links can not be created here');
+          return;
+        }
+        await launch();
+        expect(namesIn(assetsOf(id)), ['note.txt']);
+        expect(File('${elsewhere.path}/private.txt').readAsBytesSync(), [1]);
+        expect(Link('${keptDir().path}/link').existsSync(), isTrue);
+      });
+    });
+
     test('a kept folder whose page is not there stays, and is listed only once nothing is away', () async {
       final (nb, x, _) = await pendingEdit();
       await vanish(nb);
@@ -3604,5 +4002,241 @@ void main() {
     expect(readPage(pageFile(extra, x).readAsStringSync()).nodes, isEmpty);
     expect(entry.existsSync(), isTrue);
     expect(again.recoveryDamaged, isNotEmpty);
+  });
+
+  // A page file that starts with a byte order mark (area-2 2026-12-21, R-5):
+  // it is compared exactly, and the mark stays, once.
+  group('a page file with a byte order mark', () {
+    // As [pendingEdit], over a file with the mark.
+    Future<(Notebook, String)> markedEdit({PageStore Function(Directory)? storeFactory}) async {
+      final first = make();
+      await first.load();
+      final x = await first.createPage(folderPath: extra.path);
+      await first.flush();
+      quit(first);
+      addByteOrderMark(pageFile(extra, x));
+      final nb = make(storeFactory: storeFactory);
+      await nb.load();
+      await nb.open(x);
+      nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+      return (nb, x);
+    }
+
+    test('an edit saves, twice, and a restart shows it', () async {
+      final (nb, x) = await markedEdit();
+      await nb.flush();
+      expect(nb.trouble.isTrouble, isFalse);
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      nb.current!.createBoxAt(const Bounds(400, 40, 0, 0));
+      await nb.flush();
+      expect(nb.trouble.isTrouble, isFalse);
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(2));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+      quit(nb);
+
+      final again = make();
+      await again.load();
+      await again.open(x);
+      expect(again.current!.page.nodes, hasLength(2));
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(2));
+    });
+
+    test('a kept edit is replayed over it after a restart, and the entry is retired', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      quit(nb);
+      expect(recFiles(), isNotEmpty);
+      await restore();
+      final again = make();
+      await again.load();
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+      expect(again.recoveryProblems, isEmpty);
+    });
+
+    test('a kept edit lands when the folder is back while the page is open', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      await restore();
+      await nb.checkFolders();
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+    });
+
+    test('a file replaced before the replay publishes is merged, with one mark', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      quit(nb);
+      await restore();
+      var raced = false;
+      final again = make();
+      again.syncHook = (point, path) async {
+        if (point != 'recover-before-publish' || raced) return;
+        raced = true;
+        final f = pageFile(extra, x);
+        final theirs = BoxRecord.create(
+          id: 'theirs',
+          typeId: 'test.other',
+          dataVersion: 1,
+          bounds: const Bounds(300, 300, 100, 40),
+          data: RawJson.encode({'n': 1}),
+          snapshotText: 'theirs',
+          rev: 'r-theirs',
+        );
+        f.writeAsStringSync(writePage(readMarkedPage(f).insertNode(theirs)));
+        addByteOrderMark(f);
+      };
+      await again.load();
+      expect(raced, isTrue);
+      final disk = readMarkedPage(pageFile(extra, x));
+      expect(disk.node('theirs'), isNotNull);
+      expect(disk.nodes, hasLength(2));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+    });
+
+    test('a publication that fails leaves the marked file and the entry; the retry lands it', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      quit(nb);
+      await restore();
+      final before = pageFile(extra, x).readAsBytesSync();
+      final store = _ToggleStore(extra)..failWrite = true;
+      final again = make(storeFactory: (d) => d.path == extra.path ? store : PageStore(d));
+      await again.load();
+      expect(pageFile(extra, x).readAsBytesSync(), before);
+      expect(recFiles().where((p) => p.endsWith('.entry')), isNotEmpty);
+      store.failWrite = false;
+      await again.recoverNowForTest();
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+    });
+
+    test('a read-back that fails settles later from the text that landed', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      quit(nb);
+      await restore();
+      var failing = true;
+      final again = make(storeFactory: (d) => d.path == extra.path ? _FlakyReadStore(d, () => failing) : PageStore(d));
+      await again.load();
+      expect(recFiles().where((p) => p.endsWith('.entry')), isNotEmpty);
+      failing = false;
+      await again.recoverNowForTest();
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+    });
+
+    test('a landed file gone at the read-back is put back as it landed', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      quit(nb);
+      await restore();
+      var gone = false;
+      final again = make();
+      again.syncHook = (point, path) async {
+        if (point != 'recover-published' || gone) return;
+        gone = true;
+        pageFile(extra, x).deleteSync();
+      };
+      await again.load();
+      expect(gone, isTrue);
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+    });
+
+    test('a missing file whose kept base is marked is written with the mark', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      quit(nb);
+      pageFile(away, x).deleteSync();
+      await restore();
+      final again = make();
+      await again.load();
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+    });
+  });
+
+  // Area-2 2026-12-21, R-4: which of the two is meant can't be told, so the page
+  // is not opened and nothing writes over it.
+  group('a page file with a field twice', () {
+    const only = '{"id":"z","type":"text","x":0,"y":0,"width":9,"height":9,"text":"","noted":{"type":"x.unknown","v":3,"data":{"only":"copy"}}}';
+    for (final (what, field, stamps) in [
+      ('nodes, the second with the only copy of a box', '"nodes":[$only]', true),
+      ('nodes, no file stamps', '"nodes":[$only]', false),
+      ('nodes, escaped', r'"n\u006fdes":[]', true),
+      ('a second, newer header', '"noted":{"format":99,"pageId":"p"}', true),
+    ]) {
+      test('$what: rename, a check, an edit of the open page and a restart leave it as it is', () async {
+        noFileStampsForTest = !stamps;
+        addTearDown(() => noFileStampsForTest = false);
+        final nb = make();
+        await nb.load();
+        final x = await nb.createPage(folderPath: extra.path);
+        await nb.flush();
+        final file = pageFile(extra, x);
+        final text = addPageField(file, field);
+        // Edited and renamed before Noted sees the change.
+        nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+        await nb.rename(x, 'Renamed');
+        await nb.flush();
+        expect(file.readAsStringSync(), text);
+        await nb.checkFile(file.path);
+        await nb.flush();
+        expect(file.readAsStringSync(), text);
+        quit(nb);
+        final again = make();
+        await again.load();
+        await again.recoverNowForTest();
+        expect(file.readAsStringSync(), text);
+      });
+
+      test('$what: a closed page is not renamed', () async {
+        noFileStampsForTest = !stamps;
+        addTearDown(() => noFileStampsForTest = false);
+        final nb = make();
+        await nb.load();
+        final x = await nb.createPage(folderPath: extra.path);
+        await nb.createPage();
+        await nb.flush();
+        final file = pageFile(extra, x);
+        final text = addPageField(file, field);
+        await expectLater(nb.rename(x, 'Renamed'), throwsA(isA<PageFormatException>()));
+        await nb.flush();
+        expect(file.readAsStringSync(), text);
+        await nb.checkFile(file.path);
+        expect(file.readAsStringSync(), text);
+      });
+
+      test('$what: a kept edit is not replayed over it, and stays', () async {
+        noFileStampsForTest = !stamps;
+        addTearDown(() => noFileStampsForTest = false);
+        final (nb, x, _) = await pendingEdit();
+        await vanish(nb);
+        quit(nb);
+        final text = addPageField(pageFile(away, x), field);
+        await restore();
+        final again = make();
+        await again.load();
+        await again.recoverNowForTest();
+        expect(pageFile(extra, x).readAsStringSync(), text);
+        expect(recFiles().where((f) => f.endsWith('.entry')), hasLength(1));
+        expect(again.recoveryProblems, isNotEmpty);
+      });
+    }
+
+    test('a handle another program holds on it changes nothing (POSIX)', () async {
+      final nb = make();
+      await nb.load();
+      final x = await nb.createPage(folderPath: extra.path);
+      await nb.flush();
+      final file = pageFile(extra, x);
+      final text = addPageField(file, '"nodes":[$only]');
+      final held = file.openSync(mode: FileMode.append);
+      addTearDown(held.closeSync);
+      nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+      await nb.flush();
+      expect(file.readAsStringSync(), text);
+    }, skip: Platform.isWindows ? 'a held file can not be replaced on Windows' : false);
   });
 }

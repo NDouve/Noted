@@ -14,6 +14,7 @@ import 'support/busy_retry.dart';
 import 'support/spy_modules.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
+import 'support/raw_fields.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -434,6 +435,47 @@ void main() {
       expect(r.outcome, RemoteMergeOutcome.merged, reason: '$r');
       expect(r.identity, await ContentIdentity.ofFile(pathOf(id)));
       expect(r.wrote, isFalse, reason: 'the file did not change');
+    });
+  });
+
+  // Discovery 2026-12-22, RV-1.
+  group('a merge that would drop a recorded version is refused', () {
+    BoxRecord changed(BoxRecord b, String text) {
+      final codec = modules.codecs.codecFor('noted.note')!;
+      return commitBox(b, codec, codec.decode(doc(text), 1));
+    }
+
+    test('a closed page: no write, no event', () async {
+      await start();
+      final (id, box, base) = await closedPage();
+      await other.save((await other.load(id)).replaceNode(changed(box, 'mine')));
+      await nb.checkFile(pathOf(id));
+      await pump();
+      events.clear();
+      final before = textOf(id);
+      final remote = base.replaceNode(withRawRecords(box, '[$newerRecord]'));
+      final r = await nb.mergeRemote(pathOf(id), bytes(base), bytes(remote));
+      expect(r.outcome, RemoteMergeOutcome.refused, reason: '$r');
+      await expectUntouched(id, before);
+    });
+
+    test('the open page: the editor and the file are unchanged', () async {
+      await start();
+      final id = nb.currentId!;
+      final c = nb.current!;
+      final box = noteBox('base');
+      c.insertBox(box);
+      await nb.flush();
+      final base = onDisk(id);
+      c.commit(box.id, modules.codecs.codecFor('noted.note')!.decode(doc('mine'), 1));
+      await nb.flush();
+      final before = textOf(id);
+      final screen = c.page;
+      final remote = base.replaceNode(withRawRecords(base.node(box.id)! as BoxRecord, '[$newerRecord]'));
+      final r = await nb.mergeRemote(pathOf(id), bytes(base), bytes(remote));
+      expect(r.outcome, RemoteMergeOutcome.refused, reason: '$r');
+      expect(identical(c.page, screen), isTrue);
+      expect(textOf(id), before);
     });
   });
 

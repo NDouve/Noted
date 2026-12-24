@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core.dart' show CodecRegistry, mergePage;
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
@@ -175,6 +176,73 @@ void main() {
     expect(out.text, startsWith('The code or alias is not valid'));
   });
 
+  // Puts the raw `conflicts` [field] on box aiA.
+  void setRecords(String field) {
+    final page = readPage(File(path()).readAsStringSync());
+    final box = page.node('aiA')! as BoxRecord;
+    final fields = box.fields.set('noted', box.noted.set('conflicts', RawJson.trusted(field)).toRaw());
+    File(path()).writeAsStringSync(writePage(page.replaceNode(BoxRecord.tryRead(fields, fields.toRaw())!)));
+  }
+
+  String versionOf(String id) => (readPage(File(path()).readAsStringSync()).node(id)! as BoxRecord).withoutConflicts().toRaw().text;
+
+  // Discovery 2026-12-22, R-4: a recorded version with a field twice may revoke
+  // the code; this build can't tell.
+  test('a recorded version with a field twice: a code in the record neither reads nor writes', () async {
+    setSettings(settingsWith());
+    writeRows([approvedRow()]);
+    setRecords('[{"node":${versionOf('aiA')},"at":1,"at":1}]');
+    final before = File(path()).readAsStringSync();
+    final read = await toolbox().readBox('aiA', code: token(_id));
+    expect(read.isError, isTrue);
+    expect(read.text, startsWith('The code or alias is not valid'));
+    final out = await write();
+    expect(out.isError, isTrue);
+    expect(out.text, startsWith('The code or alias is not valid'));
+    expect(File(path()).readAsStringSync(), before);
+  });
+
+  // Verification 2026-12-23, R-1: both sides changed the box, so the merge
+  // records the incoming version, with the entry it carries, one level deeper.
+  for (final refused in [true, false]) {
+    test('a three-way merge that records a version ${refused ? 'with a field twice in its own record: the code neither reads nor writes' : 'with a newer record: the code reads as before'}', () async {
+      setSettings(settingsWith());
+      writeRows([approvedRow()]);
+      final base = readPage(File(path()).readAsStringSync());
+      NotedPage changed(NotedPage p, String rev) {
+        final b = p.node('aiA')! as BoxRecord;
+        return p.replaceNode(b.withContent(data: RawJson.encode({...dataOf(b), 'side': rev}), dataVersion: b.dataVersion, snapshotText: b.snapshotText, newRev: rev));
+      }
+
+      setRecords(refused ? '[{"node":${versionOf('aiA')},"at":1,"at":1}]' : '[{"at":5,"variant":{"text":"only here"}}]');
+      final theirs = changed(readPage(File(path()).readAsStringSync()), 'r-theirs');
+      final merged = mergePage(base, changed(base, 'r-mine'), theirs, CodecRegistry(), theirsTime: 5).page;
+      expect((merged.node('aiA')! as BoxRecord).conflicts.single.node, theirs.node('aiA')!.toRaw());
+      File(path()).writeAsStringSync(writePage(merged));
+      final before = File(path()).readAsStringSync();
+      final read = await toolbox().readBox('aiA', code: token(_id));
+      expect(read.isError, refused, reason: read.text);
+      if (!refused) return;
+      expect(read.text, startsWith('The code or alias is not valid'));
+      final out = await write();
+      expect(out.isError, isTrue);
+      expect(out.text, startsWith('The code or alias is not valid'));
+      expect(File(path()).readAsStringSync(), before);
+    });
+  }
+
+  test('a recorded version of a newer format: a code in the record reads as before, and its write is refused (area 2 R-6)', () async {
+    setSettings(settingsWith());
+    writeRows([approvedRow()]);
+    setRecords('[{"at":5,"variant":{"text":"only here"}}]');
+    final before = File(path()).readAsStringSync();
+    expect((await toolbox().readBox('aiA', code: token(_id))).isError, isFalse);
+    final out = await write();
+    expect(out.isError, isTrue);
+    expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.conflict, unreadableVersionText)).text);
+    expect(File(path()).readAsStringSync(), before);
+  });
+
   test('a code whose record names another page or box is a copy and grants nothing', () async {
     setSettings(settingsWith(codes: [_code(_id, page: Ids.public)]));
     writeRows([approvedRow()]);
@@ -263,6 +331,19 @@ void main() {
       expect(File(path()).readAsStringSync(), before);
     });
 
+    test('a recorded version with a field twice refuses it, listed in the record or not', () async {
+      for (final codes in [null, <Map<String, Object?>>[]]) {
+        setSettings(settingsWith(codes: codes, permission: 'full'));
+        setRecords('[{"node":${versionOf('aiA')},"at":1,"at":1}]');
+        writeLegacy();
+        final before = File(path()).readAsStringSync();
+        final out = await replace();
+        expect(out.isError, isTrue);
+        expect(out.text, startsWith('The code or alias is not valid'));
+        expect(File(path()).readAsStringSync(), before);
+      }
+    });
+
     test('closed writes turned off in the record refuse it', () async {
       setSettings(settingsWith(closed: false, permission: 'full'));
       writeLegacy();
@@ -328,6 +409,20 @@ void main() {
       expect((await toolbox().readBox('aiA', code: token(_id))).isError, isTrue, reason: 'naming the page');
       store(page: null);
       expect((await toolbox().readBox('aiA', code: token(_id))).isError, isTrue, reason: 'naming no page');
+    });
+
+    test('a recorded version with a field twice refuses the read, whether the code names the page or not', () async {
+      setSettings({
+        'v': 1,
+        'access': {'codes': <Object?>[]},
+      });
+      setRecords('[{"node":${versionOf('aiA')},"at":1,"at":1}]');
+      for (final page in [Ids.aiOpen, null]) {
+        store(page: page);
+        final out = await toolbox().readBox('aiA', code: token(_id));
+        expect(out.isError, isTrue, reason: 'naming $page');
+        expect(out.text, startsWith('The code or alias is not valid'));
+      }
     });
 
     test('a sealed box keeps its tombstones: the revoked code still can\'t read it (task 6, R-2)', () async {

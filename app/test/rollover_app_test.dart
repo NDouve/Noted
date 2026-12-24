@@ -13,6 +13,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/raw_fields.dart';
 
 // rollover_box in the running app (task 8): one steward job copies a box's
 // entries to a sealed archive box, verifies it from the archive file and
@@ -407,6 +408,134 @@ void main() {
       expect(found, isTrue, reason: 'every removed entry is in a file on disk');
       expect(strays(p2), isNotEmpty, reason: 'the old bytes are kept');
     });
+
+    // Discovery 2, R-1: the page a steward job published is read back for the
+    // session that shows it; a text that isn't that page's is not taken as known.
+    for (final malformed in [false, true]) {
+      test('discovery 2 R-1: ${malformed ? 'a file that is no page' : 'another page\'s file'} at the open page\'s place after the clear: the user\'s edit does not overwrite it', () async {
+        final id = await makeBox(p1, ['one', 'two', 'three']);
+        await nb.flush();
+        final other = malformed ? '{' : fileOf(p2).readAsStringSync();
+        nb.asideFinalReadHookForTest = (path) async {
+          if (!path.contains(p1)) return;
+          nb.asideFinalReadHookForTest = null;
+          fileOf(p1).writeAsStringSync(other);
+        };
+        final r = await tool('rollover_box', args(p1, id, p2));
+        expect(nb.asideFinalReadHookForTest, isNull, reason: 'the clear was published');
+        expect((r as AiLinkError).message, aiPublicationUnsureText);
+        final c = nb.current!;
+        expect(c.page.id, p1);
+        final codec = nb.modules.codecs.codecFor((c.page.node(id)! as BoxRecord).typeId)!;
+        final d = ((c.page.node(id)! as BoxRecord).data!.decode()! as Map).cast<String, Object?>();
+        final doc = Map<String, Object?>.from(d['document']! as Map);
+        doc['children'] = [
+          ...(doc['children']! as List),
+          {
+            'type': 'paragraph',
+            'data': {
+              'delta': [
+                {'insert': 'typed'},
+              ],
+            },
+          },
+        ];
+        expect(c.replaceBoxData({id: codec.decode({...d, 'document': doc}, 1)}), 1);
+        await nb.flush();
+        await Future<void>.delayed(Duration.zero);
+        expect(fileOf(p1).readAsStringSync() == other, isTrue, reason: 'the other file is unchanged');
+        expect(writePage(nb.current!.page).contains('typed'), isTrue, reason: 'the edit is kept');
+      });
+    }
+    test('R-2: the archive put back while the live publication is read for the drop: the set-aside is kept', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      final archiveBefore = fileOf(p1).readAsStringSync();
+      String same(String path) => File(path).absolute.path.replaceAll('\\', '/').toLowerCase();
+      final live = same(fileOf(p2).path);
+      var restored = false;
+      addTearDown(() => storedReadObserver = null);
+      nb.asideFinalReadHookForTest = (path) async {
+        if (!path.contains(p2)) return;
+        nb.asideFinalReadHookForTest = null;
+        // The next read of the live page is the publication's.
+        storedReadObserver = (path) {
+          if (same(path) != live) return;
+          storedReadObserver = null;
+          fileOf(p1).writeAsStringSync(archiveBefore);
+          restored = true;
+        };
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(restored, isTrue, reason: 'the archive was put back during the publication read');
+      expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '$r');
+      await nb.flush();
+      var found = fileOf(p2).readAsStringSync().contains('"three"');
+      for (final s in strays(p2)) {
+        found = found || File(s).readAsStringSync().contains('"three"');
+      }
+      expect(found, isTrue, reason: 'every removed entry is in a file on disk');
+      expect(strays(p2), isNotEmpty, reason: 'the old bytes are kept');
+    });
+
+    // Verification R-1 (V-1): the older archive renamed over its path while
+    // the drop's own archive read is under way (on POSIX the open handle still
+    // gives the copy): the read's identity bracket sees the replace.
+    test('V-1: the archive replaced during the drop\'s archive read itself: the set-aside is kept', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      final archiveBefore = fileOf(p1).readAsStringSync();
+      var replaced = false;
+      addTearDown(() => archiveReadHookForTest = null);
+      nb.asideFinalReadHookForTest = (path) async {
+        if (!path.contains(p2)) return;
+        nb.asideFinalReadHookForTest = null;
+        // The next archive read is stillRedundant's, inside the drop.
+        archiveReadHookForTest = (path) {
+          archiveReadHookForTest = null;
+          final older = File('${fileOf(p1).path}.older')..writeAsStringSync(archiveBefore);
+          older.renameSync(fileOf(p1).path);
+          replaced = true;
+        };
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(replaced, isTrue, reason: 'the archive was replaced during its read');
+      expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '$r');
+      await nb.flush();
+      var found = fileOf(p2).readAsStringSync().contains('"three"') || fileOf(p1).readAsStringSync().contains('"three"');
+      for (final s in strays(p2)) {
+        found = found || File(s).readAsStringSync().contains('"three"');
+      }
+      expect(found, isTrue, reason: 'every removed entry is in a file on disk');
+      expect(strays(p2), isNotEmpty, reason: 'the old bytes are kept');
+    });
+
+    // Verification 2, R-1 (VR-1): the identity brackets the validation too.
+    test('VR-1: the archive replaced while its bytes are validated, after the read: the set-aside is kept', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      final archiveBefore = fileOf(p1).readAsStringSync();
+      var replaced = false;
+      addTearDown(() => archiveValidatedHookForTest = null);
+      nb.asideFinalReadHookForTest = (path) async {
+        if (!path.contains(p2)) return;
+        nb.asideFinalReadHookForTest = null;
+        // The next archive check is stillRedundant's, inside the drop.
+        archiveValidatedHookForTest = (path) {
+          archiveValidatedHookForTest = null;
+          final older = File('${fileOf(p1).path}.older')..writeAsStringSync(archiveBefore);
+          older.renameSync(fileOf(p1).path);
+          replaced = true;
+        };
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(replaced, isTrue, reason: 'the archive was replaced during its validation');
+      expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '$r');
+      await nb.flush();
+      var found = fileOf(p2).readAsStringSync().contains('"three"') || fileOf(p1).readAsStringSync().contains('"three"');
+      for (final s in strays(p2)) {
+        found = found || File(s).readAsStringSync().contains('"three"');
+      }
+      expect(found, isTrue, reason: 'every removed entry is in a file on disk');
+      expect(strays(p2), isNotEmpty, reason: 'the old bytes are kept');
+    });
   });
 
   group('crash and resume', () {
@@ -484,19 +613,23 @@ void main() {
       }
     });
 
-    test('the box becomes conflicted between the copy and the clear', () async {
+    for (final unreadable in [false, true]) {
+    test('the box gets ${unreadable ? 'an unreadable recorded version (area 2 R-6)' : 'a conflict'} between the copy and the clear', () async {
       final id = await makeBox(p2, ['one', 'two', 'three']);
       nb.rolloverHookForTest = (step) async {
         if (step != 'verified') return;
         final p = saved(p2);
         final b = p.node(id)! as BoxRecord;
         final other = b.withContent(data: b.data!, dataVersion: 1, snapshotText: 'x', newRev: 'other');
-        fileOf(p2).writeAsStringSync(writePage(p.replaceNode(b.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))));
+        fileOf(p2).writeAsStringSync(
+          writePage(p.replaceNode(unreadable ? withRawRecords(b, '[$newerRecord]') : b.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))),
+        );
       };
       final r = await tool('rollover_box', args(p2, id, p1));
       expect(r.ok, isFalse);
       expect(texts(saved(p2).node(id)! as BoxRecord), ['one', 'two', 'three']);
     });
+    }
   });
 
   group('refusals', () {
@@ -588,16 +721,42 @@ void main() {
       expect(copies(p1), isEmpty);
     });
 
-    test('an archive page with a conflict is refused before the copy', () async {
+    for (final unreadable in [false, true]) {
+    test('an archive page with ${unreadable ? 'an unreadable recorded version (area 2 R-6)' : 'a conflict'} is refused before the copy', () async {
       final id = await makeBox(p2, ['a', 'b']);
       final box = await makeBox(p1, ['x']);
       await nb.flush();
       final p = saved(p1);
       final b = p.node(box)! as BoxRecord;
       final other = b.withContent(data: b.data!, dataVersion: 1, snapshotText: 'y', newRev: 'o');
-      fileOf(p1).writeAsStringSync(writePage(p.replaceNode(b.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))));
-      await refused(args(p2, id, p1), text: 'conflict', unchanged: false);
+      fileOf(p1).writeAsStringSync(
+        writePage(p.replaceNode(unreadable ? withRawRecords(b, '[$newerRecord]') : b.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))),
+      );
+      await refused(
+        args(p2, id, p1),
+        text: unreadable
+            ? "The archive page holds another version that can't be read here, so the box can't be rolled over."
+            : 'The archive page has a conflict to settle first.',
+        unchanged: false,
+      );
       expect(texts(saved(p2).node(id)! as BoxRecord), ['a', 'b']);
+      expect(copies(p1), isEmpty);
+    });
+    }
+
+    test('a box with an unreadable recorded version is not rolled over, moved or offered a rollover setting (area 2 R-6)', () async {
+      final id = await makeBox(p2, ['a', 'b']);
+      final p = saved(p2);
+      fileOf(p2).writeAsStringSync(writePage(p.replaceNode(withRawRecords(p.node(id)! as BoxRecord, '[$newerRecord]'))));
+      await refused(args(p2, id, p1), text: "This box holds another version that can't be read here");
+      final before = fileOf(p2).readAsStringSync();
+      expect((await tool('move_box', {'page_id': p2, 'box_id': id, 'x': 900, 'y': 900})).ok, isFalse);
+      expect((await tool('edit_box', {'page_id': p2, 'box_id': id, 'content': 'x', 'mode': 'append'})).ok, isFalse);
+      await nb.open(p2);
+      expect(nb.rolloverModeOf(id), isNull);
+      expect((await tool('move_box', {'page_id': p2, 'box_id': id, 'x': 900, 'y': 900})).ok, isFalse);
+      await nb.flush();
+      expect(fileOf(p2).readAsStringSync(), before);
     });
   });
 

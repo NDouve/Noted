@@ -146,6 +146,52 @@ void main() {
     expect(work.listSync(), isEmpty, reason: 'the local temp zip is removed by identity');
   });
 
+  test('a landing temp in an assets folder is neither shared nor waited for', () async {
+    final w = await world();
+    final assets = '${w.folder.path}$sep${w.page}.assets$sep';
+    File('$assets.noted-land-${'a' * 64}-0123456789abcdef.landing.tmp').writeAsStringSync('partial');
+    File('${assets}note.txt.landing.tmp').writeAsStringSync('older');
+    File('$assets..noted-land-${'b' * 64}-0123456789abcdef.landing.tmp.icloud').writeAsStringSync('');
+    File('$assets${'c' * 64}.tmp').writeAsStringSync('an attachment');
+    final made = await share(w.nb, w.b).run();
+    final names = zipFiles(made.path).keys;
+    expect(names.where((n) => n.contains('landing.tmp')), isEmpty);
+    expect(names, contains('Work/${w.page}.assets/${'c' * 64}.tmp'));
+  });
+
+  group('a folder named like a landing temp (R-4 of 2026-12-23):', () {
+    test('its files are shared', () async {
+      final w = await world();
+      File('${w.folder.path}$sep${w.page}.assets${sep}old.landing.tmp${sep}x.txt')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('mine');
+      final made = await share(w.nb, w.b).run();
+      expect(zipFiles(made.path).keys, contains('Work/${w.page}.assets/old.landing.tmp/x.txt'));
+    });
+
+    test('one that is not downloaded, or that can not be listed, refuses the share', () async {
+      final w = await world();
+      final folder = Directory('${w.folder.path}$sep${w.page}.assets${sep}old.landing.tmp')..createSync();
+      File('${folder.path}${sep}x.txt').writeAsStringSync('mine');
+      debugListDir = (d) {
+        if (d.endsWith('old.landing.tmp')) throw FileSystemException('denied', d);
+        return Directory(d).listSync(followLinks: false);
+      };
+      await expectLater(
+        share(w.nb, w.b).run(),
+        throwsA(isA<BinderZipException>().having((e) => e.message, 'm', "A folder of this binder can't be read. Nothing was saved.")),
+      );
+      debugListDir = null;
+      debugAppleMode = true;
+      debugMarkDataless(folder.path);
+      await expectLater(
+        share(w.nb, w.b).run(),
+        throwsA(isA<BinderZipException>().having((e) => e.message, 'm', contains('still downloading'))),
+      );
+      expect(work.listSync(), isEmpty);
+    });
+  });
+
   test('the zip equals the binder files, byte for byte', () async {
     final w = await world();
     final made = await share(w.nb, w.b).run();

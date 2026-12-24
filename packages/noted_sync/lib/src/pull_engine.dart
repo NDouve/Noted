@@ -1549,8 +1549,20 @@ class PullEngine {
         return;
       }
       _step('published');
-      if (res.replaced) {
+      // A publication that may have landed reaches an open page now, whether
+      // or not the journal adopts it (discovery R-8).
+      if (res.replaced || res.outcome == ReplaceOutcome.publishedUnconfirmed) {
         _changed(abs);
+      }
+      if (res.outcome == ReplaceOutcome.publishedUnconfirmed) {
+        // Not adopted: the next round compares the file with the remote's and
+        // adopts it then.
+        _issue(rel, '$_name\'s version may have been applied; checking again');
+        for (final kept in [if (res.keptPath != null) res.keptPath!, ...res.alsoKept]) {
+          if (!kept.contains('-recovered-')) continue;
+          _issue(_relOf(kept), 'Kept as a copy of a version replaced meanwhile');
+        }
+      } else if (res.replaced) {
         await _adopt(d, rel, dl.identity, existing: rec);
         _step('journalSaved');
         // A file the final check kept (a version written into the set-aside copy):

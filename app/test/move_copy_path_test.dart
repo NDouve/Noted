@@ -15,6 +15,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
+import 'support/marked_file.dart';
 
 /// A store whose pages in [offline] can't be read, like files not downloaded.
 class _OfflineStore extends PageStore {
@@ -299,4 +300,32 @@ void main() {
       expect(has(pages, a) && has(pages, ca), isTrue);
     },
   );
+
+  // Area-2 2026-12-21, R-5.
+  test('a page with a byte order mark moves with its mark, and Delete the original removes it', () async {
+    final (nb, a, ca) = await setup();
+    addByteOrderMark(File('${pages.path}/$a.canvas'));
+    await nb.checkFile('${pages.path}/$a.canvas');
+    final kept = await copied(nb, a);
+    readMarkedPage(File('${extra.path}/$a.canvas'));
+    expect(text(extra, ca).startsWith('{'), isTrue, reason: 'an unmarked page gets none');
+    expect(await nb.deleteOriginals(kept), contains('deleted'));
+    expect(has(pages, a) || has(pages, ca), isFalse);
+    readMarkedPage(File('${extra.path}/$a.canvas'));
+    expect(nb.unreadable, isEmpty);
+  });
+
+  for (final side in ['original', 'copy']) {
+    test('a moved page with a byte order mark whose $side lost the mark since keeps its original', () async {
+      final (nb, a, _) = await setup();
+      addByteOrderMark(File('${pages.path}/$a.canvas'));
+      await nb.checkFile('${pages.path}/$a.canvas');
+      final kept = await copied(nb, a);
+      final f = File('${side == 'original' ? pages.path : extra.path}/$a.canvas');
+      readMarkedPage(f);
+      f.writeAsBytesSync(f.readAsBytesSync().sublist(3));
+      expect(await failure(nb.deleteOriginals(kept)), isA<NotebookException>());
+      expect(has(pages, a), isTrue);
+    });
+  }
 }

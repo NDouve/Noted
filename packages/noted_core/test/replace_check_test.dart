@@ -170,6 +170,28 @@ void main() {
       expect(names().where((n) => n.endsWith(verifiedSuffix)), hasLength(1), reason: 'not deleted without the check');
     });
 
+    test('R-2: a page replaced and the root released before the aside drop: unconfirmed, the verified aside is kept', () async {
+      registerCoordinator(real, c);
+      File(p('a.canvas')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      final r = await replaceIfUnchanged(
+        tmp,
+        p('a.canvas'),
+        [1, 2, 3],
+        expect: captureCoordinationCheck([p('a.canvas')]),
+        beforeAsideDelete: (_) async {
+          File(p('a.canvas')).writeAsBytesSync([1, 2, 3]);
+          unregisterCoordinator(real);
+        },
+      );
+      // A page publication that no longer holds is unconfirmed (design
+      // t2-uncertain); supersededKept is only a failed exclusive publish.
+      expect(r.outcome, ReplaceOutcome.publishedUnconfirmed);
+      expect(r.keptPath, endsWith(verifiedSuffix), reason: 'no conflict copy is made without the check');
+      expect(File(r.keptPath!).readAsBytesSync(), [1, 2, 3]);
+      expect(File(p('a.canvas')).readAsBytesSync(), [1, 2, 3]);
+    });
+
     test('the root released during the aside\'s final read: the verified aside is not unlinked', () async {
       registerCoordinator(real, c);
       File(p('a.bin')).writeAsBytesSync([1, 2, 3]);

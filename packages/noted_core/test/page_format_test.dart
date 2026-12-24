@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -112,6 +114,111 @@ void main() {
 
   test('accepts a byte order mark', () {
     expect(readPage('${String.fromCharCode(0xFEFF)}$source').id, 'p1');
+  });
+
+  group('duplicate structural fields', () {
+    final refused = throwsA(
+      isA<PageFormatException>().having((e) => e.message, 'message', 'duplicate page field'),
+    );
+    String pageWith({String top = '', String header = '', String node = '', String noted = ''}) =>
+        '{"nodes":[{"id":"b1","type":"text","x":1,"y":2,"width":3,"height":4,"text":"t","color":"1",'
+        '"noted":{"type":"vendor.future","v":7,"rev":"r1","baseRev":"r0","data":{"a":1,"a":2},"device":"PC",'
+        '"at":5,"fixedHeight":true,"conflicts":[],"landed":{"at":1},"layout":{},"label":"DIGEST","seal":{},'
+        '"encrypted":false,"cipher":"","later":1$noted}$node}],'
+        '"noted":{"format":1,"pageId":"p1","parentId":null,"title":"T","order":0,"extra":1$header},"other":1$top}';
+
+    test('a second "nodes", literal or escaped, is refused: it may hold the only copy of a box', () {
+      expect(readPage(pageWith()).nodes, hasLength(1));
+      const only = '[{"id":"b2","type":"text","x":0,"y":0,"width":1,"height":1,"noted":{"type":"vendor.other","v":1}}]';
+      expect(() => readPage(pageWith(top: ',"nodes":$only')), refused);
+      expect(() => readPage(pageWith(top: r',"no\u0064es":' '$only')), refused);
+    });
+
+    test('a second header is refused, a newer one too, and every header that reads is given', () {
+      const second = '{"format":2,"pageId":"p1","parentId":"up","ai":"guarded","boxTypes":{"noted.note":false}}';
+      final Object error;
+      try {
+        readPage(pageWith(top: ',"noted":$second'));
+        fail('the page was read');
+      } on PageFormatException catch (e) {
+        error = e;
+      }
+      expect(error, isA<DuplicatePageFieldException>());
+      final headers = (error as DuplicatePageFieldException).headers;
+      expect([for (final h in headers) h.parentId], [null, 'up']);
+      expect(headers.last.boxTypeChoice('noted.note'), isFalse);
+      expect(() => readPage(pageWith(top: r',"\u006eoted":' '$second')), refused);
+    });
+
+    test('a field twice in one header gives a reading with each value', () {
+      try {
+        readPage(pageWith(header: ',"parentId":"up","ai":"open","ai":"guarded"'));
+        fail('the page was read');
+      } on DuplicatePageFieldException catch (e) {
+        expect({for (final h in e.headers) h.parentId}, {null, 'up'});
+        expect({for (final h in e.headers) h.aiAccess}, {AiAccess.open, AiAccess.guarded});
+      }
+    });
+
+    test('every name at the top level and in the header is structural', () {
+      for (final k in ['nodes', 'noted', 'other']) {
+        expect(() => readPage(pageWith(top: ',"$k":[]')), refused, reason: k);
+      }
+      for (final k in ['format', 'pageId', 'parentId', 'title', 'order', 'extra']) {
+        expect(() => readPage(pageWith(header: ',"$k":1')), refused, reason: k);
+      }
+      expect(() => readPage(pageWith(header: r',"title":"a","t\u0069tle":"b"')), refused);
+    });
+
+    test('every structural name of a node and of its box header', () {
+      for (final k in ['id', 'type', 'x', 'y', 'width', 'height', 'text', 'noted', 'color']) {
+        expect(() => readPage(pageWith(node: ',"$k":1')), refused, reason: k);
+      }
+      for (final k in [
+        'type', 'v', 'rev', 'baseRev', 'data', 'device', 'at', 'fixedHeight', 'conflicts', 'landed', //
+        'layout', 'label', 'seal', 'encrypted', 'cipher',
+      ]) {
+        expect(() => readPage(pageWith(noted: ',"$k":1')), refused, reason: k);
+      }
+      expect(() => readPage(pageWith(noted: r',"\u0072ev":"r2"')), refused);
+    });
+
+    test('a malformed or foreign node with one is refused, never kept as foreign', () {
+      const head = '"noted":{"format":1,"pageId":"p1"}}';
+      // No size, so not a box; its header could hide a seal or a cipher.
+      expect(() => readPage('{"nodes":[{"id":"b1","noted":{"type":"a.b","v":1,"cipher":"x","cipher":"y"}}],$head'), refused);
+      expect(() => readPage('{"nodes":[{"id":"f1","type":"file","file":"a.png","id":"f2"}],$head'), refused);
+      expect(() => readPage('{"nodes":[{"id":"b1","noted":1,"noted":{"type":"a.b","v":1}}],$head'), refused);
+    });
+
+    test('names Noted gives no meaning, and box data, may repeat and are kept as written', () {
+      final text = pageWith(node: ',"file":"a","file":"b"', noted: ',"later":2');
+      final page = readPage(text);
+      expect(writePage(page), contains('"data":{"a":1,"a":2}'));
+      expect(writePage(page), contains('"file":"a","file":"b"'));
+      expect(writePage(readPage(writePage(page))), writePage(page));
+    });
+  });
+
+  test('decodePageBytes keeps one byte order mark, so the text encodes back to the bytes', () {
+    final marked = [0xEF, 0xBB, 0xBF, ...utf8.encode(source)];
+    final text = decodePageBytes(marked);
+    expect(text, '\uFEFF$source');
+    expect(utf8.encode(text), marked);
+    expect(readPage(text).id, 'p1');
+    expect(decodePageBytes(utf8.encode(source)), source);
+    expect(decodePageBytes(const []), '');
+    // Two marks are not a page; nothing is dropped to make it one.
+    expect(() => readPage(decodePageBytes([0xEF, 0xBB, 0xBF, ...marked])), throwsA(isA<PageFormatException>()));
+    expect(() => decodePageBytes(const [0xEF, 0xBB, 0xBF, 0xFF]), throwsFormatException);
+  });
+
+  test('pageFileText keeps the mark of the text it replaces, once; a new page has none', () {
+    final page = readPage('\uFEFF$source');
+    expect(writePage(page), startsWith('{'));
+    expect(pageFileText(page, '\uFEFF$source'), '\uFEFF${writePage(page)}');
+    expect(pageFileText(page, source), writePage(page));
+    expect(pageFileText(page, null), writePage(page));
   });
 
   test('fixedHeight round-trips and leaves module data verbatim', () {

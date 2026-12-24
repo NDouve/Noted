@@ -378,10 +378,12 @@ void main() {
     File(pagePath(Ids.binderPriv)).writeAsStringSync(
       writePage(p2.replaceNode(conflicted.withConflicts([BoxConflict.other(node: conflicted.toRaw(), at: 1)]))),
     );
+    putFlow('fnew', d);
+    recordNewerVersion(pagePath(Ids.binderPriv), 'fnew');
     const ops = [
       {'op': 'addItem', 'parent': 'p1', 'title': 'X'},
     ];
-    for (final id in ['fv2', 'fenc', 'fcon']) {
+    for (final id in ['fv2', 'fenc', 'fcon', 'fnew']) {
       final before = text(Ids.binderPriv);
       final out = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': id, 'ops': ops});
       expect(out.isError, isTrue, reason: id);

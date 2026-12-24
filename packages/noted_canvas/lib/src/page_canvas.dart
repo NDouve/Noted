@@ -2132,6 +2132,9 @@ class PageCanvasState extends State<PageCanvas>
       return KeyEventResult.ignored;
     }
     if (command == null) return KeyEventResult.ignored;
+    // In Focus view a key never removes the box shown: Delete there is meant for
+    // something in the box. The menus and the toolbar still delete it.
+    if (_focusOn && command.id == CanvasCommands.delete) return KeyEventResult.handled;
     command.run();
     return KeyEventResult.handled;
   }

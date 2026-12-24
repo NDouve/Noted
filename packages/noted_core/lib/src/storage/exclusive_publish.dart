@@ -5,9 +5,11 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'coordination.dart';
-import 'dataless.dart' show hasStub;
+import 'dataless.dart' show debugDatalessAbi, hasStub, isDataless, lstatBytes, lstatKnown, sfDataless;
+import 'drop_verified.dart' show noStampsHere;
 
 /// Moves the finished file [tmp] to [target] only if nothing is at [target]
 /// at the moment of publishing. There is no check-then-rename window: the
@@ -140,8 +142,8 @@ Future<ExclusivePublish> publishExclusiveIf(
 /// something is at the target, and throws a [FileSystemException] otherwise.
 /// With none registered, Android uses its own `link` as every POSIX system
 /// does: it fails safe (throws) and never replaces. Not exported by the
-/// package's libraries.
-bool Function(String from, String to, void Function()? beforeOsCall)?
+/// package's libraries. `retainLink` is that of [publishExclusiveUncoordinated].
+bool Function(String from, String to, void Function()? beforeOsCall, {bool retainLink})?
 nonLinkPublisher;
 
 /// A test seam: makes every `link` call of the publish fail with this errno
@@ -160,16 +162,22 @@ bool? debugPublishAsAndroid;
 /// [publishExclusive] without the coordination hook, for the primitives that
 /// are already inside their one coordinated call. Not exported by the
 /// package's libraries.
+///
+/// With [retainLink], a publish by `link` leaves [tmp] in place as a second
+/// hard link instead of unlinking it unchecked; the caller drops it with a
+/// checked delete. A publish by move or rename still consumes [tmp].
 Future<bool> publishExclusiveUncoordinated(
   File tmp,
   String target, {
   void Function()? beforeOsCall,
-}) async => _publishExclusiveSync(tmp, target, beforeOsCall: beforeOsCall);
+  bool retainLink = false,
+}) async => _publishExclusiveSync(tmp, target, beforeOsCall: beforeOsCall, retainLink: retainLink);
 
 bool _publishExclusiveSync(
   File tmp,
   String target, {
   void Function()? beforeOsCall,
+  bool retainLink = false,
 }) {
   final from = tmp.path;
   // A stubbed name (`.<name>.icloud`) is taken: nothing is published over a
@@ -182,8 +190,8 @@ bool _publishExclusiveSync(
     if (debugPublishAsAndroid ?? Platform.isAndroid) {
       final publisher = nonLinkPublisher;
       ok = publisher != null
-          ? publisher(from, target, beforeOsCall)
-          : _linkPosix(from, target, beforeOsCall);
+          ? publisher(from, target, beforeOsCall, retainLink: retainLink)
+          : _linkPosix(from, target, beforeOsCall, retainLink);
     } else if (Platform.isWindows) {
       checkWindowsName(target);
       final moved = _moveWindows(windowsPath(from), windowsPath(target), beforeOsCall);
@@ -193,7 +201,7 @@ bool _publishExclusiveSync(
         Platform.isMacOS ||
         Platform.isIOS ||
         Platform.isAndroid) {
-      ok = _linkPosix(from, target, beforeOsCall);
+      ok = _linkPosix(from, target, beforeOsCall, retainLink);
     } else {
       throw FileSystemException(
         'Exclusive publish is not supported here',
@@ -264,6 +272,124 @@ Pointer<Uint16> _wide(_AllocD alloc, String s) {
   return p;
 }
 
+// --- Publication identity ----------------------------------------------------
+
+typedef _CreateFileC = IntPtr Function(Pointer<Uint16>, Uint32, Uint32, Pointer<Void>, Uint32, Uint32, IntPtr);
+typedef _CreateFileD = int Function(Pointer<Uint16>, int, int, Pointer<Void>, int, int, int);
+typedef _GetInfoC = Int32 Function(IntPtr, Int32, Pointer<Void>, Uint32);
+typedef _GetInfoD = int Function(int, int, Pointer<Void>, int);
+typedef _CloseC = Int32 Function(IntPtr);
+typedef _CloseD = int Function(int);
+
+/// The identity of the published file at [path] for `dropVerified`'s brackets
+/// (discovery R-1): volume, file id, size and modification time, compared as a
+/// record. [noStampsHere] when it is a regular, downloaded file reached without
+/// a link, and the file system says it has no file ids ([fileIdUnsupported]) or
+/// the ABI's `struct stat` is unknown. Null for anything else (doubt), which
+/// keeps the aside. Metadata only: the handle on Windows asks for attributes
+/// and nothing else, and no data is read or written.
+Object? publicationStamp(String path) {
+  try {
+    if (hasStub(path)) return null;
+    // An ABI set by a test stands in only when it is one with no stamps.
+    final abi = debugDatalessAbi ?? Abi.current();
+    if (!lstatKnown(abi) && !_windowsAbi(abi)) {
+      final plain = FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.file;
+      return plain && !isDataless(path) ? noStampsHere : null;
+    }
+    if (Platform.isWindows) return _stampWindows(path);
+    return _stampPosix(path);
+  } on Object {
+    return null;
+  }
+}
+
+bool _windowsAbi(Abi abi) => abi == Abi.windowsX64 || abi == Abi.windowsArm64 || abi == Abi.windowsIA32;
+
+/// A test seam: makes the file id query of [publicationStamp] fail with this
+/// Windows error, on any platform, once the file was found plain and
+/// downloaded. Null in production. Not exported by the package's libraries.
+int? debugFileIdError;
+
+/// Whether [error], from a file id query whose other metadata calls on the same
+/// handle worked, says the file system has no file ids: invalid function (1),
+/// not supported (50), invalid parameter (87, the answer of FAT and exFAT,
+/// *unverified*) and invalid level (124). Any other error (access denied, a
+/// lock, a lost network) may pass, so it is doubt.
+bool fileIdUnsupported(int error) => error == 1 || error == 50 || error == 87 || error == 124;
+
+Object? _stampWindows(String path) {
+  final k32 = DynamicLibrary.open('kernel32.dll');
+  final createFile = k32.lookupFunction<_CreateFileC, _CreateFileD>('CreateFileW');
+  // Leaf calls, so GetLastError is the file id query's own.
+  final getInfo = k32.lookupFunction<_GetInfoC, _GetInfoD>('GetFileInformationByHandleEx', isLeaf: true);
+  final lastError = k32.lookupFunction<_LastErrorC, _LastErrorD>('GetLastError', isLeaf: true);
+  final close = k32.lookupFunction<_CloseC, _CloseD>('CloseHandle');
+  final alloc = k32.lookupFunction<_AllocC, _AllocD>('LocalAlloc');
+  final free = k32.lookupFunction<_FreeC, _FreeD>('LocalFree');
+  final name = _wide(alloc, windowsPath(path));
+  // FILE_BASIC_INFO (40), FILE_STANDARD_INFO (24), FILE_ID_INFO (24) and
+  // FILE_ATTRIBUTE_TAG_INFO (8).
+  final buf = alloc(0x40 /* LPTR: zeroed */, 96).cast<Uint8>();
+  try {
+    if (buf.address == 0) return null;
+    // FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING,
+    // FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS.
+    final h = createFile(name, 0x80, 0x7, nullptr, 3, 0x00200000 | 0x02000000, 0);
+    if (h == -1) return null;
+    try {
+      if (getInfo(h, 0, buf.cast(), 40) == 0 ||
+          getInfo(h, 1, (buf + 40).cast(), 24) == 0) {
+        return null;
+      }
+      final d = ByteData.sublistView(buf.asTypedList(96));
+      final attrs = d.getUint32(32, Endian.little);
+      // A folder, offline or recall-on-access data: not a publication that
+      // can be confirmed.
+      if (attrs & (0x10 | 0x1000 | 0x40000 | 0x400000) != 0) return null;
+      // A reparse point is a link unless its tag says otherwise (a Cloud Files
+      // file is one too); a failed tag read counts as a link.
+      if (attrs & 0x400 != 0) {
+        if (getInfo(h, 9, (buf + 88).cast(), 8) == 0) return null;
+        final tag = d.getUint32(92, Endian.little);
+        if (tag == 0xA000000C || tag == 0xA0000003) return null;
+      }
+      // Last, once the file is known to be plain and downloaded.
+      final idError = debugFileIdError ?? (getInfo(h, 18, (buf + 64).cast(), 24) == 0 ? lastError() : null);
+      if (idError != null) return fileIdUnsupported(idError) ? noStampsHere : null;
+      final id = [for (var i = 0; i < 16; i++) d.getUint8(72 + i)].join(',');
+      return (d.getInt64(64, Endian.little), id, d.getInt64(48, Endian.little), d.getInt64(16, Endian.little));
+    } finally {
+      close(h);
+    }
+  } finally {
+    free(name.cast());
+    if (buf.address != 0) free(buf.cast());
+  }
+}
+
+Object? _stampPosix(String path) {
+  final abi = Abi.current();
+  final apple = abi == Abi.macosX64 || abi == Abi.macosArm64 || abi == Abi.iosArm64 || abi == Abi.iosX64;
+  final bytes = lstatBytes(path);
+  if (bytes == null) return null;
+  final d = ByteData.sublistView(bytes);
+  if (apple) {
+    // dev (32 bits) at 0, mode (16 bits) at 4, ino at 8, mtime at 48, size at
+    // 96, flags at 116.
+    if (d.getUint16(4, Endian.little) & 0xF000 != 0x8000) return null;
+    if (d.getUint32(116, Endian.little) & sfDataless != 0) return null;
+    if (debugFileIdError case final e?) return fileIdUnsupported(e) ? noStampsHere : null;
+    return (d.getInt32(0, Endian.little), d.getUint64(8, Endian.little), d.getInt64(96, Endian.little), d.getInt64(48, Endian.little), d.getInt64(56, Endian.little));
+  }
+  // Linux and Android: dev at 0, ino at 8, mode at 24 (x86-64) or 16, size at
+  // 48, mtime at 88.
+  final mode = d.getUint32(abi == Abi.linuxX64 || abi == Abi.androidX64 ? 24 : 16, Endian.little);
+  if (mode & 0xF000 != 0x8000) return null;
+  if (debugFileIdError case final e?) return fileIdUnsupported(e) ? noStampsHere : null;
+  return (d.getInt64(0, Endian.little), d.getUint64(8, Endian.little), d.getInt64(48, Endian.little), d.getInt64(88, Endian.little), d.getInt64(96, Endian.little));
+}
+
 // --- POSIX -----------------------------------------------------------------
 
 typedef _Link2C = Int32 Function(Pointer<Uint8>, Pointer<Uint8>);
@@ -275,7 +401,7 @@ typedef _MallocD = Pointer<Void> Function(int);
 typedef _FreeVC = Void Function(Pointer<Void>);
 typedef _FreeVD = void Function(Pointer<Void>);
 
-bool _linkPosix(String from, String to, void Function()? hook) {
+bool _linkPosix(String from, String to, void Function()? hook, bool retainLink) {
   if (debugLinkErrno != null) {
     hook?.call();
     debugLinkCalls++;
@@ -295,7 +421,7 @@ bool _linkPosix(String from, String to, void Function()? hook) {
     // The target now exists with the full content; drop the temp name. If
     // this fails twice the page is still safely published, so don't report an
     // error; the temp name stays as a second link (see [publishExclusive]).
-    if (unlink(a) != 0) unlink(a);
+    if (!retainLink && unlink(a) != 0) unlink(a);
     return true;
   } finally {
     free(a.cast());
