@@ -1942,6 +1942,10 @@ extension NotebookSteward on Notebook {
         "A page of this binder can't be read now; try again.",
       );
     }
+    // The target is judged only in the file the append writes to: another file
+    // with its page id (a conflict copy, a copied folder) says nothing of it. The
+    // marker is looked for in every file.
+    final targetFile = Notebook._key(_storeOf(binderPath).pathFor(target.page));
     var marked = false;
     var targetThere = false;
     var targetUnreadable = false;
@@ -1954,7 +1958,7 @@ extension NotebookSteward on Notebook {
       final allowed = _stewardTypeAllowedOn(f.page!, 'noted.note');
       for (final n in f.page!.nodes) {
         if (n is! BoxRecord) continue;
-        final isTarget = f.page!.id == target.page && n.id == target.box;
+        final isTarget = f.page!.id == target.page && n.id == target.box && Notebook._key(f.path) == targetFile;
         if (isEncryptedBox(n)) {
           if (isTarget) targetEncrypted = true;
           continue;

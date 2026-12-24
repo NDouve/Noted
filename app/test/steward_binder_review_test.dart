@@ -385,7 +385,120 @@ void main() {
         }
       });
     }
+
+    // The target page's file is one, copies of it with the same page id others:
+    // only the one File writes to says whether the target reads.
+    Future<({StewardEntry entry, BoxRecord healthy, BoxRecord target, String away, File copy})> withTarget() async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'add_inbox_entry', {'text': 'Entry', 'type': 'finding'})).ok, isTrue);
+      final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single;
+      final healthy = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(healthy);
+      final away = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      final target = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 300, 40));
+      writeInto(away, [target]);
+      await nb.reopenForTest(binderPath);
+      return (entry: entry, healthy: healthy, target: target, away: away, copy: File('$binderPath/Copy of a page.canvas'));
+    }
+
+    String changed(String text, void Function(Map<String, dynamic> top) change) {
+      final top = jsonDecode(text) as Map<String, dynamic>;
+      change(top);
+      return jsonEncode(top);
+    }
+
+    Future<StewardEntry> entryNow(String id) async => (await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(id)!;
+
+    // Records the marker and stops.
+    Future<void> choose(String entry, String page, String box) async {
+      NotebookSteward.fileStepHookForTest = (step) async => throw StateError(step);
+      addTearDown(() => NotebookSteward.fileStepHookForTest = null);
+      await expectLater(nb.fileStewardEntry(binderPath, entry, page: page, box: box), throwsStateError);
+      NotebookSteward.fileStepHookForTest = null;
+    }
+
+    for (final (what, change) in <(String, void Function(Map<String, dynamic> top, String box))>[
+      ('holds the box at a newer version', (top, box) => (nodeOf(top, box)['noted'] as Map)['v'] = 99),
+      ('disallows notes', (top, box) => (top['noted'] as Map)['boxTypes'] = {'noted.note': false}),
+      ('holds the box encrypted', (top, box) => (nodeOf(top, box)['noted'] as Map)['encrypted'] = true),
+      ('holds the box damaged', (top, box) => (nodeOf(top, box)['noted'] as Map)['data'] = {'document': <Object?>[]}),
+    ]) {
+      test('a copy of the target\'s page that $what: the entry is filed once, in the target', () async {
+        final t = await withTarget();
+        final copied = changed(pageFile(t.away).readAsStringSync(), (top) => change(top, t.target.id));
+        t.copy.writeAsStringSync(copied);
+
+        await nb.fileStewardEntry(binderPath, t.entry.id, page: t.away, box: t.target.id);
+
+        expect((await entryNow(t.entry.id)).filed, (page: t.away, box: t.target.id));
+        expect(stewardEntryAttribute.allMatches(pageFile(t.away).readAsStringSync()), hasLength(1));
+        expect(t.copy.readAsStringSync(), copied);
+      });
+    }
+
+    test('a readable copy of the page of a target that can\'t be read now: the target stays chosen, nothing is written', () async {
+      final t = await withTarget();
+      await choose(t.entry.id, t.away, t.target.id);
+      final readable = pageFile(t.away).readAsStringSync();
+      final held99 = changed(readable, (top) => (nodeOf(top, t.target.id)['noted'] as Map)['v'] = 99);
+      pageFile(t.away).writeAsStringSync(held99);
+      t.copy.writeAsStringSync(readable);
+
+      await expectLater(
+        nb.fileStewardEntry(binderPath, t.entry.id),
+        throwsA(isA<NotebookException>().having((x) => x.message, 'message', held)),
+      );
+
+      expect((await entryNow(t.entry.id)).filing, (page: t.away, box: t.target.id));
+      expect(pageFile(t.away).readAsStringSync(), held99);
+      expect(t.copy.readAsStringSync(), readable);
+    });
+
+    test('only a copy of the target\'s page is left: the user picks again, and the entry is filed there', () async {
+      final t = await withTarget();
+      await choose(t.entry.id, t.away, t.target.id);
+      final text = pageFile(t.away).readAsStringSync();
+      t.copy.writeAsStringSync(text);
+      pageFile(t.away).deleteSync();
+
+      await expectLater(
+        nb.fileStewardEntry(binderPath, t.entry.id),
+        throwsA(isA<NotebookException>().having((x) => x.message, 'message', gone)),
+      );
+
+      expect((await entryNow(t.entry.id)).filing, isNull);
+      await nb.fileStewardEntry(binderPath, t.entry.id, page: home, box: t.healthy.id);
+      expect((await entryNow(t.entry.id)).filed, (page: home, box: t.healthy.id));
+      expect(t.copy.readAsStringSync(), text);
+    });
+
+    test('the entry is in another note while the target can\'t be read now: it is finished as filed, and nothing is appended', () async {
+      final t = await withTarget();
+      await choose(t.entry.id, t.away, t.target.id);
+      pageFile(t.away).writeAsStringSync(
+        changed(pageFile(t.away).readAsStringSync(), (top) => (nodeOf(top, t.target.id)['noted'] as Map)['v'] = 99),
+      );
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      writeInto(other, [
+        rawBox('noted.note', 1, {
+          'document': {'type': 'page', 'children': stewardEntryBlocks(t.entry)},
+        }),
+      ]);
+      await nb.reopenForTest(binderPath);
+      final before = [for (final p in [t.away, other]) pageFile(p).readAsStringSync()];
+
+      await nb.fileStewardEntry(binderPath, t.entry.id);
+
+      expect((await entryNow(t.entry.id)).status, 'filed');
+      expect([for (final p in [t.away, other]) pageFile(p).readAsStringSync()], before);
+      expect(disk(home).node(t.healthy.id)!.toRaw().toString(), isNot(contains(stewardEntryAttribute)));
+    });
   });
+
   // Area 2, R-6: a recorded version this build can't read holds what a conflict
   // holds, at each place a steward box, an inbox or a note is read to be written.
   group('an unreadable recorded version (area 2 R-6)', () {
