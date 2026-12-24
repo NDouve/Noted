@@ -114,7 +114,7 @@ const String overLimitNotice =
 /// from there until the notebook moves it into place with the recovered
 /// page.
 class PageAttachments extends ChangeNotifier
-    implements PageFolderAttachmentStore, DownloadingAttachmentStore, WorkingCopyStore {
+    implements PageFolderAttachmentStore, DownloadingAttachmentStore, WorkingCopyStore, SizedAttachmentStore {
   PageAttachments({
     required this.pageFolder,
     required this.pageId,
@@ -832,6 +832,22 @@ class PageAttachments extends ChangeNotifier
         case StoredFailed():
           break;
       }
+    }
+    return null;
+  }
+
+  @override
+  Future<int?> length(String fileName) async {
+    if (!isAttachmentFileName(fileName)) return null;
+    for (final d in _places()) {
+      final f = _in(d, fileName);
+      // As in [read]: a file that is not downloaded is asked for and passed over.
+      if (notDownloaded(f.path)) {
+        _meetPath(f.path);
+        continue;
+      }
+      final stat = await FileStat.stat(f.path);
+      if (stat.type == FileSystemEntityType.file) return stat.size;
     }
     return null;
   }
