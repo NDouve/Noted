@@ -8,6 +8,10 @@ version.
 
 Versions are listed newest first.
 
+## 0.27 — 2026-12-24
+- `BoxCodec.mergeFrame({base, baseBounds, mine, mineBounds, theirs, theirsBounds, merged, mergedBounds, positionFromLayout})` (lane bugs-files, task 3, data-integrity R-7), default null: the page merge's own choice stands. `mergePage` chooses a box's content and its bounds apart; a type whose data depends on its bounds answers both, fitted to each other. It is called after both are chosen, only for an unsealed box with a base, when both sides changed the box (at least one of them its content) and this device decodes every version. Changed data is committed through the codec under a new revision; an exception counts as null. While the managed layout still places the box, the host keeps the position it chose and takes the size and the data. The drawing box answers it.
+- Additive: the member has a default, so no module has to change. Under 0.x `canHost` matches the exact version, so every 0.26 module must be rebuilt for 0.27. Decided by the PM under delegated authority.
+
 ## 0.26 — 2026-12-21
 - `WorkingCopyStore` in noted_canvas (run 2026-12-21-01, task 2, attachments R-1, R-2, R-8), an optional `AttachmentStore` for opening a file in another app without handing over the stored one: `openCopy(CopySource)`, `copies(CopySource)` and `snapshot(CopySource, CopyEdit)`, with the types `CopySource`, `CopyEdit` and `CopyState` (`unchanged`, `edited`, `busy`, `missing`). `copies` lists every copy of the box and its bytes, whatever the file was called when it was opened; `CopyEdit.name` is that name. A store without it keeps `open` and its boxes show no edited copies.
 - Behaviour note: `AttachmentStore.open` opens a working copy too, never the stored file; a copy edited in the other app is never written to again.
