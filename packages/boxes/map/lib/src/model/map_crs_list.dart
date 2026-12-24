@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'package:noted_core/noted_core.dart' show foldString;
+
 import 'map_crs.dart';
 import 'map_projector.dart';
 
@@ -53,7 +55,7 @@ List<MapCrsEntry> searchMapCrs(String text) {
 }
 
 Set<String> _wordsOf(String text) =>
-    text.toLowerCase().split(RegExp('[^a-z0-9]+')).where((word) => word.isNotEmpty).toSet();
+    foldString(text).split(RegExp('[^a-z0-9]+')).where((word) => word.isNotEmpty).toSet();
 
 const MapProjection _geographic = MapProjection(MapProjectionMethod.geographic);
 

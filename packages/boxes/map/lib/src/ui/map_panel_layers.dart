@@ -166,6 +166,8 @@ class _LayerTile extends StatelessWidget {
       Text('From ${files.join(', ')}', style: note),
       for (final code in layer.summary.notes) Text(mapNoteWords(code), style: note),
     ];
+    // A shapefile has no style of its own to go back to.
+    final own = layer.format == MapLayerFormat.shapefile ? 'Default' : 'File\'s own';
     final padding = EdgeInsets.fromLTRB(metrics.space4, metrics.space1, 0, metrics.space3);
     if (map.isReadOnly) {
       return Padding(
@@ -184,7 +186,7 @@ class _LayerTile extends StatelessWidget {
           Wrap(
             children: [
               MapTextButton(
-                label: 'File\'s own',
+                label: own,
                 isSelected: layer.color == null,
                 onPressed: () => map.setColor(layer.id, null),
               ),
@@ -210,7 +212,7 @@ class _LayerTile extends StatelessWidget {
             label: 'Line width',
             value: layer.width ?? 0,
             choices: {
-              0: 'File\'s own',
+              0: own,
               for (final width in {..._widths, ?layer.width}.toList()..sort()) width: _number(width),
             },
             onChanged: (width) => map.setWidth(layer.id, width == 0 ? null : width),

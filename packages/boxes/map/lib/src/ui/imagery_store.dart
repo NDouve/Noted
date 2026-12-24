@@ -25,7 +25,10 @@ const int _busyTries = 2;
 
 /// No tile. It names no address, which would tell the area looked at.
 final class TileUnavailable implements Exception {
-  const TileUnavailable();
+  const TileUnavailable({this.isAbsent = false});
+
+  /// The service has no tile there.
+  final bool isAbsent;
 
   @override
   String toString() => 'Imagery tile unavailable';
@@ -194,16 +197,16 @@ final class ImageryStore {
         } else {
           _fail(job);
         }
-      case TileMissing():
-        _fail(job);
+      case TileMissing(:final isAbsent):
+        _fail(job, isAbsent: isAbsent);
     }
     _pump();
   }
 
-  void _fail(_Job job) {
+  void _fail(_Job job, {bool isAbsent = false}) {
     if (identical(_jobs[job.address], job)) _jobs.remove(job.address);
     for (final waiting in job.waiting) {
-      waiting.completeError(const TileUnavailable());
+      waiting.completeError(TileUnavailable(isAbsent: isAbsent));
     }
   }
 
@@ -250,11 +253,12 @@ final class ImageryStore {
 /// Nothing is asked for after [close].
 final class ImagerySession {
   /// [failed] are the tiles that aren't asked for again; the owner empties it
-  /// when the view changes.
-  ImagerySession(this._store, this.failed);
+  /// when the view changes. [absent] are those of them the service doesn't have.
+  ImagerySession(this._store, this.failed, [Set<TileAddress>? absent]) : absent = absent ?? {};
 
   final ImageryStore _store;
   final Set<TileAddress> failed;
+  final Set<TileAddress> absent;
   final Set<TileWish> _open = {};
   bool _closed = false;
 
@@ -264,7 +268,7 @@ final class ImagerySession {
   TileWish want(TileAddress address) {
     if (_closed) return TileWish._(Completer<Uint8List>().future, () {});
     if (failed.contains(address)) {
-      return TileWish._(Future<Uint8List>.error(const TileUnavailable()), () {});
+      return TileWish._(Future<Uint8List>.error(TileUnavailable(isAbsent: absent.contains(address))), () {});
     }
     final shared = _store._want(address);
     final answer = Completer<Uint8List>();
@@ -286,6 +290,7 @@ final class ImagerySession {
         if (cancelled) return;
         _open.remove(wish);
         failed.add(address);
+        if (error is TileUnavailable && error.isAbsent) absent.add(address);
         answer.completeError(error, stack);
       },
     );

@@ -15,7 +15,10 @@ import 'package:noted_canvas/noted_canvas.dart';
 
 import '../../map_model.dart';
 import 'imagery_gate.dart';
+import 'imagery_note.dart';
+import 'imagery_status.dart';
 import 'imagery_text.dart';
+import 'imagery_tiles.dart' show ImageryView;
 import 'map_active.dart';
 import 'map_controls.dart';
 import 'map_dialogs.dart';
@@ -42,6 +45,7 @@ const Key mapFitButtonKey = ValueKey('map-fit');
 const Key mapPanelButtonKey = ValueKey('map-panel-button');
 const Key mapMeasureCardKey = ValueKey('map-measure');
 const Key mapCreditKey = ValueKey('map-credit');
+const Key mapImageryNoteKey = ValueKey('map-imagery-note');
 const Key mapAskKey = ValueKey('map-ask');
 
 /// The least width of a map with the panel beside the drawing.
@@ -90,6 +94,7 @@ class MapBoxViewState extends State<MapBoxView> {
   final MapPicture _picture = MapPicture();
   final MapSelectionPicture _selection = MapSelectionPicture();
   final MapPinWords _pinWords = MapPinWords();
+  final ImageryStatus _imagery = ImageryStatus();
   PageMapFiles? _files;
 
   final FocusNode _root = FocusNode(debugLabel: 'Map', canRequestFocus: false, skipTraversal: true);
@@ -177,6 +182,7 @@ class MapBoxViewState extends State<MapBoxView> {
     _picture.dispose();
     _selection.dispose();
     _pinWords.dispose();
+    _imagery.dispose();
     _view.dispose();
     _surface.dispose();
     _root.dispose();
@@ -486,7 +492,7 @@ class MapBoxViewState extends State<MapBoxView> {
       builder: (context, constraints) {
         final size = constraints.biggest;
         return ListenableBuilder(
-          listenable: Listenable.merge([_view, _loader, ?map]),
+          listenable: Listenable.merge([_view, _loader, _imagery, ?map]),
           builder: (context, _) => _layers(context, size),
         );
       },
@@ -541,7 +547,7 @@ class MapBoxViewState extends State<MapBoxView> {
   KeyEventResult _onKey(FocusNode node, KeyEvent event) =>
       _inFocusView ? mapKey(_view, _map, event) : KeyEventResult.ignored;
 
-  bool get _showsImagery {
+  bool get _mayFetchImagery {
     final data = _data;
     return widget.module.imagery != null &&
         imageryMayFetch(
@@ -556,14 +562,14 @@ class MapBoxViewState extends State<MapBoxView> {
         );
   }
 
-  MapLook _look(BuildContext context) {
+  /// White over imagery, which is only where a tile is on the screen.
+  MapLook _look(BuildContext context, {required bool overImagery}) {
     final colors = Theme.of(context).colorScheme, scaler = MediaQuery.textScalerOf(context);
     final type = NotedTypography.of(context).small;
-    final isOverImagery = _showsImagery;
     return MapLook(
-      text: isOverImagery ? MapLook.imagery.text : colors.onSurface,
-      halo: isOverImagery ? MapLook.imagery.halo : colors.surface,
-      selection: isOverImagery ? MapLook.imagery.selection : colors.primary,
+      text: overImagery ? MapLook.imagery.text : colors.onSurface,
+      halo: overImagery ? MapLook.imagery.halo : colors.surface,
+      selection: overImagery ? MapLook.imagery.selection : colors.primary,
       scaler: scaler,
       fontFamily: type.fontFamily,
       fontFamilyFallback: type.fontFamilyFallback,
@@ -571,16 +577,23 @@ class MapBoxViewState extends State<MapBoxView> {
   }
 
   Widget _layers(BuildContext context, Size size) {
-    final data = _data, look = _look(context), metrics = NotedMetrics.of(context);
+    final data = _data, metrics = NotedMetrics.of(context);
     final style = NotedTypography.of(context).small;
     final all = mapContentBounds(data.shownLayers, _loader.stateOf, pins: data.shownPins);
     _view.layout(size, view: data.view, all: all);
     final camera = _view.camera;
+    final imagery = !_mayFetchImagery
+        ? ImageryPhase.none
+        : _imagery.read(
+            ImageryView.of(longitude: camera.longitude, latitude: camera.latitude, zoom: camera.zoom, size: size),
+            size,
+          );
+    final overImagery = imagery == ImageryPhase.shown, look = _look(context, overImagery: overImagery);
     final scene = widget.box.offscreen ? const <MapSceneLayer>[] : _loader.scene;
     final map = _map, selected = map?.selected;
     if (_onScreen) _picture.show(camera, scene, look, pixelRatio: MediaQuery.devicePixelRatioOf(context));
     final permission = widget.module.imagery;
-    final bar = all == null && !_showsImagery ? null : camera.scaleBar(data.units, _scaleBarWidth);
+    final bar = all == null && !overImagery ? null : camera.scaleBar(data.units, _scaleBarWidth);
     final title = mapShown(data.title);
     final nothing = _nothing();
     return ClipRect(
@@ -601,6 +614,7 @@ class MapBoxViewState extends State<MapBoxView> {
                 zoom: camera.zoom,
                 size: size,
                 store: widget.module.imageryStore,
+                status: _imagery,
               ),
             ),
           RepaintBoundary(
@@ -681,17 +695,20 @@ class MapBoxViewState extends State<MapBoxView> {
                 child: MapScaleBarView(bar: bar, look: look, style: style),
               ),
             ),
-          if (_showsImagery)
+          if (imagery != ImageryPhase.none)
             Positioned(
               right: metrics.space2,
               bottom: metrics.space1,
-              left: size.width / 3,
+              left: metrics.space2,
               child: IgnorePointer(
-                child: Text(
-                  imageryCredit,
-                  key: mapCreditKey,
-                  textAlign: TextAlign.right,
-                  style: style.copyWith(color: look.text, shadows: mapHalo(look)),
+                child: ImageryNote(
+                  phase: imagery,
+                  bar: bar,
+                  width: size.width,
+                  gap: metrics.space2,
+                  style: style,
+                  look: look,
+                  textKey: overImagery ? mapCreditKey : mapImageryNoteKey,
                 ),
               ),
             ),
