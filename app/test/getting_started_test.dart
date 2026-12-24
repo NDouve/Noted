@@ -289,6 +289,32 @@ void main() {
     await close(t);
   });
 
+  Future<void> chooseInHelp(WidgetTester t) async {
+    await t.tap(find.byKey(const ValueKey('menu-top-Help')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('menu-app.help.gettingStarted')));
+    await until(t, () => find.textContaining('Opened "Getting started"').evaluate().isNotEmpty, 'the notice');
+  }
+
+  testWidgets('Help > Getting started opens the sample after the offer was declined', (t) async {
+    device.settings().answerGettingStartedOffer();
+    await start(t);
+    expect(offer, findsNothing);
+    await chooseInHelp(t);
+    expect(nb.cover?.title, 'Getting started');
+    expect(nb.binders, hasLength(1));
+    await close(t);
+  });
+
+  testWidgets('Help > Getting started answers a waiting offer', (t) async {
+    await start(t);
+    expect(offer, findsOneWidget);
+    await chooseInHelp(t);
+    expect(offer, findsNothing);
+    expect(device.settings().gettingStartedOfferPending, isFalse);
+    await close(t);
+  });
+
   testWidgets('opening it twice shows the same binder', (t) async {
     await start(t);
     final first = await openSample(t);
