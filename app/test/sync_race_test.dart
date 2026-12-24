@@ -2813,6 +2813,54 @@ void main() {
         expect(await entries(), isEmpty);
       });
 
+      test('twice, then moved to another folder: the entry retires there, no conflict', () async {
+        await merged();
+        editTo('one');
+        editTo('two');
+        await nb.flush();
+        await nb.open(away);
+        final extraDir = await Directory('${root.path}${sep}extra').create();
+        expect(await nb.moveToFolder(id, extraDir.path), isTrue);
+        expect(nb.consumedCopiesForTest, hasLength(1), reason: 'the mark moved with the entry');
+        final moved = File('${extraDir.path}$sep$id.canvas');
+        final text = moved.readAsStringSync();
+        await recheck();
+        expect(moved.readAsStringSync(), text, reason: 'the page is not written again');
+        expect(await entries(), isEmpty);
+      });
+
+      // The second copy has the first one's box in a version of its own, so
+      // the page's box records it. The edits made here hold the first copy's
+      // box; only the record holds the second's.
+      test('twice, with a second copy merged: each entry retires only on what its own copy needs', () async {
+        await merged();
+        final first = (await entries()).single.gen;
+        final theirs = noteBox('from the second copy', at: extra.bounds).withId(extra.id);
+        await nb.open(away);
+        final second = '${dir.path}$sep$id-LAPTOP-XYZ.canvas';
+        File(second).writeAsStringSync(writePage(readPage(before).insertNode(theirs)));
+        await nb.checkFile(second);
+        expect(diskBox(extra.id).rev, extra.rev);
+        expect(diskBox(extra.id).conflicts.single.node, theirs.toRaw());
+        expect(nb.consumedCopiesForTest, hasLength(2));
+        await nb.open(id);
+        editTo('one');
+        editTo('two');
+        await nb.flush();
+        await nb.open(away);
+        final last = diskBox(extra.id);
+        expect(last.conflicts, hasLength(1));
+        // Another writer's file has the last edit without the record.
+        final bare = last.withoutConflicts();
+        File(pathOf(id)).writeAsStringSync(writePage(onDisk(id).replaceNode(bare)));
+        await recheck();
+        expect([for (final e in await entries()) e.gen], [isNot(first)], reason: 'the first is held, the second is not');
+        expect(diskBox(extra.id).rev, last.rev);
+        expect(diskBox(extra.id).conflicts.single.node, theirs.toRaw(), reason: 'the second is merged again');
+        await recheck();
+        expect(await entries(), isEmpty);
+      });
+
       test('twice, then a restart: the merge is done again, nothing is lost', () async {
         await merged();
         editTo('one');
