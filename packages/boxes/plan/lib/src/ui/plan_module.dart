@@ -31,7 +31,14 @@ typedef PickPlanPage = Future<LinkablePage?> Function(BuildContext context, Note
 /// The Plan box module (`noted.plan`): floor plans. The box on the page is the
 /// plan fitted and read-only; it is worked in in Focus view.
 final class PlanModule extends BoxModule<PlanData> {
-  PlanModule({@visibleForTesting this.codec = const PlanCodec(), this.pencilOnly, this.pickPage});
+  /// [newUnits] gives the units a new, empty plan starts with; metric without
+  /// it.
+  PlanModule({
+    @visibleForTesting BoxCodec<PlanData>? codec,
+    PlanUnits Function()? newUnits,
+    this.pencilOnly,
+    this.pickPage,
+  }) : codec = codec ?? PlanCodec(newUnits: newUnits);
 
   /// Whether only a pen draws, and a finger pans. Null is no.
   final ValueListenable<bool>? pencilOnly;

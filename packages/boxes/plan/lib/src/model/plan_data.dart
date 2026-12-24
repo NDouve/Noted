@@ -25,7 +25,12 @@ typedef LayerState = ({bool visible, bool locked});
 final class PlanData {
   PlanData._(this.json, this._lists, this._walls);
 
-  factory PlanData.empty() => PlanData.read(const {'v': 1, 'units': 'metric'});
+  /// An empty plan. An imperial one starts in feet and inches.
+  factory PlanData.empty([PlanUnits units = PlanUnits.metric]) => PlanData.read({
+    'v': 1,
+    'units': units.name,
+    if (units == PlanUnits.imperial) 'display': const {'feetInches': true},
+  });
 
   /// Reads [source]. Throws a [FormatException] for data this version can't
   /// read as a plan at all.

@@ -153,7 +153,7 @@ List<Command> planCommands(PlanModule module, CommandHost host) {
       text: () => 'Floor plan',
       enabled: () => !canvas.readOnly,
       listenable: canvas,
-      invoke: () => insertPlanBox(canvas, host.viewCentre),
+      invoke: () => insertPlanBox(canvas, host.viewCentre, module.codec),
     ),
     for (final MapEntry(key: tool, value: (label, icon)) in _tools.entries.where(
       // A pin needs a page.
@@ -452,7 +452,7 @@ List<Command> planCommands(PlanModule module, CommandHost host) {
 
 /// Adds an empty Plan box in the middle of the view, or else below the
 /// selected box or the page's content, and selects it.
-void insertPlanBox(CanvasController canvas, Offset? center) {
+void insertPlanBox(CanvasController canvas, Offset? center, BoxCodec<PlanData> codec) {
   if (canvas.readOnly) return;
   const size = newPlanBoxSize, gap = 16.0;
   var x = 40.0, y = 40.0;
@@ -468,6 +468,6 @@ void insertPlanBox(CanvasController canvas, Offset? center) {
       y = beside.bottom + gap;
     }
   }
-  final box = createBox(const PlanCodec(), Bounds(x, y, size.width, size.height), device: canvas.deviceName);
+  final box = createBox(codec, Bounds(x, y, size.width, size.height), device: canvas.deviceName);
   canvas.insertBox(box, autofocus: true);
 }

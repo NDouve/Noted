@@ -11,6 +11,24 @@ import 'package:noted_core/noted_core.dart';
 import 'plan_test_support.dart';
 
 void main() {
+  test('a new plan starts with the units it is given, an imperial one in feet and inches', () {
+    var units = PlanUnits.metric;
+    final asked = PlanCodec(newUnits: () => units);
+    expect(jsonEncode(asked.encode(asked.create())), '{"v":1,"units":"metric"}');
+    units = PlanUnits.imperial;
+    expect(jsonEncode(asked.encode(asked.create())), '{"v":1,"units":"imperial","display":{"feetInches":true}}');
+    expect(encoded(codec.create()), '{"v":1,"units":"metric"}');
+    // What is read has its own, or metric.
+    for (final (text, reads) in [
+      ('{"v":1}', PlanUnits.metric),
+      ('{"v":1,"units":"metric"}', PlanUnits.metric),
+      ('{"v":1,"units":"imperial"}', PlanUnits.imperial),
+    ]) {
+      final data = asked.decode(jsonDecode(text), 1);
+      expect((data.units, data.labels.feetInches, encoded(data)), (reads, false, text));
+    }
+  });
+
   test('a new box is metric and unscaled, and the canvas never discards one as empty', () {
     final data = codec.create();
     expect(encoded(data), '{"v":1,"units":"metric"}');
