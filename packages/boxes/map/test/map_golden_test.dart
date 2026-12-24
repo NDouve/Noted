@@ -11,6 +11,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_map/map_model.dart' show mapPinHeadRise;
 import 'package:noted_box_map/noted_box_map.dart';
 import 'package:noted_box_map/src/ui/imagery_store.dart';
 
@@ -127,6 +128,20 @@ void main() {
         w.view.fitAll();
         await w.settle();
         await matches(t, 'pin');
+        // The mark alone too: in the whole window it is within the tolerance.
+        final head = w.place(seaLon + 0.0042, seaLat + 0.0035) - const Offset(0, mapPinHeadRise);
+        final mark = (await t.runAsync(() async {
+          final whole = await captureImage(t.element(find.byType(MaterialApp)));
+          final recorder = ui.PictureRecorder(), canvas = Canvas(recorder);
+          canvas.drawImageRect(
+            whole,
+            Rect.fromLTWH(head.dx.roundToDouble() - 20, head.dy.roundToDouble() - 20, 110, 48),
+            const Rect.fromLTWH(0, 0, 110, 48),
+            Paint(),
+          );
+          return recorder.endRecording().toImageSync(110, 48);
+        }))!;
+        await expectLater(mark, matchesGoldenFile('goldens/map_pin_mark_$look.png'));
       }, skip: skip);
 
       testWidgets('imagery on, $look', (t) async {

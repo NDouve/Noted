@@ -604,6 +604,14 @@ void main() {
     await w.click(w.middle);
     expect(w.map.panel.isOpen, isTrue);
     expect((w.view.camera.longitude, w.view.camera.latitude), (camera.longitude, camera.latitude));
+
+    // Nor for a mark that is whole, however near the edge.
+    w.map.setTool(MapTool.pin);
+    await w.settle();
+    final held = w.view.camera;
+    await w.click(t.getTopLeft(w.surface) + const Offset(mapPinRingRadius + 2, mapPinHeadRise + mapPinRingRadius + 2));
+    expect(w.saved.pins, hasLength(2));
+    expect((w.view.camera.longitude, w.view.camera.latitude), (held.longitude, held.latitude));
   });
 
   testWidgets('a pin chosen in the list from outside the view is shown', (t) async {
