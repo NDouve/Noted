@@ -76,7 +76,11 @@ void main() {
     });
 
     test('shapes elsewhere than in a placemark don’t count', () {
-      expect(read(doc('<PhotoOverlay>${point()}</PhotoOverlay><Folder>${point()}</Folder>')).length, 0);
+      // One that did would show in the placemark after it.
+      final features = read(
+        doc('<PhotoOverlay>${point()}</PhotoOverlay><Folder>${point()}${placemark('')}</Folder>${placemark('')}'),
+      );
+      expect(features.kinds, [MapFeatureKind.empty.index, MapFeatureKind.empty.index]);
     });
 
     test('a hole without an outline, and a point with two positions, are refused', () {
