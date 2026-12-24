@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -12,6 +13,7 @@ import 'attachment_codecs.dart';
 import 'attachment_io.dart';
 import 'attachment_ref.dart';
 import 'file_module.dart' show newFileBoxSize;
+import 'files_on_page.dart';
 
 /// The label of the button that lists [count] copies edited in another app.
 String editedCopiesLabel(int count) =>
@@ -19,6 +21,9 @@ String editedCopiesLabel(int count) =>
 
 /// [editedCopiesLabel] where there is no room for it.
 String editedCopiesShortLabel(int count) => '$count not imported';
+
+/// Shown when another file box got the edit's bytes before it was imported.
+const String importCopyOnPageNotice = 'This edit is already on the page.';
 
 /// Shown when the page or the file box changed while a copy was imported.
 const String importCopyStoppedNotice =
@@ -278,13 +283,60 @@ final class EditImport {
 
 /// Adds the edited copy [edit] to the page of [from] as a new file box beside
 /// the one it came from, in one undo step. That box, its file and the working
-/// copy all stay. Whatever stops it is told to the user, and nothing is added.
+/// copy all stay. Whatever stops it is told to the user, and nothing is added:
+/// also when another file box has the edit's bytes by now.
 Future<void> importEditedCopy(EditImport from, CopyEdit edit) async {
   final store = from._store;
-  if (from._box == null) {
-    store.notify(importCopyStoppedNotice);
+  final hash = edit.hash;
+  if (from._box == null || hash == null) {
+    store.notify(hash == null ? importCopyChangedNotice : importCopyStoppedNotice);
     return;
   }
+  // Only now: the canvas is known to be there still.
+  final page = FilesOnPage.of(from._canvas.controller, store);
+  final asking = Object();
+  unawaited(page.watch(asking, {hash}));
+  try {
+    await _import(from, edit, hash, page);
+  } finally {
+    page.leave(asking);
+  }
+}
+
+// How long an import waits for the check of another box's file. A file that
+// takes longer is not known to be whole, so it doesn't stop the import.
+const Duration _checkLimit = Duration(seconds: 5);
+
+// Runs [then] with the box of [from] when that is unchanged and no other file
+// box has the bytes of [hash], or tells the user why not. Nothing can change
+// between that check and [then]: there is no wait between them.
+Future<bool> _ifNew(EditImport from, FilesOnPage page, String hash, [void Function(BoxRecord box)? then]) async {
+  final limit = Completer<void>();
+  final timer = Timer(_checkLimit, limit.complete);
+  try {
+    while (true) {
+      final box = from._box;
+      final held = page.holds(hash, except: from._source.boxId);
+      final check = page.pending(hash, except: from._source.boxId);
+      if (box != null && check != null && !limit.isCompleted) {
+        await Future.any([check, limit.future]);
+        continue;
+      }
+      if (box == null || held) {
+        from._store.notify(box == null ? importCopyStoppedNotice : importCopyOnPageNotice);
+        return false;
+      }
+      then?.call(box);
+      return true;
+    }
+  } finally {
+    timer.cancel();
+  }
+}
+
+Future<void> _import(EditImport from, CopyEdit edit, String hash, FilesOnPage page) async {
+  final store = from._store;
+  if (!await _ifNew(from, page, hash)) return;
   final IncomingFile file;
   try {
     file = await store.snapshot(from._source, edit);
@@ -292,18 +344,15 @@ Future<void> importEditedCopy(EditImport from, CopyEdit edit) async {
     store.notify(importCopyChangedNotice);
     return;
   }
-  if (contentHash(file.bytes) != edit.hash) {
+  if (contentHash(file.bytes) != hash) {
     store.notify(importCopyChangedNotice);
     return;
   }
-  if (from._box == null) {
-    store.notify(importCopyStoppedNotice);
-    return;
-  }
+  if (!await _ifNew(from, page, hash)) return;
   final AttachmentRef ref;
   try {
     ref = await storeIncoming(file, store);
-    if (!await _stored(ref, edit.hash!, store)) {
+    if (!await _stored(ref, hash, store)) {
       store.notify(importCopyFailedNotice);
       return;
     }
@@ -314,12 +363,11 @@ Future<void> importEditedCopy(EditImport from, CopyEdit edit) async {
     store.notify(importCopyFailedNotice);
     return;
   }
-  final beside = from._box;
-  if (beside == null) {
-    store.notify(importCopyStoppedNotice);
-    return;
-  }
-  // Only now: the canvas is known to be there still.
+  await _ifNew(from, page, hash, (box) => _insert(from, ref, box));
+}
+
+// Adds a file box with [ref] beside [beside], and selects it.
+void _insert(EditImport from, AttachmentRef ref, BoxRecord beside) {
   final c = from._canvas.controller;
   const codec = FileCodec();
   final box = commitBox(
@@ -331,7 +379,7 @@ Future<void> importEditedCopy(EditImport from, CopyEdit edit) async {
   c.insertBox(box);
   // A refused box is not on the page, and nothing says so but this.
   if (c.page.node(box.id) == null) {
-    store.notify(importCopyStoppedNotice);
+    from._store.notify(importCopyStoppedNotice);
     return;
   }
   c.select(box.id);
