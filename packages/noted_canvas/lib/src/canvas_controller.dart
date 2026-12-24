@@ -663,8 +663,13 @@ class CanvasController extends ChangeNotifier {
   /// is in Focus view, files dropped on the canvas go to [take] instead of
   /// becoming boxes. A module calls it while its editor can take files, and
   /// [removeFileTaker] when it no longer can. Of several for one box the last
-  /// counts. Listeners aren't told.
-  void addFileTaker(String boxId, FileTaker take) => _fileTakers.add((boxId, take));
+  /// counts, also when it was registered before. Listeners aren't told.
+  void addFileTaker(String boxId, FileTaker take) {
+    // A set keeps the old place of what it already has.
+    _fileTakers
+      ..remove((boxId, take))
+      ..add((boxId, take));
+  }
 
   /// Ends the registration of [take] for box [boxId] (a no-op when it isn't
   /// registered).

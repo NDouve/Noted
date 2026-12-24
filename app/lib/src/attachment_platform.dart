@@ -37,8 +37,12 @@ Future<OfferedFile> offeredFile(XFile f) async => OfferedFile(
 );
 
 /// Asks for files with one of [extensions] (without a dot) with the system's
-/// file dialog, and reads none of them; empty if the user cancels. Throws a
-/// `FileSystemException` when the size of one can't be read.
+/// file dialog; empty if the user cancels. Throws a `FileSystemException` when
+/// the size of one can't be read.
+///
+/// Nothing is read here, except on Android: `file_selector_android` reads every
+/// picked file whole before it returns, so there a size check comes too late to
+/// save the memory.
 ///
 /// Only Windows and Linux filter by extension. iOS wants uniform type
 /// identifiers, and macOS and Android turn an extension into a type or MIME

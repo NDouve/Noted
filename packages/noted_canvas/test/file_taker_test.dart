@@ -101,6 +101,17 @@ void main() {
     expect(c.fileTaker, second);
   });
 
+  test('one registered again counts as the last, and one removal ends it', () {
+    final c = make()
+      ..addFileTaker('a', take)
+      ..addFileTaker('a', second)
+      ..addFileTaker('a', take)
+      ..enterFocusView('a');
+    expect(c.fileTaker, take);
+    c.removeFileTaker('a', take);
+    expect(c.fileTaker, second);
+  });
+
   test('not for a sealed box, nor after dispose', () {
     const id = 'a000000000000001';
     final node = readNode(
