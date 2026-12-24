@@ -14210,7 +14210,29 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // `noted` header (type, version, rev, data with the settings, the stamps) as
   // canonical JSON, so a change with an equal rev and different content differs
   // (0199) and the spacing of a file never does. Geometry is not part of it.
-  static String _boxWritten(BoxRecord b) => _canonJson(jsonDecode(b.noted.toRaw().text));
+  // It parses the box's data: only for a box this build may read (invariant 2).
+  static String _boxWritten(BoxRecord b) {
+    boxParsedForTest?.call(b);
+    return _canonJson(jsonDecode(b.noted.toRaw().text));
+  }
+
+  // Whether [shown], on page [p] as the screen holds it, is the AI box written
+  // as [written] ([_boxWritten]). A record this build may not read here (its type
+  // off or disallowed, a newer data version, sealed, or holding a recorded version
+  // that blocks a write) is not it, and is never parsed (invariant 2).
+  bool _shownIsWritten(NotedPage p, CanvasNode? shown, String? written) {
+    if (shown is! BoxRecord || shown.typeId != aiBoxTypeId || sealRefusal(shown) != null || blocksAiWrite(shown)) return false;
+    final codec = modules.codecs.codecFor(aiBoxTypeId);
+    if (codec == null || shown.dataVersion > codec.dataVersion) return false;
+    if (disallowedBoxTypesFor(p.id).contains(aiBoxTypeId) ||
+        !effectiveBoxTypeAllowed(aiBoxTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed) {
+      return false;
+    }
+    return _boxWritten(shown) == written;
+  }
+  /// A test seam: told each box whose data [_boxWritten] parses.
+  @visibleForTesting
+  static void Function(BoxRecord box)? boxParsedForTest;
 
   // The text shown when a Writer code is being issued for a box and something
   // else would change it or use it.
@@ -14317,7 +14339,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final c = _current;
       if (c != null && c.page.id == pageId) {
         final shown = c.page.node(ask.box);
-        if (c.editingId == ask.box || shown is! BoxRecord || _boxWritten(shown) != _boxWritten(live.box)) {
+        if (c.editingId == ask.box || !_shownIsWritten(c.page, shown, _boxWritten(live.box))) {
           why = AiLinkError(AiLinkCode.busy, _issuingBusyText);
           return null;
         }
@@ -14363,7 +14385,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final c = _current;
       if (c != null && c.page.id == pageId) {
         final shown = c.page.node(ask.box);
-        if (c.editingId == ask.box || shown is! BoxRecord || _boxWritten(shown) != plan.fileBox) return AiLinkCode.busy;
+        if (c.editingId == ask.box || !_shownIsWritten(c.page, shown, plan.fileBox)) return AiLinkCode.busy;
       }
       return null;
     }
