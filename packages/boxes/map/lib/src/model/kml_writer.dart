@@ -10,8 +10,8 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'kml_rings.dart';
 import 'map_features.dart';
-import 'map_geodesy.dart';
 import 'map_items.dart';
 import 'map_limits.dart' show MapReadMeter;
 import 'map_scene.dart';
@@ -53,15 +53,17 @@ final class KmlTooLarge extends KmlWritten {
 const int _decimals = 9;
 
 /// Writes the layers, the first first, and after them the [pins]. Stops as soon
-/// as the file is over [maxBytes] in UTF-8.
+/// as the file is over [maxBytes] in UTF-8. Past [ringSteps] the holes of areas
+/// aren't worked out, and [KmlDone.areasWithoutHoles] counts them.
 KmlWritten writeKml({
   required String title,
   required List<KmlLayer> layers,
   required List<KmlPin> pins,
   required int maxBytes,
+  int ringSteps = kmlRingSteps,
 }) {
   try {
-    return _Writer(maxBytes).write(title, layers, pins);
+    return _Writer(maxBytes, ringSteps).write(title, layers, pins);
   } on _TooLarge {
     return const KmlTooLarge();
   }
@@ -163,9 +165,10 @@ String _degrees(double value) {
 }
 
 final class _Writer {
-  _Writer(int maxBytes) : out = _Out(maxBytes);
+  _Writer(int maxBytes, this.ringSteps) : out = _Out(maxBytes);
 
   final _Out out;
+  final int ringSteps;
   final Map<_Style, int> styles = {};
   final MapReadMeter meter = MapReadMeter();
   int areasWithoutHoles = 0;
@@ -235,7 +238,6 @@ final class _Writer {
     final label = layer.label == null
         ? -1
         : features.fields.indexWhere((field) => field.name == layer.label);
-    Int32List? groups;
     for (var f = 0; f < features.length; f++) {
       out.add('<Placemark>');
       final name = _nameOf(features, f, isNamed: isNamed, label: label);
@@ -246,10 +248,7 @@ final class _Writer {
       }
       out.add('<styleUrl>#s${styleOf[f]}</styleUrl>');
       _fields(features, f, from: isNamed ? 1 : 0);
-      if (features.kindOf(f) == MapFeatureKind.polygon) {
-        groups ??= Int32List(features.partStarts.length - 1);
-      }
-      _geometry(features, f, groups);
+      _geometry(features, f);
       out.add('</Placemark>\n');
     }
     out.add('</Folder>\n');
@@ -301,7 +300,7 @@ final class _Writer {
       if (features.partStarts[p + 1] > features.partStarts[p]) p,
   ];
 
-  void _geometry(MapFeatures features, int f, Int32List? groups) {
+  void _geometry(MapFeatures features, int f) {
     final parts = _partsOf(features, f);
     if (parts.isEmpty) return;
     switch (features.kindOf(f)) {
@@ -320,7 +319,7 @@ final class _Writer {
           out.add('</LineString>');
         });
       case MapFeatureKind.polygon:
-        final holes = _rings(features, f, parts, groups!);
+        final holes = _rings(features, parts);
         _many([for (final MapEntry(:key) in holes.entries) key], (outer) {
           out.add('<Polygon><tessellate>1</tessellate><outerBoundaryIs>');
           _ring(features, outer);
@@ -341,36 +340,14 @@ final class _Writer {
     if (parts.length > 1) out.add('</MultiGeometry>');
   }
 
-  /// Each outline of an area with the holes in it, by the rings' nesting, however
-  /// they are wound.
-  Map<int, List<int>> _rings(
-    MapFeatures features,
-    int f,
-    List<int> parts,
-    Int32List groups,
-  ) {
-    final alone = {for (final p in parts) p: <int>[]};
-    if (parts.length == 1) return alone;
-    final first = features.featureParts[f], end = features.featureParts[f + 1];
-    if (!ringGroups(
-      features.coordinates,
-      features.partStarts,
-      first,
-      end,
-      groups,
-      meter,
-    )) {
-      areasWithoutHoles++;
-      return alone;
-    }
-    final outlines = <int, List<int>>{
-      for (final p in parts)
-        if (groups[p] == p) p: [],
-    };
-    for (final p in parts) {
-      if (groups[p] != p) outlines[groups[p]]!.add(p);
-    }
-    return outlines;
+  /// Each outline of an area with the holes in it, however the rings are wound.
+  Map<int, List<int>> _rings(MapFeatures features, List<int> parts) {
+    final sorted = parts.length == 1
+        ? null
+        : kmlPolygons(features.coordinates, features.partStarts, parts, meter, most: ringSteps);
+    if (sorted != null) return sorted;
+    if (parts.length > 1) areasWithoutHoles++;
+    return {for (final p in parts) p: const []};
   }
 
   void _ring(MapFeatures features, int part) {

@@ -464,7 +464,21 @@ void main() {
           limits: MapLimits.desktop,
         ));
         final source = (read as MapLayerReadDone).layer.features;
-        final back = _read(_write([_layer(name, source)]).bytes);
+        final written = _write([_layer(name, source)]).bytes;
+        // As many holes as the source's rings nest to.
+        final groups = Int32List(source.partStarts.length - 1);
+        var holes = 0;
+        for (var f = 0; f < source.length; f++) {
+          if (source.kindOf(f) != MapFeatureKind.polygon) continue;
+          final first = source.featureParts[f], end = source.featureParts[f + 1];
+          ringGroups(source.coordinates, source.partStarts, first, end, groups, MapReadMeter());
+          for (var p = first; p < end; p++) {
+            if (groups[p] != p) holes++;
+          }
+        }
+        if (name.startsWith('polygons')) expect(holes, greaterThan(0));
+        expect('<innerBoundaryIs>'.allMatches(utf8.decode(written)), hasLength(holes), reason: name);
+        final back = _read(written);
         expect(back.length, source.length, reason: name);
         expect(back.vertexCount, source.vertexCount, reason: name);
         for (var f = 0; f < source.length; f++) {

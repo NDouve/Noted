@@ -200,14 +200,25 @@ void main() {
     final folder = MapFolder(), module = MapModule(runner: readHere);
     expect(module.kmlRunner, writeKmlOffUi);
     final data = seaMap(folder);
-    final file = await t.runAsync(
-      () => module.export(
+    Future<ExportedFile?> export(MapModule module) => t.runAsync<ExportedFile?>(
+      () async => await module.export(
         data,
         ExportFormat.kml,
         ExportContext(attachments: folder, size: newMapBoxSize),
       ),
     );
-    expect(_read(file!).length, 6);
+    expect(_read((await export(module))!).length, 6);
+    // And it is that runner the writing goes through.
+    var handed = 0;
+    await export(
+      _module(
+        runner: (work) {
+          handed++;
+          return _here(work);
+        },
+      ),
+    );
+    expect(handed, 1);
   });
 
   testWidgets('the default writer runs in another isolate', (t) async {
