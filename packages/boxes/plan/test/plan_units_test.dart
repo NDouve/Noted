@@ -88,7 +88,7 @@ void main() {
       expect(labels.area(4), '43.06 ft²');
     });
 
-    test('in feet and inches goes to the nearest 1/8 in and carries', () {
+    test('in feet and inches goes to the nearest 1/16 in and carries', () {
       const labels = PlanLabels(units: PlanUnits.imperial, feetInches: true);
       String inches(double count) => labels.length(count * 0.0254);
       expect(inches(66.5), "5' 6 1/2\"");
@@ -96,11 +96,29 @@ void main() {
       expect(inches(60), "5' 0\"");
       expect(inches(60.25), "5' 1/4\"");
       expect(inches(60.375), "5' 3/8\"");
-      expect(inches(0.0625), "0' 1/8\"");
+      expect(inches(0.0625), "0' 1/16\"");
+      expect(inches(0.03125), "0' 1/16\"");
+      expect(inches(0.03), "0' 0\"");
       expect(inches(71.9), "5' 11 7/8\"");
-      expect(inches(71.94), "6' 0\"");
+      expect(inches(71.96), "5' 11 15/16\"");
+      expect(inches(71.97), "6' 0\"");
       expect(labels.area(4), '43.06 ft²');
       expect(const PlanLabels(feetInches: true).length(1), '1.00 m', reason: 'a metric plan has no inches');
+    });
+
+    test('for a field shows 1/32 and 1/64 in where 1/16 in would be another length', () {
+      const labels = PlanLabels(units: PlanUnits.imperial, feetInches: true);
+      String inches(double count) => labels.editableLength(count * 0.0254);
+      expect(inches(63.3125), "5' 3 5/16\"");
+      expect(inches(63.03125), "5' 3 1/32\"");
+      expect(inches(63.046875), "5' 3 3/64\"");
+      expect(inches(0.015625), "0' 1/64\"");
+      expect(inches(71.99), "5' 11 63/64\"");
+      expect(inches(71.995), "6' 0\"");
+      // The other labels are the same in a field.
+      expect(const PlanLabels().editableLength(1.234), '1.23 m');
+      expect(const PlanLabels(units: PlanUnits.imperial).editableLength(1.6891), '5.54 ft');
+      expect(const PlanLabels(feetInches: true, units: PlanUnits.imperial, scaled: false).editableLength(1.524), '5.00');
     });
 
     test('without a scale has no unit', () {

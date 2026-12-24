@@ -12,7 +12,38 @@ import 'package:noted_box_plan/src/model/plan_joints.dart';
 
 import 'plan_test_support.dart';
 
-/// The end of [offset] and [width] on a wall of 4 m.
+/// [sixtyFourths] of an inch as feet and inches, worked out in whole numbers.
+String _feetAndInches(int sixtyFourths) {
+  var above = sixtyFourths % 64, below = 64;
+  while (above > 0 && above.isEven) {
+    above ~/= 2;
+    below ~/= 2;
+  }
+  final inches = sixtyFourths ~/ 64;
+  return [
+    "${inches ~/ 12}'",
+    if (inches % 12 > 0 || above == 0) '${inches % 12}',
+    if (above > 0) '$above/$below',
+  ].join(' ').replaceFirst(RegExp(r'$'), '"');
+}
+
+/// The plan after a wall of the [typed] length was drawn in [empty], saved and
+/// read again.
+PlanWall _drawn(PlanData empty, String typed) {
+  const anchor = PlanPoint(0, 0);
+  final entry = typedPoint(
+    const PlanSnap(PlanPoint(1, 0), PlanSnapKind.none),
+    raw: const PlanPoint(1, 0),
+    anchor: anchor,
+    units: empty.units,
+    length: typed,
+  );
+  final outcome = edit(empty).addWall(anchor, entry.snap!.point);
+  if (outcome is! PlanChanged) fail('$typed: ${(outcome as PlanRefused).message}');
+  return reread(outcome.data).walls.single;
+}
+
+/// Whether an opening at [offset] of [width] is taken on a wall of 4 m.
 bool _fits(double offset, double width) =>
     edit(planOf(walls: [wall('w', 0, 0, 4, 0)])).addOpening(OpeningKind.window, 'w', offset: offset, width: width)
         is PlanChanged;
@@ -99,6 +130,45 @@ void main() {
     expect(edit(data).moveWallEnd('b', WallEnd.b, const PlanPoint(99999.999999, 2.500001)), isA<PlanUnchanged>());
     final change = changed(data, edit(data).addPin(const PlanPoint(1, 1), pageLink));
     expect(encoded(change.data).replaceFirst(RegExp(r',\{"id":"new1"[^}]*\}'), ''), text);
+  });
+
+  group('a typed length is saved and shown as it was typed', () {
+    test('for every 1/64 in from the shortest wall to 100 ft', () {
+      final empty = planOf(
+        more: {
+          'units': 'imperial',
+          'scaled': true,
+          'display': {'feetInches': true},
+        },
+      );
+      const shortest = 26, longest = 100 * 12 * 64;
+      expect((shortest - 1) * 0.0254 / 64, lessThan(PlanLimits.wallLength));
+      for (var count = shortest; count <= longest; count++) {
+        final text = _feetAndInches(count), it = _drawn(empty, text);
+        // 0.000396875 m each.
+        if (it.length != count * 396875 / 1000000000) fail('$text is ${it.length}');
+        final shown = empty.labels.editableLength(it.length);
+        if (shown != text) fail('$text shows as $shown');
+        if (count % 4 == 0 && empty.labels.length(it.length) != text) fail('$text has another label');
+      }
+    });
+
+    test('for every whole millimeter to 30 m', () {
+      final empty = planOf(
+        more: {
+          'scaled': true,
+          'display': {'decimals': 3},
+        },
+      );
+      for (var count = 10; count <= 30000; count++) {
+        final it = _drawn(empty, '$count mm');
+        if (it.length != count / 1000) fail('$count mm is ${it.length}');
+        final text = '${count ~/ 1000}.${(count % 1000).toString().padLeft(3, '0')} m';
+        final shown = empty.labels.editableLength(it.length);
+        if (shown != text) fail('$text shows as $shown');
+        if (_drawn(empty, shown).length != it.length) fail('$shown is typed again as another length');
+      }
+    });
   });
 
   test('1,000 walls of 3 5/16 in end to end have the exact total', () {
