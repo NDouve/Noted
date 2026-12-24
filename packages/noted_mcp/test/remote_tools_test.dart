@@ -323,12 +323,26 @@ void main() {
     row(
       'a disallowed box type',
       served: () {
-        final p = _note(_page, 'Trip page', _box, '$_word plans');
-        return _Served(_binder('Trips'), [p.withMeta(p.meta.withBoxType('noted.note', false))]);
+        final p = page(
+          _page,
+          'Trip page',
+          nodes: [box(_box, aiBoxTypeId, aiBoxData('$_word plans'), _at), box('note', 'noted.note', simpleNote('x'), _row(1))],
+        );
+        final s = _Served(_binder('Trips'), [p.withMeta(p.meta.withBoxType(aiBoxTypeId, false))]);
+        final folder = BinderFolder(s.binder.id, s.folder, s.state, s.files, granted: true);
+        expect(NotedLibrary.fromFolders([folder]).page(_page)!.disallowed, {aiBoxTypeId});
+        return s;
       },
       reads: true,
       byName: 'filed',
       omitted: 'filed',
+      more: (answers) {
+        // Its text is shown (0111), without the revision a write would need.
+        final [_, page, box, _, search] = [for (final a in answers) (jsonDecode(a) as Map)['data']];
+        expect(box, allOf(contains('$_word plans'), isNot(contains('revision:'))));
+        expect('revision:'.allMatches(page! as String), hasLength(1), reason: 'the note\'s');
+        expect([for (final r in search! as List) (r as Map)['id']], [_page]);
+      },
     );
     row(
       'a page with two copies',
