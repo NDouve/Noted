@@ -11,6 +11,7 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/import/import_flow.dart';
+import 'package:noted/src/import/import_format.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -20,7 +21,11 @@ void main() {
   late List<List<OfferedFile>> taken;
   Future<void> take(List<OfferedFile> files) async => taken.add(files);
 
-  setUp(() => taken = []);
+  setUp(() {
+    taken = [];
+    // No PDF renderer, whatever the platform has: a PDF asks nothing.
+    importCapabilities = const ImportCapabilities();
+  });
 
   /// The app with note `a`, in Focus view, with [taker] registered for it.
   Future<ShellWorld> open(WidgetTester t, {FileTaker? taker}) async {
@@ -79,6 +84,7 @@ void main() {
     for (var i = 0; i < 100 && importsRunning.value > 0; i++) {
       await w.settle(t);
     }
+    expect(importsRunning.value, 0, reason: 'the import finished');
     expect(types(w), ['noted.note', 'noted.file']);
     await w.close(t);
   });

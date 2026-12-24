@@ -4,3 +4,8 @@
 
 /// The Map box module.
 library;
+
+export 'src/ui/imagery_gate.dart';
+export 'src/ui/imagery_platform.dart' show imageryUnavailable;
+export 'src/ui/imagery_text.dart';
+export 'src/ui/map_imagery.dart' show MapImagery;

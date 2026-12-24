@@ -1,0 +1,31 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+/// What the user reads about imagery.
+library;
+
+import 'imagery_address.dart';
+
+/// Shown on the map while imagery is.
+const String imageryCredit = 'USGS The National Map';
+
+/// The text of the imagery switch, and of the question it asks once.
+const String imageryConsentText =
+    'Imagery comes from $imageryHost and covers the United States. Showing it sends requests there, which reveal the area you view.';
+
+/// On a device that hasn't allowed a map that has imagery on, with a Show
+/// button.
+const String imageryAskText =
+    'Imagery is on for this map. Showing it sends requests to $imageryHost, which reveal the area you view.';
+
+/// Why this build of Noted can't show imagery at all.
+enum ImageryUnavailable {
+  /// The browser version has no HTTP client that can keep the rules of
+  /// fetching (refused redirects, a generic User-Agent).
+  browser('Imagery isn\'t available in the browser version.');
+
+  const ImageryUnavailable(this.message);
+
+  final String message;
+}
