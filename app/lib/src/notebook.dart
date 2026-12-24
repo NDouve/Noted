@@ -5685,8 +5685,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } finally {
       _applyingOutside = false;
       if (identical(_current, c)) _shownPage = c.page;
+      _syncDisallowed();
     }
-    _syncDisallowed();
   }
 
   @override

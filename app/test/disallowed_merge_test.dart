@@ -267,6 +267,31 @@ void main() {
     }
   }
 
+  test('3 an outside change that fails on the open page leaves the exact set in force, not the union with its header', () async {
+    final spy = SpyAiCodec();
+    await start(
+      use: ModuleRegistry()
+        ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+        ..register(DrawingModule())
+        ..register(SpyAiModule(spy)),
+    );
+    final id = nb.currentId!;
+    final c = nb.current!;
+    const codec = AiCodec();
+    c.insertBox(createBox(codec, const Bounds(20, 20, 300, 200)).withId(boxId));
+    await nb.flush();
+    final base = readFile(pathIn(dir, id));
+    final next = commitBox(boxOf(base), codec, codec.decode({...codec.encode(codec.create())! as Map<String, Object?>, 'x': 1}, 1));
+    final page = base.replaceNode(next);
+    final theirs = page.withMeta(page.meta.withBoxType(DrawingCodec.id, false));
+    spy.failSettings = true;
+    final r = await nb.mergeRemote(pathIn(dir, id), bytes(base), bytes(theirs));
+    expect(r.outcome, RemoteMergeOutcome.refused, reason: '$r');
+    expect(boxOf(c.page).rev, boxOf(base).rev, reason: 'nothing was taken in');
+    expect(c.disallowedTypes, isEmpty, reason: 'the page allows the drawing still');
+    spy.failSettings = false;
+  });
+
   // ------------------------------------------------------------------------
   // 6. Conflict copies never merge content through a codec (guard, against a
   // future codec merge).
