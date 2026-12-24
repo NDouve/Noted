@@ -132,6 +132,7 @@ void main() {
 
   for (final (name, change) in <(String, void Function(_Page))>[
     ('imagery is off', (p) => p.data = mapData(on: false)),
+    ('the data names other imagery', (p) => p.data = mapData(source: 'other')),
     ('this device hasn\'t allowed it', (p) => p.permission = FakePermission(const [])),
     ('there are no permissions', (p) => p.permission = null),
     ('the view is offscreen', (p) => p.offscreen = true),
@@ -194,7 +195,13 @@ void main() {
     addTearDown(() => _lifecycle(tester, AppLifecycleState.resumed));
     _lifecycle(tester, AppLifecycleState.paused);
     final page = _Page(tester);
-    await page.show();
+    await page.draw();
+    // A hidden app draws only frames that are forced, as a first one may be.
+    for (var i = 0; i < 3; i++) {
+      tester.binding.scheduleForcedFrame();
+      await tester.pump();
+    }
+    expect(find.byType(MapImagery), findsOneWidget);
     expect(page.client.requests, isEmpty);
   });
 

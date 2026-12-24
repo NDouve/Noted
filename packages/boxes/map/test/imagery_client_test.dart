@@ -110,7 +110,7 @@ void main() {
   test('1 MiB is counted as it arrives', () async {
     final most = await _replyTo(FakeResponse(chunks: [Uint8List(maxTileBytes)]));
     expect((most as TileBytes).bytes.length, maxTileBytes);
-    final over = FakeResponse(chunks: [Uint8List(maxTileBytes), Uint8List(1)], ends: false);
+    final over = FakeResponse(chunks: [Uint8List(maxTileBytes), Uint8List(1)]);
     expect(await _replyTo(over), isA<TileMissing>());
     expect(over.cancelled, isTrue);
   });
