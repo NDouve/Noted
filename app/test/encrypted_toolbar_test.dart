@@ -97,11 +97,26 @@ void main() {
     });
   }
 
-  testWidgets('Lock all encrypted boxes tapped in the toolbar locks all', (t) async {
-    // The input mode is app-wide and outlives a test (a tap leaves it on touch,
-    // where the bar wraps). Set it: with a mouse the button is in More.
-    InputModeNotifier.instance.value = false;
+  // The input mode is app-wide and outlives a test, so each sets its own. On
+  // touch the bar wraps and the button is on it; with a mouse it is in More.
+  void inputMode({required bool touch}) {
+    InputModeNotifier.instance.value = touch;
     addTearDown(() => InputModeNotifier.instance.value = false);
+  }
+
+  testWidgets('Lock all encrypted boxes tapped in the toolbar locks all', (t) async {
+    inputMode(touch: true);
+    await withApp(t, ToolbarStyle.contextual, (nb, access) async {
+      var locks = 0;
+      access.lockAll.addListener(() => locks++);
+      await t.tap(find.byKey(const ValueKey(EncryptedCommands.lockAll)));
+      await t.pump();
+      expect(locks, 1);
+    });
+  });
+
+  testWidgets('Lock all encrypted boxes chosen in the More menu locks all', (t) async {
+    inputMode(touch: false);
     await withApp(t, ToolbarStyle.contextual, (nb, access) async {
       var locks = 0;
       access.lockAll.addListener(() => locks++);
