@@ -328,6 +328,25 @@ void main() {
       );
     });
 
+    test('has a hole that touches the pole, written at any longitude', () {
+      List<_Place> slice(double pole, List<_Place> coast) => [(pole, 90), ...coast, (pole, 90)];
+      const land = <_Place>[(0, 70), (45, 70), (90, 70)], water = <_Place>[(20, 80), (40, 80), (60, 80)];
+      final cut = _measure([slice(0, land)]).area! - _measure([slice(30, water)]).area!;
+      expect(cut, closeTo(3.09e12, 0.01e12));
+      // The hole again from another vertex, with the pole in the middle.
+      List<_Place> turned(double pole) => [(40, 80), (60, 80), (pole, 90), (20, 80), (40, 80)];
+      for (final pole in [30.0, 180.0, -180.0, -100.0, 0.0]) {
+        for (final hole in [slice(pole, water), turned(pole), slice(pole, water).reversed.toList()]) {
+          expect(_measure([slice(0, land), hole]).area, closeTo(cut, 1000), reason: '$hole');
+          expect(_measure([slice(pole, land), hole]).area, closeTo(cut, 1000), reason: '$hole');
+          final south = [
+            for (final ring in [slice(pole, land), hole]) [for (final (x, y) in ring) (x, -y)],
+          ];
+          expect(_measure(south).area, closeTo(cut, 1000), reason: '$hole');
+        }
+      }
+    });
+
     test('is not one that only touches it', () {
       // A slice 60° wide, with the pole written at any longitude.
       final slice = <double, double>{

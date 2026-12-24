@@ -98,7 +98,8 @@ final double _hemisphere = 2 * math.pi * _authalic2;
 
 /// The edge between two vertices. Null also when it runs from -180 to 180 along
 /// a parallel: the file means the long way round, not the same place. At a pole
-/// that is no way at all, and an outline may be drawn along it.
+/// that is no way at all, and an outline may be drawn along it. A cap closed that
+/// way can't be told from a band with one long edge, so no number would be right.
 _Edge? _edgeTo(Float64List coordinates, int from, int to) {
   final x1 = coordinates[2 * from], y1 = coordinates[2 * from + 1];
   final x2 = coordinates[2 * to], y2 = coordinates[2 * to + 1];
@@ -389,18 +390,50 @@ final class _Span {
   }
 }
 
+/// The meridian halfway along [ring]. A vertex at a pole is written with any
+/// longitude, so this is halfway along the widest run of vertices between two of
+/// them; without one the ring is a single run.
+double _middle(Float64List coordinates, _Ring ring) {
+  final count = ring.end - ring.start;
+  var first = 0;
+  while (first < count && !_isPole(coordinates[2 * (ring.start + first) + 1])) {
+    first++;
+  }
+  if (first == count) first = 0;
+
+  var middle = coordinates[2 * ring.start], widest = -1.0;
+  // Of the run so far: its first and last longitude, and how far it goes.
+  double? begin;
+  var last = 0.0, at = 0.0, west = 0.0, east = 0.0;
+  for (var i = 0; i < count; i++) {
+    final v = ring.start + (first + i) % count;
+    if (_isPole(coordinates[2 * v + 1])) {
+      begin = null;
+      continue;
+    }
+    final longitude = coordinates[2 * v];
+    if (begin == null) {
+      begin = longitude;
+      at = west = east = 0;
+    } else {
+      at += _eastward(last, longitude);
+      west = math.min(west, at);
+      east = math.max(east, at);
+    }
+    last = longitude;
+    if (east - west > widest) {
+      widest = east - west;
+      middle = begin + (west + east) / 2;
+    }
+  }
+  return _normal((middle + 540) % 360 - 180);
+}
+
 /// Finds a place inside [ring]: the middle of the longest stretch of it on the
 /// meridian halfway along it. A vertex wouldn't do, since a hole may touch the
 /// outline there.
 void _placeInside(Float64List coordinates, _Ring ring) {
-  // How far the ring goes east and west of its first vertex.
-  var at = 0.0, west = 0.0, east = 0.0;
-  for (var v = ring.start + 1; v < ring.end; v++) {
-    at += _eastward(coordinates[2 * v - 2], coordinates[2 * v]);
-    west = math.min(west, at);
-    east = math.max(east, at);
-  }
-  final x = _normal((coordinates[2 * ring.start] + (west + east) / 2 + 540) % 360 - 180);
+  final x = _middle(coordinates, ring);
 
   final crossings = [
     // The part that holds a pole ends there.
