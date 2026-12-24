@@ -3,7 +3,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -528,11 +527,10 @@ class _ImageBoxState extends State<_ImageBox> {
     final theirs = _imageOf(c, now);
     if (theirs == null) return _showBox(c);
     // Only a change with its own revision can be taken as already holding
-    // this edit: one that kept the revision (or, like the shown box, has
-    // none) was edited outside Noted, and parts the codec doesn't compare,
-    // such as the text, may differ, so it is merged as a same-revision
-    // conflict (0203).
-    if (now.rev != base.rev && _sameImage(next, theirs)) {
+    // this edit: one that kept the revision, or has none, was edited outside
+    // Noted, and parts the codec doesn't compare, such as the text, may
+    // differ, so it is merged (0203, 0299).
+    if (now.rev != null && now.rev != base.rev && ImageCodec.sameImage(next, theirs)) {
       // The box already holds this edit: it stays as received, with no new
       // revision and no restamp (0052), its recorded entries untouched.
       _shown = theirs;
@@ -565,14 +563,6 @@ class _ImageBoxState extends State<_ImageBox> {
     final data = resolved is LiveBox ? resolved.data : null;
     return data is ImageData ? data : null;
   }
-
-  // The same image, as [ImageCodec.merge] compares two versions.
-  static bool _sameImage(ImageData a, ImageData b) =>
-      a.ref == b.ref &&
-      a.width == b.width &&
-      a.height == b.height &&
-      a.alt == b.alt &&
-      jsonEncode(a.extra) == jsonEncode(b.extra);
 
   // The field shows what the box holds, after a write that didn't take (or
   // one merged into a changed box). A box whose type the page disallows or

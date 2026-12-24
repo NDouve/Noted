@@ -122,14 +122,17 @@ final class ImageCodec extends BoxCodec<ImageData?> {
     // chooses: merging the picture of one side with the alt text of the
     // other would pair a text with the wrong picture (search and AI read
     // the alt text).
-    final same =
-        mine.ref == theirs.ref &&
-        mine.width == theirs.width &&
-        mine.height == theirs.height &&
-        mine.alt == theirs.alt &&
-        jsonEncode(mine.extra) == jsonEncode(theirs.extra);
-    return same ? Merged(mine) : const Conflicted();
+    return sameImage(mine, theirs) ? Merged(mine) : const Conflicted();
   }
+
+  /// Whether [a] and [b] are the same image with the same alt text: what
+  /// [merge] takes as one edit made on both sides.
+  static bool sameImage(ImageData a, ImageData b) =>
+      a.ref == b.ref &&
+      a.width == b.width &&
+      a.height == b.height &&
+      a.alt == b.alt &&
+      jsonEncode(a.extra) == jsonEncode(b.extra);
 
   /// Reads and writes the page's assets folder.
   @override
