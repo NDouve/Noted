@@ -137,7 +137,14 @@ void main() {
       saveDelay: Duration.zero,
       bindersFile: File('${dir.path}/app/binders.json'),
     );
-    String only(Notebook nb) => _textOf(nb.current!.page.nodes.single);
+    // What is saved, and what the page shows it as.
+    (String, PlanUnits) only(Notebook nb) {
+      final box = nb.current!.page.nodes.single as BoxRecord;
+      final live = nb.modules.codecs.resolve(box) as LiveBox;
+      return (_textOf(box), (live.data! as PlanData).units);
+    }
+
+    const metric = (_metric, PlanUnits.metric);
     var nb = open();
     await nb.load();
     final page = nb.currentId!;
@@ -150,9 +157,9 @@ void main() {
     nb = open();
     await nb.load();
     await nb.open(page);
-    expect(only(nb), _metric);
+    expect(only(nb), metric);
     final made = await nb.createPageFromTemplate(template);
-    expect((nb.currentId, only(nb)), (made, _metric));
+    expect((nb.currentId, only(nb)), (made, metric));
     await nb.flush();
     nb.dispose();
   });
