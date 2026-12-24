@@ -223,7 +223,7 @@ class _ProblemReportDialogState extends State<ProblemReportDialog> {
                   child: SelectableText(
                     report ?? '',
                     key: const ValueKey('problem-report-text'),
-                    style: NotedTypography.of(context).numeric,
+                    style: NotedTypography.of(context).small,
                   ),
                 ),
               ),
