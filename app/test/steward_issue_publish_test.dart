@@ -161,6 +161,29 @@ void main() {
 
   Future<AiLinkResponse> ask(String code, Map<String, Object?> args) => tool(code, 'request_writer_code', args);
 
+  // Sends a request that is to be cut on the short [deadline]; the normal one is
+  // back once it got as far as the test needs ([reached], else any answer but
+  // `busy` for the whole request). A request cut before that, on a loaded
+  // machine, did nothing and is sent again. [sw] times the one that got there.
+  Future<({Future<AiLinkResponse> answer, Stopwatch sw})> startCut(SwitchableTimings timings, String code, Map<String, Object?> args, {bool Function()? reached, Duration deadline = kDeadline}) async {
+    final giveUp = DateTime.now().add(const Duration(seconds: 30));
+    while (true) {
+      timings.current = deadline;
+      final sw = Stopwatch()..start();
+      AiLinkResponse? got;
+      final answer = ask(code, args).then((r) => got = r);
+      while (got == null && !(reached?.call() ?? false)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      final r = got;
+      final early = reached != null ? !reached() : r is AiLinkError && r.code == AiLinkCode.busy;
+      if (!early || DateTime.now().isAfter(giveUp)) {
+        timings.current = const AiLinkTimings().deadline;
+        return (answer: answer, sw: sw);
+      }
+    }
+  }
+
   List<Map<String, Object?>> codesOf(AiLinkResponse r) {
     expect(r, isA<AiLinkStewardDone>(), reason: '$r');
     return withCodes(service, [for (final e in (r as AiLinkStewardDone).result['codes']! as List) (e as Map).cast<String, Object?>()]);
@@ -263,7 +286,8 @@ void main() {
 
   group('round-3 R-1: the answer is bounded by the cutoff and carries what was recorded', () {
     test('a publish stalled before its last check, on an open page: busy within the bound; the old Writer, the file and the screen are unchanged afterwards', () async {
-      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final timings = SwitchableTimings();
+      await boot(timings: timings);
       final code = await connected();
       final box = await makeAi(code);
       final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
@@ -271,8 +295,8 @@ void main() {
       final fileBefore = File('$binderPath/$p1.canvas').readAsBytesSync();
       final screenBefore = canon(nb.current!.boxSettingsOf(box));
       final h = holdRead(p1);
-      final sw = Stopwatch()..start();
-      final entry = codesOf(await ask(code, one(p1, box))).single;
+      final (:answer, :sw) = await startCut(timings, code, one(p1, box), reached: () => h.reached.isCompleted);
+      final entry = codesOf(await answer).single;
       expect(entry['refused'], 'busy', reason: '$entry');
       expect(sw.elapsed, lessThan(bound));
       h.release.complete();
@@ -283,15 +307,16 @@ void main() {
     });
 
     test('the same on a closed page', () async {
-      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final timings = SwitchableTimings();
+      await boot(timings: timings);
       final code = await connected();
       final box = await makeAi(code, page: p2);
       final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
       await nb.flush();
       final fileBefore = File('$binderPath/$p2.canvas').readAsBytesSync();
       final h = holdRead(p2);
-      final sw = Stopwatch()..start();
-      final entry = codesOf(await ask(code, one(p2, box))).single;
+      final (:answer, :sw) = await startCut(timings, code, one(p2, box), reached: () => h.reached.isCompleted);
+      final entry = codesOf(await answer).single;
       expect(entry['refused'], 'busy');
       expect(sw.elapsed, lessThan(bound));
       h.release.complete();
@@ -301,7 +326,8 @@ void main() {
     });
 
     test('a batch whose second box stalls in its read: the answer comes within the bound with the first box\'s code', () async {
-      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final timings = SwitchableTimings();
+      await boot(timings: timings);
       final code = await connected();
       final p3 = await nb.createPage(binderPath: binderPath);
       await nb.open(p1);
@@ -309,8 +335,8 @@ void main() {
       final b = await makeAi(code, page: p3);
       await nb.flush();
       final h = holdRead(p3);
-      final sw = Stopwatch()..start();
-      final r = codesOf(await ask(code, {'boxes': [one(p2, a), one(p3, b)]}));
+      final (:answer, :sw) = await startCut(timings, code, {'boxes': [one(p2, a), one(p3, b)]}, reached: () => h.reached.isCompleted);
+      final r = codesOf(await answer);
       expect(sw.elapsed, lessThan(bound));
       expect(r[0]['code'], isA<String>());
       expect(r[1]['refused'], 'busy');
@@ -321,14 +347,15 @@ void main() {
     });
 
     test('a slow aside cleanup held past the cutoff: the answer is bounded, and the alias is saved once the cleanup ends', () async {
-      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final timings = SwitchableTimings();
+      await boot(timings: timings);
       final code = await connected();
       final box = await makeAi(code, page: p2);
       await nb.flush();
       final h = holdTail(p2);
-      final sw = Stopwatch()..start();
       final args = one(p2, box);
-      final entry = codesOf(await ask(code, args)).single;
+      final (:answer, :sw) = await startCut(timings, code, args, reached: () => h.reached.isCompleted);
+      final entry = codesOf(await answer).single;
       expect(sw.elapsed, lessThan(bound));
       expect(entry['refused'], 'busy', reason: '$entry');
       expect(entry['message'], contains('Not confirmed'));
@@ -341,12 +368,14 @@ void main() {
     });
 
     test('an alias that cannot be saved after the cutoff: the answer was Not confirmed, and the code is revoked once the cleanup ends', () async {
-      await boot(timings: const AiLinkTimings(deadline: kDeadline), aliasStore: FailingSaveAliasStore.new);
+      final timings = SwitchableTimings();
+      await boot(timings: timings, aliasStore: FailingSaveAliasStore.new);
       final code = await connected();
       final box = await makeAi(code, page: p2);
       await nb.flush();
       final h = holdTail(p2);
-      final entry = codesOf(await ask(code, one(p2, box))).single;
+      final cut = await startCut(timings, code, one(p2, box), reached: () => h.reached.isCompleted);
+      final entry = codesOf(await cut.answer).single;
       expect(entry['message'], contains('Not confirmed'), reason: '$entry');
       h.release.complete();
       Set<String> revokedOnDisk() {
@@ -620,7 +649,8 @@ void main() {
     // The job is stalled in its tail (after the new file landed), or throws
     // after the publish.
     Future<({String code, String box, String a, String b, String alias, Completer<void> release, Future<AiLinkResponse> request})> stalledTail() async {
-      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final timings = SwitchableTimings();
+      await boot(timings: timings);
       final code = await connected();
       final box = await makeAi(code);
       final a = await service.connect(box, role: AiCodeRole.writer, label: 'A');
@@ -628,9 +658,9 @@ void main() {
       await nb.flush();
       final h = holdTail(p1);
       final args = one(p1, box);
-      final request = ask(code, args);
+      final cut = await startCut(timings, code, args, reached: () => h.reached.isCompleted);
       await until(h.reached);
-      return (code: code, box: box, a: a, b: '', alias: args['alias']! as String, release: h.release, request: request);
+      return (code: code, box: box, a: a, b: '', alias: args['alias']! as String, release: h.release, request: cut.answer);
     }
 
     test('the tail held past the cutoff: the panel\'s connect is busy, A is refused on read_box and write_box, and afterwards only the steward\'s code is live', () async {
@@ -1447,7 +1477,8 @@ void main() {
     });
 
     test('a later no in the retry: one definite refusal by the OS after the yes and the cutoff passing during the retry wait: the answer is built at the cutoff, the retry is refused, nothing is published or retired', () async {
-      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final timings = SwitchableTimings();
+      await boot(timings: timings);
       final code = await connected();
       final box = await makeAi(code, page: p2);
       final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
@@ -1465,7 +1496,8 @@ void main() {
           return false;
         };
       };
-      final entry = codesOf(await ask(code, one(p2, box))).single;
+      final cut = await startCut(timings, code, one(p2, box), reached: () => calls > 0);
+      final entry = codesOf(await cut.answer).single;
       debugPublishAsAndroid = null;
       nonLinkPublisher = null;
       nb.syncHook = null;
@@ -2704,7 +2736,8 @@ void main() {
     });
 
     test('eligibility held past the cutoff: busy at the cutoff, no question afterwards, and the same code\'s next request is not blocked', () async {
-      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final timings = SwitchableTimings();
+      await boot(timings: timings);
       final code = await connected();
       final box = await makeAi(code, page: p2);
       await nb.flush();
@@ -2720,8 +2753,8 @@ void main() {
         await release.future;
       };
       gates.single.beforeReadOnce = arm;
-      final sw = Stopwatch()..start();
-      final r = await ask(code, one(p2, box));
+      final (:answer, :sw) = await startCut(timings, code, one(p2, box), reached: () => reached.isCompleted);
+      final r = await answer;
       expect(reached.isCompleted, isTrue, reason: 'the eligibility read was held');
       expect((r as AiLinkError).code, AiLinkCode.busy);
       expect(sw.elapsed, lessThan(bound));
@@ -2751,13 +2784,14 @@ void main() {
     }
 
     test('a question queued behind another one that stays up past its cutoff is never shown, then or after the blocker goes (R-2)', () async {
-      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final timings = SwitchableTimings();
+      await boot(timings: timings);
       final code = await connected();
       final b = await blocker(code);
       final box = await makeAi(code);
       final shown = asked.length;
-      final sw = Stopwatch()..start();
-      final entry = codesOf(await ask(code, one(p1, box))).single;
+      final (:answer, :sw) = await startCut(timings, code, one(p1, box));
+      final entry = codesOf(await answer).single;
       expect(entry['refused'], 'busy', reason: '$entry');
       expect(sw.elapsed, lessThan(bound));
       expect(asked, hasLength(shown), reason: 'the steward\'s question was queued behind the blocker and never shown');
@@ -2770,30 +2804,41 @@ void main() {
     });
 
     test('a question queued with less than a second left to its cutoff is not shown (it would only flash up)', () async {
-      await boot(timings: const AiLinkTimings(deadline: Duration(seconds: 8)));
+      final timings = SwitchableTimings();
+      await boot(timings: timings);
       final code = await connected();
-      final b = await blocker(code);
       final box = await makeAi(code);
-      final shown = asked.length;
       final args = one(p1, box);
-      final request = ask(code, args);
-      await Future<void>.delayed(const Duration(milliseconds: 2600)); // the cutoff is 3 s after the request began
-      b.hold.complete(false); // the queue is free with about 0.4 s to the cutoff
-      final entry = codesOf(await request).single;
+      final giveUp = DateTime.now().add(const Duration(seconds: 30));
+      late AiLinkResponse r;
+      do {
+        asked.clear();
+        final b = await blocker(code);
+        timings.current = const Duration(seconds: 8);
+        final request = ask(code, args);
+        await Future<void>.delayed(const Duration(milliseconds: 2600)); // the cutoff is 3 s after the request began
+        b.hold.complete(false); // the queue is free with about 0.4 s to the cutoff
+        r = await request;
+        timings.current = const AiLinkTimings().deadline;
+        await b.request;
+        // Busy for the whole request: cut before it reached the queue (a loaded machine).
+      } while (r is AiLinkError && r.code == AiLinkCode.busy && DateTime.now().isBefore(giveUp));
+      final entry = codesOf(r).single;
       expect(entry['refused'], 'busy', reason: '$entry');
-      expect(asked, hasLength(shown), reason: 'no question for the last fraction of a second');
-      await b.request;
+      expect(asked, hasLength(1), reason: 'only the blocker: no question for the last fraction of a second');
     });
 
     test('a question on screen at the cutoff is closed: timeout, nothing issued, no Deny cooldown for the next request (R-2)', () async {
-      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final timings = SwitchableTimings();
+      await boot(timings: timings);
       final code = await connected();
       final box = await makeAi(code);
       await nb.flush();
       final fileBefore = File('$binderPath/$p1.canvas').readAsBytesSync();
       final hold = Completer<bool>();
       decide = (_) => hold.future;
-      final answer = await ask(code, one(p1, box));
+      final cut = await startCut(timings, code, one(p1, box), reached: () => asked.isNotEmpty);
+      final answer = await cut.answer;
       expect((answer as AiLinkError).code, AiLinkCode.timeout, reason: 'a question on screen when the cutoff passed was not answered');
       expect(asked, hasLength(1));
       await asked.single.expired.timeout(const Duration(seconds: 2)); // the visible question was closed
@@ -2828,15 +2873,8 @@ void main() {
         final (code, id, box) = await loosened();
         final hold = Completer<bool>();
         decide = (_) => hold.future;
-        timings.current = kDeadline;
-        final giveUp = DateTime.now().add(const Duration(seconds: 30));
-        var r = await ask(code, one(p1, box));
-        // Busy with no question: a loaded machine didn't get it up before the
-        // cutoff and nothing happened, so ask again.
-        while (asked.isEmpty && (r as AiLinkError).code == AiLinkCode.busy && DateTime.now().isBefore(giveUp)) {
-          r = await ask(code, one(p1, box));
-        }
-        timings.current = const AiLinkTimings().deadline;
+        final cut = await startCut(timings, code, one(p1, box), reached: () => asked.isNotEmpty);
+        final r = await cut.answer;
         expect((r as AiLinkError).code, AiLinkCode.timeout);
         expect(asked.single.autoCommitName, isNotNull);
         await asked.single.expired.timeout(const Duration(seconds: 2));
