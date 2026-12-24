@@ -98,9 +98,16 @@ abstract final class MapImportText {
   }
 
   /// What a reader left out or read another way.
-  static String leftOut(MapNoteCount note) {
-    final (note: kind, :count, :names) = note;
-    String are(String one, String many) => '${_count(count, one, many)} ${count == 1 ? 'is' : 'are'}';
+  static String leftOut(MapNoteCount note) => noteWords(note.note, count: note.count, names: note.names);
+
+  /// The words for [kind]; without a [count], as a layer keeps only that it
+  /// happened.
+  static String noteWords(MapNote kind, {int? count, List<String> names = const []}) {
+    String are(String one, String many) {
+      if (count == null) return '${many[0].toUpperCase()}${many.substring(1)} are';
+      return '${_count(count, one, many)} ${count == 1 ? 'is' : 'are'}';
+    }
+
     final named = names.isEmpty ? '' : ': ${_list(names)}';
     return switch (kind) {
       MapNote.zValues => 'Heights (Z values) are left out.',

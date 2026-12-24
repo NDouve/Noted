@@ -139,7 +139,7 @@ class _MapImportDialogState extends State<MapImportDialog> {
         child: switch (_step) {
           null => _working(context),
           final MapImportAsking question => MapCrsQuestion(
-            flow: _flow,
+            preview: (entry, {required forAll}) => _flow.preview(entry.crs, forAll: forAll),
             question: question,
             searchFocus: _searchFocus,
             pickFiles: widget.pickFiles,

@@ -13,22 +13,36 @@ import 'map_import_flow.dart';
 import 'map_import_frame.dart';
 import 'map_importer.dart' show PickMapFiles;
 
-/// The question for a shapefile without a `.prj`: a system from the list, with
-/// nothing preselected, or a `.prj` file.
+/// The question for a system: one from the list, with nothing preselected, and
+/// where it puts the file before it is taken; or a `.prj` file. An import asks
+/// it for a shapefile without one, and a layer whose system the user chose can
+/// be asked again.
 class MapCrsQuestion extends StatefulWidget {
   const MapCrsQuestion({
     super.key,
-    required this.flow,
+    required this.preview,
     required this.question,
     required this.searchFocus,
     required this.onChoose,
     required this.onPrj,
     required this.onCancel,
     this.pickFiles,
+    this.title = MapImportText.questionTitle,
+    this.intro,
+    this.confirm = MapImportText.next,
   });
 
-  final MapImportFlow flow;
+  /// Where an entry puts the coordinates.
+  final Future<MapPlacement> Function(MapCrsEntry entry, {required bool forAll}) preview;
   final MapImportAsking question;
+  final String title;
+
+  /// Over the search field; the import's question about [question]'s file when
+  /// null.
+  final String? intro;
+
+  /// What the button that takes the entry is called.
+  final String confirm;
   final FocusNode searchFocus;
   final void Function(MapCrsEntry entry, bool forAll) onChoose;
   final void Function(OfferedFile prj, bool forAll) onPrj;
@@ -81,7 +95,7 @@ class _MapCrsQuestionState extends State<MapCrsQuestion> {
     _isPlacing = true;
     while (_selected != null) {
       final entry = _selected!, forAll = _forAll;
-      final placement = await widget.flow.preview(entry.crs, forAll: forAll);
+      final placement = await widget.preview(entry, forAll: forAll);
       if (!mounted) return;
       if (entry != _selected || forAll != _forAll) continue;
       setState(() => _placement = placement);
@@ -160,12 +174,12 @@ class _MapCrsQuestionState extends State<MapCrsQuestion> {
     final problem = _pickProblem ?? question.problem;
 
     return MapImportFrame(
-      title: MapImportText.questionTitle,
+      title: widget.title,
       body: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(MapImportText.question(question.file)),
+          Text(widget.intro ?? MapImportText.question(question.file)),
           if (problem != null) ...[
             SizedBox(height: m.space2),
             Semantics(
@@ -234,7 +248,7 @@ class _MapCrsQuestionState extends State<MapCrsQuestion> {
         if (question.takesPrj && widget.pickFiles != null)
           TextButton(onPressed: _isPicking ? null : _pickPrj, child: const Text(MapImportText.usePrj)),
         TextButton(onPressed: widget.onCancel, child: const Text(MapImportText.cancel)),
-        FilledButton(onPressed: _canContinue ? _continue : null, child: const Text(MapImportText.next)),
+        FilledButton(onPressed: _canContinue ? _continue : null, child: Text(widget.confirm)),
       ],
     );
   }

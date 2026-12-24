@@ -5,6 +5,8 @@
 /// What a map says about its layers and features.
 library;
 
+import 'dart:typed_data';
+
 import '../../map_model.dart';
 import '../model/map_text.dart';
 import 'map_loader.dart';
@@ -50,18 +52,60 @@ String mapFeatureName(MapSceneLayer layer, int feature) {
   return '${mapKindName(features.kindOf(feature))} ${groupedCount(feature + 1)}';
 }
 
+/// The most vertices of a feature that is measured while the panel is built; a
+/// larger one is measured off the UI thread.
+const int mapMeasuredHere = 2000;
+
+/// The vertices of feature [f].
+int mapVerticesOf(MapFeatures features, int f) =>
+    features.partStarts[features.featureParts[f + 1]] - features.partStarts[features.featureParts[f]];
+
 /// The length or the area of a feature, in words; empty for a point.
 List<String> mapMeasures(MapPreparedLayer layer, int feature, MapUnits units) {
   final features = layer.features;
+  return _sizeWords(
+    features.kindOf(feature),
+    features.coordinates,
+    features.partStarts,
+    features.featureParts[feature],
+    features.featureParts[feature + 1],
+    units,
+  );
+}
+
+/// [mapMeasures] as a job for another thread, which is sent only the feature's
+/// own vertices.
+List<String> Function() mapMeasureJob(MapFeatures features, int feature, MapUnits units) {
   final first = features.featureParts[feature], end = features.featureParts[feature + 1];
-  switch (features.kindOf(feature)) {
+  final from = features.partStarts[first];
+  return _sizeJob(
+    features.kindOf(feature),
+    features.coordinates.sublist(2 * from, 2 * features.partStarts[end]),
+    Int32List.fromList([for (var part = first; part <= end; part++) features.partStarts[part] - from]),
+    units,
+  );
+}
+
+// Made here, so that the job holds nothing but what it is given.
+List<String> Function() _sizeJob(MapFeatureKind kind, Float64List coordinates, Int32List partStarts, MapUnits units) =>
+    () => _sizeWords(kind, coordinates, partStarts, 0, partStarts.length - 1, units);
+
+List<String> _sizeWords(
+  MapFeatureKind kind,
+  Float64List coordinates,
+  Int32List partStarts,
+  int first,
+  int end,
+  MapUnits units,
+) {
+  switch (kind) {
     case MapFeatureKind.empty || MapFeatureKind.point:
       return const [];
     case MapFeatureKind.line:
-      final length = measureLine(features.coordinates, features.partStarts, first, end);
+      final length = measureLine(coordinates, partStarts, first, end);
       return [length == null ? 'Length isn\'t available for this line.' : 'Length: ${units.length(length)}'];
     case MapFeatureKind.polygon:
-      final (:area, :perimeter) = measurePolygon(features.coordinates, features.partStarts, first, end);
+      final (:area, :perimeter) = measurePolygon(coordinates, partStarts, first, end);
       return [
         area == null ? 'Area isn\'t available for this shape.' : 'Area: ${units.area(area)}',
         perimeter == null ? 'Perimeter isn\'t available for this shape.' : 'Perimeter: ${units.length(perimeter)}',
@@ -82,20 +126,7 @@ String? mapStateWords(MapLayerState state) => switch (state) {
 
 /// What the import left out, from a code in the layer's summary.
 String mapNoteWords(String code) => switch (MapNote.values.asNameMap()[code]) {
-  MapNote.zValues => 'Heights (Z values) are left out.',
-  MapNote.mValues => 'Measures (M values) are left out.',
-  MapNote.noIndex => 'There is no .shx index, so the .shp was read in order.',
-  MapNote.noFields => 'There is no .dbf table, so the features have no fields.',
-  MapNote.deletedRows => 'Features marked as deleted are left out.',
-  MapNote.groundOverlays => 'Ground overlays aren\'t shown.',
-  MapNote.otherOverlays => 'Screen and photo overlays aren\'t shown.',
-  MapNote.networkLinks => 'Network links aren\'t fetched.',
-  MapNote.icons => 'Icons aren\'t loaded: points are drawn as dots.',
-  MapNote.models => '3D models aren\'t shown.',
-  MapNote.tracks => 'Tracks aren\'t shown.',
-  MapNote.tours => 'Tours aren\'t shown.',
-  MapNote.regions => 'Regions are ignored.',
-  MapNote.binaryFields => 'Fields that hold data that isn\'t text are left out.',
+  final note? => MapImportText.noteWords(note),
   null => 'Something a newer version of Noted names was left out.',
 };
 
@@ -110,7 +141,7 @@ List<String> mapSystemWords(MapLayer layer) {
   };
   return [
     'Coordinates: $name',
-    if (isNearWgs84) 'Its datum is treated as WGS84: positions may be off by up to about 2 m.',
+    if (isNearWgs84) MapImportText.nad83Remark,
   ];
 }
 
