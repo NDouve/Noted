@@ -836,10 +836,17 @@ final class ActivePlan extends ChangeNotifier {
     final pin = selectedPin;
     if (pin == null) return;
     _isOpeningLink = true;
+    NotedLinkResult? result;
     try {
       final link = parseNotedLink(pin.href);
-      // Without a messenger: its notices tell the reasons apart.
-      if (link != null && link.kind == NotedLinkKind.page && await openNotedLink(link.href)) {
+      final host = notedLinkHost;
+      if (link != null && link.kind == NotedLinkKind.page && host != null) {
+        // Not by openNotedLink: its notices tell the reasons apart.
+        try {
+          result = await host.open(link);
+        } on Object catch (e) {
+          debugPrint('Noted: opening a pin failed: ${e.runtimeType}');
+        }
         // The page is under this view.
         if (isInFocus && link.id == _canvas.page.id) _canvas.leaveFocusView(boxId);
       }
@@ -849,7 +856,7 @@ final class ActivePlan extends ChangeNotifier {
     } finally {
       _isOpeningLink = false;
     }
-    if (isInFocus) refuse(linkNotice);
+    if (isInFocus && result != NotedLinkResult.cancelled) refuse(linkNotice);
   }
 
   // The new item is selected, so what is done next is done to it.

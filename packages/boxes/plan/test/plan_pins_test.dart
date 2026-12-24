@@ -445,6 +445,16 @@ void main() {
       }
     });
 
+    testWidgets('says nothing when the user stays on the page', (t) async {
+      final w = await _open(t, _pinned());
+      w.plan.select(['p']);
+      w.pages.answer = () async => NotedLinkResult.cancelled;
+      await _run(w, PlanCommandIds.openLink);
+      expect(w.pages.opened, [pageLink]);
+      expect((w.plan.notice, w.c.focusViewId), (null, w.id));
+      expect(find.text('This page isn\'t available.'), findsNothing);
+    });
+
     testWidgets('writes an open name first, and ends Focus view for its own page', (t) async {
       final w = await _open(t, planOf(pins: [pin('p', 2, 2)], walls: rectangle(1, 1, 4, 3)));
       w.plan
