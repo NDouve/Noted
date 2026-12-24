@@ -123,6 +123,7 @@ final class _World {
 
   final List<AiMcpLogEntry> log = [];
   final MemoryInboxStore inbox = MemoryInboxStore();
+  Future<void>? Function(String phrase)? beforeDerive;
   int grantReads = 0, derived = 0, matched = 0;
 
   Uint8List key(String phrase) => deriveProjectKey(phrase, salt, iterations: 1);
@@ -136,9 +137,11 @@ final class _World {
     _Folders(this),
     inbox,
     _Audit(this),
-    deriveKey: (phrase, s) async {
+    deriveKey: (phrase, s) {
       derived++;
-      return deriveProjectKey(phrase, s, iterations: 1);
+      final before = beforeDerive?.call(phrase);
+      Uint8List key() => deriveProjectKey(phrase, s, iterations: 1);
+      return before == null ? Future.value(key()) : before.then((_) => key());
     },
     matchKey: (k, {required salt, required hash}) {
       matched++;
@@ -703,10 +706,11 @@ void main() {
   });
 
   group('the project key', () {
-    test('costs the same whatever it is and whatever is bound: one derivation, one comparison for each binding', () async {
+    test('is worked out only when one is given, right or wrong alike, and compared with every binding', () async {
       final all = [for (var i = 0; i < 3; i++) _Served(_binder('B$i'), [])];
       for (var bound = 0; bound <= 3; bound++) {
         for (final key in [null, '', _wrong, _phrase]) {
+          final given = key != null && key.isNotEmpty;
           for (final (tool, args) in [
             ('list_pages', <String, Object?>{}),
             ('read_page', {'page_id': _page}),
@@ -716,11 +720,79 @@ void main() {
           ]) {
             final w = _World(all);
             w.grants = [for (final (i, s) in all.indexed) w.grant(s, Permission.read, i < bound ? w.bound(Fallback.nothing) : null)];
+            final why = '$tool, $bound bound, key $key';
             await w.raw(tool, args, key: key);
-            expect((w.derived, w.matched), (1, bound), reason: '$tool, $bound bound, key $key');
+            expect((w.derived, w.matched), given ? (1, bound) : (0, 0), reason: why);
+            // Again: kept, and compared again.
+            await w.raw(tool, args, key: key);
+            expect((w.derived, w.matched), given ? (1, 2 * bound) : (0, 0), reason: '$why, again');
           }
         }
       }
+    });
+
+    group('once worked out', () {
+      late _World w;
+      Future<String> read(String? key) async => (await w.call('read_page', {'page_id': _page}, key: key)).$1;
+      setUp(() {
+        final a = _Served(_binder('A'), [_note(_page, 'Pa', _box, _word)]);
+        w = _World([a]);
+        w.grants = [w.grant(a, Permission.read, w.bound(Fallback.nothing))];
+      });
+
+      test('is shared by equal calls at once', () async {
+        final gate = Completer<void>();
+        w.beforeDerive = (_) => gate.future;
+        final both = [read(_phrase), read(_phrase)];
+        await pumpEventQueue();
+        gate.complete();
+        expect(await Future.wait(both), ['ok', 'ok']);
+        expect(w.derived, 1);
+      });
+
+      test('opens nothing any more when the store\'s phrase is changed or its grant removed', () async {
+        final a = w.served.single;
+        expect(await read(_phrase), 'ok');
+        w.grants = [w.grant(a, Permission.read, w.bound(Fallback.nothing, _wrong))];
+        expect([await read(_phrase), await read(_wrong)], ['no_such_page', 'ok']);
+        w.grants = [];
+        expect(await read(_wrong), 'no_such_page');
+        expect(w.derived, 2);
+      });
+
+      test('is not taken for another store salt', () async {
+        await read(_phrase);
+        final other = newProjectSalt();
+        w.changeGrants = (s) => GrantSnapshot(s.connection, s.revision, other, s.grants);
+        expect(await read(_phrase), 'no_such_page');
+        expect(w.derived, 2);
+      });
+
+      test('is dropped for the 65th phrase if it is the least recently used', () async {
+        for (var i = 0; i < 64; i++) {
+          await read('phrase $i');
+        }
+        await read('phrase 0');
+        expect(w.derived, 64);
+        await read('phrase 64');
+        expect(w.derived, 65);
+        await read('phrase 0');
+        await read('phrase 2');
+        expect(w.derived, 65, reason: 'still kept');
+        await read('phrase 1');
+        expect(w.derived, 66, reason: 'the least recently used was dropped');
+      });
+
+      test('is tried again when it failed, and the error names no phrase', () async {
+        for (final sync in [true, false]) {
+          w.beforeDerive = (phrase) => sync ? throw StateError('no $phrase') : Future.error(StateError('no $phrase'));
+          final outs = await Future.wait([for (var i = 0; i < 2; i++) w.raw('read_page', {'page_id': _page}, key: _phrase)]);
+          expect([for (final o in outs) o.text], everyElement('{"status":"unavailable"}'));
+        }
+        expect(w.log.map((e) => '${e.toJson()}').join(), isNot(contains('otter')));
+        w.beforeDerive = null;
+        expect(await read(_phrase), 'ok');
+      });
     });
 
     test('opens each binder bound to it, and no other', () async {

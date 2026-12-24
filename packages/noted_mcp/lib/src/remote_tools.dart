@@ -33,6 +33,9 @@ const Set<String> remoteOkStatuses = {'ok', 'filed', 'already_filed'};
 /// the call: no answer, error or count tells it from no binder. An answer is
 /// one JSON object, `status` and maybe `data`, so nothing saved on a page can
 /// read as a status. No answer, error or log line holds a project key.
+///
+/// Derived project keys are kept in memory, so a server makes one [RemoteTools]
+/// and uses it for every call.
 final class RemoteTools {
   RemoteTools(
     this.grants,
@@ -53,6 +56,14 @@ final class RemoteTools {
   final DeriveProjectKey _derive;
   final MatchProjectKey _match;
   final DateTime Function() _clock;
+
+  /// How many derived keys are kept, of right and wrong phrases alike.
+  static const int keptKeys = 64;
+
+  // The derived keys by [projectCacheId], the least recently used first. Never
+  // a phrase. What a key opens is still checked against the grants every call.
+  final Map<String, Future<Uint8List>> _keys = {};
+  final Uint8List _secret = newProjectCacheSecret();
 
   /// What a server says about these tools when a client connects.
   static const String instructions =
@@ -182,12 +193,29 @@ final class RemoteTools {
     return inboxTextProblem(args['text']! as String, args['title'] as String?);
   }
 
-  // What the call may do in each binder. The work is the same whatever the key
-  // is, and with no binder bound: one derivation, and one comparison for each
-  // binding. No key is one that matches nothing.
+  // The derived key of [phrase], from [_keys] or worked out now. Equal calls at
+  // once share one derivation; a failed one isn't kept.
+  Future<Uint8List> _keyOf(String phrase, String salt) {
+    final id = projectCacheId(_secret, phrase: phrase, salt: salt);
+    final kept = _keys.remove(id);
+    if (kept != null) return _keys[id] = kept; // now the last used
+    final made = _keys[id] = Future.sync(() => _derive(phrase, salt));
+    if (_keys.length > keptKeys) _keys.remove(_keys.keys.first);
+    made.then<void>(
+      (_) {},
+      onError: (Object _) {
+        if (identical(_keys[id], made)) _keys.remove(id);
+      },
+    );
+    return made;
+  }
+
+  // What the call may do in each binder. Without a key nothing is worked out:
+  // each binding gives its fallback. With one the work is the same whether it is
+  // right or not, and with no binder bound: one derivation the first time, and
+  // one comparison for each binding every time.
   Future<Map<String, Permission>> _permissions(GrantSnapshot snapshot, String? key) async {
-    final given = key != null && key.isNotEmpty;
-    final derived = await _derive(given ? key : ' ', snapshot.salt);
+    final derived = key == null || key.isEmpty ? null : await _keyOf(key, snapshot.salt);
     final out = <String, Permission>{};
     for (final g in snapshot.grants) {
       final b = g.binding;
@@ -195,7 +223,7 @@ final class RemoteTools {
         out[g.binderId] = g.permission;
         continue;
       }
-      final right = _match(derived, salt: b.salt, hash: b.hash) & given;
+      final right = derived != null && _match(derived, salt: b.salt, hash: b.hash);
       if (right) {
         out[g.binderId] = g.permission;
       } else if (b.fallback == Fallback.readOnly) {

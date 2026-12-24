@@ -44,6 +44,15 @@ Uint8List deriveProjectKey(String phrase, String salt, {int iterations = project
   return pbkdf2Sha256(sha256.convert(utf8.encode(phrase)).bytes, s, iterations);
 }
 
+/// A new random secret for [projectCacheId]: 32 bytes, kept in memory only.
+Uint8List newProjectCacheSecret() => base64Url.decode(base64Url.normalize(randomBytesBase64Url(32)));
+
+/// The name a derived key has in a memory cache: the HMAC-SHA256 of [salt] and
+/// [phrase] under [secret] ([newProjectCacheSecret]), so the cache never holds
+/// the phrase.
+String projectCacheId(Uint8List secret, {required String phrase, required String salt}) =>
+    base64Url.encode(Hmac(sha256, secret).convert(utf8.encode(jsonEncode([salt, phrase]))).bytes);
+
 /// A new random salt, for a grant store or a binding: 16 bytes, base64url.
 String newProjectSalt() => randomBytesBase64Url(_saltBytes);
 
