@@ -30,6 +30,15 @@ const String drawPageId = '6e6f746564000002';
 const String findPageId = '6e6f746564000003';
 const String subPageId = '6e6f746564000004';
 
+/// The key table on "Find and organise".
+const List<List<String>> sampleKeys = [
+  ['Key', 'Does'],
+  ['Ctrl+F', 'Find on this page'],
+  ['Ctrl+Shift+F', 'Search all pages'],
+  ['F3', 'Next match'],
+  ['Ctrl+N', 'New page'],
+];
+
 /// The sample's files: the path inside the zip, and the bytes.
 Map<String, List<int>> gettingStartedSample() {
   final binder = Binder.create(
@@ -61,12 +70,15 @@ Map<String, List<int>> gettingStartedSample() {
       ]),
     ]),
     _page(drawPageId, 'Draw and add pictures', 1, [
-      _note('b000000000000201', const Bounds(40, 24, 600, 102), [
-        _bullet('Draw: open the Draw tab and choose Pen, or press P.'),
-        _bullet('E is the eraser. Esc goes back to typing.'),
-        _bullet('Add a picture: Insert tab, Image. Or drag a picture file onto the page.'),
+      _note('b000000000000201', const Bounds(40, 24, 600, 134), [
+        _bullet('Draw: press the Pen button in the toolbar (on the Draw tab, if it has tabs).'),
+        _bullet('Or press Esc to leave a note, then P for the pen or E for the eraser. Esc puts the tool away.'),
+        _bullet(
+          'Add a picture: press Esc, then Image in the toolbar (on the Insert tab, if it has tabs). '
+          'Or drag a picture file onto the page.',
+        ),
       ]),
-      _drawing('b000000000000202', const Bounds(40, 160, 320, 220)),
+      _drawing('b000000000000202', const Bounds(40, 184, 320, 220)),
       _record(
         'b000000000000203',
         const ImageCodec(),
@@ -76,13 +88,12 @@ Map<String, List<int>> gettingStartedSample() {
           height: _pictureHeight,
           alt: 'Two hills and a sun',
         ),
-        const Bounds(400, 160, 240, 160),
+        const Bounds(400, 184, 240, 160),
       ),
     ]),
     _page(findPageId, 'Find and organise', 2, [
-      _note('b000000000000301', const Bounds(40, 24, 600, 178), [
-        _bullet('Find on this page: Ctrl+F.'),
-        _bullet('Search all pages: Ctrl+Shift+F, or the search field above the page list.'),
+      _note('b000000000000301', const Bounds(40, 24, 600, 148), [
+        _bullet('Search all pages: the search field above the page list. Keys for finding are below.'),
         _bullet('Subpage: in a page\'s Page options menu, choose New subpage.'),
         _bullet('Binder: a set of pages in its own folder. Make one with File, New binder.'),
         _bullet(
@@ -90,13 +101,12 @@ Map<String, List<int>> gettingStartedSample() {
           'Its folder stays on disk until you delete it.',
         ),
       ]),
-      _note('b000000000000302', const Bounds(40, 236, 600, 194), [
-        notePlainParagraph('A note can hold a table (Insert tab, Table):'),
-        _table(const [
-          ['Key', 'Does'],
-          ['P', 'Pen'],
-          ['E', 'Eraser'],
-        ]),
+      _note('b000000000000302', const Bounds(40, 208, 600, 285), [
+        notePlainParagraph(
+          'A note can hold a table: while typing in a note, press Table in the toolbar '
+          '(on the Insert tab, if it has tabs).',
+        ),
+        _table(sampleKeys),
       ]),
     ]),
     _page(subPageId, 'Subpages', 0, parentId: findPageId, [

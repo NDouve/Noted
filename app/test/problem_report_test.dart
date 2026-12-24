@@ -430,6 +430,31 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets('a report longer than its box shows where it is, before any scroll', (t) async {
+    final long = [for (var i = 0; i < 200; i++) 'line $i'].join('\n');
+    await t.pumpWidget(
+      MaterialApp(
+        theme: buildNotedTheme(Brightness.light),
+        home: Scaffold(
+          body: ProblemReportDialog(report: Future.value(long), roots: () => const []),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final bar = find.ancestor(
+      of: find.byKey(const ValueKey('problem-report-text')),
+      matching: find.byType(Scrollbar),
+    ).first;
+    // The thumb's colour has some opacity: it is painted, not faded out.
+    expect(
+      find.descendant(of: bar, matching: find.byType(CustomPaint)).first,
+      paints..something((method, arguments) {
+        if (method != #drawRect && method != #drawRRect) return false;
+        return (arguments.last as Paint).color.a > 0;
+      }),
+    );
+  });
+
   testWidgets('the issue page is opened with nothing in its address', (
     t,
   ) async {

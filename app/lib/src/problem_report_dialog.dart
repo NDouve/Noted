@@ -272,6 +272,7 @@ class _ProblemReportDialogState extends State<ProblemReportDialog> {
               ),
               child: Scrollbar(
                 controller: _scroll,
+                thumbVisibility: true,
                 child: SingleChildScrollView(
                   controller: _scroll,
                   padding: EdgeInsets.all(m.space3),

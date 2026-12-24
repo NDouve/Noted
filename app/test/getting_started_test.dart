@@ -16,6 +16,7 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/getting_started.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/notebook_search.dart';
+import 'package:noted/src/search_panel.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -208,6 +209,7 @@ void main() {
   testWidgets('a first start offers it; No thanks ends the offer for good', (t) async {
     await start(t);
     expect(offer, findsOneWidget);
+    expect(find.text('Open a sample binder? You can remove it later.'), findsOneWidget);
     expect(find.text(GettingStartedOffer.text), findsOneWidget);
     await t.tap(find.byKey(const ValueKey('getting-started-decline')));
     await t.pump();
@@ -313,10 +315,126 @@ void main() {
     final search = NotebookSearch(nb);
     unawaited(search.setText('eraser'));
     await until(t, () => search.results.isNotEmpty && !search.busy, 'search results');
-    expect({for (final r in search.results) r.pageId}, {drawPageId, findPageId});
+    expect({for (final r in search.results) r.pageId}, {drawPageId});
     search.dispose();
 
     expect(ownFile.readAsStringSync(), ownText, reason: "the user's own page");
+    await close(t);
+  });
+
+  Future<void> show(WidgetTester t, String id) async {
+    unawaited(nb.open(id));
+    await until(t, () => nb.currentId == id && nb.cover == null, 'page $id');
+    await settle(t);
+  }
+
+  Future<void> press(WidgetTester t, LogicalKeyboardKey key, {bool ctrl = false, bool shift = false}) async {
+    final held = [if (ctrl) LogicalKeyboardKey.controlLeft, if (shift) LogicalKeyboardKey.shiftLeft];
+    for (final k in held) {
+      await t.sendKeyDownEvent(k);
+    }
+    await t.sendKeyEvent(key);
+    for (final k in held.reversed) {
+      await t.sendKeyUpEvent(k);
+    }
+    await settle(t);
+  }
+
+  Finder button(String id) => find.byKey(ValueKey(id));
+
+  // Whether the toolbar shows the tool [id] as the one in use.
+  bool inUse(WidgetTester t, String id) => t
+      .widgetList<IconButton>(find.descendant(of: button(id), matching: find.byType(IconButton), matchRoot: true))
+      .single
+      .isSelected!;
+
+  // Puts the caret in the note that starts with [text].
+  Future<void> typeIn(WidgetTester t, String text) async {
+    final line = find.descendant(of: find.byType(PageCanvas), matching: find.textContaining(text, findRichText: true));
+    await t.tapAt(t.getTopLeft(line.first) + const Offset(20, 10));
+    await settle(t);
+  }
+
+  for (final style in ToolbarStyle.values) {
+    testWidgets('the steps on the sample\'s pages work in the ${style.label} toolbar', (t) async {
+      await start(t);
+      await openSample(t);
+      settings.toolbar = style;
+      await settle(t);
+      // A tab is pressed only where the toolbar has tabs.
+      Future<void> tab(String id) async {
+        if (style != ToolbarStyle.tabs) return;
+        await t.tap(button('toolbar-tab-$id'));
+        await settle(t);
+      }
+
+      await show(t, drawPageId);
+      await tab('draw');
+      await t.tap(button('noted.drawing.pen'));
+      await settle(t);
+      expect(inUse(t, 'noted.drawing.pen'), isTrue);
+      await press(t, LogicalKeyboardKey.escape);
+      expect(inUse(t, 'noted.drawing.pen'), isFalse);
+
+      // From a note: Esc, then P or E; Esc puts the tool away.
+      await typeIn(t, 'Draw: press');
+      await press(t, LogicalKeyboardKey.escape);
+      await press(t, LogicalKeyboardKey.keyP);
+      expect(inUse(t, 'noted.drawing.pen'), isTrue);
+      await press(t, LogicalKeyboardKey.keyE);
+      expect(inUse(t, 'noted.drawing.eraser'), isTrue);
+      await press(t, LogicalKeyboardKey.escape);
+      expect(inUse(t, 'noted.drawing.eraser'), isFalse);
+
+      // From a note: Esc, then Image.
+      await typeIn(t, 'Draw: press');
+      await press(t, LogicalKeyboardKey.escape);
+      await tab('insert');
+      expect(button('noted.image.insert').hitTestable(), findsOneWidget);
+
+      // While typing in a note: Table.
+      await show(t, findPageId);
+      await typeIn(t, 'Search all pages:');
+      await tab('insert');
+      expect(button('noted.note.insertTable').hitTestable(), findsOneWidget);
+      int tables() => find.byWidgetPredicate((w) => '${w.runtimeType}' == 'TableBlockComponentWidget').evaluate().length;
+      final before = tables();
+      await t.tap(button('noted.note.insertTable'));
+      await until(t, () => tables() == before + 1, 'the new table');
+      await close(t);
+    });
+  }
+
+  testWidgets('the keys in the sample\'s table do what it says', (t) async {
+    await start(t);
+    await openSample(t);
+    await show(t, findPageId);
+    final rows = {for (final r in sampleKeys.skip(1)) r[0]: r[1]};
+    expect(rows.keys, ['Ctrl+F', 'Ctrl+Shift+F', 'F3', 'Ctrl+N']);
+
+    await press(t, LogicalKeyboardKey.keyF, ctrl: true);
+    final findBar = find.byType(FindBar);
+    expect(findBar, findsOneWidget);
+    await t.enterText(find.descendant(of: findBar, matching: find.byType(EditableText)), 'a');
+    await settle(t);
+    String? count() => t
+        .widgetList<Text>(find.descendant(of: findBar, matching: find.byType(Text)))
+        .map((w) => w.data)
+        .where((s) => s != null && s.contains(' of '))
+        .singleOrNull;
+    final first = count();
+    expect(first, isNotNull);
+    await press(t, LogicalKeyboardKey.f3);
+    expect(count(), isNot(first), reason: 'F3 steps to the next match');
+    await press(t, LogicalKeyboardKey.escape);
+
+    await press(t, LogicalKeyboardKey.keyF, ctrl: true, shift: true);
+    final focused = FocusManager.instance.primaryFocus!.context!;
+    expect(focused.findAncestorWidgetOfExactType<SearchField>(), isNotNull, reason: '${focused.widget}');
+
+    final was = nb.currentId;
+    await press(t, LogicalKeyboardKey.keyN, ctrl: true);
+    await until(t, () => nb.currentId != was, 'the new page');
     await close(t);
   });
 

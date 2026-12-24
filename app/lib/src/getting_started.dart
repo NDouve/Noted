@@ -165,7 +165,7 @@ class GettingStartedOffer extends StatelessWidget {
   final Notebook notebook;
   final AppSettings settings;
 
-  static const String text = 'New to Noted? Open a small sample binder. You can remove it at any time.';
+  static const String text = 'Open a sample binder? You can remove it later.';
 
   @override
   Widget build(BuildContext context) {
