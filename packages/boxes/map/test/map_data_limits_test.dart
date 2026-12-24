@@ -75,6 +75,36 @@ void main() {
     expect(after(data, (c) => c.addPin(1, 1)).pins, hasLength(1));
   });
 
+  test('a move to the folder may take the data over 1 MiB, and nothing else then', () {
+    MapData filled(int length) => mapOf(
+      layers: [
+        layer(
+          'a',
+          more: {
+            'files': {'shp': embeddedRef('h', 'A' * 5000), 'cpg': embeddedRef('c', 'QQ==')},
+          },
+        ),
+      ],
+      more: {'later': 'x' * length},
+    );
+    final data = filled(MapDataLimits.encodedBytes - filled(0).encodedBytes);
+    expect((data.encodedBytes, data.overCap), (MapDataLimits.encodedBytes, null));
+    final MapFilePlace folder = (file: '${'f' * 64}.shp', data: null);
+    final moved = after(data, (c) => c.storeFiles({'h': folder, 'c': folder}));
+    expect(moved.overCap, MapRefusalReason.tooLarge);
+    // Of a small file the name is longer than its bytes.
+    final small = after(data, (c) => c.storeFiles({'c': folder}));
+    expect(small.totalBytes, greaterThan(data.totalBytes));
+    expect(after(small, (c) => c.storeFiles({'h': folder})).overCap, MapRefusalReason.tooLarge);
+    expectRefused(moved, MapRefusalReason.tooLarge, (c) => c.storeFiles({'h': (file: null, data: 'A' * 5000)}));
+    expectRefused(
+      moved,
+      MapRefusalReason.tooLarge,
+      (c) => c.storeFiles({'h': (file: null, data: 'A' * 5000), 'c': (file: 'c.cpg', data: null)}),
+    );
+    expectRefused(moved, MapRefusalReason.tooLarge, (c) => c.addPin(1, 1));
+  });
+
   group('a stored map over a cap', () {
     final maps = {
       MapRefusalReason.tooManyLayers: () => mapOf(layers: layers(22), pins: [pin('p')]),

@@ -275,13 +275,16 @@ final class UnusableMapItem extends MapItem {
   };
 }
 
-/// An entry with an id of its own and values this version knows.
+/// An entry with an id of its own that this version can find and place. A value
+/// that only says how it shows is read as absent when this version can't read
+/// it, and stays in [json] until an edit sets it.
 sealed class UsableMapItem extends MapItem {
   UsableMapItem(super.json, this.id, this.name);
 
   final String id;
 
-  /// As stored: a file can hold any text. A pin's may be empty.
+  /// As stored: a file can hold any text. Empty for none, or one that can't be
+  /// read.
   final String name;
 
   @override
@@ -357,24 +360,24 @@ MapItem readItem(MapList list, Object? json, Set<String> taken) {
 
 final RegExp _color = RegExp(r'^#[0-9A-Fa-f]{6}$');
 
+/// Null without what finds and places the features: the format, the files and
+/// the system. How the layer shows is read as absent when it can't be read.
 MapLayer? _layer(Map<String, Object?> json, String id) {
-  final name = json['name'], isVisible = _or(json, 'visible', true);
   final format = MapLayerFormat.values.asNameMap()[json['format']];
-  final system = _system(json['crs'], format);
-  final label = _or(json, 'label', ''), member = json['member'];
-  if (name is! String || isVisible is! bool || format == null || system == null) return null;
-  if (label is! String || !_hasFiles(json['files'], format, member)) return null;
+  final system = _system(json['crs'], format), member = json['member'];
+  if (format == null || system == null || !_hasFiles(json['files'], format, member)) return null;
 
   final color = json['color'], width = json['width'];
-  if (json.containsKey('color') && (color is! String || !_color.hasMatch(color))) return null;
-  if (json.containsKey('width') && (width is! num || !width.isFinite)) return null;
+  final label = _textOf(json['label']);
   return MapLayer._(
     json,
     id,
-    name,
-    isVisible: isVisible,
-    color: color is String ? int.parse(color.substring(1), radix: 16) : null,
-    width: width is num ? width.clamp(MapDataLimits.minWidth, MapDataLimits.maxWidth).toDouble() : null,
+    _textOf(json['name']),
+    isVisible: json['visible'] != false,
+    color: color is String && _color.hasMatch(color) ? int.parse(color.substring(1), radix: 16) : null,
+    width: width is num && width.isFinite
+        ? width.clamp(MapDataLimits.minWidth, MapDataLimits.maxWidth).toDouble()
+        : null,
     label: label.isEmpty ? null : label,
     format: format,
     member: member is String ? member : null,
@@ -385,8 +388,7 @@ MapLayer? _layer(Map<String, Object?> json, String id) {
 /// A KML file says its own system and a shapefile never does.
 MapLayerSystem? _system(Object? json, MapLayerFormat? format) {
   if (json is! Map<String, Object?>) return null;
-  final id = json['id'], name = _or(json, 'name', '');
-  if (name is! String) return null;
+  final id = json['id'], name = _textOf(json['name']);
   final from = MapSystemSource.values.asNameMap()[json['from']];
   if (from == null || (from == MapSystemSource.file) != (format != MapLayerFormat.shapefile)) return null;
   if (from != MapSystemSource.user) return MapLayerSystem._(from, null, name);
@@ -407,25 +409,22 @@ bool _hasFiles(Object? files, MapLayerFormat format, Object? member) {
   return format == MapLayerFormat.shapefile && known.contains('shp') && _shapefileParts.containsAll(known);
 }
 
-/// Whether [json] is an attachment reference. Its bytes aren't decoded here.
+/// Whether [json] is an attachment reference that finds a file. Its name and
+/// size are only shown, and its bytes aren't decoded here.
 bool _isFile(Object? json) {
   if (json is! Map<String, Object?>) return false;
-  final size = json['size'], file = json['file'];
-  return json['name'] is String &&
-      json['hash'] is String &&
-      size is int &&
-      size >= 0 &&
-      ((file is String && file.isNotEmpty) || json['data'] is String);
+  final file = json['file'];
+  return json['hash'] is String && ((file is String && file.isNotEmpty) || json['data'] is String);
 }
 
 MapPin? _pin(Map<String, Object?> json, String id) {
   final longitude = _number(json['lon']), latitude = _number(json['lat']);
-  final name = _or(json, 'name', ''), href = json['href'];
   if (longitude == null || latitude == null || !isLongitude(longitude) || !isLatitude(latitude)) return null;
-  if (name is! String || (json.containsKey('href') && href is! String)) return null;
-  return MapPin._(json, id, name, longitude, latitude, href as String?);
+  final href = json['href'];
+  return MapPin._(json, id, _textOf(json['name']), longitude, latitude, href is String ? href : null);
 }
 
-Object? _or(Map<String, Object?> json, String key, Object absent) => json.containsKey(key) ? json[key] : absent;
+/// Empty for what isn't a text.
+String _textOf(Object? json) => json is String ? json : '';
 
 double? _number(Object? json) => json is num ? json.toDouble() : null;
