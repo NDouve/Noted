@@ -661,7 +661,93 @@ void main() {
       expect(Directory(inBinders(again, 'Plain')).existsSync(), isFalse, reason: 'replay put nothing there');
       expect(late.existsSync(), isTrue);
     });
+
+    // 2026-12-20 run-diff R-1: sync puts another binder's file in the folder just made.
+    Future<File> arrives(Notebook nb, String name) async {
+      final dir = Directory(inBinders(nb, name))..createSync();
+      return File('${dir.path}$sep$binderFileName')..writeAsStringSync(Binder.create(title: 'Theirs', color: 'blue').write());
+    }
+
+    for (final point in ['recheck', 'opened']) {
+      test('R-1. another binder\'s file arrives, and a recovery write for the folder lands at "$point": refused, the file and the entry stay, nothing is replayed into it', () async {
+        final nb = await ready();
+        late File late, theirs;
+        nb.binderHook = (p, path) async {
+          if (p == 'recheck') theirs = await arrives(nb, 'Plain');
+          if (p == point) late = await keep(nb, inBinders(nb, 'Plain'));
+        };
+        await expectLater(nb.createBinder(name: 'Plain'), refusal);
+        nb.binderHook = null;
+        expect(nb.binders, isEmpty);
+        final bytes = theirs.readAsBytesSync();
+        await nb.recoverNowForTest();
+        expect(files(theirs.parent), [binderFileName], reason: 'the old page is not written into it');
+        expect(late.existsSync(), isTrue);
+        expect(last((await nb.createBinder(name: 'Plain')).path), 'Plain 2');
+        expect(files(theirs.parent), [binderFileName]);
+        expect(theirs.readAsBytesSync(), bytes);
+        expect(late.existsSync(), isTrue);
+      });
+    }
+
+    test('R-1. another binder\'s file arrives and the recovery files are as they were: it is opened', () async {
+      final nb = await ready();
+      await keep(nb, inBinders(nb, 'Other'));
+      nb.binderHook = (p, path) async {
+        if (p == 'recheck') await arrives(nb, 'Plain');
+      };
+      final s = await nb.createBinder(name: 'Plain');
+      expect(last(s.path), 'Plain');
+      expect(s.title, 'Theirs');
+    });
   });
+
+  // 0300: files are named the same way on every platform.
+  for (final legacy in [false, true]) {
+    test('desktop: a dotted ${legacy ? 'legacy pair (<stem>.backup.json and .canvas)' : 'entry (<stem>.backup.entry)'} replays nothing, also after a restart, and is left', () async {
+      Notebook desktop() {
+        final nb = Notebook(
+          PageStore(Directory('${root.path}${sep}pages')),
+          buildModules(),
+          saveDelay: Duration.zero,
+          bindersFile: File('${root.path}${sep}app${sep}binders.json'),
+          recoveryDirectory: Directory('${root.path}${sep}rec'),
+          settings: AppSettings(File('${root.path}${sep}app${sep}settings.json')),
+          folderCheckInterval: Duration.zero,
+        );
+        opened.add(nb);
+        settings.add(nb.settings!);
+        return nb;
+      }
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      var nb = desktop();
+      await nb.load();
+      final work = (await nb.addBinder((Directory('${root.path}${sep}Work')..createSync()).path)).path;
+      final rec = Directory('${root.path}${sep}rec')..createSync(recursive: true);
+      final List<File> placed;
+      if (legacy) {
+        final stem = '${_legacyName(work, pageId)}.backup';
+        placed = [
+          File('${rec.path}$sep$stem.canvas')..writeAsStringSync(writePage(stray())),
+          File('${rec.path}$sep$stem.json')..writeAsStringSync(
+            jsonEncode({'format': 1, 'folder': work, 'pageId': pageId, 'time': DateTime.now().toUtc().toIso8601String(), 'base': null}),
+          ),
+        ];
+      } else {
+        final e = await keep(nb, work);
+        placed = [e.renameSync(e.path.replaceFirst(RegExp(r'\.entry$'), '.backup.entry'))];
+      }
+      final bytes = [for (final f in placed) f.readAsBytesSync()];
+      await nb.recoverNowForTest();
+      await close(nb);
+      nb = desktop();
+      await nb.load();
+      await nb.recoverNowForTest();
+      expect(files(Directory(work)), [binderFileName], reason: 'nothing was replayed');
+      expect([for (final f in placed) f.readAsBytesSync()], bytes, reason: 'left as they are');
+    });
+  }
 
   test('desktop is unchanged: a recovery file that can\'t be read refuses nothing', () async {
     final nb = Notebook(

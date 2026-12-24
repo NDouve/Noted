@@ -9757,7 +9757,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final key = _key(path);
     if (reservations != null) {
       // Checked again inside the publish's coordination, right before the
-      // binder file is published.
+      // binder file is published, or before one that arrived is accepted.
       _publishGuards[key] = () {
         if (!_reservationsHold(reservations)) throw const _ReservationStale();
       };
@@ -9765,7 +9765,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       return _showNewBinder(await addBinder(path));
     } on _ReservationStale {
-      // Nothing was published: the folder made for it goes again, if empty.
+      // Nothing was published: the folder made for it goes again, if empty (a
+      // binder file that arrived in it stays).
       try {
         final dir = Directory(path);
         if (await dir.exists() && await dir.list().isEmpty) await removeFolderCoordinated(dir);
@@ -9786,8 +9787,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   static const _keptEditsRefusal = NotebookException("Kept edits can't be checked right now. Try again.");
 
-  // Checks, by folder key, run right before a new binder's file is published
-  // (see createBinder).
+  // Checks, by folder key, run right before a new binder's file is published, or
+  // before one that arrived there is listed (see createBinder).
   final Map<String, void Function()> _publishGuards = {};
 
   // What the recovery files reserve for New binder (mobile). Refused while the
@@ -10083,6 +10084,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return none();
       }
       await _binderSeam('opened', path);
+      // New binder's folder with a binder file this device did not publish (it
+      // arrived meanwhile): the check runs here instead, right before the binder
+      // is listed and recovery may write into it (0300). The file stays.
+      try {
+        _publishGuards[key]?.call();
+      } on _ReservationStale {
+        _undoOpen(path);
+        rethrow;
+      }
       _binders[path] = section;
       _stewardCopiesListed(section); // rule 2: a counting copy is merged
       _recordBinderId(path, section.binder);
@@ -11839,6 +11849,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           );
           if (await binders.create(fresh, beforeOsCall: _publishGuards[_key(path)]) == BinderCreated.created) {
             made = true;
+            _publishGuards.remove(_key(path)); // asked right before the publish
             once = (read: BinderFound(fresh), text: fresh.write());
             _emitPublished(binders.file.path, null, () => fresh.write());
           } else {
