@@ -237,6 +237,40 @@ void main() {
       expect(lost(null, odd, t, pageOf([records(a, '[{"deleted":true,"at":1}]')])), isNotNull);
     });
 
+    test('a sibling with an id of its own does not hold another box\'s record', () {
+      final x = records(a, '[$newer]');
+      final y = x.withId('y');
+      final edited = base.replaceNode(edit(a, 'mine'));
+      final m = merge(base, edited, pageOf([x, y, b])).page;
+      expect((m.node('y')! as BoxRecord).toRaw(), y.toRaw());
+      expect(lost(base, edited, pageOf([x, y, b]), m), 'a recorded version of box a would be lost');
+      expect(lost(base, pageOf([x, y, b]), edited, m), 'a recorded version of box a would be lost');
+      // Nor does one that records the whole box as another version.
+      final z = box('z', 'test.plain', 'z').withConflict(BoxConflict.other(node: x.toRaw(), at: 1));
+      final n = merge(base, edited, pageOf([x, z, b])).page;
+      expect(lost(base, edited, pageOf([x, z, b]), n), 'a recorded version of box a would be lost');
+    });
+
+    test('boxes the merge moved to new ids each need a holder of their own', () {
+      ForeignNode foreign(String id) => ForeignNode.read(
+        RawJson.trusted('{"id":"$id","type":"text","x":0,"y":0,"width":5,"height":5,"text":"mine"}'),
+        fallbackId: id,
+      );
+      final x = records(a, '[$newer]');
+      final y = x.withId('y');
+      final mine = pageOf([foreign('a'), foreign('y')]);
+      final theirs = pageOf([x, y]);
+      final m = merge(pageOf([]), mine, theirs).page;
+      expect(m.nodes.whereType<BoxRecord>(), hasLength(2));
+      expect(lost(null, mine, theirs, m), isNull);
+      final moved = m.nodes.whereType<BoxRecord>().last;
+      expect(lost(null, mine, theirs, m.removeNode(moved.id)), isNotNull);
+      final bare = m.replaceNode(moved.withoutConflicts());
+      expect(lost(null, mine, theirs, bare), isNotNull);
+      // Kept by an earlier merge beside the node that has its id: held there.
+      expect(lost(null, pageOf([x]), pageOf([foreign('a'), x.withId('n')]), pageOf([foreign('a'), x.withId('n')])), isNull);
+    });
+
     test('a box under a new id, or recorded whole, holds its records', () {
       final x = records(a, '[$newer,$other]');
       final m = pageOf([x]);

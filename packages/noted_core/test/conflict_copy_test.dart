@@ -907,6 +907,21 @@ void main() {
       expect(consumedCopyHeld(lent, copy, topOfChain: false), isNotNull);
     });
 
+    test('a sibling with an id of its own does not stand for another box', () {
+      final x = records(b, '[$newer]').withId('x');
+      final y = b.withId('y');
+      final original = pageOf([a]);
+      final copy = pageOf([a, x, y]);
+      expect(verifyMerge(merge(original, copy).page, original, copy), isNull);
+      // The record of x sits on y: neither box is as it was.
+      final swapped = pageOf([a, x.withoutConflicts(), records(y, '[$newer]')]);
+      expect(verifyMerge(swapped, original, copy), 'box x is missing');
+      // A box the user changed since the merge is no evidence for another one.
+      final disk = pageOf([a, records(y, '[$newer]')]);
+      expect(consumedCopyHeld(disk, copy, touched: {'y'}, topOfChain: false), 'box x is missing');
+      expect(consumedCopyHeld(disk, copy, touched: {'x'}, topOfChain: false), isNull);
+    });
+
     test('twins of one version: the plain one does not take the node the other needs', () {
       final c1 = b.withId('c1');
       final c2 = records(b, '[$newer]').withId('c2');
