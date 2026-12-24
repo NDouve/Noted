@@ -5,9 +5,7 @@
 import 'json_value.dart';
 import 'map_data_limits.dart';
 import 'map_items.dart';
-
-/// The units lengths and areas show in; the name is the value in the data.
-enum MapUnits { metric, imperial }
+import 'map_units.dart';
 
 /// The imagery this version can show, as `imagery.source` in the data.
 const String usgsImagery = 'usgs-imagery';
@@ -96,7 +94,7 @@ final class MapData {
   String get title => json['title'] as String? ?? '';
 
   /// Metric for units this version doesn't know.
-  late final MapUnits units = MapUnits.values.asNameMap()[json['units']] ?? MapUnits.metric;
+  late final MapUnits units = MapUnits.tryParse(json['units']) ?? MapUnits.metric;
 
   /// The area the page shows, or null for everything.
   late final MapBounds? view = switch (json['view']) {

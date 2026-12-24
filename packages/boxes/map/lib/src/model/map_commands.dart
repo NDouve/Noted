@@ -11,6 +11,7 @@ import 'map_data_limits.dart';
 import 'map_edit.dart';
 import 'map_items.dart';
 import 'map_text.dart';
+import 'map_units.dart';
 
 /// What an edit came to.
 sealed class MapOutcome {
