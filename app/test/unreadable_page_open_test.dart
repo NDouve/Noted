@@ -35,6 +35,7 @@ const _bad = '1000000000000002';
 const _other = '1000000000000003';
 const _planBox = 'b100000000000001';
 const _badBox = 'b100000000000002';
+const _edited = 'b100000000000003';
 
 const _damaged = "That page can't be opened: its file is damaged.";
 const _locked = "That page can't be opened: its file can't be read (Access is denied).";
@@ -185,6 +186,11 @@ void main() {
     await settle(t);
   }
 
+  Future<void> focusNote(WidgetTester t) async {
+    expect(nb.current!.enterFocusView(_edited), isTrue);
+    await settle(t);
+  }
+
   Future<void> pressPin(WidgetTester t) async {
     expect(nb.current!.enterFocusView(_planBox), isTrue);
     await settle(t);
@@ -200,6 +206,16 @@ void main() {
       await follow(t, notedPageLink(_bad));
     },
     'a box link': (t, harm) async {
+      nb.beforeOpen = harm;
+      await follow(t, notedBoxLink(_badBox));
+    },
+    'a note link in Focus view': (t, harm) async {
+      await focusNote(t);
+      harm();
+      await follow(t, notedPageLink(_bad));
+    },
+    'a box link in Focus view': (t, harm) async {
+      await focusNote(t);
       nb.beforeOpen = harm;
       await follow(t, notedBoxLink(_badBox));
     },
@@ -228,7 +244,7 @@ void main() {
     for (final (kind, message) in [('damaged', _damaged), ('locked', _locked)]) {
       testWidgets('$place to a $kind page tells it, and the page left is back with its edits', (t) async {
         await start(t);
-        const edit = 'b100000000000003';
+        const edit = _edited;
         nb.current!.insertBox(shellNote(edit, 'Edited', at: const Bounds(600, 40, 300, 40)));
         await go(t, () => kind == 'damaged' ? damage(_bad) : store.locked.add(_bad));
         final said = place == 'a pin' ? ActivePlan.linkNotice : message;
@@ -245,6 +261,24 @@ void main() {
         await finish(t);
       });
     }
+  }
+
+  for (final (kind, harm) in <(String, VoidCallback)>[
+    ('missing', () => file(_bad).deleteSync()),
+    ('damaged', () => damage(_bad)),
+    ('denied', () => store.locked.add(_bad)),
+  ]) {
+    testWidgets('a pin says only that its page isn\'t available: $kind', (t) async {
+      await start(t);
+      harm();
+      await pressPin(t);
+      await until(t, () => nb.currentId == _here && find.byType(SnackBar).evaluate().isNotEmpty);
+      final said = t.widgetList<Text>(find.descendant(of: find.byType(SnackBar), matching: find.byType(Text)));
+      expect([for (final text in said) text.data], ["This page isn't available."]);
+      expect(find.text(ActivePlan.linkNotice), findsOneWidget);
+      expect(nb.currentId, _here);
+      await finish(t);
+    });
   }
 
   testWidgets('a link to a box that may be on a page that can\'t be read is not called gone', (t) async {

@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:noted_box_plan/noted_box_plan.dart' show PlanCodec;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -87,9 +88,9 @@ class NotebookLinkHost implements NotedLinkHost {
     }
   }
 
-  // What is said, whatever the reason, when a link in Focus view fails: a
-  // pin's own notice (its links open only there), which must not tell the
-  // reasons apart (0253) and is gone with its page.
+  // What is said, whatever the reason, when a pin's page doesn't open: the
+  // plan's own notice, which must not tell the reasons apart (0253) and is gone
+  // with its page. A pin opens only from its plan in Focus view.
   static const String _plainNotice = "This page isn't available.";
 
   // Opens [pageId]. If it doesn't open, [onProblem] is told why (the notebook's
@@ -97,13 +98,15 @@ class NotebookLinkHost implements NotedLinkHost {
   Future<NotedLinkResult> _show(String pageId) async {
     beforeOpen?.call();
     final before = notebook.current;
-    final inFocusView = before?.focusViewId != null;
+    final shown = before?.focusViewId;
+    final box = shown == null ? null : before!.page.node(shown);
+    final isPin = box is BoxRecord && box.typeId == PlanCodec.id;
     try {
       await notebook.open(pageId);
     } on NotebookException catch (e) {
-      // The box in Focus view is still there to say it.
-      if (inFocusView && identical(notebook.current, before)) return NotedLinkResult.pageUnavailable;
-      onProblem?.call(inFocusView ? _plainNotice : e.message);
+      // The plan is still there to say it.
+      if (isPin && identical(notebook.current, before)) return NotedLinkResult.pageUnavailable;
+      onProblem?.call(isPin ? _plainNotice : e.message);
       return NotedLinkResult.opened;
     }
     final stayed = before != null && identical(notebook.current, before) && notebook.currentId != pageId;

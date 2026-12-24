@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/notebook_link_host.dart';
+import 'package:noted_box_plan/noted_box_plan.dart' show PlanCodec;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
@@ -144,12 +145,27 @@ void main() {
     expect(problems, hasLength(2));
   });
 
-  test('a link in Focus view that fails with its page still there leaves the telling to the box', () async {
+  test('a page that fails to open with the page left still there: the plan tells it, a note says why', () async {
     nb.failOpen = true;
-    expect(nb.current!.enterFocusView(_dup), isTrue);
+    const plan = PlanCodec();
+    nb.current!.insertBox(
+      BoxRecord.create(
+        id: 'b100000000000009',
+        typeId: PlanCodec.id,
+        dataVersion: 1,
+        bounds: const Bounds(40, 400, 300, 200),
+        data: RawJson.encode(plan.encode(plan.create())),
+        snapshotText: '',
+        rev: 'r',
+      ),
+    );
+    expect(nb.current!.enterFocusView('b100000000000009'), isTrue);
     expect(await host.open(const NotedLink(NotedLinkKind.page, _b)), NotedLinkResult.pageUnavailable);
     expect(problems, isEmpty);
-    expect(nb.current!.focusViewId, _dup);
+    nb.current!.leaveFocusView();
+    expect(nb.current!.enterFocusView(_dup), isTrue);
+    expect(await host.open(const NotedLink(NotedLinkKind.page, _b)), NotedLinkResult.opened);
+    expect(problems, ['That binder is not available.']);
   });
 
   test('a click is dropped when another page opened while the other pages were read', () async {
