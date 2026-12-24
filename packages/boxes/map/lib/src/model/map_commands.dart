@@ -81,7 +81,11 @@ final class NewMapLayer {
     required this.system,
     required this.summary,
     this.member,
+    this.color,
   });
+
+  /// 0xRRGGBB; null for the file's own.
+  final int? color;
 
   /// From the file, so any text: it is put on one line and cut.
   final String name;
@@ -129,6 +133,9 @@ final class MapCommands {
     if (!layers.every((layer) => layer.system.id == null || _epsg.hasMatch(layer.system.id!))) {
       throw const _Refusal(MapRefusalReason.invalidSystem);
     }
+    if (!layers.every((layer) => layer.color == null || _isColor(layer.color!))) {
+      throw const _Refusal(MapRefusalReason.invalidColor);
+    }
     return _add(MapList.layers, [
       for (final layer in layers)
         {
@@ -139,6 +146,7 @@ final class MapCommands {
           'format': layer.format.name,
           'files': layer.files,
           'member': ?layer.member,
+          if (layer.color case final color?) 'color': _colorJson(color),
           'crs': layer.system.named(oneLine(layer.system.name)).toJson(),
           'summary': layer.summary.toJson(),
         },
@@ -185,13 +193,15 @@ final class MapCommands {
   /// Sets a layer's color, 0xRRGGBB; null for the file's own.
   MapOutcome setLayerColor(String id, int? color) => _edit(() {
     final layer = _item<MapLayer>(id);
-    if (color != null && (color < 0 || color > 0xffffff)) throw const _Refusal(MapRefusalReason.invalidColor);
+    if (color != null && !_isColor(color)) throw const _Refusal(MapRefusalReason.invalidColor);
     // Null too is a choice, over a color that can't be read.
     if (_isRead(layer.json, 'color', layer.color != null) && color == layer.color) return const MapUnchanged();
-    return _change(layer, {
-      'color': color == null ? null : '#${color.toRadixString(16).toUpperCase().padLeft(6, '0')}',
-    });
+    return _change(layer, {'color': color == null ? null : _colorJson(color)});
   });
+
+  static bool _isColor(int color) => color >= 0 && color <= 0xffffff;
+
+  static String _colorJson(int color) => '#${color.toRadixString(16).toUpperCase().padLeft(6, '0')}';
 
   /// Sets a layer's line width in logical pixels; null for the file's own.
   MapOutcome setLayerWidth(String id, double? width) => _edit(() {

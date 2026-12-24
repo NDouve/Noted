@@ -17,6 +17,8 @@ export 'src/model/map_edit.dart';
 export 'src/model/map_features.dart';
 export 'src/model/map_files.dart';
 export 'src/model/map_geodesy.dart';
+export 'src/model/map_import_read.dart';
+export 'src/model/map_import_text.dart';
 export 'src/model/map_items.dart' hide isLatitude, isLongitude, readItem;
 export 'src/model/map_limits.dart';
 export 'src/model/map_projector.dart' show MapProjection, MapProjectionMethod;
