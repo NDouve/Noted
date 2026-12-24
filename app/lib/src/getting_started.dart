@@ -106,11 +106,7 @@ Future<String?> _earlierCopy(String parent) async {
   }
   final own = await BinderStore(Directory('$parent${Platform.pathSeparator}$_folderName')).read();
   if (own is BinderUnreadable) {
-    throw NotebookException(
-      own.reason == stillDownloading
-          ? "$_folderName isn't downloaded yet."
-          : "$_folderName can't be opened yet: its file can't be read.",
-    );
+    throw const NotebookException("$_folderName can't be opened yet: its file isn't downloaded or can't be read.");
   }
   return null;
 }

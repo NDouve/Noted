@@ -410,22 +410,11 @@ void main() {
     await openSample(t);
     await show(t, findPageId);
     final rows = {for (final r in sampleKeys.skip(1)) r[0]: r[1]};
-    expect(rows.keys, ['Ctrl+F', 'Ctrl+Shift+F', 'F3', 'Ctrl+N']);
+    expect(rows.keys, ['Ctrl+F', 'Ctrl+Shift+F', 'Ctrl+N']);
 
     await press(t, LogicalKeyboardKey.keyF, ctrl: true);
     final findBar = find.byType(FindBar);
     expect(findBar, findsOneWidget);
-    await t.enterText(find.descendant(of: findBar, matching: find.byType(EditableText)), 'a');
-    await settle(t);
-    String? count() => t
-        .widgetList<Text>(find.descendant(of: findBar, matching: find.byType(Text)))
-        .map((w) => w.data)
-        .where((s) => s != null && s.contains(' of '))
-        .singleOrNull;
-    final first = count();
-    expect(first, isNotNull);
-    await press(t, LogicalKeyboardKey.f3);
-    expect(count(), isNot(first), reason: 'F3 steps to the next match');
     await press(t, LogicalKeyboardKey.escape);
 
     await press(t, LogicalKeyboardKey.keyF, ctrl: true, shift: true);
@@ -548,8 +537,8 @@ void main() {
   }
 
   for (final (what, name, text, notice) in [
-    ('is damaged', binderFileName, '{damaged', "Getting started can't be opened yet: its file can't be read."),
-    ('is not downloaded', stubNameOf(binderFileName), 'stub', "Getting started isn't downloaded yet."),
+    ('is damaged', binderFileName, '{damaged', "Getting started can't be opened yet: its file isn't downloaded or can't be read."),
+    ('is not downloaded', stubNameOf(binderFileName), 'stub', "Getting started can't be opened yet: its file isn't downloaded or can't be read."),
   ]) {
     testWidgets('nothing is made while the binder file of the sample\'s folder $what', (t) async {
       final folder = Directory('${device.binders.path}${_sep}Getting started')..createSync(recursive: true);

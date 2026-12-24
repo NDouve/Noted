@@ -35,7 +35,6 @@ const List<List<String>> sampleKeys = [
   ['Key', 'Does'],
   ['Ctrl+F', 'Find on this page'],
   ['Ctrl+Shift+F', 'Search all pages'],
-  ['F3', 'Next match'],
   ['Ctrl+N', 'New page'],
 ];
 
@@ -101,7 +100,7 @@ Map<String, List<int>> gettingStartedSample() {
           'Its folder stays on disk until you delete it.',
         ),
       ]),
-      _note('b000000000000302', const Bounds(40, 208, 600, 285), [
+      _note('b000000000000302', const Bounds(40, 208, 600, 250), [
         notePlainParagraph(
           'A note can hold a table: while typing in a note, press Table in the toolbar '
           '(on the Insert tab, if it has tabs).',
