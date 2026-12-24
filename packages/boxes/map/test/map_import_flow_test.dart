@@ -325,6 +325,18 @@ void main() {
       expect(page.store.puts, 1);
       expect(page.saved.layers, isEmpty);
     });
+
+    test('while the last file is stored: nothing is added', () async {
+      final page = MapPage(), flow = flowOf(page);
+      await flow.read([Given('survey.kml', fixture('survey.kml')).file]);
+      page.store.putGate = Completer();
+      final added = flow.add();
+      await pumpEventQueue();
+      flow.cancel();
+      page.store.putGate!.complete();
+      expect(await added, isA<MapImportCanceled>());
+      expect(page.saved.layers, isEmpty);
+    });
   });
 
   group('the box, the page or the right to edit goes', () {

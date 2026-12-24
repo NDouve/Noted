@@ -280,12 +280,12 @@ final class MapImportFlow {
         debugPrint('Noted: storing a map file failed: ${e.runtimeType}');
         return _refuse(MapImportText.unsaved(shown));
       }
-      if (checkTarget() case final end?) return end;
     }
 
+    // Canceled, or the box gone, while the last file was stored.
+    if (checkTarget() case final end?) return end;
     // The map as it is now: it may have changed while the files were stored.
-    final now = target.current();
-    if (now == null) return _refuse(MapImportText.gone);
+    final now = target.current()!;
     switch (MapCommands(now).addLayers(_newLayers(now, (source) => stored[source]!.toJson()))) {
       case MapRefused(:final message):
         return _refuse(message);
