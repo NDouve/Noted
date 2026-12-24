@@ -104,6 +104,9 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   String? _notice;
   String? _focusView;
 
+  // The grid took the focus when Focus view began, so it gives it back.
+  bool _tookFocus = false;
+
   // The id of the sheet whose name is being changed, and the text typed for it.
   String? _renaming;
   final TextEditingController _name = TextEditingController();
@@ -304,7 +307,12 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
 
   void _syncActive() {
     final canvas = _canvas;
-    _focusView = canvas?.focusViewId;
+    final shown = canvas?.focusViewId;
+    if (shown != _focusView) {
+      final before = _focusView;
+      _focusView = shown;
+      _focusViewChanged(entered: shown == _id, left: before == _id);
+    }
     final active =
         widget.editable &&
         canvas != null &&
@@ -319,6 +327,22 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     }
     _syncBar();
     _update();
+  }
+
+  // Focus view gives the grid the keyboard, unless something in the box has it
+  // (an open cell editor), and the canvas gets it back after.
+  void _focusViewChanged({required bool entered, required bool left}) {
+    if (entered && _canEdit && !_root.hasFocus) {
+      _tookFocus = true;
+      _grid.requestFocus();
+    } else if (left && _tookFocus) {
+      _tookFocus = false;
+      // The host takes an empty box away when it loses the focus, so that one
+      // keeps it.
+      if (_grid.hasPrimaryFocus && !widget.module.codec.isEmpty(_data)) {
+        context.findAncestorStateOfType<PageCanvasState>()?.focusCanvas();
+      }
+    }
   }
 
   // The bar moves the grid, so it waits for the pointer to go up.

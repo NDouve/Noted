@@ -311,4 +311,82 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     expect(find.byKey(sheetCellEditorKey), findsOneWidget);
   });
+
+  group('Focus view', () {
+    Future<SheetWorld> onCanvas(WidgetTester t, SheetData data) async {
+      final w = SheetWorld(t, data);
+      await w.pump();
+      w.c.select(w.id);
+      w.canvas.currentState!.focusCanvas();
+      await t.pump();
+      return w;
+    }
+
+    String? focused() => FocusManager.instance.primaryFocus?.debugLabel;
+
+    testWidgets('gives the grid the keyboard and the canvas gets it back', (t) async {
+      final w = await onCanvas(t, numbers(3, 3));
+      await w.key(LogicalKeyboardKey.f11);
+      expect(w.c.focusViewId, w.id);
+      expect(focused(), 'Sheet grid');
+      await w.key(LogicalKeyboardKey.arrowDown);
+      expect(w.selected, 'A2');
+      await w.key(LogicalKeyboardKey.delete);
+      expect(w.cell('A2'), '');
+      await w.type('7');
+      await w.key(LogicalKeyboardKey.enter);
+      expect((w.cell('A2'), w.selected), ('7', 'A3'));
+      await w.key(LogicalKeyboardKey.f11);
+      expect(w.c.focusViewId, isNull);
+      expect(focused(), 'PageCanvas');
+      await w.key(LogicalKeyboardKey.delete);
+      expect(w.c.page.node(w.id), isNull);
+    });
+
+    testWidgets('an open cell editor keeps the keyboard, in and out', (t) async {
+      final w = await open(t, numbers(3, 3));
+      await w.type('half');
+      await w.key(LogicalKeyboardKey.f11);
+      expect((w.c.focusViewId, focused(), w.draftText), (w.id, 'Sheet cell', 'half'));
+      await w.key(LogicalKeyboardKey.f11);
+      expect((w.c.focusViewId, focused(), w.draftText), (null, 'Sheet cell', 'half'));
+      await w.key(LogicalKeyboardKey.escape);
+    });
+
+    testWidgets('a cell editor opened there keeps it when Focus view ends', (t) async {
+      final w = await onCanvas(t, numbers(3, 3));
+      await w.key(LogicalKeyboardKey.f11);
+      await w.type('half');
+      await w.key(LogicalKeyboardKey.f11);
+      expect((w.c.focusViewId, focused(), w.draftText), (null, 'Sheet cell', 'half'));
+      await w.key(LogicalKeyboardKey.escape);
+    });
+
+    testWidgets('a grid that had the keyboard before keeps it after', (t) async {
+      final w = await open(t, numbers(3, 3));
+      await w.key(LogicalKeyboardKey.f11);
+      await w.key(LogicalKeyboardKey.f11);
+      expect((w.c.focusViewId, focused(), w.selected), (null, 'Sheet grid', 'B2'));
+    });
+
+    testWidgets('an empty box is still there after', (t) async {
+      final w = await onCanvas(t, const SheetCodec().create());
+      await w.key(LogicalKeyboardKey.f11);
+      expect(focused(), 'Sheet grid');
+      await w.key(LogicalKeyboardKey.f11);
+      expect(w.c.focusViewId, isNull);
+      expect(w.c.page.node(w.id), isNotNull);
+    });
+
+    testWidgets('a read-only page keeps the keyboard on the canvas', (t) async {
+      final w = await onCanvas(t, numbers(3, 3));
+      w.c.readOnly = true;
+      await t.pump();
+      await t.pump();
+      await w.key(LogicalKeyboardKey.f11);
+      expect((w.c.focusViewId, focused()), (w.id, 'PageCanvas'));
+      await w.key(LogicalKeyboardKey.f11);
+      expect((w.c.focusViewId, focused()), (null, 'PageCanvas'));
+    });
+  });
 }
