@@ -227,6 +227,41 @@ void main() {
     });
   });
 
+  group('an edge from -180 to 180', () {
+    test('in a ring has no area and no length', () {
+      final world = <_Place>[(-180, -60), (180, -60), (180, 60), (-180, 60), (-180, -60)];
+      for (final ring in [world, world.reversed.toList(), world.sublist(1)]) {
+        expect(_measure([ring]), (area: null, perimeter: null));
+        expect(_measure([_square(0, 0, 1), ring]), (area: null, perimeter: null));
+      }
+    });
+
+    test('in a line has no length', () {
+      for (final line in <List<_Place>>[
+        [(-180, 0), (180, 0)],
+        [(180, 0), (-180, 0)],
+        [(170, 5), (180, 5), (-180 + 1e-10, 5)],
+      ]) {
+        final (coordinates, starts) = _parts([line]);
+        expect(measureLine(coordinates, starts, 0, 1), isNull);
+      }
+    });
+
+    test('at a pole is none, and the outline keeps its area', () {
+      for (final pole in [-90.0, 90.0]) {
+        final outline = <_Place>[
+          for (var x = -180.0; x <= 180; x += 10) (x, pole * 7 / 9),
+          (180, pole),
+          (-180, pole),
+          (-180, pole * 7 / 9),
+        ];
+        // From GeographicLib 2.1.
+        expect(_measure([outline]).area, closeTo(15434664387546.562, 15434));
+        expect(_measure([outline]).perimeter, isNotNull);
+      }
+    });
+  });
+
   group('a ring round a pole', () {
     const cap = 15434664387546.562, lake = 159551410744.9746;
     final coast = <_Place>[for (var x = -180.0; x < 180; x += 10) (x, -70)];

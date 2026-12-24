@@ -96,8 +96,15 @@ final double _authalic2 =
     _a * _a / 2 + _b * _b / 2 * (0.5 * math.log((1 + math.sqrt(_e2)) / (1 - math.sqrt(_e2))) / math.sqrt(_e2));
 final double _hemisphere = 2 * math.pi * _authalic2;
 
-_Edge? _edgeTo(Float64List coordinates, int from, int to) =>
-    _edge(coordinates[2 * from], coordinates[2 * from + 1], coordinates[2 * to], coordinates[2 * to + 1]);
+/// The edge between two vertices. Null also when it runs from -180 to 180 along
+/// a parallel: the file means the long way round, not the same place. At a pole
+/// that is no way at all, and an outline may be drawn along it.
+_Edge? _edgeTo(Float64List coordinates, int from, int to) {
+  final x1 = coordinates[2 * from], y1 = coordinates[2 * from + 1];
+  final x2 = coordinates[2 * to], y2 = coordinates[2 * to + 1];
+  if ((x2 - x1).abs() >= 360 - 1e-9 && (y2 - y1).abs() <= 1e-9 && !_isPole(y1)) return null;
+  return _edge(x1, y1, x2, y2);
+}
 
 /// How far east the second longitude is of the first, the shorter way round;
 /// below 0 for west. In degrees, where the difference of near places is exact.
