@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -313,6 +314,78 @@ void main() {
     }
   });
 
+  // The entry is in the target, and Noted stopped before it was marked filed.
+  group('File finishes into a target this build may not decode', () {
+    Map<String, dynamic> nodeOf(Map<String, dynamic> top, String box) =>
+        (top['nodes'] as List).cast<Map<String, dynamic>>().firstWhere((n) => n['id'] == box);
+
+    const held = "The note box it was being filed into can't be read now. Try again later.";
+    const encrypted = 'The note box it was being filed into is encrypted. Pick another.';
+    const gone = 'The box it was being filed into is gone. Pick another.';
+    for (final (what, message, change) in <(String, String, void Function(Map<String, dynamic> top, String box))>[
+      ('is of a newer data version', held, (top, box) => (nodeOf(top, box)['noted'] as Map)['v'] = 99),
+      ('is on a page that disallows notes', held, (top, box) => (top['noted'] as Map)['boxTypes'] = {'noted.note': false}),
+      ('is encrypted', encrypted, (top, box) => (nodeOf(top, box)['noted'] as Map)['encrypted'] = true),
+      ('is encrypted, on a page that disallows notes', encrypted, (top, box) {
+        (nodeOf(top, box)['noted'] as Map)['encrypted'] = true;
+        (top['noted'] as Map)['boxTypes'] = {'noted.note': false};
+      }),
+      ('is gone', gone, (top, box) => (top['nodes'] as List).removeWhere((n) => (n as Map)['id'] == box)),
+      ('is no longer a note box', gone, (top, box) => (nodeOf(top, box)['noted'] as Map)['type'] = 'x.unknown'),
+    ]) {
+      test('a target that $what: ${message == held ? 'it stays chosen, and is filed once when it reads again' : 'the user is told, and another can be chosen'}; it is never decoded', () async {
+        final code = await nb.connectBinderSteward(binderPath, 'Mine');
+        expect((await tool(code, 'add_inbox_entry', {'text': 'Entry', 'type': 'finding'})).ok, isTrue);
+        final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single;
+        final healthy = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+        nb.current!.insertBox(healthy);
+        final away = await nb.createPage(binderPath: binderPath);
+        await nb.open(home);
+        await nb.flush();
+        final target = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 300, 40));
+        writeInto(away, [target]);
+        await nb.reopenForTest(binderPath);
+        NotebookSteward.fileStepHookForTest = (step) async {
+          if (step == 'ii') throw StateError(step);
+        };
+        addTearDown(() => NotebookSteward.fileStepHookForTest = null);
+        await expectLater(nb.fileStewardEntry(binderPath, entry.id, page: away, box: target.id), throwsStateError);
+        NotebookSteward.fileStepHookForTest = null;
+        final readable = pageFile(away).readAsStringSync();
+        expect(stewardEntryAttribute.allMatches(readable), hasLength(1), reason: 'the entry is in the target');
+        final top = jsonDecode(readable) as Map<String, dynamic>;
+        change(top, target.id);
+        pageFile(away).writeAsStringSync(jsonEncode(top));
+        await nb.reopenForTest(binderPath);
+        final before = pageFile(away).readAsStringSync();
+        final read = <String>[];
+        NotebookSteward.fileReadsNoteForTest = (b) => read.add(b.id);
+        addTearDown(() => NotebookSteward.fileReadsNoteForTest = null);
+
+        await expectLater(
+          nb.fileStewardEntry(binderPath, entry.id),
+          throwsA(isA<NotebookException>().having((x) => x.message, 'message', message)),
+        );
+
+        expect(read, contains(healthy.id));
+        expect(read, isNot(contains(target.id)));
+        expect(pageFile(away).readAsStringSync(), before);
+        Future<StewardEntry> now() async => (await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry.id)!;
+        expect((await now()).status, isNot('filed'));
+        expect((await now()).filing, message == held ? (page: away, box: target.id) : null);
+        if (message == held) {
+          pageFile(away).writeAsStringSync(readable);
+          await nb.reopenForTest(binderPath);
+          await nb.fileStewardEntry(binderPath, entry.id);
+          expect((await now()).filed, (page: away, box: target.id));
+          expect(pageFile(away).readAsStringSync(), readable, reason: 'not appended again');
+        } else {
+          await nb.fileStewardEntry(binderPath, entry.id, page: home, box: healthy.id);
+          expect((await now()).status, 'filed');
+        }
+      });
+    }
+  });
   // Area 2, R-6: a recorded version this build can't read holds what a conflict
   // holds, at each place a steward box, an inbox or a note is read to be written.
   group('an unreadable recorded version (area 2 R-6)', () {

@@ -1885,6 +1885,9 @@ extension NotebookSteward on Notebook {
   /// there (a crash).
   static Future<void> Function(String step)? fileStepHookForTest;
 
+  /// Test seam: told each note box whose data File decodes.
+  static void Function(BoxRecord box)? fileReadsNoteForTest;
+
   /// File entry [entryId] into note box [box] on page [page] (B6 of 0249's
   /// write, N6): (i) `filing` is set; (ii) every page of the binder is
   /// searched for a block marked with the entry: found, the append is
@@ -1942,17 +1945,27 @@ extension NotebookSteward on Notebook {
     var marked = false;
     var targetThere = false;
     var targetUnreadable = false;
+    var targetHeld = false; // there, but this build may not decode it now
+    var targetEncrypted = false;
     var damagedHolds = false; // a note that doesn't read as one holds the marker
     for (final f in inputs.files) {
       // Note boxes are decoded only where the type is available, at the version
       // this build reads (invariant 2, 0166).
-      if (!_stewardTypeAllowedOn(f.page!, 'noted.note')) continue;
+      final allowed = _stewardTypeAllowedOn(f.page!, 'noted.note');
       for (final n in f.page!.nodes) {
-        if (n is! BoxRecord || n.typeId != 'noted.note' || isEncryptedBox(n)) {
+        if (n is! BoxRecord) continue;
+        final isTarget = f.page!.id == target.page && n.id == target.box;
+        if (isEncryptedBox(n)) {
+          if (isTarget) targetEncrypted = true;
           continue;
         }
-        if (n.dataVersion != 1) continue;
-        if (f.page!.id == target.page && n.id == target.box) {
+        if (n.typeId != 'noted.note') continue;
+        if (!allowed || n.dataVersion != 1) {
+          if (isTarget) targetHeld = true;
+          continue;
+        }
+        fileReadsNoteForTest?.call(n);
+        if (isTarget) {
           targetThere = true;
           targetUnreadable = !_noteTakesBlocks(n);
         }
@@ -1969,16 +1982,30 @@ extension NotebookSteward on Notebook {
       }
     }
     if (!marked) {
-      if (!targetThere) {
-        // The target is gone and no block has the marker: the user picks again.
+      // It may hold the entry already, and can read again: the marker stays.
+      if (targetHeld) {
+        throw const NotebookException(
+          "The note box it was being filed into can't be read now. Try again later.",
+        );
+      }
+      // The marker goes: the user picks again.
+      Future<Never> pickAnother(String why) async {
         await _stewardInboxWrite(
           binderPath,
           (d) => d.findEntry(entryId)?.filing == null
               ? null
               : d.withoutFiling(entryId),
         );
-        throw const NotebookException(
-          'The box it was being filed into is gone. Pick another.',
+        throw NotebookException('$why Pick another.');
+      }
+
+      if (!targetThere) {
+        // An encrypted note never reads here, so keeping the marker would hold
+        // the entry for good: it may be filed twice, but is never lost.
+        await pickAnother(
+          targetEncrypted
+              ? 'The note box it was being filed into is encrypted.'
+              : 'The box it was being filed into is gone.',
         );
       }
       // It may be filed already, in a note that can't be read: appended again it
@@ -1986,20 +2013,9 @@ extension NotebookSteward on Notebook {
       if (damagedHolds) {
         throw const NotebookException("The note box couldn't be changed.");
       }
-      // The refusal is certain and the entry is in no note: the user picks again.
-      Future<Never> pickAnother() async {
-        await _stewardInboxWrite(
-          binderPath,
-          (d) => d.findEntry(entryId)?.filing == null
-              ? null
-              : d.withoutFiling(entryId),
-        );
-        throw const NotebookException(
-          "The note box couldn't be changed. Pick another.",
-        );
-      }
-
-      if (targetUnreadable) await pickAnother();
+      // The refusal is certain and the entry is in no note.
+      const refused = "The note box couldn't be changed.";
+      if (targetUnreadable) await pickAnother(refused);
       final blocks = stewardEntryBlocks(entry);
       // Set only when the closure refused the box's shape: nothing was
       // published, so the marker can go (any other failure may have landed).
@@ -2031,7 +2047,7 @@ extension NotebookSteward on Notebook {
         }, 1);
       });
       if (!ok) {
-        if (shapeRefused) await pickAnother();
+        if (shapeRefused) await pickAnother(refused);
         throw const NotebookException("The note box couldn't be changed.");
       }
       await fileStepHookForTest?.call('ii');
