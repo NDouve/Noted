@@ -87,6 +87,10 @@ final class MapCanvasSink implements MapDrawSink {
   /// own style.
   final MapLook? selection;
 
+  /// A selection is drawn in two passes over the feature, the fill and the halos
+  /// first, so that no piece's halo covers another piece's stroke.
+  bool isOver = false;
+
   Canvas? canvas;
 
   /// Calls made to a canvas, for the tests that count work.
@@ -164,15 +168,16 @@ final class MapCanvasSink implements MapDrawSink {
     final area = _kind == MapFeatureKind.polygon;
     final selection = this.selection;
     if (selection != null) {
-      if (area) {
+      if (area && !isOver) {
         canvas.drawPath(path, Paint()..color = selection.selection.withValues(alpha: 0.25));
         calls++;
       }
       if (_fillOnly) return;
-      canvas
-        ..drawPath(path, _stroke(selection.halo, _style.width + 6))
-        ..drawPath(path, _stroke(selection.selection, _style.width + 2));
-      calls += 2;
+      canvas.drawPath(
+        path,
+        isOver ? _stroke(selection.selection, _style.width + 2) : _stroke(selection.halo, _style.width + 6),
+      );
+      calls++;
       return;
     }
     if (area && _style.fill >> 24 != 0) {
@@ -204,10 +209,8 @@ final class MapCanvasSink implements MapDrawSink {
     final selection = this.selection;
     if (selection != null) {
       final at = Offset(x, y);
-      canvas!
-        ..drawCircle(at, size / 2 + 3, _stroke(selection.halo, 5))
-        ..drawCircle(at, size / 2 + 3, _stroke(selection.selection, 3));
-      calls += 2;
+      canvas!.drawCircle(at, size / 2 + 3, isOver ? _stroke(selection.selection, 3) : _stroke(selection.halo, 5));
+      calls++;
       return;
     }
     final color = MapSceneLayer.dotColor(style, kind);

@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/scheduler.dart';
@@ -31,7 +32,13 @@ final class Alive {
 }
 
 /// The color of the pixel at [x], [y] of what [paint] puts on a canvas.
-Future<int> pixelAt(WidgetTester tester, void Function(Canvas canvas) paint, int x, int y) async {
+Future<int> pixelAt(WidgetTester tester, void Function(Canvas canvas) paint, int x, int y) async =>
+    colorAt(await pixels(tester, paint), x, y);
+
+int colorAt(ByteData data, int x, int y) => data.getUint32((y * 800 + x) * 4);
+
+/// What [paint] puts on a canvas of 800 by 600, as RGBA.
+Future<ByteData> pixels(WidgetTester tester, void Function(Canvas canvas) paint) async {
   final recorder = ui.PictureRecorder();
   paint(Canvas(recorder));
   final picture = recorder.endRecording();
@@ -42,7 +49,7 @@ Future<int> pixelAt(WidgetTester tester, void Function(Canvas canvas) paint, int
     return bytes;
   });
   picture.dispose();
-  return data!.getUint32((y * 800 + x) * 4);
+  return data!;
 }
 
 /// Pumps until [picture] has drawn, and gives the number of frames.
@@ -409,6 +416,25 @@ void main() {
 
     expect(await pixelAt(tester, paint, 400, 100), 0x00FF00FF);
     expect((longest, calls), (mapPathMost, 2));
+  });
+
+  testWidgets('a long selected line has no notches where its pieces meet', (tester) async {
+    // A tight zigzag across 600 px: more points than one path holds.
+    final deep = MapCamera(longitude: -77, latitude: 40, zoom: 17, width: 800, height: 600);
+    final layer = layerOf([
+      line([
+        for (var i = 0; i <= 12000; i++)
+          (longitudeOfMercator(deep.worldX(100 + i / 20)), latitudeOfMercator(deep.worldY(i.isEven ? 299.5 : 300.5))),
+      ]),
+    ]);
+    final selection = MapSelectionPicture(slice: 1 << 30);
+    addTearDown(selection.dispose);
+    final data = await pixels(tester, (canvas) => selection.paint(canvas, deep, layer, 0, look));
+    final other = [
+      for (var x = 102; x < 698; x++)
+        if (colorAt(data, x, 300) != 0xFFD43BFF) x,
+    ];
+    expect(other, isEmpty);
   });
 
   testWidgets('a large area shows filled and outlined', (tester) async {

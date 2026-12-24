@@ -7,13 +7,21 @@ import 'dart:typed_data';
 
 import 'map_camera.dart';
 import 'map_features.dart';
+import 'map_geodesy.dart';
 import 'map_index.dart';
 import 'map_items.dart';
+import 'map_limits.dart' show MapReadMeter;
 
 /// The zooms a layer has simplified copies for, coarse to fine. Each is within
 /// a pixel of the file at its zoom; closer than the last, the file's own
 /// vertices are drawn.
 const List<int> mapLevelZooms = [4, 6, 8, 10, 12, 14, 16];
+
+/// The most points one path is meant to hold: a path is rasterized in one
+/// frame. A sink strokes a longer line in pieces. An area with more vertices
+/// than this is outlined as such a line, and filled a group of rings at a time,
+/// small groups sharing a path.
+const int mapPathMost = 5000;
 
 /// The geometry of a layer at one level of detail. It names the layer's own
 /// vertices, so a level costs four bytes a vertex.
@@ -39,7 +47,16 @@ final class MapLevel {
 /// A layer made ready to draw, in the isolate that read it: it holds typed
 /// lists and plain values, so it can be sent back.
 final class MapPreparedLayer {
-  MapPreparedLayer._(this.features, this.world, this.boxes, this.index, this.full, this.levels, this.bounds);
+  MapPreparedLayer._(
+    this.features,
+    this.world,
+    this.boxes,
+    this.index,
+    this.full,
+    this.levels,
+    this.bounds,
+    this.ringGroup,
+  );
 
   factory MapPreparedLayer(MapFeatures features) {
     final coordinates = features.coordinates;
@@ -110,6 +127,7 @@ final class MapPreparedLayer {
       west <= east && south <= north
           ? MapBounds.tryOf(math.max(-180, west), math.max(-90, south), math.min(180, east), math.min(90, north))
           : null,
+      _ringGroups(features),
     );
   }
 
@@ -128,6 +146,25 @@ final class MapPreparedLayer {
 
   /// Null when nothing has a place.
   final MapBounds? bounds;
+
+  /// For each ring of an area with more than [mapPathMost] vertices, the part it
+  /// is filled with: see [ringGroups]. -1 for the rings of an area where that
+  /// isn't worked out, which are filled together. Null without such an area.
+  final Int32List? ringGroup;
+
+  /// The group of the ring that has vertex [v], of such an area.
+  int groupOfVertex(int v) {
+    var low = 0, high = features.partStarts.length;
+    while (low < high) {
+      final middle = (low + high) >> 1;
+      if (features.partStarts[middle] <= v) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return ringGroup?[low - 1] ?? -1;
+  }
 
   MapLevel levelFor(double zoom) {
     for (var at = 0; at < levels.length; at++) {
@@ -157,11 +194,26 @@ final class MapPreparedLayer {
         if (list != null && counted.add(list)) bytes += list.lengthInBytes;
       }
     }
+    bytes += ringGroup?.lengthInBytes ?? 0;
     for (final field in features.fields) {
       bytes += 32 + 2 * field.name.length;
     }
     return bytes;
   }();
+}
+
+Int32List? _ringGroups(MapFeatures features) {
+  Int32List? groups;
+  // One cap on the work, whatever the number of large areas.
+  final meter = MapReadMeter();
+  for (var f = 0; f < features.length; f++) {
+    final first = features.featureParts[f], end = features.featureParts[f + 1];
+    if (features.kindOf(f) != MapFeatureKind.polygon) continue;
+    if (first == end || features.partStarts[end] - features.partStarts[first] <= mapPathMost) continue;
+    final all = groups ??= Int32List(features.partStarts.length - 1);
+    if (!ringGroups(features.coordinates, features.partStarts, first, end, all, meter)) all.fillRange(first, end, -1);
+  }
+  return groups;
 }
 
 MapLevel _finiteOnly(MapFeatures features, Float64List world) {

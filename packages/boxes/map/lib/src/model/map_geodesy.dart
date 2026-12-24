@@ -5,6 +5,8 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'map_limits.dart' show MapReadMeter;
+
 // Lengths and areas on the WGS84 ellipsoid, between vertices joined by the
 // shortest line on it. The coordinates are laid out as in MapFeatures.
 //
@@ -274,10 +276,16 @@ enum _Pole { south, north }
 bool _isPole(double latitude) => latitude.abs() >= 90 - 1e-9;
 
 final class _Ring {
-  _Ring(this.start, this.end, this.area, [this.pole]);
+  _Ring(this.start, this.end, this.area, [this.pole, this.part = 0]);
 
   final int start, end;
   final double area;
+
+  /// Its number among the layer's parts, where [ringGroups] asks.
+  final int part;
+
+  /// The smallest larger ring round it.
+  _Ring? parent;
 
   /// The pole inside a ring that goes round the earth.
   final _Pole? pole;
@@ -293,7 +301,55 @@ final class _Ring {
 double? _combined(Float64List coordinates, List<_Ring> rings) {
   if (rings.isEmpty) return 0;
   if (rings.length == 1) return rings.single.area;
+  if (!_nest(coordinates, rings, MapReadMeter())) return null;
 
+  var area = 0.0;
+  for (final ring in rings) {
+    area += ring.depth.isEven ? ring.area : -ring.area;
+  }
+  return area;
+}
+
+/// Says which of the rings `firstPart` to `endPart` are filled together: an
+/// outline and the holes directly in it, a ring in a hole being an outline
+/// again. Each ring's entry in [groups] becomes the part of its outline.
+///
+/// False, with [groups] untouched, when working it out takes too long: [meter]
+/// counts the edges that cross a ring's test line, over as many calls as share
+/// it. A ring with a vertex that is no number is its own group.
+bool ringGroups(
+  Float64List coordinates,
+  Int32List partStarts,
+  int firstPart,
+  int endPart,
+  Int32List groups,
+  MapReadMeter meter,
+) {
+  final rings = <_Ring>[];
+  for (var part = firstPart; part < endPart; part++) {
+    final start = partStarts[part], end = partStarts[part + 1];
+    // In degrees on a flat map: it only has to say which ring is larger.
+    var area = 0.0;
+    for (var v = start; v < end; v++) {
+      final next = v + 1 < end ? v + 1 : start;
+      area +=
+          _eastward(coordinates[2 * v], coordinates[2 * next]) * (coordinates[2 * v + 1] + coordinates[2 * next + 1]);
+    }
+    if (end > start && area.isFinite) rings.add(_Ring(start, end, area.abs() / 2, null, part));
+  }
+  if (!_nest(coordinates, rings, meter)) return false;
+  for (var part = firstPart; part < endPart; part++) {
+    groups[part] = part;
+  }
+  for (final ring in rings) {
+    if (ring.depth.isOdd) groups[ring.part] = ring.parent!.part;
+  }
+  return true;
+}
+
+/// Sets each ring's depth and parent, sorting [rings] by size. False when that
+/// takes too long.
+bool _nest(Float64List coordinates, List<_Ring> rings, MapReadMeter meter) {
   // Largest first: a ring is only inside one before it. That also settles rings
   // that are the same.
   rings.sort((r, s) => s.area.compareTo(r.area));
@@ -311,30 +367,50 @@ double? _combined(Float64List coordinates, List<_Ring> rings) {
   final byLongitude = [for (var i = 0; i < rings.length; i++) i]..sort((i, j) => rings[i].x.compareTo(rings[j].x));
   final longitudes = Float64List.fromList([for (final i in byLongitude) rings[i].x]);
   final inside = Uint8List(rings.length);
-  var crossings = 0;
+  // The rings an edge has crossed, so that the others aren't gone through.
+  final crossed = <int>[];
+  final isCrossed = Uint8List(rings.length);
   for (var outer = 0; outer < rings.length; outer++) {
+    if (meter.steps > _maxCrossings) return false;
     final ring = rings[outer];
-    inside.fillRange(0, inside.length, ring.pole == _Pole.south ? 1 : 0);
     for (var v = ring.start; v < ring.end; v++) {
       final span = _Span(coordinates, v, v + 1 < ring.end ? v + 1 : ring.start);
       for (final (from, to) in span.ranges) {
         for (var k = _firstFrom(longitudes, from); k < longitudes.length && longitudes[k] < to; k++) {
-          if (++crossings > _maxCrossings) return null;
+          if (++meter.steps > _maxCrossings) return false;
           final i = byLongitude[k];
-          if (span.latitudeAt(longitudes[k]) < rings[i].y) inside[i] ^= 1;
+          if (span.latitudeAt(longitudes[k]) < rings[i].y) {
+            inside[i] ^= 1;
+            if (isCrossed[i] == 0) {
+              isCrossed[i] = 1;
+              crossed.add(i);
+            }
+          }
         }
       }
     }
-    for (var i = outer + 1; i < rings.length; i++) {
-      rings[i].depth += inside[i];
+    // Later is smaller, so the last to hold a ring is its parent.
+    void hold(int i) {
+      rings[i].depth++;
+      rings[i].parent = ring;
     }
-  }
 
-  var area = 0.0;
-  for (final ring in rings) {
-    area += ring.depth.isEven ? ring.area : -ring.area;
+    if (ring.pole == _Pole.south) {
+      meter.steps += rings.length;
+      for (var i = outer + 1; i < rings.length; i++) {
+        if (inside[i] == 0) hold(i);
+      }
+    } else {
+      for (final i in crossed) {
+        if (i > outer && inside[i] == 1) hold(i);
+      }
+    }
+    for (final i in crossed) {
+      inside[i] = isCrossed[i] = 0;
+    }
+    crossed.clear();
   }
-  return area;
+  return true;
 }
 
 /// The first index in [sorted] whose value is [value] or more.

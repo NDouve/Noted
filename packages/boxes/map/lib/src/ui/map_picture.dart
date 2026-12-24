@@ -195,10 +195,12 @@ abstract class _Raster {
   /// What is drawn so far. Each slice is put on the one before, so a frame
   /// rasterizes the paths finished in its slice. A path holds about
   /// [mapPathMost] points at most: a longer line is stroked in pieces, and a
-  /// larger area outlined so and filled from a thinned ring. One case isn't
-  /// bounded: the fill also holds two points for each place its edge crosses
-  /// the drawn area's border, so a ring that crosses it very often is
-  /// rasterized whole in one frame.
+  /// larger area outlined so and filled a group of rings at a time. Two cases
+  /// aren't bounded. An outline with its holes goes in one path whatever their
+  /// number, or the whole area where the groups aren't worked out. And the fill
+  /// also holds two points for each place its edge crosses the drawn area's
+  /// border, so a ring that crosses it very often is rasterized whole in one
+  /// frame.
   ui.Image? image;
 
   /// Puts what [draw] paints, in the view's coordinates, on the image.
@@ -302,7 +304,7 @@ final class _Selecting extends _Raster {
   _Selecting(MapCamera camera, this.of, MapSceneLayer layer, this.asked)
     : sink = MapCanvasSink(of.look),
       super(camera, asked) {
-    job = MapDrawJob(camera, [layer], marginX: marginX, marginY: marginY, only: of.feature);
+    job = _pass(layer);
   }
 
   final _Selected of;
@@ -312,12 +314,31 @@ final class _Selecting extends _Raster {
   /// Null when all is drawn: it holds the layer.
   MapDrawJob? job;
 
+  MapDrawJob _pass(MapSceneLayer layer) =>
+      MapDrawJob(camera, [layer], marginX: marginX, marginY: marginY, only: of.feature);
+
+  /// The vertices of the last slice.
+  int vertices = 0;
+
   bool step(int slice) {
     var isDone = false;
+    vertices = 0;
     compose((canvas) {
       sink.canvas = canvas;
-      isDone = job!.step(slice, sink);
-      sink.flush();
+      while (!isDone && vertices < slice) {
+        final job = this.job!, before = job.vertices;
+        final isPassed = job.step(slice - vertices, sink);
+        sink.flush();
+        vertices += job.vertices - before;
+        if (!isPassed) break;
+        if (sink.isOver) {
+          isDone = true;
+        } else {
+          // Again, for the strokes over all the halos.
+          sink.isOver = true;
+          this.job = _pass(job.layers.single);
+        }
+      }
       sink.canvas = null;
     });
     if (isDone) job = null;
@@ -392,9 +413,8 @@ final class MapSelectionPicture extends ChangeNotifier {
   /// One slice; whether that finished the drawing.
   bool _step() {
     final run = _run!;
-    final before = run.job!.vertices, job = run.job!;
     final isDone = run.step(slice);
-    lastSliceVertices = job.vertices - before;
+    lastSliceVertices = run.vertices;
     if (!isDone) {
       _callback ??= SchedulerBinding.instance.scheduleFrameCallback(_frame);
       return false;
