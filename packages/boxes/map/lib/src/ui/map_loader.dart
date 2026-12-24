@@ -87,6 +87,10 @@ final class _Entry {
 
   /// Whether a file changed while it was read.
   bool changed = false;
+
+  /// The length of each folder file as the last read found it; null when a read
+  /// failed before all were known, or for a reason that may pass.
+  Map<String, int>? lengths;
 }
 
 /// Reads the visible layers of one map, one at a time, and holds them within the
@@ -171,6 +175,19 @@ final class MapLayerLoader extends ChangeNotifier {
     if (identical(changes, _changes)) return;
     _changes?.removeListener(_filesChanged);
     _changes = changes?..addListener(_filesChanged);
+    // Another folder: what failed in the old one is tried in this one.
+    for (final entry in _entries.values) {
+      switch (entry.state) {
+        case MapLayerReading():
+          entry.changed = true;
+        case MapLayerMissing() || MapLayerDamaged() || MapLayerTooLarge():
+          entry
+            ..lengths = null
+            ..state = const MapLayerWaiting();
+        case _:
+          break;
+      }
+    }
   }
 
   // A file came or went.
@@ -179,12 +196,31 @@ final class MapLayerLoader extends ChangeNotifier {
       switch (entry.state) {
         case MapLayerReading():
           entry.changed = true;
-        case MapLayerMissing() || MapLayerDamaged() || MapLayerTooLarge():
+        case MapLayerMissing():
           entry.state = const MapLayerWaiting();
+        case MapLayerDamaged() || MapLayerTooLarge():
+          _retryIfResized(entry);
         case _:
           break;
       }
     }
+    _pump();
+  }
+
+  // A damaged or too large layer is read again only when one of its files isn't
+  // as long as it was: any other change in the folder says nothing about it.
+  Future<void> _retryIfResized(_Entry entry) async {
+    final state = entry.state, lengths = entry.lengths, store = _store;
+    var isResized = lengths == null;
+    try {
+      for (final MapEntry(key: file, value: length) in (lengths ?? const <String, int>{}).entries) {
+        isResized = isResized || await store?.length(file) != length;
+      }
+    } on Object catch (e) {
+      debugPrint('Noted: asking for a map file failed: ${e.runtimeType}');
+    }
+    if (!isResized || !_isWanted(entry) || !identical(entry.state, state)) return;
+    entry.state = const MapLayerWaiting();
     _pump();
   }
 
@@ -267,10 +303,11 @@ final class MapLayerLoader extends ChangeNotifier {
           ..need = cost
           ..state = const MapLayerNoRoom();
       }
-    } else if (entry.changed && (state is MapLayerMissing || state is MapLayerDamaged)) {
+    } else if (entry.changed && state is MapLayerMissing) {
       entry.state = const MapLayerWaiting();
     } else {
       entry.state = state;
+      if (entry.changed && (state is MapLayerDamaged || state is MapLayerTooLarge)) _retryIfResized(entry);
     }
     notifyListeners();
   }
@@ -281,6 +318,8 @@ final class MapLayerLoader extends ChangeNotifier {
       return const MapLayerNeedsNewer();
     }
     reads++;
+    entry.lengths = null;
+    final inFolder = <String, int>{};
     try {
       // Every length before any byte.
       final keys = _keysOf(layer);
@@ -293,6 +332,8 @@ final class MapLayerLoader extends ChangeNotifier {
         } else {
           final file = ref['file']! as String;
           if (!isAttachmentFileName(file)) {
+            // No change in the folder makes it a name.
+            entry.lengths = const {};
             return const MapLayerDamaged('This layer names a file that can\'t be in the page\'s folder.');
           }
           final size = await store?.length(file);
@@ -300,9 +341,11 @@ final class MapLayerLoader extends ChangeNotifier {
           // Shorter than it was saved: still arriving.
           if (size == null || size < (ref['size']! as int)) return const MapLayerMissing();
           length = size;
+          inFolder[file] = size;
         }
         lengths[key] = length;
       }
+      entry.lengths = inFolder;
       _checkLengths(layer, lengths);
 
       final parts = <String, MapPartData>{};
@@ -343,6 +386,8 @@ final class MapLayerLoader extends ChangeNotifier {
     } on Object catch (e) {
       // The name of a file is the user's: only the kind of failure is logged.
       debugPrint('Noted: reading a map layer failed: ${e.runtimeType}');
+      // It may pass: any change in the folder tries again.
+      entry.lengths = null;
       return const MapLayerDamaged('This layer\'s files can\'t be read.');
     }
   }

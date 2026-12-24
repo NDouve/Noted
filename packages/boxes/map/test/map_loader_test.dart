@@ -237,11 +237,6 @@ void main() {
     );
     await settled(load);
     expect(stateName(load.stateOf('k')), startsWith('damaged: k.kmz'));
-    // The file comes right.
-    folder.files[name] = kml();
-    load.show(layers, folder);
-    await settled(load);
-    expect(load.stateOf('a'), isA<MapLayerReady>());
   });
 
   test('a name that is no attachment name is never asked for', () async {
@@ -413,6 +408,66 @@ void main() {
     focus.show(const [], folder);
     await settled(page);
     expect(page.stateOf('a'), isA<MapLayerReady>());
+  });
+
+  test('another page\'s folder is looked into at once', () async {
+    final load = loader();
+    final layers = one(kml(), isThere: false);
+    load.show(layers, folder);
+    await settled(load);
+    expect(load.stateOf('a'), isA<MapLayerMissing>());
+    final other = Folder()..put('a.kml', kml());
+    load.show(layers, other);
+    await settled(load);
+    expect(load.stateOf('a'), isA<MapLayerReady>());
+  });
+
+  test('a damaged or too large layer is read again only when a file of its own changes length', () async {
+    final load = loader(of: MapBudget(MapLimits.phone));
+    final layers = layersOf([
+      layerJson('bad', {'kml': folder.put('bad.kml', kml())}),
+      layerJson('big', {'kml': folder.put('big.kml', kml(2))}),
+    ]);
+    String file(int i) => layers[i].files['kml']!['file']! as String;
+    final right = folder.files[file(0)]!;
+    folder.files[file(0)] = kml(3);
+    folder.claimed[file(1)] = MapLimits.phone.kmlBytes + 1;
+    load.show(layers, folder);
+    await settled(load);
+    expect(load.stateOf('bad'), isA<MapLayerDamaged>());
+    expect(load.stateOf('big'), isA<MapLayerTooLarge>());
+    final begun = load.reads;
+    // Something else comes to the folder.
+    folder
+      ..put('other.kml', kml(9))
+      ..arrive();
+    await settled(load);
+    expect(load.reads, begun);
+    folder.files[file(0)] = right;
+    folder.claimed.remove(file(1));
+    folder.arrive();
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await settled(load);
+    expect(load.stateOf('bad'), isA<MapLayerReady>());
+    expect(load.stateOf('big'), isA<MapLayerReady>());
+  });
+
+  test('a file that couldn\'t be read for a moment is tried again at any change', () async {
+    var fail = true;
+    final load = loader(
+      runner: (work) async {
+        if (fail) throw StateError('busy');
+        return work();
+      },
+    );
+    load.show(one(kml()), folder);
+    await settled(load);
+    expect(load.stateOf('a'), isA<MapLayerDamaged>());
+    fail = false;
+    folder.arrive();
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await settled(load);
+    expect(load.stateOf('a'), isA<MapLayerReady>());
   });
 
   test('a store that fails leaves the layer damaged, and the next is read', () async {
