@@ -51,6 +51,27 @@ final class Folder extends ChangeNotifier implements MapFileStore {
   }
 }
 
+/// A timer that ends when the test says so.
+final class Paused implements Timer {
+  Paused(this.wait, this.then);
+  final Duration wait;
+  final void Function() then;
+
+  @override
+  bool isActive = true;
+  @override
+  int tick = 0;
+
+  @override
+  void cancel() => isActive = false;
+
+  void end() {
+    if (!isActive) return;
+    isActive = false;
+    then();
+  }
+}
+
 /// A store of its own over [folder]'s files, with [told]'s changes.
 final class Shared implements MapFileStore {
   Shared(this.folder, this.told);
@@ -104,8 +125,8 @@ void main() {
     budget = MapBudget(MapLimits.desktop);
   });
 
-  MapLayerLoader loader({MapRunner runner = here, MapBudget? of}) {
-    final loader = MapLayerLoader(budget: of ?? budget, runner: runner);
+  MapLayerLoader loader({MapRunner runner = here, MapBudget? of, MapTimer timer = Timer.new}) {
+    final loader = MapLayerLoader(budget: of ?? budget, runner: runner, timer: timer);
     addTearDown(loader.dispose);
     return loader;
   }
@@ -468,7 +489,9 @@ void main() {
 
   test('other bytes than the map saved are read again once at each change, as long as they are', () async {
     var during = false;
+    final pauses = <Paused>[];
     final load = loader(
+      timer: (wait, then) => (pauses..add(Paused(wait, then))).last,
       runner: (work) async {
         if (during) {
           during = false;
@@ -504,15 +527,76 @@ void main() {
     // Only the layer of the folder: the page's own bytes are as they were.
     await changed();
     expect(load.reads, 3);
-    // A change while it is read: once more, after it.
+    Future<void> rested() async {
+      pauses.last.end();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await settled(load);
+    }
+
+    expect(pauses.single.wait, const Duration(seconds: 10));
+    // Within the pause nothing is read, and once after it.
+    await changed();
+    expect(load.reads, 3);
+    await rested();
+    expect(load.reads, 4);
+    // Nothing came during this pause.
+    await rested();
+    expect(load.reads, 4);
+    // A change while it is read: once more, after the pause.
     during = true;
     await changed();
     expect(load.reads, 5);
+    await rested();
+    expect(load.reads, 6);
     folder.files[name] = kml();
     await changed();
+    expect(load.reads, 6);
+    await rested();
     expect(load.stateOf('a'), isA<MapLayerReady>());
     expect(load.stateOf('e'), isA<MapLayerDamaged>());
-    expect(load.reads, 6);
+    expect(load.reads, 7);
+  });
+
+  test('a layer that is read again waits for every other that waits', () async {
+    final load = loader(timer: Paused.new);
+    final layers = layersOf([
+      for (final (i, id) in ['a', 'b', 'c'].indexed) layerJson(id, {'kml': folder.put('$id.kml', kml(i + 1))}),
+    ]);
+    final names = [for (final layer in layers) layer.files['kml']!['file']! as String];
+    folder.files[names[0]] = utf8.encode(utf8.decode(kml()).replaceFirst('-77', '-76'));
+    load.show([layers.first], folder);
+    await settled(load);
+    folder.asked.clear();
+    load.show(layers, folder);
+    folder.arrive();
+    await settled(load);
+    expect(folder.asked.where((line) => line.startsWith('read')), [for (final i in [1, 2, 0]) 'read ${names[i]}']);
+  });
+
+  test('a pause ends with its layer and with the loader', () async {
+    final pauses = <Paused>[];
+    final load = MapLayerLoader(
+      budget: budget,
+      runner: here,
+      timer: (wait, then) => (pauses..add(Paused(wait, then))).last,
+    );
+    final layers = one(kml());
+    folder.files[layers.single.files['kml']!['file']! as String] = kml(2);
+    Future<void> readTwice() async {
+      load.show(layers, folder);
+      await settled(load);
+      folder.arrive();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await settled(load);
+    }
+
+    await readTwice();
+    load.show(const [], folder);
+    expect(pauses.single.isActive, isFalse);
+    await readTwice();
+    load.dispose();
+    expect(pauses, hasLength(2));
+    expect(pauses.last.isActive, isFalse);
   });
 
   test('another store is another folder, though it tells of changes through the same', () async {

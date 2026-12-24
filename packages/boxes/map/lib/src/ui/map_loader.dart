@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
@@ -26,6 +27,13 @@ abstract interface class MapFileStore {
 
 /// Runs the reading of a layer away from the screen.
 typedef MapRunner = Future<MapLayerRead> Function(MapLayerRead Function() work);
+
+/// Starts a timer, as [Timer.new] does.
+typedef MapTimer = Timer Function(Duration wait, void Function() then);
+
+/// The least time between reading one layer again for bytes that were not what
+/// the map saved.
+const Duration mapRetryPause = Duration(seconds: 10);
 
 Future<MapLayerRead> _inIsolate(MapLayerRead Function() work) => Isolate.run(work);
 
@@ -95,18 +103,32 @@ final class _Entry {
   /// A folder file didn't hold what the map saved. The right one can be as long,
   /// so every change in the folder reads the layer again, once.
   bool isOtherBytes = false;
+
+  /// It waits to be read again for such bytes, so others are read first.
+  bool isAgain = false;
+
+  /// Runs from the end of such a read; [isDue] is a change that came meanwhile.
+  Timer? pause;
+  bool isDue = false;
+
+  void rest() {
+    pause?.cancel();
+    pause = null;
+    isDue = isAgain = false;
+  }
 }
 
 /// Reads the visible layers of one map, one at a time, and holds them within the
 /// budget. It tells its listeners when a layer's state changes, never from
 /// [show].
 final class MapLayerLoader extends ChangeNotifier {
-  MapLayerLoader({required this.budget, MapRunner? runner}) : _runner = runner ?? _inIsolate {
+  MapLayerLoader({required this.budget, MapRunner? runner, this.timer = Timer.new}) : _runner = runner ?? _inIsolate {
     _share = budget.share(onEvicted: _evicted, onRoom: _roomCame);
   }
 
   final MapBudget budget;
   final MapRunner _runner;
+  final MapTimer timer;
   late final MapShare _share;
 
   List<MapLayer> _layers = const [];
@@ -153,7 +175,7 @@ final class MapLayerLoader extends ChangeNotifier {
       if (now != null && _isSameData(_entries[id]!.layer, now)) {
         _entries[id]!.layer = now;
       } else {
-        _entries.remove(id);
+        _entries.remove(id)?.rest();
         _share.release(id);
       }
     }
@@ -182,6 +204,7 @@ final class MapLayerLoader extends ChangeNotifier {
     }
     // Another folder: what failed in the old one is tried in this one.
     for (final entry in _entries.values) {
+      entry.rest();
       switch (entry.state) {
         case MapLayerReading():
           entry.changed = true;
@@ -204,13 +227,34 @@ final class MapLayerLoader extends ChangeNotifier {
         case MapLayerMissing():
           entry.state = const MapLayerWaiting();
         case MapLayerDamaged() when entry.isOtherBytes:
-          entry.state = const MapLayerWaiting();
+          _readAgain(entry);
         case MapLayerDamaged() || MapLayerTooLarge():
           _retryIfResized(entry);
         case _:
           break;
       }
     }
+    _pump();
+  }
+
+  // For other bytes: at once, or when the pause since the last such read ends.
+  void _readAgain(_Entry entry) {
+    if (entry.pause != null) {
+      entry.isDue = true;
+      return;
+    }
+    entry
+      ..isAgain = true
+      ..state = const MapLayerWaiting();
+  }
+
+  void _rested(_Entry entry) {
+    entry.pause = null;
+    if (!entry.isDue || !_isWanted(entry)) return;
+    entry.isDue = false;
+    if (entry.state is! MapLayerDamaged) return;
+    _readAgain(entry);
+    notifyListeners();
     _pump();
   }
 
@@ -268,10 +312,13 @@ final class MapLayerLoader extends ChangeNotifier {
     // Not while a widget is built.
     await null;
     while (!_isDisposed && _onScreen) {
+      // The first that waits, one that is read again only when no other does.
       _Entry? next;
       for (final layer in _layers) {
         final entry = _entries[layer.id];
-        if (entry?.state is MapLayerWaiting) {
+        if (entry == null || entry.state is! MapLayerWaiting) continue;
+        next ??= entry;
+        if (!entry.isAgain) {
           next = entry;
           break;
         }
@@ -285,9 +332,11 @@ final class MapLayerLoader extends ChangeNotifier {
   bool _isWanted(_Entry entry) => !_isDisposed && identical(_entries[entry.layer.id], entry);
 
   Future<void> _readInto(_Entry entry) async {
+    final isAgain = entry.isAgain;
     entry
       ..state = const MapLayerReading()
-      ..changed = false;
+      ..changed = false
+      ..isAgain = false;
     notifyListeners();
     final MapLayerState state;
     final need = entry.need;
@@ -310,11 +359,17 @@ final class MapLayerLoader extends ChangeNotifier {
           ..need = cost
           ..state = const MapLayerNoRoom();
       }
-    } else if (entry.changed && (state is MapLayerMissing || (state is MapLayerDamaged && entry.isOtherBytes))) {
+    } else if (entry.changed && state is MapLayerMissing) {
       entry.state = const MapLayerWaiting();
     } else {
       entry.state = state;
-      if (entry.changed && (state is MapLayerDamaged || state is MapLayerTooLarge)) _retryIfResized(entry);
+      final isOther = state is MapLayerDamaged && entry.isOtherBytes;
+      if (isOther && isAgain) entry.pause = timer(mapRetryPause, () => _rested(entry));
+      if (entry.changed && isOther) {
+        _readAgain(entry);
+      } else if (entry.changed && (state is MapLayerDamaged || state is MapLayerTooLarge)) {
+        _retryIfResized(entry);
+      }
     }
     notifyListeners();
   }
@@ -446,6 +501,9 @@ final class MapLayerLoader extends ChangeNotifier {
   void dispose() {
     _isDisposed = true;
     _changes?.removeListener(_filesChanged);
+    for (final entry in _entries.values) {
+      entry.rest();
+    }
     _entries.clear();
     _share.dispose();
     super.dispose();
