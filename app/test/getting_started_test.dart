@@ -59,6 +59,37 @@ class _BadBundle extends CachingAssetBundle {
       key == gettingStartedAsset ? ByteData.sublistView(Uint8List.fromList(List.filled(64, 7))) : rootBundle.load(key);
 }
 
+// The folder at [path] is there but can't be listed (tests may run as root,
+// whom no permission stops).
+base class _Unlisted extends IOOverrides {
+  _Unlisted(this.path);
+
+  final String path;
+
+  @override
+  Directory createDirectory(String path) => path == this.path ? _UnlistedFolder(path) : super.createDirectory(path);
+}
+
+class _UnlistedFolder implements Directory {
+  _UnlistedFolder(this.path);
+
+  @override
+  final String path;
+
+  @override
+  Directory get absolute => this;
+
+  @override
+  Future<bool> exists() async => true;
+
+  @override
+  Stream<FileSystemEntity> list({bool recursive = false, bool followLinks = true}) =>
+      Stream.error(const FileSystemException('Listing is denied'));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   // The bundled font, so that text takes the room it takes in the app.
   setUpAll(() async {
@@ -392,17 +423,72 @@ void main() {
     await close(t);
   });
 
-  testWidgets('a folder that is no longer a binder is left alone; a new one goes beside it', (t) async {
+  // Asks for the sample and waits for [notice].
+  Future<void> openSaying(WidgetTester t, String notice) async {
+    await openAgain(t);
+    await until(t, () => find.text(notice).evaluate().isNotEmpty, notice);
+  }
+
+  for (final (what, name, text, notice) in [
+    ('is damaged', binderFileName, '{damaged', "Getting started can't be opened yet: its file can't be read."),
+    ('is not downloaded', stubNameOf(binderFileName), 'stub', "Getting started isn't downloaded yet."),
+  ]) {
+    testWidgets('nothing is made while the binder file of the sample\'s folder $what', (t) async {
+      final folder = Directory('${device.binders.path}${_sep}Getting started')..createSync(recursive: true);
+      File('${folder.path}$_sep$name').writeAsStringSync(text);
+      final before = contents(folder.path);
+      await start(t);
+
+      await openSaying(t, notice);
+      expect(binderFolders(), ['Getting started']);
+      expect(contents(folder.path), before);
+      expect(nb.binders, isEmpty);
+      expect(tempLeft(), isEmpty);
+      await close(t);
+    });
+  }
+
+  testWidgets('a folder of the sample\'s name with no binder file is left alone; a new one goes beside it', (t) async {
+    final folder = Directory('${device.binders.path}${_sep}Getting started')..createSync(recursive: true);
+    File('${folder.path}${_sep}mine.txt').writeAsStringSync('mine');
+    final before = contents(folder.path);
     await start(t);
-    final first = await openSample(t);
-    await removeSample(t, first);
-    File('${first.path}$_sep$binderFileName').writeAsStringSync('{damaged');
-    final before = contents(first.path);
 
     await openAgain(t);
     expect(binderFolders(), ['Getting started', 'Getting started (2)']);
     expect(nb.cover?.path, endsWith('Getting started (2)'));
-    expect(contents(first.path), before);
+    expect(contents(folder.path), before);
+    await close(t);
+  });
+
+  const unusable = "The default binder folder can't be used. Choose another one in Settings.";
+
+  testWidgets('a file where the default binder folder belongs is said to be the folder\'s problem', (t) async {
+    device.binders.parent.createSync(recursive: true);
+    File(device.binders.path).writeAsStringSync('mine');
+    await start(t);
+
+    await openSaying(t, unusable);
+    expect(File(device.binders.path).readAsStringSync(), 'mine');
+    expect(nb.binders, isEmpty);
+    await close(t);
+  });
+
+  testWidgets('a default binder folder that can\'t be listed is said to be the folder\'s problem', (t) async {
+    await start(t);
+    await IOOverrides.runWithIOOverrides(() => openSaying(t, unusable), _Unlisted(nb.defaultBinderFolderPath));
+    expect(nb.binders, isEmpty);
+    await close(t);
+  });
+
+  testWidgets('a chosen default binder folder that is missing is said, and not made', (t) async {
+    await start(t);
+    final gone = '${device.root.path}${_sep}gone';
+    settings.defaultBinderFolder = gone;
+
+    await openSaying(t, 'The default binder folder was not found. Choose another one in Settings.');
+    expect(Directory(gone).existsSync(), isFalse);
+    expect(nb.binders, isEmpty);
     await close(t);
   });
 

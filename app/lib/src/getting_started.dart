@@ -28,6 +28,9 @@ const String gettingStartedBinderId = '6e6f746564000000';
 
 const String gettingStartedAsset = 'assets/samples/getting-started.zip';
 
+// The folder the asset holds the binder in.
+const String _folderName = 'Getting started';
+
 /// Where the asset is unpacked from. Tests replace it.
 @visibleForTesting
 Directory Function() gettingStartedTempRoot = () => Directory.systemTemp;
@@ -38,7 +41,8 @@ final Set<Notebook> _opening = {};
 /// Shows the "Getting started" binder: its cover if it is listed; else the
 /// folder of an earlier copy in the default binder folder, added back as it is;
 /// else a new one opened from the app's own `.zip` into that folder. A failure
-/// is said in a snack bar.
+/// is said in a snack bar. Nothing is made while the binder file in the folder
+/// of the sample's name can't be read.
 Future<void> openGettingStarted(BuildContext context, Notebook notebook) async {
   if (!binderZipSupported || !_opening.add(notebook)) return;
   // Taken before the first await: the caller's widget may be gone after it.
@@ -56,7 +60,7 @@ Future<void> openGettingStarted(BuildContext context, Notebook notebook) async {
     }
     // Listed but unavailable: left to the zip flow, which says so.
     final earlier = notebook.listedBinderTitle(gettingStartedBinderId) == null
-        ? await _earlierCopy(notebook.defaultBinderFolderPath)
+        ? await _inFolder(() => _earlierCopy(notebook.defaultBinderFolderPath))
         : null;
     message = earlier == null ? (await _open(notebook, bundle)).message : await _addBack(notebook, earlier);
   } on BinderZipException catch (e) {
@@ -74,9 +78,21 @@ Future<void> openGettingStarted(BuildContext context, Notebook notebook) async {
   }
 }
 
+// Runs a step on the default binder folder: its failure is the folder's, not the
+// `.zip`'s.
+Future<T> _inFolder<T>(Future<T> Function() step) async {
+  try {
+    return await step();
+  } on FileSystemException catch (e) {
+    debugPrint('Using the default binder folder failed: $e');
+    throw const NotebookException("The default binder folder can't be used. Choose another one in Settings.");
+  }
+}
+
 // The folder in [parent] that holds the sample binder, or null. Reads only; a
 // folder whose binder file can't be read is not one. Hidden folders are an
-// open's staging.
+// open's staging. Throws if none is found and the binder file in the folder of
+// the sample's name is there but can't be read: it may be the sample.
 Future<String?> _earlierCopy(String parent) async {
   final dir = Directory(parent);
   if (!await dir.exists()) return null;
@@ -87,6 +103,14 @@ Future<String?> _earlierCopy(String parent) async {
   for (final path in folders) {
     final read = await BinderStore(Directory(path)).read();
     if (read is BinderFound && read.binder.id == gettingStartedBinderId) return path;
+  }
+  final own = await BinderStore(Directory('$parent${Platform.pathSeparator}$_folderName')).read();
+  if (own is BinderUnreadable) {
+    throw NotebookException(
+      own.reason == stillDownloading
+          ? "$_folderName isn't downloaded yet."
+          : "$_folderName can't be opened yet: its file can't be read.",
+    );
   }
   return null;
 }
@@ -106,7 +130,7 @@ Future<BinderZipOpened> _open(Notebook notebook, AssetBundle bundle) async {
   if (refused != null) throw NotebookException(refused);
   // Made as New binder makes it: the built-in folder only.
   if (notebook.settings?.defaultBinderFolder == null || parent == notebook.builtinBinderFolderPath) {
-    await createFolderCoordinated(Directory(parent));
+    await _inFolder(() => createFolderCoordinated(Directory(parent)));
   } else if (!await Directory(parent).exists()) {
     throw const NotebookException('The default binder folder was not found. Choose another one in Settings.');
   }
