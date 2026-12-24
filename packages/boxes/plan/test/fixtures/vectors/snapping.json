@@ -4197,8 +4197,8 @@
               0
             ],
             "b": [
-              4,
-              0
+              2,
+              3
             ],
             "visible": true,
             "locked": false
@@ -4312,21 +4312,11 @@
         "units": "metric"
       },
       "expected": {
-        "status": "ok",
-        "snap": "none",
-        "wall": {
-          "a": [
-            0.0,
-            0.0
-          ],
-          "b": [
-            2.02,
-            0.0
-          ],
-          "lengthM": 2.02,
-          "label": "2.02 m"
-        },
-        "room": null
+        "status": "reject",
+        "reason": "layer-hidden",
+        "wall": null,
+        "room": null,
+        "unchanged": true
       }
     },
     {

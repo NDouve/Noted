@@ -29,6 +29,30 @@ void main() {
     expect(snap(layered({'visible': false}), 2.01, 0.01).kind, PlanSnapKind.grid);
   });
 
+  // P-HIDDEN has the new wall refused, so what it snaps to is shown here.
+  test('no part of a hidden wall is a snap target', () {
+    PlanData shown(bool visible) => planOf(
+      walls: [wall('a', 2, 0, 4, 0)],
+      more: {
+        'layers': {
+          'structure': {'visible': visible},
+        },
+      },
+    );
+    const anchor = PlanPoint(3.5, 2);
+    for (final (kind, x) in [
+      (PlanSnapKind.endpoint, 2.02),
+      (PlanSnapKind.midpoint, 3.02),
+      (PlanSnapKind.perpendicular, 3.52),
+      (PlanSnapKind.wall, 2.5),
+    ]) {
+      final seen = snap(shown(true), x, 0.01, anchor: anchor, kinds: {kind});
+      expect((seen.kind, seen.wall), (kind, 'a'));
+      final hidden = snap(shown(false), x, 0.01, anchor: anchor, kinds: {kind});
+      expect((hidden.kind, hidden.wall, hidden.point), (PlanSnapKind.none, null, PlanPoint(x, 0.01)));
+    }
+  });
+
   test('every kind in its order, and the wall it is on', () {
     final data = planOf(walls: [wall('a', 2, 0, 4, 0)]);
     const anchor = PlanPoint(3, 2);

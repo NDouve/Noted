@@ -14,23 +14,8 @@ import 'plan_controls.dart';
 /// The key of the panel's field with [name].
 Key planFieldKey(String name) => ValueKey('plan-field-$name');
 
-/// The outline of a button of the panel that has the keyboard. It is over what
-/// the button fills itself with then, which hides the outline of its shape.
-Widget planFocusRing(BuildContext context, Set<WidgetState> states, Widget? child) => DecoratedBox(
-  position: DecorationPosition.foreground,
-  decoration: ShapeDecoration(
-    shape: RoundedRectangleBorder(
-      borderRadius: NotedMetrics.of(context).borderMd,
-      side: states.contains(WidgetState.focused)
-          ? BorderSide(color: Theme.of(context).colorScheme.primary, width: 2)
-          : BorderSide.none,
-    ),
-  ),
-  child: child,
-);
-
-/// Has [planFocusRing] around a control that isn't a button, while it has the
-/// keyboard.
+/// Has the outline of the theme's buttons around a control that isn't one, while
+/// it has the keyboard.
 class _FocusRing extends StatefulWidget {
   const _FocusRing({required this.child});
 
@@ -48,7 +33,18 @@ class _FocusRingState extends State<_FocusRing> {
     canRequestFocus: false,
     skipTraversal: true,
     onFocusChange: (hasFocus) => setState(() => _hasFocus = hasFocus),
-    child: planFocusRing(context, {if (_hasFocus) WidgetState.focused}, widget.child),
+    child: DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: ShapeDecoration(
+        shape: RoundedRectangleBorder(
+          borderRadius: NotedMetrics.of(context).borderMd,
+          side: _hasFocus
+              ? BorderSide(color: Theme.of(context).colorScheme.primary, width: 2)
+              : BorderSide.none,
+        ),
+      ),
+      child: widget.child,
+    ),
   );
 }
 
@@ -539,7 +535,6 @@ class PlanDetailButton extends StatelessWidget {
             textStyle: NotedTypography.of(context).body,
             shape: RoundedRectangleBorder(borderRadius: metrics.borderMd),
             side: BorderSide(color: NotedColors.of(context).outlineControl),
-            backgroundBuilder: planFocusRing,
           ),
           child: Text(text),
         ),

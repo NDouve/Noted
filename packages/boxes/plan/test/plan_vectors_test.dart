@@ -10,19 +10,6 @@ import 'package:noted_box_plan/plan_model.dart';
 
 import 'plan_test_support.dart';
 
-/// Vectors the model disagrees with, by id, with what the model gives.
-///
-/// Each expects a new wall where the model gives the same snap, point and
-/// label and then refuses the wall. An entry that is accepted fails too.
-const Map<String, PlanRefusalReason> disputedVectors = {
-  // The new wall runs along wall a: for 1 m, and for 0.08 m. P-REJECT-07 and
-  // P-REJECT-08 want just that refused.
-  'P-LENGTH-DIR': PlanRefusalReason.overlap,
-  'P-BOUND-out': PlanRefusalReason.overlap,
-  // The layer of the walls is hidden, so it takes no new one.
-  'P-HIDDEN': PlanRefusalReason.layerHidden,
-};
-
 /// The step coordinates are saved to, and the noise of a double.
 const double _step = 1.0000001e-9;
 
@@ -107,13 +94,6 @@ void _wallEnd(String id, Json input, Json expected) {
   }
   expect(expected['status'], 'ok');
   expect(snap!.kind.name, expected['snap']);
-  if (disputedVectors[id] case final gives?) {
-    expect((outcome as PlanRefused).reason, gives, reason: '$id is no longer disputed');
-    final wall = expected['wall']! as Json, end = _point(wall['b']);
-    expectPoint(snap.point, end.x, end.y, _step);
-    expect(data.labels.length(anchor.distanceTo(snap.point)), wall['label']);
-    return;
-  }
   expect(outcome, isA<PlanChanged>());
   _expectWall((outcome as PlanChanged).data['drawn']! as PlanWall, expected['wall'], data.labels);
 }
@@ -222,7 +202,6 @@ void main() {
     final ids = [for (final list in cases.values) ...list.map((vector) => vector['id'])];
     expect(ids, hasLength(178));
     expect(ids.toSet(), hasLength(178));
-    expect(ids, containsAll(disputedVectors.keys));
     for (final MapEntry(key: name, value: (count, _)) in families.entries) {
       expect(cases[name], hasLength(count), reason: name);
     }

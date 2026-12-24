@@ -103,7 +103,6 @@ class PlanDetailsPanel extends StatelessWidget {
             constraints: BoxConstraints.tightFor(width: metrics.controlSize, height: metrics.controlSize),
             padding: EdgeInsets.zero,
             icon: const Icon(Icons.close_rounded),
-            style: const ButtonStyle(backgroundBuilder: planFocusRing),
             onPressed: () => plan.showsDetails = false,
           ),
         ],
@@ -422,7 +421,6 @@ class _LayerRow extends StatelessWidget {
           padding: EdgeInsets.zero,
           color: isOn ? colors.onSurface : colors.onSurfaceVariant,
           icon: Icon(icon),
-          style: const ButtonStyle(backgroundBuilder: planFocusRing),
           onPressed: onPressed,
         );
     return Row(
