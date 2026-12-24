@@ -103,11 +103,53 @@ void main() {
     },
   );
 
-  Future<DropResult> drop(void Function(File file) onDelete) {
+  Future<DropResult> drop(
+    void Function(File file) onDelete, {
+    bool Function()? stillRedundant,
+    bool Function()? publicationHolds,
+    bool Function()? stillAllowed,
+  }) {
     final aside = File('${dir.path}/a.bin')..writeAsBytesSync([1, 2, 3]);
     bool same(File f) => f.readAsBytesSync().join(',') == '1,2,3';
-    return held(() => dropVerified(aside, '${dir.path}/a$verifiedSuffix', (f) async => same(f), same), onDelete);
+    return held(
+      () => dropVerified(
+        aside,
+        '${dir.path}/a$verifiedSuffix',
+        (f) async => same(f),
+        same,
+        stillRedundant: stillRedundant,
+        publicationHolds: publicationHolds,
+        stillAllowed: stillAllowed,
+      ),
+      onDelete,
+    );
   }
+
+  // Refuses the first delete, after which [holds] answers false.
+  Future<void> turnsFalse(Future<DropResult> Function(void Function(File) onDelete, bool Function() holds) op) async {
+    var holds = true;
+    var tries = 0;
+    final r = await op((f) {
+      tries++;
+      holds = false;
+      refuse(f);
+    }, () => holds);
+    expect(r.kind, DropKind.keep);
+    expect(tries, 1);
+    expect(names(), ['a$verifiedSuffix']);
+  }
+
+  test('a copy no longer redundant at the next try keeps the file', () async {
+    await turnsFalse((onDelete, holds) => drop(onDelete, stillRedundant: holds));
+  });
+
+  test('a publication no longer held at the next try keeps the file', () async {
+    await turnsFalse((onDelete, holds) => drop(onDelete, publicationHolds: holds));
+  });
+
+  test('a drop no longer allowed at the next try keeps the file', () async {
+    await turnsFalse((onDelete, holds) => drop(onDelete, stillAllowed: holds));
+  });
 
   test('a delete refused once is tried again: the file is gone', () async {
     var tries = 0;
@@ -153,7 +195,8 @@ void main() {
     expect(tries, 1);
   });
 
-  test('BinderStore.removeTemps: a temp a sweep is still reading is removed, not left', () async {
+  /// A binder with one temporary file, removed with [onDelete] on its delete.
+  Future<List<BinderTemp>> removeTemp(void Function(File file) onDelete) async {
     final store = BinderStore(dir);
     final original = Binder.create(id: 'aa11', title: 'Work', color: binderPalette.first);
     expect(await store.create(original), BinderCreated.created);
@@ -165,12 +208,27 @@ void main() {
       apply: (b) => b,
       temps: [BinderTemp(temp.path, bytes, original.id)],
     );
+    final stayed = await held(() => store.removeTemps(d), onDelete);
+    // As the next launch reads the folder.
+    final read = await BinderStore(dir).read();
+    expect(read, isA<BinderFound>());
+    expect((read as BinderFound).binder.write(), original.write());
+    return stayed;
+  }
+
+  test('BinderStore.removeTemps: a temp a sweep is still reading is removed, not left', () async {
     var tries = 0;
-    final stayed = await held(() => store.removeTemps(d), (f) {
+    final stayed = await removeTemp((f) {
       if (++tries == 1) refuse(f);
     });
     expect(stayed, isEmpty);
     expect(tries, 2);
     expect(names(), [binderFileName]);
+  });
+
+  test('BinderStore.removeTemps: a temp held throughout stays, the binder as it was', () async {
+    final stayed = await removeTemp(refuse);
+    expect(stayed, hasLength(1));
+    expect(names(), [binderFileName, stayed.single.path.split(RegExp(r'[\\/]')).last]);
   });
 }
