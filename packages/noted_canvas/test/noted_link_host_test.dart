@@ -87,6 +87,14 @@ void main() {
       expect(find.byType(SnackBar), findsNothing);
     });
 
+    testWidgets('a page the user chose to stay on shows nothing', (t) async {
+      final m = await pump(t);
+      notedLinkHost = _Host(NotedLinkResult.cancelled);
+      expect(await openNotedLink('noted:page/$_id', messenger: m), isTrue);
+      await t.pump();
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
     testWidgets('a page or box that is gone shows a short message', (t) async {
       final m = await pump(t);
       final host = _Host(NotedLinkResult.pageGone);

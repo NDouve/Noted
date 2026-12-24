@@ -56,8 +56,7 @@ class NotebookLinkHost implements NotedLinkHost {
           // Known but out of reach (a binder that is away or locked) is not gone.
           return notebook.knowsPage(link.id) ? NotedLinkResult.pageUnavailable : NotedLinkResult.pageGone;
         }
-        await _show(link.id);
-        return NotedLinkResult.opened;
+        return _show(link.id);
       case NotedLinkKind.box:
         // The page the user was on when they clicked: if another opens while the
         // other pages are read, this click opens nothing (known limit: the read
@@ -65,10 +64,12 @@ class NotebookLinkHost implements NotedLinkHost {
         final startedOn = notebook.currentId;
         final open = notebook.current?.page;
         String? pageId = open != null && open.node(link.id) is BoxRecord ? open.id : null;
+        var unread = false;
         if (pageId == null) {
           for (final entry in notebook.searchScope().pages) {
             if (entry.id == notebook.currentId) continue;
             final page = await _pageOf(entry);
+            if (page == null) unread = true;
             if (page?.node(link.id) is BoxRecord) {
               pageId = entry.id;
               break;
@@ -76,22 +77,37 @@ class NotebookLinkHost implements NotedLinkHost {
           }
         }
         if (notebook.currentId != startedOn) return NotedLinkResult.opened;
-        if (pageId == null) return NotedLinkResult.boxGone;
-        if (await _show(pageId)) reveals.value = BoxRevealRequest(pageId: pageId, boxId: link.id);
-        return NotedLinkResult.opened;
+        // The box may be on a page that couldn't be read: it isn't called gone.
+        if (pageId == null) return unread ? NotedLinkResult.pageUnavailable : NotedLinkResult.boxGone;
+        final result = await _show(pageId);
+        if (result == NotedLinkResult.opened && notebook.currentId == pageId) {
+          reveals.value = BoxRevealRequest(pageId: pageId, boxId: link.id);
+        }
+        return result;
     }
   }
 
-  // Opens [pageId]; false (with the notebook's message) if it didn't open.
-  Future<bool> _show(String pageId) async {
+  // What is said, whatever the reason, when a link in Focus view fails: a
+  // pin's own notice (its links open only there), which must not tell the
+  // reasons apart (0253) and is gone with its page.
+  static const String _plainNotice = "This page isn't available.";
+
+  // Opens [pageId]. If it doesn't open, [onProblem] is told why (the notebook's
+  // message) and the answer is `opened`: there is nothing more to say.
+  Future<NotedLinkResult> _show(String pageId) async {
     beforeOpen?.call();
+    final before = notebook.current;
+    final inFocusView = before?.focusViewId != null;
     try {
       await notebook.open(pageId);
     } on NotebookException catch (e) {
-      onProblem?.call(e.message);
-      return false;
+      // The box in Focus view is still there to say it.
+      if (inFocusView && identical(notebook.current, before)) return NotedLinkResult.pageUnavailable;
+      onProblem?.call(inFocusView ? _plainNotice : e.message);
+      return NotedLinkResult.opened;
     }
-    return notebook.currentId == pageId;
+    final stayed = before != null && identical(notebook.current, before) && notebook.currentId != pageId;
+    return stayed ? NotedLinkResult.cancelled : NotedLinkResult.opened;
   }
 
   @override

@@ -185,6 +185,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_mcp/lib/src/tools.dart::NotedTools._canRead::open': (count: 1, reason: _notFile),
   'app/lib/src/notebook_link_host.dart::NotebookLinkHost._show::open': (count: 1, reason: _notFile),
   'packages/noted_canvas/lib/src/noted_link_host.dart::openNotedLink::open': (count: 1, reason: _notFile),
+  'packages/boxes/plan/lib/src/ui/active_plan.dart::ActivePlan.openLink::open': (count: 1, reason: _notFile),
 
 };
 
