@@ -32,6 +32,10 @@ void main() {
 
   test('the work grows with the text, not faster, whatever is left open', () {
     for (final piece in [
+      // Without an `&`, each run between tags must not look for one in the rest.
+      'x<b>',
+      'x< ',
+      'x&amp;<b>',
       '<a ">" ',
       '<a "\'>',
       '<',
