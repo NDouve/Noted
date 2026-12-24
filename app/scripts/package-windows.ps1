@@ -103,6 +103,11 @@ if (-not $SkipBuild) {
     # id is never committed); without it the build hides sign-in.
     $defines = @()
     if ($env:NOTED_MS_CLIENT_ID) { $defines += "--dart-define=NOTED_MS_CLIENT_ID=$env:NOTED_MS_CLIENT_ID" }
+    # The commit the build is made from, with a "+" when it also has
+    # uncommitted changes (the temporary worktree has none).
+    $builtFrom = "$(git -C $buildApp rev-parse --short HEAD)".Trim()
+    if ($builtFrom -and (git -C $buildApp status --porcelain --untracked-files=no)) { $builtFrom += '+' }
+    if ($builtFrom) { $defines += "--dart-define=NOTED_COMMIT=$builtFrom" }
     flutter build windows --release @defines
     if ($LASTEXITCODE -ne 0) { throw "flutter build failed ($LASTEXITCODE)" }
     if ($tree) {

@@ -1,0 +1,137 @@
+# Builds the Windows installer and tests it by installing, upgrading, breaking
+# and removing it on the runner. The release workflow calls this file, so the
+# installer that ships is the one that was tested.
+name: Windows installer
+
+on:
+  push:
+    paths:
+      - app/windows/**
+      - app/scripts/build-installer.ps1
+      - app/scripts/package-windows.ps1
+      - app/scripts/test/installer.runner.ps1
+      - app/scripts/test/build-installer.smoke.ps1
+      - app/pubspec.yaml
+      - .github/workflows/windows-installer.yml
+  pull_request:
+    paths:
+      - app/windows/**
+      - app/scripts/build-installer.ps1
+      - app/scripts/package-windows.ps1
+      - app/scripts/test/installer.runner.ps1
+      - app/scripts/test/build-installer.smoke.ps1
+      - app/pubspec.yaml
+      - .github/workflows/windows-installer.yml
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build. Empty means the event's own.
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# A newer push to a branch or pull request replaces the run in progress. In a
+# called run github.workflow is the caller's name; that run gets a group of its
+# own, so it never cancels another run and none cancels it.
+concurrency:
+  group: windows-installer-${{ github.workflow == 'Windows installer' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    name: Build and test the installer
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      # One number for every workflow: ci.yml's FLUTTER_VERSION.
+      - name: Read the Flutter version
+        id: flutter
+        shell: bash
+        run: |
+          version=$(sed -nE 's/^  FLUTTER_VERSION: *([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$/\1/p' .github/workflows/ci.yml)
+          if ! printf '%s' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::No FLUTTER_VERSION line in ci.yml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ steps.flutter.outputs.version }}
+          channel: stable
+          cache: true
+
+      - name: Get dependencies (workspace root)
+        run: flutter pub get
+
+      - name: Check the build script (PowerShell 7)
+        shell: pwsh
+        run: ./app/scripts/test/build-installer.smoke.ps1
+
+      - name: Check the build script (Windows PowerShell)
+        shell: powershell
+        run: ./app/scripts/test/build-installer.smoke.ps1
+
+      - name: Build and package
+        shell: pwsh
+        # The script passes it on as --dart-define=NOTED_MS_CLIENT_ID when set.
+        env:
+          NOTED_MS_CLIENT_ID: ${{ vars.NOTED_MS_CLIENT_ID }}
+        run: ./app/scripts/package-windows.ps1
+
+      - name: Build the installer
+        shell: pwsh
+        run: ./app/scripts/build-installer.ps1
+
+      # An older and a newer version from changed copies of the staged folder,
+      # with test hooks and without compression.
+      - name: Build the test installers
+        shell: pwsh
+        run: |
+          ./app/scripts/test/installer.runner.ps1 -Prepare
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $work = 'app/build/installer-test'
+          ./app/scripts/build-installer.ps1 -Stage "$work/stage-old" -OutputDir "$work/setups" -Version '0.0.9+1' -TestHooks -Fast
+          ./app/scripts/build-installer.ps1 -Stage "$work/stage-new" -OutputDir "$work/setups" -Version '9.9.9+1' -TestHooks -Fast
+
+      - name: Test the installer
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem app/build/Noted-setup-*.exe)
+          if ($setup.Count -ne 1) { Write-Host "Expected one installer, found $($setup.Count)"; exit 1 }
+          $setups = 'app/build/installer-test/setups'
+          ./app/scripts/test/installer.runner.ps1 -Shipped $setup[0].FullName -Older "$setups/Noted-setup-0.0.9-build1.exe" -Newer "$setups/Noted-setup-9.9.9-build1.exe"
+
+      - name: Upload the test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-test-logs
+          path: app/build/installer-test/logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Collect the installer and the zip
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem app/build/Noted-setup-*.exe)[0]
+          $version = $setup.BaseName -replace '^Noted-setup-', ''
+          [void](New-Item -ItemType Directory -Force app/build/installer-out)
+          Copy-Item $setup.FullName app/build/installer-out
+          Copy-Item app/build/Noted-windows-x64.zip "app/build/installer-out/Noted-windows-x64-$version.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Noted-windows-installer
+          path: |
+            app/build/installer-out/Noted-setup-*.exe
+            app/build/installer-out/Noted-windows-x64-*.zip
+          if-no-files-found: error
+          retention-days: 14
