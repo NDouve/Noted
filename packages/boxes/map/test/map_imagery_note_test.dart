@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_map/noted_box_map.dart';
 import 'package:noted_box_map/src/ui/imagery_client.dart';
+import 'package:noted_box_map/src/ui/imagery_retry.dart';
 import 'package:noted_box_map/src/ui/imagery_store.dart';
 import 'package:noted_box_map/src/ui/map_overlay.dart';
 import 'package:noted_box_map/src/ui/map_painting.dart';
@@ -142,11 +143,14 @@ void main() {
     expect(barColor(t), isNot(white));
   });
 
-  testWidgets('after a failure, moving the map asks again', (t) async {
+  testWidgets('after a failure, moving the map asks again once it rests', (t) async {
     final w = await open(t);
     await fail(t);
     final before = client.requests.length;
     w.view.panBy(const Offset(3, 0));
+    await w.settle();
+    expect(client.requests.length, before);
+    await t.pump(imageryRetryPause);
     await w.settle();
     expect(client.requests.length, greaterThan(before), reason: 'a small move is a move');
     expect(note(imageryLoadingText), findsOneWidget);

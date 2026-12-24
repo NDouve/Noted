@@ -20,6 +20,9 @@ final class MapFeatureSearch extends ChangeNotifier {
   String _query = '';
   final MapFoldedValues _folded = MapFoldedValues();
 
+  @visibleForTesting
+  MapFoldedValues get folded => _folded;
+
   // Matches, as places in the whole list; null when all of it matches.
   List<int>? _found;
   int _layer = 0;
@@ -55,13 +58,12 @@ final class MapFeatureSearch extends ChangeNotifier {
     if (_isDisposed) return;
     // Case and accents are left aside, as the app's search does.
     final layers = scene.reversed.toList(), text = foldString(query).trim();
-    final isSame =
-        text == _query &&
+    final isSameLayers =
         layers.length == _layers.length &&
         [for (var i = 0; i < layers.length; i++) identical(layers[i].prepared, _layers[i].prepared)].every((e) => e);
     _layers = layers;
-    if (isSame) return;
-    if (text.isEmpty) _folded.clear();
+    if (isSameLayers && text == _query) return;
+    if (!isSameLayers) _folded.clear();
     _query = text;
     _layer = _feature = _offset = 0;
     _cancel();

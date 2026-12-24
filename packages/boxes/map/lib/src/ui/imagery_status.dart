@@ -45,6 +45,9 @@ final class ImageryStatus extends ChangeNotifier {
   bool _queued = false;
   bool _isDisposed = false;
 
+  /// Told of each tile as it is asked for.
+  VoidCallback? onAsked;
+
   /// The phase for [view], remembered to compare later changes with.
   ImageryPhase read(ImageryView? view, Size size) {
     _view = view;
@@ -87,6 +90,7 @@ final class ImageryStatus extends ChangeNotifier {
   ImageryTileMark add(TileAddress address) {
     final mark = ImageryTileMark._(this);
     _tiles[mark] = address;
+    onAsked?.call();
     _changed();
     return mark;
   }

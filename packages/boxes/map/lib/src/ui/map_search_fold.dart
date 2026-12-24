@@ -4,8 +4,8 @@
 
 import 'package:noted_core/noted_core.dart';
 
-/// The most folded values kept.
-const int mapMostFoldedValues = 200000;
+/// The most characters kept, of values and their folded forms: about 16 MB.
+const int mapMostFoldedCharacters = 8000000;
 
 /// Values folded as [foldString] does, for the filter of features.
 ///
@@ -13,7 +13,14 @@ const int mapMostFoldedValues = 200000;
 /// every value again at each key: plain ASCII, which lower-casing folds, takes
 /// that way, and any other value is folded once and remembered.
 final class MapFoldedValues {
+  MapFoldedValues({this.most = mapMostFoldedCharacters});
+
+  /// The most characters kept; past that a value is folded each time.
+  final int most;
   final Map<String, String> _kept = {};
+
+  /// The characters kept.
+  int characters = 0;
 
   /// Values folded, for the tests that count work.
   int folded = 0;
@@ -32,9 +39,16 @@ final class MapFoldedValues {
     if (kept != null) return kept;
     folded++;
     final text = foldString(value);
-    if (_kept.length < mapMostFoldedValues) _kept[value] = text;
+    final size = value.length + text.length;
+    if (characters + size <= most) {
+      _kept[value] = text;
+      characters += size;
+    }
     return text;
   }
 
-  void clear() => _kept.clear();
+  void clear() {
+    _kept.clear();
+    characters = 0;
+  }
 }

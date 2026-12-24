@@ -42,6 +42,38 @@ void main() {
     expect(values.folded, 1);
   });
 
+  test('what is kept is limited by its characters; past that a value is folded again', () {
+    // "Façade" and "facade" are twelve characters.
+    final values = MapFoldedValues(most: 20);
+    for (var i = 0; i < 2; i++) {
+      expect(values.of('Façade'), 'facade');
+      expect(values.of('Éloïse'), 'eloise');
+    }
+    expect(values.characters, 12);
+    expect(values.folded, 3);
+    values.clear();
+    expect(values.characters, 0);
+  });
+
+  testWidgets('what was folded for other layers is let go', (t) async {
+    MapSceneLayer layer(String name) => MapSceneLayer(
+      'a',
+      MapPreparedLayer(featuresOf([point(-40, 40)], values: Names((_) => name))),
+    );
+    final search = MapFeatureSearch();
+    addTearDown(search.dispose);
+    final first = layer('Façade');
+    search.show([first], 'fac');
+    await t.pump();
+    final kept = search.folded.characters;
+    expect(kept, greaterThan(0));
+    // Another text keeps it, other layers don't.
+    search.show([first], 'faca');
+    expect(search.folded.characters, kept);
+    search.show([layer('Baie')], 'fac');
+    expect(search.folded.characters, 0);
+  });
+
   test('a coordinate system is found however the words are accented', () {
     final plain = searchMapCrs('wgs 84 zone 24n');
     expect(plain, isNotEmpty);

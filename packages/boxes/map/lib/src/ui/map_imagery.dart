@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import '../model/map_data.dart';
 import 'imagery_address.dart';
 import 'imagery_gate.dart';
+import 'imagery_retry.dart';
 import 'imagery_status.dart';
 import 'imagery_store.dart';
 import 'imagery_tiles.dart';
@@ -74,6 +75,7 @@ class _MapImageryState extends State<MapImagery> with WidgetsBindingObserver {
 
   /// Counts the layers built to ask again for a view of which nothing came.
   int _attempt = 0;
+  late final ImageryRetry _retry = ImageryRetry(_askAgain);
 
   /// Set exactly while imagery may be fetched.
   ImagerySession? _session;
@@ -96,6 +98,7 @@ class _MapImageryState extends State<MapImagery> with WidgetsBindingObserver {
     super.initState();
     _store.hold();
     widget.permission?.addListener(_changed);
+    widget.status?.onAsked = _retry.asked;
     WidgetsBinding.instance.addObserver(this);
     _decide();
   }
@@ -106,6 +109,10 @@ class _MapImageryState extends State<MapImagery> with WidgetsBindingObserver {
     if (!identical(widget.permission, oldWidget.permission)) {
       oldWidget.permission?.removeListener(_changed);
       widget.permission?.addListener(_changed);
+    }
+    if (!identical(widget.status, oldWidget.status)) {
+      oldWidget.status?.onAsked = null;
+      widget.status?.onAsked = _retry.asked;
     }
     if (!identical(widget.store, oldWidget.store)) {
       _close();
@@ -120,16 +127,21 @@ class _MapImageryState extends State<MapImagery> with WidgetsBindingObserver {
         widget.zoom != oldWidget.zoom ||
         widget.size != oldWidget.size) {
       // The layer keeps a tile that failed for as long as it is near: where
-      // nothing came, only a new layer asks again. Nothing is shown to lose.
+      // nothing came, only a new layer asks again, once the view rests.
       final before = ImageryView.of(
         longitude: oldWidget.longitude,
         latitude: oldWidget.latitude,
         zoom: oldWidget.zoom,
         size: oldWidget.size,
       );
-      if (widget.status?.phaseOf(before, oldWidget.size) == ImageryPhase.failed) _attempt++;
-      _failed.clear();
-      _absent.clear();
+      final hasFailed = widget.status?.phaseOf(before, oldWidget.size) == ImageryPhase.failed;
+      _retry.moved(hasFailed: hasFailed);
+      // While nothing has come, only the retry forgets what failed: a layer
+      // built anew, as on return from the background, asks for none of it.
+      if (!hasFailed) {
+        _failed.clear();
+        _absent.clear();
+      }
     }
     _decide();
   }
@@ -144,9 +156,20 @@ class _MapImageryState extends State<MapImagery> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.permission?.removeListener(_changed);
+    widget.status?.onAsked = null;
     _close();
     _store.release();
     super.dispose();
+  }
+
+  // The view rested after it moved, and nothing had come.
+  void _askAgain() {
+    if (_session == null || widget.status?.phaseOf(_view, widget.size) != ImageryPhase.failed) return;
+    setState(() {
+      _attempt++;
+      _failed.clear();
+      _absent.clear();
+    });
   }
 
   // Opens or closes the session at once, not at the next build: a hidden app
@@ -167,10 +190,12 @@ class _MapImageryState extends State<MapImagery> with WidgetsBindingObserver {
       _close();
     } else {
       _session ??= ImagerySession(_store, _failed, _absent);
+      _retry.resume();
     }
   }
 
   void _close() {
+    _retry.stop();
     _session?.close();
     _session = null;
   }
