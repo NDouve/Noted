@@ -40,6 +40,17 @@ void main() {
     'null as data beside a good file': {...folder, 'data': null},
   };
 
+  // The same references as this version would write what it reads of them.
+  final readAs = <String, Map<String, Object?>>{
+    'a number as name': {...folder, 'name': '$hash.png'},
+    'size 1.0': {...folder, 'size': 1},
+    'text as size': {...folder, 'size': 0},
+    'a map as data beside a good file': folder,
+    'a number as file beside good data': embedded,
+    'null as file beside good data': embedded,
+    'null as data beside a good file': folder,
+  };
+
   group('a known key of another type is written back unchanged', () {
     for (final MapEntry(:key, value: codec) in codecs.entries) {
       for (final MapEntry(key: name, value: ref) in refs.entries) {
@@ -53,7 +64,7 @@ void main() {
 
         test('$key box, $name: a side without it is another version', () {
           final a = codec.decode(stored(key, ref), 1);
-          final plain = codec.decode(stored(key, ref.containsKey('data') && ref['data'] is String ? embedded : folder), 1);
+          final plain = codec.decode(stored(key, readAs[name]!), 1);
           expect(codec.merge(a, a, plain), isA<Conflicted<Object?>>());
           expect(codec.merge(a, a, codec.decode(stored(key, ref), 1)), isA<Merged<Object?>>());
         });
@@ -83,6 +94,44 @@ void main() {
     expect(const ImageModule().aspectRatio(d), closeTo(4 / 3, 1e-9));
     final odd = const ImageCodec().decode(image({...folder, 'size': 1.5}, width: 1.5, height: -4.0), 1)!;
     expect((odd.width, odd.height, odd.ref.size), (1, 1, 0));
+  });
+
+  // `1e999` decodes to infinity, which can't be encoded again.
+  group('a number JSON can\'t write is read, and written, as before', () {
+    for (final (name, value) in [
+      ('infinite', double.infinity),
+      (
+        'nested',
+        {
+          'chunks': [1, double.infinity],
+        },
+      ),
+    ]) {
+      test('$name, as the width or the alt text', () {
+        const codec = ImageCodec();
+        final d = codec.decode(image(folder, width: value, alt: value), 1);
+        expect(jsonEncode(codec.encode(d)), jsonEncode(image(folder, width: 1, alt: '')));
+        expect(codec.merge(d, d, codec.decode(image(folder, width: value, alt: value), 1)), isA<Merged<ImageData?>>());
+      });
+
+      for (final MapEntry(:key, value: codec) in codecs.entries) {
+        test('$name, in the reference of the $key box', () {
+          final json = stored(key, {...embedded, 'size': value, 'file': value});
+          final d = codec.decode(json, 1);
+          expect(jsonEncode(codec.encode(d)), jsonEncode(stored(key, embedded)));
+          expect(codec.merge(d, d, codec.decode(json, 1)), isA<Merged<Object?>>());
+        });
+      }
+    }
+  });
+
+  test('embedded data has its own length whatever the stored size says, a folder file has the stored one', () {
+    AttachmentRef ref(Map<String, Object?> json) => AttachmentRef.fromJson(json)!;
+    expect(ref({...embedded, 'size': 999.0}).size, redPng.length);
+    expect(ref({...embedded, 'size': 999.0}).toJson()['size'], 999.0);
+    expect(ref({...folder, 'size': 999.0}).size, 999);
+    // Damaged embedded data isn't the file: its length says nothing of it.
+    expect(ref({...folder, 'size': 999.0, 'data': base64Encode([1, 2])}).size, 999);
   });
 
   test('a box that was unreadable stays unreadable', () {
@@ -158,6 +207,15 @@ void main() {
     }
 
     for (final MapEntry(:key, value: codec) in codecs.entries) {
+      testWidgets('to the folder of a $key box with embedded data and size 999.0 works', (t) async {
+        final box = recordOf(codec, stored(key, {...embedded, 'size': 999.0}));
+        final (r, _, after, store) = await convert(t, box, AttachmentStorage.folder);
+        expect((r.changed, r.failed), (1, 0));
+        final now = (after.data!.decode()! as Map)[key] as Map;
+        expect((now['file'], now['size']), ('$hash.png', 999.0));
+        expect(store.folder['$hash.png'], redPng);
+      });
+
       for (final (to, ref) in [
         (AttachmentStorage.embedded, {...folder, 'data': chunks}),
         (AttachmentStorage.folder, {...embedded, 'file': 5}),

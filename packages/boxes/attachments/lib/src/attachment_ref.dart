@@ -104,7 +104,9 @@ final class AttachmentRef {
     if (hash is! String || (file is! String && bytes == null && damaged == null)) return null;
     return AttachmentRef(
       name: name is String ? name : (file is String ? file : 'file'),
-      size: wholeNumber(size) ?? decodedLength ?? 0,
+      // Used embedded bytes have their own length; a size of another type is
+      // only a hint for the folder file.
+      size: size is int ? size : bytes?.length ?? wholeNumber(size) ?? decodedLength ?? 0,
       hash: hash,
       file: file is String ? file : null,
       bytes: bytes,
@@ -183,10 +185,18 @@ int? wholeNumber(Object? v) => switch (v) {
 };
 
 /// The values of [json] at the keys of [usual] marked false (not the type this
-/// version writes), as they are stored. A missing key isn't one.
+/// version writes), as they are stored. A missing key isn't one, nor is a value
+/// holding a number JSON can't write (`1e999` is read as infinity).
 Map<String, Object?> valuesAsStored(Map<Object?, Object?> json, Map<String, bool> usual) => {
   for (final e in usual.entries)
-    if (!e.value && json.containsKey(e.key)) e.key: json[e.key],
+    if (!e.value && json.containsKey(e.key) && _canEncode(json[e.key])) e.key: json[e.key],
+};
+
+bool _canEncode(Object? v) => switch (v) {
+  double() => v.isFinite,
+  List() => v.every(_canEncode),
+  Map() => v.values.every(_canEncode),
+  _ => true,
 };
 
 /// Keys of [json] other than [known], kept so a newer version's fields
