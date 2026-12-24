@@ -157,6 +157,17 @@ final class MapLayerLoader extends ChangeNotifier {
   /// The state of the visible layer with [id]; waiting for any other.
   MapLayerState stateOf(String id) => _entries[id]?.state ?? const MapLayerWaiting();
 
+  /// The data of [layer] where it is held for the same files, for an export
+  /// that would otherwise read it a second time.
+  MapPreparedLayer? readyFor(MapLayer layer) {
+    final entry = _entries[layer.id];
+    if (entry == null || !_isSameData(entry.layer, layer)) return null;
+    return switch (entry.state) {
+      MapLayerReady(layer: final prepared) => prepared,
+      _ => null,
+    };
+  }
+
   /// The layers that are ready, in the order they are drawn.
   List<MapSceneLayer> get scene => [
     for (final (place, layer) in _layers.indexed)

@@ -12,6 +12,9 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import '../../map_model.dart';
+import 'export/map_export.dart';
+import 'export/map_export_hold.dart';
+import 'export/map_export_picture.dart';
 import 'imagery_gate.dart';
 import 'imagery_platform.dart';
 import 'imagery_store.dart';
@@ -95,6 +98,19 @@ final class MapModule extends BoxModule<MapData> {
     }
   }
 
+  /// The views of maps that are in the tree: an export takes what they hold.
+  final Set<MapBoxViewState> live = {};
+
+  /// The exports under way.
+  final MapExports exports = MapExports();
+
+  @override
+  List<ExportFormat> exportFormats(MapData data) => mapExportFormats(data);
+
+  @override
+  Future<ExportedFile?> export(MapData data, ExportFormat format, ExportContext context) =>
+      exportMap(this, data, format, context);
+
   @override
   List<Command> commands(CommandHost host) => mapCommands(this, host);
 
@@ -110,8 +126,9 @@ final class MapModule extends BoxModule<MapData> {
       MapBoxView(key: _keyOf(context, box), module: this, box: box, editing: true);
 
   @override
-  Widget buildView(BuildContext context, BoxContext<MapData> box) =>
-      MapBoxView(key: _keyOf(context, box), module: this, box: box);
+  Widget buildView(BuildContext context, BoxContext<MapData> box) => box.offscreen
+      ? MapExportPicture(data: box.data, size: box.bounds.size, hold: exports.of(box.data))
+      : MapBoxView(key: _keyOf(context, box), module: this, box: box);
 
   // A canvas wraps a box it can edit differently from one it can't. With a key
   // the map's view, and the selection and measurement in it, come through a

@@ -117,9 +117,14 @@ class MapBoxViewState extends State<MapBoxView> {
   @visibleForTesting
   FocusNode get surfaceFocus => _surface;
 
+  /// For an export: the data this shows, and what it holds of [layer].
+  MapData get boxData => widget.box.data;
+  MapPreparedLayer? readyLayer(MapLayer layer) => _loader.readyFor(layer);
+
   @override
   void initState() {
     super.initState();
+    widget.module.live.add(this);
     widget.module.imagery?.addListener(_permissionChanged);
     FocusManager.instance.addHighlightModeListener(_syncRing);
   }
@@ -146,6 +151,8 @@ class MapBoxViewState extends State<MapBoxView> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.module, widget.module)) {
       _endMap(oldWidget.module);
+      oldWidget.module.live.remove(this);
+      widget.module.live.add(this);
       oldWidget.module.imagery?.removeListener(_permissionChanged);
       widget.module.imagery?.addListener(_permissionChanged);
     }
@@ -160,6 +167,7 @@ class MapBoxViewState extends State<MapBoxView> {
 
   @override
   void dispose() {
+    widget.module.live.remove(this);
     widget.module.imagery?.removeListener(_permissionChanged);
     FocusManager.instance.removeHighlightModeListener(_syncRing);
     _canvas?.removeListener(_canvasChanged);
