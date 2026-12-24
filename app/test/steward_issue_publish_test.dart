@@ -161,25 +161,43 @@ void main() {
 
   Future<AiLinkResponse> ask(String code, Map<String, Object?> args) => tool(code, 'request_writer_code', args);
 
+  // Whether an answer after [elapsed] can be the cutoff's work: a question with
+  // less than `minShown` left to the cutoff is already not shown.
+  bool ranIntoCutoff(Duration elapsed, Duration deadline) => elapsed >= deadline - AiLinkAuthority.cutoffMargin - AiLinkAuthority.minShown;
+
+  // `busy` for the whole request, or for every box of it.
+  bool allBusy(AiLinkResponse r) => switch (r) {
+    AiLinkError(:final code) => code == AiLinkCode.busy,
+    AiLinkStewardDone(:final result) => (result['codes']! as List).every((e) => (e as Map)['refused'] == 'busy'),
+    _ => false,
+  };
+
   // Sends a request that is to be cut on the short [deadline]; the normal one is
   // back once it got as far as the test needs ([reached], else any answer but
-  // `busy` for the whole request). A request cut before that, on a loaded
-  // machine, did nothing and is sent again. [sw] times the one that got there.
+  // `busy` for the whole request). A request that ran into its cutoff before
+  // that, on a loaded machine, is sent again; any other answer before it fails.
+  // [sw] times the one that got there.
   Future<({Future<AiLinkResponse> answer, Stopwatch sw})> startCut(SwitchableTimings timings, String code, Map<String, Object?> args, {bool Function()? reached, Duration deadline = kDeadline}) async {
     final giveUp = DateTime.now().add(const Duration(seconds: 30));
     while (true) {
       timings.current = deadline;
       final sw = Stopwatch()..start();
       AiLinkResponse? got;
-      final answer = ask(code, args).then((r) => got = r);
+      final answer = ask(code, args).then((r) {
+        sw.stop();
+        return got = r;
+      });
       while (got == null && !(reached?.call() ?? false)) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
       final r = got;
       final early = reached != null ? !reached() : r is AiLinkError && r.code == AiLinkCode.busy;
-      if (!early || DateTime.now().isAfter(giveUp)) {
+      if (!early) {
         timings.current = const AiLinkTimings().deadline;
         return (answer: answer, sw: sw);
+      }
+      if (!allBusy(r!) || !ranIntoCutoff(sw.elapsed, deadline) || DateTime.now().isAfter(giveUp)) {
+        fail('answered after ${sw.elapsed} without getting as far as the test needs: ${r is AiLinkError ? '${r.code} ${r.message}' : (r as AiLinkStewardDone).result}');
       }
     }
   }
@@ -2811,18 +2829,20 @@ void main() {
       final args = one(p1, box);
       final giveUp = DateTime.now().add(const Duration(seconds: 30));
       late AiLinkResponse r;
+      late Stopwatch sw;
       do {
         asked.clear();
         final b = await blocker(code);
         timings.current = const Duration(seconds: 8);
-        final request = ask(code, args);
+        sw = Stopwatch()..start();
+        final request = ask(code, args).whenComplete(() => sw.stop());
         await Future<void>.delayed(const Duration(milliseconds: 2600)); // the cutoff is 3 s after the request began
         b.hold.complete(false); // the queue is free with about 0.4 s to the cutoff
         r = await request;
         timings.current = const AiLinkTimings().deadline;
         await b.request;
-        // Busy for the whole request: cut before it reached the queue (a loaded machine).
-      } while (r is AiLinkError && r.code == AiLinkCode.busy && DateTime.now().isBefore(giveUp));
+        // Busy for the whole request at the cutoff: cut before it reached the queue (a loaded machine).
+      } while (r is AiLinkError && r.code == AiLinkCode.busy && ranIntoCutoff(sw.elapsed, const Duration(seconds: 8)) && DateTime.now().isBefore(giveUp));
       final entry = codesOf(r).single;
       expect(entry['refused'], 'busy', reason: '$entry');
       expect(asked, hasLength(1), reason: 'only the blocker: no question for the last fraction of a second');
