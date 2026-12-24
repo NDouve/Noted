@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:noted_core/noted_core.dart';
 
+import 'attachment_store.dart' show FileTaker;
 import 'editor_focus_hold.dart';
 import 'module_registry.dart';
 import 'page_ai_merge.dart' show MergeSource;
@@ -654,6 +655,34 @@ class CanvasController extends ChangeNotifier {
   /// page as an undo step (Box API 0.24, additive). Listeners are told when it
   /// turns true; when it turns false they are told after the next frame.
   bool get hasOpenEditorCommits => _editorCommits.isNotEmpty;
+
+  // The registered file takers in order, each with its box.
+  final Set<(String, FileTaker)> _fileTakers = {};
+
+  /// Registers [take] for box [boxId] (Box API 0.29, additive): while that box
+  /// is in Focus view, files dropped on the canvas go to [take] instead of
+  /// becoming boxes. A module calls it while its editor can take files, and
+  /// [removeFileTaker] when it no longer can. Of several for one box the last
+  /// counts. Listeners aren't told.
+  void addFileTaker(String boxId, FileTaker take) => _fileTakers.add((boxId, take));
+
+  /// Ends the registration of [take] for box [boxId] (a no-op when it isn't
+  /// registered).
+  void removeFileTaker(String boxId, FileTaker take) => _fileTakers.remove((boxId, take));
+
+  /// What takes files dropped now: the taker of the box in Focus view, or null
+  /// when it has none or can't be changed (a read-only page, a sealed box, a
+  /// type that is disallowed or switched off). Host only.
+  FileTaker? get fileTaker {
+    final id = _focusViewId;
+    if (id == null || _readOnly || !canFocusView(id)) return null;
+    if (_page.node(id) case BoxRecord(isSealed: true)) return null;
+    FileTaker? last;
+    for (final (boxId, take) in _fileTakers) {
+      if (boxId == id) last = take;
+    }
+    return last;
+  }
 
   /// Records a content undo step for box [id] whose [undo] restores the data
   /// the box held before a change that is already in the page (Box API 0.24,
