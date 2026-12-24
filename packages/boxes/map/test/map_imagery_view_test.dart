@@ -1,0 +1,178 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The imagery switch, the question, the credit and what is fetched when.
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_map/noted_box_map.dart';
+import 'package:noted_box_map/src/ui/imagery_store.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'imagery_support.dart' show FakeClient, FakePermission, blockNetwork;
+import 'map_ui_support.dart';
+
+void main() {
+  blockNetwork();
+
+  late FakeClient client;
+  late ImageryStore store;
+  setUp(() {
+    client = FakeClient();
+    store = ImageryStore(open: () => client);
+  });
+
+  const on = {
+    'imagery': {'on': true, 'source': 'usgs-imagery'},
+  };
+
+  Future<MapWorld> open(
+    WidgetTester t, {
+    ImageryPermission? permission,
+    Map<String, Object?> more = const {},
+    ImageryUnavailable? unavailable,
+    bool focus = true,
+    String? boxId,
+  }) async {
+    final folder = MapFolder();
+    final w = MapWorld(
+      t,
+      seaMap(folder, more: more),
+      folder: folder,
+      permission: permission,
+      tiles: store,
+      unavailable: unavailable,
+      panel: true,
+    );
+    await w.pump();
+    if (focus) await w.enter();
+    return w;
+  }
+
+  Finder theSwitch() => find.widgetWithText(SwitchListTile, 'Imagery');
+
+  Future<void> toSettings(MapWorld w) => w.tap(find.text('Map'));
+
+  testWidgets('it is off by default: nothing is fetched and nothing credited', (t) async {
+    final permission = FakePermission(const []);
+    final w = await open(t, permission: permission);
+    await toSettings(w);
+    expect(t.widget<SwitchListTile>(theSwitch()).value, isFalse);
+    expect(client.requests, isEmpty);
+    expect(find.byKey(mapCreditKey), findsNothing);
+    expect(find.byKey(mapAskKey), findsNothing);
+  });
+
+  testWidgets('turning it on asks once, allows it here and credits it', (t) async {
+    final permission = FakePermission(const []);
+    final w = await open(t, permission: permission);
+    await toSettings(w);
+    await w.tap(theSwitch());
+    expect(find.text(imageryConsentText), findsNWidgets(2), reason: 'under the switch, and in the question');
+    await w.tap(find.text('Cancel'));
+    expect(w.saved.isImageryOn, isFalse);
+    expect(permission.isAllowed(w.id), isFalse);
+    expect(client.requests, isEmpty);
+
+    await w.tap(theSwitch());
+    await w.tap(find.text('Turn on'));
+    expect(w.saved.isImageryOn, isTrue);
+    expect(permission.isAllowed(w.id), isTrue);
+    expect(client.requests, isNotEmpty);
+    expect(find.text(imageryCredit), findsOneWidget);
+
+    w.c.undo();
+    await w.settle();
+    expect(w.saved.isImageryOn, isFalse);
+    expect(client.open, isEmpty, reason: 'its requests are stopped');
+    expect(find.byKey(mapCreditKey), findsNothing);
+    w.c.redo();
+    await w.settle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text(imageryCredit), findsOneWidget);
+
+    // Off and on again, without a question.
+    await w.tap(theSwitch());
+    expect(w.saved.isImageryOn, isFalse);
+    await w.tap(theSwitch());
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(w.saved.isImageryOn, isTrue);
+  });
+
+  testWidgets('on a device that hasn\'t allowed it, nothing is sent until Show', (t) async {
+    final permission = FakePermission(const []);
+    final w = await open(t, permission: permission, more: on, focus: false);
+    expect(find.text(imageryAskText), findsOneWidget);
+    expect(client.requests, isEmpty);
+    expect(find.byKey(mapCreditKey), findsNothing);
+    final data = w.record!.data;
+    await w.tap(find.text('Show'));
+    expect(client.requests, isNotEmpty);
+    expect(find.text(imageryCredit), findsOneWidget);
+    expect(find.byKey(mapAskKey), findsNothing);
+    expect(identical(w.record!.data, data), isTrue, reason: 'allowing is this device\'s, not the map\'s');
+  });
+
+  testWidgets('without the app\'s permission object there is no imagery', (t) async {
+    final w = await open(t, more: on);
+    await toSettings(w);
+    expect(theSwitch(), findsNothing);
+    expect(find.byKey(mapAskKey), findsNothing);
+    expect(client.requests, isEmpty);
+    expect(w.module.imagery, isNull);
+  });
+
+  testWidgets('where it isn\'t available, the reason is said', (t) async {
+    final permission = FakePermission(const []);
+    final w = await open(t, permission: permission, unavailable: ImageryUnavailable.browser);
+    await toSettings(w);
+    expect(find.text(ImageryUnavailable.browser.message), findsOneWidget);
+    expect(t.widget<SwitchListTile>(theSwitch()).onChanged, isNull);
+    await w.map.toggleImagery();
+    await w.settle();
+    expect(w.saved.isImageryOn, isFalse);
+    expect(client.requests, isEmpty);
+  });
+
+  testWidgets('imagery this version doesn\'t know is never fetched', (t) async {
+    final permission = FakePermission(const []);
+    await open(
+      t,
+      permission: permission,
+      more: const {
+        'imagery': {'on': true, 'source': 'other'},
+      },
+    );
+    expect(find.text('This map uses imagery this version of Noted doesn\'t know.'), findsOneWidget);
+    expect(find.text('Show'), findsNothing);
+    expect(client.requests, isEmpty);
+  });
+
+  testWidgets('allowed and taken back elsewhere, the box follows', (t) async {
+    final permission = FakePermission(const []);
+    final w = await open(t, permission: permission, more: on, focus: false);
+    permission.allow(w.id);
+    await w.settle();
+    expect(find.byKey(mapAskKey), findsNothing);
+    expect(find.text(imageryCredit), findsOneWidget);
+    permission.revoke(w.id);
+    await w.settle();
+    expect(find.byKey(mapAskKey), findsOneWidget);
+    expect(find.byKey(mapCreditKey), findsNothing);
+    expect(client.open, isEmpty);
+  });
+
+  testWidgets('a box that leaves the screen stops asking', (t) async {
+    final permission = FakePermission(const []);
+    final w = await open(t, permission: permission, more: on, focus: false);
+    permission.allow(w.id);
+    await w.settle();
+    expect(client.open, isNotEmpty);
+    w.c.applyExternal(w.c.page.replaceNode(w.record!.withBounds(Bounds(40, 90000, 480, 360))), save: false);
+    await w.settle();
+    await w.settle();
+    expect(client.open, isEmpty);
+    expect(find.byKey(mapCreditKey), findsNothing);
+  });
+}
