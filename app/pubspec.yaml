@@ -88,3 +88,5 @@ flutter:
     - assets/fonts/Inter/OFL.txt
     # The version About and a problem report show.
     - pubspec.yaml
+    # The sample binder; made by test/support/getting_started_sample.dart.
+    - assets/samples/getting-started.zip

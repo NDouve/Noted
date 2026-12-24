@@ -23,6 +23,7 @@ import 'export/export_flow.dart';
 import 'export/export_roots.dart';
 import 'icloud_folders.dart';
 import 'folder_wait_note.dart';
+import 'getting_started.dart';
 import 'import/import_flow.dart';
 import 'load_error_view.dart';
 import 'menu_bar.dart';
@@ -783,6 +784,7 @@ class _HomeState extends State<Home> {
     if (notebook.trouble.isTrouble) SaveTroubleBar(notebook: notebook),
     if (notebook.readOnlyReason != null && notebook.trouble.kind != TroubleKind.preview)
       ReadOnlyBanner(key: const ValueKey('read-only-banner'), reason: notebook.readOnlyReason!),
+    if (widget.settings case final settings?) GettingStartedOffer(notebook: notebook, settings: settings),
   ];
 
   // "Binder / Page", or "Pages / Page" for a standalone page.
