@@ -109,6 +109,13 @@ void main() {
     refused(partsOf(shp, shx: cut), 'ends in the middle of an entry');
   });
 
+  test('.dbf: another number of rows than the index has, from the headers alone', () {
+    expect(
+      () => readShapefileHead(partsOf(shp, shx: shx, dbf: textTable(['one'])), MapLimits.desktop),
+      refuses(MapFileProblem.damaged, 'Parcels.dbf has 1 rows for the 2 shapes of Parcels.shp.'),
+    );
+  });
+
   test('.dbf: another number of rows than shapes', () {
     for (final rows in [
       ['one'],
