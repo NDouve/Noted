@@ -12,6 +12,9 @@ import 'map_items.dart';
 const double mapPinHeadRadius = 8;
 const double mapPinHeadRise = 18;
 
+/// The ring around the head of a selected pin.
+const double mapPinRingRadius = mapPinHeadRadius + 5;
+
 /// How much more than for a feature a click counts near a pin's mark, so that
 /// a finger finds it.
 const double _pinReach = 6;

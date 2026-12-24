@@ -28,12 +28,17 @@ final class MapViewController extends ChangeNotifier {
   bool _fitsAll = false;
   bool _isMoved = false;
   MapBounds? _all;
+  ({double longitude, double latitude})? _sought;
+
+  /// How far inside the view a pin that was outside it is brought.
+  static const double _pinMargin = 8;
 
   /// Forgets what the user did, and begins at [place] if there is one.
   void restart([MapPlaceInView? place]) {
     _place = place;
     _isMoved = place != null;
     _fitsAll = false;
+    _sought = null;
     _camera = MapCamera();
   }
 
@@ -55,6 +60,31 @@ final class MapViewController extends ChangeNotifier {
     } else {
       _camera = MapCamera.fit(_fitsAll ? all : view ?? all, width: size.width, height: size.height);
     }
+    _bringIn();
+  }
+
+  /// Until the view is moved or [letPinGo], a layout that leaves the mark of a
+  /// pin at this place partly outside pans just enough to show it: the panel or
+  /// a keyboard can take the room it was in.
+  void keepPinInSight(double longitude, double latitude) => _sought = (longitude: longitude, latitude: latitude);
+
+  void letPinGo() => _sought = null;
+
+  void _bringIn() {
+    final at = _sought;
+    if (at == null || _camera.isEmpty) return;
+    final tip = _camera.toScreen(at.longitude, at.latitude);
+    const side = mapPinRingRadius, top = mapPinHeadRise + mapPinRingRadius;
+    final width = _camera.width, height = _camera.height;
+    if (tip.x >= side && tip.x <= width - side && tip.y >= top && tip.y <= height) return;
+    // The middle where the view is too small for both margins.
+    double into(double value, double low, double high) => low > high ? (low + high) / 2 : value.clamp(low, high);
+    _camera = _camera.panned(
+      into(tip.x, side + _pinMargin, width - side - _pinMargin) - tip.x,
+      into(tip.y, top + _pinMargin, height - _pinMargin) - tip.y,
+    );
+    _isMoved = true;
+    onMoved?.call((longitude: _camera.longitude, latitude: _camera.latitude, zoom: _camera.zoom));
   }
 
   void panBy(Offset by) => _move(_camera.panned(by.dx, by.dy));
@@ -75,6 +105,7 @@ final class MapViewController extends ChangeNotifier {
     _fitsAll = true;
     _isMoved = false;
     _place = null;
+    _sought = null;
     _camera = MapCamera.fit(_all, width: _camera.width, height: _camera.height);
     onMoved?.call(null);
     notifyListeners();
@@ -93,6 +124,8 @@ final class MapViewController extends ChangeNotifier {
   void show(MapBounds bounds) => _move(MapCamera.fit(bounds, width: _camera.width, height: _camera.height));
 
   void _move(MapCamera next) {
+    // What the user looks at is theirs now.
+    _sought = null;
     if (next == _camera) return;
     _camera = next;
     _isMoved = true;
