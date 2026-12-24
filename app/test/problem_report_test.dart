@@ -275,7 +275,11 @@ void main() {
       final taken = Directory('${out.path}/folder.txt')..createSync();
       problemReportSavePicker = (_) async => taken.path;
       await _save(t, 'Could not write');
-      expect(find.textContaining('Could not write folder.txt'), findsOneWidget);
+      expect(
+        find.text('Could not write folder.txt. Nothing was saved.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('export'), findsNothing);
       await _tap(t, 'problem-report-close');
       await w.close(t);
     },
@@ -311,6 +315,52 @@ void main() {
     }
     await _tap(t, 'problem-report-close');
     await w.close(t);
+  });
+
+  testWidgets('a report is never saved under a page file name, anywhere', (
+    t,
+  ) async {
+    final picker = problemReportSavePicker;
+    addTearDown(() => problemReportSavePicker = picker);
+    final w = await ShellWorld.open(t);
+    // Outside every folder Noted knows.
+    final out = Directory.systemTemp.createTempSync('noted_report_canvas');
+    addTearDown(() => out.deleteSync(recursive: true));
+    await _help(t, 'app.help.reportProblem');
+    // Windows writes the second name as the file without the dot and space.
+    for (final name in ['Notes.CANVAS', 'Other.canvas. ']) {
+      final page = File('${out.path}/$name')..writeAsStringSync('mine\n');
+      problemReportSavePicker = (_) async => page.path;
+      await _save(t, "doesn't end in .canvas");
+      expect(page.readAsStringSync(), 'mine\n', reason: name);
+      expect(
+        find.text("Choose a name that doesn't end in .canvas."),
+        findsOneWidget,
+      );
+    }
+    expect(out.listSync(), hasLength(2));
+    await _tap(t, 'problem-report-close');
+    await w.close(t);
+  });
+
+  test('a saved report never speaks of exporting', () {
+    for (final (writer, shown) in [
+      ('Exported r.txt.', 'Saved r.txt.'),
+      (
+        'Could not write r.txt. Nothing was exported.',
+        'Could not write r.txt. Nothing was saved.',
+      ),
+      (
+        'r.txt was replaced by another app meanwhile. Nothing was exported. Also kept as a.',
+        'r.txt was replaced by another app meanwhile. Nothing was saved. Also kept as a.',
+      ),
+      (
+        'r.txt may have been exported, but another app changed it meanwhile. Check it before exporting again.',
+        'r.txt may have been saved, but another app changed it meanwhile. Check it before saving again.',
+      ),
+    ]) {
+      expect(problemReportSaveMessage(writer), shown);
+    }
   });
 
   testWidgets('the line a button leaves is in view on a small window', (

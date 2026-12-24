@@ -44,6 +44,14 @@ Future<String?> Function(String suggestedName) problemReportSavePicker =
       confirmButtonText: 'Save',
     ))?.path;
 
+/// An export writer's message, in the words of a saved report.
+@visibleForTesting
+String problemReportSaveMessage(String message) => message
+    .replaceFirst(RegExp('^Exported '), 'Saved ')
+    .replaceAll('Nothing was exported.', 'Nothing was saved.')
+    .replaceAll('may have been exported', 'may have been saved')
+    .replaceAll('before exporting again', 'before saving again');
+
 /// Opens the issue page in the browser; false if it can't. Tests replace it.
 @visibleForTesting
 Future<bool> Function(Uri) problemReportOpener = (url) =>
@@ -199,14 +207,17 @@ class _ProblemReportDialogState extends State<ProblemReportDialog> {
         _say(exportTargetRefusedMessage, failed: true);
         return;
       }
+      // Never a page file's name, wherever it is. Windows drops trailing dots
+      // and spaces.
+      if (name.replaceFirst(RegExp(r'[. ]+$'), '').toLowerCase().endsWith('.canvas')) {
+        _say("Choose a name that doesn't end in .canvas.", failed: true);
+        return;
+      }
       final result = await exportWriterFor(context)
           .write(path, () async => utf8.encode(report));
       final message = result.message;
       if (message == null) return;
-      _say(
-        message.replaceFirst(RegExp('^Exported '), 'Saved '),
-        failed: !result.exported,
-      );
+      _say(problemReportSaveMessage(message), failed: !result.exported);
     } on Object catch (e) {
       debugPrint('Saving the problem report failed: $e');
       _say("Couldn't save the file.", failed: true);
