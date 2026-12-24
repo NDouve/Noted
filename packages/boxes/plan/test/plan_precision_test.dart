@@ -81,10 +81,14 @@ void main() {
           expect(normalize(stored), stored);
         }
       }
-      // The same number each time in between.
       final random = math.Random(2);
       for (var i = 0; i < 20000; i++) {
-        final once = normalize(random.nextDouble() * 1.2e6);
+        final stored = 1e6 * math.pow(10, random.nextDouble() * 6);
+        expect(normalize(stored), stored);
+      }
+      // The same number each time below it.
+      for (var i = 0; i < 20000; i++) {
+        final once = normalize(random.nextDouble() * 1e6);
         expect(normalize(once), once);
       }
       expect(normalize(double.infinity), double.infinity);
