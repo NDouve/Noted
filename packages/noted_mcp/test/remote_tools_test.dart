@@ -74,8 +74,8 @@ final class _Grants implements GrantStore {
   @override
   Future<GrantSnapshot?> read(String connectionId) async {
     world.grantReads++;
-    if (world.revoked || connectionId != 'c1') return null;
-    final s = GrantSnapshot(const Connection('c1', 'Claude'), '${world.revision}', world.salt, world.grants);
+    if (world.revoked || !const {'c1', 'c2'}.contains(connectionId)) return null;
+    final s = GrantSnapshot(Connection(connectionId, 'Claude'), '${world.revision}', world.salt, world.grants);
     return world.changeGrants?.call(s) ?? s;
   }
 }
@@ -150,7 +150,8 @@ final class _World {
     clock: () => DateTime.utc(2026, 12, 24, 10),
   );
 
-  Future<ToolOutput> raw(String tool, Map<String, Object?> args, {String? key}) => tools.call('c1', tool, {...args, 'project_key': ?key});
+  Future<ToolOutput> raw(String tool, Map<String, Object?> args, {String? key, String as = 'c1'}) =>
+      tools.call(as, tool, {...args, 'project_key': ?key});
 
   Future<(String, Object?)> call(String tool, Map<String, Object?> args, {String? key}) async {
     final out = await raw(tool, args, key: key);
@@ -618,7 +619,7 @@ void main() {
     });
 
     test('that is unknown, revoked or has a grant that can\'t be read gets not_connected, and no key is worked out', () async {
-      expect((await w.tools.call('c2', 'list_pages', {})).text, '{"status":"not_connected"}');
+      expect((await w.tools.call('c3', 'list_pages', {})).text, '{"status":"not_connected"}');
       w.revoked = true;
       expect((await w.call('read_page', {'page_id': _page}, key: _phrase)).$1, 'not_connected');
       expect((await w.file()).$1, 'not_connected');
@@ -767,6 +768,18 @@ void main() {
         expect(await read(_phrase), 'no_such_page');
         expect(w.derived, 2);
       });
+
+      for (final (name, key, status) in [('right', _phrase, 'ok'), ('wrong', _wrong, 'no_such_page')]) {
+        test('is worked out again for another connection, and still kept for the first: a $name phrase', () async {
+          final counts = <int>[];
+          for (final as in ['c1', 'c2', 'c1', 'c2']) {
+            final out = await w.raw('read_page', {'page_id': _page}, key: key, as: as);
+            expect((jsonDecode(out.text) as Map)['status'], status);
+            counts.add(w.derived);
+          }
+          expect(counts, [1, 2, 2, 2]);
+        });
+      }
 
       test('is dropped for the 65th phrase if it is the least recently used', () async {
         for (var i = 0; i < 64; i++) {

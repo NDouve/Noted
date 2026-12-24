@@ -57,7 +57,8 @@ final class RemoteTools {
   final MatchProjectKey _match;
   final DateTime Function() _clock;
 
-  /// How many derived keys are kept, of right and wrong phrases alike.
+  /// How many derived keys are kept, of every connection together and of right and
+  /// wrong phrases alike.
   static const int keptKeys = 64;
 
   // The derived keys by [projectCacheId], the least recently used first. Never
@@ -193,10 +194,10 @@ final class RemoteTools {
     return inboxTextProblem(args['text']! as String, args['title'] as String?);
   }
 
-  // The derived key of [phrase], from [_keys] or worked out now. Equal calls at
-  // once share one derivation; a failed one isn't kept.
-  Future<Uint8List> _keyOf(String phrase, String salt) {
-    final id = projectCacheId(_secret, phrase: phrase, salt: salt);
+  // The derived key of [phrase] for one connection, from [_keys] or worked out
+  // now. Its equal calls at once share one derivation; a failed one isn't kept.
+  Future<Uint8List> _keyOf(String connectionId, String phrase, String salt) {
+    final id = projectCacheId(_secret, connectionId: connectionId, phrase: phrase, salt: salt);
     final kept = _keys.remove(id);
     if (kept != null) return _keys[id] = kept; // now the last used
     final made = _keys[id] = Future.sync(() => _derive(phrase, salt));
@@ -212,10 +213,10 @@ final class RemoteTools {
 
   // What the call may do in each binder. Without a key nothing is worked out:
   // each binding gives its fallback. With one the work is the same whether it is
-  // right or not, and with no binder bound: one derivation the first time, and
-  // one comparison for each binding every time.
+  // right or not, and with no binder bound: one derivation the first
+  // time this connection sends it, and one comparison for each binding every time.
   Future<Map<String, Permission>> _permissions(GrantSnapshot snapshot, String? key) async {
-    final derived = key == null || key.isEmpty ? null : await _keyOf(key, snapshot.salt);
+    final derived = key == null || key.isEmpty ? null : await _keyOf(snapshot.connection.id, key, snapshot.salt);
     final out = <String, Permission>{};
     for (final g in snapshot.grants) {
       final b = g.binding;

@@ -38,12 +38,19 @@ void main() {
     }
   });
 
-  test('a cache id is one phrase\'s with one salt under one secret, and holds neither', () {
+  test('a cache id is one connection\'s for one phrase and salt under one secret', () {
     final secret = newProjectCacheSecret(), salt = newProjectSalt();
     expect(secret, hasLength(32));
-    String id(String phrase, {Uint8List? under, String? s}) => projectCacheId(under ?? secret, phrase: phrase, salt: s ?? salt);
+    String id(String phrase, {Uint8List? under, String? s, String c = 'c1'}) =>
+        projectCacheId(under ?? secret, connectionId: c, phrase: phrase, salt: s ?? salt);
     expect(id('blue otter'), id('blue otter'));
-    expect({id('blue otter'), id('Blue otter'), id('blue otter', s: newProjectSalt()), id('blue otter', under: newProjectCacheSecret())}, hasLength(4));
+    expect({
+      id('blue otter'),
+      id('Blue otter'),
+      id('blue otter', c: 'c2'),
+      id('blue otter', s: newProjectSalt()),
+      id('blue otter', under: newProjectCacheSecret()),
+    }, hasLength(5));
     expect(base64Url.decode(id('blue otter')), hasLength(32));
   });
 
