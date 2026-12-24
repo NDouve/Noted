@@ -418,13 +418,16 @@ class _FileBoxState extends State<_FileBox> {
       return Tooltip(
         message: 'File not found: $label',
         excludeFromSemantics: true,
-        child: Center(
-          child: edits.isEmpty
-              ? notFound
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [Flexible(child: notFound), _editsButton(edits.length)],
-                ),
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: m.space3),
+          child: Center(
+            child: edits.isEmpty
+                ? notFound
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [Flexible(child: notFound), _editsButton(edits.length)],
+                  ),
+          ),
         ),
       );
     }

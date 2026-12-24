@@ -273,4 +273,19 @@ void main() {
       expect(s.looks, 0);
     });
   });
+
+  for (final edits in [true, false]) {
+    testWidgets('"File not found" ${edits ? 'with' : 'without'} edits keeps the side padding of a file box', (t) async {
+      final long = '${'Quarterly plan ' * 12}end.pdf';
+      final ref = AttachmentRef(name: long, size: 3, hash: contentHash(edits ? pdf : wrong), file: '../x.pdf');
+      await show(t, ref: ref);
+      expect(label, edits ? findsOneWidget : findsNothing);
+      final text = find.byKey(const ValueKey('file-box-not-found'));
+      final box = t.getRect(find.byTooltip('File not found: $long'));
+      final side = NotedMetrics.of(t.element(text)).space3;
+      expect(box.width, greaterThan(200), reason: 'the whole box, not the text');
+      expect(t.getRect(text).left - box.left, greaterThanOrEqualTo(side));
+      expect(box.right - t.getRect(text).right, greaterThanOrEqualTo(side));
+    });
+  }
 }
