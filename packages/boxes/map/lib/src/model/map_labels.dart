@@ -83,7 +83,7 @@ final class MapLabelJob {
         camera.centerX + halfW / scale,
         camera.centerY + halfH / scale,
       );
-      final boxes = prepared.boxes, level = prepared.levelFor(camera.zoom), world = prepared.world;
+      final boxes = prepared.boxes, anchors = prepared.anchors;
       for (final f in found) {
         if (placed.length >= mapMostLabels || decoded - _empty >= mapLabelTries || _empty >= mapLabelEmptyTries) {
           _leftOut = true;
@@ -92,23 +92,13 @@ final class MapLabelJob {
         // Looking for room takes longer the more there are.
         yield 1 + placed.length ~/ 32;
         final kind = prepared.features.kindOf(f);
-        double x, y;
         if (kind == MapFeatureKind.polygon) {
           final width = (boxes[4 * f + 2] - boxes[4 * f]) * scale,
               height = (boxes[4 * f + 3] - boxes[4 * f + 1]) * scale;
           if (math.max(width, height) < _leastArea) continue;
-          x = (boxes[4 * f] + boxes[4 * f + 2]) / 2;
-          y = (boxes[4 * f + 1] + boxes[4 * f + 3]) / 2;
-        } else {
-          final part = level.featureParts[f];
-          if (part >= level.featureParts[f + 1]) continue;
-          final start = level.partStarts[part];
-          final v = level.vertexAt(
-            kind == MapFeatureKind.line ? start + (level.partStarts[part + 1] - start) ~/ 2 : start,
-          );
-          x = world[2 * v];
-          y = world[2 * v + 1];
         }
+        final x = anchors[2 * f], y = anchors[2 * f + 1];
+        if (x.isNaN) continue;
         final at = camera.screenOfWorld(x, y);
         final middle = kind == MapFeatureKind.point ? (x: at.x, y: at.y + 14) : at;
         if (at.x < -marginX || at.x > camera.width + marginX) continue;
