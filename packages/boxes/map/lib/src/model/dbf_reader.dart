@@ -99,21 +99,25 @@ DbfHead readDbfHead(String file, Uint8List bytes, int length, {String cpgFile = 
     if (at + 32 > head || at + 32 > bytes.length) {
       throw MapFileException.damaged(file, 'has a list of fields without an end.');
     }
-    final position = fields.length + leftOut.length;
+    final position = (at - 32) ~/ 32;
     if (position == MapLimits.fields) throw MapFileException.tooManyFields(file);
     final type = bytes[at + 11];
     final fieldLength = bytes[at + 16];
     if (offset + fieldLength > rowLength) {
       throw MapFileException.damaged(file, 'has fields that are longer than its rows.');
     }
-    final rawName = Uint8List.sublistView(bytes, at, at + 11);
-    if (asciiPage != null && !_isAscii(rawName)) throw _notAscii(file, asciiPage);
-    final name = names.unique(_decode(text, rawName), position);
-    if (_isBinary(type, fieldLength, foxPro: foxPro, flags: bytes[at + 18])) {
-      leftOut.add(name);
-    } else {
-      columns.add((offset: offset, length: fieldLength, type: type));
-      fields.add((name: name, type: _typeOf(type)));
+    final flags = foxPro ? bytes[at + 18] : 0;
+    // FoxPro's own column (`_NullFlags`) isn't the user's, so it isn't named.
+    if (flags & _systemColumn == 0) {
+      final rawName = Uint8List.sublistView(bytes, at, at + 11);
+      if (asciiPage != null && !_isAscii(rawName)) throw _notAscii(file, asciiPage);
+      final name = names.unique(_decode(text, rawName), position);
+      if (_isBinary(type, fieldLength, foxPro: foxPro, flags: flags)) {
+        leftOut.add(name);
+      } else {
+        columns.add((offset: offset, length: fieldLength, type: type));
+        fields.add((name: name, type: _typeOf(type)));
+      }
     }
     offset += fieldLength;
     at += 32;
@@ -242,6 +246,10 @@ const int _integer = 0x49; // I
 const int _double = 0x4F; // O
 const int _time = 0x40; // @
 
+/// FoxPro's flags of a column.
+const int _systemColumn = 1;
+const int _markedAsBytes = 4;
+
 MapFieldType _typeOf(int type) => switch (type) {
   _number || _float || _integer || _double => MapFieldType.number,
   _yesNo => MapFieldType.yesNo,
@@ -251,9 +259,9 @@ MapFieldType _typeOf(int type) => switch (type) {
 
 /// Whether a column holds bytes that aren't text and that this can't read. A
 /// letter this doesn't know is text, but not in FoxPro's tables, whose other
-/// types are all bytes. [flags] are FoxPro's: 4 marks text that is bytes.
+/// types are all bytes. [flags] are FoxPro's, and 0 in another table.
 bool _isBinary(int type, int length, {required bool foxPro, required int flags}) => switch (type) {
-  0x43 => foxPro && flags & 4 != 0, // C
+  0x43 => flags & _markedAsBytes != 0, // C
   _number || _float || _yesNo || _date => false,
   _integer => length != 4,
   _double || _time => length != 8,
@@ -400,6 +408,8 @@ const Map<String, List<int>> _codePages = {
   '1251': [0xC9],
   '1253': [0xCB],
   '1254': [0xCA],
+  '1255': [0x7D],
+  '1256': [0x7E],
   '1257': [0xCC],
-  'Macintosh': [0x04],
+  'Macintosh': [0x04, 0x96, 0x97, 0x98],
 };

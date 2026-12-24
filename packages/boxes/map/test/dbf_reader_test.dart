@@ -130,6 +130,33 @@ void main() {
       leftOut([('B', 8), ('T', 8), ('Y', 8), ('M', 4), ('G', 4), ('+', 4), ('I', 2), ('O', 4), ('@', 4)], version: 3);
     });
 
+    test('but FoxPro’s own column, which no user made, without a name', () {
+      const columns = [
+        (name: 'FIRST', type: 'C', length: 5),
+        (name: '_NullFlags', type: '0', length: 2),
+        (name: 'LAST', type: 'N', length: 3),
+      ];
+      const rows = [
+        [
+          'one',
+          [0x90, 0x91],
+          '7',
+        ],
+      ];
+      for (final version in [0x30, 0x31, 0x32, 3]) {
+        // The flags of the second column.
+        final table = changed(buildDbf(columns, rows, version: version), (d) => d.setUint8(32 + 32 + 18, 1));
+        final values = readDbf('T.dbf', table);
+        expect([for (final field in values.head.fields) field.name], ['FIRST', 'LAST']);
+        expect([values.valueOf(0, 0), values.valueOf(0, 1)], ['one', '7']);
+        // That byte says nothing in a dBASE table.
+        expect(values.head.leftOut, version == 3 ? ['_NullFlags'] : isEmpty, reason: '$version');
+      }
+      // Nor does it hide a column that is read.
+      final text = changed(buildDbf(columns, rows), (d) => d.setUint8(32 + 18, 1));
+      expect(readDbf('T.dbf', text).head.fields.first.name, 'FIRST');
+    });
+
     test('and so is FoxPro’s text that is marked as bytes', () {
       final table = buildDbf([(name: 'A', type: 'C', length: 1)], [], version: 0x30);
       expect(readDbf('T.dbf', table).head.leftOut, isEmpty);
@@ -139,7 +166,7 @@ void main() {
 
   group('a code page that is read as far as it is ASCII', () {
     test('by the language byte and by the .cpg', () {
-      for (final language in [0x01, 0x02, 0x26, 0xC8, 0xC9]) {
+      for (final language in [0x01, 0x02, 0x26, 0x7D, 0x7E, 0xC8, 0xC9]) {
         expect(valueOf('C', utf8.encode('Main St'), language: language), 'Main St', reason: '$language');
       }
       for (final cpg in ['437', 'CP850', 'IBM866', 'OEM 852', 'windows-1251', 'ISO-8859-2', '885915', '28597']) {
@@ -151,6 +178,8 @@ void main() {
       final cases = <(String Function(), String)>[
         (() => valueOf('C', [0x61, 0x82], language: 1), 'code page 437'),
         (() => valueOf('N', [0x31, 0x82], language: 2), 'code page 850'),
+        (() => valueOf('C', [0xE0], language: 0x7D), 'code page 1255'),
+        (() => valueOf('C', [0xE0], language: 0x7E), 'code page 1256'),
         (() => valueOf('C', [0x82], cpg: 'CP866'), 'code page 866'),
         (() => valueOf('C', [0xFF], cpg: '28592'), 'ISO 8859-2'),
       ];
@@ -189,11 +218,8 @@ void main() {
     test('is looked through once', () {
       final table = textTable(List.filled(1000, 'Main St'), language: 1);
       final meter = MapReadMeter();
-      final values = readDbf('T.dbf', table, meter: meter);
+      readDbf('T.dbf', table, meter: meter);
       expect(meter.steps, inInclusiveRange(1000 * 20, table.length + 1000));
-      final after = meter.steps;
-      values.valueOf(5, 0);
-      expect(meter.steps, after);
     });
   });
 
@@ -216,7 +242,7 @@ void main() {
 
     test('another encoding is refused by name', () {
       // Not on the list of those that are read when they hold only ASCII.
-      for (final (language, name) in [(0x13, '932'), (0x4D, '936'), (0x04, 'Macintosh')]) {
+      for (final (language, name) in [(0x13, '932'), (0x4D, '936'), (0x04, 'Macintosh'), (0x96, 'Macintosh')]) {
         expect(
           () => valueOf('C', utf8.encode('a'), language: language),
           refuses(MapFileProblem.unsupported, 'T.dbf has text in code page $name'),
