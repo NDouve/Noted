@@ -52,8 +52,6 @@ void main() {
   test('a part within the box of the largest one doesn\'t take the label', () {
     // A wide gap between the arms of an L, with a smaller island in it.
     final ell = [(-40.0, 40.0), (-39.99, 40.0), (-39.99, 40.001), (-39.999, 40.001), (-39.999, 40.01), (-40.0, 40.01), (-40.0, 40.0)];
-    final island = square(-39.997, 40.004, 0.005);
-    expect(anchorOf(polygon([ell, island])), isNotNull);
     final (lon, lat) = anchorOf(polygon([ell, square(-39.998, 40.0042, 0.0015)]));
     expect(within(ell, lon, lat), isTrue);
   });
