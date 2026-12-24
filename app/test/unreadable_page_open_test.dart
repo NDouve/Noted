@@ -348,6 +348,77 @@ void main() {
     expect(nb.currentId, _other);
   });
 
+  group('a page that fails to open while another open is under way', () {
+    // Opens [first]; [then] runs once, when the file [at] has been read.
+    Future<void> during(String first, String at, void Function() then) async {
+      var ran = false;
+      nb.syncHook = (point, path) async {
+        if (ran || point != 'open-read' || path != store.pathFor(at)) return;
+        ran = true;
+        // Outside the job the read runs in.
+        Zone.root.run(then);
+      };
+      await nb.open(first).catchError((Object _) {}, test: (e) => e is NotebookException);
+      expect(ran, isTrue);
+    }
+
+    late Future<Object?> failed;
+    Future<Object?> open(String id) => nb.open(id).then<Object?>((_) => null, onError: (Object e) => e);
+    Future<void> isTold() async => expect('${await failed}', _damaged);
+
+    setUp(() async {
+      await make();
+      damage(_bad);
+    });
+    tearDown(() => remove());
+
+    test('brings back the page that was on screen', () async {
+      nb.current!.insertBox(shellNote('b100000000000003', 'Edited'));
+      await during(_other, _other, () => failed = open(_bad));
+      await isTold();
+      expect(nb.currentId, _here);
+      expect(nb.current!.page.node('b100000000000003'), isA<BoxRecord>());
+    });
+
+    test('brings it back when it was being opened again', () async {
+      damage(_other);
+      await during(_other, _here, () => failed = open(_bad));
+      await isTold();
+      expect(nb.currentId, _here);
+    });
+
+    test('shows another page when that one can\'t be read any more', () async {
+      await during(_other, _other, () {
+        store.locked.add(_here);
+        failed = open(_bad);
+      });
+      await isTold();
+      expect(nb.currentId, _other);
+    });
+
+    test('shows another page when that one is deleted meanwhile', () async {
+      late Future<void> deleted;
+      await during(_other, _other, () {
+        failed = open(_bad);
+        deleted = nb.delete(_here);
+      });
+      await isTold();
+      await deleted;
+      expect(nb.currentId, _other);
+    });
+
+    test('leaves the screen to a newer open', () async {
+      late Future<Object?> newest;
+      await during(_other, _other, () {
+        failed = open(_bad);
+        newest = open(_other);
+      });
+      await failed;
+      expect(await newest, isNull);
+      expect(nb.currentId, _other);
+    });
+  });
+
   test('a page from a newer Noted is told as that', () async {
     await make();
     addTearDown(remove);

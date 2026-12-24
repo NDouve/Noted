@@ -4378,10 +4378,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _rebuildTree();
   }
 
-  Future<void> open(String id) async {
+  Future<void> open(String id) => _openPage(id);
+
+  // [fallback]: opened in place of a page that failed to open, by
+  // [_openAfterFailed], which goes on itself if this one fails too.
+  Future<void> _openPage(String id, {bool fallback = false}) async {
     await _applyHeldPlacement(id);
     try {
-      await _open(id);
+      await _open(id, fallback: fallback);
     } on LeaveCancelled {
       return; // the user chose to stay on this page
     } on _OpenSuperseded {
@@ -4416,7 +4420,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  Future<void> _open(String id) async {
+  // The page the open under way left: an open that starts meanwhile finds none on
+  // screen, and goes back to this one if it fails.
+  String? _leftPage;
+  // Counts the opens that aren't a fallback: a newer one ends an older fallback.
+  int _openTurn = 0;
+
+  Future<void> _open(String id, {bool fallback = false}) async {
     if (_coverPath != null) {
       _coverPath = null;
       notifyListeners();
@@ -4426,8 +4436,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_binders[_loc[id]]?.missing ?? false) {
       throw NotebookException(isPullOnlyPage(id) ? pullOnlyMessageFor(_loc[id]!) : 'That binder is not available.');
     }
-    final was = currentId;
+    final was = currentId ?? _leftPage;
     await _closeCurrent();
+    if (!fallback) _leftPage = was;
+    final turn = fallback ? _openTurn : ++_openTurn;
     final token = _openToken + 1; // what the open below takes
     try {
       await _openFresh(id);
@@ -4437,19 +4449,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // The page that was on screen is shown again, else another one; the
       // message still reaches the caller. With no page left (a load, a rollback)
       // and the file there, the caller has its own way on.
-      if ((was != null || e is _AbsentFailure) && token == _openToken && _current == null && !_disposed && !_inOpenFallback) {
-        _inOpenFallback = true;
+      if (!fallback && (was != null || e is _AbsentFailure) && token == _openToken && _current == null && !_disposed) {
         try {
-          await _openAfterFailed(id, was: was, create: e is _AbsentFailure);
+          await _openAfterFailed(id, was: was, turn: turn, create: e is _AbsentFailure);
         } on Object catch (f) {
           debugPrint('Opening a page after $id failed to open failed: $f');
-        } finally {
-          _inOpenFallback = false;
         }
       }
       final why = _unreadableMessage(e);
       if (why == null) rethrow;
       throw _UnreadableFailure(why, e);
+    } finally {
+      if (!fallback && turn == _openTurn) _leftPage = null;
     }
   }
 
@@ -6766,7 +6777,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // place that is, else, with [create] (its file is absent or changed), a new
   // page (as [_openFallback] ends). Away binders and folders are skipped: their
   // other pages would wait for their files just the same.
-  Future<void> _openAfterFailed(String id, {required String? was, required bool create}) async {
+  Future<void> _openAfterFailed(String id, {required String? was, required int turn, required bool create}) async {
     bool usable(String l) {
       if (_binders[l] case final b? when !b.available || b.missing) return false;
       if (_folders[l] case final f? when !f.available) return false;
@@ -6777,9 +6788,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
 
-    if (_loc[was] case final l? when usable(l)) {
+    if (_loc[was] case final l? when was != id && !_deleteHolds(was!) && usable(l)) {
       try {
-        return await _openFresh(was!);
+        return await _openFresh(was);
       } on _OpenSuperseded {
         return; // a newer open owns the screen
       } on Object catch (e) {
@@ -6791,14 +6802,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Each candidate once, in order: one that fails to open (its file gone too)
     // hands over to the next. A newer open, a dispose or an exit ends the chain.
     final tried = <String>{id, ?was};
-    bool over() => _disposed || _exiting || _current != null || _openingId != null;
+    bool over() => turn != _openTurn || _disposed || _exiting || _current != null || _openingId != null;
     for (final l in places) {
       if (!usable(l)) continue;
       for (final r in _treeOf(l).roots) {
         if (!usable(_loc[r.id] ?? l) || !tried.add(r.id)) continue;
         if (over()) return;
         try {
-          await open(r.id);
+          await _openPage(r.id, fallback: true);
         } on Object catch (f) {
           debugPrint('Opening ${r.id} after $id failed to open failed: $f');
         }
@@ -26403,8 +26414,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     return _AbsentFailure("The page file isn't there. It may have been moved or deleted elsewhere.", token);
   }
-
-  bool _inOpenFallback = false;
 
   // Before an install: the open's place is still registered, and the store
   // still points at the file the read came from, so one file's text is never
