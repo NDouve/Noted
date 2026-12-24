@@ -275,29 +275,20 @@ void main() {
   });
 
   testWidgets('a read for the question ends with the map', (t) async {
-    final waiting = <void Function()>[];
-    var isHeld = false;
-    Future<MapLayerRead> gated(MapLayerRead Function() work) {
-      if (!isHeld) return readHere(work);
-      final done = Completer<MapLayerRead>();
-      waiting.add(() => done.complete(work()));
-      return done.future;
-    }
-
     final folder = MapFolder();
-    final w = MapWorld(t, sparMap(folder), folder: folder, panel: true, runner: gated);
+    final w = MapWorld(t, sparMap(folder), folder: folder, panel: true);
     await w.pump();
     await w.enter();
-    final shown = w.module.budget.heldBytes;
-    isHeld = true;
+    final release = Completer<void>();
+    folder.held = release.future;
     await pickSystem(t, w, '32625');
-    expect(waiting, hasLength(1));
     w.c.leaveFocusView();
     await t.pumpAndSettle();
     expect(find.byType(Dialog), findsNothing);
-    waiting.single();
+    final asked = folder.asked.length;
+    release.complete();
     await t.pumpAndSettle();
-    expect(w.module.budget.heldBytes, shown);
+    expect(folder.asked.skip(asked), isEmpty, reason: 'its file isn\'t read after the map is gone');
     expect(w.saved, sparMap(folder));
   });
 

@@ -42,9 +42,13 @@ class MapFolder extends ChangeNotifier implements SizedAttachmentStore {
   @override
   Listenable get changes => this;
 
+  /// Set to keep lengths from being told until it completes.
+  Future<void>? held;
+
   @override
   Future<int?> length(String fileName) async {
     asked.add('length $fileName');
+    await held;
     return files[fileName]?.length;
   }
 
