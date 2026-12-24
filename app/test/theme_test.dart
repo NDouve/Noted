@@ -393,11 +393,11 @@ void main() {
       late File binders;
       setUp(() => binders = File('${dir.path}/sub/binders.json'));
 
-      test('neither file exists: Light, and {"format":1,"theme":"light"} is written once', () {
+      test('neither file exists: Light is written once, with the sample offer pending', () {
         final s = AppSettings(file, profileMarker: binders);
         expect(s.theme, ThemeSetting.light);
         expect(s.themeMode, ThemeMode.light);
-        expect(jsonDecode(file.readAsStringSync()), {'format': 1, 'theme': 'light'});
+        expect(jsonDecode(file.readAsStringSync()), {'format': 1, 'theme': 'light', 'gettingStartedOffer': true});
         // The next launch finds binders.json and still reads Light.
         binders.createSync(recursive: true);
         expect(AppSettings(file, profileMarker: binders).theme, ThemeSetting.light);

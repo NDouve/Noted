@@ -150,6 +150,18 @@ class AppSettings extends ChangeNotifier {
   /// (`"aiAccessNoteShown"`).
   bool get aiAccessNoteShown => _raw['aiAccessNoteShown'] == true;
 
+  /// Whether the first-start offer of the sample binder is still waiting for an
+  /// answer ("gettingStartedOffer"). Set on a new profile only.
+  bool get gettingStartedOfferPending => _raw['gettingStartedOffer'] == true;
+
+  /// The offer was answered: it is not made again.
+  void answerGettingStartedOffer() {
+    if (!gettingStartedOfferPending) return;
+    _raw = {..._raw}..remove('gettingStartedOffer');
+    notifyListeners();
+    _write();
+  }
+
   /// The file existed but couldn't be read, so what is in memory is only the
   /// defaults. Nothing the app does by itself may save over it; only a
   /// setting the user changes does.
@@ -277,6 +289,7 @@ class AppSettings extends ChangeNotifier {
         final marker = _profileMarker;
         if (marker != null && !marker.existsSync() && !_profileHasData()) {
           _theme = ThemeSetting.light;
+          _raw = {'gettingStartedOffer': true};
           _write();
         } else {
           _theme = ThemeSetting.system;

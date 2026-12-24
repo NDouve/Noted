@@ -70,7 +70,10 @@ class ShellWorld {
     final settings = AppSettings(
       File('${dir.path}/settings.json'),
       profileMarker: File('${dir.path}/binders.json'),
-    )..toolbar = toolbar;
+    )
+      // Someone with pages: no first-start offer over the canvas.
+      ..answerGettingStartedOffer()
+      ..toolbar = toolbar;
     final world = ShellWorld._(dir, nb, settings, first, second);
     await t.pumpWidget(NotedApp(notebook: nb, settings: settings, window: window, microsoft: microsoft));
     await world.settle(t);
