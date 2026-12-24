@@ -18,6 +18,7 @@ final class ImageData {
     required this.width,
     required this.height,
     this.alt = '',
+    this.asStored = const {},
     this.extra = const {},
   });
 
@@ -30,6 +31,11 @@ final class ImageData {
   /// Describes the image for screen readers, search and the AI.
   final String alt;
 
+  /// The stored values of `width`, `height` and `alt` that this version
+  /// wouldn't write (`800.0`, a map as the alt text), written back unchanged
+  /// until an edit replaces them.
+  final Map<String, Object?> asStored;
+
   /// Keys this version doesn't know, written back unchanged.
   final Map<String, Object?> extra;
 
@@ -38,8 +44,23 @@ final class ImageData {
     width: width,
     height: height,
     alt: alt ?? this.alt,
+    asStored: alt == null ? asStored : ({...asStored}..remove('alt')),
     extra: extra,
   );
+
+  /// The alt text as it is stored: [alt], or the value of another type.
+  Object? get storedAlt => asStored.containsKey('alt') ? asStored['alt'] : alt;
+
+  /// This image with [value], a [storedAlt], as its stored alt text.
+  ImageData withStoredAlt(Object? value) => value is String
+      ? copyWith(alt: value)
+      : ImageData(
+          ref: ref,
+          width: width,
+          height: height,
+          asStored: {...asStored, 'alt': value},
+          extra: extra,
+        );
 }
 
 /// The data side of the image box (`noted.image`).
@@ -70,14 +91,19 @@ final class ImageCodec extends BoxCodec<ImageData?> {
     if (json is! Map) return null;
     final ref = AttachmentRef.fromJson(json['image']);
     if (ref == null) return null;
-    final w = json['width'];
-    final h = json['height'];
+    final w = wholeNumber(json['width']);
+    final h = wholeNumber(json['height']);
     final alt = json['alt'];
     return ImageData(
       ref: ref,
-      width: w is int && w > 0 ? w : 1,
-      height: h is int && h > 0 ? h : 1,
+      width: w != null && w > 0 ? w : 1,
+      height: h != null && h > 0 ? h : 1,
       alt: alt is String ? alt : '',
+      asStored: valuesAsStored(json, {
+        'width': json['width'] is int && w! > 0,
+        'height': json['height'] is int && h! > 0,
+        'alt': alt is String,
+      }),
       extra: extraKeys(json, const {'image', 'width', 'height', 'alt'}),
     );
   }
@@ -90,6 +116,7 @@ final class ImageCodec extends BoxCodec<ImageData?> {
           'width': data.width,
           'height': data.height,
           'alt': data.alt,
+          ...data.asStored,
           ...data.extra,
         };
 
@@ -132,6 +159,7 @@ final class ImageCodec extends BoxCodec<ImageData?> {
       a.width == b.width &&
       a.height == b.height &&
       a.alt == b.alt &&
+      jsonEncode(a.asStored) == jsonEncode(b.asStored) &&
       jsonEncode(a.extra) == jsonEncode(b.extra);
 
   /// Reads and writes the page's assets folder.

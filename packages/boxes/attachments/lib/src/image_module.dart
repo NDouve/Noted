@@ -310,12 +310,13 @@ Future<AttachmentRead> loadDisplayCopyChecked(
 final class _AltTextEdit implements BoxEdit {
   const _AltTextEdit(this.alt);
 
-  final String alt;
+  /// The [ImageData.storedAlt] to put back.
+  final Object? alt;
 
   @override
   (Object?, BoxEdit) apply(Object? data) {
     final image = data! as ImageData;
-    return (image.copyWith(alt: alt), _AltTextEdit(image.alt));
+    return (image.withStoredAlt(alt), _AltTextEdit(image.storedAlt));
   }
 }
 
@@ -358,7 +359,7 @@ class _ImageBoxState extends State<_ImageBox> {
   // The open editing session (null: none): the alt text it began with, the
   // text and record it last wrote, and the canvas it is registered on. It
   // begins at the first typed change and becomes one undo step at its end.
-  ({CanvasController canvas, String before, String text, BoxRecord record})? _session;
+  ({CanvasController canvas, Object? before, String text, BoxRecord record})? _session;
 
   CanvasController? get _controller =>
       context.findAncestorStateOfType<PageCanvasState>()?.controller;
@@ -545,7 +546,7 @@ class _ImageBoxState extends State<_ImageBox> {
       if (after == null || identical(after, now)) return _showBox(c);
       _shown = next;
       _shownRecord = after;
-      _continueSession(c, shown.alt, value, after);
+      _continueSession(c, shown.storedAlt, value, after);
       return;
     }
     // The box changed under the session: its step would be refused (0204).
@@ -597,9 +598,9 @@ class _ImageBoxState extends State<_ImageBox> {
 
   // Notes that [text] was typed over [before] and written as [record],
   // opening a session if none is.
-  void _continueSession(CanvasController c, String before, String text, BoxRecord record) {
+  void _continueSession(CanvasController c, Object? before, String text, BoxRecord record) {
     final open = _session;
-    _session = (canvas: c, before: open?.before ?? before, text: text, record: record);
+    _session = (canvas: c, before: open == null ? before : open.before, text: text, record: record);
     if (open != null) return;
     c.addListener(_canvasChanged);
     c.addEditorCommit(_endSession);
