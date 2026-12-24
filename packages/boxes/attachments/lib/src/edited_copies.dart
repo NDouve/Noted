@@ -37,9 +37,9 @@ const String importCopyChangedNotice =
 const String importCopyFailedNotice =
     'The edited copy could not be stored on this page. It was kept.';
 
-/// What a working copy is made from for [ref] in box [boxId]; null for a file
-/// that can't be opened (its data is damaged, or a name or hash is not one or
-/// not the box's).
+/// What a working copy is made from, and opened, for [ref] in box [boxId]; null
+/// for a file that can't be opened (its data is damaged, or a name or hash is
+/// not one or not the box's).
 CopySource? copySourceOf(AttachmentRef ref, String boxId) {
   final file = ref.file;
   if (ref.isDamaged || !isContentHash(ref.hash)) return null;
@@ -53,6 +53,12 @@ CopySource? copySourceOf(AttachmentRef ref, String boxId) {
     bytes: ref.bytes,
   );
 }
+
+/// What the working copies of [ref] in box [boxId] are found by: also of a file
+/// that can't be opened (any more), so its edits aren't lost with it. Nothing
+/// is opened from it: it names no file and has no bytes. Null without a hash.
+CopySource? editsSourceOf(AttachmentRef ref, String boxId) =>
+    isContentHash(ref.hash) ? CopySource(boxId: boxId, name: ref.name, hash: ref.hash, size: ref.size) : null;
 
 /// A small text button for the line under a file's name, as high as the text
 /// it stands in for. Where [label] doesn't fit, [short] is shown; [label] then

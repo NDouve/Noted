@@ -220,4 +220,57 @@ void main() {
     gate.complete();
     await t.pumpAndSettle();
   });
+
+  group('the original can\'t be opened (run-diff-2 R-3)', () {
+    final damaged = embedded(pdf, holding: wrong);
+    final originals = {
+      'its embedded data is damaged': damaged,
+      'its stored name is not one': inFolder(pdf, '../x.pdf'),
+      'its stored name is another file\'s': inFolder(pdf, editFile),
+      'its file is gone': inFolder(pdf, '${contentHash(pdf)}.txt'),
+    };
+
+    for (final MapEntry(key: why, value: ref) in originals.entries) {
+      testWidgets('$why: its edits are listed and imported, and it stays as it is', (t) async {
+        await show(t, ref: ref);
+        final before = boxes().single.toRaw().text;
+        expect(label, findsOneWidget);
+        expect(t.takeException(), isNull);
+        await openList(t);
+        await chooseImport(t);
+        expect(boxes(), hasLength(2));
+        expect(boxes().first.toRaw().text, before);
+        expect(s.folder[editFile], edit);
+        expect(label, findsNothing);
+        expect(s.openedCopies, isEmpty);
+      });
+    }
+
+    testWidgets('its embedded data is damaged: it opens nothing, and the user is told', (t) async {
+      await show(t, ref: damaged);
+      expect(label, findsOneWidget);
+      final name = find.byKey(const ValueKey('file-box-name'));
+      await t.tap(name);
+      await t.pump(const Duration(milliseconds: 100));
+      await t.tap(name);
+      await t.pumpAndSettle();
+      expect(s.openedCopies, isEmpty);
+      expect(s.opened, isEmpty);
+      expect(s.notices.single, contains('is damaged'));
+    });
+
+    testWidgets('its data is damaged while the box is shown: its edits stay listed', (t) async {
+      await show(t, ref: embedded(pdf));
+      expect(label, findsOneWidget);
+      c.applyExternal(c.page.replaceNode(fileBox('b', damaged)), save: false);
+      await t.pumpAndSettle();
+      expect(label, findsOneWidget);
+    });
+
+    testWidgets('its hash is not one: no copies are looked for', (t) async {
+      await show(t, ref: AttachmentRef(name: 'Plan.pdf', size: 3, hash: '../x', file: file));
+      expect(label, findsNothing);
+      expect(s.looks, 0);
+    });
+  });
 }

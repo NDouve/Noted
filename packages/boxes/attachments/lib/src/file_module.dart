@@ -159,13 +159,14 @@ class _FileBoxState extends State<_FileBox> {
 
   PageCanvasState? get _canvas => context.findAncestorStateOfType<PageCanvasState>();
 
-  // The store and source of this box's working copies, or null when it has
-  // none (a store without them, an unusable file, a box drawn for an export).
+  // The store and source this box's working copies are found by, or null when
+  // it has none (a store without them, no hash, a box drawn for an export).
+  // Whether the file itself can be opened is another question ([copySourceOf]).
   (WorkingCopyStore, CopySource)? get _source {
     final store = box.attachments;
     final ref = box.data?.ref;
     if (store is! WorkingCopyStore || ref == null || box.offscreen) return null;
-    final source = copySourceOf(ref, box.boxId);
+    final source = editsSourceOf(ref, box.boxId);
     return source == null ? null : (store, source);
   }
 
@@ -349,17 +350,19 @@ class _FileBoxState extends State<_FileBox> {
             // Its text, not its edge, lines up with the name.
             child: Transform.translate(
               offset: Offset(-NotedMetrics.of(context).space2, 0),
-              child: FileLineButton(
-                key: const ValueKey('edited-copies'),
-                label: editedCopiesLabel(edits.length),
-                short: editedCopiesShortLabel(edits.length),
-                onPressed: _showEdits,
-              ),
+              child: _editsButton(edits.length),
             ),
           ),
       ],
     );
   }
+
+  Widget _editsButton(int count) => FileLineButton(
+    key: const ValueKey('edited-copies'),
+    label: editedCopiesLabel(count),
+    short: editedCopiesShortLabel(count),
+    onPressed: _showEdits,
+  );
 
   // The line under the name: the size, or why there is none yet.
   Widget _sizeLine(
@@ -402,19 +405,26 @@ class _FileBoxState extends State<_FileBox> {
     // The name as shown: no characters that reorder text.
     final label = cleanNameForDisplay(ref.name, maxLength: 1 << 20);
     // A name that is not an attachment name never finds a file: say so, and
-    // offer nothing to open.
+    // offer nothing to open. Its edits are still there to import.
     if (attachmentNameInvalid(ref)) {
+      final edits = _edits();
+      final notFound = Text(
+        'File not found: $label',
+        key: const ValueKey('file-box-not-found'),
+        maxLines: edits.isEmpty ? 2 : 1,
+        overflow: TextOverflow.ellipsis,
+        style: type.small,
+      );
       return Tooltip(
         message: 'File not found: $label',
         excludeFromSemantics: true,
         child: Center(
-          child: Text(
-            'File not found: $label',
-            key: const ValueKey('file-box-not-found'),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: type.small,
-          ),
+          child: edits.isEmpty
+              ? notFound
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [Flexible(child: notFound), _editsButton(edits.length)],
+                ),
         ),
       );
     }
@@ -427,7 +437,7 @@ class _FileBoxState extends State<_FileBox> {
         store.notify(downloadingOpenNotice);
         return;
       }
-      final copySource = _source;
+      final copySource = _source == null ? null : copySourceOf(ref, box.boxId);
       // A working-copy store also finds a kept copy, so it is asked.
       if (missing && copySource == null) return;
       // A file the system would run is opened only after the user says so;
@@ -438,10 +448,10 @@ class _FileBoxState extends State<_FileBox> {
       }
       // Verified next: a damaged file is not handed to another program.
       final state = await verifyAttachment(ref, store);
-      if (copySource != null) {
+      if (copySource != null && store is WorkingCopyStore) {
         // Whatever the check found, or set aside: a verified kept copy may be
         // all there is. The store opens it, or says why not.
-        await copySource.$1.openCopy(copySource.$2);
+        await store.openCopy(copySource);
         if (mounted) await _look();
         return;
       }
