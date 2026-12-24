@@ -5673,8 +5673,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   NotedPage? _shownPage;
   bool _applyingOutside = false; // [_applyOutside] runs: the change isn't this app's own
 
-  // Runs [apply], which puts a page or header from outside on the open page [c].
-  void _applyOutside(CanvasController c, void Function() apply) {
+  // Runs [apply], which puts a page or header from outside, whose header is
+  // [meta], on the open page [c]. The undo history compares the two pages first,
+  // so while it runs the types either header disallows are off (0166); the exact
+  // set follows.
+  void _applyOutside(CanvasController c, PageMeta meta, void Function() apply) {
+    c.disallowedTypes = {...c.disallowedTypes, ..._typesOffUnder(c.page.id, [meta])};
     _applyingOutside = true;
     try {
       apply();
@@ -5682,6 +5686,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _applyingOutside = false;
       if (identical(_current, c)) _shownPage = c.page;
     }
+    _syncDisallowed();
   }
 
   @override
@@ -17827,22 +17832,28 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   CodecRegistry _mergeCodecs(String id, Iterable<NotedPage?> versions) {
     final vs = versions.whereType<NotedPage>().toList();
     assert(vs.isNotEmpty, 'a merge reads at least one version');
-    final off = disallowedBoxTypesFor(id);
-    for (final v in vs) {
-      final p = v.meta.parentId;
-      final loc = _loc[id] ?? _standalone;
-      final known = p != null && (p == currentId || _metas.containsKey(p) || _refusedPagesIn(loc).containsKey(p));
-      final parent = known ? p : _treeOf(loc).parentIdOf(id);
-      final chain = [v.meta, if (parent != null) ..._metaChain(parent, loc: _loc[parent] ?? loc)];
-      for (final t in switchableBoxTypes) {
-        if (!effectiveBoxTypeAllowed(t, chain, binder: _binderOf(id)).allowed) off.add(t);
-      }
-    }
+    final off = _typesOffUnder(id, [for (final v in vs) v.meta]);
     final r = CodecRegistry();
     for (final c in modules.codecs.codecs) {
       r.register(c, enabled: modules.codecs.isEnabled(c.typeId) && !off.contains(c.typeId));
     }
     return r;
+  }
+
+  // The box types page [id] disallows now, or would under any of [headers].
+  Set<String> _typesOffUnder(String id, Iterable<PageMeta> headers) {
+    final off = disallowedBoxTypesFor(id);
+    for (final v in headers) {
+      final p = v.parentId;
+      final loc = _loc[id] ?? _standalone;
+      final known = p != null && (p == currentId || _metas.containsKey(p) || _refusedPagesIn(loc).containsKey(p));
+      final parent = known ? p : _treeOf(loc).parentIdOf(id);
+      final chain = [v, if (parent != null) ..._metaChain(parent, loc: _loc[parent] ?? loc)];
+      for (final t in switchableBoxTypes) {
+        if (!effectiveBoxTypeAllowed(t, chain, binder: _binderOf(id)).allowed) off.add(t);
+      }
+    }
+    return off;
   }
 
   // Whether the edits of [ep] (made against [eb]) are already in [nb]: every
@@ -20662,7 +20673,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // this write: its editor takes the change too, or its next autosave would
       // put the old header back.
       final c = _current;
-      if (adoptMeta && c != null && c.page.id == id && c.page.meta != next.meta) _applyOutside(c, () => c.applyExternalMeta(next.meta));
+      if (adoptMeta && c != null && c.page.id == id && c.page.meta != next.meta) _applyOutside(c, next.meta, () => c.applyExternalMeta(next.meta));
       return next;
     }
     throw const NotebookException(
@@ -21341,10 +21352,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final lost = mergeLosesRecord(base: basePage, mine: c.page, theirs: remotePage, merged: merged);
     if (lost != null) return RemoteMergeResult.refused(lost);
     final changed = writePage(merged) != writePage(c.page);
-    if (changed) {
-      _applyOutside(c, () => c.applyExternal(merged)); // not an undo step
-      _syncDisallowed(); // the merged header may disallow a type
-    }
+    if (changed) _applyOutside(c, merged.meta, () => c.applyExternal(merged)); // not an undo step
     // The save of the merged page (or of the page as it is when nothing
     // changed), which reports how it ended.
     _saveTimer?.cancel();
@@ -23466,10 +23474,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // is applied to the screen or saved: that failure is permanent.
       final dropped = verifyConflictCopyMerge(readPage(writePage(merged)), original, copy, topOfChain: top);
       if (dropped != null) return (failure: dropped, passing: false);
-      if (writePage(merged) != writePage(original)) {
-        _applyOutside(c, () => c.applyExternal(merged));
-        _syncDisallowed();
-      }
+      if (writePage(merged) != writePage(original)) _applyOutside(c, merged.meta, () => c.applyExternal(merged));
       await flush();
       // What was read back after the save differing from it can be another
       // writer's file: that failure passes.
@@ -23914,7 +23919,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       var applied = true;
       if (identical(c.page, snapshot)) {
         _base = merged;
-        _applyOutside(c, () => c.applyExternal(merged, save: false));
+        _applyOutside(c, merged.meta, () => c.applyExternal(merged, save: false));
         // A save queued for the snapshot would put it over the merge it is older than.
         if (identical(_pendingSave, snapshot)) _pendingSave = merged;
         _metas[id] = merged.meta;
@@ -24530,7 +24535,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _base = theirs;
     _baseMarked = _isMarked(text);
     _metas[merged.id] = merged.meta;
-    _applyOutside(c, () => c.applyExternal(merged, save: save));
+    _applyOutside(c, merged.meta, () => c.applyExternal(merged, save: save));
     final at = _loc[merged.id];
     if (at != null) _pageLanded(at, merged);
     _setConflict(merged.id, hasConflicts(merged));
