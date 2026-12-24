@@ -105,6 +105,15 @@ void main() {
     expect(leftOut, ['extra.dbf']);
   });
 
+  test('a left-over part’s own name is cut, not the folders before it', () {
+    final folder = 'a' * 120;
+    final zip = buildZip([
+      for (final part in ['shp', 'shx', 'dbf']) ('roads.$part', fixture('lines-utm.$part')),
+      ('$folder/extra.dbf', fixture('lines-utm.dbf')),
+    ]);
+    expect(readZipImport('d.zip', zip, MapLimits.desktop).leftOut, ['extra.dbf']);
+  });
+
   group('the report', () {
     MapReadLayer layer({
       MapSummary? summary,

@@ -64,7 +64,7 @@ List<MapFileGroup> groupMapFiles(List<MapFileInfo> files, MapLimits limits) {
         groups.add(set);
         return set;
       });
-      set.add(part, index, name, file.name);
+      set.add(part, index, name);
       continue;
     }
     final (kind, most) = switch (name.extension) {
@@ -124,7 +124,7 @@ ZipLayers groupZipEntries(String file, List<MapFileInfo> entries, MapLimits limi
     final name = _FileName(entry.name);
     final part = name.part;
     if (part == null || name.isCompanion || !name.isInside) continue;
-    sets.putIfAbsent(name.key, _Set.new).add(part, index, name, entry.name);
+    sets.putIfAbsent(name.key, _Set.new).add(part, index, name);
   }
   final whole = [
     for (final set in sets.values)
@@ -147,7 +147,8 @@ ZipLayers groupZipEntries(String file, List<MapFileInfo> entries, MapLimits limi
     leftOut: [
       for (final set in sets.values)
         if (!set.isWhole)
-          for (final index in set.parts.values) shownFileName(entries[index].name),
+          // Its folders go before the cut, which would take the name.
+          for (final index in set.parts.values) shownFileName(_FileName(entries[index].name)._own),
     ],
   );
 }
@@ -273,10 +274,10 @@ final class _Set {
 
   bool get isWhole => _shp != null;
 
-  void add(ShapefilePart part, int index, _FileName name, String file) {
+  void add(ShapefilePart part, int index, _FileName name) {
     if (parts.isEmpty) _first = name;
     if (parts.containsKey(part)) {
-      throw MapFileException.unsupported(file, 'is there twice: a shapefile has one .${part.name}.');
+      throw MapFileException.unsupported(name._own, 'is there twice: a shapefile has one .${part.name}.');
     }
     parts[part] = index;
     if (part == ShapefilePart.shp) _shp = name;
@@ -287,7 +288,7 @@ final class _Set {
     if (shp == null) {
       throw MapFileException.unsupported(
         files[parts.values.first].name,
-        'is part of a shapefile whose ${_first.stem}.shp isn’t there.',
+        'is part of a shapefile whose ${shownFileName(_first.stem)}.shp isn’t there.',
       );
     }
     int? length(ShapefilePart part) => switch (parts[part]) {

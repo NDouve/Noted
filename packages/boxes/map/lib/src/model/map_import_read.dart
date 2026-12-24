@@ -155,7 +155,7 @@ MapReadLayer readShapefileImport(ShapefileParts parts, Uint8List? prj, MapLimits
           return readShapefileImport(parts, prj, limits, member: group.member);
         }(),
     ],
-    leftOut: [for (final name in zip.layers.leftOut) name.substring(name.lastIndexOf(RegExp(r'[/\\]')) + 1)],
+    leftOut: zip.layers.leftOut,
   );
 }
 

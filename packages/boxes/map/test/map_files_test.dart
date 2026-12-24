@@ -126,7 +126,7 @@ void main() {
           [5, 6],
         ],
       );
-      expect(layers.leftOut, ['data/zones.dbf']);
+      expect(layers.leftOut, ['zones.dbf']);
     });
 
     test('macOS’s folder and names that leave the zip are never used', () {
@@ -154,6 +154,18 @@ void main() {
       ]) {
         expect(() => group(names), refuses(MapFileProblem.unsupported, 'is there twice'), reason: '$names');
       }
+    });
+
+    test('a refusal names a part without its folders, and nothing that reorders text', () {
+      final folder = 'a' * 120;
+      expect(
+        () => group(['$folder/x.shp', '$folder/x.dbf', '$folder/x.DBF']),
+        throwsA(isA<MapFileException>().having((e) => e.message, 'message', startsWith('x.DBF is there twice'))),
+      );
+      expect(
+        () => groupMapFiles([(name: 'a\u202Eb.dbf', length: 10)], MapLimits.desktop),
+        refuses(MapFileProblem.unsupported, 'whose a\uFFFDb.shp isn’t there.'),
+      );
     });
 
     test('caps: each part, all together, layers and entries', () {
