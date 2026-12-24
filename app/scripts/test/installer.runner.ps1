@@ -19,7 +19,7 @@
   row. A failed row prints its exit codes, the end of its Setup logs and what
   is in the Programs folder. All logs are kept in <Work>\logs.
 
-  Rows 1, 2, 6 and 12 run on the installer that ships; the other rows use it
+  Rows 1, 2, 6 and 12 run on the installer that ships; most other rows use it
   as the installed version and -Newer (built with test hooks) as the upgrade.
 
 .PARAMETER Shipped
@@ -251,12 +251,17 @@ function Invoke-Setup([string]$Exe, [string]$More = '') {
   Complete-Tool (Start-Setup $Exe $More) ("$([IO.Path]::GetFileName($Exe)) $More".Trim())
 }
 
-# Runs the uninstaller. It copies itself to TEMP and goes on after the first
-# process ends, so a successful one is waited for by its last log line.
-function Invoke-Uninstall {
+function Start-Uninstall([string]$More = '') {
   $log = New-LogPath 'uninstall'
-  $p = Start-Tool (Join-Path $installed 'unins000.exe') "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`""
-  $r = Complete-Tool @{ Process = $p; Log = $log } 'uninstall'
+  $p = Start-Tool (Join-Path $installed 'unins000.exe') "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`" $More"
+  @{ Process = $p; Log = $log }
+}
+
+# The uninstaller copies itself to TEMP and goes on after the first process
+# ends, so a successful one is waited for by its last log line.
+function Complete-Uninstall($Run) {
+  $log = $Run.Log
+  $r = Complete-Tool $Run 'uninstall'
   if ($r.Code -eq 0) {
     $done = Wait-Until { (Read-Log $log).Contains('Noted: after: ') } 60
     Assert $done 'the uninstaller reached its end'
@@ -265,6 +270,8 @@ function Invoke-Uninstall {
   }
   $r
 }
+
+function Invoke-Uninstall { Complete-Uninstall (Start-Uninstall) }
 
 function Install([string]$Exe) {
   $r = Invoke-Setup $Exe
@@ -665,9 +672,36 @@ foreach ($case in @(
 Row '10 a silent downgrade is refused' {
   Install $Newer
   $state = Get-State
-  Assert-Refused (Invoke-Setup $Shipped) 'The Noted you have is newer than this one. Nothing was changed.'
+  Assert-Refused (Invoke-Setup $Shipped) 'The Noted you have is newer than this one, so this one wasn''t installed. Nothing was changed.'
   Assert-State $state
   Assert-NothingBeside
+}
+
+Row '10b a downgrade refused after a recovery does not say nothing was changed' {
+  Install $Shipped
+  Stop-SetupAt 'pause-clean'
+  $before = Get-Tree $installed
+  $r = Invoke-Setup $Shipped
+  Assert-Refused $r 'The Noted you have is newer than this one, so this one wasn''t installed.'
+  Assert (-not $r.Text.Contains('Nothing was changed')) 'it does not say nothing was changed'
+  Assert-Same $before $installed 'the newer version'
+  Assert-NothingBeside
+}
+
+foreach ($case in @(
+    @{ Name = '21 a file of Noted''s is open in another program'; Recovery = $false },
+    @{ Name = '21b the same after a recovery'; Recovery = $true })) {
+  Row "$($case.Name): refused" {
+    Install $Shipped
+    if ($case.Recovery) { Stop-SetupAt 'pause-clean' }
+    $before = Get-Tree $installed
+    $open = [IO.File]::Open((Join-Path $installed 'LICENSE'), 'Open', 'Read', 'Read')
+    try { $r = Invoke-Setup $Newer } finally { $open.Dispose() }
+    Assert-Refused $r "Another program is using $installed. Close it and run this again."
+    Assert ($r.Text.Contains('Nothing was changed') -ne $case.Recovery) 'it says nothing was changed only when that is so'
+    Assert-Same $before $installed 'the installed version'
+    Assert-NothingBeside
+  }
 }
 
 Row '11 uninstall is refused while the app or the server runs' {
@@ -692,9 +726,12 @@ Row '12 uninstall (the shipped installer)' {
   Assert (-not (Test-Path -LiteralPath $menu)) 'the Start menu folder is gone'
   Assert ($null -eq (Get-Entry)) 'the uninstall entry is gone'
   Assert-NothingBeside
+  $start = $r.Text.IndexOf('Noted: before: ')
+  $end = $r.Text.IndexOf('Noted: after: ')
+  Assert ($start -ge 0 -and $end -gt $start) 'it says what is kept before and after'
+  $said = @{ before = $r.Text.Substring($start, $end - $start); after = $r.Text.Substring($end) }
   foreach ($when in 'before', 'after') {
-    $text = $r.Text.Substring($r.Text.IndexOf("Noted: ${when}: "))
-    foreach ($folder in $appData, $localData, $keysData) { Assert ($text.Contains($folder)) "it names $folder $when removing" }
+    foreach ($folder in $appData, $localData, $keysData) { Assert ($said[$when].Contains($folder)) "it names $folder $when removing" }
   }
 }
 
@@ -710,24 +747,43 @@ Row '12b uninstall after an upgrade, with no stored keys folder' {
   Assert ($r.Text.Contains($appData) -and -not $r.Text.Contains($keysData)) 'it does not name a stored keys folder that is not there'
 }
 
-Row '13 a second setup and an uninstall are refused while a setup runs' {
+Row '13 a second setup is refused while a setup runs' {
   Install $Shipped
   $hook = New-HookFolder
   $run = Start-Setup $Newer "/HOOK=pause-last /HOOKDIR=`"$hook`""
   Assert (Wait-Until { Test-Path -LiteralPath (Join-Path $hook 'paused') } 120) 'the first setup is installing'
   $before = Get-Tree $installed
   $aside = Get-Tree $previous
-  Assert-Refused (Invoke-Setup $Shipped) 'Noted''s setup is already running. Nothing was changed.'
+  Assert-Refused (Invoke-Setup $Shipped) 'Noted is already being installed or removed. Wait until that ends and run this again. Nothing was changed.'
   Assert-Same $before $installed 'the folder being installed'
   Assert-Same $aside $previous 'the old version set aside'
   [IO.File]::WriteAllText((Join-Path $hook 'go'), 'go')
   Assert ((Complete-Tool $run 'the first setup').Code -eq 0) 'the first setup ends well'
   Assert-Installed $newerName
   Assert-NothingBeside
+}
+
+Row '13b uninstall is refused while a setup runs' {
+  Install $Shipped
   $state = Get-State
   $held = New-Object Threading.Mutex($false, $setupMutex)
-  try { Assert-Refused (Invoke-Uninstall) 'Noted''s setup is running.' } finally { $held.Dispose() }
+  try { Assert-Refused (Invoke-Uninstall) 'Noted is already being installed or removed.' } finally { $held.Dispose() }
   Assert-State $state
+}
+
+Row '13c setup is refused while an uninstall runs' {
+  Install $Newer
+  $state = Get-State
+  $hook = New-HookFolder
+  $point = 'pause-uninstall'
+  $run = Start-Uninstall "/HOOK=$point /HOOKDIR=`"$hook`""
+  Assert (Wait-Until { Test-Path -LiteralPath (Join-Path $hook 'paused') } 120) 'the uninstall has begun'
+  Assert-Refused (Invoke-Setup $Newer) 'Noted is already being installed or removed. Wait until that ends and run this again. Nothing was changed.'
+  Assert-State $state
+  Assert-NothingBeside
+  [IO.File]::WriteAllText((Join-Path $hook 'go'), 'go')
+  Assert ((Complete-Uninstall $run).Code -eq 0) 'the uninstall ends well'
+  Assert (-not (Test-Path -LiteralPath $installed)) 'the installed folder is gone'
 }
 
 Row '14 refuses when the installed folder or Noted.previous is a link' {
@@ -813,6 +869,22 @@ Row '18 stopped while cleaning up, then setup, then uninstall' {
   Assert ((Invoke-Uninstall).Code -eq 0) 'it uninstalls'
   Assert (-not (Test-Path -LiteralPath $installed)) 'the installed folder is gone'
   Assert (-not (Test-Path -LiteralPath $menu)) 'the Start menu folder is gone'
+}
+
+Row '18b stopped while cleaning up, then uninstall, then setup' {
+  Install $Shipped
+  Stop-SetupAt 'pause-clean'
+  $left = Get-Tree $previous
+  Assert ((Invoke-Uninstall).Code -eq 0) 'the new version uninstalls'
+  Assert (-not (Test-Path -LiteralPath $installed)) 'the installed folder is gone'
+  $r = Invoke-Setup $Newer
+  Assert ($r.Code -eq 0) 'it installs'
+  Assert-Installed $newerName
+  $beside = @(Get-Beside)
+  Assert ($beside.Count -eq 1 -and $beside[0] -like 'Noted.kept-*') "the partly removed version is set aside ($($beside -join ', '))"
+  $kept = Join-Path $programs $beside[0]
+  Assert-Same $left $kept 'what was left of the old version'
+  Assert ($r.Text.Contains("What was left of it is in $kept.")) 'it says where'
 }
 
 Row '20 neither folder complete: refused, both left' {
