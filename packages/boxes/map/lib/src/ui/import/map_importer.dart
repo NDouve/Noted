@@ -35,11 +35,21 @@ final class MapImporter {
   final MapLimits? limits;
   final MapImportRunner run;
 
-  bool _isImporting = false;
-  bool get isImporting => _isImporting;
+  _Import? _running;
+  bool get isImporting => _running != null;
+
+  /// Ends the running import with nothing added: its dialog closes and the
+  /// user is told. With [target], only an import into it. A map's view calls
+  /// this when it goes, so it is safe while the view is disposed.
+  void cancel([MapImportTarget? target]) {
+    final running = _running;
+    if (running == null || (target != null && !identical(target, running.target))) return;
+    running.flow?.leave();
+    running.left.value = true;
+  }
 
   /// Asks for files and imports them. Null when another import runs.
-  Future<MapImportEnd?> pick(BuildContext context, MapImportTarget target) => _only(target, () async {
+  Future<MapImportEnd?> pick(BuildContext context, MapImportTarget target) => _only(target, (running) async {
     final List<OfferedFile> files;
     try {
       files = await pickFiles?.call() ?? const [];
@@ -48,26 +58,27 @@ final class MapImporter {
       return _told(target, const MapImportRefused(MapImportText.unpicked));
     }
     if (files.isEmpty) return const MapImportCanceled();
+    if (running.left.value) return _told(target, const MapImportRefused(MapImportText.closed));
     if (!context.mounted) return _told(target, const MapImportRefused(MapImportText.gone));
-    return _show(context, target, files);
+    return _show(context, running, files);
   });
 
   /// Imports [files], as dropped on the map. Null when another import runs.
   Future<MapImportEnd?> import(BuildContext context, MapImportTarget target, List<OfferedFile> files) => _only(
     target,
-    () async => context.mounted && files.isNotEmpty ? _show(context, target, files) : const MapImportCanceled(),
+    (running) async => context.mounted && files.isNotEmpty ? _show(context, running, files) : const MapImportCanceled(),
   );
 
-  Future<MapImportEnd?> _only(MapImportTarget target, Future<MapImportEnd> Function() import) async {
-    if (_isImporting) {
+  Future<MapImportEnd?> _only(MapImportTarget target, Future<MapImportEnd> Function(_Import running) import) async {
+    if (_running != null) {
       target.attachments?.notify(MapImportText.busy);
       return null;
     }
-    _isImporting = true;
+    final running = _running = _Import(target);
     try {
-      return await import();
+      return await import(running);
     } finally {
-      _isImporting = false;
+      _running = null;
     }
   }
 
@@ -77,10 +88,11 @@ final class MapImporter {
     return end;
   }
 
-  Future<MapImportEnd> _show(BuildContext context, MapImportTarget target, List<OfferedFile> files) async {
+  Future<MapImportEnd> _show(BuildContext context, _Import running, List<OfferedFile> files) async {
+    final target = running.target;
     // The page can close while files are picked.
     if (target.current() == null) return _told(target, const MapImportRefused(MapImportText.gone));
-    final flow = MapImportFlow(
+    final flow = running.flow = MapImportFlow(
       target,
       limits: limits ?? mapLimitsFor(defaultTargetPlatform),
       palette: palette,
@@ -90,12 +102,26 @@ final class MapImporter {
       context: context,
       useRootNavigator: true,
       barrierDismissible: false,
-      builder: (context) => MapImportDialog(flow: flow, files: files, pickFiles: pickFiles),
+      builder: (context) => MapImportDialog(flow: flow, files: files, left: running.left, pickFiles: pickFiles),
     );
     // However the dialog was closed; an end it already has stays.
     flow.cancel();
     final end = flow.end!;
     if (end case MapImportAdded(:final ids)) target.attachments?.notify(MapImportText.added(ids.length));
+    if (end case final MapImportRefused refused when running.left.value) _told(target, refused);
     return end;
   }
+}
+
+/// The import that runs.
+final class _Import {
+  _Import(this.target);
+
+  final MapImportTarget target;
+
+  /// Set once the files are there.
+  MapImportFlow? flow;
+
+  /// Turns true when [MapImporter.cancel] ends it.
+  final ValueNotifier<bool> left = ValueNotifier(false);
 }

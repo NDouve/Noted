@@ -135,6 +135,9 @@ final class MapImportFlow {
   /// Ends it with nothing added. What is being read or stored is dropped.
   void cancel() => _finish(const MapImportCanceled());
 
+  /// Ends it with nothing added because the map's view is gone.
+  void leave() => _refuse(MapImportText.closed);
+
   /// Ends it when the map can't be added to any more.
   MapImportEnd? checkTarget() {
     if (_end == null && target.current() == null) _refuse(MapImportText.gone);

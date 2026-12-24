@@ -452,6 +452,90 @@ void main() {
     expect(w.importer.isImporting, isFalse);
   });
 
+  group('the view ends its import', () {
+    final notice = MapImportText.notice(MapImportText.closed);
+
+    /// As from a `dispose`: the tree takes no change then.
+    Future<void> leave(ImportWorld w, [MapImportTarget? target]) async {
+      w.t.binding.buildOwner!.lockState(() => w.importer.cancel(target ?? w.page.target));
+      await w.settle();
+    }
+
+    void expectNothing(ImportWorld w) {
+      expect(w.t.takeException(), isNull);
+      expect(find.byType(Dialog), findsNothing);
+      expect(w.end, isA<MapImportRefused>().having((end) => end.reason, 'reason', MapImportText.closed));
+      expect(w.page.store.notices, [notice]);
+      expect(w.page.saved.layers, isEmpty);
+      expect(w.importer.isImporting, isFalse);
+    }
+
+    testWidgets('at the report: the dialog closes and it is said', (t) async {
+      final w = ImportWorld(t);
+      await w.pump();
+      await w.drop([survey()]);
+      await leave(w);
+      expectNothing(w);
+      expect(w.page.store.puts, 0);
+    });
+
+    testWidgets('while a file is stored', (t) async {
+      final gate = Completer<void>(), w = ImportWorld(t);
+      await w.pump();
+      w.page.store.putGate = gate;
+      await w.drop([survey()]);
+      await w.tap(w.button(MapImportText.add));
+      await leave(w);
+      gate.complete();
+      await w.settle();
+      expectNothing(w);
+    });
+
+    testWidgets('before the dialog is built', (t) async {
+      final w = ImportWorld(t), file = survey();
+      await w.pump();
+      MapImportEnd? end;
+      unawaited(w.importer.import(w.context, w.page.target, [file.file]).then((value) => end = value));
+      w.importer.cancel();
+      await w.settle();
+      expect(find.byType(Dialog), findsNothing);
+      expect((end as MapImportRefused?)?.reason, MapImportText.closed);
+      expect(w.page.store.notices, [notice]);
+      expect(file.reads, 0);
+    });
+
+    testWidgets('while the picker is open: no dialog follows', (t) async {
+      final open = Completer<List<OfferedFile>>();
+      final w = ImportWorld(t, pickFiles: () => open.future);
+      await w.pump();
+      await w.pick();
+      await leave(w);
+      open.complete([survey().file]);
+      await w.settle();
+      expectNothing(w);
+    });
+
+    testWidgets('after the box went: it is said, though the dialog showed why', (t) async {
+      final w = ImportWorld(t);
+      await w.pump();
+      await w.drop([survey()]);
+      w.page.delete();
+      await w.settle();
+      await leave(w);
+      expect(find.byType(Dialog), findsNothing);
+      expect(w.page.store.notices, [MapImportText.notice(MapImportText.gone)]);
+    });
+
+    testWidgets('an import into another map goes on', (t) async {
+      final w = ImportWorld(t);
+      await w.pump();
+      await w.drop([survey()]);
+      await leave(w, MapPage().target);
+      expect(find.text(MapImportText.reportTitle), findsOneWidget);
+      expect(w.page.store.notices, isEmpty);
+    });
+  });
+
   group('large text never cuts anything off', () {
     for (final (name, window) in [
       ('wide', const Size(1000, 700)),

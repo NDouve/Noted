@@ -44,6 +44,7 @@ abstract final class MapImportText {
   static const String gone = 'The map can’t be changed now.';
   static const String noStore = 'This page can’t keep files.';
   static const String commitRefused = 'The map couldn’t be changed.';
+  static const String closed = 'The map was closed.';
   static const String unpicked = 'The files couldn’t be picked.';
   static const String busy = 'An import is already running.';
   static String unreadable(String file) => '$file couldn’t be read.';

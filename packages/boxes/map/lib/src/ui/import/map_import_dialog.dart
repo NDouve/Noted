@@ -4,6 +4,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -17,10 +18,13 @@ import 'map_importer.dart' show PickMapFiles;
 /// The one dialog of an import, from reading to adding. Escape cancels, and
 /// closing it any way cancels what isn't committed yet.
 class MapImportDialog extends StatefulWidget {
-  const MapImportDialog({super.key, required this.flow, required this.files, this.pickFiles});
+  const MapImportDialog({super.key, required this.flow, required this.files, required this.left, this.pickFiles});
 
   final MapImportFlow flow;
   final List<OfferedFile> files;
+
+  /// Turns true when the map's view is gone, which closes the dialog.
+  final ValueListenable<bool> left;
   final PickMapFiles? pickFiles;
 
   @override
@@ -49,6 +53,9 @@ class _MapImportDialogState extends State<MapImportDialog> {
       ..onReading = ((file) => _say(MapImportText.reading(file)))
       ..onStoring = (file) => _say(MapImportText.storing(file));
     _flow.target.changes.addListener(_targetChanged);
+    widget.left.addListener(_leave);
+    // It can be told before it is built.
+    if (widget.left.value) _leave();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _do(() => _flow.read(widget.files));
     });
@@ -58,6 +65,7 @@ class _MapImportDialogState extends State<MapImportDialog> {
   @override
   void dispose() {
     _flow.target.changes.removeListener(_targetChanged);
+    widget.left.removeListener(_leave);
     _flow
       ..onReading = null
       ..onStoring = null
@@ -77,6 +85,9 @@ class _MapImportDialogState extends State<MapImportDialog> {
     if (!mounted || _isClosed) return;
     if (_flow.checkTarget() case final MapImportRefused end) _show(end);
   });
+
+  // Said while the view is disposed, when nothing can be popped yet.
+  void _leave() => scheduleMicrotask(_close);
 
   Future<void> _do(Future<MapImportStep> Function() work, {bool isAdding = false}) async {
     setState(() {
