@@ -59,7 +59,7 @@ double? parseOpacity(String text) {
 /// [meters], which may be below 0, as a field shows it.
 String editablePlace(double meters, PlanLabels labels) {
   final size = labels.editableLength(meters.abs());
-  return meters < 0 && size != labels.editableLength(0) ? '-$size' : size;
+  return meters < 0 && size.contains(RegExp('[1-9]')) ? '-$size' : size;
 }
 
 /// Why a number with a comma wasn't taken: it may be a decimal or a thousands

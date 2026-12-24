@@ -157,17 +157,26 @@ void main() {
       }
     });
 
+    test('in decimal feet no two 1/64 in alike, to 100 ft', () {
+      final empty = planOf(more: {'units': 'imperial', 'scaled': true});
+      final typed = <String, String>{};
+      for (var count = 26; count <= 100 * 12 * 64; count++) {
+        final text = _feetAndInches(count), shown = empty.labels.editableLength(_drawn(empty, text).length);
+        if (typed[shown] case final other?) fail('$other and $text both show as $shown');
+        typed[shown] = text;
+      }
+      // The chosen decimals say these.
+      expect((typed['5.00 ft'], typed['5.25 ft']), ("5' 0\"", "5' 3\""));
+    });
+
     test('for every whole millimeter to 30 m', () {
-      final empty = planOf(
-        more: {
-          'scaled': true,
-          'display': {'decimals': 3},
-        },
-      );
+      // Of the default two decimals, and a third where there is one.
+      final empty = planOf(more: {'scaled': true});
       for (var count = 10; count <= 30000; count++) {
         final it = _drawn(empty, '$count mm');
         if (it.length != count / 1000) fail('$count mm is ${it.length}');
-        final text = '${count ~/ 1000}.${(count % 1000).toString().padLeft(3, '0')} m';
+        final decimals = (count % 1000).toString().padLeft(3, '0');
+        final text = '${count ~/ 1000}.${count % 10 == 0 ? decimals.substring(0, 2) : decimals} m';
         final shown = empty.labels.editableLength(it.length);
         if (shown != text) fail('$text shows as $shown');
         if (_drawn(empty, shown).length != it.length) fail('$shown is typed again as another length');

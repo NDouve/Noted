@@ -115,10 +115,29 @@ void main() {
       expect(inches(0.015625), "0' 1/64\"");
       expect(inches(71.99), "5' 11 63/64\"");
       expect(inches(71.995), "6' 0\"");
-      // The other labels are the same in a field.
-      expect(const PlanLabels().editableLength(1.234), '1.23 m');
-      expect(const PlanLabels(units: PlanUnits.imperial).editableLength(1.6891), '5.54 ft');
       expect(const PlanLabels(feetInches: true, units: PlanUnits.imperial, scaled: false).editableLength(1.524), '5.00');
+    });
+
+    test('for a field has more decimals, up to 4, until it is the length', () {
+      String metric(double meters, [int decimals = 2]) => PlanLabels(decimals: decimals).editableLength(meters);
+      expect(metric(1.23), '1.23 m');
+      expect(metric(1.234), '1.234 m');
+      expect(metric(1.2345), '1.2345 m');
+      expect(metric(1.23456), '1.2346 m');
+      expect(metric(1 / 3), '0.3333 m');
+      expect(metric(1.5, 0), '1.5 m');
+      expect(metric(2, 0), '2 m');
+      expect(metric(1.5, 4), '1.5000 m');
+      // The end of a slanted wall is rounded, so its length is a hair off.
+      expect(metric(2.000000001), '2.00 m');
+      expect(metric(double.maxFinite), isNot(matches('Infinity|NaN')));
+      expect(metric(double.infinity), '? m');
+      const feet = PlanLabels(units: PlanUnits.imperial);
+      expect(feet.editableLength(1.524), '5.00 ft');
+      expect(feet.editableLength(1.6891), '5.5417 ft');
+      expect(const PlanLabels(scaled: false).editableLength(1.234), '1.234');
+      // Not a label on the drawing.
+      expect((const PlanLabels().length(1.234), feet.length(1.6891)), ('1.23 m', '5.54 ft'));
     });
 
     test('without a scale has no unit', () {

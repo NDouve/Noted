@@ -4,6 +4,9 @@
 
 import 'dart:math' as math;
 
+import 'plan_geometry.dart';
+import 'plan_limits.dart';
+
 enum PlanUnits {
   metric,
   imperial;
@@ -87,9 +90,22 @@ final class PlanLabels {
     return _number(meters / metersPerFoot, 'ft');
   }
 
-  /// [length] for a field, where it can be typed again: feet and inches to the
-  /// nearest 1/64 in, so what was typed is what shows.
-  String editableLength(double meters) => _isFeetInches ? _feetInches(meters, 64) : length(meters);
+  /// [length] for a field, where it can be typed again, so a typed length never
+  /// shows as another: feet and inches to the nearest 1/64 in, and more than the
+  /// chosen decimals, up to [PlanLimits.decimals], until they say the length.
+  String editableLength(double meters) {
+    if (_isFeetInches) return _feetInches(meters, 64);
+    if (!meters.isFinite) return length(meters);
+    final (unit, name) = units == PlanUnits.metric ? (1.0, 'm') : (metersPerFoot, 'ft');
+    var places = decimals;
+    // Rounded ends make a slanted wall a hair longer or shorter than it was
+    // typed: nearer than touching is the same length.
+    while (places < PlanLimits.decimals &&
+        !((double.parse(fixed(meters / unit, places)) * unit - meters).abs() <= touchDistance)) {
+      places++;
+    }
+    return _number(meters / unit, name, places);
+  }
 
   bool get _isFeetInches => units == PlanUnits.imperial && feetInches && scaled;
 
@@ -98,8 +114,8 @@ final class PlanLabels {
       ? _number(squareMeters, 'm²')
       : _number(squareMeters / (metersPerFoot * metersPerFoot), 'ft²');
 
-  String _number(double value, String unit) {
-    final number = fixed(value, decimals);
+  String _number(double value, String unit, [int? places]) {
+    final number = fixed(value, places ?? decimals);
     return scaled ? '$number $unit' : number;
   }
 

@@ -543,6 +543,38 @@ void main() {
       expect((ring.width, ring.color), (2, Theme.of(t.element(w.surface)).colorScheme.primary));
     });
 
+    testWidgets('in decimals shows a typed length as it was typed, and the drawing the chosen decimals', (t) async {
+      final w = await _open(
+        t,
+        data: planOf(walls: [wall('a', 0, 0, 4, 0)], more: {'scaled': true}),
+        select: ['a'],
+      );
+      await _type(w, 'length', '1234 mm');
+      await _enter(w);
+      expect((w.saved['a']! as PlanWall).length, 1.234);
+      expect((_shown(w, 'length'), w.saved.labels.length(1.234)), ('1.234 m', '1.23 m'));
+      for (final (typed, shown) in [('-1.234 m', '-1.234 m'), ('-0.001', '-0.001 m'), ('-0.00001', '0.0000 m')]) {
+        await _type(w, 'x', typed);
+        await _enter(w);
+        expect(_shown(w, 'x'), shown);
+      }
+    });
+
+    testWidgets('in decimals that is left or entered without an edit changes nothing', (t) async {
+      for (final units in ['metric', 'imperial']) {
+        final data = planOf(walls: [wall('a', 0.123456789, 0.2, 3.3, 1.7)], more: {'scaled': true, 'units': units});
+        final w = await _open(t, data: data, select: ['a']);
+        for (final field in ['length', 'angle', 'x', 'y']) {
+          final shown = _shown(w, field);
+          await _type(w, field, '$shown ');
+          await _type(w, field, shown);
+          await _enter(w);
+          expect((encoded(w.saved), w.c.canUndo), (encoded(data), false), reason: '$units $field');
+        }
+        await t.pumpWidget(const SizedBox());
+      }
+    });
+
     group('in feet and inches', () {
       const display = {
         'scaled': true,
