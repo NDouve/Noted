@@ -384,7 +384,7 @@ final class _KmlReader implements XmlHandler {
   }
 
   _In _enterShape(MapFeatureKind kind, _In next) {
-    final parts = _shapes[kind]!..open();
+    final parts = _shapes[kind]!..begin();
     _scanner = CoordinateScanner(
       onVertex: (longitude, latitude, height) {
         if (++_vertices > _limits.vertices) throw MapFileException.tooManyVertices(_file, _limits.vertices);
@@ -455,7 +455,7 @@ final class _KmlReader implements XmlHandler {
         if (_open.last == _In.placemark) {
           _name = name;
         } else {
-          _folders.rename(_openFolders.last, cutText(name, MapLimits.nameLength));
+          _folders.setName(_openFolders.last, cutText(name, MapLimits.nameLength));
         }
       case _In.description:
         final text = textOfHtml(_text.toString(), meter: _meter);

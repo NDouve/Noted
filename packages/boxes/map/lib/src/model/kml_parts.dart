@@ -119,7 +119,7 @@ final class KmlFolders {
   bool get hasNames => _names.any((name) => name.isNotEmpty);
 
   /// A name can come after what is in the folder.
-  void rename(KmlFolder folder, String name) {
+  void setName(KmlFolder folder, String name) {
     folder._name = name;
     if (folder._id case final id?) _names[id] = name;
   }

@@ -78,7 +78,7 @@ final class PlacemarkParts {
   void mark() => _mark = _starts.length;
   bool get addedSinceMark => _starts.length > _mark;
 
-  void open() => _open = coordinates.length;
+  void begin() =>_open = coordinates.length;
 
   /// Ends the part; one without a vertex isn't a part. True when a [ring] had
   /// to be closed with one more vertex.
