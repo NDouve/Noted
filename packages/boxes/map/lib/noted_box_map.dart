@@ -4,3 +4,7 @@
 
 /// The Map box module.
 library;
+
+export 'src/ui/import/map_import_flow.dart';
+export 'src/ui/import/map_import_target.dart';
+export 'src/ui/import/map_importer.dart';
