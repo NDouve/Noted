@@ -433,13 +433,11 @@ Widget _focusOutline(
   Widget? child,
 ) => DecoratedBox(
   position: DecorationPosition.foreground,
-  decoration: ShapeDecoration(
-    shape: RoundedRectangleBorder(
-      borderRadius: NotedMetrics.of(context).borderMd,
-      side: states.contains(WidgetState.focused)
-          ? BorderSide(color: Theme.of(context).colorScheme.primary, width: 2)
-          : BorderSide.none,
-    ),
+  decoration: BoxDecoration(
+    borderRadius: NotedMetrics.of(context).borderMd,
+    border: states.contains(WidgetState.focused)
+        ? Border.all(color: Theme.of(context).colorScheme.primary, width: 2)
+        : null,
   ),
   child: child,
 );
