@@ -126,7 +126,8 @@ void main() {
     expect((command.enabled, command.tooltip), (true, 'Drop a pin (P)'));
     await w.key(LogicalKeyboardKey.keyP);
     expect(w.map.tool, MapTool.pin);
-    final at = w.middle + const Offset(-80, 40);
+    // Far outside what the map holds, where a view that fits would move.
+    final at = t.getTopLeft(w.surface) + const Offset(20, 60);
     final camera = w.view.camera;
     final expected = camera.toLonLat((at - t.getTopLeft(w.surface)).dx, (at - t.getTopLeft(w.surface)).dy);
     await w.click(at);
@@ -247,12 +248,14 @@ void main() {
 
   testWidgets('a pin that is gone is under no place any more', (t) async {
     final w = await _open(t, panel: true);
+    // The second click takes the area under the pin, which stays selected.
     await w.click(_head(w, 'p'));
-    expect(w.map.atPlace, (1, 2));
+    await w.click(_head(w, 'p'));
+    expect((w.map.selectedFeature, w.map.atPlace), (0, (2, 2)));
     await w.outside((MapCommands(w.saved).deletePin('p') as MapChanged).data);
     w.map.cycle();
     await w.settle();
-    expect((w.map.selectedPin, w.map.atPlace.$2), (null, 0));
+    expect((w.map.selectedFeature, w.map.atPlace.$2), (0, 0));
   });
 
   testWidgets('a touch finds a pin from farther than a mouse', (t) async {
@@ -292,9 +295,10 @@ void main() {
     final before = w.record!.data!.text, camera = w.view.camera;
     await w.click(_head(w, 'q'));
     final from = _head(w, 'q');
-    await _drag(w, from, const Offset(60, -30));
+    // Past everything else, where a view that fits would move.
+    await _drag(w, from, const Offset(380, -30));
     final moved = _head(w, 'q') - from;
-    expect(moved.dx, closeTo(60, 0.1));
+    expect(moved.dx, closeTo(380, 0.1));
     expect(moved.dy, closeTo(-30, 0.1));
     expect((w.view.camera.longitude, w.view.camera.latitude), (camera.longitude, camera.latitude));
     expect(w.map.selectedPin?.id, 'q');
