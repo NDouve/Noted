@@ -98,7 +98,13 @@ ModuleRegistry buildModules({
       ..register(FlowModule(proposals: flowProposals))
       ..register(SheetModule())
       ..register(PlanModule(pickPage: pickPage))
-      ..register(MapModule(imagery: imagery, pickFiles: () => pickOfferedFiles(extensions: mapFileExtensions)))
+      ..register(
+        MapModule(
+          imagery: imagery,
+          pickFiles: () => pickOfferedFiles(extensions: mapFileExtensions),
+          pickPage: pickPage,
+        ),
+      )
       ..register(EncryptedModule(access: encryptedAccess, derive: encryptedDerive))
       // The steward's box and inbox (0239); its rules merge as a note does.
       ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson), actions: steward))

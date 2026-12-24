@@ -29,11 +29,13 @@ import 'map_overlay.dart';
 import 'map_painting.dart';
 import 'map_panel.dart';
 import 'map_picture.dart';
+import 'map_pins.dart';
 import 'map_viewport.dart';
 import 'map_words.dart';
 import 'on_screen.dart';
 
 const Key mapSurfaceKey = ValueKey('map-surface');
+const Key mapPinsKey = ValueKey('map-pins');
 const Key mapStatusKey = ValueKey('map-status');
 const Key mapEditButtonKey = ValueKey('map-edit');
 const Key mapFitButtonKey = ValueKey('map-fit');
@@ -80,10 +82,14 @@ class MapBoxViewState extends State<MapBoxView> {
   late final MapNavigation _navigation = MapNavigation(
     _view,
     onClick: (at, kind) => _map?.click(at, isTouch: kind == PointerDeviceKind.touch),
+    grab: (at, kind) => _map?.grabPin(at, isTouch: kind == PointerDeviceKind.touch) ?? false,
+    drag: (by) => _map?.dragPin(by),
+    release: ({required drop}) => _map?.releasePin(drop: drop),
   );
   late final MapLayerLoader _loader = MapLayerLoader(budget: widget.module.budget, runner: widget.module.runner);
   final MapPicture _picture = MapPicture();
   final MapSelectionPicture _selection = MapSelectionPicture();
+  final MapPinWords _pinWords = MapPinWords();
   PageMapFiles? _files;
 
   final FocusNode _root = FocusNode(debugLabel: 'Map', canRequestFocus: false, skipTraversal: true);
@@ -104,6 +110,8 @@ class MapBoxViewState extends State<MapBoxView> {
   MapPicture get picture => _picture;
   @visibleForTesting
   MapSelectionPicture get selection => _selection;
+  @visibleForTesting
+  MapPinWords get pinWords => _pinWords;
   @visibleForTesting
   ActiveMap? get map => _map;
   @visibleForTesting
@@ -160,6 +168,7 @@ class MapBoxViewState extends State<MapBoxView> {
     _loader.dispose();
     _picture.dispose();
     _selection.dispose();
+    _pinWords.dispose();
     _view.dispose();
     _surface.dispose();
     _root.dispose();
@@ -214,6 +223,7 @@ class MapBoxViewState extends State<MapBoxView> {
       unavailable: module.imageryProblem,
       runner: module.runner,
       importer: module.importer,
+      pickPage: module.pickPage,
       onAnnounce: _announce,
       isReadOnly: isReadOnly,
     )..addListener(_mapChanged);
@@ -554,7 +564,7 @@ class MapBoxViewState extends State<MapBoxView> {
   Widget _layers(BuildContext context, Size size) {
     final data = _data, look = _look(context), metrics = NotedMetrics.of(context);
     final style = NotedTypography.of(context).small;
-    final all = mapContentBounds(data.shownLayers, _loader.stateOf);
+    final all = mapContentBounds(data.shownLayers, _loader.stateOf, pins: data.shownPins);
     _view.layout(size, view: data.view, all: all);
     final camera = _view.camera;
     final scene = widget.box.offscreen ? const <MapSceneLayer>[] : _loader.scene;
@@ -598,6 +608,24 @@ class MapBoxViewState extends State<MapBoxView> {
               ),
             ),
           ),
+          // Over the imagery and every layer.
+          if (data.shownPins.isNotEmpty)
+            RepaintBoundary(
+              child: IgnorePointer(
+                child: CustomPaint(
+                  key: mapPinsKey,
+                  size: Size.infinite,
+                  painter: MapPinPainter(
+                    data.shownPins,
+                    camera,
+                    look,
+                    _pinWords,
+                    selected: map?.selectedPin?.id,
+                    dragged: map?.dragged,
+                  ),
+                ),
+              ),
+            ),
           if (map != null)
             RepaintBoundary(
               child: IgnorePointer(
@@ -670,6 +698,7 @@ class MapBoxViewState extends State<MapBoxView> {
       if (widget.box.offscreen) return data.layers.map(mapLayerName).join(', ');
       return null;
     }
+    if (data.shownPins.isNotEmpty) return null;
     if (data.problems.isNotEmpty) return 'Nothing on this map can be shown.';
     if (_map case final map? when !map.isReadOnly) {
       return map.canPick
@@ -837,7 +866,9 @@ class MapBoxViewState extends State<MapBoxView> {
     return [
       title.isEmpty ? 'Map' : 'Map: $title',
       layers.isEmpty ? 'No layers' : '${mapCount(layers.length, 'layer', 'layers')}: ${layers.join('; ')}',
+      if (data.shownPins.isNotEmpty) mapCount(data.shownPins.length, 'pin', 'pins'),
       if (data.isImageryOn) 'Imagery on',
+      if (map?.selectedPin case final pin?) 'Selected pin: ${mapPinName(pin)}',
       if (selected != null)
         'Selected: ${mapFeatureName(selected, map!.selectedFeature)} in '
             '${mapLayerName(data[selected.id]! as MapLayer)}',
@@ -854,7 +885,10 @@ class MapBoxViewState extends State<MapBoxView> {
       if (data.problems.isNotEmpty) '${mapCount(data.problems.length, 'entry needs', 'entries need')} repair',
     ];
     if (parts.isNotEmpty) return parts.join(' · ');
-    return data.layers.isEmpty ? 'No layers' : mapCount(data.layers.length, 'layer', 'layers');
+    return [
+      data.layers.isEmpty ? 'No layers' : mapCount(data.layers.length, 'layer', 'layers'),
+      if (data.shownPins.isNotEmpty) mapCount(data.shownPins.length, 'pin', 'pins'),
+    ].join(' · ');
   }
 
   String? _coordinates() {

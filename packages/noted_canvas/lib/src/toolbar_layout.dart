@@ -380,7 +380,7 @@ const ToolbarLayout planTools = [
 /// The commands of the Map box that is edited in Focus view: in the toolbar
 /// while there is one.
 const ToolbarLayout mapTools = [
-  ['noted.map.select', 'noted.map.distance', 'noted.map.area'],
+  ['noted.map.select', 'noted.map.pin', 'noted.map.distance', 'noted.map.area'],
   ['noted.map.addLayer', 'noted.map.layers', 'noted.map.features', 'noted.map.imagery'],
   ['noted.map.zoomOut', 'noted.map.zoomIn', 'noted.map.fit', 'noted.map.zoomToSelection'],
   ['noted.map.showOnPage', 'noted.map.fitOnPage', 'noted.map.units', 'noted.map.panel'],

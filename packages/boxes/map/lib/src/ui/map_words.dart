@@ -151,17 +151,32 @@ final RegExp _nearWgs84 = RegExp(r'NAD[ _]?(19)?83|North_American_(Datum_)?1983|
 String mapDegrees(double longitude, double latitude) =>
     '${latitude.toStringAsFixed(6)}, ${longitude.toStringAsFixed(6)}';
 
-/// The area around the visible layers: what was read of them, else what their
-/// import saw.
-MapBounds? mapContentBounds(Iterable<MapLayer> layers, MapLayerState Function(String id) stateOf) {
+String mapPinName(MapPin pin) => switch (mapShown(oneLine(pin.name))) {
+  '' => 'Pin without a name',
+  final name => name,
+};
+
+/// The area around the [pins] and the visible layers: what was read of them,
+/// else what their import saw.
+MapBounds? mapContentBounds(
+  Iterable<MapLayer> layers,
+  MapLayerState Function(String id) stateOf, {
+  Iterable<MapPin> pins = const [],
+}) {
   MapBounds? around;
+  void add(MapBounds? bounds) {
+    if (bounds != null) around = around?.around(bounds) ?? bounds;
+  }
+
   for (final layer in layers) {
     if (!layer.isVisible) continue;
-    final bounds = switch (stateOf(layer.id)) {
+    add(switch (stateOf(layer.id)) {
       MapLayerReady(layer: final prepared) => prepared.bounds,
       _ => layer.summary.bounds,
-    };
-    if (bounds != null) around = around?.around(bounds) ?? bounds;
+    });
+  }
+  for (final pin in pins) {
+    add(MapBounds.tryOf(pin.longitude, pin.latitude, pin.longitude, pin.latitude));
   }
   return around;
 }

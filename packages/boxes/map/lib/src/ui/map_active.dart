@@ -7,7 +7,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart' show BoxCodec, BoxRecord, RawJson;
+import 'package:noted_core/noted_core.dart'
+    show BoxCodec, BoxRecord, NotedLinkKind, RawJson, notedPageLink, parseNotedLink;
 
 import '../../map_model.dart';
 import 'imagery_gate.dart';
@@ -20,12 +21,14 @@ import 'map_files_store.dart';
 import 'map_live.dart';
 import 'map_loader.dart';
 import 'map_measure.dart';
+import 'map_module.dart' show PickMapPage;
+import 'map_pins.dart';
 import 'map_size_queue.dart';
 import 'map_viewport.dart';
 import 'map_words.dart';
 
 /// What a click does.
-enum MapTool { select, distance, area }
+enum MapTool { select, pin, distance, area }
 
 /// The parts of the panel.
 enum MapPanelTab { layers, features, map }
@@ -50,12 +53,12 @@ final class MapNotice {
 }
 
 /// The one name that has something typed in it that isn't written: the map's
-/// title, or a layer's name.
+/// title, or a layer's or a pin's name.
 final class MapTextEntry {
-  MapTextEntry._(this.layer, this.start, this.controller);
+  MapTextEntry._(this.item, this.start, this.controller);
 
-  /// Null for the title.
-  final String? layer;
+  /// The layer or pin; null for the title.
+  final String? item;
   final String start;
   final TextEditingController controller;
 }
@@ -80,6 +83,7 @@ final class ActiveMap extends ChangeNotifier {
     required this.unavailable,
     required this.runner,
     required this.importer,
+    this.pickPage,
     this._onAnnounce,
     this._isReadOnly = false,
   }) : _codec = codec,
@@ -108,6 +112,9 @@ final class ActiveMap extends ChangeNotifier {
   /// The module's, which imports one thing at a time.
   final MapImporter importer;
 
+  /// What asks for the page of a pin, or null.
+  final PickMapPage? pickPage;
+
   final BoxCodec<MapData> _codec;
   final LiveMap _live;
   final CanvasController _canvas;
@@ -121,6 +128,10 @@ final class ActiveMap extends ChangeNotifier {
 
   /// Whether the middle of the drawing is marked, for the keyboard.
   final ValueNotifier<bool> crosshair = ValueNotifier(false);
+
+  /// The pin that is being moved, where it is now; null while none is. Not told
+  /// with the rest.
+  final ValueNotifier<MapPinDrag?> dragged = ValueNotifier(null);
 
   MapData _data;
   bool _writing = false;
@@ -138,7 +149,11 @@ final class ActiveMap extends ChangeNotifier {
   set isReadOnly(bool value) {
     if (value == _isReadOnly) return;
     _isReadOnly = value;
-    if (value) endImport();
+    if (value) {
+      endImport();
+      _endDrag();
+      if (_tool == MapTool.pin) _tool = MapTool.select;
+    }
     _gone.value = value;
     _tell();
   }
@@ -172,6 +187,8 @@ final class ActiveMap extends ChangeNotifier {
     _gone.value = true;
     pointer.dispose();
     crosshair.dispose();
+    _grab = null;
+    dragged.dispose();
     super.dispose();
   }
 
@@ -238,9 +255,11 @@ final class ActiveMap extends ChangeNotifier {
 
   // The map changed under the user.
   void _loaded(MapData data) {
+    // A drag ends without a write: it was begun on what isn't there now.
+    _endDrag();
     _take(data);
     final entry = _text;
-    if (entry != null && entry.layer != null && data[entry.layer!] is! MapLayer) {
+    if (entry != null && entry.item != null && data[entry.item!] == null) {
       _endText();
       say('The map changed, so what you were typing was dropped.');
     }
@@ -249,7 +268,15 @@ final class ActiveMap extends ChangeNotifier {
 
   void _take(MapData data) {
     _data = data;
-    if (_selected case final id? when data[id] is! MapLayer || !(data[id]! as MapLayer).isVisible) _deselect();
+    if (_selected case final id?) {
+      final item = data[id];
+      final isThere = _feature < 0
+          ? item is MapPin && data.shownPins.contains(item)
+          : item is MapLayer && item.isVisible;
+      if (!isThere) _deselect();
+    }
+    // A pin that is gone is under no place any more.
+    if (_hits.any((hit) => hit.feature < 0 && data[hit.id] is! MapPin)) _hits = const [];
     if (_openLayer case final id? when data[id] is! MapLayer) _openLayer = null;
     _offerRemoval();
   }
@@ -318,16 +345,17 @@ final class ActiveMap extends ChangeNotifier {
   MapTextEntry? _text;
   MapTextEntry? get text => _text;
 
-  /// What the name of [layer] is, or the map's title without one.
-  String nameOf(String? layer) => mapShown(layer == null ? data.title : (data[layer]?.name ?? ''));
+  /// What the name of the layer or pin [item] is, or the map's title without
+  /// one.
+  String nameOf(String? item) => mapShown(item == null ? data.title : (data[item]?.name ?? ''));
 
-  /// The user typed in the field for [layer]'s name, or the title's.
-  void typing(String? layer, TextEditingController controller) {
+  /// The user typed in the field for [item]'s name, or the title's.
+  void typing(String? item, TextEditingController controller) {
     if (_isDisposed) return;
     final open = _text;
     if (open != null && identical(open.controller, controller)) return;
     commitText();
-    _text = MapTextEntry._(layer, nameOf(layer), controller);
+    _text = MapTextEntry._(item, nameOf(item), controller);
     // A name must not be lost with the view.
     _canvas.addEditorCommit(_hostCommit, boxId: boxId);
     _tell();
@@ -337,11 +365,20 @@ final class ActiveMap extends ChangeNotifier {
   void commitText() {
     final entry = _text;
     if (entry == null || _writing) return;
-    final typed = entry.controller.text, layer = entry.layer;
-    if (typed != entry.start && (layer == null || data[layer] is MapLayer)) {
+    final typed = entry.controller.text, item = entry.item;
+    if (typed != entry.start && (item == null || data[item] != null)) {
+      final isPin = item != null && data[item] is MapPin;
       edit(
-        (c) => layer == null ? c.setTitle(typed) : c.renameLayer(layer, typed),
-        done: layer == null ? 'Title changed' : 'Layer renamed',
+        (c) => item == null
+            ? c.setTitle(typed)
+            : isPin
+            ? c.renamePin(item, typed)
+            : c.renameLayer(item, typed),
+        done: item == null
+            ? 'Title changed'
+            : isPin
+            ? 'Pin renamed'
+            : 'Layer renamed',
         isText: true,
       );
     }
@@ -366,8 +403,10 @@ final class ActiveMap extends ChangeNotifier {
   // editing.
   void _hostCommit() => commitText();
 
-  /// Focus view is left. A name is written and a measurement dropped.
+  /// Focus view is left. A name is written and a measurement and a drag
+  /// dropped.
   void leave() {
+    _endDrag();
     commitText();
     _measure = null;
     _tool = MapTool.select;
@@ -589,11 +628,17 @@ final class ActiveMap extends ChangeNotifier {
   MapMeasure? get measure => _measure;
 
   void setTool(MapTool tool) {
+    if (tool == MapTool.pin && _isReadOnly) return;
     commitText();
+    _endDrag();
     _tool = tool;
-    _measure = tool == MapTool.select ? null : MapMeasure(isArea: tool == MapTool.area);
+    _measure = switch (tool) {
+      MapTool.distance || MapTool.area => MapMeasure(isArea: tool == MapTool.area),
+      _ => null,
+    };
     announce(switch (tool) {
       MapTool.select => 'Select',
+      MapTool.pin => 'Drop a pin',
       MapTool.distance => 'Measure distance',
       MapTool.area => 'Measure area',
     });
@@ -649,21 +694,28 @@ final class ActiveMap extends ChangeNotifier {
 
   // Selection -------------------------------------------------------------------
 
+  // A pin's id with no feature, or a feature of a layer.
   String? _selected;
   int _feature = -1;
-  List<MapHit> _hits = const [];
+  List<({String id, int feature})> _hits = const [];
   int _hit = 0;
   Offset? _hitAt;
   MapCamera? _hitCamera;
 
   /// The layer of the selected feature, or null.
-  String? get selectedLayer => _selected;
+  String? get selectedLayer => _feature < 0 ? null : _selected;
   int get selectedFeature => _feature;
 
-  /// The selected feature's layer as it is drawn, or null when nothing is
+  /// The selected pin, or null.
+  MapPin? get selectedPin => switch (_selected) {
+    final id? when _feature < 0 => data[id] is MapPin ? data[id]! as MapPin : null,
+    _ => null,
+  };
+
+  /// The selected feature's layer as it is drawn, or null when no feature is
   /// selected or its layer isn't read now.
   MapSceneLayer? get selected {
-    if (_selected == null) return null;
+    if (_selected == null || _feature < 0) return null;
     for (final layer in loader.scene) {
       if (layer.id == _selected && _feature < layer.prepared.features.length) return layer;
     }
@@ -679,8 +731,15 @@ final class ActiveMap extends ChangeNotifier {
     commitText();
     _notice = null;
     final radius = isTouch ? mapTouchHitRadius : mapHitRadius;
+    if (_tool == MapTool.pin) return _dropPin(at);
     if (_tool != MapTool.select) return _measureAt(at, radius);
-    final hits = hitTestMap(loader.scene, view.camera, at.dx, at.dy, radius: radius);
+    // Pins are over every layer, so they come first.
+    final hits = [
+      for (final pin in data.shownPins.reversed)
+        if (hitsMapPin(view.camera, pin, at.dx, at.dy, radius: radius)) (id: pin.id, feature: -1),
+      for (final hit in hitTestMap(loader.scene, view.camera, at.dx, at.dy, radius: radius))
+        (id: hit.layer, feature: hit.feature),
+    ];
     final isSame =
         _hitCamera == view.camera &&
         _hitAt != null &&
@@ -692,14 +751,15 @@ final class ActiveMap extends ChangeNotifier {
     _hits = hits;
     if (hits.isEmpty) return clearSelection();
     _hit = isSame ? (_hit + 1) % hits.length : 0;
-    _select(hits[_hit].layer, hits[_hit].feature);
+    _select(hits[_hit].id, hits[_hit].feature);
   }
 
-  /// The next feature under the same place, or the one before.
+  /// The next pin or feature under the same place, or the one before.
   void cycle({bool back = false}) {
     if (_hits.length < 2) return;
+    commitText();
     _hit = (_hit + (back ? -1 : 1)) % _hits.length;
-    _select(_hits[_hit].layer, _hits[_hit].feature);
+    _select(_hits[_hit].id, _hits[_hit].feature);
   }
 
   /// Selects a feature of the list and shows it.
@@ -712,21 +772,181 @@ final class ActiveMap extends ChangeNotifier {
     zoomToSelection();
   }
 
+  /// Selects a pin of the list and shows it.
+  void selectPin(String id) {
+    commitText();
+    _hits = const [];
+    _hit = 0;
+    _hitAt = null;
+    _select(id, -1);
+    zoomToSelection();
+  }
+
   void zoomToSelection() {
-    final bounds = selected?.prepared.boundsOf(_feature);
+    final pin = selectedPin;
+    final bounds = pin != null
+        ? MapBounds.tryOf(pin.longitude, pin.latitude, pin.longitude, pin.latitude)
+        : selected?.prepared.boundsOf(_feature);
     if (bounds != null) view.show(bounds);
   }
 
-  void _select(String layer, int feature) {
-    _selected = layer;
+  void _select(String id, int feature) {
+    _selected = id;
     _feature = feature;
     _tab = MapPanelTab.features;
-    final shown = selected;
-    if (shown != null) {
-      final many = _hits.length > 1 ? ', ${_hit + 1} of ${_hits.length} here' : '';
-      announce('Selected ${mapFeatureName(shown, feature)} in ${mapLayerName(data[layer]! as MapLayer)}$many');
+    final many = _hits.length > 1 ? ', ${_hit + 1} of ${_hits.length} here' : '';
+    if (selectedPin case final pin?) {
+      announce('Selected pin ${mapPinName(pin)}$many');
+    } else if (selected case final shown?) {
+      announce('Selected ${mapFeatureName(shown, feature)} in ${mapLayerName(data[id]! as MapLayer)}$many');
     }
     _tell();
+  }
+
+  // Pins ------------------------------------------------------------------------
+
+  bool _wantsName = false;
+
+  /// Whether a pin was just dropped, whose name is to be typed: once.
+  bool takeNameRequest() {
+    final wanted = _wantsName;
+    _wantsName = false;
+    return wanted;
+  }
+
+  void _dropPin(Offset at) {
+    // The view stays: a pin must not move the map under the user.
+    view.hold();
+    final place = view.camera.toLonLat(at.dx, at.dy);
+    final outcome = edit((c) => c.addPin(place.longitude, place.latitude), done: 'Pin added');
+    if (outcome is! MapChanged) return;
+    _tool = MapTool.select;
+    _hits = const [];
+    _hitAt = null;
+    panel.isOpen = true;
+    _wantsName = true;
+    _select(outcome.created.single, -1);
+  }
+
+  /// Takes the pin away: the name typed for it is written first.
+  void deleteSelectedPin() {
+    final pin = selectedPin;
+    if (pin == null || _isReadOnly) return;
+    commitText();
+    view.hold();
+    edit((c) => c.deletePin(pin.id), done: 'Pin deleted');
+  }
+
+  /// Moves the selected pin by [by] logical pixels.
+  void nudgePin(Offset by) {
+    final pin = selectedPin;
+    if (pin == null || _isReadOnly) return;
+    commitText();
+    view.hold();
+    final from = view.camera.toScreen(pin.longitude, pin.latitude);
+    final to = view.camera.toLonLat(from.x + by.dx, from.y + by.dy);
+    edit((c) => c.movePin(pin.id, to.longitude, to.latitude), done: 'Pin moved');
+  }
+
+  // The pin a press took, and where its tip was on the view.
+  ({String pin, Offset from})? _grab;
+
+  /// Whether a press at [at] takes the selected pin, to drag it.
+  bool grabPin(Offset at, {bool isTouch = false}) {
+    final pin = selectedPin;
+    if (pin == null || _isReadOnly || _tool != MapTool.select) return false;
+    final radius = isTouch ? mapTouchHitRadius : mapHitRadius;
+    if (!hitsMapPin(view.camera, pin, at.dx, at.dy, radius: radius)) return false;
+    final tip = view.camera.toScreen(pin.longitude, pin.latitude);
+    _grab = (pin: pin.id, from: Offset(tip.x, tip.y));
+    return true;
+  }
+
+  /// The pin is [by] from where it was taken.
+  void dragPin(Offset by) {
+    final grab = _grab;
+    if (grab == null) return;
+    final at = view.camera.toLonLat(grab.from.dx + by.dx, grab.from.dy + by.dy);
+    dragged.value = (pin: grab.pin, longitude: at.longitude, latitude: at.latitude);
+  }
+
+  /// Lets go of the pin: with [drop] where it is now, as one undo step.
+  void releasePin({required bool drop}) {
+    final at = dragged.value;
+    _endDrag();
+    if (!drop || at == null) return;
+    view.hold();
+    edit((c) => c.movePin(at.pin, at.longitude, at.latitude), done: 'Pin moved');
+  }
+
+  // Ends a drag without a write.
+  void _endDrag() {
+    _grab = null;
+    if (dragged.value != null) dragged.value = null;
+  }
+
+  // Links -----------------------------------------------------------------------
+
+  /// Whether a pin can be linked here.
+  bool get canLink => pickPage != null && !_isReadOnly;
+
+  bool _isLinking = false;
+
+  /// Asks for a page and links the selected pin to it.
+  Future<void> linkPin() async {
+    final context = _context(), host = notedLinkHost, pick = pickPage, pin = selectedPin;
+    if (_isLinking || !canLink || context == null || host == null || pick == null || pin == null) return;
+    commitText();
+    _isLinking = true;
+    LinkablePage? page;
+    try {
+      page = await pick(context, host);
+    } on Object catch (e) {
+      debugPrint('Noted: picking a page for a pin failed: ${e.runtimeType}');
+    } finally {
+      _isLinking = false;
+    }
+    // The map, the pin or the right to edit may be gone by now.
+    if (page == null || _isDisposed || _isReadOnly || data[pin.id] is! MapPin) return;
+    edit((c) => c.linkPin(pin.id, notedPageLink(page!.id)), done: 'Page linked');
+  }
+
+  void unlinkPin() {
+    final pin = selectedPin;
+    if (pin == null || _isReadOnly) return;
+    commitText();
+    edit((c) => c.linkPin(pin.id, null), done: 'Link removed');
+  }
+
+  bool _isOpeningLink = false;
+
+  /// What is said of a pin whose page didn't open, whatever the reason: it may
+  /// be one the user must not learn (0253).
+  static const String linkNotice = 'This page isn\'t available.';
+
+  bool get _isInFocus => !_isDisposed && _canvas.focusViewId == boxId && _canvas.canFocusView(boxId);
+
+  /// Opens the page of the selected pin.
+  Future<void> openPinLink() async {
+    // It leaves Focus view, so a name is written first.
+    commitText();
+    final pin = selectedPin;
+    if (_isOpeningLink || pin == null) return;
+    _isOpeningLink = true;
+    try {
+      final link = parseNotedLink(pin.href ?? '');
+      // Without a messenger: its notices tell the reasons apart.
+      if (link != null && link.kind == NotedLinkKind.page && await openNotedLink(link.href)) {
+        // The page is under this view.
+        if (_isInFocus && link.id == _canvas.page.id) _canvas.leaveFocusView(boxId);
+      }
+      // Another page takes this one away with the next frame. The wait is the
+      // same for every reason.
+      await SchedulerBinding.instance.endOfFrame;
+    } finally {
+      _isOpeningLink = false;
+    }
+    if (_isInFocus) refuse(linkNotice);
   }
 
   void _deselect() {
@@ -743,11 +963,13 @@ final class ActiveMap extends ChangeNotifier {
     _tell();
   }
 
-  /// Ends the innermost thing that is under way: a name, a notice, a
+  /// Ends the innermost thing that is under way: a drag, a name, a notice, a
   /// measurement, the tool, the selection. False when there is nothing left:
   /// Focus view ends then.
   bool escape() {
-    if (_text != null) {
+    if (_grab != null) {
+      _endDrag();
+    } else if (_text != null) {
       dropText();
     } else if (_notice != null) {
       closeNotice();

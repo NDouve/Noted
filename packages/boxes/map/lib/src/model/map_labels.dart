@@ -119,7 +119,7 @@ final class MapLabelJob {
           continue;
         }
         decoded++;
-        final text = _oneLine(prepared.features.values.valueOf(f, field));
+        final text = mapLabelText(prepared.features.values.valueOf(f, field));
         if (text.isEmpty) {
           _empty++;
           yield 4;
@@ -144,7 +144,8 @@ final class MapLabelJob {
 
 final RegExp _breaks = RegExp('[\\s\u0000-\u001F\u007F-\u009F\u2028-\u202E\u2066-\u2069]+');
 
-String _oneLine(String value) {
+/// [value] as a label: one line, cut to [mapLabelLength].
+String mapLabelText(String value) {
   final text = cutText(wellFormed(cutText(value, 4 * mapLabelLength)).replaceAll(_breaks, ' ').trim(), mapLabelLength);
   return value.length > text.length && text.length >= mapLabelLength - 1 ? '$text…' : text;
 }

@@ -14,9 +14,15 @@ import 'map_viewport.dart';
 const double mapArrowStep = 40;
 const double mapArrowStepLarge = 200;
 
+/// How far an arrow moves a pin, in logical pixels, with Alt; with Shift too,
+/// [mapNudgeStepLarge].
+const double mapNudgeStep = 1;
+const double mapNudgeStepLarge = 10;
+
 /// The letters that pick a tool.
 final Map<LogicalKeyboardKey, MapTool> mapToolKeys = {
   LogicalKeyboardKey.keyV: MapTool.select,
+  LogicalKeyboardKey.keyP: MapTool.pin,
   LogicalKeyboardKey.keyM: MapTool.distance,
   LogicalKeyboardKey.keyA: MapTool.area,
 };
@@ -46,7 +52,14 @@ KeyEventResult mapKey(MapViewController view, ActiveMap? map, KeyEvent event) {
     }
     return KeyEventResult.handled;
   }
-  if (keys.isControlPressed || keys.isMetaPressed || keys.isAltPressed) return KeyEventResult.ignored;
+  if (keys.isControlPressed || keys.isMetaPressed) return KeyEventResult.ignored;
+  if (keys.isAltPressed) {
+    // With Alt an arrow moves the selected pin: alone it pans.
+    final direction = _arrows[key];
+    if (direction == null || map == null || map.selectedPin == null || map.isReadOnly) return KeyEventResult.ignored;
+    map.nudgePin(-direction * (shift ? mapNudgeStepLarge : mapNudgeStep));
+    return KeyEventResult.handled;
+  }
 
   if (_arrows[key] case final direction?) {
     view.panBy(direction * (shift ? mapArrowStepLarge : mapArrowStep));
@@ -86,7 +99,11 @@ KeyEventResult mapKey(MapViewController view, ActiveMap? map, KeyEvent event) {
       return isRepeat || map.escape() ? KeyEventResult.handled : KeyEventResult.ignored;
     case LogicalKeyboardKey.delete || LogicalKeyboardKey.backspace:
       // With nothing to step back too: the canvas would delete the box.
-      map.stepBack();
+      if (map.tool != MapTool.select) {
+        map.stepBack();
+      } else if (!isRepeat) {
+        map.deleteSelectedPin();
+      }
     case LogicalKeyboardKey.keyN:
       map.cycle(back: shift);
     case LogicalKeyboardKey.keyZ:

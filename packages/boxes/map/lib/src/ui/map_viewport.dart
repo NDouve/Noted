@@ -80,6 +80,15 @@ final class MapViewController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Keeps the view as it is, so that a change of what the map holds doesn't
+  /// move what the user is working on.
+  void hold() {
+    if (_isMoved || _camera.isEmpty) return;
+    _isMoved = true;
+    _place = null;
+    onMoved?.call((longitude: _camera.longitude, latitude: _camera.latitude, zoom: _camera.zoom));
+  }
+
   /// Shows [bounds].
   void show(MapBounds bounds) => _move(MapCamera.fit(bounds, width: _camera.width, height: _camera.height));
 

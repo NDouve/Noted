@@ -39,7 +39,7 @@ abstract final class MapCommandIds {
 
   /// Every command of the shared toolbar while a map is edited, in groups.
   static final List<List<String>> toolbar = [
-    [tool(MapTool.select), tool(MapTool.distance), tool(MapTool.area)],
+    [tool(MapTool.select), tool(MapTool.pin), tool(MapTool.distance), tool(MapTool.area)],
     [addLayer, layers, features, imagery],
     [zoomOut, zoomIn, fit, zoomToSelection],
     [showOnPage, fitOnPage, units, panel],
@@ -48,6 +48,7 @@ abstract final class MapCommandIds {
 
 const Map<MapTool, (String, IconData)> _tools = {
   MapTool.select: ('Select features', Icons.highlight_alt_rounded),
+  MapTool.pin: ('Drop a pin', Icons.location_on_outlined),
   MapTool.distance: ('Measure distance', Icons.straighten_rounded),
   MapTool.area: ('Measure area', Icons.square_foot_rounded),
 };
@@ -115,6 +116,7 @@ List<Command> mapCommands(MapModule module, CommandHost host) {
         (map) => map.setTool(tool),
         checked: (map) => map.tool == tool,
         key: toolKeys[tool],
+        edits: tool == MapTool.pin,
       ),
     if (module.pickFiles != null)
       command(
@@ -154,7 +156,7 @@ List<Command> mapCommands(MapModule module, CommandHost host) {
       'Zoom to the selected feature',
       Icons.filter_center_focus_rounded,
       (map) => map.zoomToSelection(),
-      when: (map) => map.selected != null,
+      when: (map) => map.selected != null || map.selectedPin != null,
     ),
     command(
       MapCommandIds.showOnPage,

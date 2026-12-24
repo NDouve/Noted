@@ -178,7 +178,7 @@ class _LayerTile extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          MapNameField(map: map, layer: layer.id, label: 'Name'),
+          MapNameField(map: map, item: layer.id, label: 'Name'),
           gap,
           Text('Color', style: text.small),
           Wrap(

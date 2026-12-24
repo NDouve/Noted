@@ -9,6 +9,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/painting.dart';
 
 import '../../map_model.dart';
+import 'map_pins.dart';
 
 /// The colors and the text size a map is painted with, over whatever is under
 /// it: it paints no background.
@@ -42,9 +43,10 @@ final class MapLook {
 }
 
 /// How wide the edge around a label's letters is, on each side.
-const double _haloWidth = 2;
+const double mapHaloWidth = 2;
 
-TextPainter _words(String text, MapLook look, Paint? stroke) => TextPainter(
+/// A label's letters laid out: their edge with [stroke], else the letters.
+TextPainter mapLabelWords(String text, MapLook look, Paint? stroke) => TextPainter(
   text: TextSpan(
     text: text,
     style: TextStyle(fontSize: 12, color: stroke == null ? look.text : null, foreground: stroke),
@@ -56,21 +58,24 @@ TextPainter _words(String text, MapLook look, Paint? stroke) => TextPainter(
 
 /// The room a label takes, its edge with it.
 ({double width, double height}) measureMapLabel(String text, MapLook look) {
-  final words = _words(text, look, null);
-  final size = (width: words.width + 2 * _haloWidth, height: words.height + 2 * _haloWidth);
+  final words = mapLabelWords(text, look, null);
+  final size = (width: words.width + 2 * mapHaloWidth, height: words.height + 2 * mapHaloWidth);
   words.dispose();
   return size;
 }
 
+/// What a label's edge is stroked with.
+Paint mapHaloPaint(MapLook look) => Paint()
+  ..style = PaintingStyle.stroke
+  ..strokeWidth = 2 * mapHaloWidth
+  ..strokeJoin = StrokeJoin.round
+  ..color = look.halo;
+
 void paintMapLabels(Canvas canvas, List<MapLabel> labels, MapLook look) {
-  final stroke = Paint()
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = 2 * _haloWidth
-    ..strokeJoin = StrokeJoin.round
-    ..color = look.halo;
+  final stroke = mapHaloPaint(look);
   for (final label in labels) {
     for (final edge in [stroke, null]) {
-      final words = _words(label.text, look, edge);
+      final words = mapLabelWords(label.text, look, edge);
       words
         ..paint(canvas, Offset(label.x - words.width / 2, label.y - words.height / 2))
         ..dispose();
@@ -236,9 +241,16 @@ final class MapCanvasSink implements MapDrawSink {
   }
 }
 
-/// Paints the whole view at once from what is held, for a picture that is
-/// exported. Whether a label was left out for want of room.
-bool paintMapNow(Canvas canvas, MapCamera camera, List<MapSceneLayer> layers, MapLook look) {
+/// Paints the whole view at once from what is held, the [pins] over the
+/// layers, for a picture that is exported. Whether a label was left out for
+/// want of room.
+bool paintMapNow(
+  Canvas canvas,
+  MapCamera camera,
+  List<MapSceneLayer> layers,
+  MapLook look, {
+  List<MapPin> pins = const [],
+}) {
   if (camera.isEmpty) return false;
   canvas
     ..save()
@@ -250,6 +262,9 @@ bool paintMapNow(Canvas canvas, MapCamera camera, List<MapSceneLayer> layers, Ma
   final labels = MapLabelJob(camera, layers, (text) => measureMapLabel(text, look));
   while (!labels.step(1 << 30)) {}
   paintMapLabels(canvas, labels.placed, look);
+  final words = MapPinWords();
+  final isPinLeftOut = paintMapPins(canvas, camera, pins, look, words);
+  words.dispose();
   canvas.restore();
-  return labels.isLeftOut;
+  return labels.isLeftOut || isPinLeftOut;
 }

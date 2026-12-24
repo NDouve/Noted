@@ -28,12 +28,16 @@ import 'map_words.dart';
 /// The size of a new Map box, in page units.
 const Size newMapBoxSize = Size(480, 360);
 
+/// Asks the user for one of [host]'s pages; null when none is picked.
+typedef PickMapPage = Future<LinkablePage?> Function(BuildContext context, NotedLinkHost host);
+
 /// The Map box module (`noted.map`). The box on the page is the map in the view
 /// the page keeps, read-only; it is worked in in Focus view.
 final class MapModule extends BoxModule<MapData> {
   MapModule({
     this.imagery,
     this.pickFiles,
+    this.pickPage,
     MapLimits? limits,
     @visibleForTesting this.codec = const MapCodec(),
     @visibleForTesting this.runner,
@@ -47,6 +51,9 @@ final class MapModule extends BoxModule<MapData> {
 
   /// Asks the user for files to import. Without it they are only dropped.
   final PickMapFiles? pickFiles;
+
+  /// What asks for the page a pin links to. Without it a pin keeps its page.
+  final PickMapPage? pickPage;
 
   /// One import at a time, into any map.
   late final MapImporter importer = MapImporter(
@@ -152,7 +159,7 @@ final class MapModule extends BoxModule<MapData> {
   /// The proportions of what the page shows; null for a map that shows nothing.
   @override
   Size? templateSize(MapData data, Size current) {
-    final shown = data.view ?? mapContentBounds(data.shownLayers, (_) => const MapLayerWaiting());
+    final shown = data.view ?? mapContentBounds(data.shownLayers, (_) => const MapLayerWaiting(), pins: data.shownPins);
     if (shown == null || !shown.isArea) return null;
     final wide = mercatorX(shown.east) - mercatorX(shown.west);
     final high = mercatorY(shown.south) - mercatorY(shown.north);

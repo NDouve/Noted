@@ -11,12 +11,24 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'map_viewport.dart';
 
 /// Turns pointer events into pans and zooms of [view], and clicks: a press
-/// that stays put is a click and moves nothing, one that travels is a pan, and
-/// two fingers are a pinch.
+/// that stays put is a click and moves nothing, one that travels is a pan, or a
+/// drag of what [grab] took, and two fingers are a pinch.
 final class MapNavigation {
-  MapNavigation(this.view, {required this.onClick});
+  MapNavigation(this.view, {required this.onClick, this.grab, this.drag, this.release});
 
   final MapViewController view;
+
+  /// Whether a press at a place takes something that a travelling press drags.
+  final bool Function(Offset at, PointerDeviceKind kind)? grab;
+
+  /// How far the press is now from where it began.
+  final void Function(Offset by)? drag;
+
+  /// What was taken is let go: dropped where it is, or left where it was.
+  final void Function({required bool drop})? release;
+
+  bool _hasGrabbed = false;
+  bool _isDragging = false;
 
   /// A click, a tap or a pen's tap at a place of the view.
   final void Function(Offset at, PointerDeviceKind kind) onClick;
@@ -38,6 +50,7 @@ final class MapNavigation {
       if (_fingers.length > 1) {
         _twoFingers = true;
         _pressed = null;
+        _letGo(drop: false);
       }
       if (_twoFingers) return;
     }
@@ -47,6 +60,14 @@ final class MapNavigation {
     _start = event.localPosition;
     // The middle button only pans.
     _isPanning = event.buttons & kMiddleMouseButton != 0;
+    _hasGrabbed = !_isPanning && (grab?.call(event.localPosition, event.kind) ?? false);
+  }
+
+  void _letGo({required bool drop}) {
+    if (!_hasGrabbed) return;
+    _hasGrabbed = false;
+    _isDragging = false;
+    release?.call(drop: drop);
   }
 
   void move(PointerMoveEvent event) {
@@ -62,7 +83,11 @@ final class MapNavigation {
       }
     }
     if (event.pointer != _pressed) return;
-    if (_isPanning) {
+    if (_hasGrabbed) {
+      final by = event.localPosition - _start;
+      _isDragging |= by.distance > computeHitSlop(event.kind, null);
+      if (_isDragging) drag?.call(by);
+    } else if (_isPanning) {
       view.panBy(event.localDelta);
     } else if ((event.localPosition - _start).distance > computeHitSlop(event.kind, null)) {
       _isPanning = true;
@@ -74,7 +99,9 @@ final class MapNavigation {
   void up(PointerEvent event) {
     if (event.pointer == _pressed) {
       _pressed = null;
-      if (!_isPanning && event is PointerUpEvent) onClick(event.localPosition, event.kind);
+      final isClick = !_isPanning && !_isDragging && event is PointerUpEvent;
+      _letGo(drop: _isDragging && event is PointerUpEvent);
+      if (isClick) onClick(event.localPosition, event.kind);
     }
     _fingers.remove(event.pointer);
     if (_fingers.isEmpty) _twoFingers = false;
@@ -124,6 +151,7 @@ final class MapNavigation {
 
   /// Forgets every pointer: the view goes away under them.
   void reset() {
+    _letGo(drop: false);
     _pressed = null;
     _fingers.clear();
     _twoFingers = false;

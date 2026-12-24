@@ -10,6 +10,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import '../../map_model.dart';
 import 'map_active.dart';
 import 'map_controls.dart';
+import 'map_panel_pins.dart';
 import 'map_search.dart';
 import 'map_words.dart';
 
@@ -17,7 +18,8 @@ const Key mapFilterKey = ValueKey('map-filter');
 const Key mapFeatureListKey = ValueKey('map-feature-list');
 const Key mapFeatureDetailsKey = ValueKey('map-feature-details');
 
-/// The selected feature, or else the list of features with its filter.
+/// The selected pin or feature, or else the list of pins and features with its
+/// filter.
 class MapFeaturesTab extends StatelessWidget {
   const MapFeaturesTab({super.key, required this.map});
 
@@ -25,6 +27,7 @@ class MapFeaturesTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (map.selectedPin case final pin?) return MapPinDetails(key: ValueKey(pin.id), map: map, pin: pin);
     final selected = map.selected;
     return selected == null
         ? _FeatureList(map: map)
@@ -162,6 +165,30 @@ class _FeatureListState extends State<_FeatureList> {
     final extent = math
         .max(metrics.controlSize, line(text.body) + line(text.small) + 2 * metrics.space1)
         .ceilToDouble();
+    final query = map.query.toLowerCase();
+    final pins = [
+      for (final pin in map.data.shownPins)
+        if (query.isEmpty || mapPinName(pin).toLowerCase().contains(query)) pin,
+    ];
+    Widget row(String name, String where, VoidCallback onTap) => InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: metrics.space3),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(name, style: text.body, maxLines: 1, overflow: TextOverflow.ellipsis),
+            Text(
+              where,
+              style: text.small.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      ),
+    );
     return LayoutBuilder(
       builder: (context, constraints) {
         final field = Padding(
@@ -171,7 +198,7 @@ class _FeatureListState extends State<_FeatureList> {
             controller: _query,
             style: text.body,
             decoration: InputDecoration(
-              labelText: 'Filter features',
+              labelText: map.data.pins.isEmpty ? 'Filter features' : 'Filter pins and features',
               isDense: true,
               border: OutlineInputBorder(borderRadius: metrics.borderMd),
             ),
@@ -187,8 +214,13 @@ class _FeatureListState extends State<_FeatureList> {
               SliverToBoxAdapter(
                 child: Padding(
                   padding: EdgeInsets.symmetric(horizontal: metrics.space3),
-                  child: Text(_countWords(), style: text.small),
+                  child: Text(_listWords(pins.length), style: text.small),
                 ),
+              ),
+              SliverFixedExtentList.builder(
+                itemExtent: extent,
+                itemCount: pins.length,
+                itemBuilder: (context, i) => row(mapPinName(pins[i]), 'Pin', () => map.selectPin(pins[i].id)),
               ),
               SliverFixedExtentList.builder(
                 itemExtent: extent,
@@ -196,29 +228,10 @@ class _FeatureListState extends State<_FeatureList> {
                 itemBuilder: (context, i) {
                   final (layer, feature) = _search.at(i);
                   final of = map.data[layer.id];
-                  return InkWell(
-                    onTap: () => map.selectFeature(layer.id, feature),
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(horizontal: metrics.space3),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            mapFeatureName(layer, feature),
-                            style: text.body,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          Text(
-                            of is MapLayer ? mapLayerName(of) : '',
-                            style: text.small.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
-                    ),
+                  return row(
+                    mapFeatureName(layer, feature),
+                    of is MapLayer ? mapLayerName(of) : '',
+                    () => map.selectFeature(layer.id, feature),
                   );
                 },
               ),
@@ -227,6 +240,13 @@ class _FeatureListState extends State<_FeatureList> {
         );
       },
     );
+  }
+
+  String _listWords(int pins) {
+    if (pins == 0) return _countWords();
+    final words = mapCount(pins, 'pin', 'pins');
+    if (_search.length == 0 && !_search.isSearching) return words;
+    return '$words, ${_countWords()}';
   }
 
   String _countWords() {

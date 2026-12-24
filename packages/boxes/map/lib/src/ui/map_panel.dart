@@ -43,7 +43,17 @@ class _MapPanelState extends State<MapPanel> {
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event.logicalKey != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.delete || key == LogicalKeyboardKey.backspace) {
+      final at = FocusManager.instance.primaryFocus?.context;
+      if (at?.widget is EditableText || at?.findAncestorWidgetOfExactType<EditableText>() != null) {
+        return KeyEventResult.ignored;
+      }
+      if (event is KeyDownEvent) widget.map.deleteSelectedPin();
+      // Without a pin too: the canvas would delete the box.
+      return KeyEventResult.handled;
+    }
+    if (key != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
     if (event is KeyDownEvent) widget.onLeave();
     return KeyEventResult.handled;
   }

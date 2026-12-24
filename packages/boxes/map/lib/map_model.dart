@@ -28,6 +28,7 @@ export 'src/model/map_items.dart' hide isLatitude, isLongitude, readItem;
 export 'src/model/map_labels.dart';
 export 'src/model/map_layer_read.dart';
 export 'src/model/map_limits.dart';
+export 'src/model/map_pins.dart';
 export 'src/model/map_prepared.dart';
 export 'src/model/map_projector.dart' show MapProjection, MapProjectionMethod;
 export 'src/model/map_scene.dart';
