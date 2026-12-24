@@ -282,8 +282,11 @@ void main() {
       answerPicker(['${w.dir.path}/harbor.kml'], asked);
       w.canvas(t).commands[MapCommandIds.addLayer]!.run();
       await _add(t, w, 1);
-      // The filter of the Linux dialog, with the capitals it needs.
-      expect('$asked', allOf(contains('kmz'), contains('SHP'), contains('cpg')));
+      // The dialog's filter; the Linux one also needs the capitals.
+      expect(
+        '$asked',
+        allOf(contains('kmz'), contains('cpg'), Platform.isLinux ? contains('SHP') : isNot(contains('SHP'))),
+      );
 
       // Dropped on the map in Focus view: a shapefile's parts and a KML.
       final paths = [
@@ -413,8 +416,28 @@ void main() {
     expect(find.byKey(mapAskKey), findsOneWidget);
     expect(settingsFile.readAsStringSync(), isNot(contains(box.id)));
 
-    await t.tap(find.descendant(of: find.byKey(mapAskKey), matching: find.text('Show')));
-    await w.settle(t);
+    // The card's button only opens the full question.
+    Finder inQuestion(String text) =>
+        find.descendant(of: find.byType(AlertDialog), matching: find.textContaining(text));
+    Future<void> press(Finder button) async {
+      await t.tap(button);
+      await w.settle(t);
+      await w.settle(t);
+    }
+
+    final show = find.descendant(of: find.byKey(mapAskKey), matching: find.text('Show'));
+    for (final answer in ['Cancel', 'Show']) {
+      await press(show);
+      expect(inQuestion('basemap.nationalmap.gov'), findsOneWidget);
+      expect(settingsFile.readAsStringSync(), isNot(contains(box.id)));
+      expect(network.clients, 0, reason: 'asked, not answered');
+      await press(find.descendant(of: find.byType(AlertDialog), matching: find.text(answer)));
+      expect(find.byType(AlertDialog), findsNothing);
+      if (answer == 'Cancel') {
+        expect(settingsFile.readAsStringSync(), isNot(contains(box.id)));
+        expect(network.clients, 0, reason: 'canceled');
+      }
+    }
     expect(settingsFile.readAsStringSync(), contains(box.id));
     expect(AppSettings(settingsFile).isImageryAllowed(box.id), isTrue);
     expect(network.clients, greaterThan(0), reason: 'now it asks: the override sees the imagery\'s client');
