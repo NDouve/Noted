@@ -278,10 +278,13 @@ MoveOutcome moveExclusiveUncoordinated(
     throw FileSystemException('The source is missing', from);
   }
   // Windows reports a sharing or lock violation (32, 33) on a held source
-  // before a missing target folder; the folder is then told by looking. Every
-  // other code keeps its mapping (an unreachable share stays busy).
-  final held = Platform.isWindows && (code == 32 || code == 33);
-  if (_isNotFound(code) || (held && _isAbsent(folderOf(to)))) {
+  // before a missing target folder, and a code that couldn't be read says
+  // nothing; the folder is then told by looking. Every other code keeps its
+  // mapping (an unreachable share stays busy).
+  final look =
+      code == _unknownError ||
+      (Platform.isWindows && (code == 32 || code == 33));
+  if (_isNotFound(code) || (look && _isAbsent(folderOf(to)))) {
     throw FileSystemException('The target folder is missing', to);
   }
   if (code == _unknownError) return (_outcomeWithoutCode(from, to), code);
