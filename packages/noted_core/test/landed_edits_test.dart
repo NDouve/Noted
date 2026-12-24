@@ -402,6 +402,39 @@ void main() {
       final again = recordLostEdits(empty, mine, landed, r, at: 9, structure: false).page;
       expect(identical(again, r), isTrue);
     });
+
+    test('a sibling of the file does not stand for the box the merge moved to a new id', () {
+      final f = ForeignNode.read(
+        const RawJson.trusted('{"id":"a","type":"group","x":0,"y":0,"width":10,"height":10,"label":"f"}'),
+        fallbackId: 'a',
+      );
+      final empty = NotedPage.create(base.meta);
+      final kept = a1.withConflict(BoxConflict.other(node: edit(a, 'other').toRaw(), at: 3));
+      final mine = pageOf([kept]);
+      final file = pageOf([a1.withId('y'), f]);
+      final landed = mergeConflictCopy(file, mine, CodecRegistry()..register(_plain), copyTime: 1, topOfChain: false, forRecovery: true).page;
+      expect(landed.nodes, hasLength(3));
+      final r = recordLostEdits(empty, mine, landed, file, at: 9, structure: false).page;
+      expect(
+        r.nodes.whereType<BoxRecord>().where((x) => x.conflicts.any((c) => c.node == kept.conflicts.single.node)),
+        hasLength(1),
+        reason: 'the box is back with its recorded version',
+      );
+    });
+
+    test('a page that would be nested deeper than the reader goes is reported as lost', () {
+      BoxRecord deep(int depth, String rev) => a.withContent(
+        data: RawJson.trusted('${'[' * depth}1${']' * depth}'),
+        dataVersion: 1,
+        snapshotText: rev,
+        newRev: rev,
+      );
+      final mine = pageOf([deep(506, 'm1'), b, c]);
+      final now = pageOf([deep(1, 't1'), b, c]);
+      final r = recordLostEdits(base, mine, mine, now, at: 9);
+      expect(() => readPage(text(r.page)), throwsA(isA<PageFormatException>()));
+      expect(r.recordsLost, isTrue);
+    });
   });
 
   group('recordLostEdits: position, order and header', () {
