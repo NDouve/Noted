@@ -56,6 +56,11 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
+      # Before anything can change a tracked file; package-windows.ps1 builds it in.
+      - name: Name the commit
+        shell: bash
+        run: echo "NOTED_COMMIT=$(git rev-parse HEAD | cut -c1-8)" >> "$GITHUB_ENV"
+
       # One number for every workflow: ci.yml's FLUTTER_VERSION.
       - name: Read the Flutter version
         id: flutter
@@ -91,6 +96,17 @@ jobs:
         env:
           NOTED_MS_CLIENT_ID: ${{ vars.NOTED_MS_CLIENT_ID }}
         run: ./app/scripts/package-windows.ps1
+
+      # About and a problem report show it. A "+" would say uncommitted changes.
+      - name: Check the app names its commit
+        shell: bash
+        run: |
+          git status --short --untracked-files=no
+          named=$(grep -aoE "$NOTED_COMMIT\+?" app/build/package/Noted/data/app.so | sort -u || true)
+          if [ "$named" != "$NOTED_COMMIT" ]; then
+            echo "::error::The app names '$named', not $NOTED_COMMIT."
+            exit 1
+          fi
 
       - name: Build the installer
         shell: pwsh
