@@ -1364,6 +1364,25 @@ void main() {
     });
   });
 
+  test('Discard kept changes: an entry that became an AI write while the question was open is kept (2026-12-23 R-3)', () async {
+    final nb = w.make(backoffFirst: const Duration(milliseconds: 20), backoffMax: const Duration(milliseconds: 20));
+    final id = await w.editedPage(nb);
+    w.storeFor(w.pages).failWith = accessDenied();
+    await nb.flush();
+    await nb.createPage();
+    await nb.open(id);
+    await until(() => nb.trouble.canDiscardKept, what: 'Discard kept changes');
+    final entry = w.recFiles().single;
+    nb.questioner = (q, t) async {
+      final json = jsonDecode(entry.readAsStringSync()) as Map<String, dynamic>;
+      entry.writeAsStringSync(jsonEncode({...json, 'ai': {'code': 'c', 'hash': 'h', 'box': 'b', 'mode': 'replace'}}));
+      return true;
+    };
+
+    await expectLater(nb.discardKept(), throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('have changed'))));
+
+    expect(w.recFiles(), hasLength(1));
+  });
   group('a preview that cannot land', () {
     test(
       'Discard kept changes asks first, then deletes only that generation',

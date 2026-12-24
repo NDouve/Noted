@@ -4388,6 +4388,67 @@ void main() {
         });
       }
 
+      // 2026-12-23 run-diff R-3: the same text, base and time under another authority is not what was confirmed.
+      void otherAuthority(File f, bool present) {
+        final json = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+        final ai = json.remove('ai') as Map<String, dynamic>;
+        if (present) json['ai'] = {...ai, 'code': 'another'};
+        f.writeAsStringSync(jsonEncode(json));
+      }
+
+      for (final present in [true, false]) {
+        test('Delete on a withdrawn write whose entry ${present ? 'holds another authority' : 'lost its authority'} meanwhile: its content is kept, and the user is told', () async {
+          final t = await kept();
+          await service.revoke(t.codeId);
+          await folderBack(t.nb, t.file, t.bytes);
+          await t.nb.recoverNowForTest();
+          final entry = entryFiles().single;
+          t.nb.questioner = (q, title) async {
+            otherAuthority(entry, present);
+            return true;
+          };
+
+          await expectLater(
+            t.nb.deleteHeldAiWrite(t.nb.heldAiWrites.single.gen),
+            throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('has changed'))),
+          );
+
+          if (present) {
+            expect(jsonDecode(entryFiles().single.readAsStringSync())['ai']['code'], 'another');
+          } else {
+            await replayAll(t.nb); // an ordinary kept edit now: it lands
+            expect(textIn(t.file.readAsBytesSync()), 'new');
+          }
+        });
+      }
+
+      for (final relisted in [false, true]) {
+        test('deleting a page whose withdrawn write holds another authority since it was agreed to${relisted ? ', and was listed again' : ''}: it is kept', () async {
+          final t = await kept();
+          final entry = entryFiles().single;
+          await service.revoke(t.codeId);
+          await folderBack(t.nb, t.file, t.bytes);
+          await t.nb.recoverNowForTest();
+          late List<int> bytes;
+          var asked = 0;
+          t.nb.questioner = (q, title) async {
+            if (++asked > 1) return false;
+            otherAuthority(entry, true);
+            bytes = entry.readAsBytesSync();
+            if (relisted) await t.nb.recoverNowForTest();
+            return true;
+          };
+
+          if (relisted) {
+            await expectLater(t.nb.delete(t.a), throwsA(isA<LeaveCancelled>()));
+            expect(asked, 2, reason: 'asked about what is there now');
+          } else {
+            await t.nb.delete(t.a);
+          }
+
+          expect(entry.readAsBytesSync(), bytes);
+        });
+      }
       for (final marker in [false, true]) {
         test('deleting a page whose ${marker ? 'damaged' : 'withdrawn'} write changed since it was agreed to: it is kept, and the user is told', () async {
           final t = await kept();

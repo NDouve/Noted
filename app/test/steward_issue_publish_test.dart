@@ -253,6 +253,50 @@ void main() {
     return writePage(page.replaceNode(record));
   }
 
+  // 2026-12-23 area-invariants R-5.
+  group('the box on screen replaced by one this build may not read, while its code is issued', () {
+    for (final last in [false, true]) {
+      for (final (what, version, allowed) in [('of a newer data version', 99, true), if (last) ('on a page that disallows AI boxes', 1, false)]) {
+        test('$what, ${last ? 'before the last check' : 'before the file is judged'}: busy, nothing is published, and its data is never parsed', () async {
+          await boot();
+          final code = await connected();
+          final box = await makeAi(code);
+          await nb.flush();
+          final file = File('$binderPath/$p1.canvas');
+          final before = file.readAsBytesSync();
+          final parsed = <BoxRecord>[];
+          Notebook.boxParsedForTest = parsed.add;
+          addTearDown(() => Notebook.boxParsedForTest = null);
+          var swapped = false;
+          void swap() {
+            if (swapped) return;
+            swapped = true;
+            final c = nb.current!;
+            final b = c.page.node(box)! as BoxRecord;
+            final other = b.withContent(data: RawJson.parse('{"opaque":1e999}'), dataVersion: version, snapshotText: '', newRev: 'r-opaque', device: 'PC-B', at: 99);
+            final page = c.page.replaceNode(other);
+            c.applyExternal(allowed ? page : page.withMeta(page.meta.withBoxType(aiBoxTypeId, false)), save: false);
+          }
+
+          if (last) {
+            gates.singleWhere((g) => g.directory.path == binderPath).beforeReplaceOnce = () async => swap();
+          } else {
+            nb.syncHook = (point, path) async {
+              if (point == 'closed-update-read' && path.contains(p1)) swap();
+            };
+          }
+
+          final entry = codesOf(await ask(code, one(p1, box))).single;
+
+          expect(swapped, isTrue);
+          expect(entry['refused'], 'busy', reason: '$entry');
+          expect(file.readAsBytesSync(), before, reason: 'nothing was published');
+          expect(parsed, isNotEmpty, reason: 'the box of the file is read');
+          expect([for (final b in parsed) if (b.data!.text.contains('opaque')) b.id], isEmpty);
+        });
+      }
+    }
+  });
   group('round-3 R-1: the answer is bounded by the cutoff and carries what was recorded', () {
     test('a publish stalled before its last check, on an open page: busy within the bound; the old Writer, the file and the screen are unchanged afterwards', () async {
       await boot(timings: const AiLinkTimings(deadline: kDeadline));

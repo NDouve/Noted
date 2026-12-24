@@ -2349,8 +2349,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   String _damagedAiTitle(DamagedAiWrite d) => _titleOrUntitled(_metas[d.pageId]?.title ?? d.title);
 
+  // Names what a delete question asked about: the generation of [e] and the AI
+  // authority it is kept under, which the generation leaves out (0235).
+  static String _agreedKey(RecoveryEntry e) => e.ai == null ? e.gen : '${e.gen} ${jsonEncode(e.ai!.toJson())}';
+
   // What is kept in recovery for the pages [ids] and goes with them when they are
-  // deleted: the generations of edits that wait, and the held AI writes (one whose
+  // deleted: the edits that wait, and the held AI writes, by [_agreedKey] (one whose
   // details can't be read by its [DamagedAiWrite.key]).
   ({Set<String> edits, Set<String> aiWrites}) _keptOf(List<String> ids, String loc) {
     final rec = _recovery;
@@ -2359,12 +2363,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       edits: {
         for (final p in ids)
           for (final e in rec.entriesOfPage(p))
-            if (_waitingEntry(rec, e) && _keptFor(e.folder, _folderKeyOf(p, loc))) e.gen,
+            if (_waitingEntry(rec, e) && _keptFor(e.folder, _folderKeyOf(p, loc))) _agreedKey(e),
       },
       aiWrites: {
         for (final p in ids) ...[
           for (final e in rec.entriesOfPage(p))
-            if (_isHeldAi(e) && _keptFor(e.folder, _folderKeyOf(p, loc))) e.gen,
+            if (_isHeldAi(e) && _keptFor(e.folder, _folderKeyOf(p, loc))) _agreedKey(e),
           for (final d in rec.damagedAiOfPage(p))
             if (_goesWithPage(d, _folderKeyOf(p, loc))) d.key,
         ],
@@ -6699,22 +6703,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final rec = _recovery;
     if (rec == null) return;
     final folder = _key(_normalizePath(st.directory.path));
-    final gens = [
-      for (final e in rec.indexEntries)
-        if (pageIds.contains(e.pageId) &&
-            !_consumedCopies.containsKey(e.gen) &&
-            _keptFor(e.folder, folder) &&
-            (agreed.contains(e.gen) || (!_waitingEntry(rec, e) && !_isHeldAi(e))))
-          e.gen,
-    ];
-    if (gens.isNotEmpty) await _deleteGens(rec, gens, null);
+    bool goes(RecoveryEntry e) =>
+        pageIds.contains(e.pageId) &&
+        !_consumedCopies.containsKey(e.gen) &&
+        _keptFor(e.folder, folder) &&
+        (agreed.contains(_agreedKey(e)) || (!_waitingEntry(rec, e) && !_isHeldAi(e)));
+    final gens = {for (final e in rec.indexEntries) if (goes(e)) e.gen};
+    if (gens.isNotEmpty) await _deleteGens(rec, gens, null, only: goes);
     // One that is still there (it changed, or can't be read or removed now) is
     // kept, and the user is told. Without the lock the generations are deleted
     // once it is back.
     final left = <String, String>{ // by page: its title
       if (_lockProblem() == null)
         for (final e in rec.indexEntries)
-          if (pageIds.contains(e.pageId) && asked.contains(e.gen) && !_consumedCopies.containsKey(e.gen) && !e.isDone)
+          if (pageIds.contains(e.pageId) && asked.contains(_agreedKey(e)) && !_consumedCopies.containsKey(e.gen) && !e.isDone)
             e.pageId: e.page.meta.title,
     };
     final damaged = [
@@ -9755,7 +9757,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final key = _key(path);
     if (reservations != null) {
       // Checked again inside the publish's coordination, right before the
-      // binder file is published.
+      // binder file is published, or before one that arrived is accepted.
       _publishGuards[key] = () {
         if (!_reservationsHold(reservations)) throw const _ReservationStale();
       };
@@ -9763,7 +9765,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       return _showNewBinder(await addBinder(path));
     } on _ReservationStale {
-      // Nothing was published: the folder made for it goes again, if empty.
+      // Nothing was published: the folder made for it goes again, if empty (a
+      // binder file that arrived in it stays).
       try {
         final dir = Directory(path);
         if (await dir.exists() && await dir.list().isEmpty) await removeFolderCoordinated(dir);
@@ -9784,8 +9787,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   static const _keptEditsRefusal = NotebookException("Kept edits can't be checked right now. Try again.");
 
-  // Checks, by folder key, run right before a new binder's file is published
-  // (see createBinder).
+  // Checks, by folder key, run right before a new binder's file is published, or
+  // before one that arrived there is listed (see createBinder).
   final Map<String, void Function()> _publishGuards = {};
 
   // What the recovery files reserve for New binder (mobile). Refused while the
@@ -10081,6 +10084,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return none();
       }
       await _binderSeam('opened', path);
+      // New binder's folder with a binder file this device did not publish (it
+      // arrived meanwhile): the check runs here instead, right before the binder
+      // is listed and recovery may write into it (0300). The file stays.
+      try {
+        _publishGuards[key]?.call();
+      } on _ReservationStale {
+        _undoOpen(path);
+        rethrow;
+      }
       _binders[path] = section;
       _stewardCopiesListed(section); // rule 2: a counting copy is merged
       _recordBinderId(path, section.binder);
@@ -11837,6 +11849,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           );
           if (await binders.create(fresh, beforeOsCall: _publishGuards[_key(path)]) == BinderCreated.created) {
             made = true;
+            _publishGuards.remove(_key(path)); // asked right before the publish
             once = (read: BinderFound(fresh), text: fresh.write());
             _emitPublished(binders.file.path, null, () => fresh.write());
           } else {
@@ -14208,7 +14221,29 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // `noted` header (type, version, rev, data with the settings, the stamps) as
   // canonical JSON, so a change with an equal rev and different content differs
   // (0199) and the spacing of a file never does. Geometry is not part of it.
-  static String _boxWritten(BoxRecord b) => _canonJson(jsonDecode(b.noted.toRaw().text));
+  // It parses the box's data: only for a box this build may read (invariant 2).
+  static String _boxWritten(BoxRecord b) {
+    boxParsedForTest?.call(b);
+    return _canonJson(jsonDecode(b.noted.toRaw().text));
+  }
+
+  // Whether [shown], on page [p] as the screen holds it, is the AI box written
+  // as [written] ([_boxWritten]). A record this build may not read here (its type
+  // off or disallowed, a newer data version, sealed, or holding a recorded version
+  // that blocks a write) is not it, and is never parsed (invariant 2).
+  bool _shownIsWritten(NotedPage p, CanvasNode? shown, String? written) {
+    if (shown is! BoxRecord || shown.typeId != aiBoxTypeId || sealRefusal(shown) != null || blocksAiWrite(shown)) return false;
+    final codec = modules.codecs.codecFor(aiBoxTypeId);
+    if (codec == null || shown.dataVersion > codec.dataVersion) return false;
+    if (disallowedBoxTypesFor(p.id).contains(aiBoxTypeId) ||
+        !effectiveBoxTypeAllowed(aiBoxTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed) {
+      return false;
+    }
+    return _boxWritten(shown) == written;
+  }
+  /// A test seam: told each box whose data [_boxWritten] parses.
+  @visibleForTesting
+  static void Function(BoxRecord box)? boxParsedForTest;
 
   // The text shown when a Writer code is being issued for a box and something
   // else would change it or use it.
@@ -14315,7 +14350,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final c = _current;
       if (c != null && c.page.id == pageId) {
         final shown = c.page.node(ask.box);
-        if (c.editingId == ask.box || shown is! BoxRecord || _boxWritten(shown) != _boxWritten(live.box)) {
+        if (c.editingId == ask.box || !_shownIsWritten(c.page, shown, _boxWritten(live.box))) {
           why = AiLinkError(AiLinkCode.busy, _issuingBusyText);
           return null;
         }
@@ -14361,7 +14396,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final c = _current;
       if (c != null && c.page.id == pageId) {
         final shown = c.page.node(ask.box);
-        if (c.editingId == ask.box || shown is! BoxRecord || _boxWritten(shown) != plan.fileBox) return AiLinkCode.busy;
+        if (c.editingId == ask.box || !_shownIsWritten(c.page, shown, plan.fileBox)) return AiLinkCode.busy;
       }
       return null;
     }
@@ -17431,7 +17466,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           // A save of a page a delete holds (the close save that timed out and
           // detached, B10) writes only the file it was queued against: the delete
           // drops the store's path, and by id the write would land in another file.
-          final w = await _writeIfUnchangedFull(loc, toSave, known, wantIdentity: wantIdentity, onlyAtPath: _deleteHolds(page.id) ? path : null);
+          final w = await _writeIfUnchangedFull(loc, toSave, known, wantIdentity: wantIdentity, onlyAtPath: _deleteHolds(page.id) ? path : null, marked: _isMarked(snapshotBase.text));
           landed = w.landed;
           identity = w.identity;
         } on FolderUnavailableException {
@@ -18182,12 +18217,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // or gone: a kept one (refused, a throw, no lock) waits for the next landed
   // save. With no lock the generations are therefore not marked landed, so a
   // page reopened before the lock returns opens as a preview and replays them.
-  Future<void> _deleteGens(RecoveryStore rec, Iterable<String> gens, SaveSession? session, {bool Function()? pageHolds}) async {
+  // [only]: of two entries with one generation, those that go.
+  Future<void> _deleteGens(RecoveryStore rec, Iterable<String> gens, SaveSession? session, {bool Function()? pageHolds, bool Function(RecoveryEntry e)? only}) async {
     final justified = pageHolds != null;
     final entries = [
       for (final g in gens)
         for (final e in rec.indexEntries)
-          if (e.gen == g) e,
+          if (e.gen == g && (only?.call(e) ?? true)) e,
     ];
     // Page-justified: a generation with no entry is already gone.
     if (justified) {
@@ -20923,6 +20959,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [authorize] (an AI write's rules) is asked inside the lock job after the
   // write check, and again synchronously right before the replace: non-null
   // writes nothing ([_WriteOutcome.denied]).
+  //
+  // [marked]: the page's last file started with a byte order mark (0306). With no
+  // [expectedText] the page is written again with it, still only where no file is.
   Future<_WriteOutcome> _writeIfUnchangedFull(
     String loc,
     NotedPage page,
@@ -20936,11 +20975,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     void Function(bool allowed)? onLastCheck,
     bool Function()? stillRedundant,
     void Function(FileStamp?)? onPublishedStamp,
+    bool marked = false,
   }) async {
     assert(atPath == null || expectedText != null, 'a write at a path is over the text read there');
+    assert(!marked || expectedText != null || holdFor == null && authorize == null, 'a refusal is not told apart there');
     _assertWritable(loc);
     final st = _storeOf(loc);
-    final published = wantIdentity || _feedLive ? identityOfForTest(utf8.encode(pageFileText(page, expectedText))) : null;
+    final again = marked && expectedText == null;
+    String text() => pageFileText(page, again ? '\uFEFF' : expectedText);
+    final published = wantIdentity || _feedLive ? identityOfForTest(utf8.encode(text())) : null;
     var pathMoved = false;
     var held = false;
     AiLinkCode? denied;
@@ -20995,6 +21038,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await ticket.enter();
       final r = atPath != null
           ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest, expect: check)
+          : again
+          ? ReplaceResult(await st.saveNewText(page, text(), onPublishStamp: (s) => pubStamp = s, expect: check) ? ReplaceOutcome.replaced : ReplaceOutcome.changed)
           : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest, expect: check);
       // The publication may have landed (discovery R-3..R-6), but nothing read
       // later can confirm it (verification R-3): it stays unconfirmed, with no
@@ -21004,7 +21049,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         publishedAt = path;
         // A listener that subscribed after the check above: hashed inside the
         // emit's guard, so nothing can throw after the landed write.
-        _emitPublished(path, published, () => pageFileText(page, expectedText));
+        _emitPublished(path, published, text);
       }
       return r;
     }).whenComplete(ticket.done);
@@ -21043,7 +21088,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (atPath == null) {
       final key = _key(publishedAt ?? st.pathFor(page.id));
       _noteAiBoxes(page);
-      _known[key] = pageFileText(page, expectedText);
+      _known[key] = text();
       _pathId[key] = page.id;
       _recordStamp(key, pubStamp);
       if (page.id != currentId) _setConflict(page.id, hasConflicts(page));
