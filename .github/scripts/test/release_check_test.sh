@@ -45,7 +45,7 @@ reset() {
   echo '{"status":"ahead"}' > "$work/api/compare"
   echo '[]' > "$work/api/releases"
   echo '[]' > "$work/api/refs"
-  echo '{"workflow_runs":[{"id":7,"event":"push","status":"completed","conclusion":"success"}]}' > "$work/api/runs"
+  echo '{"workflow_runs":[{"id":7,"event":"push","head_branch":"main","status":"completed","conclusion":"success"}]}' > "$work/api/runs"
   echo '{"jobs":[]}' > "$work/api/jobs"
 }
 failed=0
@@ -66,7 +66,7 @@ expect() {
 }
 run() { echo "{\"workflow_runs\":[$1]}" > "$work/api/runs"; }
 jobs() { echo "{\"jobs\":[$1]}" > "$work/api/jobs"; }
-red='{"id":7,"event":"push","status":"completed","conclusion":"failure"}'
+red='{"id":7,"event":"push","head_branch":"main","status":"completed","conclusion":"failure"}'
 arm='{"name":"macOS release build","conclusion":"cancelled"}'
 intel='{"name":"macOS release build (Intel fallback)","conclusion":"success"}'
 
@@ -86,15 +86,23 @@ expect 'another build number' 0 'tag='
 reset; echo '[{"ref":"refs/tags/v0.1.0-build1"}]' > "$work/api/refs"
 expect 'tag exists' 1 'tag v0.1.0-build1 exists'
 reset; rm "$work/api/releases"
-expect 'releases cannot be read' 1 ''
+out=$(env PATH="$work/bin:$PATH" API="$work/api" REPO=o/r COMMIT="$sha" DRY_RUN=false bash "$script" 2> /dev/null)
+if [ $? -eq 0 ] || [ -n "$out" ]; then echo "FAIL releases cannot be read: '$out'"; failed=1; else echo 'ok   releases cannot be read'; fi
+reset
+expect 'DRY_RUN neither true nor false' 1 'must be true or false' DRY_RUN=no
+run '{"id":7,"event":"workflow_dispatch","head_branch":"main","status":"completed","conclusion":"success"}'
+expect 'a manual run of CI' 0 'tag='
+run '{"id":7,"event":"push","head_branch":"run/x","status":"completed","conclusion":"success"}'
+expect 'green on another branch only' 1 'has not run'
+expect 'green on another branch only, dry run' 0 'tag=' DRY_RUN=true
 reset; run ''
 expect 'no CI run' 1 'has not run'
 expect 'no CI run, dry run' 1 'has not run' DRY_RUN=true
-run '{"id":7,"event":"pull_request","status":"completed","conclusion":"success"}'
+run '{"id":7,"event":"pull_request","head_branch":"main","status":"completed","conclusion":"success"}'
 expect 'only a pull request run' 1 'has not run'
-run '{"id":7,"event":"push","status":"in_progress","conclusion":null}'
+run '{"id":7,"event":"push","head_branch":"main","status":"in_progress","conclusion":null}'
 expect 'CI still running' 1 'still in_progress'
-run '{"id":7,"event":"push","status":"completed","conclusion":"success"},{"id":9,"event":"push","status":"completed","conclusion":"failure"}'
+run '{"id":7,"event":"push","head_branch":"main","status":"completed","conclusion":"success"},{"id":9,"event":"push","head_branch":"main","status":"completed","conclusion":"failure"}'
 jobs '{"name":"Windows release build","conclusion":"failure"}'
 expect 'the newest run counts' 1 'run 9'
 run "$red"; jobs "$arm,$intel"
@@ -109,6 +117,9 @@ jobs "$intel"
 expect 'red with no job to blame' 1 'ended'
 reset; printf 'version: 0.1.0\n' > app/pubspec.yaml
 expect 'no build number' 1 'not like 0.1.0+1'
+printf 'version: 0.1.0+1\n' > app/pubspec.yaml
+echo 'env:' > .github/workflows/ci.yml
+expect 'no Flutter version in ci.yml' 1 'No FLUTTER_VERSION'
 
 [ "$failed" -eq 0 ] && echo 'All passed.'
 exit "$failed"

@@ -42,19 +42,33 @@ jobs:
       tag: ${{ steps.check.outputs.tag }}
       flutter: ${{ steps.check.outputs.flutter }}
     steps:
+      - name: A real release is started from main
+        if: ${{ !inputs.dry_run && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error title=Not released::Start the workflow from main, or as a dry run."
+          exit 1
+
+      # The commit is judged by this workflow's own version of the check, never
+      # by the copy in the commit itself.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tools
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.COMMIT }}
+          path: commit
 
       - name: Test the check itself
-        run: bash .github/scripts/test/release_check_test.sh
+        run: bash tools/.github/scripts/test/release_check_test.sh
 
       - name: Version, main and CI
         id: check
+        working-directory: commit
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: bash .github/scripts/release_check.sh >> "$GITHUB_OUTPUT"
+        run: bash ../tools/.github/scripts/release_check.sh >> "$GITHUB_OUTPUT"
 
   # Built and tested by the installer's own workflow, so what ships is what was
   # installed, upgraded and removed there.
@@ -185,7 +199,7 @@ jobs:
     name: Draft pre-release
     needs: [check, collect]
     # The only job that can write, and never in a dry run.
-    if: ${{ !inputs.dry_run && github.event_name == 'workflow_dispatch' }}
+    if: ${{ !inputs.dry_run && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

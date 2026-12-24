@@ -51,9 +51,12 @@ if [ "$DRY_RUN" = false ]; then
 fi
 
 # The newest CI run of exactly this commit, from a push or a manual run (a pull
-# request's run tests a merge, not the commit).
+# request's run tests a merge, not the commit). For a release only main's own
+# run counts: another branch's run leaves jobs out.
+on_main=''
+if [ "$DRY_RUN" = false ]; then on_main=' and .head_branch == "main"'; fi
 run=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$COMMIT&per_page=100" \
-  --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")] | sort_by(.id) | last // empty | [.id, .status, (.conclusion // "none")] | @tsv')
+  --jq '[.workflow_runs[] | select((.event == "push" or .event == "workflow_dispatch")'"$on_main"')] | sort_by(.id) | last // empty | [.id, .status, (.conclusion // "none")] | @tsv')
 [ -n "$run" ] || refuse "CI has not run on $COMMIT."
 IFS=$'\t' read -r id state conclusion <<< "$run"
 [ "$state" = completed ] || refuse "CI run $id on $COMMIT is still $state."

@@ -61,5 +61,6 @@ Your notes stay on your computer. To delete them too, first check that you don't
 
 - `%APPDATA%\Noted`: your pages, binders, settings, and edits kept for recovery
 - `%LOCALAPPDATA%\Noted`: small working files
+- `%APPDATA%\org.noted`: only there if you signed in to an account or used encrypted boxes
 
 Pages and binders you put in a folder of your own are still in that folder.
