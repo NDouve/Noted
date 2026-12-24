@@ -33,7 +33,58 @@ List<_Place> _square(double x, double y, double half) => [
   (x - half, y - half), (x + half, y - half), (x + half, y + half), (x - half, y + half), (x - half, y - half), //
 ];
 
+/// The groups of rings of corners, or null when they aren't worked out.
+List<int>? groupsOf(List<List<(double, double)>> rings, [MapReadMeter? meter]) {
+  final coordinates = Float64List.fromList([
+    for (final ring in rings)
+      for (final (x, y) in ring) ...[x, y],
+  ]);
+  final starts = Int32List(rings.length + 1);
+  for (var i = 0; i < rings.length; i++) {
+    starts[i + 1] = starts[i] + rings[i].length;
+  }
+  final groups = Int32List(rings.length);
+  return ringGroups(coordinates, starts, 0, rings.length, groups, meter ?? MapReadMeter()) ? groups : null;
+}
+
+List<(double, double)> rectangle(double west, double south, double east, double north) => [
+  (west, south),
+  (east, south),
+  (east, north),
+  (west, north),
+  (west, south),
+];
+
 void main() {
+  group('which rings are filled together', () {
+    test('200,000 rings apart from each other cost next to nothing', () {
+      final meter = MapReadMeter();
+      final groups = groupsOf([
+        for (var row = 0; row < 400; row++)
+          for (var column = 0; column < 500; column++)
+            rectangle(column * 0.001, row * 0.001, (column + 1) * 0.001, (row + 1) * 0.001),
+      ], meter);
+      expect(groups, List.generate(200000, (i) => i));
+      expect(meter.steps, lessThan(200000 * 12));
+    });
+
+    test('holes on both sides of the 180 degree meridian are their outline\'s', () {
+      expect(
+        groupsOf([rectangle(170, -10, -170, 10), rectangle(175, -5, 179, 5), rectangle(-179, -5, -175, 5)]),
+        [0, 0, 0],
+      );
+    });
+
+    test('a ring round the earth holds what is past its latitudes', () {
+      final round = [(0.0, 80.0), (90.0, 80.0), (180.0, 80.0), (-90.0, 80.0), (0.0, 80.0)];
+      expect(groupsOf([round, rectangle(10, 84, 20, 86)]), [0, 0]);
+    });
+
+    test('a single ring is in nothing and costs nothing', () {
+      expect(groupsOf([rectangle(0, 0, 1, 1)], MapReadMeter()..steps = 1 << 40), [0]);
+    });
+  });
+
   final reference = readReference('geodesic.json');
 
   test('lengths agree with GeographicLib', () {
