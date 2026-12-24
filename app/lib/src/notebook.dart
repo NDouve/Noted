@@ -18111,7 +18111,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           topOfChain: top,
           forRecovery: true,
         ).page;
-        final why = verifyConflictCopyMerge(readPage(writePage(merged)), np, e.page, topOfChain: top, forRecovery: true);
+        final why = _copyMergeProblem(merged, writePage(merged), np, e.page, topOfChain: top, forRecovery: true);
         if (why != null) {
           return KeepOutcome(
             KeepKind.refused,
@@ -19668,7 +19668,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final dropped = theirs == null
           ? null
           : noBase
-          ? verifyConflictCopyMerge(readPage(out), theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
+          ? _copyMergeProblem(merged, out, theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
           : mergeLosesRecord(base: base, mine: mine, theirs: theirs, merged: merged);
       if (dropped != null) throw _ReplayFailure(_notAllKept(label), detail: dropped);
       // The target part again, on the merged page; allowed here, a refusal
@@ -19903,7 +19903,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // Nothing is written: the entry stays and is merged again.
         _landedText.remove(e.gen);
         await _clearMark(rec, e.gen);
-        throw _ReplayFailure(_notAllKept(label), detail: "a recorded version this build can't read was lost");
+        throw _ReplayFailure(_notAllKept(label), detail: pageReadProblem(r.page) ?? "a recorded version this build can't read was lost");
       }
       if (identical(r.page, now)) {
         await _applyClosed(now, loc, key, path);
@@ -23404,7 +23404,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _pending[_key(copyPath)] = PendingReconcile(
       kind: PendingKind.permanent,
       cause: PendingCause.dropsData,
-      reason: 'merging its original would drop $why',
+      reason: 'merging its original was refused ($why)',
       ownedCopy: copyPath,
       triggers: const {RetryOn.copyChanged, RetryOn.originalChanged},
       originalPath: originalPath,
@@ -23436,6 +23436,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     copyHash: copyHash,
     waitsForOriginalDownload: true,
   );
+
+  // Why the conflict-copy merge [merged] of [original] and [copy], written as
+  // [out], may not be published, or null. A page the reader would refuse is a
+  // reason like any other, never an exception a caller takes for a passing one.
+  static String? _copyMergeProblem(
+    NotedPage merged,
+    String out,
+    NotedPage original,
+    NotedPage copy, {
+    required bool topOfChain,
+    bool forRecovery = false,
+  }) =>
+      pageReadProblem(merged) ??
+      verifyConflictCopyMerge(readPage(out), original, copy, topOfChain: topOfChain, forRecovery: forRecovery);
 
   // [consumed] is the text of the copy that [copy] was read from. Once the
   // merge is verified, the copy is kept in recovery (_keepConsumedCopy) and only
@@ -23472,7 +23486,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       );
       // A merge that drops a node of the page or the copy is refused before it
       // is applied to the screen or saved: that failure is permanent.
-      final dropped = verifyConflictCopyMerge(readPage(writePage(merged)), original, copy, topOfChain: top);
+      final dropped = _copyMergeProblem(merged, writePage(merged), original, copy, topOfChain: top);
       if (dropped != null) return (failure: dropped, passing: false);
       if (writePage(merged) != writePage(original)) _applyOutside(c, merged.meta, () => c.applyExternal(merged));
       await flush();
@@ -23539,7 +23553,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // A merge that drops a node of the original or the copy is refused before
       // anything is written: the original is never replaced by a page that lost
       // something (a failure here is not a passing one).
-      final dropped = verifyConflictCopyMerge(readPage(out), original, copy, topOfChain: top);
+      final dropped = _copyMergeProblem(merged, out, original, copy, topOfChain: top);
       if (dropped != null) return (open: false, failure: dropped);
       // Replace the original only if it still holds exactly what the merge
       // read, checked at the moment of replacing (0128); if not, merge again.
@@ -23855,9 +23869,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         ).page,
       );
       final out = pageFileText(merged, originalText);
-      final dropped = verifyConflictCopyMerge(readPage(out), snapshot, original, topOfChain: top);
+      final dropped = _copyMergeProblem(merged, out, snapshot, original, topOfChain: top);
       if (dropped != null) {
-        debugPrint('Merging $originalPath into the open page would drop $dropped: not merged');
+        debugPrint('Merging $originalPath into the open page was refused ($dropped): not merged');
         _ownCopyRefused[copyKey] = (ofCopy: copyText.hashCode, ofOriginal: originalText.hashCode);
         _recordOwnCopyRefusal(copyPath, originalPath, dropped, copyText.hashCode);
         return false;
