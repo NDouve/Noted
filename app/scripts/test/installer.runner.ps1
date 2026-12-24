@@ -148,7 +148,8 @@ function Test-Link([string]$Path) {
   try { [bool]([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) } catch { $false }
 }
 
-# relative path -> SHA-256 of every file under a folder. A link is recorded as
+# relative path -> SHA-256 of every file under a folder (a file held open: its
+# length and time). A link is recorded as
 # 'link' and not entered; an empty hashtable for a folder that isn't there.
 function Get-Tree([string]$Folder) {
   $tree = @{}
@@ -164,7 +165,11 @@ function Get-Tree([string]$Folder) {
       if ($rel) { $name = "$rel\$name" }
       if (Test-Link $path) { $tree[$name] = 'link'; continue }
       if ([IO.Directory]::Exists($path)) { $todo.Push($name); continue }
-      $tree[$name] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+      try { $tree[$name] = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash } catch {
+        # Held open, as a running uninstall holds its own list.
+        $file = Get-Item -LiteralPath $path -Force
+        $tree[$name] = "held, $($file.Length) bytes, $($file.LastWriteTimeUtc.Ticks)"
+      }
     }
   }
   $tree
@@ -773,11 +778,12 @@ Row '13b uninstall is refused while a setup runs' {
 
 Row '13c setup is refused while an uninstall runs' {
   Install $Newer
-  $state = Get-State
   $hook = New-HookFolder
   $point = 'pause-uninstall'
   $run = Start-Uninstall "/HOOK=$point /HOOKDIR=`"$hook`""
   Assert (Wait-Until { Test-Path -LiteralPath (Join-Path $hook 'paused') } 120) 'the uninstall has begun'
+  # From here on, so that the list it holds open reads the same both times.
+  $state = Get-State
   Assert-Refused (Invoke-Setup $Newer) 'Noted is already being installed or removed. Wait until that ends and run this again. Nothing was changed.'
   Assert-State $state
   Assert-NothingBeside
