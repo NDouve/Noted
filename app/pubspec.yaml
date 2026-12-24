@@ -86,3 +86,5 @@ flutter:
           weight: 700
   assets:
     - assets/fonts/Inter/OFL.txt
+    # The sample binder; made by test/support/getting_started_sample.dart.
+    - assets/samples/getting-started.zip
