@@ -94,12 +94,12 @@ void main() {
     final both = hitTestMap([points, areas], camera, 400, 300, meter: meter);
     expect(both.map((h) => h.layer).toSet(), {'points'});
     expect(both.first.feature, 199999);
-    // Each point is measured once and compared once with the last kept.
-    expect(meter.steps, lessThan(200000 * 2 + mapMostHits * 8));
+    // Fifty areas, then fifty points that push them out.
+    expect(meter.steps, lessThan(mapMostHits * 16));
     // With the points on top, no area under them is even measured.
     meter.steps = 0;
     hitTestMap([areas, points], camera, 400, 300, meter: meter);
-    expect(meter.steps, lessThan(200000 * 2 + mapMostHits * 8));
+    expect(meter.steps, lessThan(mapMostHits * 8));
   });
 
   test('a nearer feature met last still comes first, and pushes the farthest out', () {
