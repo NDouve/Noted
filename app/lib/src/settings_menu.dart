@@ -18,9 +18,10 @@ import 'package:noted_canvas/noted_canvas.dart'
 import 'about_dialog.dart';
 import 'app_commands.dart';
 import 'app_settings.dart';
+import 'device_storage.dart' show isMobilePlatform;
 import 'microsoft_account.dart';
 import 'notebook.dart';
-import 'webdav_sync.dart' show WebDavScope;
+import 'problem_report_dialog.dart';
 
 /// The gear at the bottom of the sidebar: a menu to choose the theme, the
 /// toolbar and the default folders for new pages and binders.
@@ -29,6 +30,7 @@ class SettingsMenu extends StatelessWidget {
 
   static const String _aboutId = 'about-noted';
   static const String _accountsId = 'accounts';
+  static const String _reportId = 'report-problem';
 
   final AppSettings settings;
 
@@ -54,6 +56,12 @@ class SettingsMenu extends StatelessWidget {
           onSelected: (id) {
             if (id == _aboutId) {
               unawaited(showAboutNoted(context));
+              return;
+            }
+            if (id == _reportId && nb != null) {
+              unawaited(
+                showProblemReport(context, notebook: nb, settings: settings, microsoftSignIn: microsoft != null),
+              );
               return;
             }
             if (id == _accountsId && microsoft != null) {
@@ -130,7 +138,7 @@ class SettingsMenu extends StatelessWidget {
                   icon: Icons.folder_open_rounded,
                 ),
               ],
-              if (microsoft != null || WebDavScope.maybeOf(context) != null) const NotedMenuDivider(),
+              const NotedMenuDivider(),
               if (microsoft != null)
                 const NotedMenuItem<String>(
                   key: ValueKey('settings-accounts'),
@@ -138,13 +146,20 @@ class SettingsMenu extends StatelessWidget {
                   label: 'Accounts',
                   icon: Icons.account_circle_outlined,
                 ),
-              if (microsoft != null || WebDavScope.maybeOf(context) != null)
+              // A desktop window has these in its Help menu too.
+              if (isMobilePlatform && nb != null)
                 const NotedMenuItem<String>(
-                  key: ValueKey('settings-about'),
-                  value: _aboutId,
-                  label: 'About Noted',
-                  icon: Icons.info_outline_rounded,
+                  key: ValueKey('settings-report-problem'),
+                  value: _reportId,
+                  label: 'Report a problem…',
+                  icon: Icons.bug_report_outlined,
                 ),
+              const NotedMenuItem<String>(
+                key: ValueKey('settings-about'),
+                value: _aboutId,
+                label: 'About Noted',
+                icon: Icons.info_outline_rounded,
+              ),
             ];
           },
         ),
