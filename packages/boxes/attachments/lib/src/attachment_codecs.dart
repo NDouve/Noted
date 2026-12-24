@@ -115,11 +115,9 @@ final class ImageCodec extends BoxCodec<ImageData?> {
     ImageData? mine,
     ImageData? theirs,
   ) {
-    if (mine == null || theirs == null) {
-      return mine == null && theirs == null
-          ? const Merged(null)
-          : const Conflicted();
-    }
+    // A side that can't be read may still hold a recoverable file, also when
+    // both can't: writing a merged null would lose it.
+    if (mine == null || theirs == null) return const Conflicted();
     // Both sides changed the box, so unless they ended up identical the user
     // chooses: merging the picture of one side with the alt text of the
     // other would pair a text with the wrong picture (search and AI read
@@ -203,11 +201,8 @@ final class FileCodec extends BoxCodec<FileData?> {
     FileData? mine,
     FileData? theirs,
   ) {
-    if (mine == null || theirs == null) {
-      return mine == null && theirs == null
-          ? const Merged(null)
-          : const Conflicted();
-    }
+    // An unreadable side is never merged away (see [ImageCodec.merge]).
+    if (mine == null || theirs == null) return const Conflicted();
     // Both sides changed it: only identical results merge.
     final same =
         mine.ref == theirs.ref &&
