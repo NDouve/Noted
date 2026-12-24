@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_sheet/noted_box_sheet.dart';
 import 'package:noted_box_sheet/src/ui/sheet_painter.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 
 import 'model_test_support.dart';
 import 'sheet_ui_support.dart';
@@ -387,6 +388,43 @@ void main() {
       expect((w.c.focusViewId, focused()), (w.id, 'PageCanvas'));
       await w.key(LogicalKeyboardKey.f11);
       expect((w.c.focusViewId, focused()), (null, 'PageCanvas'));
+    });
+
+    testWidgets('typing in the find bar goes on there', (t) async {
+      final w = await onCanvas(t, numbers(3, 3));
+      w.canvas.currentState!.openFind();
+      await t.pump();
+      await t.pump();
+      final field = find.byKey(const ValueKey('find-field'));
+      final focus = t.state<EditableTextState>(find.descendant(of: field, matching: find.byType(EditableText))).widget.focusNode;
+      await t.enterText(field, 'ha');
+      expect(focus.hasPrimaryFocus, isTrue);
+      await w.key(LogicalKeyboardKey.f11);
+      expect(w.c.focusViewId, w.id);
+      expect(focus.hasPrimaryFocus, isTrue);
+      await w.key(LogicalKeyboardKey.keyL, character: 'l');
+      expect(w.state.draft, isNull);
+      await t.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('a field that Focus view hides gives the grid the keyboard', (t) async {
+      final w = SheetWorld(t, numbers(3, 3));
+      await t.pumpWidget(
+        MaterialApp(
+          theme: notedThemeData(Brightness.light, touch: false),
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: w.c,
+              builder: (_, _) => PageCanvas(key: w.canvas, controller: w.c, header: const TextField(key: outsideKey)),
+            ),
+          ),
+        ),
+      );
+      w.c.select(w.id);
+      await t.tap(find.byKey(outsideKey));
+      await t.pump();
+      await w.key(LogicalKeyboardKey.f11);
+      expect((w.c.focusViewId, focused()), (w.id, 'Sheet grid'));
     });
   });
 }

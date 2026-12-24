@@ -329,10 +329,20 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     _update();
   }
 
-  // Focus view gives the grid the keyboard, unless something in the box has it
-  // (an open cell editor), and the canvas gets it back after.
+  // A text field has the keyboard. One that Focus view hides (the page title)
+  // can't keep it.
+  static bool get _fieldHasFocus {
+    final focus = FocusManager.instance.primaryFocus, at = focus?.context;
+    return focus != null &&
+        focus.canRequestFocus &&
+        (at?.widget is EditableText || at?.findAncestorWidgetOfExactType<EditableText>() != null);
+  }
+
+  // Focus view gives the grid the keyboard, unless something in the box (an open
+  // cell editor) or a text field beside it has it, and the canvas gets it back
+  // after.
   void _focusViewChanged({required bool entered, required bool left}) {
-    if (entered && _canEdit && !_root.hasFocus) {
+    if (entered && _canEdit && !_root.hasFocus && !_fieldHasFocus) {
       _tookFocus = true;
       _grid.requestFocus();
     } else if (left && _tookFocus) {
