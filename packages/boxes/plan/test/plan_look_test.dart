@@ -321,6 +321,49 @@ void main() {
     }
   });
 
+  testWidgets('Shift+Tab goes back through the whole panel and out of it', (t) async {
+    final file = pngOf(40, 30);
+    store.folder[fileNameOf(file)] = file;
+    for (final width in [1200.0, 360.0]) {
+      final data = planOf(more: {'image': tracingOf(file, more: {'locked': true})});
+      final w = await open(t, data, window: Size(width, 700), details: true);
+      w.plan
+        ..showsDetails = true
+        ..showDetailsTab(PlanDetailsTab.plan);
+      await t.pumpAndSettle();
+      bool isInPanel() =>
+          FocusManager.instance.primaryFocus!.context!.findAncestorWidgetOfExactType<PlanDetailsPanel>() != null;
+      Future<FocusNode> tab({bool isBack = false}) async {
+        if (isBack) await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        if (isBack) await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await t.pumpAndSettle();
+        return FocusManager.instance.primaryFocus!;
+      }
+
+      Focus.of(t.element(find.text('Selection'))).requestFocus();
+      await t.pumpAndSettle();
+      final forward = [FocusManager.instance.primaryFocus!];
+      while (forward.length < 21) {
+        forward.add(await tab());
+      }
+      expect(isInPanel(), isTrue);
+      final back = [forward.last];
+      while (back.length < 40) {
+        final node = await tab(isBack: true);
+        if (!isInPanel()) break;
+        back.add(node);
+      }
+      expect(back, forward.reversed, reason: ' wide');
+      expect(isInPanel(), isFalse, reason: ' wide');
+      final out = FocusManager.instance.primaryFocus!;
+      expect(out.debugLabel, isNot('PageCanvas'));
+      expect(await tab(), same(forward.first), reason: 'and in again,  wide');
+      expect((w.record != null, w.c.canUndo, encoded(w.saved)), (true, false, encoded(data)));
+      await t.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('no label of the panel breaks inside a word', (t) async {
     final file = pngOf(40, 30);
     store.folder[fileNameOf(file)] = file;
