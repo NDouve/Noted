@@ -19,19 +19,9 @@ jobs:
           path: x
       - run: |
           cd x
-          find . -type f -printf 'FILE %s %P\n'
-          (cd files && sha256sum -c SHA256SUMS.txt)
-          echo '--- notes'; cat notes.md
           mkdir w m a
           unzip -q files/Noted-windows-x64-*.zip -d w
           unzip -q files/Noted-macos-*.zip -d m
           unzip -q files/*.apk -d a
-          for d in w m a; do
-            echo "--- $d: files that hold the commit"; grep -rlaF 029cd01e "$d" || echo none
-            echo "$d sample: $(find "$d" -name getting-started.zip | head -1)"
-          done
-          find w -maxdepth 2 | sort | head -40
-          plutil() { python3 -c 'import plistlib,sys;p=plistlib.load(open(sys.argv[1],"rb"));print({k:p.get(k) for k in ("CFBundleShortVersionString","CFBundleVersion","LSMinimumSystemVersion")})' "$1"; }
-          plutil m/Noted.app/Contents/Info.plist
-          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/aapt2" dump badging files/*.apk | grep -E '^(package|minSdk|sdkVersion|targetSdk)'
-          file files/*.exe
+          echo "FILE scan"
+          grep -raoE '029cd01[0-9a-f]*\+?' w m a | sort | uniq -c
