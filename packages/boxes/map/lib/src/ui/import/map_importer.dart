@@ -78,6 +78,8 @@ final class MapImporter {
   }
 
   Future<MapImportEnd> _show(BuildContext context, MapImportTarget target, List<OfferedFile> files) async {
+    // The page can close while files are picked.
+    if (target.current() == null) return _told(target, const MapImportRefused(MapImportText.gone));
     final flow = MapImportFlow(
       target,
       limits: limits ?? mapLimitsFor(defaultTargetPlatform),

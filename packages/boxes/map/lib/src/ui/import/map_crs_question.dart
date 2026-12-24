@@ -79,7 +79,7 @@ class _MapCrsQuestionState extends State<MapCrsQuestion> {
   Future<void> _place() async {
     if (_isPlacing) return;
     _isPlacing = true;
-    while (true) {
+    while (_selected != null) {
       final entry = _selected!, forAll = _forAll;
       final placement = await widget.flow.preview(entry.crs, forAll: forAll);
       if (!mounted) return;
@@ -96,7 +96,14 @@ class _MapCrsQuestionState extends State<MapCrsQuestion> {
   }
 
   void _search(String text) {
-    setState(() => _found = searchMapCrs(text));
+    setState(() {
+      _found = searchMapCrs(text);
+      // Only what is in the list can be continued with.
+      if (_selected != null && !_found.contains(_selected)) {
+        _selected = null;
+        _placement = null;
+      }
+    });
     if (_scroll.hasClients) _scroll.jumpTo(0);
   }
 
@@ -180,6 +187,8 @@ class _MapCrsQuestionState extends State<MapCrsQuestion> {
                 prefixIcon: Icon(Icons.search_rounded),
               ),
               onChanged: _search,
+              // A click elsewhere in the dialog keeps the keyboard here.
+              onTapOutside: (_) {},
               // Keeps the focus: Enter before the check is done does nothing.
               onEditingComplete: _continue,
             ),

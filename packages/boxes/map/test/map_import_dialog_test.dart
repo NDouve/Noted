@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -285,13 +286,60 @@ void main() {
       expect(find.textContaining('from the .prj file'), findsOneWidget);
     });
 
-    testWidgets('a refused .prj says why, and there is no list to guess from', (t) async {
+    testWidgets('a refused .prj says why, and the question stays', (t) async {
       final w = ImportWorld(t, pickFiles: () async => [text('x.prj', nad27Prj).file]);
       await w.pump();
       await w.drop(lost());
       await w.tap(w.button(MapImportText.usePrj));
       expect(find.textContaining('NAD27'), findsOneWidget);
-      expect(w.search, findsNothing);
+      expect(find.text(MapImportText.questionTitle), findsOneWidget);
+      expect(hasFocus(t, w.search), isTrue);
+    });
+
+    testWidgets('a selected system the search takes away is no longer chosen', (t) async {
+      final w = ImportWorld(t);
+      await w.pump();
+      await w.drop(lost());
+      await t.enterText(w.search, '2272');
+      await w.settle();
+      await w.tap(w.system('EPSG:2272'));
+      await t.enterText(w.search, 'epsg 2272');
+      await w.settle();
+      expect(w.isEnabled(MapImportText.next), isTrue, reason: 'it is still in the list');
+
+      await t.enterText(w.search, '4326');
+      await w.settle();
+      expect(w.isEnabled(MapImportText.next), isFalse);
+      await enterInField(w);
+      expect(find.text(MapImportText.questionTitle), findsOneWidget);
+    });
+
+    testWidgets('a system taken away while it is checked is dropped', (t) async {
+      Completer<void>? gate;
+      final w = ImportWorld(
+        t,
+        run: <R>(job) async {
+          await gate?.future;
+          return job();
+        },
+      );
+      await w.pump();
+      await w.drop(lost());
+      await t.enterText(w.search, '2272');
+      await w.settle();
+      gate = Completer<void>();
+      await press(w, LogicalKeyboardKey.arrowDown);
+      await t.enterText(w.search, 'nowhere at all');
+      await w.settle();
+      gate.complete();
+      await w.settle();
+      expect(t.takeException(), isNull);
+      expect(w.isEnabled(MapImportText.next), isFalse);
+      expect(find.textContaining('Longitude'), findsNothing);
+      await t.enterText(w.search, '2272');
+      await w.settle();
+      await w.tap(w.system('EPSG:2272'));
+      expect(w.isEnabled(MapImportText.next), isTrue);
     });
 
     testWidgets('has no .prj button without a picker', (t) async {
@@ -334,6 +382,74 @@ void main() {
       expect(find.text(MapImportText.checking), findsNothing);
       expect(find.text('${mapCrsList[2].name}, ${mapCrsList[2].id}'), findsOneWidget);
     });
+  });
+
+  group('the keyboard after a mouse click', () {
+    final windows = TargetPlatformVariant.only(TargetPlatform.windows);
+    Future<void> click(ImportWorld w, Finder finder) async {
+      await w.t.tap(finder, kind: PointerDeviceKind.mouse);
+      await w.settle();
+    }
+
+    Future<ImportWorld> asked(WidgetTester t) async {
+      final w = ImportWorld(t);
+      await w.pump();
+      await w.drop([
+        ...shapefile('polygons-state-plane', without: {'prj'}, as: 'a'),
+        ...shapefile('polygons-state-plane', without: {'prj'}, as: 'b'),
+      ]);
+      await t.enterText(w.search, '2272');
+      await w.settle();
+      return w;
+    }
+
+    testWidgets('on a system: the arrows and Enter still work', (t) async {
+      final w = await asked(t);
+      await click(w, w.system('EPSG:2272'));
+      expect(hasFocus(t, w.search), isTrue);
+      await press(w, LogicalKeyboardKey.arrowDown);
+      await enterInField(w);
+      expect(find.text(MapImportText.reportTitle), findsOneWidget);
+    }, variant: windows);
+
+    for (final (name, target) in [
+      ('a system', (ImportWorld w) => w.system('EPSG:2272')),
+      ('the check box', (ImportWorld w) => find.byType(Checkbox)),
+      ('the words', (ImportWorld w) => find.text(MapImportText.questionTitle)),
+    ]) {
+      testWidgets('on $name: Escape cancels', (t) async {
+        final w = await asked(t);
+        await click(w, target(w));
+        await press(w, LogicalKeyboardKey.escape);
+        expect(find.byType(Dialog), findsNothing);
+        expect(w.end, isA<MapImportCanceled>());
+      }, variant: windows);
+    }
+
+    testWidgets('Escape cancels wherever the focus went', (t) async {
+      final w = ImportWorld(t);
+      await w.pump();
+      await w.drop([survey()]);
+      FocusManager.instance.primaryFocus!.unfocus();
+      await w.settle();
+      await press(w, LogicalKeyboardKey.escape);
+      expect(find.byType(Dialog), findsNothing);
+    }, variant: windows);
+  });
+
+  testWidgets('the page closes while the picker is open: no dialog, and it is said', (t) async {
+    final open = Completer<List<OfferedFile>>();
+    final w = ImportWorld(t, pickFiles: () => open.future);
+    await w.pump();
+    await w.pick();
+    w.page.c.dispose();
+    open.complete([survey().file]);
+    await w.settle();
+    expect(t.takeException(), isNull);
+    expect(find.byType(Dialog), findsNothing);
+    expect(w.end, isA<MapImportRefused>());
+    expect(w.page.store.notices, [MapImportText.notice(MapImportText.gone)]);
+    expect(w.importer.isImporting, isFalse);
   });
 
   group('large text never cuts anything off', () {

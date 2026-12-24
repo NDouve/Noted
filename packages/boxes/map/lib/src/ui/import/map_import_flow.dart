@@ -226,8 +226,8 @@ final class MapImportFlow {
   }
 
   /// Takes the system of a `.prj` file the user picked, and keeps the file
-  /// with the layers. One that is refused ends the import: it says what the
-  /// coordinates are, and there is nothing left to guess.
+  /// with the layers. One that can't be taken is said at the question, which
+  /// stays.
   Future<MapImportStep> usePrj(OfferedFile file, {required bool forAll}) async {
     if (_end != null) return _end!;
     final asked = [
@@ -241,13 +241,15 @@ final class MapImportFlow {
       return _next(problem: MapFileException.tooManyBytes(name, file.length, MapLimits.prjBytes).message);
     }
     final source = _Source(file, name);
-    final bytes = await _bytes(source);
-    if (bytes == null) return _end!;
+    onReading?.call(shown);
+    final (:bytes, :problem) = await _read(source);
+    if (checkTarget() case final end?) return end;
+    if (bytes == null) return _next(problem: problem);
     final MapCrs crs;
     try {
       crs = readPrj(name, bytes);
     } on MapFileException catch (e) {
-      return _refuse(e.message);
+      return _next(problem: e.message);
     }
     source.hash = contentHash(bytes);
     return _take(asked, crs, MapLayerSystem.prj(crs.name), prj: source);
@@ -265,15 +267,18 @@ final class MapImportFlow {
       return _refuse(message);
     }
 
+    final sources = {for (final layer in _layers) ...layer.parts.values};
+    // Every file is checked before the first one is stored.
+    for (final source in sources) {
+      if (await _unchanged(source) == null) return _end!;
+    }
     final stored = <_Source, AttachmentRef>{};
-    for (final source in {for (final layer in _layers) ...layer.parts.values}) {
+    for (final source in sources) {
       final shown = shownFileName(source.name);
       onStoring?.call(shown);
-      final bytes = await _bytes(source);
+      // Checked again: a file can change at any time.
+      final bytes = await _unchanged(source, isStoring: true);
       if (bytes == null) return _end!;
-      final hash = await _parse(shown, _hashJob(bytes));
-      if (hash == null) return _end!;
-      if (hash != source.hash) return _refuse(MapImportText.changed(shown));
       try {
         stored[source] = await storeIncoming(IncomingFile(source.name, bytes), store);
       } on Object catch (e) {
@@ -299,26 +304,43 @@ final class MapImportFlow {
 
   // The parts of a step
 
-  /// The bytes of [source], or null when the import ended instead.
-  Future<Uint8List?> _bytes(_Source source) async {
+  /// The bytes of [source], or why they can't be had.
+  Future<({Uint8List? bytes, String? problem})> _read(_Source source) async {
     final shown = shownFileName(source.name);
-    if (checkTarget() != null) return null;
-    if (!_isAdding) onReading?.call(shown);
     final Uint8List bytes;
     try {
       bytes = await source.file.read();
     } on Object catch (e) {
       debugPrint('Noted: reading a map file failed: ${e.runtimeType}');
-      _refuse(MapImportText.unreadable(shown));
-      return null;
+      return (bytes: null, problem: MapImportText.unreadable(shown));
     }
-    if (checkTarget() != null) return null;
     // The caps were checked against the length it was offered with.
-    if (bytes.length != source.file.length) {
-      _refuse(MapImportText.changed(shown));
-      return null;
-    }
+    if (bytes.length != source.file.length) return (bytes: null, problem: MapImportText.changed(shown));
+    return (bytes: bytes, problem: null);
+  }
+
+  /// The bytes of [source], or null when the import ended instead. While
+  /// files are stored, [onStoring] says which.
+  Future<Uint8List?> _bytes(_Source source, {bool isStoring = false}) async {
+    if (checkTarget() != null) return null;
+    if (!isStoring) onReading?.call(shownFileName(source.name));
+    final (:bytes, :problem) = await _read(source);
+    if (checkTarget() != null) return null;
+    if (problem != null) _refuse(problem);
     return bytes;
+  }
+
+  /// The bytes of [source] if they are still the ones that were read, or null
+  /// with the import ended.
+  Future<Uint8List?> _unchanged(_Source source, {bool isStoring = false}) async {
+    final bytes = await _bytes(source, isStoring: isStoring);
+    if (bytes == null) return null;
+    final shown = shownFileName(source.name);
+    final hash = await _parse(shown, _hashJob(bytes));
+    if (hash == null) return null;
+    if (hash == source.hash) return bytes;
+    _refuse(MapImportText.changed(shown));
+    return null;
   }
 
   /// Runs [job] off the UI thread; null when the import ended instead.
@@ -382,6 +404,10 @@ final class MapImportFlow {
   /// The next question, or the report.
   MapImportStep _next({String? problem}) {
     if (checkTarget() case final end?) return end;
+    // Before anything is asked about layers the map won't take.
+    if (target.current()!.itemsOf(MapList.layers).length + _layers.length > MapDataLimits.layers) {
+      return _refuse(const MapRefused(MapRefusalReason.tooManyLayers).message);
+    }
     final waiting = _asked(forAll: true);
     if (waiting.isNotEmpty) {
       final first = waiting.first;

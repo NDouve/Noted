@@ -119,26 +119,29 @@ class _MapImportDialogState extends State<MapImportDialog> {
   @override
   Widget build(BuildContext context) => CallbackShortcuts(
     bindings: {const SingleActivator(LogicalKeyboardKey.escape): _cancel},
-    // Each step is built anew: a button must not keep the focus ring of the
-    // one that was in its place.
-    child: KeyedSubtree(
-      key: ValueKey(_step),
-      child: switch (_step) {
-        null => _working(context),
-        final MapImportAsking question => MapCrsQuestion(
-          flow: _flow,
-          question: question,
-          searchFocus: _searchFocus,
-          pickFiles: widget.pickFiles,
-          onChoose: (entry, forAll) => _do(() => _flow.choose(entry, forAll: forAll)),
-          onPrj: (prj, forAll) => _do(() => _flow.usePrj(prj, forAll: forAll)),
-          onCancel: _cancel,
-        ),
-        final MapImportReport report => _report(context, report),
-        MapImportRefused(:final reason) => _refused(context, reason),
-        // These close the dialog.
-        MapImportAdded() || MapImportCanceled() => const SizedBox.shrink(),
-      },
+    // Focus that is dropped stays in the dialog, where Escape still hears it.
+    child: FocusScope(
+      // Each step is built anew: a button must not keep the focus ring of the
+      // one that was in its place.
+      child: KeyedSubtree(
+        key: ValueKey(_step),
+        child: switch (_step) {
+          null => _working(context),
+          final MapImportAsking question => MapCrsQuestion(
+            flow: _flow,
+            question: question,
+            searchFocus: _searchFocus,
+            pickFiles: widget.pickFiles,
+            onChoose: (entry, forAll) => _do(() => _flow.choose(entry, forAll: forAll)),
+            onPrj: (prj, forAll) => _do(() => _flow.usePrj(prj, forAll: forAll)),
+            onCancel: _cancel,
+          ),
+          final MapImportReport report => _report(context, report),
+          MapImportRefused(:final reason) => _refused(context, reason),
+          // These close the dialog.
+          MapImportAdded() || MapImportCanceled() => const SizedBox.shrink(),
+        },
+      ),
     ),
   );
 

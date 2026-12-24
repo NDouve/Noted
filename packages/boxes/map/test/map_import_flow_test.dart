@@ -237,11 +237,30 @@ void main() {
       expect((other.reads, long.reads), (0, 0));
     });
 
-    test('a .prj that is refused says why and ends the import', () async {
-      final flow = flowOf(MapPage());
-      await flow.read(offered(shapefile('polygons-state-plane', without: {'prj'})));
-      expect(await flow.usePrj(text('old.prj', nad27Prj).file, forAll: true), refused(contains('NAD27')));
-    });
+    final prjs = <String, (Given Function(), Matcher)>{
+      'refused': (() => text('old.prj', nad27Prj), contains('NAD27')),
+      'unreadable': (
+        () => Given('old.prj', Uint8List(3), onRead: (_) => throw const FileSystemException('no')),
+        equals('old.prj couldn’t be read.'),
+      ),
+      'changed': (
+        () => Given('old.prj', Uint8List(3), length: 4),
+        equals('old.prj changed while it was being imported.'),
+      ),
+    };
+    for (final MapEntry(key: name, value: (file, reason)) in prjs.entries) {
+      test('a picked .prj that is $name says why and is asked for again', () async {
+        final page = MapPage(), flow = flowOf(page);
+        await flow.read(offered(shapefile('polygons-state-plane', without: {'prj'})));
+        final step = await flow.usePrj(file().file, forAll: true);
+        expect(step, isA<MapImportAsking>().having((asking) => asking.problem, 'problem', reason));
+        expect(flow.end, isNull);
+
+        await flow.choose(pennsylvania, forAll: true);
+        await flow.add();
+        expect(page.saved.layers.single.files.keys, unorderedEquals(['shp', 'shx', 'dbf', 'cpg']), reason: 'no .prj');
+      });
+    }
 
     test('a .prj with the files that is refused doesn\'t ask', () async {
       final files = [
@@ -429,6 +448,17 @@ void main() {
       );
       expect(await flowOf(MapPage(data: mapWith(19))).read([zip.file]), refused('A map holds 20 layers.'));
     });
+
+    test('and before anything is asked about them', () async {
+      final zip = Given(
+        'data.zip',
+        buildZip([
+          for (final name in ['a', 'b'])
+            for (final part in ['shp', 'shx', 'dbf']) ('$name.$part', fixture('polygons-state-plane.$part')),
+        ]),
+      );
+      expect(await flowOf(MapPage(data: mapWith(19))).read([zip.file]), refused('A map holds 20 layers.'));
+    });
   });
 
   group('storing', () {
@@ -446,6 +476,26 @@ void main() {
       final file = Given('survey.kml', fixture('survey.kml'));
       await flow.read([file.file]);
       file.bytes = Uint8List.fromList(file.bytes)..[file.bytes.length - 2] ^= 1;
+      expect(await flow.add(), refused('survey.kml changed while it was being imported.'));
+      expect(page.store.puts, 0);
+    });
+
+    test('every file is checked before the first one is stored', () async {
+      final page = MapPage(), flow = flowOf(page);
+      final first = Given('survey.kml', fixture('survey.kml')), last = Given('other.kml', fixture('survey.kml'));
+      await flow.read([first.file, last.file]);
+      last.bytes = Uint8List.fromList(last.bytes)..[last.bytes.length - 2] ^= 1;
+      expect(await flow.add(), refused('other.kml changed while it was being imported.'));
+      expect(page.store.puts, 0);
+    });
+
+    test('a file that changes after the check is not stored', () async {
+      final page = MapPage(), flow = flowOf(page);
+      final file = Given('survey.kml', fixture('survey.kml'));
+      file.onRead = (read) {
+        if (read == 3) file.bytes = Uint8List.fromList(file.bytes)..[file.bytes.length - 2] ^= 1;
+      };
+      await flow.read([file.file]);
       expect(await flow.add(), refused('survey.kml changed while it was being imported.'));
       expect(page.store.puts, 0);
     });
