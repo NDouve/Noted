@@ -988,6 +988,77 @@ void main() {
       expect(c.focusViewId, 'd');
     });
   });
+
+  group('Delete and Backspace', () {
+    for (final id in ['a', 'd']) {
+      testWidgets(
+        'on the canvas never remove the box shown ($id); after Focus view they do',
+        (t) async {
+          await pump(t);
+          for (final k in [
+            LogicalKeyboardKey.delete,
+            LogicalKeyboardKey.backspace,
+          ]) {
+            await enter(t, id);
+            final page = c.page;
+            key.currentState!.focusCanvas();
+            await t.pump();
+            await t.sendKeyDownEvent(k);
+            await t.sendKeyRepeatEvent(k);
+            await t.sendKeyUpEvent(k);
+            await t.pump();
+            expect(identical(c.page, page), isTrue, reason: k.keyLabel);
+            expect(c.canUndo, isFalse, reason: k.keyLabel);
+            expect(c.focusViewId, id);
+            c.leaveFocusView();
+            await t.pump();
+            await t.sendKeyEvent(k);
+            await t.pump();
+            expect(c.page.node(id), isNull, reason: k.keyLabel);
+            c.undo();
+            await t.pump();
+          }
+        },
+      );
+    }
+
+    testWidgets('on a button beside the box don\'t either', (t) async {
+      final button = FocusNode();
+      addTearDown(button.dispose);
+      await pump(
+        t,
+        notices: [
+          TextButton(
+            focusNode: button,
+            onPressed: () {},
+            child: const Text('Try again'),
+          ),
+        ],
+      );
+      await enter(t, 'a');
+      button.requestFocus();
+      await t.pump();
+      expect(button.hasPrimaryFocus, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.delete);
+      await t.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await t.pump();
+      expect(c.page.node('a'), isNotNull);
+      expect(c.canUndo, isFalse);
+    });
+
+    testWidgets('leave the command itself on for the menus and the toolbar', (
+      t,
+    ) async {
+      await pump(t);
+      await enter(t, 'a');
+      final delete = key.currentState!.commands[CanvasCommands.delete]!;
+      expect(delete.enabled, isTrue);
+      expect(await delete.run(), isTrue);
+      await t.pump();
+      expect(c.page.node('a'), isNull);
+      expect(c.focusViewId, isNull);
+    });
+  });
 }
 
 /// Moves Focus view to the drawing.
