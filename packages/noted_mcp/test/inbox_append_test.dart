@@ -198,7 +198,7 @@ void main() {
       store.loseReply = true;
       expect(await store.append(_request(text: 'Buy a tent.\n\nAnd pegs.')), InboxOutcome.unknown);
       store.put(_folder, _utf(file().replaceAll('\n', '\r\n')));
-      store = MemoryInboxStore(files: store.files, receipts: store.receipts, clock: () => _now.add(const Duration(days: 1)));
+      store = store.restarted(clock: () => _now.add(const Duration(days: 1)));
       expect(await store.append(_request(text: 'Buy a tent.\n\nAnd pegs.')), InboxOutcome.alreadyFiled);
       expect(copies('Buy a tent.'), 1);
       expect(store.writes, 0);
@@ -225,7 +225,7 @@ void main() {
       store.stopBeforeWrite = true;
       await expectLater(store.append(_request()), throwsStateError);
       final kept = store.receipts.values.single.entry;
-      store = MemoryInboxStore(files: store.files, receipts: store.receipts, clock: () => _now.add(const Duration(hours: 1)));
+      store = store.restarted(clock: () => _now.add(const Duration(hours: 1)));
       expect(await store.append(_request()), InboxOutcome.filed);
       expect(file(), endsWith(utf8.decode(kept)));
       expect(copies('Buy a tent.'), 1);
@@ -236,7 +236,7 @@ void main() {
       await expectLater(store.append(_request()), throwsStateError);
       for (var n = 1; n < 4; n++) {
         store.put(_folder, _utf('${file()}## 2026-12-24T10:0$n:00Z · Other\n\nTheirs $n.\n'));
-        store = MemoryInboxStore(files: store.files, receipts: store.receipts);
+        store = store.restarted();
         expect(await store.append(_request()), InboxOutcome.unknown);
         expect(copies('Buy a tent.'), 0);
       }
@@ -258,6 +258,20 @@ void main() {
       });
     }
 
+    for (final restart in [false, true]) {
+      test('after a lost reply, when the inbox was removed and made again${restart ? ', and a restart' : ''}, is unknown and writes nothing', () async {
+        store.loseReply = true;
+        expect(await store.append(_request()), InboxOutcome.unknown);
+        store.files.remove(_folder);
+        if (restart) store = store.restarted();
+        store.put(_folder, inboxNewFileBytes());
+        for (var n = 0; n < 3; n++) {
+          expect(await store.append(_request()), InboxOutcome.unknown);
+        }
+        expect(entries(), isEmpty);
+      });
+    }
+
     test('whose own write is refused doesn\'t take that as proof that the first one was', () async {
       store.stopBeforeWrite = true;
       await expectLater(store.append(_request()), throwsStateError);
@@ -275,7 +289,7 @@ void main() {
     test('of a filing whose every write was refused files it on the newer file', () async {
       store.beforeWrite = () => store.put(_folder, _utf('${file()}x\n'));
       expect(await store.append(_request()), InboxOutcome.notFiled);
-      store = MemoryInboxStore(files: store.files, receipts: store.receipts)..unreadable = true;
+      store = store.restarted()..unreadable = true;
       expect(await store.append(_request()), InboxOutcome.notFiled, reason: 'it is certain that it isn\'t there');
       store.unreadable = false;
       expect(await store.append(_request()), InboxOutcome.filed);

@@ -177,8 +177,9 @@ final class RemoteTools {
     final logged = await _log(connectionId, tool, result);
     // Revoked while it was logged. A filing that was sent keeps its outcome.
     if (!result.sent && !await _stillGranted(snapshot)) return _answer('try_again');
-    // A read that can't be logged isn't answered. A filing's outcome is.
-    return logged || tool == 'file_to_inbox' ? _answer(result.status, result.data) : _answer('unavailable');
+    // What can't be logged isn't answered, except the outcome of a filing that
+    // was sent.
+    return logged || result.sent ? _answer(result.status, result.data) : _answer('unavailable');
   }
 
   Future<GrantSnapshot?> _grantsOf(String connectionId) async {

@@ -7,17 +7,24 @@ import 'dart:typed_data';
 import 'package:noted_mcp/noted_mcp.dart';
 
 /// An [InboxStore] in memory, as a store with conditional writes would be: it
-/// follows [nextInboxStep], keeps [receipts] across a "restart" (a new store
-/// over the same maps) and writes only at the version it read.
+/// follows [nextInboxStep], keeps what it holds across a "restart" ([restarted])
+/// and writes only at the version it read.
 final class MemoryInboxStore implements InboxStore {
-  MemoryInboxStore({Map<String, InboxContents>? files, Map<String, InboxReceipt>? receipts, DateTime Function()? clock})
-    : files = files ?? {},
-      receipts = receipts ?? {},
-      clock = clock ?? (() => DateTime.utc(2026, 12, 24, 10));
+  MemoryInboxStore() : this._({}, {}, {}, null);
+
+  MemoryInboxStore._(this.files, this.receipts, this._written, DateTime Function()? clock)
+    : clock = clock ?? (() => DateTime.utc(2026, 12, 24, 10));
+
+  /// A new store over what this one kept, as after a restart.
+  MemoryInboxStore restarted({DateTime Function()? clock}) => MemoryInboxStore._(files, receipts, _written, clock);
 
   /// The inbox of each folder id.
   final Map<String, InboxContents> files;
   final Map<String, InboxReceipt> receipts;
+
+  // How often each folder's inbox was written. The version comes from it and not
+  // from the file, so one that was removed never brings an old version back.
+  final Map<String, int> _written;
   final DateTime Function() clock;
   final List<InboxRequest> requests = [];
 
@@ -37,7 +44,7 @@ final class MemoryInboxStore implements InboxStore {
   Future<void> _claim = Future.value();
 
   void put(String folderId, List<int> bytes) =>
-      files[folderId] = (bytes: Uint8List.fromList(bytes), version: '${int.parse(files[folderId]?.version ?? '0') + 1}');
+      files[folderId] = (bytes: Uint8List.fromList(bytes), version: '${_written[folderId] = (_written[folderId] ?? 0) + 1}');
 
   @override
   Future<InboxOutcome> append(InboxRequest request) {

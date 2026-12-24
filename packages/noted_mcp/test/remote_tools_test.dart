@@ -1155,5 +1155,26 @@ void main() {
       w.logFails = (e) => e.result != 'started';
       expect((await w.file()).$1, 'filed');
     });
+
+    test('of an answer to a filing that wasn\'t sent stops the answer; a filing that was sent keeps its outcome', () async {
+      final read = [w.grant(a)], both = [w.grant(a, Permission.readAndFile), w.grant(b, Permission.readAndFile)];
+      for (final (status, grants, binder) in [
+        ('choose_binder', both, null),
+        ('no_filing_access', read, null),
+        ('no_such_binder', both, 'Attic'),
+        ('read_only', read, 'Trips'),
+      ]) {
+        w.grants = grants;
+        w.logFails = (_) => true;
+        expect(await w.file(binder: binder), ('unavailable', null), reason: status);
+        w.logFails = null;
+        expect((await w.file(binder: binder)).$1, status);
+      }
+      expect(w.inbox.requests, isEmpty);
+      w.grants = [w.grant(a, Permission.readAndFile)];
+      w.logFails = (e) => e.result != 'started';
+      expect((await w.file(entryId: 'sent')).$1, 'filed');
+      expect((await w.file(entryId: 'sent')).$1, 'already_filed');
+    });
   });
 }
