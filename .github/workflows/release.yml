@@ -8,8 +8,6 @@
 name: Test release
 
 on:
-  push:
-    branches: [lane/testers]
   workflow_dispatch:
     inputs:
       commit:
@@ -31,8 +29,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  COMMIT: 029cd01eafb99725d859f3f048c8da4646e4c223
-  DRY_RUN: 'true'
+  COMMIT: ${{ inputs.commit }}
+  DRY_RUN: ${{ inputs.dry_run }}
 
 jobs:
   check:
@@ -45,7 +43,7 @@ jobs:
       flutter: ${{ steps.check.outputs.flutter }}
     steps:
       - name: A real release is started from main
-        if: ${{ !true && github.ref != 'refs/heads/main' }}
+        if: ${{ !inputs.dry_run && github.ref != 'refs/heads/main' }}
         run: |
           echo "::error title=Not released::Start the workflow from main, or as a dry run."
           exit 1
@@ -79,7 +77,7 @@ jobs:
     needs: check
     uses: ./.github/workflows/windows-installer.yml
     with:
-      ref: 029cd01eafb99725d859f3f048c8da4646e4c223
+      ref: ${{ inputs.commit }}
 
   macos:
     name: macOS
@@ -201,7 +199,7 @@ jobs:
     name: Draft pre-release
     needs: [check, collect]
     # The only job that can write, and never in a dry run.
-    if: ${{ !true && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    if: ${{ !inputs.dry_run && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
