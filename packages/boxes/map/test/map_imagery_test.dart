@@ -7,81 +7,17 @@ import 'dart:ui' as ui;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:noted_box_map/map_model.dart';
 import 'package:noted_box_map/noted_box_map.dart';
 import 'package:noted_box_map/src/ui/imagery_client.dart';
-import 'package:noted_box_map/src/ui/imagery_store.dart';
 import 'package:noted_box_map/src/ui/imagery_tiles.dart';
 
 import 'imagery_support.dart';
-
-/// One map on a page, and what surrounds it. At longitude and latitude 0 the
-/// view's middle is a corner of four tiles.
-final class _Page {
-  _Page(this.tester) {
-    store = ImageryStore(open: () => client);
-  }
-
-  final WidgetTester tester;
-  final client = FakeClient();
-  late final ImageryStore store;
-  FakePermission? permission = FakePermission();
-  MapData data = mapData();
-  bool offscreen = false;
-  bool encrypted = false;
-  bool hidden = false;
-  bool open = true;
-  double longitude = 0;
-  double latitude = 0;
-  double zoom = 10;
-  Size size = const Size(256, 256);
-  Offset pan = Offset.zero;
-  Widget Function(Widget map) around = (map) => map;
-
-  Widget _map() => MapImagery(
-    boxId: 'box',
-    data: data,
-    permission: permission,
-    offscreen: offscreen,
-    inEncryptedBox: encrypted,
-    longitude: longitude,
-    latitude: latitude,
-    zoom: zoom,
-    size: size,
-    store: store,
-  );
-
-  Future<void> draw() => tester.pumpWidget(
-    Directionality(
-      textDirection: TextDirection.ltr,
-      child: Align(
-        alignment: Alignment.topLeft,
-        child: open
-            ? Offstage(
-                offstage: hidden,
-                child: Transform.translate(offset: pan, child: around(_map())),
-              )
-            : const SizedBox(),
-      ),
-    ),
-  );
-
-  /// Drawn, measured, and what that leads to drawn.
-  Future<void> show() async {
-    await draw();
-    await settle(tester);
-  }
-
-  bool get layer => find.byType(TileLayer).evaluate().isNotEmpty;
-}
-
-void _lifecycle(WidgetTester tester, AppLifecycleState state) => tester.binding.handleAppLifecycleStateChanged(state);
 
 void main() {
   blockNetwork();
 
   testWidgets('nothing is asked for before the map is measured on the screen', (tester) async {
-    final page = _Page(tester);
+    final page = ImageryPage(tester);
     await page.draw();
     expect(page.client.requests, isEmpty);
     expect(page.layer, isFalse);
@@ -91,7 +27,7 @@ void main() {
   });
 
   testWidgets('the tiles in view are asked for and drawn, and no more', (tester) async {
-    final page = _Page(tester);
+    final page = ImageryPage(tester);
     await page.show();
     expect(
       {for (final r in page.client.requests) (r.address.level, r.address.row, r.address.column)},
@@ -105,14 +41,14 @@ void main() {
   });
 
   testWidgets('closer than the last level, its tiles are enlarged', (tester) async {
-    final page = _Page(tester)..zoom = 19;
+    final page = ImageryPage(tester)..zoom = 19;
     await page.show();
     expect(page.client.requests, isNotEmpty);
     expect(page.client.requests.map((r) => r.address.level), everyElement(16));
   });
 
   testWidgets('Noted\'s tile provider takes the header flutter_map writes into it (issue 2306)', (tester) async {
-    final page = _Page(tester);
+    final page = ImageryPage(tester);
     await page.show();
     expect(tester.takeException(), isNull);
     final headers = tester.widget<TileLayer>(find.byType(TileLayer)).tileProvider.headers;
@@ -124,7 +60,7 @@ void main() {
   testWidgets('tiles never enter the global image cache', (tester) async {
     final cache = PaintingBinding.instance.imageCache..clear();
     cache.clearLiveImages();
-    final page = _Page(tester);
+    final page = ImageryPage(tester);
     await page.show();
     expect((cache.pendingImageCount, cache.liveImageCount), (0, 0));
     page.client.answerAll();
@@ -132,7 +68,7 @@ void main() {
     expect((cache.currentSize, cache.liveImageCount, cache.pendingImageCount), (0, 0, 0));
   });
 
-  for (final (name, change) in <(String, void Function(_Page))>[
+  for (final (name, change) in <(String, void Function(ImageryPage))>[
     ('imagery is off', (p) => p.data = mapData(on: false)),
     ('the data names other imagery', (p) => p.data = mapData(source: 'other')),
     ('this device hasn\'t allowed it', (p) => p.permission = FakePermission(const [])),
@@ -141,7 +77,7 @@ void main() {
     ('the box is encrypted', (p) => p.encrypted = true),
   ]) {
     testWidgets('with no layer and no request while $name', (tester) async {
-      final page = _Page(tester);
+      final page = ImageryPage(tester);
       change(page);
       await page.show();
       expect(page.layer, isFalse);
@@ -149,7 +85,7 @@ void main() {
     });
 
     testWidgets('requests stop when $name', (tester) async {
-      final page = _Page(tester);
+      final page = ImageryPage(tester);
       await page.show();
       expect(page.client.open, hasLength(4));
       change(page);
@@ -161,7 +97,7 @@ void main() {
   }
 
   testWidgets('allowing it starts the requests, and taking that back stops them', (tester) async {
-    final page = _Page(tester);
+    final page = ImageryPage(tester);
     final permission = page.permission = FakePermission(const []);
     await page.show();
     permission.allow('box');
@@ -175,28 +111,28 @@ void main() {
   });
 
   testWidgets('a hidden app stops its requests without drawing a frame', (tester) async {
-    addTearDown(() => _lifecycle(tester, AppLifecycleState.resumed));
-    final page = _Page(tester);
+    addTearDown(() => lifecycle(tester, AppLifecycleState.resumed));
+    final page = ImageryPage(tester);
     await page.show();
-    _lifecycle(tester, AppLifecycleState.inactive);
+    lifecycle(tester, AppLifecycleState.inactive);
     await settle(tester);
     expect(page.client.open, hasLength(4));
-    _lifecycle(tester, AppLifecycleState.hidden);
+    lifecycle(tester, AppLifecycleState.hidden);
     expect(page.client.open, isEmpty);
     expect(page.client.requests, hasLength(4));
-    _lifecycle(tester, AppLifecycleState.paused);
+    lifecycle(tester, AppLifecycleState.paused);
     await settle(tester);
     expect(page.client.requests, hasLength(4));
-    _lifecycle(tester, AppLifecycleState.resumed);
+    lifecycle(tester, AppLifecycleState.resumed);
     await settle(tester);
     expect(page.layer, isTrue);
     expect(page.client.open, hasLength(4));
   });
 
   testWidgets('a map opened in a hidden app asks for nothing', (tester) async {
-    addTearDown(() => _lifecycle(tester, AppLifecycleState.resumed));
-    _lifecycle(tester, AppLifecycleState.paused);
-    final page = _Page(tester);
+    addTearDown(() => lifecycle(tester, AppLifecycleState.resumed));
+    lifecycle(tester, AppLifecycleState.paused);
+    final page = ImageryPage(tester);
     await page.draw();
     // A hidden app draws only frames that are forced, as a first one may be.
     for (var i = 0; i < 3; i++) {
@@ -207,7 +143,7 @@ void main() {
     expect(page.client.requests, isEmpty);
   });
 
-  for (final (name, leave) in <(String, void Function(_Page))>[
+  for (final (name, leave) in <(String, void Function(ImageryPage))>[
     ('panned out of view', (p) => p.pan = const Offset(-300, 0)),
     (
       'zoomed out of view',
@@ -221,7 +157,7 @@ void main() {
     ('left by a page switch', (p) => p.open = false),
   ]) {
     testWidgets('requests stop when the map is $name', (tester) async {
-      final page = _Page(tester);
+      final page = ImageryPage(tester);
       await page.show();
       leave(page);
       await page.show();
@@ -232,7 +168,7 @@ void main() {
   }
 
   testWidgets('it comes back with the map, from the cache', (tester) async {
-    final page = _Page(tester);
+    final page = ImageryPage(tester);
     await page.show();
     page.client.answerAll();
     await settle(tester);
@@ -245,7 +181,7 @@ void main() {
   });
 
   testWidgets('with the last map the cache and the connections go', (tester) async {
-    final page = _Page(tester);
+    final page = ImageryPage(tester);
     await page.show();
     page.client.answerAll();
     await settle(tester);
@@ -257,7 +193,7 @@ void main() {
   });
 
   testWidgets('the layer follows the view it is given', (tester) async {
-    final page = _Page(tester);
+    final page = ImageryPage(tester);
     await page.show();
     final before = page.client.requests.toList();
     page.longitude = 90;
@@ -270,28 +206,28 @@ void main() {
   });
 
   testWidgets('a failed tile waits for the view to change', (tester) async {
-    addTearDown(() => _lifecycle(tester, AppLifecycleState.resumed));
-    final page = _Page(tester);
+    addTearDown(() => lifecycle(tester, AppLifecycleState.resumed));
+    final page = ImageryPage(tester);
     await page.show();
     for (final request in page.client.open) {
       request.answer(const TileMissing());
     }
     await page.show();
     // A new layer for the same view asks for none of them.
-    _lifecycle(tester, AppLifecycleState.hidden);
-    _lifecycle(tester, AppLifecycleState.resumed);
+    lifecycle(tester, AppLifecycleState.hidden);
+    lifecycle(tester, AppLifecycleState.resumed);
     await settle(tester);
     expect(page.layer, isTrue);
     expect(page.client.requests, hasLength(4));
     page.longitude = 0.0001;
     await page.show();
-    _lifecycle(tester, AppLifecycleState.hidden);
-    _lifecycle(tester, AppLifecycleState.resumed);
+    lifecycle(tester, AppLifecycleState.hidden);
+    lifecycle(tester, AppLifecycleState.resumed);
     await settle(tester);
     expect(page.client.requests, hasLength(8));
   });
 
-  for (final (name, change) in <(String, void Function(_Page))>[
+  for (final (name, change) in <(String, void Function(ImageryPage))>[
     ('longitude NaN', (p) => p.longitude = double.nan),
     ('longitude infinite', (p) => p.longitude = double.infinity),
     ('latitude NaN', (p) => p.latitude = double.nan),
@@ -304,7 +240,7 @@ void main() {
     ('no width', (p) => p.size = const Size(0, 256)),
   ]) {
     testWidgets('a view with $name never reaches flutter_map (issue 2219)', (tester) async {
-      final page = _Page(tester);
+      final page = ImageryPage(tester);
       await page.show();
       final (longitude, latitude, zoom, size) = (page.longitude, page.latitude, page.zoom, page.size);
       change(page);
@@ -333,7 +269,7 @@ void main() {
   });
 
   testWidgets('from half a level out, nothing is built or asked for', (tester) async {
-    final page = _Page(tester)..size = const Size(800, 600);
+    final page = ImageryPage(tester)..size = const Size(800, 600);
     for (final zoom in [-0.5, -11.0, -14.0]) {
       page.zoom = zoom;
       await page.show();
@@ -354,7 +290,7 @@ void main() {
         ..physicalSize = window
         ..devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      final page = _Page(tester)
+      final page = ImageryPage(tester)
         ..size = window
         ..zoom = zoom;
       await page.show();
@@ -376,7 +312,7 @@ void main() {
     ('fails', const TileMissing()),
   ]) {
     testWidgets('a tile shown in several copies of the world is asked for once when it $name', (tester) async {
-      final page = _Page(tester)
+      final page = ImageryPage(tester)
         ..zoom = 0
         ..size = const Size(600, 256);
       await page.show();
@@ -390,7 +326,7 @@ void main() {
   }
 
   testWidgets('a tile\'s image is released when the tile leaves the layer', (tester) async {
-    final page = _Page(tester);
+    final page = ImageryPage(tester);
     List<ui.Image> drawn() => [
       for (final raw in tester.widgetList<RawImage>(find.byType(RawImage))) ?raw.image,
     ];
@@ -418,7 +354,7 @@ void main() {
 
   testWidgets('the layer takes no pointer and no focus', (tester) async {
     var taps = 0;
-    final page = _Page(tester);
+    final page = ImageryPage(tester);
     page.around = (map) => Stack(
       textDirection: TextDirection.ltr,
       children: [

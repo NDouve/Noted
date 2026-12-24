@@ -134,19 +134,20 @@ final class _Request implements TileRequest {
     );
   }
 
-  // A service may send a header twice, which `HttpHeaders.value` and
-  // `HttpHeaders.contentType` throw on or can't read: every line is taken here.
+  // A service may send a header twice, which `HttpHeaders.value` throws on:
+  // every line is taken here. `dart:io` keeps only the last line of
+  // `Content-Type`, `Date` and `Expires`, so those are read with `value`.
   List<String> _lines(HttpHeaders headers, String name) => [
     for (final line in headers[name] ?? const <String>[]) line.trim(),
   ];
 
-  // Every line has to say so. Whether it is one is seen from its bytes.
-  bool _isImage(HttpHeaders headers) {
-    final types = _lines(headers, HttpHeaders.contentTypeHeader);
-    return types.isNotEmpty && types.every((type) => type.toLowerCase().startsWith('image/'));
-  }
+  // Not `HttpHeaders.contentType`, which throws on some. Whether it is an image
+  // is seen from its bytes.
+  bool _isImage(HttpHeaders headers) =>
+      headers.value(HttpHeaders.contentTypeHeader)?.trim().toLowerCase().startsWith('image/') ?? false;
 
-  DateTime? _date(String value) {
+  DateTime? _date(String? value) {
+    if (value == null) return null;
     try {
       return HttpDate.parse(value);
     } catch (_) {
@@ -187,15 +188,12 @@ final class _Request implements TileRequest {
       final left = ages.reduce(min) - age;
       return Duration(seconds: left.clamp(0, const Duration(days: 365).inSeconds));
     }
-    final expires = _lines(headers, HttpHeaders.expiresHeader);
-    if (expires.isEmpty) return unstatedKeep;
-    final date = _lines(headers, HttpHeaders.dateHeader).map(_date).nonNulls.firstOrNull ?? _now();
-    var shortest = const Duration(days: 365);
-    for (final line in expires) {
-      // A date that can't be read (`0`, `-1`) means already expired.
-      final left = _date(line)?.difference(date) ?? Duration.zero;
-      if (left < shortest) shortest = left;
-    }
-    return shortest.isNegative ? Duration.zero : shortest;
+    final expires = headers.value(HttpHeaders.expiresHeader);
+    if (expires == null) return unstatedKeep;
+    // A date that can't be read (`0`, `-1`) means already expired.
+    final end = _date(expires);
+    if (end == null) return Duration.zero;
+    final left = end.difference(_date(headers.value(HttpHeaders.dateHeader)) ?? _now());
+    return left.isNegative ? Duration.zero : left;
   }
 }

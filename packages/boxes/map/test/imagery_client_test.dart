@@ -163,26 +163,8 @@ void main() {
     );
   });
 
-  test('of max-age or Expires lines that differ, the shortest keeps', () async {
+  test('of max-age lines that differ, the shortest keeps', () async {
     expect(await _keep({'cache-control': ['max-age=600', 'max-age=60']}), const Duration(seconds: 60));
-    final date = HttpDate.format(_now);
-    String after(int minutes) => HttpDate.format(_now.add(Duration(minutes: minutes)));
-    expect(
-      await _keep({'date': [date, date], 'expires': [after(9), after(3)]}),
-      const Duration(minutes: 3),
-    );
-    expect(await _keep({'expires': [after(9), '0']}), Duration.zero);
-  });
-
-  test('a Content-Type sent twice is an image if every line says so', () async {
-    Future<TileReply> reply(List<String> types) => _replyTo(FakeResponse(
-      headers: {'content-type': types},
-      chunks: [
-        [1],
-      ],
-    ));
-    expect(await reply(['image/jpeg', 'image/png']), isA<TileBytes>());
-    expect(await reply(['image/jpeg', 'text/html']), isA<TileMissing>());
   });
 
   test('a Content-Type that can\'t be parsed is not thrown on', () async {
@@ -337,9 +319,14 @@ class FakeHttpRequest implements HttpClientRequest {
 }
 
 /// Headers as `dart:io` has them: a value is a line, or a list of lines for a
-/// header sent twice, which [value] throws on.
+/// header sent twice, which [value] throws on. As there, only the last line of
+/// `Content-Type`, `Date` and `Expires` is kept.
 class FakeHeaders implements HttpHeaders {
-  FakeHeaders(this.values, {this.broken = false});
+  FakeHeaders(Map<String, Object> sent, {this.broken = false})
+    : values = {
+        for (final MapEntry(:key, :value) in sent.entries)
+          key: value is List<String> && const {'content-type', 'date', 'expires'}.contains(key) ? value.last : value,
+      };
 
   final Map<String, Object> values;
 

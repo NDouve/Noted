@@ -9,12 +9,14 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_map/map_model.dart';
 import 'package:noted_box_map/noted_box_map.dart';
 import 'package:noted_box_map/src/ui/imagery_address.dart';
 import 'package:noted_box_map/src/ui/imagery_client.dart';
+import 'package:noted_box_map/src/ui/imagery_store.dart';
 
 /// Any `HttpClient` made while a test runs fails it.
 void blockNetwork() {
@@ -136,6 +138,68 @@ Uint8List tile([int side = 256]) {
 }
 
 List<int> _word(int value) => [(value >> 24) & 255, (value >> 16) & 255, (value >> 8) & 255, value & 255];
+
+/// One map on a page, and what surrounds it. At longitude and latitude 0 the
+/// view's middle is a corner of four tiles.
+final class ImageryPage {
+  ImageryPage(this.tester) {
+    store = ImageryStore(open: () => client);
+  }
+
+  final WidgetTester tester;
+  final client = FakeClient();
+  late final ImageryStore store;
+  FakePermission? permission = FakePermission();
+  MapData data = mapData();
+  bool offscreen = false;
+  bool encrypted = false;
+  bool hidden = false;
+  bool open = true;
+  double longitude = 0;
+  double latitude = 0;
+  double zoom = 10;
+  Size size = const Size(256, 256);
+  Offset pan = Offset.zero;
+  Widget Function(Widget map) around = (map) => map;
+
+  Widget _map() => MapImagery(
+    boxId: 'box',
+    data: data,
+    permission: permission,
+    offscreen: offscreen,
+    inEncryptedBox: encrypted,
+    longitude: longitude,
+    latitude: latitude,
+    zoom: zoom,
+    size: size,
+    store: store,
+  );
+
+  Future<void> draw() => tester.pumpWidget(
+    Directionality(
+      textDirection: TextDirection.ltr,
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: open
+            ? Offstage(
+                offstage: hidden,
+                child: Transform.translate(offset: pan, child: around(_map())),
+              )
+            : const SizedBox(),
+      ),
+    ),
+  );
+
+  /// Drawn, measured, and what that leads to drawn.
+  Future<void> show() async {
+    await draw();
+    await settle(tester);
+  }
+
+  bool get layer => find.byType(TileLayer).evaluate().isNotEmpty;
+}
+
+void lifecycle(WidgetTester tester, AppLifecycleState state) => tester.binding.handleAppLifecycleStateChanged(state);
 
 /// Lets the engine's image work, which real time runs, finish and be drawn.
 Future<void> settle(WidgetTester tester) async {
