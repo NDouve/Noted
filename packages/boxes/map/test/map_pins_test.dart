@@ -631,6 +631,15 @@ void main() {
     await _drag(w, _head(w, 'p'), const Offset(40, 0));
     expect((_saved(w, 'p').longitude > longitude, _saved(w, 'p').latitude), (true, 89));
     final across = _saved(w, 'p').longitude;
+    // While it is dragged too, to the last digit.
+    for (final dy in [40.0, 41.0, 43.0, 47.0, 53.0]) {
+      final gesture = await t.startGesture(_head(w, 'p'), kind: PointerDeviceKind.mouse, buttons: kPrimaryButton);
+      await gesture.moveBy(Offset(0, dy));
+      await w.settle();
+      expect(w.map.dragged.value!.longitude, across);
+      await gesture.cancel();
+      await w.settle();
+    }
     await _drag(w, _head(w, 'p'), const Offset(0, 40));
     expect((_saved(w, 'p').longitude, _saved(w, 'p').latitude < 89), (across, true));
     w.c.undo();
