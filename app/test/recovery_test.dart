@@ -151,6 +151,31 @@ class _FlakyFile implements File {
       throw UnimplementedError('${invocation.memberName}');
 }
 
+// Another program puts [arriving] at a new page's place just before it is published.
+class _ArrivingStore extends PageStore {
+  _ArrivingStore(super.directory);
+
+  String? arriving;
+
+  @override
+  Future<bool> saveNewText(
+    NotedPage page,
+    String text, {
+    Future<void> Function()? beforePublish,
+    void Function(FileStamp?)? onPublishStamp,
+    String? at,
+    bool Function()? stillAllowed,
+    CoordinationCheck? expect,
+  }) {
+    final file = arriving;
+    if (file != null) {
+      arriving = null;
+      File(pathFor(page.id)).writeAsStringSync(file);
+    }
+    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed, expect: expect);
+  }
+}
+
 /// A store that notes a scan and a compare-and-swap replace running at the
 /// same time. [trigger] runs when the replace starts; the replace then waits
 /// a moment, so whatever it started has time to reach a scan.
@@ -4154,6 +4179,47 @@ void main() {
       await again.load();
       expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
       expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+    });
+
+    // 2026-12-23 run-diff R-4.
+    test('the open page whose marked file was deleted while away is written again with the mark, and later saves keep it', () async {
+      final (nb, x) = await markedEdit();
+      await vanish(nb);
+      pageFile(away, x).deleteSync();
+      await restore();
+      await nb.checkFolders();
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(1));
+      expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+      expect(nb.current!.readOnly, isFalse);
+      nb.current!.createBoxAt(const Bounds(400, 40, 0, 0));
+      await nb.flush();
+      expect(nb.trouble.isTrouble, isFalse);
+      expect(readMarkedPage(pageFile(extra, x)).nodes, hasLength(2));
+    });
+
+    test('a file that arrives as the open page is written again with its mark is merged, not written over', () async {
+      final store = _ArrivingStore(extra);
+      final (nb, x) = await markedEdit(storeFactory: (d) => d.path == extra.path ? store : PageStore(d));
+      final original = readMarkedPage(pageFile(extra, x));
+      await vanish(nb);
+      pageFile(away, x).deleteSync();
+      await restore();
+      final theirs = BoxRecord.create(
+        id: 'theirs',
+        typeId: 'test.other',
+        dataVersion: 1,
+        bounds: const Bounds(300, 300, 100, 40),
+        data: RawJson.encode({'n': 1}),
+        snapshotText: 'theirs',
+        rev: 'r-theirs',
+      );
+      store.arriving = writePage(original.insertNode(theirs));
+      await nb.checkFolders();
+      await nb.flush();
+      expect(store.arriving, isNull, reason: 'the file arrived');
+      final disk = readPage(pageFile(extra, x).readAsStringSync());
+      expect(disk.node('theirs'), isNotNull);
+      expect(disk.nodes, hasLength(2));
     });
   });
 

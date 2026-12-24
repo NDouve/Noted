@@ -17433,7 +17433,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           // A save of a page a delete holds (the close save that timed out and
           // detached, B10) writes only the file it was queued against: the delete
           // drops the store's path, and by id the write would land in another file.
-          final w = await _writeIfUnchangedFull(loc, toSave, known, wantIdentity: wantIdentity, onlyAtPath: _deleteHolds(page.id) ? path : null);
+          final w = await _writeIfUnchangedFull(loc, toSave, known, wantIdentity: wantIdentity, onlyAtPath: _deleteHolds(page.id) ? path : null, marked: _isMarked(snapshotBase.text));
           landed = w.landed;
           identity = w.identity;
         } on FolderUnavailableException {
@@ -20926,6 +20926,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [authorize] (an AI write's rules) is asked inside the lock job after the
   // write check, and again synchronously right before the replace: non-null
   // writes nothing ([_WriteOutcome.denied]).
+  //
+  // [marked]: the page's last file started with a byte order mark (0306). With no
+  // [expectedText] the page is written again with it, still only where no file is.
   Future<_WriteOutcome> _writeIfUnchangedFull(
     String loc,
     NotedPage page,
@@ -20939,11 +20942,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     void Function(bool allowed)? onLastCheck,
     bool Function()? stillRedundant,
     void Function(FileStamp?)? onPublishedStamp,
+    bool marked = false,
   }) async {
     assert(atPath == null || expectedText != null, 'a write at a path is over the text read there');
+    assert(!marked || expectedText != null || holdFor == null && authorize == null, 'a refusal is not told apart there');
     _assertWritable(loc);
     final st = _storeOf(loc);
-    final published = wantIdentity || _feedLive ? identityOfForTest(utf8.encode(pageFileText(page, expectedText))) : null;
+    final again = marked && expectedText == null;
+    String text() => pageFileText(page, again ? '\uFEFF' : expectedText);
+    final published = wantIdentity || _feedLive ? identityOfForTest(utf8.encode(text())) : null;
     var pathMoved = false;
     var held = false;
     AiLinkCode? denied;
@@ -20998,6 +21005,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await ticket.enter();
       final r = atPath != null
           ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest, expect: check)
+          : again
+          ? ReplaceResult(await st.saveNewText(page, text(), onPublishStamp: (s) => pubStamp = s, expect: check) ? ReplaceOutcome.replaced : ReplaceOutcome.changed)
           : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest, expect: check);
       // The publication may have landed (discovery R-3..R-6), but nothing read
       // later can confirm it (verification R-3): it stays unconfirmed, with no
@@ -21007,7 +21016,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         publishedAt = path;
         // A listener that subscribed after the check above: hashed inside the
         // emit's guard, so nothing can throw after the landed write.
-        _emitPublished(path, published, () => pageFileText(page, expectedText));
+        _emitPublished(path, published, text);
       }
       return r;
     }).whenComplete(ticket.done);
@@ -21046,7 +21055,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (atPath == null) {
       final key = _key(publishedAt ?? st.pathFor(page.id));
       _noteAiBoxes(page);
-      _known[key] = pageFileText(page, expectedText);
+      _known[key] = text();
       _pathId[key] = page.id;
       _recordStamp(key, pubStamp);
       if (page.id != currentId) _setConflict(page.id, hasConflicts(page));
