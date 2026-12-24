@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/scheduler.dart';
@@ -271,12 +272,14 @@ void main() {
       ),
     );
     await tester.pumpWidget(painted(camera, -1));
+    expect(selection.drawn, 0);
+    // A small one is drawn at once.
     await tester.pumpWidget(painted(camera, 0));
-    expect(selection.drawn, 2);
+    expect(selection.drawn, 1);
     await tester.pumpWidget(painted(camera.panned(30, 0), 0));
-    expect(selection.drawn, 2);
+    expect(selection.drawn, 1);
     await tester.pumpWidget(painted(camera.panned(300, 0), 0));
-    expect(selection.drawn, 3);
+    expect(selection.drawn, 2);
     expect(picture.started, 1);
     // Its edge, moved with the map.
     final color = await pixelAt(
@@ -286,6 +289,124 @@ void main() {
       300,
     );
     expect(color >> 8, 0xFFD43B);
-    expect(selection.drawn, 3);
+    expect(selection.drawn, 2);
+  });
+
+  /// A layer with one jagged ring of 100,000 vertices, about 47 px of radius,
+  /// which no simpler copy makes smaller.
+  MapSceneLayer large({String id = 'a'}) => layerOf([
+    polygon([
+      [
+        for (var i = 0; i <= 100000; i++)
+          (
+            -77 + 0.002 * (i.isOdd ? 0.7 : 1) * math.cos(2 * math.pi * i / 100000),
+            40 + 0.0015 * (i.isOdd ? 0.7 : 1) * math.sin(2 * math.pi * i / 100000),
+          ),
+      ],
+    ]),
+  ], id: id);
+
+  testWidgets('a large selection is drawn in slices, and the one before is scaled meanwhile', (tester) async {
+    final selection = MapSelectionPicture(slice: 30000);
+    addTearDown(selection.dispose);
+    var told = 0;
+    selection.addListener(() => told++);
+    final layer = large(), other = large(id: 'b');
+    var view = camera;
+    void paint(Canvas canvas, [MapSceneLayer? of]) => selection.paint(canvas, view, of ?? layer, 0, look);
+    Future<int> edge(int x, [MapSceneLayer? of]) => pixelAt(tester, (canvas) => paint(canvas, of), x, 300);
+
+    Future<int> finish() async {
+      var frames = 0, most = 0;
+      while (selection.isDrawing) {
+        await tester.pump();
+        most = math.max(most, selection.lastSliceVertices);
+        expect(++frames, lessThan(100));
+      }
+      expect(most, inInclusiveRange(1, 30000));
+      return frames;
+    }
+
+    // Nothing until it is whole.
+    expect(await edge(447), 0);
+    expect(selection.isDrawing, isTrue);
+    expect(await finish(), greaterThan(2));
+    expect(told, 1);
+    expect(await edge(447) >> 8, 0xFFD43B);
+
+    // Zoomed: the drawing before, twice as large, until the new one is whole.
+    view = view.zoomedTo(16, 400, 300);
+    expect(await edge(493) >> 8, 0xFFD43B);
+    expect(selection.isDrawing, isTrue);
+    await finish();
+    expect(selection.drawn, 2);
+
+    // Another feature's drawing is never shown for this one.
+    expect(await edge(493, other), 0);
+    await finish();
+    expect(await edge(493, other) >> 8, 0xFFD43B);
+  });
+
+  testWidgets('a selection holds no layer it has drawn, and drops everything without one', (tester) async {
+    final alive = Alive();
+    final selection = MapSelectionPicture(slice: 30000);
+    addTearDown(selection.dispose);
+    final recorder = ui.PictureRecorder(), canvas = Canvas(recorder);
+    WeakReference<MapPreparedLayer> paintOne() {
+      final layer = large();
+      selection.paint(canvas, camera, layer, 0, look);
+      return WeakReference(layer.prepared);
+    }
+
+    final data = paintOne();
+    while (selection.isDrawing) {
+      await tester.pump();
+    }
+    await tester.runAsync(() async {
+      // Enough garbage that even what has grown old is collected.
+      final garbage = <List<int>>[];
+      for (var i = 0; i < 3000 && data.target != null; i++) {
+        garbage.add(List<int>.filled(100000, i));
+        if (garbage.length > 100) garbage.clear();
+        if (i % 20 == 0) await Future<void>.delayed(Duration.zero);
+      }
+    });
+    expect(data.target, isNull);
+
+    for (final (layer, feature) in [(null, 0), (large(), -1)]) {
+      selection.paint(canvas, camera, large(), 0, look);
+      expect(selection.isDrawing, isTrue);
+      selection.paint(canvas, camera, layer, feature, look);
+      expect(selection.isDrawing, isFalse);
+      expect(alive.pictures, 0);
+    }
+    recorder.endRecording().dispose();
+  });
+
+  testWidgets('a long line is stroked in pieces that meet', (tester) async {
+    var longest = 0, calls = 0;
+    void paint(Canvas canvas) {
+      final sink = MapCanvasSink()..canvas = canvas;
+      sink.begin((line: 0xFF00FF00, width: 4, fill: 0), MapFeatureKind.line);
+      sink.moveTo(0, 100);
+      for (var i = 1; i < mapPathMost; i++) {
+        sink.lineTo(i * 0.01, 100);
+      }
+      // The first segment of the second piece.
+      sink.lineTo(700, 100);
+      sink.end();
+      longest = sink.longest;
+      calls = sink.calls;
+    }
+
+    expect(await pixelAt(tester, paint, 400, 100), 0x00FF00FF);
+    expect((longest, calls), (mapPathMost, 2));
+  });
+
+  testWidgets('a large area shows filled and outlined', (tester) async {
+    final layer = MapSceneLayer('a', large().prepared, color: 0xFF0000);
+    void paint(Canvas canvas) => paintMapNow(canvas, camera.zoomedTo(17, 400, 300), [layer], look);
+    expect(await pixelAt(tester, paint, 400, 300), 0xFF000040);
+    expect(await pixelAt(tester, paint, 400 + 186, 300), 0xFF0000FF);
   });
 }

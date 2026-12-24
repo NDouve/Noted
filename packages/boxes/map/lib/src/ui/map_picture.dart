@@ -220,8 +220,13 @@ final class _Run {
   late final MapLabelJob labels;
   final MapCanvasSink sink = MapCanvasSink();
 
-  /// What is drawn so far. Each slice is put on the one before, so no frame
-  /// rasterizes more than one slice.
+  /// What is drawn so far. Each slice is put on the one before, so a frame
+  /// rasterizes the paths finished in its slice. A path holds about
+  /// [mapPathMost] points at most: a longer line is stroked in pieces, and a
+  /// larger area outlined so and filled from a thinned ring. One case isn't
+  /// bounded: the fill also holds two points for each place its edge crosses
+  /// the drawn area's border, so a ring that crosses it very often is
+  /// rasterized whole in one frame.
   ui.Image? image;
 
   bool step(int slice) {
@@ -253,66 +258,171 @@ final class _Run {
   }
 }
 
-/// The selected feature, painted apart from the picture, so that selecting draws
-/// no layer again. It is drawn once and moved until the view leaves it.
-final class MapSelectionPicture {
-  ui.Picture? _picture;
-  MapCamera? _camera;
-  MapSceneLayer? _layer;
-  int _feature = -1;
-  MapLook? _look;
+/// What a selection was drawn from. The layer's data is held weakly, so that
+/// what was drawn keeps no layer alive that the map let go of.
+final class _Selected {
+  _Selected(MapSceneLayer layer, this.feature, this.look)
+    : data = WeakReference(layer.prepared),
+      color = layer.color,
+      width = layer.width;
 
-  /// How often the feature was drawn, for the tests that count work.
-  int drawn = 0;
+  final WeakReference<MapPreparedLayer> data;
+  final int? color;
+  final double? width;
+  final int feature;
+  final MapLook look;
 
-  /// Paints feature [feature] of [layer] as selected; nothing without one.
-  void paint(Canvas canvas, MapCamera camera, MapSceneLayer? layer, int feature, MapLook look) {
-    if (layer == null || camera.isEmpty) {
-      dispose();
-      return;
-    }
-    final of = _camera;
-    final isKept =
-        _picture != null &&
-        of != null &&
-        _layer == layer &&
-        _feature == feature &&
-        _look == look &&
-        _covers(of, camera);
-    final from = isKept ? of : camera;
-    if (!isKept) {
-      _picture?.dispose();
-      final recorder = ui.PictureRecorder();
-      final sink = MapCanvasSink(look)..canvas = Canvas(recorder);
-      final job = MapDrawJob(
+  bool isOf(MapSceneLayer layer, int feature, MapLook look) =>
+      identical(data.target, layer.prepared) &&
+      layer.color == color &&
+      layer.width == width &&
+      feature == this.feature &&
+      look == this.look;
+}
+
+/// A selection as it is drawn, or drawn: the pictures of its slices.
+final class _Selecting {
+  _Selecting(this.camera, this.of, MapSceneLayer layer)
+    : sink = MapCanvasSink(of.look),
+      job = MapDrawJob(
         camera,
         [layer],
         marginX: camera.width * _marginShare,
         marginY: camera.height * _marginShare,
-        only: feature,
+        only: of.feature,
       );
-      while (!job.step(1 << 30, sink)) {}
-      _picture = recorder.endRecording();
-      _camera = camera;
-      _layer = layer;
-      _feature = feature;
-      _look = look;
-      drawn++;
+
+  final MapCamera camera;
+  final _Selected of;
+  final MapCanvasSink sink;
+
+  /// Null when all is drawn: it holds the layer.
+  MapDrawJob? job;
+  final List<ui.Picture> pictures = [];
+
+  bool step(int slice) {
+    final recorder = ui.PictureRecorder();
+    sink.canvas = Canvas(recorder);
+    final isDone = job!.step(slice, sink);
+    sink.flush();
+    sink.canvas = null;
+    pictures.add(recorder.endRecording());
+    if (isDone) job = null;
+    return isDone;
+  }
+
+  void dispose() {
+    for (final picture in pictures) {
+      picture.dispose();
     }
-    final at = camera.screenOfWorld(from.worldX(0), from.worldY(0));
+    pictures.clear();
+    job = null;
+  }
+}
+
+/// The selected feature, painted apart from the picture, so that selecting draws
+/// no layer again. It is drawn in slices, one a frame, the first at once, and
+/// moved until the view leaves it; while it is drawn anew, the one before is
+/// painted, moved and scaled.
+///
+/// It tells its listeners when a drawing that took more than one frame is whole.
+/// [MapPainter] listens.
+final class MapSelectionPicture extends ChangeNotifier {
+  MapSelectionPicture({this.slice = mapSlice});
+
+  final int slice;
+
+  _Selecting? _run;
+  _Selecting? _shown;
+  int? _callback;
+  bool _isDisposed = false;
+
+  /// How often the feature was drawn, and the vertices of the last slice, for
+  /// the tests that count work.
+  int drawn = 0;
+  int lastSliceVertices = 0;
+
+  bool get isDrawing => _run != null;
+
+  /// Paints feature [feature] of [layer] as selected; without one, nothing, and
+  /// what was drawn is dropped.
+  void paint(Canvas canvas, MapCamera camera, MapSceneLayer? layer, int feature, MapLook look) {
+    if (_isDisposed) return;
+    if (layer == null || feature < 0 || camera.isEmpty) {
+      clear();
+      return;
+    }
+    // Another feature's drawing is never shown for this one.
+    if (_shown case final shown? when !shown.of.isOf(layer, feature, look)) {
+      shown.dispose();
+      _shown = null;
+    }
+    if (_run case final run?
+        when !run.of.isOf(layer, feature, look) ||
+            run.camera.width != camera.width ||
+            run.camera.height != camera.height ||
+            _isFar(run.camera, camera)) {
+      _cancel();
+    }
+    if (_run == null && !(_shown != null && _covers(_shown!.camera, camera))) {
+      _run = _Selecting(camera, _Selected(layer, feature, look), layer);
+      _step();
+    }
+    final shown = _shown;
+    if (shown == null || (shown.camera.zoom - camera.zoom).abs() > _farZoom) return;
+    final at = camera.screenOfWorld(shown.camera.worldX(0), shown.camera.worldY(0));
     canvas
       ..save()
       ..clipRect(Offset.zero & Size(camera.width, camera.height))
       ..translate(at.x, at.y)
-      ..drawPicture(_picture!)
-      ..restore();
+      ..scale(camera.scale / shown.camera.scale);
+    for (final picture in shown.pictures) {
+      canvas.drawPicture(picture);
+    }
+    canvas.restore();
   }
 
+  /// One slice; whether that finished the drawing.
+  bool _step() {
+    final run = _run!;
+    final before = run.job!.vertices, job = run.job!;
+    final isDone = run.step(slice);
+    lastSliceVertices = job.vertices - before;
+    if (!isDone) {
+      _callback ??= SchedulerBinding.instance.scheduleFrameCallback(_frame);
+      return false;
+    }
+    _shown?.dispose();
+    _shown = run;
+    _run = null;
+    drawn++;
+    return true;
+  }
+
+  void _frame(Duration _) {
+    _callback = null;
+    if (_run != null && _step()) notifyListeners();
+  }
+
+  void _cancel() {
+    if (_callback case final id?) SchedulerBinding.instance.cancelFrameCallbackWithId(id);
+    _callback = null;
+    _run?.dispose();
+    _run = null;
+  }
+
+  /// Drops what was drawn and what is being drawn.
+  void clear() {
+    _cancel();
+    _shown?.dispose();
+    _shown = null;
+  }
+
+  @override
   void dispose() {
-    _picture?.dispose();
-    _picture = null;
-    _camera = null;
-    _layer = null;
+    _isDisposed = true;
+    clear();
+    super.dispose();
   }
 }
 
@@ -320,7 +430,7 @@ final class MapSelectionPicture {
 final class MapPainter extends CustomPainter {
   MapPainter(this.picture, this.camera, {required this.look, this.selection, this.selected, this.feature = -1})
     : version = picture.version,
-      super(repaint: picture);
+      super(repaint: Listenable.merge([picture, selection]));
 
   final MapPicture picture;
   final MapCamera camera;

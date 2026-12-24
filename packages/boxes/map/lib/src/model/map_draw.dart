@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'map_camera.dart';
@@ -13,8 +14,9 @@ import 'map_scene.dart';
 /// enough for 32 bits.
 abstract interface class MapDrawSink {
   /// A line or an area starts. Areas are filled by the even-odd rule, so a ring
-  /// inside another is a hole.
-  void begin(MapStyle style, MapFeatureKind kind);
+  /// inside another is a hole. With [fillOnly] the area gets no outline here:
+  /// its outline follows as a line.
+  void begin(MapStyle style, MapFeatureKind kind, {bool fillOnly = false});
   void moveTo(double x, double y);
   void lineTo(double x, double y);
   void close();
@@ -26,6 +28,12 @@ abstract interface class MapDrawSink {
 
 /// How far past the drawn area shapes are cut, so that no cut edge shows.
 const double _bleed = 16;
+
+/// The most points one path is meant to hold: a path is rasterized in one
+/// frame. A sink strokes a longer line in pieces. An area with more vertices
+/// than this is outlined as such a line, and filled from a ring thinned to
+/// this many of the vertices in the drawn area.
+const int mapPathMost = 5000;
 
 /// A line or an area smaller than this each way is drawn as a dot.
 const double _leastShape = 2;
@@ -113,7 +121,47 @@ final class MapDrawJob {
           first = level.featureParts[f + 1];
           yield 1;
         }
-        for (var p = first; p < level.featureParts[f + 1]; p++) {
+        final last = level.featureParts[f + 1];
+        final from = first < last ? level.partStarts[first] : 0, to = first < last ? level.partStarts[last] : 0;
+        final area = kind == MapFeatureKind.polygon;
+        // Too many vertices for one path that is filled and stroked.
+        final isLarge = area && to - from > mapPathMost;
+        var thinning = 1;
+        if (isLarge) {
+          var inside = 0;
+          for (var i = from; i < to; i++) {
+            final v = level.vertexAt(i), px = x(v), py = y(v);
+            if (px >= left && px <= right && py >= top && py <= bottom) inside++;
+            vertices++;
+            yield 1;
+          }
+          thinning = math.max(1, (inside / mapPathMost).ceil());
+          // The fill alone, from a ring that is thinned.
+          var seen = 0;
+          for (var p = first; p < last; p++) {
+            final start = level.partStarts[p], end = level.partStarts[p + 1];
+            if (end - start == 1) continue;
+            if (!open) {
+              _sink.begin(style, kind, fillOnly: true);
+              open = true;
+            }
+            ring.start(_sink);
+            for (var i = start; i < end; i++) {
+              vertices++;
+              final v = level.vertexAt(i), px = x(v), py = y(v);
+              final isInside = px >= left && px <= right && py >= top && py <= bottom;
+              if (!isInside || seen++ % thinning == 0) ring.add(px, py);
+              yield 1;
+            }
+            ring.finish();
+          }
+          if (open) _sink.end();
+          open = false;
+        }
+        // A large area's outline is a line, which a sink can stroke in pieces.
+        final outline = isLarge ? MapFeatureKind.line : kind;
+        final isRing = area && !isLarge;
+        for (var p = first; p < last; p++) {
           final start = level.partStarts[p], end = level.partStarts[p + 1];
           if (end - start == 1 || kind == MapFeatureKind.point) {
             for (var i = start; i < end; i++) {
@@ -125,11 +173,10 @@ final class MapDrawJob {
             continue;
           }
           if (!open) {
-            _sink.begin(style, kind);
+            _sink.begin(style, outline);
             open = true;
           }
-          final area = kind == MapFeatureKind.polygon;
-          if (area) ring.start(_sink);
+          if (isRing) ring.start(_sink);
           var lastX = 0.0, lastY = 0.0;
           var penX = double.nan, penY = double.nan;
           for (var i = start; i < end; i++) {
@@ -138,7 +185,7 @@ final class MapDrawJob {
             // Closer than a quarter pixel to the last one changes nothing.
             final isNear = i > start && i < end - 1 && (px - lastX).abs() < 0.25 && (py - lastY).abs() < 0.25;
             if (!isNear) {
-              if (area) {
+              if (isRing) {
                 ring.add(px, py);
               } else if (i > start) {
                 final cut = _cutSegment(lastX, lastY, px, py, left, top, right, bottom);
@@ -155,7 +202,7 @@ final class MapDrawJob {
             }
             yield 1;
           }
-          if (area) ring.finish();
+          if (isRing) ring.finish();
         }
         if (open) _sink.end();
         yield _featureCost;

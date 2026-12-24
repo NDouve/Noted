@@ -129,7 +129,8 @@ MapCamera overParcels(MapPreparedLayer layer, {double width = 800, double height
 
 /// One drawn line or area: its rings or runs.
 final class Drawn {
-  Drawn(this.style, this.kind);
+  Drawn(this.style, this.kind, {this.fillOnly = false});
+  final bool fillOnly;
   final MapStyle style;
   final MapFeatureKind kind;
   final List<List<(double, double)>> paths = [];
@@ -142,7 +143,8 @@ final class Recording implements MapDrawSink {
   final List<double> numbers = [];
 
   @override
-  void begin(MapStyle style, MapFeatureKind kind) => shapes.add(Drawn(style, kind));
+  void begin(MapStyle style, MapFeatureKind kind, {bool fillOnly = false}) =>
+      shapes.add(Drawn(style, kind, fillOnly: fillOnly));
 
   @override
   void moveTo(double x, double y) {

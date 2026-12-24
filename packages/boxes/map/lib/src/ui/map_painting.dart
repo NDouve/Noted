@@ -95,6 +95,14 @@ final class MapCanvasSink implements MapDrawSink {
   Path? _path;
   late MapStyle _style;
   late MapFeatureKind _kind;
+  bool _fillOnly = false;
+
+  // How long the path is, and where it ends, to stroke a long line in pieces.
+  int _points = 0;
+  double _x = 0, _y = 0;
+
+  /// The most points a path had, for the tests.
+  int longest = 0;
 
   // Dots of one color and size go to the canvas together.
   static const int _most = 512;
@@ -104,40 +112,74 @@ final class MapCanvasSink implements MapDrawSink {
   double _size = 0;
 
   @override
-  void begin(MapStyle style, MapFeatureKind kind) {
+  void begin(MapStyle style, MapFeatureKind kind, {bool fillOnly = false}) {
     flush();
     _style = style;
     _kind = kind;
+    _fillOnly = fillOnly;
+    _newPath();
+  }
+
+  void _newPath() {
     _path = Path()..fillType = PathFillType.evenOdd;
+    _points = 0;
+  }
+
+  void _add(double x, double y) {
+    _x = x;
+    _y = y;
+    if (++_points > longest) longest = _points;
   }
 
   @override
-  void moveTo(double x, double y) => _path!.moveTo(x, y);
+  void moveTo(double x, double y) {
+    _path!.moveTo(x, y);
+    _add(x, y);
+  }
 
   @override
-  void lineTo(double x, double y) => _path!.lineTo(x, y);
+  void lineTo(double x, double y) {
+    // Only a line can be cut in two: an area is filled whole.
+    if (_kind == MapFeatureKind.line && _points >= mapPathMost) {
+      final fromX = _x, fromY = _y;
+      _draw();
+      _newPath();
+      moveTo(fromX, fromY);
+    }
+    _path!.lineTo(x, y);
+    _add(x, y);
+  }
 
   @override
   void close() => _path!.close();
 
   @override
   void end() {
-    final path = _path!, canvas = this.canvas!;
+    _draw();
     _path = null;
+  }
+
+  void _draw() {
+    final path = _path!, canvas = this.canvas!;
     final area = _kind == MapFeatureKind.polygon;
     final selection = this.selection;
     if (selection != null) {
-      if (area) canvas.drawPath(path, Paint()..color = selection.selection.withValues(alpha: 0.25));
+      if (area) {
+        canvas.drawPath(path, Paint()..color = selection.selection.withValues(alpha: 0.25));
+        calls++;
+      }
+      if (_fillOnly) return;
       canvas
         ..drawPath(path, _stroke(selection.halo, _style.width + 6))
         ..drawPath(path, _stroke(selection.selection, _style.width + 2));
-      calls += area ? 3 : 2;
+      calls += 2;
       return;
     }
     if (area && _style.fill >> 24 != 0) {
       canvas.drawPath(path, Paint()..color = Color(_style.fill));
       calls++;
     }
+    if (_fillOnly) return;
     if (_style.line >> 24 != 0) {
       canvas.drawPath(path, _stroke(Color(_style.line), _style.width));
       calls++;

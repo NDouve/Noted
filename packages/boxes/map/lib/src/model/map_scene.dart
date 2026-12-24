@@ -7,7 +7,7 @@ import 'map_features.dart';
 import 'map_items.dart';
 import 'map_prepared.dart';
 
-/// The colors of layers without one of their own, by their place in the list.
+/// The colors of layers without one of their own, one by each layer's id.
 /// Middle tones: they show on a light page, a dark one and imagery.
 const List<int> mapPalette = [
   0xFFE8590C,
@@ -19,6 +19,19 @@ const List<int> mapPalette = [
   0xFFF08C00,
   0xFF7048E8,
 ];
+
+/// The color of the layer [id] when neither it nor its file gives one. It is the
+/// same on every device and for good, wherever the layer stands in the list:
+/// FNV-1a of the id, multiplied in two parts so that it is the same in a
+/// browser.
+int mapDefaultColor(String id) {
+  var hash = 0x811C9DC5;
+  for (final unit in id.codeUnits) {
+    hash = (hash ^ unit) & 0xFFFFFFFF;
+    hash = (hash * 0x193 + ((hash << 24) & 0xFFFFFFFF)) & 0xFFFFFFFF;
+  }
+  return mapPalette[hash % mapPalette.length];
+}
 
 const double mapDefaultWidth = 2;
 
@@ -56,7 +69,7 @@ final class MapSceneLayer {
   final int labelField;
 
   /// The style of feature [f]: the layer's color and width where it has them,
-  /// else the file's, else the palette's and the default. A color of the
+  /// else the file's, else [mapDefaultColor] and the default width. A color of the
   /// layer's leaves off what the file's style turns off, unless that is all of
   /// it.
   MapStyle styleOf(int f) {
@@ -74,7 +87,7 @@ final class MapSceneLayer {
         fill = _fillAlpha | rgb;
       }
     } else {
-      final base = mapPalette[place % mapPalette.length];
+      final base = mapDefaultColor(id);
       line = own?.line ?? base;
       fill = own?.fill ?? (_fillAlpha | ((line >> 24 == 0 ? base : line) & 0xFFFFFF));
     }

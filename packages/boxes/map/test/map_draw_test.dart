@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -112,8 +113,9 @@ void main() {
       before = job.vertices;
       steps++;
     }
-    expect(job.vertices, 100000);
-    expect(steps, greaterThanOrEqualTo(20));
+    // A large area is gone through three times: counted, filled and outlined.
+    expect(job.vertices, 300000);
+    expect(steps, greaterThanOrEqualTo(60));
   });
 
   test('the whole of a layer at the caps is drawn from a simpler copy', () {
@@ -170,6 +172,47 @@ void main() {
     }
   });
 
+  /// A jagged ring round the middle of the view with [count] vertices, every
+  /// other one a tenth nearer the middle.
+  List<(double, double)> ring(double radius, int count) => [
+    for (var i = 0; i <= count; i++)
+      (
+        -77 + radius * (i.isOdd ? 0.9 : 1) * math.cos(2 * math.pi * (i % count) / count),
+        40 + radius * (i.isOdd ? 0.9 : 1) * math.sin(2 * math.pi * (i % count) / count),
+      ),
+  ];
+
+  test('a large area is filled from a thinned ring and outlined whole, as a line', () {
+    // Past the last simpler copy, about 150 px of radius: all 60,000 are in view.
+    final near = MapCamera(longitude: -77, latitude: 40, zoom: 17, width: 800, height: 600);
+    final drawn = drawAll(near, [
+      layerOf([
+        polygon([ring(0.0015, 60000)]),
+      ]),
+    ]);
+    final [fill, outline] = drawn.shapes;
+    expect((fill.kind, fill.fillOnly, fill.closed), (MapFeatureKind.polygon, true, 1));
+    expect(fill.paths.single.length, inInclusiveRange(2000, mapPathMost + 2));
+    expect((outline.kind, outline.fillOnly, outline.closed), (MapFeatureKind.line, false, 0));
+    expect(outline.paths.single.length, greaterThan(mapPathMost));
+  });
+
+  test('a large area with few vertices in view is filled from all of those', () {
+    final deep = MapCamera(longitude: -76.9, latitude: 40, zoom: 20, width: 800, height: 600);
+    final drawn = drawAll(deep, [
+      layerOf([
+        polygon([ring(0.1, 60000)]),
+      ]),
+    ]);
+    final [fill, outline] = drawn.shapes;
+    final inView = [
+      for (final (x, y) in outline.paths.expand((path) => path))
+        if (x > 0 && x < 800 && y > 0 && y < 600) (x, y),
+    ];
+    expect(inView.length, inInclusiveRange(10, mapPathMost));
+    expect(fill.paths.single.toSet().containsAll(inView), isTrue);
+  });
+
   group('style', () {
     const red = 0xFFFF0000;
     MapSceneLayer styled(MapFeatureStyle? own, {int? color, double? width, int place = 0}) => MapSceneLayer(
@@ -182,9 +225,14 @@ void main() {
       place: place,
     );
 
-    test('without one, the palette color of the layer\'s place, 2 wide', () {
-      expect(styled(null, place: 1).styleOf(0), (line: mapPalette[1], width: 2, fill: 0x401C7ED6));
-      expect(styled(null, place: 9).styleOf(0).line, mapPalette[1]);
+    test('without one, the color of the layer\'s id wherever it stands, 2 wide', () {
+      for (final place in [0, 1, 9]) {
+        expect(styled(null, place: place).styleOf(0), (line: 0xFFE03131, width: 2, fill: 0x40E03131));
+      }
+      // FNV-1a, which no version of Dart or platform changes.
+      expect(mapDefaultColor('a'), mapPalette[0xe40c292c % 8]);
+      expect(mapDefaultColor('b'), mapPalette[0xe70c2de5 % 8]);
+      expect(mapDefaultColor('foobar'), mapPalette[0xbf9cf968 % 8]);
     });
 
     test('the file\'s own where the layer has none', () {
@@ -201,7 +249,7 @@ void main() {
       expect(styled((line: 0, width: null, fill: null), color: 0x00FF00).styleOf(0).line, 0);
       expect(styled((line: null, width: null, fill: 0), color: 0x00FF00).styleOf(0).fill, 0);
       expect(styled((line: 0, width: null, fill: 0), color: 0x00FF00).styleOf(0).line, 0xFF00FF00);
-      expect(styled((line: 0, width: null, fill: null)).styleOf(0).fill, 0x40E8590C);
+      expect(styled((line: 0, width: null, fill: null)).styleOf(0).fill, 0x40E03131);
     });
 
     test('a width is within 0.5 and 12 and a number', () {
