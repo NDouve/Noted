@@ -315,8 +315,10 @@ double? _combined(Float64List coordinates, List<_Ring> rings) {
 /// again. Each ring's entry in [groups] becomes the part of its outline.
 ///
 /// False, with [groups] untouched, when working it out takes too long: [meter]
-/// counts the edges that cross a ring's test line, over as many calls as share
-/// it. A ring with a vertex that is no number is its own group.
+/// counts the places looked at and the edges that cross a ring's test line, over
+/// as many calls as share it. The area's rings then go in one path, and its
+/// frame holds as many points as they have vertices in view, up to all the
+/// layer's. A ring with a vertex that is no number is its own group.
 bool ringGroups(
   Float64List coordinates,
   Int32List partStarts,
@@ -337,7 +339,8 @@ bool ringGroups(
     }
     if (end > start && area.isFinite) rings.add(_Ring(start, end, area.abs() / 2, null, part));
   }
-  if (!_nest(coordinates, rings, meter)) return false;
+  // Fewer than two rings are in nothing.
+  if (rings.length > 1 && !_nest(coordinates, rings, meter)) return false;
   for (var part = firstPart; part < endPart; part++) {
     groups[part] = part;
   }
@@ -362,10 +365,10 @@ bool _nest(Float64List coordinates, List<_Ring> rings, MapReadMeter meter) {
   // that holds that pole. Meridians, since they have two ends: a parallel comes
   // back round the earth to where it began.
   //
-  // One pass over the edges, each with only the rings whose place is as far
-  // east, so many small holes in a long outline are quick.
-  final byLongitude = [for (var i = 0; i < rings.length; i++) i]..sort((i, j) => rings[i].x.compareTo(rings[j].x));
-  final longitudes = Float64List.fromList([for (final i in byLongitude) rings[i].x]);
+  // One pass over the edges, each with only the rings whose place is within the
+  // ring's bounds and as far east, so many small holes in a long outline are
+  // quick, and rings apart from each other cost next to nothing.
+  final places = _Places(rings);
   final inside = Uint8List(rings.length);
   // The rings an edge has crossed, so that the others aren't gone through.
   final crossed = <int>[];
@@ -373,12 +376,16 @@ bool _nest(Float64List coordinates, List<_Ring> rings, MapReadMeter meter) {
   for (var outer = 0; outer < rings.length; outer++) {
     if (meter.steps > _maxCrossings) return false;
     final ring = rings[outer];
+    // The smaller rings it can hold, west to east.
+    final found = places.within(coordinates, outer, meter);
+    if (found.isEmpty) continue;
+    final longitudes = Float64List.fromList([for (final i in found) rings[i].x]);
     for (var v = ring.start; v < ring.end; v++) {
       final span = _Span(coordinates, v, v + 1 < ring.end ? v + 1 : ring.start);
       for (final (from, to) in span.ranges) {
         for (var k = _firstFrom(longitudes, from); k < longitudes.length && longitudes[k] < to; k++) {
           if (++meter.steps > _maxCrossings) return false;
-          final i = byLongitude[k];
+          final i = found[k];
           if (span.latitudeAt(longitudes[k]) < rings[i].y) {
             inside[i] ^= 1;
             if (isCrossed[i] == 0) {
@@ -411,6 +418,85 @@ bool _nest(Float64List coordinates, List<_Ring> rings, MapReadMeter meter) {
     crossed.clear();
   }
   return true;
+}
+
+/// The places of the rings, found by a box: in strips of as many each, west to
+/// east, every strip south to north.
+final class _Places {
+  _Places(this.rings) : _side = math.sqrt(rings.length).ceil() {
+    final byX = [for (var i = 0; i < rings.length; i++) i]..sort((i, j) => rings[i].x.compareTo(rings[j].x));
+    for (var at = 0; at < byX.length; at += _side) {
+      final strip = byX.sublist(at, math.min(at + _side, byX.length));
+      _west.add(rings[strip.first].x);
+      _east.add(rings[strip.last].x);
+      _strips.add(strip..sort((i, j) => rings[i].y.compareTo(rings[j].y)));
+    }
+  }
+
+  final List<_Ring> rings;
+  final int _side;
+  final List<List<int>> _strips = [];
+  final List<double> _west = [], _east = [];
+
+  /// The rings after [outer] whose place can be inside it, west to east. A place
+  /// outside a ring's bounds has an even number of its crossings south of it,
+  /// but for a ring round the earth, which can hold any.
+  List<int> within(Float64List coordinates, int outer, MapReadMeter meter) {
+    final ring = rings[outer];
+    var turned = 0.0, west = 0.0, east = 0.0;
+    var south = 90.0, north = -90.0;
+    for (var v = ring.start; v < ring.end; v++) {
+      final next = v + 1 < ring.end ? v + 1 : ring.start;
+      turned += _eastward(coordinates[2 * v], coordinates[2 * next]);
+      west = math.min(west, turned);
+      east = math.max(east, turned);
+      south = math.min(south, coordinates[2 * v + 1]);
+      north = math.max(north, coordinates[2 * v + 1]);
+    }
+    final isRound = ring.pole != null || turned.abs() > 180 || east - west >= 360;
+    final from = _normal((coordinates[2 * ring.start] + west + 540) % 360 - 180);
+    final to = from + (east - west);
+    final found = <int>[];
+    if (isRound) {
+      _add(found, outer, -180, 180, -90, 90, meter);
+    } else {
+      // The sum of an edge's degrees can miss a vertex's own by a little.
+      const slack = 1e-9;
+      _add(found, outer, from - slack, math.min(180, to + slack), south, north, meter);
+      if (to + slack >= 180) _add(found, outer, -180, to - 360 + slack, south, north, meter);
+    }
+    return found..sort((i, j) => rings[i].x.compareTo(rings[j].x));
+  }
+
+  void _add(List<int> found, int outer, double west, double east, double south, double north, MapReadMeter meter) {
+    var low = 0, high = _strips.length;
+    while (low < high) {
+      final middle = (low + high) >> 1;
+      if (_east[middle] < west) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    for (var s = low; s < _strips.length && _west[s] <= east; s++) {
+      meter.steps++;
+      final strip = _strips[s];
+      var first = 0, last = strip.length;
+      while (first < last) {
+        final middle = (first + last) >> 1;
+        if (rings[strip[middle]].y < south) {
+          first = middle + 1;
+        } else {
+          last = middle;
+        }
+      }
+      for (var k = first; k < strip.length && rings[strip[k]].y <= north; k++) {
+        meter.steps++;
+        final i = strip[k];
+        if (i > outer && rings[i].x >= west && rings[i].x <= east) found.add(i);
+      }
+    }
+  }
 }
 
 /// The first index in [sorted] whose value is [value] or more.

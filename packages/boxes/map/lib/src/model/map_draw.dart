@@ -125,7 +125,9 @@ final class MapDrawJob {
           // The fill alone. A hole goes in one path with its outline, and no
           // ring is left out. A group over mapPathMost has its path to itself:
           // each of its rings then holds at most that many vertices in view
-          // and those outside, so the area's own vertices bound it.
+          // and those outside, so the area's own vertices bound it. Outlines
+          // that partly overlap, which is invalid, are filled twice where
+          // they do when they are in different paths.
           final together = <int, List<int>>{};
           for (var p = first; p < last; p++) {
             final start = level.partStarts[p];
