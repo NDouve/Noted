@@ -4,8 +4,10 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:noted_core/noted_core.dart';
 
 import '../../map_model.dart';
+import 'map_search_fold.dart';
 
 /// The most values decoded in one frame while the features are filtered.
 const int mapSearchSlice = 4000;
@@ -16,6 +18,7 @@ const int mapSearchSlice = 4000;
 final class MapFeatureSearch extends ChangeNotifier {
   List<MapSceneLayer> _layers = const [];
   String _query = '';
+  final MapFoldedValues _folded = MapFoldedValues();
 
   // Matches, as places in the whole list; null when all of it matches.
   List<int>? _found;
@@ -50,13 +53,15 @@ final class MapFeatureSearch extends ChangeNotifier {
   /// builds; the slices do.
   void show(List<MapSceneLayer> scene, String query) {
     if (_isDisposed) return;
-    final layers = scene.reversed.toList(), text = query.trim().toLowerCase();
+    // Case and accents are left aside, as the app's search does.
+    final layers = scene.reversed.toList(), text = foldString(query).trim();
     final isSame =
         text == _query &&
         layers.length == _layers.length &&
         [for (var i = 0; i < layers.length; i++) identical(layers[i].prepared, _layers[i].prepared)].every((e) => e);
     _layers = layers;
     if (isSame) return;
+    if (text.isEmpty) _folded.clear();
     _query = text;
     _layer = _feature = _offset = 0;
     _cancel();
@@ -87,7 +92,7 @@ final class MapFeatureSearch extends ChangeNotifier {
       for (var field = 0; field < features.fields.length; field++) {
         spent++;
         decoded++;
-        if (features.values.valueOf(_feature, field).toLowerCase().contains(_query)) {
+        if (_folded.of(features.values.valueOf(_feature, field)).contains(_query)) {
           _found!.add(_offset + _feature);
           break;
         }
