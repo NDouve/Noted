@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import '../ai/ai_box.dart' show AiWrite;
+import '../model/bounds.dart';
 import '../steward/steward_write.dart' show StewardWrite;
 
 // AiWrite and AiWriteMode are declared in ai_box.dart (the read export needs
@@ -47,8 +48,8 @@ final class BoxApiVersion {
 /// frame style; 0.6 added Find on page (`BoxFind`); 0.7 added images and files;
 /// 0.8 added `aspectRatioExtraHeight`; 0.9 added AI writes (`AiWrite`,
 /// `BoxCodec.aiOwner` and `BoxCodec.aiWrite`); 0.10 added
-/// `AiWriteMode.replaceAiText`; 0.11 added `CanvasTool.stylusRole`; 0.12 added `VerifyingAttachmentStore`; 0.13 added `PageFolderAttachmentStore`; 0.14 added `BoxCodec.folderFiles`; 0.15 added `BoxModule.linkAt`; 0.17 added `DownloadingAttachmentStore`; 0.18 added box export (`ExportFormat`, `BoxModule.exportFormats` and `export`, `BoxContext.offscreen`); 0.19 added box settings (`BoxCodec.boxSettings`, `withBoxSettings` and `hasBoxSettings`) and steward writes (`StewardWrite`, `BoxCodec.stewardWrite`); 0.20 added `ExportFormat.csv`, `ExportFormat.json` and `StewardWrite.ops`. 0.21 added `CanvasController.addEditorCommit`, `removeEditorCommit` and `commitOpenEditors`; 0.22 added the page and box link host (`NotedLinkHost`, noted_canvas); 0.23 added `BoxModule.templateSize` and `fitTemplateBoxes` (noted_canvas); 0.24 added `CanvasController.recordContentStep` and `hasOpenEditorCommits`; 0.25 added `CanvasController.resolveDelete({conflict})`; 0.26 added `WorkingCopyStore`. See `BOX_API_CHANGELOG.md` in this package.
-const BoxApiVersion boxApiVersion = BoxApiVersion(0, 26);
+/// `AiWriteMode.replaceAiText`; 0.11 added `CanvasTool.stylusRole`; 0.12 added `VerifyingAttachmentStore`; 0.13 added `PageFolderAttachmentStore`; 0.14 added `BoxCodec.folderFiles`; 0.15 added `BoxModule.linkAt`; 0.17 added `DownloadingAttachmentStore`; 0.18 added box export (`ExportFormat`, `BoxModule.exportFormats` and `export`, `BoxContext.offscreen`); 0.19 added box settings (`BoxCodec.boxSettings`, `withBoxSettings` and `hasBoxSettings`) and steward writes (`StewardWrite`, `BoxCodec.stewardWrite`); 0.20 added `ExportFormat.csv`, `ExportFormat.json` and `StewardWrite.ops`. 0.21 added `CanvasController.addEditorCommit`, `removeEditorCommit` and `commitOpenEditors`; 0.22 added the page and box link host (`NotedLinkHost`, noted_canvas); 0.23 added `BoxModule.templateSize` and `fitTemplateBoxes` (noted_canvas); 0.24 added `CanvasController.recordContentStep` and `hasOpenEditorCommits`; 0.25 added `CanvasController.resolveDelete({conflict})`; 0.26 added `WorkingCopyStore`; 0.27 added `BoxCodec.mergeFrame`. See `BOX_API_CHANGELOG.md` in this package.
+const BoxApiVersion boxApiVersion = BoxApiVersion(0, 27);
 
 /// How a box's size relates to its content.
 enum BoxSizing {
@@ -202,6 +203,31 @@ abstract class BoxCodec<D> {
 
   /// Merges concurrent edits (0020). The default marks the box conflicted.
   MergeResult<D> merge(D base, D mine, D theirs) => Conflicted<D>();
+
+  /// Fits a merged box's data and bounds to each other, for a type whose data
+  /// depends on where its box is or how large it is. The page merge chooses
+  /// the content and the bounds apart, so they can come from different sides.
+  ///
+  /// [merged] and [mergedBounds] are what it chose. The answer replaces both;
+  /// null (the default) keeps them, and an exception counts as null.
+  /// [positionFromLayout] says that the sides' managed layouts (0255) differ,
+  /// so the layout's merge rules chose the position, not last write wins.
+  ///
+  /// Called only for an unsealed box with a base, when both sides changed the
+  /// box, at least one of them its content, and this device decodes every
+  /// version. While the managed layout still places the box, the host keeps
+  /// the position it chose and takes the size and the data.
+  ({D data, Bounds bounds})? mergeFrame({
+    required D base,
+    required Bounds baseBounds,
+    required D mine,
+    required Bounds mineBounds,
+    required D theirs,
+    required Bounds theirsBounds,
+    required D merged,
+    required Bounds mergedBounds,
+    required bool positionFromLayout,
+  }) => null;
 
   /// Permissions the box type needs.
   Set<BoxPermission> get permissions => const {};

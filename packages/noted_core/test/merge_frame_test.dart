@@ -1,0 +1,273 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// BoxCodec.mergeFrame (Box API 0.27) in the three-way page merge: when it is
+// asked, what it gets, and what the merge does with its answer. The drawing
+// box's own answer is tested in its package.
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core.dart';
+
+typedef _Call = ({
+  String base,
+  Bounds baseBounds,
+  String mine,
+  Bounds mineBounds,
+  String theirs,
+  Bounds theirsBounds,
+  String merged,
+  Bounds mergedBounds,
+  bool positionFromLayout,
+});
+
+/// Text that merges as mine then theirs, and never answers [mergeFrame].
+class _Plain extends BoxCodec<String> {
+  const _Plain();
+
+  @override
+  String get typeId => 'test.frame';
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  String create() => '';
+  @override
+  String decode(Object? json, int storedVersion) => json! as String;
+  @override
+  Object? encode(String data) => data;
+  @override
+  String snapshotText(String data) => data;
+  @override
+  AiExposure aiExposure(String data) => AiText(data);
+  @override
+  MergeResult<String> merge(String base, String mine, String theirs) => Merged('$mine+$theirs');
+}
+
+/// Answers with [answer] and notes every call.
+class _Framed extends _Plain {
+  _Framed(this.answer);
+
+  final ({String data, Bounds bounds})? Function(_Call call) answer;
+  final List<_Call> calls = [];
+
+  @override
+  ({String data, Bounds bounds})? mergeFrame({
+    required String base,
+    required Bounds baseBounds,
+    required String mine,
+    required Bounds mineBounds,
+    required String theirs,
+    required Bounds theirsBounds,
+    required String merged,
+    required Bounds mergedBounds,
+    required bool positionFromLayout,
+  }) {
+    calls.add((
+      base: base,
+      baseBounds: baseBounds,
+      mine: mine,
+      mineBounds: mineBounds,
+      theirs: theirs,
+      theirsBounds: theirsBounds,
+      merged: merged,
+      mergedBounds: mergedBounds,
+      positionFromLayout: positionFromLayout,
+    ));
+    return answer(calls.last);
+  }
+}
+
+const _b0 = Bounds(0, 0, 100, 50);
+const _b1 = Bounds(10, 20, 100, 50);
+const _b2 = Bounds(-40, 0, 140, 50);
+const _fit = Bounds(-7, -8, 200, 90);
+
+BoxRecord _box(
+  String text,
+  String rev, {
+  String? baseRev,
+  Bounds bounds = _b0,
+  int v = 1,
+  Object? data,
+  BoxLayout? layout,
+  String? device,
+}) => BoxRecord.create(
+  id: 'n',
+  typeId: 'test.frame',
+  dataVersion: v,
+  bounds: bounds,
+  data: RawJson.encode(data ?? text),
+  snapshotText: text,
+  rev: rev,
+  device: device,
+).withLayoutRestored(layout?.toRaw(), rev: rev, baseRev: baseRev);
+
+NotedPage _page(BoxRecord? box, {bool managed = false}) {
+  final page = NotedPage.create(PageMeta.create(id: 'p', title: 'T', order: 0).withManaged(managed));
+  return box == null ? page : page.insertNode(box);
+}
+
+PageMerge _merge(NotedPage base, NotedPage mine, NotedPage theirs, _Plain codec) =>
+    mergePage(base, mine, theirs, CodecRegistry()..register(codec), theirsTime: 7);
+
+BoxRecord _of(PageMerge r) => r.page.node('n')! as BoxRecord;
+
+void main() {
+  final base = _page(_box('b', 'r0'));
+  final mine = _page(_box('m', 'r1', baseRev: 'r0', bounds: _b1));
+  final theirs = _page(_box('t', 'r2', baseRev: 'r0', bounds: _b2));
+
+  test('it gets every version with the chosen data and bounds', () {
+    final codec = _Framed((_) => null);
+    _merge(base, mine, theirs, codec);
+    expect(codec.calls, [
+      (
+        base: 'b',
+        baseBounds: _b0,
+        mine: 'm',
+        mineBounds: _b1,
+        theirs: 't',
+        theirsBounds: _b2,
+        merged: 'm+t',
+        mergedBounds: _b1,
+        positionFromLayout: false,
+      ),
+    ]);
+  });
+
+  test('its data is committed under a new revision and its bounds are set', () {
+    final r = _merge(base, mine, theirs, _Framed((_) => (data: 'fit', bounds: _fit)));
+    final box = _of(r);
+    expect(r.conflictedIds, isEmpty);
+    expect(box.data!.decode(), 'fit');
+    expect(box.snapshotText, 'fit');
+    expect(box.bounds, _fit);
+    expect(box.rev, isNot(anyOf('r0', 'r1', 'r2')));
+    expect(box.baseRev, 'r1', reason: 'the revision it is based on is a saved one');
+  });
+
+  test('bounds alone change no revision', () {
+    // Only mine changed the content; theirs moved.
+    final moved = _page(_box('b', 'r0', bounds: _b2));
+    final stay = _page(_box('m', 'r1', baseRev: 'r0', device: 'pc'));
+    final box = _of(_merge(base, stay, moved, _Framed((c) => (data: c.merged, bounds: _fit))));
+    expect(box.bounds, _fit);
+    expect(box.rev, 'r1');
+    final fitted = _of(_merge(base, stay, moved, _Framed((_) => (data: 'fit', bounds: _fit))));
+    expect(fitted.rev, isNot('r1'));
+    expect(fitted.baseRev, 'r1');
+    expect(fitted.device, 'pc', reason: 'the one who wrote the content');
+  });
+
+  test('null, an exception and bounds that are no numbers keep what the core chose', () {
+    for (final codec in [
+      const _Plain(),
+      _Framed((_) => null),
+      _Framed((_) => throw StateError('broken')),
+      _Framed((_) => (data: 'fit', bounds: const Bounds(double.nan, 0, 10, 10))),
+      _Framed((_) => (data: 'fit', bounds: const Bounds(0, 0, double.infinity, 10))),
+    ]) {
+      final box = _of(_merge(base, mine, theirs, codec));
+      expect(box.data!.decode(), 'm+t');
+      expect(box.bounds, _b1);
+      expect(box.baseRev, 'r1');
+    }
+  });
+
+  group('not asked, and the box is as without it:', () {
+    void same(NotedPage base, NotedPage mine, NotedPage theirs) {
+      final codec = _Framed((_) => (data: 'fit', bounds: _fit));
+      final r = _merge(base, mine, theirs, codec);
+      expect(codec.calls, isEmpty);
+      expect(_of(r).toRaw(), _of(_merge(base, mine, theirs, const _Plain())).toRaw());
+    }
+
+    test('one side is the base', () {
+      same(base, base, theirs);
+      same(base, mine, base);
+    });
+
+    test('no base', () => same(_page(null), mine, theirs));
+
+    test('no content changed', () {
+      same(base, _page(_box('b', 'r0', bounds: _b1)), _page(_box('b', 'r0', bounds: _b2)));
+    });
+
+    test('a sealed side', () {
+      final sealed = (mine.node('n')! as BoxRecord).withSeal(BoxSeal(rev: 'r1', at: 1, by: 'user'));
+      same(base, _page(sealed), theirs);
+      same(base, theirs, _page(sealed));
+    });
+
+    test('a version this device does not decode', () {
+      final newer = _box('t', 'r2', baseRev: 'r0', bounds: _b2, v: 2);
+      final broken = _box('t', 'r2', baseRev: 'r0', bounds: _b2, data: 5);
+      for (final other in [newer, broken]) {
+        same(base, mine, _page(other));
+        same(base, _page(other), mine);
+      }
+      same(_page(_box('b', 'r0', v: 2)), mine, theirs);
+    });
+
+    test('a module that is off', () {
+      final codec = _Framed((_) => (data: 'fit', bounds: _fit));
+      final off = CodecRegistry()..register(codec, enabled: false);
+      final r = _of(mergePage(base, mine, theirs, off, theirsTime: 7));
+      expect(codec.calls, isEmpty);
+      expect(r.data, (mine.node('n')! as BoxRecord).data);
+      expect(r.bounds, _b1);
+    });
+  });
+
+  test('a box that conflicts keeps its record', () {
+    // Theirs was edited outside Noted (0203): the codec doesn't merge it.
+    final outside = _page(_box('t', 'r0', bounds: _b2));
+    final codec = _Framed((c) => (data: '${c.merged}!', bounds: _fit));
+    final r = _merge(base, mine, outside, codec);
+    expect(codec.calls.single.merged, 'm');
+    expect(r.conflictedIds, {'n'});
+    expect(_of(r).data!.decode(), 'm!');
+    expect(_of(r).conflicts.single.node, outside.node('n')!.toRaw());
+  });
+
+  group('managed layout:', () {
+    final layout = BoxLayout(area: LayoutArea.side, order: 'm');
+    final column = Bounds(layout.x, 80, layout.width, 50);
+    NotedPage side(String text, String rev, {BoxLayout? at, bool managed = true}) =>
+        _page(_box(text, rev, bounds: column, layout: at ?? layout), managed: managed);
+    final b = side('b', 'r0');
+    final taller = Bounds(layout.x + 30, 40, layout.width, 90);
+
+    test('the host keeps the position while the box fits its columns', () {
+      final box = _of(_merge(b, side('m', 'r1'), side('t', 'r2'), _Framed((_) => (data: 'fit', bounds: taller))));
+      expect(box.bounds, Bounds(layout.x, 80, layout.width, 90));
+      expect(box.layout, layout);
+      expect(box.data!.decode(), 'fit');
+    });
+
+    test('a pinned box, one too wide for its columns and a freeform page take the answer', () {
+      final pin = layout.withPinned(true);
+      BoxRecord run(NotedPage b, NotedPage m, NotedPage t, Bounds bounds) =>
+          _of(_merge(b, m, t, _Framed((_) => (data: 'fit', bounds: bounds))));
+      expect(run(side('b', 'r0', at: pin), side('m', 'r1', at: pin), side('t', 'r2', at: pin), taller).bounds, taller);
+      final wide = Bounds(layout.x - 40, 40, layout.width + 40, 90);
+      expect(run(b, side('m', 'r1'), side('t', 'r2'), wide).bounds, wide);
+      expect(
+        run(side('b', 'r0', managed: false), side('m', 'r1', managed: false), side('t', 'r2', managed: false), taller)
+            .bounds,
+        taller,
+      );
+    });
+
+    test('it is told when the sides have different layouts', () {
+      final codec = _Framed((_) => null);
+      _merge(b, side('m', 'r1', at: layout.withPinned(true)), side('t', 'r2'), codec);
+      _merge(b, side('m', 'r1'), side('t', 'r2'), codec);
+      expect(codec.calls.map((c) => c.positionFromLayout), [true, false]);
+    });
+  });
+}
