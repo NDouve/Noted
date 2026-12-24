@@ -608,5 +608,21 @@ void main() {
       expect(notices, [openCopyFailedNotice]);
       expect(copiesRoot().listSync(recursive: true).whereType<File>(), isEmpty);
     });
+
+    test('an unchanged copy that is under a link now is not opened again; an edit there is still listed', () async {
+      await store.openCopy(source());
+      await store.openCopy(source('other'));
+      inPlace(opened.last);
+      if (!relink('${root.path}/device')) return;
+      final before = written().length;
+      await store.openCopy(source());
+      expect(opened, hasLength(2));
+      expect(notices, [openCopyFailedNotice]);
+      expect(written(), hasLength(before));
+      expect(await states(), [CopyState.unchanged]);
+      final e = (await store.copies(source('other'))).single;
+      expect(e.state, CopyState.edited);
+      expect((await store.snapshot(source('other'), e)).bytes, edited);
+    });
   });
 }

@@ -170,12 +170,16 @@ class WorkingCopies {
     }
   }
 
-  /// A copy called [name] that still holds [hash], or null.
+  /// A copy called [name] that still holds [hash], or null. Throws a
+  /// [FileSystemException] when it is under a linked folder: another app would
+  /// be handed a file that is somewhere else.
   Future<File?> unchanged(String key, String name, String hash) async {
     for (final c in await _ready(key)) {
       if (c.name != name) continue;
       final f = _file(key, c.id, name);
-      if ((await _look(f)).hash == hash) return f;
+      if ((await _look(f)).hash != hash) continue;
+      _refuseLinks(f.parent);
+      return f;
     }
     return null;
   }
