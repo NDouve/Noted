@@ -14,6 +14,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/encrypted_access_service.dart' show appEncryptedAccess;
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/settings_menu.dart';
 import 'package:noted_box_plan/noted_box_plan.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -162,5 +163,31 @@ void main() {
     expect((nb.currentId, only(nb)), (made, metric));
     await nb.flush();
     nb.dispose();
+  });
+
+  testWidgets('the gear menu offers it, and shows the one in use', (t) async {
+    final settings = AppSettings(null);
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: SettingsMenu(settings: settings))));
+    Future<void> open() async {
+      await t.tap(find.byKey(const ValueKey('settings-menu')));
+      await t.pumpAndSettle();
+      expect(find.text('Units for new plans'), findsOneWidget);
+    }
+
+    bool isChecked(UnitSystem s) => find
+        .descendant(of: find.byKey(ValueKey('new-box-units-${s.value}')), matching: find.byIcon(Icons.check_rounded))
+        .evaluate()
+        .isNotEmpty;
+
+    await open();
+    expect([for (final s in UnitSystem.values) isChecked(s)], [true, false]);
+    await t.tap(find.text('Imperial'));
+    await t.pumpAndSettle();
+    expect(settings.newBoxUnits, UnitSystem.imperial);
+    await open();
+    expect([for (final s in UnitSystem.values) isChecked(s)], [false, true]);
+    await t.tap(find.text('Metric'));
+    await t.pumpAndSettle();
+    expect(settings.newBoxUnits, UnitSystem.metric);
   });
 }

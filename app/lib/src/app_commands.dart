@@ -68,6 +68,7 @@ abstract final class AppCommands {
 
   // Context menu (the settings menu and View).
   static String contextMenuId(ContextMenuStyle s) => 'app.contextMenu.${s.name}';
+  static String newBoxUnitsId(UnitSystem s) => 'app.newBoxUnits.${s.name}';
 
   // The menu bar and the contextual panel.
   static const String viewPanel = 'app.view.panel';
@@ -435,6 +436,21 @@ CommandRegistry contextMenuCommands(AppSettings settings) => CommandRegistry()
         checked: () => settings.contextMenu == s,
         listenable: settings,
         invoke: () => settings.contextMenu = s,
+      ),
+  ]);
+
+/// The units a new box that measures starts with (the Plan box's now): Metric,
+/// Imperial. The one in use is checked.
+CommandRegistry newBoxUnitsCommands(AppSettings settings) => CommandRegistry()
+  ..registerAll([
+    for (final s in UnitSystem.values)
+      Command(
+        id: AppCommands.newBoxUnitsId(s),
+        label: s.label,
+        icon: Icons.straighten_rounded,
+        checked: () => settings.newBoxUnits == s,
+        listenable: settings,
+        invoke: () => settings.newBoxUnits = s,
       ),
   ]);
 
