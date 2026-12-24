@@ -43,8 +43,11 @@ final class MapLayerReadDone extends MapLayerRead {
 }
 
 final class MapLayerReadFailed extends MapLayerRead {
-  const MapLayerReadFailed(this.problem, this.reason);
+  const MapLayerReadFailed(this.problem, this.reason, {this.isOtherBytes = false});
   final MapReadProblem problem;
+
+  /// A file doesn't hold what the map saved. The right one can be as long.
+  final bool isOtherBytes;
 
   /// For the user, with the file it is about.
   final String reason;
@@ -55,6 +58,8 @@ final class MapLayerReadFailed extends MapLayerRead {
 MapLayerRead readMapLayer(MapLayerRequest request) {
   try {
     return MapLayerReadDone(MapPreparedLayer(_features(request)));
+  } on _OtherBytes catch (e) {
+    return MapLayerReadFailed(MapReadProblem.damaged, e.failure.message, isOtherBytes: true);
   } on MapFileException catch (e) {
     return MapLayerReadFailed(
       e.problem == MapFileProblem.tooLarge ? MapReadProblem.tooLarge : MapReadProblem.damaged,
@@ -72,6 +77,11 @@ final class _NeedsNewer implements Exception {
   const _NeedsNewer();
 }
 
+final class _OtherBytes implements Exception {
+  const _OtherBytes(this.failure);
+  final MapFileException failure;
+}
+
 MapFeatures _features(MapLayerRequest request) {
   final limits = request.limits;
   ({String name, Uint8List bytes})? part(String key) {
@@ -87,7 +97,7 @@ MapFeatures _features(MapLayerRequest request) {
       }
     }
     if (contentHash(bytes) != part.hash) {
-      throw MapFileException.damaged(name, 'doesn’t hold what the map saved: it is damaged.');
+      throw _OtherBytes(MapFileException.damaged(name, 'doesn’t hold what the map saved: it is damaged.'));
     }
     return (name: name, bytes: bytes);
   }

@@ -51,6 +51,20 @@ final class Folder extends ChangeNotifier implements MapFileStore {
   }
 }
 
+/// A store of its own over [folder]'s files, with [told]'s changes.
+final class Shared implements MapFileStore {
+  Shared(this.folder, this.told);
+  final Folder folder;
+  final Folder told;
+
+  @override
+  Future<int?> length(String fileName) => folder.length(fileName);
+  @override
+  Future<Uint8List?> read(String fileName) => folder.read(fileName);
+  @override
+  Listenable get changes => told;
+}
+
 Uint8List kml([int points = 1]) => utf8.encode(
   '<kml><Document>${[for (var i = 0; i < points; i++) '<Placemark><name>p$i</name><Point><coordinates>-77,40</coordinates></Point></Placemark>'].join()}</Document></kml>',
 );
@@ -425,12 +439,11 @@ void main() {
   test('a damaged or too large layer is read again only when a file of its own changes length', () async {
     final load = loader(of: MapBudget(MapLimits.phone));
     final layers = layersOf([
-      layerJson('bad', {'kml': folder.put('bad.kml', kml())}),
+      // What the map saved, and no KML.
+      layerJson('bad', {'kml': folder.put('bad.kml', utf8.encode('<kml><Placemark>'))}),
       layerJson('big', {'kml': folder.put('big.kml', kml(2))}),
     ]);
     String file(int i) => layers[i].files['kml']!['file']! as String;
-    final right = folder.files[file(0)]!;
-    folder.files[file(0)] = kml(3);
     folder.claimed[file(1)] = MapLimits.phone.kmlBytes + 1;
     load.show(layers, folder);
     await settled(load);
@@ -443,13 +456,74 @@ void main() {
       ..arrive();
     await settled(load);
     expect(load.reads, begun);
-    folder.files[file(0)] = right;
+    folder.files[file(0)] = kml(3);
     folder.claimed.remove(file(1));
     folder.arrive();
     await Future<void>.delayed(const Duration(milliseconds: 5));
     await settled(load);
-    expect(load.stateOf('bad'), isA<MapLayerReady>());
+    expect(load.reads, begun + 2);
+    expect(load.stateOf('bad'), isA<MapLayerDamaged>());
     expect(load.stateOf('big'), isA<MapLayerReady>());
+  });
+
+  test('other bytes than the map saved are read again once at each change, as long as they are', () async {
+    var during = false;
+    final load = loader(
+      runner: (work) async {
+        if (during) {
+          during = false;
+          folder
+            ..arrive()
+            ..arrive();
+        }
+        return work();
+      },
+    );
+    final wrong = utf8.encode(utf8.decode(kml()).replaceFirst('-77', '-76'));
+    final embedded = {'name': 'e.kml', 'size': wrong.length, 'hash': contentHash(kml()), 'data': base64Encode(wrong)};
+    final layers = layersOf([
+      layerJson('a', {'kml': folder.put('a.kml', kml())}),
+      layerJson('e', {'kml': embedded}),
+    ]);
+    final name = layers.first.files['kml']!['file']! as String;
+    folder.files[name] = wrong;
+    expect(wrong.length, kml().length);
+    Future<void> changed() async {
+      folder
+        ..arrive()
+        ..arrive()
+        ..arrive();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await settled(load);
+    }
+
+    load.show(layers, folder);
+    await settled(load);
+    expect(load.stateOf('a'), isA<MapLayerDamaged>());
+    expect(load.reads, 2);
+    // Only the layer of the folder: the page's own bytes are as they were.
+    await changed();
+    expect(load.reads, 3);
+    // A change while it is read: once more, after it.
+    during = true;
+    await changed();
+    expect(load.reads, 5);
+    folder.files[name] = kml();
+    await changed();
+    expect(load.stateOf('a'), isA<MapLayerReady>());
+    expect(load.stateOf('e'), isA<MapLayerDamaged>());
+    expect(load.reads, 6);
+  });
+
+  test('another store is another folder, though it tells of changes through the same', () async {
+    final load = loader();
+    final layers = one(kml(), isThere: false);
+    load.show(layers, Shared(folder, folder));
+    await settled(load);
+    expect(load.stateOf('a'), isA<MapLayerMissing>());
+    load.show(layers, Shared(Folder()..put('a.kml', kml()), folder));
+    await settled(load);
+    expect(load.stateOf('a'), isA<MapLayerReady>());
   });
 
   test('a file that couldn\'t be read for a moment is tried again at any change', () async {

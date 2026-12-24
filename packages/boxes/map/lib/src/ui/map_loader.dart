@@ -91,6 +91,10 @@ final class _Entry {
   /// The length of each folder file as the last read found it; null when a read
   /// failed before all were known, or for a reason that may pass.
   Map<String, int>? lengths;
+
+  /// A folder file didn't hold what the map saved. The right one can be as long,
+  /// so every change in the folder reads the layer again, once.
+  bool isOtherBytes = false;
 }
 
 /// Reads the visible layers of one map, one at a time, and holds them within the
@@ -135,6 +139,7 @@ final class MapLayerLoader extends ChangeNotifier {
   void show(List<MapLayer> layers, MapFileStore? store, {bool onScreen = true, bool focused = false}) {
     if (_isDisposed) return;
     _layers = layers;
+    // Another store object is another folder: give the same one for the same.
     if (!identical(store, _store)) _follow(store);
     _onScreen = onScreen;
     _share.show(onScreen: onScreen, focused: focused);
@@ -170,11 +175,11 @@ final class MapLayerLoader extends ChangeNotifier {
 
   void _follow(MapFileStore? store) {
     _store = store;
-    // A getter can give a new one each time.
     final changes = store?.changes;
-    if (identical(changes, _changes)) return;
-    _changes?.removeListener(_filesChanged);
-    _changes = changes?..addListener(_filesChanged);
+    if (!identical(changes, _changes)) {
+      _changes?.removeListener(_filesChanged);
+      _changes = changes?..addListener(_filesChanged);
+    }
     // Another folder: what failed in the old one is tried in this one.
     for (final entry in _entries.values) {
       switch (entry.state) {
@@ -197,6 +202,8 @@ final class MapLayerLoader extends ChangeNotifier {
         case MapLayerReading():
           entry.changed = true;
         case MapLayerMissing():
+          entry.state = const MapLayerWaiting();
+        case MapLayerDamaged() when entry.isOtherBytes:
           entry.state = const MapLayerWaiting();
         case MapLayerDamaged() || MapLayerTooLarge():
           _retryIfResized(entry);
@@ -303,7 +310,7 @@ final class MapLayerLoader extends ChangeNotifier {
           ..need = cost
           ..state = const MapLayerNoRoom();
       }
-    } else if (entry.changed && state is MapLayerMissing) {
+    } else if (entry.changed && (state is MapLayerMissing || (state is MapLayerDamaged && entry.isOtherBytes))) {
       entry.state = const MapLayerWaiting();
     } else {
       entry.state = state;
@@ -318,7 +325,9 @@ final class MapLayerLoader extends ChangeNotifier {
       return const MapLayerNeedsNewer();
     }
     reads++;
-    entry.lengths = null;
+    entry
+      ..lengths = null
+      ..isOtherBytes = false;
     final inFolder = <String, int>{};
     try {
       // Every length before any byte.
@@ -375,6 +384,8 @@ final class MapLayerLoader extends ChangeNotifier {
         parts: parts,
         limits: _limits,
       ));
+      // Bytes embedded in the page don't change with the folder.
+      entry.isOtherBytes = read is MapLayerReadFailed && read.isOtherBytes && inFolder.isNotEmpty;
       return switch (read) {
         MapLayerReadDone(:final layer) => MapLayerReady(layer),
         MapLayerReadFailed(problem: MapReadProblem.needsNewer) => const MapLayerNeedsNewer(),
