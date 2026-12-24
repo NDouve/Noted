@@ -422,7 +422,9 @@ void main() {
 
       await _help(t, 'app.help.reportProblem');
       final report = _shown(t);
-      // Not an empty report that would hold nothing anyway.
+        final lower = report.toLowerCase();
+      expect(lower, isNot(contains(_mark.toLowerCase())));
+    // Not an empty report that would hold nothing anyway.
       for (final part in [
         'FormatException\n      package:noted/main.dart:1\n',
         'PathNotFoundException, errno = ',
@@ -435,8 +437,6 @@ void main() {
       ]) {
         expect(report, contains(part));
       }
-      final lower = report.toLowerCase();
-      expect(lower, isNot(contains(_mark.toLowerCase())));
       final env = Platform.environment;
       for (final private in [
         env['USER'],
