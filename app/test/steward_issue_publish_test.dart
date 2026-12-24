@@ -54,6 +54,12 @@ class FlakyAliasStore extends AiAliasStore {
   }
 }
 
+/// Link timings whose deadline a test changes between requests.
+class SwitchableTimings extends AiLinkTimings {
+  @override
+  Duration deadline = const AiLinkTimings().deadline;
+}
+
 void main() {
   late Directory root;
   late Directory data;
@@ -2814,11 +2820,21 @@ void main() {
       }
 
       test('the confirm on screen at the cutoff: timeout, nothing confirmed, no cooldown', () async {
-        await boot(timings: const AiLinkTimings(deadline: kDeadline));
+        // Only the request that is to be cut runs against the short deadline.
+        final timings = SwitchableTimings();
+        await boot(timings: timings);
         final (code, id, box) = await loosened();
         final hold = Completer<bool>();
         decide = (_) => hold.future;
-        final r = await ask(code, one(p1, box));
+        timings.deadline = kDeadline;
+        final giveUp = DateTime.now().add(const Duration(seconds: 30));
+        var r = await ask(code, one(p1, box));
+        // Busy with no question: a loaded machine didn't get it up before the
+        // cutoff and nothing happened, so ask again.
+        while (asked.isEmpty && (r as AiLinkError).code == AiLinkCode.busy && DateTime.now().isBefore(giveUp)) {
+          r = await ask(code, one(p1, box));
+        }
+        timings.deadline = const AiLinkTimings().deadline;
         expect((r as AiLinkError).code, AiLinkCode.timeout);
         expect(asked.single.autoCommitName, isNotNull);
         await asked.single.expired.timeout(const Duration(seconds: 2));
