@@ -669,6 +669,62 @@ void main() {
       expect(w.derived, 0);
     });
 
+    test('that is revoked while the folders are read isn\'t told the names of its binders', () async {
+      final b = _Served(_binder('Work'), []);
+      w = _World([a, b]);
+      w.grants = [w.grant(a, Permission.readAndFile), w.grant(b, Permission.readAndFile)];
+      expect((await w.file()).$1, 'choose_binder');
+      w.onFolders = () => w.revoked = true;
+      expect(await w.call('file_to_inbox', {'text': 'x', 'entry_id': 'e'}), ('try_again', null));
+    });
+
+    test('that is revoked or changed while the call is logged gets nothing of it, but a sent filing\'s outcome', () async {
+      final b = _Served(_binder('Work'), []);
+      w = _World([a, b]);
+      final both = [w.grant(a, Permission.readAndFile), w.grant(b, Permission.readAndFile)];
+      final reading = [w.grant(a), w.grant(b)];
+      for (final change in [() => w.revoked = true, () => w.revision++]) {
+        w.logFails = (e) {
+          if (e.result != 'started') change();
+          return false;
+        };
+        for (final (tool, args, grants) in [
+          ('list_pages', <String, Object?>{}, both),
+          ('read_page', {'page_id': _page}, both),
+          ('read_page', {'page_id': 'none'}, both),
+          ('read_box', {'box_id': _box}, both),
+          ('search', {'query': _word}, both),
+          ('file_to_inbox', {'text': 'x', 'entry_id': 'e'}, both), // choose_binder
+          ('file_to_inbox', {'text': 'x', 'entry_id': 'e', 'binder': 'None'}, both),
+          ('file_to_inbox', {'text': 'x', 'entry_id': 'e', 'binder': 'Work'}, reading), // read_only
+          ('file_to_inbox', {'text': 'x', 'entry_id': 'e'}, reading), // no_filing_access
+        ]) {
+          w.grants = grants;
+          expect(await w.call(tool, args), ('try_again', null), reason: '$tool $args');
+          w.revoked = false;
+        }
+        expect(w.inbox.requests, isEmpty);
+        w.grants = both;
+        expect(await w.file(binder: 'Work', entryId: 'sent'), ('filed', null));
+        w.revoked = false;
+        expect(await w.file(binder: 'Work', entryId: 'sent'), ('already_filed', null));
+        w.revoked = false;
+        w.inbox.files.clear();
+        w.inbox.receipts.clear();
+        for (final s in w.served) {
+          w.inbox.put(s.folder, inboxNewFileBytes());
+        }
+        w.inbox.requests.clear();
+      }
+      // Revoked while its start is logged: it isn't sent.
+      w.logFails = (e) {
+        if (e.result == 'started') w.revoked = true;
+        return false;
+      };
+      expect(await w.file(binder: 'Work'), ('try_again', null));
+      expect(w.inbox.requests, isEmpty);
+    });
+
     test('that is revoked or changed during a call gets nothing of it', () async {
       w.onFolders = () => w.revoked = true;
       expect(await w.call('read_page', {'page_id': _page}), ('try_again', null));

@@ -175,6 +175,8 @@ final class RemoteTools {
       if (!await _stillGranted(snapshot)) return _answer('try_again');
     }
     final logged = await _log(connectionId, tool, result);
+    // Revoked while it was logged. A filing that was sent keeps its outcome.
+    if (!result.sent && !await _stillGranted(snapshot)) return _answer('try_again');
     // A read that can't be logged isn't answered. A filing's outcome is.
     return logged || tool == 'file_to_inbox' ? _answer(result.status, result.data) : _answer('unavailable');
   }
@@ -322,7 +324,7 @@ final class RemoteTools {
       // It may have been written.
       outcome = InboxOutcome.unknown;
     }
-    return _Result(outcome.wire, null, target);
+    return _Result(outcome.wire, null, target, true);
   }
 
   // One line for each thing the call reached, with ids only.
@@ -342,7 +344,7 @@ final class RemoteTools {
 }
 
 final class _Result {
-  _Result(this.status, [this.data, this.targets = const []]);
+  _Result(this.status, [this.data, this.targets = const [], this.sent = false]);
 
   final String status;
   final Object? data;
@@ -350,4 +352,7 @@ final class _Result {
   /// What the call was allowed to reach, for the log ('-' is written when
   /// nothing).
   final List<AiCodeTarget> targets;
+
+  /// Whether this is the outcome of a filing the store was asked for.
+  final bool sent;
 }
