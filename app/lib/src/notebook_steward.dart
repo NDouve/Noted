@@ -173,8 +173,9 @@ extension NotebookSteward on Notebook {
   // Every `*.canvas` file of [s]'s folder as saved now (rule 3).
   Future<List<StewardPageFile>> _stewardFilesOf(
     BinderSection s,
-    Binder binder,
-  ) async {
+    Binder binder, {
+    int listing = 1,
+  }) async {
     final out = <StewardPageFile>[];
     final dir = Directory(s.path);
     var listed = <FileSystemEntity>[];
@@ -220,6 +221,10 @@ extension NotebookSteward on Notebook {
       if (!name.endsWith('.canvas')) continue;
       final m = _stewardIdInName.firstMatch(name);
       switch (await _stewardPageRead(() => _read(e.path))) {
+        // Listed, then gone (a copy merged and removed meanwhile): the folder
+        // is listed again, a few times.
+        case StoredMissing() when listing < 4:
+          return _stewardFilesOf(s, binder, listing: listing + 1);
         case final StoredBytes r:
           try {
             final page = readPage(r.pageText);
@@ -239,8 +244,8 @@ extension NotebookSteward on Notebook {
             out.add(StewardPageFile.unreadable(e.path, mayBe: {?m?.group(1)}));
           }
         default:
-          // Listed, then gone before the read (set aside mid-replace) or not
-          // readable: it may hold the box.
+          // Still gone after the last listing, or not readable: it may hold
+          // the box.
           out.add(StewardPageFile.unreadable(e.path, mayBe: {?m?.group(1)}));
       }
     }

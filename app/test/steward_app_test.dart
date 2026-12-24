@@ -592,6 +592,28 @@ void main() {
     expect((after.node(boxId)! as BoxRecord).snapshotText, 'one\ntwo', reason: 'appended once');
   });
 
+  // The merge of a conflict copy removes it on its own time: a steward's
+  // reading that listed it finds nothing there.
+  test('a steward write lands when a copy is removed between the listing of the pages and its read', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final page = nb.currentId!;
+    final copy = File('$binderPath/$page-conflict-0123abcd.canvas');
+    var removed = false;
+    nb.stewardJobQueuedHook = (_) async {
+      File('$binderPath/$page.canvas').copySync(copy.path);
+      NotebookSteward.filesListedHookForTest = (_) async {
+        if (removed) return;
+        removed = true;
+        copy.deleteSync();
+      };
+    };
+    addTearDown(() => NotebookSteward.filesListedHookForTest = null);
+    final made = await tool(code, 'create_box', {'page_id': page, 'content': 'one'});
+    expect(removed, isTrue, reason: 'the copy was listed, then gone');
+    expect(made.ok, isTrue, reason: made is AiLinkError ? made.message : '$made');
+  });
+
   test('reload equivalence: an edit through the open page and through the closed page give the same box', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);
