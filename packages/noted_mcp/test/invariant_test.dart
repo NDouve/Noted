@@ -152,7 +152,7 @@ void main() {
     // No write call (the write-API scan covers it too).
     expect(RegExp(r'\.(rename|delete|create|open|writeAs\w+)\w*\(').hasMatch(src), isFalse);
   });
-  test('crypto is SHA-256 and HMAC-SHA256 only: `show sha256` in the code format, `show Hmac, sha256` in the link, nothing else hashes', () {
+  test('crypto is SHA-256 and HMAC-SHA256 only: `show sha256` in the code format and the inbox, `show Hmac, sha256` in the link and the project binding, nothing else hashes', () {
     final sources = notedSources();
     final imports = RegExp(r'''^\s*(?:import|export)\s+['"]package:crypto/[^'"]*['"][^;]*;''', multiLine: true);
     final found = {
@@ -162,21 +162,27 @@ void main() {
     expect(found, {
       'package:noted_core/src/ai/ai_code_format.dart: import \'package:crypto/crypto.dart\' show sha256;',
       'package:noted_core/src/ai/ai_link.dart: import \'package:crypto/crypto.dart\' show Hmac, sha256;',
+      'package:noted_core/src/ai/project_binding.dart: import \'package:crypto/crypto.dart\' show Hmac, sha256;',
+      'package:noted_core/src/format/inbox_file.dart: import \'package:crypto/crypto.dart\' show sha256;',
     });
     // No other digest, MAC or crypto API is named by any Noted library in the graph. Hmac is named in
-    // the link helper only (a MAC key that unlocks no data; it verifies the app's proof).
+    // the link helper (a MAC key that unlocks no data; it verifies the app's proof) and in the project
+    // binding (a remote connection's project key, checked by its hash; it unlocks no data either).
     const linkLib = 'package:noted_core/src/ai/ai_link.dart';
+    const bindingLib = 'package:noted_core/src/ai/project_binding.dart';
     final other = RegExp(r'\b(md5|sha1|sha224|sha384|sha512|Digest|Hash|AccumulatorSink|ByteConversionSink)\b');
     final bad = [
       for (final e in sources.entries)
         if (other.hasMatch(e.value)) e.key,
     ];
     expect(bad, isEmpty);
-    expect([for (final e in sources.entries) if (RegExp(r'\bHmac\b').hasMatch(e.value)) e.key], [linkLib]);
-    // sha256 is used in those two libraries only.
+    expect([for (final e in sources.entries) if (RegExp(r'\bHmac\b').hasMatch(e.value)) e.key]..sort(), [linkLib, bindingLib]);
+    // sha256 is used in those four libraries only.
     expect([for (final e in sources.entries) if (RegExp(r'\bsha256\b').hasMatch(e.value)) e.key]..sort(), [
       'package:noted_core/src/ai/ai_code_format.dart',
       linkLib,
+      bindingLib,
+      'package:noted_core/src/format/inbox_file.dart',
     ]);
   });
 
