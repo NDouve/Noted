@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
@@ -16,6 +17,11 @@ import 'package:url_launcher/url_launcher.dart';
 import 'app_settings.dart';
 import 'app_version.dart';
 import 'device_storage.dart' show isMobilePlatform;
+import 'export/export_flow.dart' show exportWriterFor;
+import 'export/export_names.dart' show exportNameMaxBytes;
+import 'export/export_roots.dart';
+import 'export/export_targets.dart';
+import 'export/export_write.dart';
 import 'notebook.dart';
 import 'problem_log.dart';
 import 'problem_report.dart';
@@ -102,12 +108,22 @@ Future<void> showProblemReport(
   final text = report();
   return showDialog<void>(
     context: context,
-    builder: (context) => ProblemReportDialog(report: text),
+    builder: (context) => ProblemReportDialog(
+      report: text,
+      roots: () => exportRefusedRoots(notebook, settings: settings),
+    ),
   );
 }
 
 class ProblemReportDialog extends StatefulWidget {
-  const ProblemReportDialog({super.key, required this.report});
+  const ProblemReportDialog({
+    super.key,
+    required this.report,
+    required this.roots,
+  });
+
+  /// The folders a saved report is never written into, as for an export.
+  final List<String> Function() roots;
 
   /// Built once, so what is shown is what is copied and saved.
   final Future<String> report;
@@ -118,6 +134,7 @@ class ProblemReportDialog extends StatefulWidget {
 
 class _ProblemReportDialogState extends State<ProblemReportDialog> {
   final ScrollController _scroll = ScrollController();
+  final GlobalKey _statusKey = GlobalKey();
   String? _report;
 
   // What the last button did, shown under the report.
@@ -146,6 +163,13 @@ class _ProblemReportDialogState extends State<ProblemReportDialog> {
       _status = status;
       _failed = failed;
     });
+    // On a small window the line is below what the dialog shows.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final line = _statusKey.currentContext;
+      if (line != null) {
+        unawaited(Scrollable.ensureVisible(line, alignment: 1));
+      }
+    });
   }
 
   Future<void> _copy(String report) async {
@@ -160,9 +184,29 @@ class _ProblemReportDialogState extends State<ProblemReportDialog> {
   Future<void> _save(String report) async {
     try {
       final path = await problemReportSavePicker(problemReportFileName);
-      if (path == null) return;
-      await File(path).writeAsString(report, flush: true);
-      _say('Saved.');
+      if (path == null || !mounted) return;
+      final name = exportBaseName(path);
+      if (utf8.encode(name).length > exportNameMaxBytes) {
+        _say('Choose a shorter name.', failed: true);
+        return;
+      }
+      // As an export: never into Noted's folders, never over a file unasked.
+      final check = ExportTargetCheck(
+        roots: widget.roots,
+        sandboxed: Platform.isMacOS,
+      );
+      if (check.refuses(path)) {
+        _say(exportTargetRefusedMessage, failed: true);
+        return;
+      }
+      final result = await exportWriterFor(context)
+          .write(path, () async => utf8.encode(report));
+      final message = result.message;
+      if (message == null) return;
+      _say(
+        message.replaceFirst(RegExp('^Exported '), 'Saved '),
+        failed: !result.exported,
+      );
     } on Object catch (e) {
       debugPrint('Saving the problem report failed: $e');
       _say("Couldn't save the file.", failed: true);
@@ -204,7 +248,7 @@ class _ProblemReportDialogState extends State<ProblemReportDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'Noted sends nothing by itself. Read this, then copy or save it and attach it to an issue.',
+              'Noted sends nothing by itself. Read this, then copy or save it and add it to your report.',
               style: theme.textTheme.bodyMedium,
             ),
             SizedBox(height: m.space3),
@@ -230,8 +274,10 @@ class _ProblemReportDialogState extends State<ProblemReportDialog> {
             ),
             if (_status != null)
               Padding(
+                key: _statusKey,
                 padding: EdgeInsets.only(top: m.space2),
-                child: Text(
+                // Selectable: it can hold the issue page's address.
+                child: SelectableText(
                   _status!,
                   key: const ValueKey('problem-report-status'),
                   style: theme.textTheme.bodySmall?.copyWith(

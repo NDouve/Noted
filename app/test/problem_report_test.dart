@@ -50,6 +50,21 @@ Future<void> _tap(WidgetTester t, String key) async {
   await _settle(t);
 }
 
+/// Presses Save… and, while the writer's file work runs, pumps until the line
+/// under the report says [line].
+Future<void> _save(WidgetTester t, String line) async {
+  await _tap(t, 'problem-report-save');
+  final status = find.byKey(const ValueKey('problem-report-status'));
+  bool says() =>
+      status.evaluate().isNotEmpty &&
+      t.widget<SelectableText>(status).data!.contains(line);
+  for (var i = 0; i < 500 && !says(); i++) {
+    await t.runAsync(() => realIoPause(10));
+    await t.pump();
+  }
+  await t.pumpAndSettle();
+}
+
 String _shown(WidgetTester t) => t
     .widget<SelectableText>(find.byKey(const ValueKey('problem-report-text')))
     .data!;
@@ -230,7 +245,10 @@ void main() {
       addTearDown(() => problemReportSavePicker = picker);
       final w = await ShellWorld.open(t);
       String? suggested;
-      final file = File('${w.dir.path}/report.txt');
+      // Outside the world's folder, which holds the settings: refused.
+      final out = Directory.systemTemp.createTempSync('noted_report_out');
+      addTearDown(() => out.deleteSync(recursive: true));
+      final file = File('${out.path}/report.txt');
       problemReportSavePicker = (name) async {
         suggested = name;
         return file.path;
@@ -239,7 +257,7 @@ void main() {
       await _help(t, 'app.help.reportProblem');
       expect(
         find.text(
-          'Noted sends nothing by itself. Read this, then copy or save it and attach it to an issue.',
+          'Noted sends nothing by itself. Read this, then copy or save it and add it to your report.',
         ),
         findsOneWidget,
       );
@@ -248,20 +266,119 @@ void main() {
       await _tap(t, 'problem-report-copy');
       expect(clipboard, text);
       expect(find.text('Copied.'), findsOneWidget);
-      await _tap(t, 'problem-report-save');
+      await _save(t, 'Saved');
       expect(suggested, 'noted-problem-report.txt');
       expect(file.readAsStringSync(), text);
-      expect(find.text('Saved.'), findsOneWidget);
+      expect(find.text('Saved report.txt.'), findsOneWidget);
 
       // A file that can't be written says so.
-      problemReportSavePicker = (_) async =>
-          '${w.dir.path}/no-such-folder/report.txt';
-      await _tap(t, 'problem-report-save');
-      expect(find.text("Couldn't save the file."), findsOneWidget);
+      final taken = Directory('${out.path}/folder.txt')..createSync();
+      problemReportSavePicker = (_) async => taken.path;
+      await _save(t, 'Could not write');
+      expect(find.textContaining('Could not write folder.txt'), findsOneWidget);
       await _tap(t, 'problem-report-close');
       await w.close(t);
     },
   );
+
+  testWidgets('a report is never saved onto a page file or into a binder', (
+    t,
+  ) async {
+    final picker = problemReportSavePicker;
+    addTearDown(() => problemReportSavePicker = picker);
+    final w = await ShellWorld.open(t);
+    // A binder away from the world's folder, so only its own rule refuses it.
+    final folder = Directory.systemTemp.createTempSync('noted_report_binder');
+    addTearDown(() => folder.deleteSync(recursive: true));
+    final note = File('${folder.path}/notes.txt')..writeAsStringSync('mine\n');
+    await t.runAsync(() => w.nb.addBinder(folder.path));
+    await _settle(t);
+    final page = Directory('${w.dir.path}/pages')
+        .listSync()
+        .whereType<File>()
+        .firstWhere((f) => f.path.endsWith(PageStore.extension));
+
+    await _help(t, 'app.help.reportProblem');
+    for (final target in [page, note]) {
+      final before = target.readAsBytesSync();
+      problemReportSavePicker = (_) async => target.path;
+      await _save(t, 'Choose a place');
+      expect(target.readAsBytesSync(), before, reason: target.path);
+      expect(
+        find.text("Choose a place outside Noted's folders."),
+        findsOneWidget,
+      );
+    }
+    await _tap(t, 'problem-report-close');
+    await w.close(t);
+  });
+
+  testWidgets('the line a button leaves is in view on a small window', (
+    t,
+  ) async {
+    final picker = problemReportSavePicker;
+    addTearDown(() => problemReportSavePicker = picker);
+    final opener = problemReportOpener;
+    addTearDown(() => problemReportOpener = opener);
+    problemReportOpener = (_) async => false;
+    final dir = Directory.systemTemp.createTempSync('noted_report_line');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    problemReportSavePicker = (_) async => '${dir.path}/report.txt';
+    t.view.physicalSize = const Size(480, 600);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    t.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (_) async => null,
+    );
+    addTearDown(
+      () => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+
+    for (final (button, line) in [
+      ('problem-report-copy', 'Copied.'),
+      ('problem-report-save', 'Saved report.txt.'),
+      ('problem-report-issue', problemIssueUrl),
+      ('problem-report-save', "Choose a place outside Noted's folders."),
+    ]) {
+      final refuse = line.startsWith('Choose');
+      await t.pumpWidget(
+        MaterialApp(
+          theme: buildNotedTheme(Brightness.light),
+          home: Scaffold(
+            body: ProblemReportDialog(
+              key: UniqueKey(),
+              report: Future.value(buildProblemReport(_facts())),
+              roots: () => refuse ? [dir.path] : const [],
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      if (button == 'problem-report-save') {
+        await _save(t, line);
+      } else {
+        await _tap(t, button);
+      }
+      final status = find.byKey(const ValueKey('problem-report-status'));
+      expect(t.widget<SelectableText>(status).data, contains(line));
+      final shown = t.getRect(status);
+      final view = t.getRect(
+        find
+            .ancestor(of: status, matching: find.byType(SingleChildScrollView))
+            .first,
+      );
+      expect(shown.top, greaterThanOrEqualTo(view.top), reason: line);
+      expect(shown.bottom, lessThanOrEqualTo(view.bottom), reason: line);
+      expect(view.bottom, lessThanOrEqualTo(600), reason: line);
+    }
+    await t.pumpWidget(const SizedBox());
+  });
 
   testWidgets('the issue page is opened with nothing in its address', (
     t,
@@ -306,6 +423,7 @@ void main() {
             home: Scaffold(
               body: ProblemReportDialog(
                 report: Future.value(buildProblemReport(_facts())),
+                roots: () => const [],
               ),
             ),
           ),

@@ -458,12 +458,6 @@ const String _zipStaging =
 
 const List<Site> writeSites = [
   (
-    'app/lib/src/problem_report_dialog.dart',
-    'await File(path).writeAsString(report, flush: true);',
-    1,
-    '$_outsideMark: the problem report, to the file the user picked in the save dialog (desktop only); not a page or binder write',
-  ),
-  (
     'app/lib/src/encrypted_access_service.dart',
     'return _copied(clipboard.copy(text, origin: origin, boxId: boxId, pageId: pageId));',
     1,
