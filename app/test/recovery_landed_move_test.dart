@@ -49,7 +49,7 @@ class _NoNewStore extends PageStore {
   }
 }
 
-/// A file whose readAsString throws once when [fail] says so; the rest is the
+/// A file whose read throws once when [fail] says so; the rest is the
 /// real file.
 class _EntryReadFails implements File {
   _EntryReadFails(this._f, this.fail);
@@ -73,7 +73,10 @@ class _EntryReadFails implements File {
   Future<bool> exists() => _f.exists();
 
   @override
-  Future<Uint8List> readAsBytes() => _f.readAsBytes();
+  Future<Uint8List> readAsBytes() {
+    if (fail()) throw const FileSystemException('injected read failure');
+    return _f.readAsBytes();
+  }
 
   @override
   Future<FileSystemEntity> delete({bool recursive = false}) =>

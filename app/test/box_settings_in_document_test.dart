@@ -14,6 +14,7 @@ import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
+import 'support/raw_fields.dart';
 
 // Box codes and Writer settings in the AI box's own record (0239; design
 // 2026-11-09-settings-in-document, revision 2): issuing, revoking and changing
@@ -61,11 +62,11 @@ class _Machine {
       nb.handleAiLink(AiLinkWriteBox(code: code, session: 's', app: 'Test', box: 'aibox', mode: mode, content: content));
 }
 
-BoxRecord _aiBox({Object? settings}) {
+BoxRecord _aiBox({Object? settings, String id = 'aibox'}) {
   final data = _codec.create();
   final d = settings == null ? data : _codec.withBoxSettings(data, settings)!;
   return BoxRecord.create(
-    id: 'aibox',
+    id: id,
     typeId: aiBoxTypeId,
     dataVersion: _codec.dataVersion,
     bounds: const Bounds(40, 40, 400, 120),
@@ -246,19 +247,28 @@ void main() {
     expect(BoxSettings.read(a.settings(idB))?.access?.code(issued.record.id), isNull);
   });
 
-  test('migration skips a conflicted box, which keeps working from its local entries', () async {
-    final a = await machine('a');
-    final id = await withBox(a);
-    final c = a.nb.current!;
-    final box = c.page.node('aibox')! as BoxRecord;
-    c.applyExternal(c.page.replaceNode(box.withConflicts([BoxConflict.other(node: box.toRaw(), at: 1)])));
-    await a.nb.flush();
-    final issued = a.service.store.issue(target: AiCodeTarget.box('aibox', page: id), role: AiCodeRole.reader, label: 'Old');
-    await reopen(a, id);
-    await a.nb.flush();
-    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
-    expect(a.service.connections('aibox').map((c) => c.id), contains(issued.record.id));
-  });
+  for (final unreadable in [false, true]) {
+    test('migration skips a box with ${unreadable ? 'an unreadable recorded version (area 2 R-6)' : 'a conflict'}, which keeps working from its local entries', () async {
+      final a = await machine('a');
+      final id = await withBox(a);
+      final c = a.nb.current!;
+      final box = c.page.node('aibox')! as BoxRecord;
+      c.applyExternal(
+        c.page.replaceNode(unreadable ? withRawRecords(box, '[$newerRecord]') : box.withConflicts([BoxConflict.other(node: box.toRaw(), at: 1)])),
+      );
+      c.insertBox(_aiBox(id: 'after'));
+      await a.nb.flush();
+      final issued = a.service.store.issue(target: AiCodeTarget.box('aibox', page: id), role: AiCodeRole.reader, label: 'Old');
+      final after = a.service.store.issue(target: AiCodeTarget.box('after', page: id), role: AiCodeRole.reader, label: 'Later');
+      await reopen(a, id);
+      await a.nb.flush();
+      // The other box comes after it, so once that has moved this was passed over.
+      AiCode code(String id) => a.service.store.codes().singleWhere((c) => c.id == id);
+      await until(() => isMovedToDocument(code(after.record.id)));
+      expect(isMovedToDocument(code(issued.record.id)), isFalse);
+      expect(a.service.connections('aibox').map((c) => c.id), contains(issued.record.id));
+    });
+  }
 
   test('an unreadable ai-access.json moves nothing and leaves the page as it was', () async {
     final a = await machine('a');
@@ -590,6 +600,103 @@ void main() {
     await a.nb.flush();
     expect(a.nb.heldAiWrites, hasLength(1), reason: 'the entry is held, not replayed');
     expect(file.readAsBytesSync(), revoked, reason: 'the withdrawn write is not published');
+  });
+
+  // Discovery 2026-12-22, R-4. Page [id] is closed and its file gets a recorded
+  // version of the box; [entry] writes the version.
+  Future<File> recordedOutside(_Machine a, String id, String Function(String node) entry) async {
+    await a.nb.createPage();
+    await a.nb.flush();
+    final file = File('${pages.path}/$id.canvas');
+    final page = readPage(file.readAsStringSync());
+    final box = page.node('aibox')! as BoxRecord;
+    file.writeAsStringSync(writePage(page.replaceNode(withRawRecords(box, '[${entry(box.toRaw().text)}]'))));
+    await a.nb.checkFile(file.path);
+    return file;
+  }
+
+  String twice(String node) => '{"node":$node,"at":1,"at":1}';
+
+  test('a recorded version with a field twice: a code of the box neither reads nor writes, closed page and open; the alias state stays live', () async {
+    final a = await machine('a');
+    final id = await withBox(a);
+    final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+    Future<AiLinkResponse> read() =>
+        a.nb.handleAiLink(AiLinkAccess(code: code, session: 's', app: 'Test', action: AiLinkAction.readBox, target: 'aibox'));
+    expect((await a.write(code)).ok, isTrue);
+    expect((await read()).ok, isTrue);
+    final file = await recordedOutside(a, id, twice);
+    final before = file.readAsStringSync();
+    for (final open in [false, true]) {
+      if (open) await a.nb.open(id);
+      expect((await read() as AiLinkError).code, AiLinkCode.badCode, reason: 'read, open: $open');
+      expect((await a.write(code) as AiLinkError).code, AiLinkCode.badCode, reason: 'write, open: $open');
+    }
+    await a.nb.flush();
+    expect(file.readAsStringSync(), before);
+    expect(await a.nb.aiCodeState(parseAiToken(code)!.id), AiAliasCodeState.live);
+  });
+
+  // Verification 2026-12-23, R-1.
+  test('a three-way merge that records a version with a field twice in its own record: the code neither reads nor writes, closed page and open', () async {
+    final a = await machine('a');
+    final id = await withBox(a);
+    final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+    expect((await a.write(code)).ok, isTrue);
+    await a.nb.createPage();
+    await a.nb.flush();
+    final file = File('${pages.path}/$id.canvas');
+    final base = readPage(file.readAsStringSync());
+    final entry = twice(base.node('aibox')!.toRaw().text);
+    file.writeAsStringSync(writePage(mergedOverRecord(base, 'aibox', '[$entry]')));
+    await a.nb.checkFile(file.path);
+    final before = file.readAsStringSync();
+    for (final open in [false, true]) {
+      if (open) await a.nb.open(id);
+      final read = await a.nb.handleAiLink(AiLinkAccess(code: code, session: 's', app: 'Test', action: AiLinkAction.readBox, target: 'aibox'));
+      expect(read, isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.badCode), reason: 'read, open: $open');
+      expect(await a.write(code), isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.badCode), reason: 'write, open: $open');
+    }
+    await a.nb.flush();
+    expect(file.readAsStringSync(), before);
+  });
+
+  test('a recorded version of a newer format: a code of the box reads as before, and its write is refused, closed page and open (area 2 R-6)', () async {
+    final a = await machine('a');
+    final id = await withBox(a);
+    final code = await a.service.connect('aibox', role: AiCodeRole.writer, label: 'Doc chat');
+    expect((await a.write(code)).ok, isTrue);
+    final file = await recordedOutside(a, id, (_) => newerRecord);
+    final before = file.readAsStringSync();
+    for (final open in [false, true]) {
+      if (open) await a.nb.open(id);
+      final read = await a.nb.handleAiLink(AiLinkAccess(code: code, session: 's', app: 'Test', action: AiLinkAction.readBox, target: 'aibox'));
+      expect(read.ok, isTrue, reason: 'read, open: $open');
+      expect((await a.write(code, content: 'again') as AiLinkError).code, AiLinkCode.conflict, reason: 'write, open: $open');
+    }
+    await a.nb.flush();
+    expect(file.readAsStringSync(), before);
+  });
+
+  test('a recorded version with a field twice refuses an older build\'s unmarked entry: read, write, and a kept write at replay', () async {
+    final (a, id, code, codeId) = await crashedAt('afterCommit');
+    final file = await recordedOutside(a, id, twice);
+    final before = file.readAsStringSync();
+    expect((await a.write(code, content: 'x') as AiLinkError).code, AiLinkCode.badCode);
+    expect(await a.nb.aiLegacyCodeRefusal(a.service.store.codes().single), AiLinkCode.badCode);
+    final base = readPage(before);
+    final box = base.node('aibox')! as BoxRecord;
+    await RecoveryStore(defaultRecoveryDirectory(File('${a.data.path}/binders.json'))).write(
+      folder: pages.path,
+      page: base.replaceNode(box.withBounds(const Bounds(60, 60, 400, 120))),
+      baseText: before,
+      time: DateTime.now(),
+      ai: RecoveryAiOrigin(code: codeId, hash: a.service.store.codes().single.hash, box: 'aibox', mode: 'append'),
+    );
+    await a.nb.recoverNowForTest();
+    await a.nb.flush();
+    expect(a.nb.heldAiWrites, hasLength(1));
+    expect(file.readAsStringSync(), before);
   });
 
   test('after a crash past the commit, a lower Writer permission synced in refuses the unmarked entry', () async {

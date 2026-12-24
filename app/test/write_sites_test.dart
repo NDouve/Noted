@@ -45,8 +45,8 @@ const String _testSeam =
     'a test seam: the marker beside a gate file a test made';
 const String _followCreateFill =
     'followUp: _createExclusive, the no-hard-link fallback of attachment publishing, creates the target name in the binder folder and fills it in place (a reader can see a partial file); it never replaces and rolls back with deleteFileIfMatches, but is not a publish of a finished temp';
-const String _followLanding =
-    'followUp: the landing temp <target>.landing.tmp is a fixed name in the binder folder written by a copy (not a unique temp published exclusively), so a file another writer puts at that name is not protected';
+const String _landingOut =
+    'the landing temp of a kept file (.noted-land-<sha256>-RANDOM.landing.tmp), created exclusively inside the coordinated write of its folder, then published by replaceIfUnchanged';
 
 const List<Site> writeSites = [
   (
@@ -261,6 +261,12 @@ const List<Site> writeSites = [
     _exportOut,
   ),
   (
+    'app/lib/src/export/exclusive_create.dart',
+    ': _write = k32.lookupFunction<_WriteFileC, _WriteFileD>(\'WriteFile\', isLeaf: true),',
+    1,
+    _landingOut,
+  ),
+  (
     'app/lib/src/export/export_write.dart',
     'final out = await tmp.open(mode: FileMode.writeOnly);',
     1,
@@ -345,7 +351,6 @@ const List<Site> writeSites = [
     1,
     _private,
   ),
-  ('app/lib/src/notebook.dart', '() => e.copy(tmp.path),', 1, _followLanding),
   (
     'app/lib/src/onedrive_sync.dart',
     'await tmp.writeAsString(jsonEncode(root.toJson()), flush: true);',
@@ -618,19 +623,19 @@ const List<Site> uncoordinatedCallers = [
   ),
   (
     'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    'return _retry(() => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish));',
+    '() => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink),',
     1,
     '_publishAllowed: $_inCoordinated',
   ),
   (
     'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    'return await publishExclusiveUncoordinated(',
+    '() => publishExclusiveUncoordinated(',
     1,
     '_publishAllowed: $_inCoordinated',
   ),
   (
     'packages/noted_core/lib/src/storage/replace_if_unchanged.dart',
-    '? await publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish)',
+    '? await publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish, retainLink: retainLink)',
     1,
     '_replaceIfUnchanged: $_inCoordinated',
   ),
@@ -660,7 +665,7 @@ const List<Site> uncoordinatedCallers = [
   ),
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
-    'await dropVerified(',
+    'final dropped = await dropVerified(',
     1,
     'the MCP server registers no coordinator (invariant 4), so its call is direct',
   ),
@@ -894,6 +899,7 @@ void main() {
       _zipLocal,
       _zipStaging,
       _exportOut,
+      _landingOut,
       _primitive,
       _notFile,
       _testSeam,

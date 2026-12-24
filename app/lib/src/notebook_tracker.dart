@@ -952,7 +952,7 @@ extension NotebookTracker on Notebook {
         } else {
           try {
             final r = _readSync(_storeOf(loc).pathFor(pageId));
-            if (r is StoredBytes) now = readPage(utf8.decode(r.bytes));
+            if (r is StoredBytes) now = readPage(r.pageText);
           } on Object {
             now = null;
           }

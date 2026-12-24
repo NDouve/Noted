@@ -528,7 +528,8 @@ class BinderStore {
             'The binder file keeps changing',
             kept: kept,
           );
-        case ReplaceOutcome.changedKept || ReplaceOutcome.supersededKept:
+        // publishedUnconfirmed is only for page files (`.canvas`): unreachable.
+        case ReplaceOutcome.changedKept || ReplaceOutcome.supersededKept || ReplaceOutcome.publishedUnconfirmed:
           if (r.keptPath != null) kept.add(r.keptPath!);
           kept.addAll(r.alsoKept);
           last = BinderRefused(

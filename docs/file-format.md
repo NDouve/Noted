@@ -32,8 +32,9 @@ Source: `packages/noted_core` (`model/page.dart`, `format/page_format.dart`,
 
 ## 1. Principles
 
-- Page and binder files are UTF-8 JSON; attachment files are raw bytes. A leading byte order mark is accepted when
-  reading and never written. Line endings written are `\n`; readers must
+- Page and binder files are UTF-8 JSON; attachment files are raw bytes. One leading byte order mark is accepted
+  when reading. New files are written without one; a page file that starts with one keeps
+  it when it is saved. Line endings written are `\n`; readers must
   accept `\r\n` as ordinary JSON whitespace (a sync client or editor may
   have changed them).
 - In the structures the core owns (the page's top level, nodes, the page
@@ -70,8 +71,8 @@ Layout as written: two-space indent, one top-level key per line, each node
 on its own line (four-space indent), the `noted` header on one line. Nodes
 that Noted writes are one line; nodes it keeps verbatim keep the layout they
 were read with. Top-level keys keep their order; a missing `nodes` is added
-first and a missing `noted` last. If a top-level `nodes` or `noted` key is
-repeated in a file, only the first is written back.
+first and a missing `noted` last. A page file with a field twice is not
+valid (section 8).
 
 ```json
 {
@@ -622,6 +623,13 @@ if either side has it.
   `pageId` and neither is a conflict copy of the other, one is used and the
   other is reported as a duplicate and not used; which one is reported is
   not defined.
+- **A field twice.** A page file is unreadable, and never overwritten, when
+  its top level or its header holds any field twice, or a node or its `noted`
+  object holds a field of this document twice. Names are compared decoded:
+  `"n\u006fdes"` is `nodes`. `data` is not looked into. The pages under such a
+  page are Guarded for AI, and the strictest of its readable headers still
+  sets their box types. In a `conflicts` entry or its recorded node, a field
+  twice makes only that entry unreadable: it is kept as written.
 - **Unknown fields are kept.** At the top level, in the page header, in each
   node, in a box's `noted` object, and in the binder file, unknown fields
   keep their position and original text. Inside the `data` of a box the app
@@ -688,7 +696,7 @@ An edit that couldn't be saved is kept as one JSON file in the app's recovery fo
 | `base` | The page file as last read or written, the base of the three-way merge; null if unknown. |
 | `page` | Exactly the text a normal save of the page writes. |
 | `landed` | Optional. `{"done":true}` (the edits are held elsewhere; the entry is only deleted) or a settle mark (`out`, `theirs`, `copy`, `superseded`; decision 0226). |
-| `ai` | Optional. The authority of an AI write that couldn't be saved (decision 0229). |
+| `ai` | Optional. The authority of an AI write that couldn't be saved (decision 0229): `{"code":"<code id>","hash":"<the code's stored hash>","box":"<box id>","mode":"<mode>"}`, no text empty; the mode is `append`, `replaceAi` or `replace`. An entry whose `ai` key is there but is anything else is never replayed, replaced or cleaned up: it is listed as a held AI write until the user deletes it or its page. |
 | `consumed` | Optional, the merged-copy mark (decision 0183): the entry holds a conflict copy that a merge consumed. It is retired by a re-check of the page file and never replayed. |
 
 `consumed` is `{"copyTime":<ms>,"own":{"deleted":["<node id>"],"ai":{"value":"<raw text>"|null},"resolved":{"<box id>":["<raw text of a conflict entry>"]},"dismissed":["<box id>"]}}`. `own` holds the user's own changes of the page since the merge, which a redo leaves as they are: the nodes they deleted, their AI access (`ai` is present exactly when they changed it; a null `value` means they removed the field), the recorded versions they resolved away and the boxes whose landed marker they dismissed. Raw values are the exact text they were read as (section 1). The key is not part of the entry's generation. A `landed` mark of the same entry beats it. An entry without the key, or with a key that can't be read, is an ordinary entry. A build that doesn't know the key ignores it, and keeps it when it writes a `landed` mark.

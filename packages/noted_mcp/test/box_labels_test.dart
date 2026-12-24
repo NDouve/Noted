@@ -640,6 +640,58 @@ void main() {
       expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['set_box_label', 'edit_box']);
     });
 
+    // R-5 (0305): an answer that can't say whether its write happened is never
+    // reported as "wasn't written".
+    final unsure = <String, String>{
+      for (final (i, text) in [aiKeptText, aiReplaceUnsureText, aiEntryUnsureText, aiPublicationUnsureText].indexed)
+        'save_failed with unsure text ${i + 1}': AiLinkResponse.error(AiLinkCode.saveFailed, text).encode(),
+      'busy with the unconfirmed text': AiLinkResponse.error(AiLinkCode.busy, aiPublicationUnsureText).encode(),
+      'save_failed in words this server does not know': AiLinkResponse.error(AiLinkCode.saveFailed, 'Words of an older app.').encode(),
+      'save_failed without its own words': AiLinkResponse.error(AiLinkCode.saveFailed).encode(),
+      'a code this server does not know': AiLinkError(AiLinkCode.unknown, 'Words of another app.', 'half_saved').encode(),
+      'no usable answer': 'not an answer',
+    };
+    for (final MapEntry(key: what, value: answer) in unsure.entries) {
+      test('R-5: the label lands, the append answers $what: the content may have been saved', () async {
+        final f = await fake();
+        f.answer = (r) => (r as AiLinkSteward).stewardOp == 'set_box_label'
+            ? AiLinkStewardDone({'page': Ids.binderPriv, 'box': 'b1', 'label': 'digest'}).encode()
+            : answer;
+        final out = await steward('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'b1', 'content': 'new', 'mode': 'append', 'label': 'digest'});
+        expect(out.isError, isTrue);
+        expect(out.text, 'The label was set. The content may have been saved. Read the box before retrying.');
+        expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['set_box_label', 'edit_box']);
+      });
+
+      test('R-5: the box is created, its label answers $what: the result is kept and the label may have been saved', () async {
+        final f = await fake();
+        f.answer = (r) => (r as AiLinkSteward).stewardOp == 'set_box_label' ? answer : AiLinkStewardDone({'page': Ids.binderPriv, 'box': 'b1'}).encode();
+        final out = await steward('create_box', {'page_id': Ids.binderPriv, 'content': 'x', 'label': 'digest'});
+        expect(out.isError, isTrue);
+        expect(out.text, contains('"box": "b1"'));
+        expect(out.text, endsWith('\nThe box was created. Its label may have been saved. Read the box before retrying.'));
+        expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['create_box', 'set_box_label']);
+      });
+
+      test('R-5: the label before an edit answers $what: only the content is known not to be written', () async {
+        final f = await fake();
+        f.answer = (_) => answer;
+        final out = await steward('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'b1', 'content': 'new', 'label': 'digest'});
+        expect(out.isError, isTrue);
+        expect(out.text, 'The label may have been saved. The content wasn\'t written. Read the box before retrying.');
+        expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['set_box_label']);
+      });
+    }
+
+    test('R-5: a definite refusal after the create still says there is no label', () async {
+      final f = await fake();
+      f.answer = (r) => (r as AiLinkSteward).stewardOp == 'set_box_label'
+          ? AiLinkResponse.error(AiLinkCode.busy).encode()
+          : AiLinkStewardDone({'page': Ids.binderPriv, 'box': 'b1'}).encode();
+      final out = await steward('create_box', {'page_id': Ids.binderPriv, 'content': 'x', 'label': 'digest'});
+      expect(out.text, contains('The box was created without its label. '));
+    });
+
     // Codex run-diff round 2: Noted closed at the start, found running in
     // the closed path's fallback (before the hold): still the label first.
     test('Noted starting before the closed hold: the label still goes first; refused, no content is sent', () async {

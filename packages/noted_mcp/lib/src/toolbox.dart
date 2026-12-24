@@ -88,6 +88,7 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     AiLinkCode.noRequest =>
       'No such merge request: it may have expired (they last 10 minutes), been withdrawn by the user, or '
           'already been answered. Call merge_requests to see what is waiting.',
+    AiLinkCode.conflict when e.message == unreadableVersionText => unreadableVersionText,
     AiLinkCode.conflict => 'The box has a sync conflict in Noted and cannot be written to. Nothing was changed.',
     AiLinkCode.locked => 'The page cannot be edited right now (its binder is locked, or it is read-only). Nothing was changed.',
     AiLinkCode.notWritable when e.message == closedWritesOffText => closedWritesOffText,
@@ -97,7 +98,7 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     AiLinkCode.notWritable when e.message == sealedBoxText => sealedBoxText,
     AiLinkCode.notWritable => 'This box does not take writes from an AI right now. Nothing was changed.',
     // The app's own words where "nothing was changed" would be untrue.
-    AiLinkCode.saveFailed when const {aiKeptText, aiReplaceUnsureText, aiEntryUnsureText}.contains(e.message) => e.message,
+    AiLinkCode.saveFailed when const {aiKeptText, aiReplaceUnsureText, aiEntryUnsureText, aiPublicationUnsureText}.contains(e.message) => e.message,
     AiLinkCode.saveFailed => 'Noted could not save the change. Nothing was changed.',
     // The revision in the text is the app's or the closed path's own, shown
     // only when it is a content revision (16 hex characters).
@@ -110,6 +111,7 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     AiLinkCode.busy when e.message == storeUnreadableText => storeUnreadableText,
     AiLinkCode.busy when e.message == lockUnusableText => lockUnusableText,
     AiLinkCode.busy when e.message == openNotedOnceText => openNotedOnceText,
+    AiLinkCode.busy when e.message == aiPublicationUnsureText => aiPublicationUnsureText,
     AiLinkCode.busy =>
       'Noted is busy (it may still be starting, or cannot read its codes for a moment). Nothing was changed. Try again in a moment.',
     AiLinkCode.badRequest => e.message,
@@ -117,6 +119,17 @@ ToolOutput linkErrorOutput(AiLinkError e) {
   };
   return (text: text, isError: true);
 }
+
+/// Whether the write behind [e] may have happened all the same (0305): the app
+/// couldn't confirm it, or its answer is missing or not one this server knows.
+/// A `save_failed` counts whatever its words: an app says it both of a change
+/// that is kept or unconfirmed and of one that isn't.
+bool _uncertainWrite(AiLinkError e) => switch (e.code) {
+  AiLinkCode.saveFailed => true,
+  AiLinkCode.busy => e.message == aiPublicationUnsureText,
+  AiLinkCode.unknown => e.wireCode != AiLinkClient.otherVersion.wireCode, // nothing was sent
+  _ => false,
+};
 
 /// The tools of the MCP server for one server process: each call reads the
 /// saved files afresh, and a call with a code asks the running app first
@@ -471,11 +484,13 @@ final class NotedToolbox {
     if (labelRefused) {
       final e = response as AiLinkError;
       if (_isUnknownOp(e)) return _error(stewardLabelsOlderText);
+      if (_uncertainWrite(e)) return _error('The label may have been saved. The content wasn\'t written. Read the box before retrying.');
       if (e.message != e.code.defaultMessage && e.code != AiLinkCode.notApproved) return _error(e.message);
       return linkErrorOutput(e);
     }
     if (labelledFirst && response is AiLinkError) {
       final e = response;
+      if (_uncertainWrite(e)) return _error('The label was set. The content may have been saved. Read the box before retrying.');
       final why = e.message != e.code.defaultMessage && e.code != AiLinkCode.notApproved ? e.message : linkErrorOutput(e).text;
       return _error('The label was set; the content wasn\'t written. $why');
     }
@@ -496,8 +511,10 @@ final class NotedToolbox {
         final e = labelResponse;
         final labelOlder = labelled.viaApp && _isUnknownOp(e);
         final done = const JsonEncoder.withIndent('  ').convert(response.result);
+        final what = op.startsWith('create_') ? 'box was created' : 'box was written';
+        if (!labelOlder && _uncertainWrite(e)) return _error('$done\nThe $what. Its label may have been saved. Read the box before retrying.');
         final why = labelOlder ? stewardLabelsOlderText : (e.message != e.code.defaultMessage ? e.message : linkErrorOutput(e).text);
-        return _error('$done\nThe ${op.startsWith('create_') ? 'box was created' : 'box was written'} without its label. $why');
+        return _error('$done\nThe $what without its label. $why');
       }
     }
     // A `move_box` with `area` that the app answered without placing the box

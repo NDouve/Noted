@@ -9,13 +9,13 @@ import 'package:noted_core/noted_core_read.dart';
 // The core's read-only barrel leaves out storage code; two storage files are
 // imported directly (invariant_test.dart allows exactly these two).
 // ignore: implementation_imports
-import 'package:noted_core/src/storage/exclusive_publish.dart' show publishExclusive;
+import 'package:noted_core/src/storage/exclusive_publish.dart' show publicationStamp, publishExclusive;
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/dataless.dart' show hasStub, isDataless;
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, verifiedSuffix;
 
-import 'running_probe.dart' show LockIdentity;
+import 'running_probe.dart' show LockGate, LockIdentity;
 
 /// What happened to a page file given to [ClosedWriter.replacePage].
 enum PageReplace {
@@ -31,9 +31,17 @@ enum PageReplace {
   refused,
 
   /// Another writer put a file at the page's path while the replacement was
-  /// under way. That file is untouched; the page's previous bytes are kept as
-  /// a conflict copy beside it. The caller may retry later.
+  /// under way, so the new text was not published. That file is untouched;
+  /// the page's previous bytes are kept as a conflict copy beside it. The
+  /// caller may retry later.
   busy,
+
+  /// The new text was published, but the page's path could not be confirmed
+  /// to hold exactly it when the aside was about to be dropped (R-2; discovery
+  /// R-1, R-7): replaced again, unreadable, its identity changed or in
+  /// doubt. The aside stays for Noted. The write may have landed: it is
+  /// neither counted as landed nor retried.
+  unconfirmed,
 }
 
 /// The narrow writer (invariant 4, wording of run 2026-11-01-03): the only
@@ -52,8 +60,9 @@ enum PageReplace {
 ///
 /// It never creates a folder, never deletes or renames anything but its own
 /// temporary file and aside (the aside is deleted only after being renamed to a
-/// fresh name and found, twice, to still hold the page's previous bytes; in any
-/// doubt it stays for Noted's sweep), and never follows a link out of the folders: the page file
+/// fresh name and found, twice, to still hold the page's previous bytes, while
+/// the page still holds the new text; in any doubt it stays for Noted's
+/// sweep), and never follows a link out of the folders: the page file
 /// must itself be a plain file (not a link) whose real folder is one of the
 /// given folders' real paths. The invariant test checks that no other file in
 /// the server (or the core it imports) calls a file-writing API.
@@ -83,6 +92,11 @@ final class ClosedWriter {
   /// the final check and after the final read.
   Future<void> Function(String path)? beforeFinalCheck;
   Future<void> Function(String path)? afterFinalRead;
+
+  /// A test seam: stands in for `publicationStamp`, the published page's
+  /// identity around its final read (a stamp, `noStampsHere` where the volume
+  /// gives none, or null for doubt).
+  Object? Function(String path)? stampOf;
 
   /// The waits between the tries of the move aside while another process holds
   /// the page (a Windows sharing violation): five tries in all. A test seam.
@@ -192,6 +206,12 @@ final class ClosedWriter {
   /// [stillRedundant] (rollover, task 8) is asked synchronously right before the
   /// verified aside is unlinked; false or a throw keeps it as a conflict copy,
   /// and the answer is still [PageReplace.done].
+  ///
+  /// Right after that, with nothing awaited before the unlink, the page's path
+  /// is read again synchronously and must hold exactly [text] (R-2): not a
+  /// link, a stub or a file that is not downloaded, not the running-lock file,
+  /// and the same type, size and time before and after the read. Otherwise the
+  /// aside is left for Noted and the answer is [PageReplace.busy].
   Future<PageReplace> replacePage(
     String path, {
     required List<int> expected,
@@ -287,12 +307,15 @@ final class ClosedWriter {
       // A file is at the page's path: it stays, and so does the aside.
       if (!published) return PageReplace.busy;
       tmp = null;
+      // R-2: the aside may be the only copy of the previous bytes while the
+      // page's path does not hold exactly what was published.
+      bool stillPublished() => _holdsSync(path, text);
       // The aside is dropped only if, renamed to a name no one else knows, it
       // still holds the previous bytes (a sync client may have written into or
       // replaced it). In doubt it stays, as a conflict copy for Noted's sweep.
       try {
         final drop = '${aside.path}.$pid-${_suffix()}-${_suffix()}$verifiedSuffix';
-        await dropVerified(
+        final dropped = await dropVerified(
           aside,
           drop,
           (f) async => !isDataless(f.path) && _same(await f.readAsBytes(), expected),
@@ -312,9 +335,20 @@ final class ClosedWriter {
                     return false;
                   }
                 },
+          publicationHolds: stillPublished,
+          // Discovery R-1: the same file identity before and after that read
+          // and at the unlink. Doubt keeps the aside; on a volume with no
+          // identities the bytes decide.
+          publicationPath: path,
+          stampOf: stampOf ?? publicationStamp,
         );
+        // Not confirmed: the aside stays for Noted, and the write is neither
+        // counted as landed nor as not landed.
+        if (dropped.publicationHeld == false) return PageReplace.unconfirmed;
       } on Object {
-        // Published; the aside stays as a conflict copy.
+        // Published; the aside stays as a conflict copy. Its bytes alone don't
+        // confirm the publication.
+        return PageReplace.unconfirmed;
       }
       return PageReplace.done;
     } on Object {
@@ -327,6 +361,36 @@ final class ClosedWriter {
           // Left behind at worst; it is not a page file.
         }
       }
+    }
+  }
+
+  // Whether the page file at [path] holds exactly [text] now (R-2), read
+  // synchronously: a plain file (never through a link), not a stub or a file
+  // that is not downloaded, not the running-lock file (POSIX, checked before
+  // the read), and the same type, size and time before and after the read. Any
+  // doubt or error is false.
+  bool _holdsSync(String path, List<int> text) {
+    try {
+      if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return false;
+      if (isDataless(path) || hasStub(path)) return false;
+      if (!Platform.isWindows) {
+        final lock = LockGate.lockPath(dataDir);
+        if (FileSystemEntity.typeSync(lock) != FileSystemEntityType.notFound &&
+            FileSystemEntity.identicalSync(path, File(lock).resolveSymbolicLinksSync())) {
+          return false;
+        }
+      }
+      final f = File(path);
+      final before = f.statSync();
+      if (before.type != FileSystemEntityType.file || before.size != text.length) return false;
+      final bytes = f.readAsBytesSync();
+      final after = f.statSync();
+      if (after.type != FileSystemEntityType.file || after.size != before.size || after.modified != before.modified) {
+        return false;
+      }
+      return _same(bytes, text);
+    } on Object {
+      return false;
     }
   }
 
@@ -416,9 +480,21 @@ final class ClosedWriter {
     }
   }
 
+  /// A test seam: called with the path right after [archiveHoldsFileSync] read
+  /// the archive's bytes, before they are validated.
+  static void Function(String path)? archiveReadHookForTest;
+
+  /// A test seam: called with the path right after [archiveHoldsFileSync]
+  /// validated those bytes, before the identity is taken again.
+  static void Function(String path)? archiveValidatedHookForTest;
+
   /// Whether the archive page file at [path] holds the rollover copy now
   /// (task 8): read directly, synchronously, outside any lock or coordination;
-  /// a lock, a missing file or any error is false (it fails closed).
+  /// a lock, a missing file or any error is false (it fails closed). The read
+  /// and the check of its bytes are bracketed by the file's identity
+  /// (verification R-1, VR-1): a file replaced meanwhile, or an identity in
+  /// doubt, is false. On a volume that gives no identity, both times, the bytes
+  /// decide.
   static bool archiveHoldsFileSync(
     String path, {
     required String pageId,
@@ -428,7 +504,13 @@ final class ClosedWriter {
     required String rollover,
   }) {
     try {
-      return archiveHoldsBytes(File(path).readAsBytesSync(), pageId: pageId, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover);
+      final before = publicationStamp(path);
+      if (before == null) return false;
+      final bytes = File(path).readAsBytesSync();
+      archiveReadHookForTest?.call(path);
+      final holds = archiveHoldsBytes(bytes, pageId: pageId, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover);
+      archiveValidatedHookForTest?.call(path);
+      return holds && publicationStamp(path) == before;
     } on Object {
       return false;
     }

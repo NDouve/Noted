@@ -350,11 +350,20 @@ void main() {
       'GetLastError',
       'LocalAlloc',
       'LocalFree',
+      'CreateFileW',
+      'GetFileInformationByHandleEx',
+      'CloseHandle',
       'link',
       'unlink',
       'malloc',
       'free',
     });
+    // The publication identity (discovery R-1) is metadata only: one handle
+    // that asks for attributes (FILE_READ_ATTRIBUTES) on an existing file, never
+    // through a link, and nothing read or written through it.
+    expect(RegExp(r'createFile\(').allMatches(pub).length, 1);
+    expect(pub, contains('createFile(name, 0x80, 0x7, nullptr, 3, 0x00200000 | 0x02000000, 0)'));
+    expect(RegExp(r"'(ReadFile|WriteFile|DeviceIoControl|SetFileInformationByHandle)'").hasMatch(pub), isFalse);
     for (final e in sources.entries) {
       if (e.key == exclusivePublish || e.key == closedWriter) continue;
       expect(e.value.contains('publishExclusive'), isFalse, reason: e.key);

@@ -128,6 +128,10 @@ final class JsonSpanReader {
 
   static const int _maxDepth = 512;
 
+  /// The message of the [FormatException] for a value nested deeper than this
+  /// reader goes.
+  static const String tooDeep = 'Nesting too deep';
+
   final String _s;
   int _i = 0;
 
@@ -287,7 +291,7 @@ final class JsonSpanReader {
   }
 
   void _skipValue(int depth) {
-    if (depth > _maxDepth) _fail('Nesting too deep');
+    if (depth > _maxDepth) _fail(tooDeep);
     switch (_peek()) {
       case 0x7B: // {
         _i++;

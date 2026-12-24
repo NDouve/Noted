@@ -54,6 +54,10 @@ final class PageMerge {
 /// Nodes this device can't run, and nodes Noted doesn't own, are never
 /// decoded. Anything that ends up unchanged is the original node, so it is
 /// written back verbatim.
+///
+/// A recorded version this build can't read is never combined: before the
+/// result is published or shown, the caller asks [mergeLosesRecord] and refuses
+/// a merge that drops one.
 PageMerge mergePage(
   NotedPage base,
   NotedPage mine,
@@ -193,6 +197,9 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   int theirsTime,
 ) {
   if (m.toRaw() == t.toRaw()) return (m, false);
+  // Only the recorded versions changed there: theirs is taken as it is, with
+  // the entries this build can't read.
+  if (b != null && m.toRaw() == b.toRaw() && _sameButRecords(t, b)) return (t, false);
 
   // A rev is only a field in the file: equal revs with other content come
   // from another editor, so the content is compared too (0199).
@@ -230,6 +237,11 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     r = m;
   } else if (!mineChanged) {
     r = t;
+  } else if (reciprocalBases(m, t) && !sameBoxContent(m, t)) {
+    // Both changed and each names the other as its base: neither is newer, so
+    // the codec, which sees only `data`, doesn't merge them.
+    r = m;
+    isConflict = true;
   } else {
     final merged = b != null && (keptRevChanged(m, b) || keptRevChanged(t, b)) ? null : _mergeContent(b, m, t, codecs);
     if (merged != null) {
@@ -311,6 +323,9 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   }
   return (r, isConflict);
 }
+
+bool _sameButRecords(BoxRecord a, BoxRecord b) =>
+    a.withoutConflicts().fields.toRaw() == b.withoutConflicts().fields.toRaw();
 
 bool _sameList(List<BoxConflict> a, List<BoxConflict> b) {
   if (a.length != b.length) return false;

@@ -129,6 +129,123 @@ void main() {
     expect(back.toRaw(), m.toRaw());
   });
 
+  test('versions that name each other as base: conflicted, never one side taken or a codec merge', () {
+    BoxRecord based(String rev, String baseRev, String data) =>
+        box('a', 'test.merge', data, rev: baseRev).withContent(
+          data: RawJson.encode(data),
+          dataVersion: 1,
+          snapshotText: 'snap:$data',
+          newRev: rev,
+        );
+    final one = based('r1', 'r2', 'one');
+    final two = based('r2', 'r1', 'two');
+    for (final (m, t) in [(one, two), (two, one)]) {
+      // The base is a third version (both changed) or none.
+      for (final base in [pageOf([box('a', 'test.merge', 'zero')]), pageOf([])]) {
+        final r = merge(base, pageOf([m]), pageOf([t]));
+        expect(r.conflictedIds, {'a'});
+        final n = r.page.node('a')! as BoxRecord;
+        expect(dataOf(n), dataOf(m));
+        expect(n.conflicts.single.node, t.toRaw());
+      }
+      // One side is the base's own version: only the other changed, so it is
+      // taken whatever the revisions say (0051, 0203).
+      for (final (base, changed) in [(m, t), (t, m)]) {
+        final r = merge(pageOf([base]), pageOf([m]), pageOf([t]));
+        expect(r.conflictedIds, isEmpty);
+        expect(r.page.node('a')!.toRaw(), changed.toRaw());
+      }
+    }
+    // The same content on both sides loses nothing: no conflict.
+    final r = merge(pageOf([a]), pageOf([one]), pageOf([based('r2', 'r1', 'one')]));
+    expect(r.conflictedIds, isEmpty);
+  });
+
+  group('a recorded version this build can not read', () {
+    const newer = '{"at":5,"variant":{"text":"only here"}}';
+    const other = '{"at":6,"variant":{"text":"another"}}';
+    BoxRecord records(BoxRecord b, String field) {
+      final fields = b.fields.set('noted', b.noted.set('conflicts', RawJson.trusted(field)).toRaw());
+      return BoxRecord.tryRead(fields, fields.toRaw())!;
+    }
+
+    String? lost(NotedPage? base, NotedPage mine, NotedPage theirs, NotedPage merged) =>
+        mergeLosesRecord(base: base, mine: mine, theirs: theirs, merged: merged);
+
+    test('the only change of a box there: the box is taken as it is', () {
+      final theirs = base.replaceNode(records(a, '[$newer]'));
+      final mine = base.replaceNode(edit(b, 'mine'));
+      final r = merge(base, mine, theirs);
+      expect(r.page.node('a')!.toRaw(), theirs.node('a')!.toRaw());
+      expect(dataOf(r.page.node('b')), 'mine');
+      expect(lost(base, mine, theirs, r.page), isNull);
+      // The same the other way round.
+      expect(merge(base, theirs, mine).page.node('a')!.toRaw(), theirs.node('a')!.toRaw());
+    });
+
+    test('a merge that drops one is reported, on either side, with a base and without', () {
+      final held = base.replaceNode(records(a, '[$newer]'));
+      final edited = base.replaceNode(edit(a, 'mine'));
+      for (final (m, t) in [(edited, held), (held, edited)]) {
+        expect(lost(base, m, t, merge(base, m, t).page), 'a recorded version of box a would be lost');
+        expect(lost(null, m, t, edited), isNotNull);
+        expect(lost(null, m, t, held), isNull);
+      }
+      // Both sides hold it and both edited the box: recording a version rewrites the field.
+      final m = pageOf([records(edit(a, 'one'), '[$newer]'), edit(b, 'x')]);
+      final gone = pageOf([edit(a, 'one'), b]);
+      expect(lost(held, m, held, gone), isNotNull);
+      // The box was deleted on one side and edited on the other.
+      final deleted = pageOf([b]);
+      final kept = pageOf([records(edit(a, 'more'), '[$newer]'), b]);
+      expect(lost(held, deleted, kept, merge(held, deleted, kept).page), isNotNull);
+      expect(lost(held, kept, deleted, merge(held, kept, deleted).page), isNotNull);
+    });
+
+    test('a field that is not a list must be there as written', () {
+      final odd = base.replaceNode(records(a, '{"v":2}'));
+      expect(lost(null, odd, base, base), isNotNull);
+      expect(lost(null, odd, base, odd), isNull);
+    });
+
+    test('not lost: a readable record settled there, an unchanged box deleted there, a side that is the base', () {
+      final readable = BoxConflict.other(node: edit(a, 'lost').toRaw(), at: 3).raw.text;
+      final had = base.replaceNode(records(a, '[$readable]'));
+      final mine = had.replaceNode(edit(b, 'mine'));
+      expect(lost(had, mine, base, merge(had, mine, base).page), isNull);
+      // One that can't be read is not settled by its absence.
+      final hadNewer = base.replaceNode(records(a, '[$newer]'));
+      final mineNewer = hadNewer.replaceNode(edit(b, 'mine'));
+      expect(lost(hadNewer, mineNewer, base, merge(hadNewer, mineNewer, base).page), isNotNull);
+      expect(lost(hadNewer, mineNewer, pageOf([b]), pageOf([edit(b, 'mine')])), isNull);
+      // Nothing was edited here: the file is taken as it is.
+      expect(lost(hadNewer, hadNewer, base, base), isNull);
+    });
+
+    test('a readable record is held by an equal one, or by the box itself; one with an unknown field is not', () {
+      final was = edit(a, 'was');
+      String at(int n, [String more = '']) => '{"node":${was.toRaw().text},"at":$n$more}';
+      final m = pageOf([records(a, '[${at(1)}]')]);
+      final t = pageOf([a]);
+      expect(lost(null, m, t, pageOf([records(a, '[${at(2)}]')])), isNull);
+      expect(lost(null, m, t, pageOf([was])), isNull);
+      final more = pageOf([records(a, '[${at(1, ',"why":"x"')}]')]);
+      expect(lost(null, more, t, pageOf([records(a, '[${at(2)}]')])), isNotNull);
+      expect(lost(null, pageOf([records(a, '[{"deleted":true,"at":1}]')]), t, pageOf([records(a, '[{"deleted":true,"at":2}]')])), isNull);
+      // A deletion that carries a node is not a plain one.
+      final odd = pageOf([records(a, '[{"deleted":true,"node":${was.toRaw().text},"at":1}]')]);
+      expect(lost(null, odd, t, pageOf([records(a, '[{"deleted":true,"at":1}]')])), isNotNull);
+    });
+
+    test('a box under a new id, or recorded whole, holds its records', () {
+      final x = records(a, '[$newer,$other]');
+      final m = pageOf([x]);
+      expect(lost(null, m, pageOf([b]), pageOf([b, x.withId('n')])), isNull);
+      expect(lost(null, m, pageOf([b]), pageOf([b, a.withId('n')])), isNotNull);
+      expect(lost(null, m, pageOf([edit(a, 'z')]), pageOf([edit(a, 'z').withConflict(BoxConflict.other(node: x.toRaw(), at: 1))])), isNull);
+    });
+  });
+
   test('merging the same theirs again does not duplicate the conflict', () {
     final mine = base.replaceNode(edit(b, 'mine'));
     final theirs = base.replaceNode(edit(b, 'their'));

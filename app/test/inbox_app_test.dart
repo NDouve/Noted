@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 
 import 'support/binder_seams.dart';
+import 'support/marked_file.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 
@@ -819,6 +820,15 @@ void main() {
       }
       pageFile(parent).writeAsStringSync('{ not a page');
       await expectLater(nb.inboxFileToPage(binderPath, h, kid), throwsA(isA<NotebookException>().having((e) => e.message, 'message', inboxSettingsUnreadableText)));
+    });
+
+    test('an ancestor with two byte order marks can\'t be read; with one it can', () async {
+      addByteOrderMark(pageFile(parent));
+      addByteOrderMark(pageFile(parent));
+      await expectLater(nb.inboxFileToPage(binderPath, h, kid), throwsA(isA<NotebookException>().having((e) => e.message, 'message', inboxSettingsUnreadableText)));
+      pageFile(parent).writeAsBytesSync(pageFile(parent).readAsBytesSync().sublist(3));
+      await nb.inboxFileToPage(binderPath, h, kid);
+      expect(state().record(h), isNotNull);
     });
 
     test('a chain that leaves the binder, or loops, refuses with "isn\'t in this binder"', () async {
@@ -2099,6 +2109,20 @@ void main() {
       final n = await startFresh([]);
       final d = await n.refreshInbox(binderPath);
       expect(d.items, isEmpty, reason: 'an unverifiable copy holds the entry (0124)');
+      expect(d.inconclusive, isTrue);
+    });
+
+    test('a copy-shaped file with two byte order marks is not a page, whatever id it holds: it holds the entry', () async {
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.flush();
+      final otherBytes = pageFile(other).readAsBytesSync();
+      File(pagePath).deleteSync();
+      File(copyPath()).writeAsBytesSync(otherBytes);
+      addByteOrderMark(File(copyPath()));
+      addByteOrderMark(File(copyPath()));
+      final n = await startFresh([]);
+      final d = await n.refreshInbox(binderPath);
+      expect(d.items, isEmpty);
       expect(d.inconclusive, isTrue);
     });
 

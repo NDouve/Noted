@@ -752,7 +752,7 @@ void main() {
       final two = w.write('p2.canvas.4d5e6f.cas-old', 'two');
       var calls = 0;
       debugPublishAsAndroid = true;
-      nonLinkPublisher = (from, to, hook) {
+      nonLinkPublisher = (from, to, hook, {retainLink = false}) {
         hook?.call();
         calls++;
         if (File(to).existsSync()) return false;

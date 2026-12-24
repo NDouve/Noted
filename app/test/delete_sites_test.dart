@@ -76,12 +76,6 @@ const List<Site> deleteSites = [
   ),
   (
     'app/lib/src/notebook.dart',
-    '() => tmp.delete(),',
-    1,
-    'coordinated: delete the file, write its folder (N4); the fixed-name <target>.landing.tmp of a non-hash kept file',
-  ),
-  (
-    'app/lib/src/notebook.dart',
     "final r = await _templateLocked(binder, snap, 'delete', () => TemplateStore(dir).delete(item.path, item.identity));",
     1,
     'checked: TemplateStore.delete is deleteFileIfMatches with the listed identity',
@@ -89,7 +83,7 @@ const List<Site> deleteSites = [
   (
     'app/lib/src/notebook.dart',
     'await tx.delete(e);',
-    4,
+    2,
     'a recovery-store transaction (app-private)',
   ),
   (
@@ -106,7 +100,7 @@ const List<Site> deleteSites = [
   ),
   (
     'app/lib/src/notebook.dart',
-    'await rec.transaction((tx) => tx.delete(e));',
+    'await tx.delete(e, guarded: true);',
     1,
     'a recovery-store transaction (app-private): the user deletes a held AI write after confirming (0235); only that generation',
   ),
@@ -116,7 +110,7 @@ const List<Site> deleteSites = [
     1,
     _private,
   ),
-  ('app/lib/src/recovery_store.dart', 'await f.delete();', 5, _private),
+  ('app/lib/src/recovery_store.dart', 'await f.delete();', 4, _private),
   (
     'app/lib/src/storage_check.dart',
     'await f.delete();',
@@ -574,12 +568,6 @@ const List<Site> writeSites = [
     "await tmp.writeAsString('\${_settings.toRaw().text}\\n', flush: true);",
     1,
     '$_tempMark: the settings temp, renamed under coordinated() (outside every root)',
-  ),
-  (
-    'app/lib/src/notebook.dart',
-    '() => e.copy(tmp.path),',
-    1,
-    '$_coordinatedMark: the landing temp, write: the folder (the fixed-name <target>.landing.tmp)',
   ),
   ('app/lib/src/onedrive_sync.dart', 'await file.parent.create(recursive: true);', 1, _appState),
   ('app/lib/src/onedrive_sync.dart', 'await tmp.writeAsString(jsonEncode(root.toJson()), flush: true);', 1, _appTemp),

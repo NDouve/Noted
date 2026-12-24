@@ -384,6 +384,28 @@ void main() {
         expect(nb.trouble.isTrouble, isFalse);
       });
     }
+
+    test('Discard kept changes says so when the kept file can not be read any more, and keeps it (R-5 of 2026-12-23)', () async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      w.storeFor(w.pages).failWith = accessDenied();
+      await nb.flush();
+      await nb.createPage();
+      w.storeFor(w.pages).failWith = null;
+      w.pageFile(id).writeAsStringSync('this is not a page');
+      await nb.open(id);
+      expect(nb.trouble.canDiscardKept, isTrue);
+      nb.questioner = (q, t) async {
+        w.recFiles().single.writeAsStringSync('{ not an entry');
+        return true;
+      };
+      await expectLater(
+        nb.discardKept(),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('so they were kept'))),
+      );
+      expect(w.recFiles().single.readAsStringSync(), '{ not an entry');
+      expect(nb.isBusy(id), isFalse);
+    });
   });
   group('a page file that cannot be read as text', () {
     for (final denied in [true, false]) {

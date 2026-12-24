@@ -305,3 +305,8 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0301 Active: CI merges one revision of main in every shard
 - 0302 Active: Attachments open in other apps from a working copy; edits come back as a new version
 - 0303 Active: Writes refuse a box of unrecognized shape; a conflict copy never counts as its own ancestor
+- 0304 Active: An aside is removed only while the publication is confirmed; volumes without file stamps; `busy` when it can't be confirmed
+- 0305 Active: An undelivered Writer code is revoked only when the page is known to lack it
+- 0306 Active: A page is read exactly as written: byte order mark, repeated fields, unreadable recorded versions, mutual ancestry
+- 0307 Active: AI writes and recovery hold what they can't read
+- 0308 Active: A Writer code that may be in the file is settled from the file, not from the error
