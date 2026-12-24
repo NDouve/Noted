@@ -22793,6 +22793,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_disposed) return false;
     final c = _current;
     if (c == null || c.page.id != openId) return true;
+    // An open draft goes in the page first, so it is kept with the edits.
+    c.commitOpenEditors();
     final known = _known[key];
     final text = pageFileText(c.page, known);
     // Already blocked: the page is read-only, so its entry is still current.
@@ -22808,6 +22810,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     if (_disposed) return true;
     if (_current?.page.id != openId) return true;
+    // A draft opened while that was kept is kept as well.
+    final before = c.page;
+    c.commitOpenEditors();
+    if (!identical(c.page, before)) return _blockOpen(loc, key, why, openId);
     _diskBlockId = openId;
     _diskBlockWhy = why;
     final kept = _blockKeep?.safe ?? true;
@@ -25497,11 +25503,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return false;
   }
 
+  // Puts the open drafts in the open page if the page is in [loc], or was when
+  // that went away. Called before [loc] locks: a draft that goes in the page
+  // only as it turns read-only is not saved, nor kept in recovery.
+  void _commitDraftsAt(String loc) {
+    final c = _current;
+    if (c != null && (_loc[c.page.id] ?? _orphanLoc) == loc) c.commitOpenEditors();
+  }
+
   Future<void> _folderGone(String loc) async {
     // Pending edits of the open page are written first if that is still
     // possible; if not, they stay in the page on screen.
+    _commitDraftsAt(loc);
     await flush();
     if (_disposed) return;
+    _commitDraftsAt(loc); // one opened meanwhile
     final ids = [for (final e in _loc.entries) if (e.value == loc) e.key];
     if (ids.contains(currentId)) {
       _orphanLoc = loc;
@@ -25535,12 +25551,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// device" with its pages listed, read-only; an open page stays open. Its
   /// watcher stops and nothing is written until the folder is back.
   Future<void> _binderGone(BinderSection section) async {
-    await flush();
     final path = section.path;
+    if (identical(_binders[path], section)) _commitDraftsAt(path);
+    await flush();
     if (_disposed || _binders[path] != section || section.missing) return;
     // A pull-only binder is also "gone" when only its binder file is (G6).
     final fileOnly = _pullOnly(path) && await Directory(path).exists();
     if (_disposed || _binders[path] != section || section.missing) return;
+    _commitDraftsAt(path); // one opened meanwhile
     // What the open cover has typed is taken before anything changes (D2).
     if (_coverTypingPath == path) _takeCoverTyping();
     section
@@ -26840,6 +26858,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (c == null || s == null || _preview != null || !_trouble.isTrouble) return;
     final id = c.page.id;
     if (_busy[id] == _busyDiscarding) return; // a second click while the first waits
+    // A draft goes with the rest. The page turns read-only below, which commits
+    // open drafts: one committed only then would be newer than the floor, and
+    // be saved.
+    c.commitOpenEditors();
     final oldFloor = s.floor;
     s.floor = s.seq + 1;
     _saveTimer?.cancel();
