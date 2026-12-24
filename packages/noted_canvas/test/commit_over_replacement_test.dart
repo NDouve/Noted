@@ -46,7 +46,7 @@ class _Module extends BoxModule<String> {
   BoxCodec<String> get codec => const _Codec();
   @override
   Widget buildEditor(BuildContext context, BoxContext<String> box) {
-    _commit = box.commit;
+    _commits[box.boxId] = box.commit;
     return Text(box.data);
   }
 
@@ -54,16 +54,22 @@ class _Module extends BoxModule<String> {
   Widget buildView(BuildContext context, BoxContext<String> box) => Text(box.data);
 }
 
-late void Function(String) _commit;
+final Map<String, void Function(String)> _commits = {};
+
+void _commit(String data, [String id = _id]) => _commits[id]!(data);
 
 const _id = 'a000000000000001';
+const _id2 = 'a000000000000002';
 
-BoxRecord _box(String data, String rev, {int version = 1, String type = 'test.note'}) => readNode(
+// A recorded version of a newer format, which this build can't read.
+const _unreadable = ',"conflicts":[{"newer":"entry"}]';
+
+BoxRecord _box(String data, String rev, {int version = 1, String type = 'test.note', String id = _id, bool unreadable = false}) => readNode(
   RawJson.trusted(
-    '{"id":"$_id","type":"text","x":50,"y":50,"width":200,"height":60,"text":"$data","noted":'
-    '{"type":"$type","v":$version,"rev":"$rev","data":"$data"}}',
+    '{"id":"$id","type":"text","x":50,"y":50,"width":200,"height":60,"text":"$data","noted":'
+    '{"type":"$type","v":$version,"rev":"$rev","data":"$data"${unreadable ? _unreadable : ''}}}',
   ),
-  fallbackId: _id,
+  fallbackId: id,
 ) as BoxRecord;
 
 void main() {
@@ -86,12 +92,15 @@ void main() {
     expect(box.conflicts.single.node, theirs.toRaw());
   }
 
-  Future<void> open(WidgetTester t) async {
+  Future<void> open(WidgetTester t, {List<BoxRecord>? boxes}) async {
     saved = [];
     closed = false;
     inBuild = null;
     c = CanvasController(
-      NotedPage.create(PageMeta.create(id: 'p', title: 'T', order: 0)).insertNode(_box('one', 'r1')),
+      (boxes ?? [_box('one', 'r1')]).fold(
+        NotedPage.create(PageMeta.create(id: 'p', title: 'T', order: 0)),
+        (page, box) => page.insertNode(box),
+      ),
       ModuleRegistry()..register(const _Module(), alwaysOn: true, isDefault: true),
       onChanged: saved.add,
     );
@@ -141,16 +150,15 @@ void main() {
     });
   }
 
-  testWidgets('commits while a frame is building are merged once, after it', (t) async {
+  testWidgets('commits while a frame is building are in the page and the save at once', (t) async {
     await open(t);
     final theirs = _box('theirs', 'r2');
     replace(theirs);
-    final before = c.page;
     await buildWith(t, () {
       expect(SchedulerBinding.instance.schedulerPhase, SchedulerPhase.persistentCallbacks);
       _commit('one t');
       _commit('one typed');
-      expect(identical(c.page, before), isTrue, reason: 'the model does not change during a build');
+      holdsBoth(c.page, 'one typed', theirs);
       holdsBoth(saved.last, 'one typed', theirs);
     });
     holdsBoth(c.page, 'one typed', theirs);
@@ -182,4 +190,76 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets('two boxes that commit in the build that closes the page are both saved', (t) async {
+    await open(t, boxes: [_box('one', 'r1'), _box('two', 'q1', id: _id2)]);
+    replace(_box('theirs one', 'r2'));
+    replace(_box('theirs two', 'q2', id: _id2));
+    await buildWith(t, () {
+      _commit('one typed');
+      _commit('two typed', _id2);
+      c.dispose();
+      closed = true;
+    });
+    for (final (id, mine, theirs) in [(_id, 'one typed', 'theirs one'), (_id2, 'two typed', 'theirs two')]) {
+      final box = saved.last.node(id)! as BoxRecord;
+      expect(text(box), mine);
+      expect(box.conflicts.single.node!.text, contains(theirs));
+    }
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
+
+  // A box with a recorded version this build can't read stays as it is, and
+  // the edit goes into a copy beside it.
+  group('the copy beside a box with an unreadable record', () {
+    List<String> texts() => [for (final n in c.page.nodes) text(n as BoxRecord)];
+    BoxRecord copy() => c.page.nodes.singleWhere((n) => n.id != _id) as BoxRecord;
+
+    Future<void> openMarked(WidgetTester t) async {
+      await open(t, boxes: [_box('one', 'r1', unreadable: true)]);
+      replace(_box('theirs', 'r2', unreadable: true));
+    }
+
+    testWidgets('of a commit during a build outlives the next replacement and commit', (t) async {
+      await openMarked(t);
+      await buildWith(t, () => _commit('first typed'));
+      expect(texts(), ['theirs', 'first typed']);
+      await t.pump();
+      replace(_box('theirs2', 'r3', unreadable: true));
+      _commit('second typed');
+      expect(texts(), unorderedEquals(['theirs2', 'first typed', 'second typed']));
+      await t.pumpAndSettle();
+      expect(texts(), hasLength(3));
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('takes the next commit before a rebuild', (t) async {
+      await openMarked(t);
+      _commit('first');
+      final id = copy().id;
+      _commit('first typed');
+      expect(texts(), ['theirs', 'first typed']);
+      expect(copy().id, id);
+    });
+
+    testWidgets('is kept when the user edited it before the next commit', (t) async {
+      await openMarked(t);
+      _commit('first typed');
+      c.commit(copy().id, 'edited copy');
+      _commit('second typed');
+      expect(texts(), unorderedEquals(['theirs', 'edited copy', 'second typed']));
+    });
+
+    testWidgets('is kept in its place when the user moved it before the next commit', (t) async {
+      await openMarked(t);
+      _commit('first typed');
+      final moved = copy().id;
+      c.requestBounds(moved, const Bounds(700, 500, 200, 60));
+      _commit('second typed');
+      expect(texts(), unorderedEquals(['theirs', 'first typed', 'second typed']));
+      final at = c.page.node(moved)!.bounds!;
+      expect((at.x, at.y), (700, 500));
+    });
+  });
 }

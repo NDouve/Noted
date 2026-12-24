@@ -118,12 +118,9 @@ class _BoxHostState extends State<BoxHost> {
   // commit is based on.
   BoxRecord? _shown;
 
-  // The box placed beside a replaced one for the edits made before a build
-  // (see [_mergedOver]).
-  String? _besideId;
-
-  // The merge waiting for the end of the frame (see [_commitOver]).
-  VoidCallback? _applyLater;
+  // The copy placed beside a replaced box since the module's last build (see
+  // [_placeBeside]).
+  BoxRecord? _placed;
 
   Offset? _gestureStart;
   Bounds? _gestureBounds;
@@ -218,7 +215,7 @@ class _BoxHostState extends State<BoxHost> {
       if (r is LiveBox && !widget.disallowedTypes.contains(node.typeId)) {
         live = r;
         _shown = node;
-        _besideId = null;
+        _placed = null;
         module = c.modules.moduleFor(node.typeId);
       }
     }
@@ -900,47 +897,10 @@ class _BoxHostState extends State<BoxHost> {
     // A sealed box is shown read-only and never written.
     if (base.isSealed) return;
     // Stamped as the controller stamps an edit.
-    final at = c.deviceName == null ? null : DateTime.now().millisecondsSinceEpoch;
-    final mine = commitBox(base, codec, data, device: c.deviceName, at: at);
-    void apply() {
-      final merged = _mergedOver(c, base, mine, codec);
-      if (merged == null) return;
-      c.applyExternal(merged);
-      // Rebuilt since: the module has other data than [base] now.
-      if (!identical(_shown, base)) return;
-      _shown = mine;
-      // This version stayed: the module goes on with it. Otherwise the next
-      // build hands it the merged one.
-      final after = c.page.node(base.id);
-      if (after is BoxRecord && !_replaced(mine, after)) _took(after, codec, data);
-    }
-
-    // Never change the model in the middle of build, layout or paint.
-    final building = SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks;
-    if (!building && !c.isDisposed) return apply();
-    // The save gets it now, as from [CanvasController.commit]: the page can be
-    // closed before the frame ends, and a closed one takes nothing.
-    final merged = _mergedOver(c, base, mine, codec);
-    if (merged != null) c.onChanged?.call(merged);
-    if (!building) return;
-    // Only the last commit of the frame is applied: it holds the earlier ones.
-    if (_applyLater == null) {
-      SchedulerBinding.instance.addPostFrameCallback((_) {
-        final last = _applyLater;
-        _applyLater = null;
-        if (!c.isDisposed) last?.call();
-      });
-    }
-    _applyLater = apply;
-  }
-
-  // [c]'s page with its box merged with [mine], which was made from [base].
-  // Null when the box is gone.
-  NotedPage? _mergedOver(CanvasController c, BoxRecord base, BoxRecord mine, BoxCodec<Object?> codec) {
-    final page = c.page;
-    final theirs = page.node(base.id);
-    if (theirs is! BoxRecord) return null;
     final now = DateTime.now().millisecondsSinceEpoch;
+    final mine = commitBox(base, codec, data, device: c.deviceName, at: c.deviceName == null ? null : now);
+    final page = c.page;
+    final theirs = page.node(base.id)! as BoxRecord;
     final from = page.replaceNode(base);
     final edited = page.replaceNode(mine);
     final merged = mergePage(
@@ -951,19 +911,44 @@ class _BoxHostState extends State<BoxHost> {
       theirsTime: theirs.editedAt ?? now,
       markLanded: false,
     ).page;
-    if (mergeLosesRecord(base: from, mine: edited, theirs: page, merged: merged) == null) return merged;
-    // The box holds a recorded version this build can't read, which the merge
-    // would drop (invariant 2): it stays as it is, with this version beside it
-    // as Place both puts it. The next commit before a rebuild replaces that copy.
-    final id = _besideId ??= newId();
+    _shown = mine;
+    if (mergeLosesRecord(base: from, mine: edited, theirs: page, merged: merged) != null) {
+      // The box holds a recorded version this build can't read, which the
+      // merge would drop (invariant 2): it stays as it is, with this version
+      // beside it as Place both puts it.
+      return _placeBeside(c, theirs, mine, codec, now);
+    }
+    c.commitMerged(merged);
+    // This version stayed: the module goes on with it. Otherwise the next
+    // build hands it the merged one.
+    final after = c.page.node(base.id);
+    if (after is BoxRecord && !_replaced(mine, after)) _took(after, codec, data);
+  }
+
+  // Puts [mine] beside [theirs]. The copy placed for the module's last commit
+  // is replaced (this one holds that edit too), but only as it was placed: one
+  // the user changed since stays, and another is placed.
+  void _placeBeside(CanvasController c, BoxRecord theirs, BoxRecord mine, BoxCodec<Object?> codec, int now) {
+    var page = c.page;
+    final last = _placed;
+    final again = last != null && identical(page.node(last.id), last);
+    if (again) page = page.removeNode(last.id);
     final other = BoxConflict.other(node: mine.withoutConflicts().toRaw(), at: now);
-    final both = placeBoth(
-      page.removeNode(id).replaceNode(theirs.withoutConflicts().withConflict(other)),
-      base.id,
+    page = placeBoth(
+      page.replaceNode(theirs.withoutConflicts().withConflict(other)),
+      theirs.id,
       codec: codec,
-    );
-    final copy = both.nodes[both.indexOf(base.id) + 1] as BoxRecord;
-    return both.removeNode(copy.id).insertNode(copy.withId(id), both.indexOf(base.id) + 1).replaceNode(theirs);
+    ).replaceNode(theirs);
+    final at = page.indexOf(theirs.id) + 1;
+    var copy = page.nodes[at] as BoxRecord;
+    if (again) {
+      page = page.removeNode(copy.id);
+      copy = copy.withId(last.id);
+      page = page.insertNode(copy, at);
+    }
+    c.commitMerged(page);
+    final placed = c.page.node(copy.id);
+    _placed = placed is BoxRecord ? placed : null;
   }
 
   void _requestBounds(String id, Rect r) {

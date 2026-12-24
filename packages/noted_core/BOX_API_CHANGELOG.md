@@ -13,6 +13,8 @@ Versions are listed newest first.
 - Behaviour note: `AttachmentStore.open` opens a working copy too, never the stored file; a copy edited in the other app is never written to again.
 - Additive: an optional interface; no member is added to one a module or store implements. Under 0.x `canHost` matches the exact version, so every 0.25 module must be rebuilt for 0.26. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
 
+Host-only (not the Box API), lane boxes (codex area 2026-12-19 R-4): `CanvasController.commitMerged(NotedPage page)` in noted_canvas (additive): the box host's commit where a box was replaced since its module was built. It takes the merged page at once, marks history as `applyExternal` does, calls `onChanged` at once (also during a build and on a disposed controller, as `commit` does) and tells listeners now, or after the frame during a build. A no-op on a read-only controller. No version bump.
+
 ## 0.25 — 2026-12-19
 - `CanvasController.resolveDelete(String id, {BoxConflict? conflict})` in noted_canvas (run 2026-12-19-03, task 1, storage R-2): the new `conflict` is optional and names the deletion record to settle; if it isn't the box's record, isn't the only one left, or an entry doesn't read, nothing changes and no undo step is recorded. Without it the deletion settled is the one `nextBoxConflict` picks.
 - Behaviour note: `resolveKeepMine`, `resolveKeepTheirs`, `resolveKeepBoth` and `resolveWithData` change nothing (no undo step, no `onChanged`) while a box's `conflicts` holds an entry this build can't read, or a deletion that also carries a version; settling would drop it (invariant 2). No signature changes.

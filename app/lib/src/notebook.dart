@@ -9,6 +9,7 @@ import 'dart:io';
 import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_box_flow/noted_box_flow.dart' show trackerOutOfDateReason, trackerStateWords;
@@ -21285,7 +21286,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// that changed.
   void _setConflict(String id, bool value) {
     final changed = value ? _conflicts.add(id) : _conflicts.remove(id);
-    if (changed && !_disposed) notifyListeners();
+    if (!changed || _disposed) return;
+    // A box can commit during a build, when a listener can't rebuild: it is
+    // told after the frame. (Without a binding there are no frames.)
+    SchedulerBinding? frames;
+    try {
+      frames = SchedulerBinding.instance;
+    } on Error {
+      frames = null;
+    }
+    if (frames?.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      frames!.addPostFrameCallback((_) {
+        if (!_disposed) notifyListeners();
+      });
+    } else {
+      notifyListeners();
+    }
   }
 
   /// A comparable form of a file path: absolute, with forward slashes and,
