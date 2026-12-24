@@ -98,7 +98,8 @@ class DropResult {
 ///
 /// A delete refused with a sharing violation is tried again a few times, each
 /// after the whole check; then the file is [DropKind.failed], as for any other
-/// error.
+/// error. [beforeFinalCheck] and [afterFinalRead] belong to the drop, not to a
+/// delete's try: neither runs again on a further one. Every check does.
 ///
 /// [publicationHolds] (R-2, 0128, 0210), when given, says synchronously whether
 /// the target still holds exactly what was published over the aside. It is
@@ -217,7 +218,7 @@ Future<DropResult> dropVerified(
     // are tried again a few times on an I/O error (a sync client may hold the
     // file for a moment) before the file is kept.
     try {
-      if (beforeFinalCheck != null) await beforeFinalCheck(drop.path);
+      if (removal == 0 && beforeFinalCheck != null) await beforeFinalCheck(drop.path);
       // The last steps run synchronously, and nothing is awaited from there to
       // the unlink (a mitigation, not a guarantee across processes): the
       // publication's read, then the drop's, then [stillRedundant]. A throw from
@@ -233,7 +234,7 @@ Future<DropResult> dropVerified(
           break;
         }
         final equal = await _retryIo(() => matches(drop));
-        if (afterFinalRead != null) await afterFinalRead(drop.path);
+        if (removal == 0 && afterFinalRead != null) await afterFinalRead(drop.path);
         final second = await _retryIo(drop.stat);
         keep = !equal ||
             second.type != FileSystemEntityType.file ||
