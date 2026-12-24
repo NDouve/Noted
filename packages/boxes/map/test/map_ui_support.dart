@@ -20,6 +20,7 @@ import 'package:noted_box_map/noted_box_map.dart';
 import 'package:noted_box_map/src/ui/imagery_store.dart';
 import 'package:noted_box_map/src/ui/map_active.dart';
 import 'package:noted_box_map/src/ui/map_box_view.dart';
+import 'package:noted_box_map/src/ui/map_loader.dart';
 import 'package:noted_box_map/src/ui/map_viewport.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -191,19 +192,24 @@ final class MapWorld {
     bool panel = false,
     this.toolbar = ToolbarStyle.contextual,
     String? raw,
+    bool sealed = false,
+    MapRunner? runner,
+    MapImportRunner? importRunner,
+    MapLimits? limits,
   }) : folder = folder ?? MapFolder() {
     module = MapModule(
       imagery: permission,
       pickFiles: pickFiles,
-      runner: readHere,
-      importRunner: importHere,
+      limits: limits,
+      runner: runner ?? readHere,
+      importRunner: importRunner ?? importHere,
       imageryStore: tiles,
       imageryProblem: unavailable,
     );
     module.panel.isOpen = panel;
     final bounds = Bounds(40, 40, size.width, size.height);
     // With [raw] the page holds that text for the box, as from a file.
-    final box = raw == null
+    var box = raw == null
         ? commitBox(createBox(module.codec, bounds), module.codec, data)
         : BoxRecord.create(
             id: '0123456789abcdef',
@@ -214,6 +220,7 @@ final class MapWorld {
             snapshotText: '',
             rev: 'r1',
           );
+    if (sealed) box = box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward'));
     id = box.id;
     c = CanvasController(
       NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(box),
@@ -227,6 +234,9 @@ final class MapWorld {
   final ImageryPermission? permission;
   final PickMapFiles? pickFiles;
   final ImageryStore? tiles;
+
+  /// Set to show the page read-only without telling the controller.
+  final ValueNotifier<bool> frozen = ValueNotifier(false);
 
   /// Set to show another page in the same place, as a page switch does.
   final ValueNotifier<CanvasController?> otherPage = ValueNotifier(null);
@@ -255,9 +265,10 @@ final class MapWorld {
         ),
         home: Scaffold(
           body: ListenableBuilder(
-            listenable: Listenable.merge([c, otherPage]),
+            listenable: Listenable.merge([c, otherPage, frozen]),
             builder: (_, _) => PageCanvas(
               key: canvas,
+              readOnly: frozen.value,
               controller: otherPage.value ?? c,
               toolbar: toolbar.layout,
               disallowedTypes: (otherPage.value ?? c).disallowedTypes,
@@ -368,3 +379,37 @@ Future<void> loadFonts() async {
 /// The bytes of [image] as PNG, for a tile.
 Future<Uint8List> pngOf(ui.Image image) async =>
     (await image.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+
+/// A shapefile of one point at [x], [y].
+Uint8List onePointShapefile(double x, double y) {
+  final bytes = ByteData(100 + 8 + 20);
+  bytes
+    ..setInt32(0, 9994)
+    ..setInt32(24, bytes.lengthInBytes ~/ 2)
+    ..setInt32(28, 1000, Endian.little)
+    ..setInt32(32, 1, Endian.little)
+    ..setFloat64(36, x, Endian.little)
+    ..setFloat64(44, y, Endian.little)
+    ..setFloat64(52, x, Endian.little)
+    ..setFloat64(60, y, Endian.little)
+    ..setInt32(100, 1)
+    ..setInt32(104, 10)
+    ..setInt32(108, 1, Endian.little)
+    ..setFloat64(112, x, Endian.little)
+    ..setFloat64(120, y, Endian.little);
+  return bytes.buffer.asUint8List();
+}
+
+/// One layer of one point, whose system (UTM zone 24N) the user chose.
+MapData sparMap(MapFolder folder) => MapData.read({
+  'layers': [
+    {
+      'id': 's',
+      'name': 'Spar',
+      'format': 'shapefile',
+      'files': {'shp': folder.add('spar.shp', onePointShapefile(500000, 4400000))},
+      'crs': {'from': 'user', 'id': 'EPSG:32624', 'name': 'WGS 84 / UTM zone 24N'},
+      'summary': {'features': 1},
+    },
+  ],
+});

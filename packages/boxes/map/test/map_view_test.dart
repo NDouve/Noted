@@ -5,13 +5,14 @@
 // The box on the page, and pan and zoom in Focus view.
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_map/map_model.dart';
 import 'package:noted_box_map/src/ui/map_overlay.dart';
 import 'package:noted_box_map/src/ui/map_panel.dart';
 
-import 'imagery_support.dart' show blockNetwork;
+import 'imagery_support.dart' show FakePermission, blockNetwork;
 import 'map_ui_support.dart';
 
 void main() {
@@ -139,6 +140,26 @@ void main() {
       expect(w.view.camera.zoom, camera.zoom);
       expect((w.view.camera.centerX, w.view.camera.centerY), (camera.centerX, camera.centerY));
       expect(w.map0, isNull);
+    });
+
+    testWidgets('on a small box nothing scrolls: the wheel over the imagery card is the canvas\'s', (t) async {
+      final folder = MapFolder();
+      final permission = FakePermission(const []);
+      final w = MapWorld(
+        t,
+        seaMap(folder, more: {'imagery': {'on': true, 'source': 'usgs-imagery'}}),
+        size: const Size(260, 180),
+        folder: folder,
+        permission: permission,
+      );
+      await w.pump();
+      expect(find.descendant(of: find.byType(MapBoxView), matching: find.byType(Scrollable)), findsNothing);
+      final card = t.getRect(find.byKey(mapAskKey)), before = t.getTopLeft(w.surface);
+      await w.wheel(Offset(card.center.dx, card.bottom - 30), 120);
+      expect(t.getTopLeft(w.surface), isNot(before));
+      // The button is what stays in view.
+      await w.tap(find.text('Show'));
+      expect(permission.isAllowed(w.id), isTrue);
     });
 
     testWidgets('a double click opens Focus view', (t) async {

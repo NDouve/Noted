@@ -31,7 +31,7 @@ class MapLayersTab extends StatelessWidget {
     return ListView(
       padding: EdgeInsets.all(metrics.space2),
       children: [
-        if (map.canPick)
+        if (map.canPick && !map.isReadOnly)
           Align(
             alignment: Alignment.centerLeft,
             child: MapTextButton(label: 'Add layer', icon: Icons.add_rounded, onPressed: map.import),
@@ -40,8 +40,10 @@ class MapLayersTab extends StatelessWidget {
           Padding(
             padding: EdgeInsets.all(metrics.space2),
             child: Text(
-              map.canPick
-                  ? 'No layers yet. Add a KML, KMZ or shapefile, or drop one on the map.'
+              map.isReadOnly
+                  ? 'No layers.'
+                  : map.canPick
+                  ?'No layers yet. Add a KML, KMZ or shapefile, or drop one on the map.'
                   : 'No layers yet. Drop a KML, KMZ or shapefile on the map.',
               style: small,
             ),
@@ -55,11 +57,12 @@ class MapLayersTab extends StatelessWidget {
                 Icon(Icons.warning_rounded, size: metrics.icon, color: Theme.of(context).colorScheme.error),
                 SizedBox(width: metrics.space2),
                 Expanded(child: Text(_problemWords(data, problem), style: small)),
-                MapIconButton(
-                  label: 'Delete the entry that needs repair',
-                  icon: Icons.delete_outline_rounded,
-                  onPressed: () => map.deleteEntry(problem.place),
-                ),
+                if (!map.isReadOnly)
+                  MapIconButton(
+                    label: 'Delete the entry that needs repair',
+                    icon: Icons.delete_outline_rounded,
+                    onPressed: () => map.deleteEntry(problem.place),
+                  ),
               ],
             ),
           ),
@@ -95,12 +98,15 @@ class _LayerTile extends StatelessWidget {
       children: [
         Row(
           children: [
-            MapIconButton(
-              label: layer.isVisible ? 'Hide $name' : 'Show $name',
-              icon: layer.isVisible ? Icons.visibility_rounded : Icons.visibility_off_outlined,
-              isOn: layer.isVisible,
-              onPressed: () => map.setVisible(layer.id, visible: !layer.isVisible),
-            ),
+            if (map.isReadOnly)
+              SizedBox(width: metrics.space2)
+            else
+              MapIconButton(
+                label: layer.isVisible ? 'Hide $name' : 'Show $name',
+                icon: layer.isVisible ? Icons.visibility_rounded : Icons.visibility_off_outlined,
+                isOn: layer.isVisible,
+                onPressed: () => map.setVisible(layer.id, visible: !layer.isVisible),
+              ),
             Container(
               width: 12,
               height: 12,
@@ -150,8 +156,25 @@ class _LayerTile extends StatelessWidget {
     final layers = map.data.layers, at = layers.indexWhere((other) => other.id == layer.id);
     final note = text.small.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
     final files = {for (final ref in layer.files.values) mapShown(shownFileName('${ref['name'] ?? ''}'))};
+    final about = [
+      for (final line in mapSystemWords(layer)) Text(line, style: note),
+      if (layer.system.from == MapSystemSource.user && !map.isReadOnly)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: MapTextButton(label: 'Change coordinate system', onPressed: () => map.changeSystem(layer.id)),
+        ),
+      Text('From ${files.join(', ')}', style: note),
+      for (final code in layer.summary.notes) Text(mapNoteWords(code), style: note),
+    ];
+    final padding = EdgeInsets.fromLTRB(metrics.space4, metrics.space1, 0, metrics.space3);
+    if (map.isReadOnly) {
+      return Padding(
+        padding: padding,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: about),
+      );
+    }
     return Padding(
-      padding: EdgeInsets.fromLTRB(metrics.space4, metrics.space1, 0, metrics.space3),
+      padding: padding,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -205,14 +228,7 @@ class _LayerTile extends StatelessWidget {
             onChanged: (field) => map.setLabel(layer.id, field.isEmpty ? null : field),
           ),
           gap,
-          for (final line in mapSystemWords(layer)) Text(line, style: note),
-          if (layer.system.from == MapSystemSource.user)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: MapTextButton(label: 'Change coordinate system', onPressed: () => map.changeSystem(layer.id)),
-            ),
-          Text('From ${files.join(', ')}', style: note),
-          for (final code in layer.summary.notes) Text(mapNoteWords(code), style: note),
+          ...about,
           gap,
           Wrap(
             spacing: metrics.space1,

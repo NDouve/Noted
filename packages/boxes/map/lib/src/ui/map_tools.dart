@@ -52,14 +52,15 @@ const Map<MapTool, (String, IconData)> _tools = {
   MapTool.area: ('Measure area', Icons.square_foot_rounded),
 };
 
-/// The module's commands (Box API 0.4). Each does what the map that is edited
+/// The module's commands (Box API 0.4). Each does what the map in Focus view
 /// has a method for, as its keys and its panel do. Those keys are taken on the
-/// drawing (`map_keys.dart`); a shortcut here is for the tooltip.
+/// drawing (`map_keys.dart`); a shortcut here is for the tooltip. One that
+/// `edits` is off for a map that is read-only.
 List<Command> mapCommands(MapModule module, CommandHost host) {
   final canvas = host.controller, active = module.active;
   ActiveMap? target() {
     final map = active.map;
-    return !canvas.readOnly && identical(map?.canvas, canvas) ? map : null;
+    return identical(map?.canvas, canvas) ? map : null;
   }
 
   final listenable = Listenable.merge([canvas, active]);
@@ -72,6 +73,7 @@ List<Command> mapCommands(MapModule module, CommandHost host) {
     bool Function(ActiveMap map)? checked,
     LogicalKeyboardKey? key,
     List<String> menu = const [],
+    bool edits = false,
   }) => Command(
     id: id,
     label: label,
@@ -80,7 +82,7 @@ List<Command> mapCommands(MapModule module, CommandHost host) {
     menu: menu,
     enabled: () => switch (target()) {
       null => false,
-      final map => when?.call(map) ?? true,
+      final map => !(edits && map.isReadOnly) && (when?.call(map) ?? true),
     },
     checked: checked == null
         ? null
@@ -115,7 +117,13 @@ List<Command> mapCommands(MapModule module, CommandHost host) {
         key: toolKeys[tool],
       ),
     if (module.pickFiles != null)
-      command(MapCommandIds.addLayer, 'Add layer', Icons.add_location_alt_outlined, (map) => map.import()),
+      command(
+        MapCommandIds.addLayer,
+        'Add layer',
+        Icons.add_location_alt_outlined,
+        (map) => map.import(),
+        edits: true,
+      ),
     command(
       MapCommandIds.panel,
       'Panel',
@@ -136,6 +144,7 @@ List<Command> mapCommands(MapModule module, CommandHost host) {
         (map) => map.toggleImagery(),
         when: (map) => map.unavailable == null || map.data.isImageryOn,
         checked: (map) => map.data.isImageryOn,
+        edits: true,
       ),
     command(MapCommandIds.zoomOut, 'Zoom out the map', Icons.zoom_out_rounded, (map) => map.view.zoomStep(-1)),
     command(MapCommandIds.zoomIn, 'Zoom in the map', Icons.zoom_in_rounded, (map) => map.view.zoomStep(1)),
@@ -147,13 +156,20 @@ List<Command> mapCommands(MapModule module, CommandHost host) {
       (map) => map.zoomToSelection(),
       when: (map) => map.selected != null,
     ),
-    command(MapCommandIds.showOnPage, 'Show this area on the page', Icons.crop_free_rounded, (map) => map.showOnPage()),
+    command(
+      MapCommandIds.showOnPage,
+      'Show this area on the page',
+      Icons.crop_free_rounded,
+      (map) => map.showOnPage(),
+      edits: true,
+    ),
     command(
       MapCommandIds.fitOnPage,
       'Fit everything on the page',
       Icons.settings_overscan_rounded,
       (map) => map.fitOnPage(),
       when: (map) => map.data.view != null,
+      edits: true,
     ),
     command(
       MapCommandIds.units,
@@ -161,6 +177,7 @@ List<Command> mapCommands(MapModule module, CommandHost host) {
       Icons.square_foot_outlined,
       (map) {},
       menu: [for (final units in MapUnits.values) MapCommandIds.unitsOf(units)],
+      edits: true,
     ),
     for (final units in MapUnits.values)
       command(
@@ -169,6 +186,7 @@ List<Command> mapCommands(MapModule module, CommandHost host) {
         Icons.square_foot_outlined,
         (map) => map.setUnits(units),
         checked: (map) => map.data.units == units,
+        edits: true,
       ),
   ];
 }

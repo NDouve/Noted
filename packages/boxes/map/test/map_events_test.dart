@@ -137,17 +137,15 @@ void main() {
     expect(find.byType(MapBoxView), findsNothing);
   });
 
-  testWidgets('a page that turns read-only gets the open name, then only the view', (t) async {
+  testWidgets('a page that turns read-only gets the open name, and nothing edits', (t) async {
     final w = await open(t);
     await type(t, w);
     w.c.readOnly = true;
     await w.settle();
     expect(plotsName(w), 'Skerries');
-    expect(w.state.map, isNull);
-    expect(find.byKey(mapPanelButtonKey), findsNothing);
     expect(find.byTooltip('Hide Plots'), findsNothing);
     expect(w.c.fileTaker, isNull);
-    // It can still be looked at.
+    // It can still be looked at, and measured.
     if (w.c.focusViewId != w.id) await w.enter();
     final zoom = w.view.camera.zoom;
     await w.wheel(w.middle, -200);
@@ -157,7 +155,24 @@ void main() {
     await w.key(LogicalKeyboardKey.keyM);
     await w.key(LogicalKeyboardKey.delete);
     expect(w.record, isNotNull);
-    expect(find.byKey(mapMeasureCardKey), findsNothing);
+    expect(find.byKey(mapMeasureCardKey), findsOneWidget);
+  });
+
+  testWidgets('Delete with the focus outside the map keeps the box', (t) async {
+    final w = await open(t);
+    // Something the canvas holds beside the map, which the map's own keys
+    // never hear.
+    final canvas = w.state.surfaceFocus.ancestors.firstWhere((n) => n.canRequestFocus && n is! FocusScopeNode);
+    final beside = FocusNode(debugLabel: 'Beside');
+    addTearDown(beside.dispose);
+    final held = beside.attach(canvas.context)..reparent(parent: canvas);
+    beside.requestFocus();
+    await w.settle();
+    expect(beside.hasPrimaryFocus, isTrue);
+    await w.key(LogicalKeyboardKey.delete);
+    await w.key(LogicalKeyboardKey.backspace);
+    expect(w.record, isNotNull);
+    held.detach();
   });
 
   testWidgets('every change is one step, and Ctrl+Z on the drawing takes it back', (t) async {

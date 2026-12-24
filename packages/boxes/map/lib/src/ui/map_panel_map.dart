@@ -23,28 +23,31 @@ class MapSettingsTab extends StatelessWidget {
     final metrics = NotedMetrics.of(context), text = NotedTypography.of(context), data = map.data;
     final gap = SizedBox(height: metrics.space3);
     final muted = text.small.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
+    final settings = [
+      MapNameField(map: map, label: 'Title'),
+      gap,
+      Text('Units', style: text.small),
+      Wrap(
+        spacing: metrics.space1,
+        children: [
+          for (final (units, label) in const [(MapUnits.metric, 'm and km'), (MapUnits.imperial, 'ft and mi')])
+            MapTextButton(label: label, isSelected: data.units == units, onPressed: () => map.setUnits(units)),
+        ],
+      ),
+      gap,
+      Text('On the page', style: text.small),
+      Wrap(
+        children: [
+          MapTextButton(label: 'Show this area on the page', onPressed: map.showOnPage),
+          MapTextButton(label: 'Fit everything on the page', onPressed: data.view == null ? null : map.fitOnPage),
+        ],
+      ),
+      gap,
+    ];
     return ListView(
       padding: EdgeInsets.all(metrics.space2),
       children: [
-        MapNameField(map: map, label: 'Title'),
-        gap,
-        Text('Units', style: text.small),
-        Wrap(
-          spacing: metrics.space1,
-          children: [
-            for (final (units, label) in const [(MapUnits.metric, 'm and km'), (MapUnits.imperial, 'ft and mi')])
-              MapTextButton(label: label, isSelected: data.units == units, onPressed: () => map.setUnits(units)),
-          ],
-        ),
-        gap,
-        Text('On the page', style: text.small),
-        Wrap(
-          children: [
-            MapTextButton(label: 'Show this area on the page', onPressed: map.showOnPage),
-            MapTextButton(label: 'Fit everything on the page', onPressed: data.view == null ? null : map.fitOnPage),
-          ],
-        ),
-        gap,
+        if (!map.isReadOnly) ...settings,
         Text('Measure', style: text.small),
         Wrap(
           spacing: metrics.space1,
@@ -63,7 +66,7 @@ class MapSettingsTab extends StatelessWidget {
             ),
           ],
         ),
-        if (map.permission != null) ...[gap, ..._imagery(context, muted)],
+        if (map.permission != null && !map.isReadOnly) ...[gap, ..._imagery(context, muted)],
       ],
     );
   }

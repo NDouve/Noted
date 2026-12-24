@@ -7,6 +7,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show OverflowBoxFit;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -47,7 +48,8 @@ const double mapPanelBreakpoint = 720;
 const double _scaleBarWidth = 100;
 
 /// A Map box: the page's view of the map, read-only, on the page; a map that
-/// pans and zooms in Focus view, which is worked in when it is [editing].
+/// pans, zooms, selects and measures in Focus view, which changes the data when
+/// it is [editing].
 class MapBoxView extends StatefulWidget {
   const MapBoxView({super.key, required this.module, required this.box, this.editing = false});
 
@@ -64,10 +66,10 @@ class MapBoxViewState extends State<MapBoxView> {
   bool _inFocusView = false;
   bool _onScreen = false;
 
-  /// There while the map is edited.
+  /// There while the map is in Focus view.
   ActiveMap? _map;
 
-  // What shows while the map isn't edited.
+  // What shows outside Focus view.
   late MapData _still = widget.box.data;
   MapData get _data => _map?.data ?? _still;
 
@@ -166,8 +168,8 @@ class MapBoxViewState extends State<MapBoxView> {
   // A read-only page and a sealed box have Focus view too: the module's view is
   // in it then.
   void _syncFocusView() {
-    _syncMap();
     final now = widget.editing || (_canvas != null && _canvas!.focusViewId == widget.box.boxId);
+    _syncMap(now);
     if (now == _inFocusView) return;
     _inFocusView = now;
     _navigation.reset();
@@ -191,10 +193,11 @@ class MapBoxViewState extends State<MapBoxView> {
     }
   }
 
-  void _syncMap() {
+  void _syncMap(bool isInFocusView) {
     final canvas = _canvas;
-    if (!widget.editing || canvas == null) return _endMap();
-    if (_map != null) return;
+    if (!isInFocusView || canvas == null) return _endMap();
+    final isReadOnly = widget.box.readOnly || canvas.readOnly;
+    if (_map case final map?) return _setReadOnly(map, isReadOnly);
     final module = widget.module;
     final map = _map = ActiveMap(
       boxId: widget.box.boxId,
@@ -211,14 +214,37 @@ class MapBoxViewState extends State<MapBoxView> {
       runner: module.runner,
       importer: module.importer,
       onAnnounce: _announce,
+      isReadOnly: isReadOnly,
     )..addListener(_mapChanged);
-    _taker = map.import;
-    canvas.addFileTaker(widget.box.boxId, _taker!);
+    _syncTaker(map);
     _afterFrame(() {
       if (!identical(map, _map)) return;
       module.active.enter(map);
       if (map.notice case final notice?) _announce(notice.text);
     });
+  }
+
+  void _setReadOnly(ActiveMap map, bool value) {
+    if (value == map.isReadOnly) return;
+    map.isReadOnly = value;
+    _syncTaker(map);
+    // A page's own switch has written the name already; nothing is written
+    // while the tree is built.
+    if (value) {
+      _afterFrame(() {
+        if (identical(map, _map)) map.commitText();
+      });
+    }
+  }
+
+  // Files are dropped only on a map that takes them.
+  void _syncTaker(ActiveMap map) {
+    if (map.isReadOnly) {
+      if (_taker case final taker?) _canvas?.removeFileTaker(widget.box.boxId, taker);
+      _taker = null;
+    } else if (_taker == null) {
+      _canvas?.addFileTaker(widget.box.boxId, _taker = map.import);
+    }
   }
 
   void _endMap([MapModule? module]) {
@@ -240,12 +266,11 @@ class MapBoxViewState extends State<MapBoxView> {
     });
   }
 
-  // What Focus view's end or a page that turns read-only does is done at once,
-  // not at the next build.
+  // What Focus view's end does is done at once, not at the next build.
   void _canvasChanged() {
     final canvas = _canvas, map = _map;
     if (canvas == null || map == null) return;
-    if (canvas.focusViewId != widget.box.boxId || canvas.readOnly) map.leave();
+    if (canvas.focusViewId != widget.box.boxId) map.leave();
   }
 
   void _mapChanged() => setState(() {});
@@ -602,7 +627,8 @@ class MapBoxViewState extends State<MapBoxView> {
                 ),
               ),
             ),
-          if (title.isNotEmpty && map == null)
+          // In Focus view the panel's field has it, where there is one.
+          if (title.isNotEmpty && (map == null || map.isReadOnly))
             Positioned(
               left: metrics.space2,
               right: metrics.space2,
@@ -653,7 +679,7 @@ class MapBoxViewState extends State<MapBoxView> {
       return null;
     }
     if (data.problems.isNotEmpty) return 'Nothing on this map can be shown.';
-    if (_map case final map?) {
+    if (_map case final map? when !map.isReadOnly) {
       return map.canPick
           ? 'Add a layer to start: KML, KMZ or a shapefile.'
           : 'Drop a KML, KMZ or shapefile here to start.';
@@ -677,6 +703,28 @@ class MapBoxViewState extends State<MapBoxView> {
         ? imageryAskText
         : 'This map uses imagery this version of Noted doesn\'t know.';
     final notice = map?.notice;
+    final cards = Column(
+      mainAxisSize: MainAxisSize.min,
+      spacing: metrics.space2,
+      children: [
+        if (question != null)
+          MapCard(
+            key: mapAskKey,
+            child: Padding(
+              padding: EdgeInsets.all(metrics.space2),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(question, style: text.small),
+                  if (why == null && data.isImageryKnown)
+                    MapTextButton(label: 'Show', onPressed: () => permission!.allow(widget.box.boxId)),
+                ],
+              ),
+            ),
+          ),
+        if (notice != null) MapNoticeCard(map: map!, notice: notice),
+      ],
+    );
     return [
       if (map != null && map.measure != null)
         Positioned(
@@ -696,30 +744,18 @@ class MapBoxViewState extends State<MapBoxView> {
             alignment: Alignment.bottomCenter,
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: metrics.space2,
-                  children: [
-                    if (question != null)
-                      MapCard(
-                        key: mapAskKey,
-                        child: Padding(
-                          padding: EdgeInsets.all(metrics.space2),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(question, style: text.small),
-                              if (why == null && data.isImageryKnown)
-                                MapTextButton(label: 'Show', onPressed: () => permission!.allow(widget.box.boxId)),
-                            ],
-                          ),
-                        ),
+              // Nothing on the page scrolls, so the wheel stays the canvas's:
+              // a small box cuts the words over the button instead.
+              child: _inFocusView
+                  ? SingleChildScrollView(child: cards)
+                  : ClipRect(
+                      child: OverflowBox(
+                        alignment: Alignment.bottomCenter,
+                        maxHeight: double.infinity,
+                        fit: OverflowBoxFit.deferToChild,
+                        child: cards,
                       ),
-                    if (notice != null) MapNoticeCard(map: map!, notice: notice),
-                  ],
-                ),
-              ),
+                    ),
             ),
           ),
         ),
@@ -749,25 +785,32 @@ class MapBoxViewState extends State<MapBoxView> {
                   padding: EdgeInsets.symmetric(horizontal: metrics.space2),
                   child: Text(measure.words(map.data.units, next), style: text.body),
                 ),
-                MapIconButton(
-                  label: 'Step back',
-                  icon: Icons.undo_rounded,
-                  onPressed: count == 0 ? null : map.stepBack,
-                ),
-                MapIconButton(
-                  label: 'Finish measuring',
-                  icon: Icons.check_rounded,
-                  onPressed: measure.isFinished || count < (measure.isArea ? 3 : 2) ? null : map.finishMeasure,
-                ),
-                MapIconButton(
-                  label: 'Clear the measurement',
-                  icon: Icons.delete_outline_rounded,
-                  onPressed: count == 0 ? null : map.clearMeasure,
-                ),
-                MapIconButton(
-                  label: 'Stop measuring',
-                  icon: Icons.close_rounded,
-                  onPressed: () => map.setTool(MapTool.select),
+                // As one, so none of them ends on a line of its own.
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: metrics.space1,
+                  children: [
+                    MapIconButton(
+                      label: 'Step back',
+                      icon: Icons.undo_rounded,
+                      onPressed: count == 0 ? null : map.stepBack,
+                    ),
+                    MapIconButton(
+                      label: 'Finish measuring',
+                      icon: Icons.check_rounded,
+                      onPressed: measure.isFinished || count < (measure.isArea ? 3 : 2) ? null : map.finishMeasure,
+                    ),
+                    MapIconButton(
+                      label: 'Clear the measurement',
+                      icon: Icons.delete_outline_rounded,
+                      onPressed: count == 0 ? null : map.clearMeasure,
+                    ),
+                    MapIconButton(
+                      label: 'Stop measuring',
+                      icon: Icons.close_rounded,
+                      onPressed: () => map.setTool(MapTool.select),
+                    ),
+                  ],
                 ),
               ],
             );

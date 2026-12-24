@@ -5,11 +5,16 @@
 /// What a map asks.
 library;
 
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
 import '../../map_model.dart';
 import 'imagery_text.dart';
+import 'import/map_crs_question.dart';
+import 'import/map_import_flow.dart';
 
 /// Whether the user turns imagery on: what it sends, and where.
 Future<bool> askImagery(BuildContext context) async {
@@ -30,66 +35,70 @@ Future<bool> askImagery(BuildContext context) async {
   return answer ?? false;
 }
 
-/// Asks for a coordinate system of the list; null when canceled.
-Future<MapCrsEntry?> askMapSystem(BuildContext context, {String? current}) => showDialog<MapCrsEntry>(
+/// Asks for a coordinate system of the list, as an import does: [preview] says
+/// where each would put the layer before it is taken. Null when canceled, or
+/// when [gone] says the map can't take an answer any more.
+Future<MapCrsEntry?> askMapSystem(
+  BuildContext context, {
+  required String layer,
+  required String current,
+  required Future<MapPlacement> Function(MapCrsEntry entry) preview,
+  required ValueListenable<bool> gone,
+}) => showDialog<MapCrsEntry>(
   context: context,
   useRootNavigator: true,
-  builder: (context) => _SystemDialog(current: current),
+  builder: (context) => _SystemDialog(layer: layer, current: current, preview: preview, gone: gone),
 );
 
 class _SystemDialog extends StatefulWidget {
-  const _SystemDialog({this.current});
+  const _SystemDialog({required this.layer, required this.current, required this.preview, required this.gone});
 
-  final String? current;
+  final String layer;
+  final String current;
+  final Future<MapPlacement> Function(MapCrsEntry entry) preview;
+  final ValueListenable<bool> gone;
 
   @override
   State<_SystemDialog> createState() => _SystemDialogState();
 }
 
 class _SystemDialogState extends State<_SystemDialog> {
-  List<MapCrsEntry> _found = mapCrsList;
+  final _search = FocusNode();
 
   @override
-  Widget build(BuildContext context) {
-    final size = NotedMetrics.of(context).controlSize;
-    return AlertDialog(
-      title: const Text('Coordinate system'),
-      content: SizedBox(
-        width: 360,
-        height: 360,
-        child: Column(
-          children: [
-            TextField(
-              autofocus: true,
-              decoration: const InputDecoration(labelText: 'Search by name or EPSG code'),
-              onChanged: (text) => setState(() => _found = searchMapCrs(text)),
-            ),
-            Expanded(
-              child: _found.isEmpty
-                  ? const Center(child: Text('No system matches.'))
-                  : ListView.builder(
-                      itemCount: _found.length,
-                      itemBuilder: (context, i) {
-                        final entry = _found[i];
-                        return ListTile(
-                          selected: entry.id == widget.current,
-                          title: Text(entry.name),
-                          subtitle: Text(entry.id),
-                          onTap: () => Navigator.pop(context, entry),
-                        );
-                      },
-                    ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          style: ButtonStyle(minimumSize: WidgetStatePropertyAll(Size(size, size))),
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-      ],
-    );
+  void initState() {
+    super.initState();
+    widget.gone.addListener(_leave);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _search.requestFocus();
+    });
   }
+
+  @override
+  void dispose() {
+    widget.gone.removeListener(_leave);
+    _search.dispose();
+    super.dispose();
+  }
+
+  // Said while the tree is built or torn down, when nothing can be popped.
+  void _leave() => scheduleMicrotask(() {
+    if (!mounted) return;
+    final route = ModalRoute.of(context)!, navigator = Navigator.of(context);
+    route.isCurrent ? navigator.pop() : navigator.removeRoute(route);
+  });
+
+  @override
+  Widget build(BuildContext context) => MapCrsQuestion(
+    title: 'Coordinate system',
+    intro:
+        '${widget.layer} is read as ${widget.current} now. Pick the system its coordinates are in.',
+    confirm: 'Change',
+    question: MapImportAsking(file: widget.layer, waiting: 1, takesPrj: false),
+    preview: (entry, {required forAll}) => widget.preview(entry),
+    searchFocus: _search,
+    onChoose: (entry, _) => Navigator.pop(context, entry),
+    onPrj: (_, _) {},
+    onCancel: () => Navigator.pop(context),
+  );
 }

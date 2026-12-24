@@ -95,14 +95,27 @@ final class MapModule extends BoxModule<MapData> {
   FocusLayout get focusLayout => FocusLayout.fill;
 
   @override
-  Widget buildEditor(BuildContext context, BoxContext<MapData> box) => MapBoxView(module: this, box: box);
+  Widget buildEditor(BuildContext context, BoxContext<MapData> box) =>
+      MapBoxView(key: _keyOf(context, box), module: this, box: box);
 
   @override
   Widget buildFocusEditor(BuildContext context, BoxContext<MapData> box) =>
-      MapBoxView(module: this, box: box, editing: true);
+      MapBoxView(key: _keyOf(context, box), module: this, box: box, editing: true);
 
   @override
-  Widget buildView(BuildContext context, BoxContext<MapData> box) => MapBoxView(module: this, box: box);
+  Widget buildView(BuildContext context, BoxContext<MapData> box) =>
+      MapBoxView(key: _keyOf(context, box), module: this, box: box);
+
+  // A canvas wraps a box it can edit differently from one it can't. With a key
+  // the map's view, and the selection and measurement in it, come through a
+  // page that turns read-only.
+  final Expando<Map<String, GlobalKey>> _viewKeys = Expando();
+
+  GlobalKey? _keyOf(BuildContext context, BoxContext<MapData> box) {
+    final canvas = context.findAncestorStateOfType<PageCanvasState>();
+    if (canvas == null || box.offscreen) return null;
+    return (_viewKeys[canvas] ??= {})[box.boxId] ??= GlobalKey(debugLabel: 'Map box');
+  }
 
   /// A file over the limit for a page stays in the folder.
   @override

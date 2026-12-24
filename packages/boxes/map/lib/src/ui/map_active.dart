@@ -12,6 +12,7 @@ import 'package:noted_core/noted_core.dart' show BoxCodec, BoxRecord, RawJson;
 import '../../map_model.dart';
 import 'imagery_gate.dart';
 import 'imagery_text.dart';
+import 'import/map_import_flow.dart' show MapImportRunner, MapPlacement;
 import 'import/map_import_target.dart';
 import 'import/map_importer.dart';
 import 'map_dialogs.dart';
@@ -58,9 +59,9 @@ final class MapTextEntry {
   final TextEditingController controller;
 }
 
-/// A map while it is edited in Focus view: its data, the selection, the tool,
-/// and one method for each thing the user can do. A key, a button and the panel
-/// call the same method.
+/// A map in Focus view: its data, the selection, the tool, and one method for
+/// each thing the user can do. A key, a button and the panel call the same
+/// method. A map that [isReadOnly] keeps what changes nothing.
 ///
 /// It tells its listeners about all of that, and never about a pan or a zoom.
 final class ActiveMap extends ChangeNotifier {
@@ -79,6 +80,7 @@ final class ActiveMap extends ChangeNotifier {
     required this.runner,
     required this.importer,
     this._onAnnounce,
+    this._isReadOnly = false,
   }) : _codec = codec,
        _live = LiveMap(codec) {
     _live.own = _record;
@@ -98,6 +100,9 @@ final class ActiveMap extends ChangeNotifier {
 
   /// Runs the reading of a layer; null for an isolate.
   final MapRunner? runner;
+
+  /// Runs a long job off the UI thread, as the import's are.
+  MapImportRunner get offUi => importer.run;
 
   /// The module's, which imports one thing at a time.
   final MapImporter importer;
@@ -123,6 +128,23 @@ final class ActiveMap extends ChangeNotifier {
   CanvasController get canvas => _canvas;
   MapData get data => _data;
 
+  bool _isReadOnly;
+
+  /// The page is read-only or the box is sealed: there is nothing that edits.
+  bool get isReadOnly => _isReadOnly;
+
+  /// A name that is open is written by who sets this, or before by the page.
+  set isReadOnly(bool value) {
+    if (value == _isReadOnly) return;
+    _isReadOnly = value;
+    if (value) {
+      endImport();
+      _endRead();
+    }
+    _gone.value = value;
+    _tell();
+  }
+
   RawJson? get _record => switch (_canvas.page.node(boxId)) {
     BoxRecord(:final data) => data,
     _ => null,
@@ -147,6 +169,8 @@ final class ActiveMap extends ChangeNotifier {
   void dispose() {
     _isDisposed = true;
     _endText();
+    _endRead();
+    _gone.value = true;
     pointer.dispose();
     crosshair.dispose();
     super.dispose();
@@ -157,7 +181,7 @@ final class ActiveMap extends ChangeNotifier {
   MapNotice? _notice;
   MapNotice? _offer;
 
-  MapNotice? get notice => _notice ?? _offer;
+  MapNotice? get notice => _notice ?? (_isReadOnly ? null : _offer);
 
   void closeNotice() {
     if (_notice != null) {
@@ -343,8 +367,7 @@ final class ActiveMap extends ChangeNotifier {
   // editing.
   void _hostCommit() => commitText();
 
-  /// Focus view is left, or the map can't be edited any more. A name is
-  /// written and a measurement dropped.
+  /// Focus view is left. A name is written and a measurement dropped.
   void leave() {
     commitText();
     _measure = null;
@@ -443,47 +466,86 @@ final class ActiveMap extends ChangeNotifier {
   void endImport() => importer.cancel(_importTarget(null));
 
   /// Takes another system for a layer whose system the user chose: the layer's
-  /// files are read with it first, for its bounds and to refuse one that
-  /// doesn't fit.
+  /// files are read with it before it is taken, to show where it puts them and
+  /// to refuse one that doesn't fit.
   Future<void> changeSystem(String id) async {
-    final context = _context();
-    if (context == null || data[id] is! MapLayer) return;
+    final context = _context(), layer = data[id];
+    if (context == null || layer is! MapLayer || _isReadOnly) return;
     commitText();
-    final entry = await askMapSystem(context, current: (data[id]! as MapLayer).system.id);
+    // What the answer was last seen to do, and to which data.
+    (MapData, String, MapBounds?)? seen;
+    final entry = await askMapSystem(
+      context,
+      layer: mapLayerName(layer),
+      current: mapShown(layer.system.name),
+      gone: _gone,
+      preview: (entry) async {
+        final of = data;
+        final placement = await _place(id, entry);
+        if (placement.problem == null) seen = (of, entry.id, placement.bounds);
+        return placement;
+      },
+    );
     if (entry == null || _isDisposed) return;
     MapOutcome change(MapCommands c, MapBounds? bounds) =>
         c.changeLayerSystem(id, entry.id, name: entry.name, bounds: bounds);
-    final tried = change(MapCommands(data), null);
-    if (tried is! MapChanged) {
-      if (tried case MapRefused(:final message)) refuse(message);
-      return;
+    MapBounds? bounds;
+    if (seen case (final of, final system, final found) when identical(of, data) && system == entry.id) {
+      bounds = found;
+    } else {
+      say('Checking the coordinates…');
+      final placement = await _place(id, entry);
+      if (_isDisposed) return;
+      if (placement.problem case final why?) return refuse('The system wasn\'t changed. $why');
+      bounds = placement.bounds;
     }
-    say('Checking the coordinates…');
-    final read = await _read(tried.data[id]! as MapLayer);
-    if (_isDisposed) return;
-    switch (read) {
-      case MapLayerReady(:final layer):
-        edit((c) => change(c, layer.bounds), done: 'Coordinate system changed');
-      case final state:
-        refuse('The system wasn\'t changed. ${mapStateWords(state)}');
-    }
+    edit((c) => change(c, bounds), done: 'Coordinate system changed');
   }
 
-  // Reads one layer as the loader does, apart from what is shown.
-  Future<MapLayerState> _read(MapLayer layer) async {
-    final reader = MapLayerLoader(budget: MapBudget(loader.budget.limits), runner: runner);
-    final done = Completer<MapLayerState>();
+  // Where [entry] puts the layer, read as the loader reads it.
+  Future<MapPlacement> _place(String id, MapCrsEntry entry) async {
+    final tried = MapCommands(data).changeLayerSystem(id, entry.id, name: entry.name, bounds: null);
+    if (tried case MapRefused(:final message)) return (bounds: null, problem: message);
+    final layer = (tried is MapChanged ? tried.data : data)[id];
+    if (layer is! MapLayer) return (bounds: null, problem: 'The map changed.');
+    return switch (await _read(layer)) {
+      MapLayerReady(layer: final prepared) => (bounds: prepared.bounds, problem: null),
+      null => (bounds: null, problem: 'The map was closed.'),
+      final state => (bounds: null, problem: mapStateWords(state)),
+    };
+  }
+
+  // The one read that is under way, apart from what is shown, under the budget
+  // the maps share.
+  MapLayerLoader? _reader;
+  Completer<MapLayerState?>? _reading;
+
+  /// Null when it was ended before it was done.
+  Future<MapLayerState?> _read(MapLayer layer) async {
+    _endRead();
+    if (_isDisposed) return null;
+    final reader = _reader = MapLayerLoader(budget: loader.budget, runner: runner);
+    final done = _reading = Completer<MapLayerState?>();
     reader.addListener(() {
       final state = reader.stateOf(layer.id);
       if (state is! MapLayerWaiting && state is! MapLayerReading && !done.isCompleted) done.complete(state);
     });
-    reader.show([layer], PageMapFiles.of(_store()));
-    try {
-      return await done.future;
-    } finally {
-      reader.dispose();
-    }
+    reader.show([layer], PageMapFiles.of(_store()), onScreen: true, focused: true);
+    final state = await done.future;
+    if (identical(reader, _reader)) _endRead();
+    return state;
   }
+
+  void _endRead() {
+    final reader = _reader, done = _reading;
+    _reader = null;
+    _reading = null;
+    reader?.dispose();
+    if (done != null && !done.isCompleted) done.complete(null);
+  }
+
+  /// Said to what was asked about this map, when it can't take the answer.
+  final ValueNotifier<bool> _gone = ValueNotifier(false);
 
   // The map -----------------------------------------------------------------------
 
@@ -702,7 +764,7 @@ final class ActiveMap extends ChangeNotifier {
   }
 }
 
-/// The map that is edited, if any. It tells its listeners when that, or what
+/// The map in Focus view, if any. It tells its listeners when that, or what
 /// the map's commands show, may have changed.
 final class MapInFocus extends ChangeNotifier {
   ActiveMap? _map;
@@ -716,7 +778,7 @@ final class MapInFocus extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// [map] isn't edited any more; nothing if another one is.
+  /// [map] isn't in Focus view any more; nothing if another one is.
   void leave(ActiveMap map) {
     if (!identical(map, _map)) return;
     map.removeListener(notifyListeners);

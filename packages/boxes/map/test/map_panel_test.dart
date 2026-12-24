@@ -5,12 +5,14 @@
 // The panel's layers: every change one undo step, and import.
 
 import 'dart:convert';
-import 'dart:typed_data';
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_map/map_model.dart';
+import 'package:noted_box_map/src/ui/map_words.dart';
 
 import 'imagery_support.dart' show blockNetwork;
 import 'map_ui_support.dart';
@@ -166,6 +168,13 @@ void main() {
     expect(w.c.canUndo, isFalse);
   });
 
+  test('a note is worded in the panel as in the import\'s report, without its count', () {
+    for (final note in MapNote.values) {
+      expect(mapNoteWords(note.name), MapImportText.noteWords(note), reason: note.name);
+    }
+    expect(MapImportText.noteWords(MapNote.binaryFields), 'Fields are left out, holding data that isn’t text.');
+  });
+
   testWidgets('system, notes and file are said', (t) async {
     final w = await open(
       t,
@@ -184,35 +193,30 @@ void main() {
     expect(find.text('Change coordinate system'), findsNothing);
   });
 
-  testWidgets('the system the user chose can be changed, read again with it', (t) async {
+  /// Opens the question for another system and picks [code] in it.
+  Future<void> pickSystem(WidgetTester t, MapWorld w, String code) async {
+    await w.tap(inTile('s', find.text('Spar')));
+    await w.tap(find.text('Change coordinate system'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const ValueKey('map-import-search')), code);
+    await t.pumpAndSettle();
+    await t.tap(find.descendant(of: find.byKey(const ValueKey('map-import-systems')), matching: find.text('EPSG:$code')));
+    await t.pumpAndSettle();
+  }
+
+  testWidgets('the system the user chose can be changed, once where it puts it is shown', (t) async {
     final folder = MapFolder();
-    final shp = _onePointShapefile(500000, 4400000);
-    final w = MapWorld(
-      t,
-      MapData.read({
-        'layers': [
-          {
-            'id': 's',
-            'name': 'Spar',
-            'format': 'shapefile',
-            'files': {'shp': folder.add('spar.shp', shp)},
-            'crs': {'from': 'user', 'id': 'EPSG:32624', 'name': 'WGS 84 / UTM zone 24N'},
-            'summary': {'features': 1},
-          },
-        ],
-      }),
-      folder: folder,
-      panel: true,
-    );
+    final w = MapWorld(t, sparMap(folder), folder: folder, panel: true);
     await w.pump();
     await w.enter();
     final before = w.saved;
     final was = w.state.loader.scene.single.prepared.bounds!;
-    await w.tap(inTile('s', find.text('Spar')));
-    await w.tap(find.text('Change coordinate system'));
-    await t.enterText(find.widgetWithText(TextField, 'Search by name or EPSG code'), '32625');
-    await w.settle();
-    await w.tap(find.text('EPSG:32625'));
+    await pickSystem(t, w, '32625');
+    final there = MapBounds.tryOf(was.west + 6, was.south, was.east + 6, was.north)!;
+    expect(find.text(MapImportText.bounds(there)), findsOneWidget);
+    expect(w.saved, before, reason: 'a tap only shows it');
+    await w.tap(find.text('Change'));
+    await t.pumpAndSettle();
     await w.settle();
     final layer = w.saved['s']! as MapLayer;
     expect(layer.system.id, 'EPSG:32625');
@@ -220,35 +224,104 @@ void main() {
     await undoes(w, before);
   });
 
-  testWidgets('a system the coordinates don\'t fit changes nothing', (t) async {
+  testWidgets('a system the coordinates don\'t fit can\'t be taken', (t) async {
     final folder = MapFolder();
-    final w = MapWorld(
-      t,
-      MapData.read({
-        'layers': [
-          {
-            'id': 's',
-            'name': 'Spar',
-            'format': 'shapefile',
-            'files': {'shp': folder.add('spar.shp', _onePointShapefile(500000, 4400000))},
-            'crs': {'from': 'user', 'id': 'EPSG:32624', 'name': 'x'},
-          },
-        ],
-      }),
-      folder: folder,
-      panel: true,
-    );
+    final w = MapWorld(t, sparMap(folder), folder: folder, panel: true);
     await w.pump();
     await w.enter();
     final before = w.saved;
-    await w.tap(inTile('s', find.text('Spar')));
-    await w.tap(find.text('Change coordinate system'));
-    await t.enterText(find.widgetWithText(TextField, 'Search by name or EPSG code'), '4326');
-    await w.settle();
-    await w.tap(find.text('EPSG:4326'));
-    await w.settle();
+    await pickSystem(t, w, '4326');
+    final change = t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Change'));
+    expect(change.onPressed, isNull);
+    await w.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
     expect(w.saved, before);
-    expect(find.textContaining('The system wasn\'t changed.'), findsOneWidget);
+  });
+
+  testWidgets('the read for the question is under the budget the maps share', (t) async {
+    final first = MapFolder();
+    final probe = MapWorld(t, sparMap(first), folder: first);
+    await probe.pump();
+    final shown = probe.module.budget.heldBytes;
+    expect(shown, greaterThan(0));
+    await t.pumpWidget(const SizedBox());
+
+    // Room for the layer once.
+    const desktop = MapLimits.desktop;
+    final folder = MapFolder();
+    final w = MapWorld(
+      t,
+      sparMap(folder),
+      folder: folder,
+      panel: true,
+      limits: MapLimits(
+        shpBytes: desktop.shpBytes,
+        dbfBytes: desktop.dbfBytes,
+        kmlBytes: desktop.kmlBytes,
+        zipBytes: desktop.zipBytes,
+        unzippedBytes: desktop.unzippedBytes,
+        vertices: desktop.vertices,
+        mapVertices: desktop.mapVertices,
+        heldBytes: desktop.heldBytes,
+        allHeldBytes: shown,
+      ),
+    );
+    await w.pump();
+    await w.enter();
+    await pickSystem(t, w, '32625');
+    expect(find.textContaining('Not enough memory'), findsOneWidget);
+    expect(t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Change')).onPressed, isNull);
+    expect(w.module.budget.heldBytes, shown);
+  });
+
+  testWidgets('a read for the question ends with the map', (t) async {
+    final waiting = <void Function()>[];
+    var isHeld = false;
+    Future<MapLayerRead> gated(MapLayerRead Function() work) {
+      if (!isHeld) return readHere(work);
+      final done = Completer<MapLayerRead>();
+      waiting.add(() => done.complete(work()));
+      return done.future;
+    }
+
+    final folder = MapFolder();
+    final w = MapWorld(t, sparMap(folder), folder: folder, panel: true, runner: gated);
+    await w.pump();
+    await w.enter();
+    final shown = w.module.budget.heldBytes;
+    isHeld = true;
+    await pickSystem(t, w, '32625');
+    expect(waiting, hasLength(1));
+    w.c.leaveFocusView();
+    await t.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    waiting.single();
+    await t.pumpAndSettle();
+    expect(w.module.budget.heldBytes, shown);
+    expect(w.saved, sparMap(folder));
+  });
+
+  testWidgets('a file that changed while the question was open is read again', (t) async {
+    final folder = MapFolder();
+    final w = MapWorld(t, sparMap(folder), folder: folder, panel: true);
+    await w.pump();
+    await w.enter();
+    await pickSystem(t, w, '32625');
+    final moved = folder.add('spar.shp', onePointShapefile(600000, 4400000));
+    final layers = sparMap(MapFolder()).json['layers']! as List;
+    await w.outside(
+      MapData.read({
+        'layers': [
+          {...layers.single as Map<String, Object?>, 'files': {'shp': moved}},
+        ],
+      }),
+    );
+    await w.tap(find.text('Change'));
+    await t.pumpAndSettle();
+    await w.settle();
+    final layer = w.saved['s']! as MapLayer;
+    expect(layer.system.id, 'EPSG:32625');
+    expect(layer.summary.bounds!.west, closeTo(w.state.loader.scene.single.prepared.bounds!.west, 1e-9));
   });
 
   testWidgets('entries this version can\'t use are listed and can only be deleted', (t) async {
@@ -318,24 +391,4 @@ void main() {
     expect(w.saved.title, 'Reefs');
     await undoes(w, before);
   });
-}
-
-/// A shapefile of one point at [x], [y].
-Uint8List _onePointShapefile(double x, double y) {
-  final bytes = ByteData(100 + 8 + 20);
-  bytes
-    ..setInt32(0, 9994)
-    ..setInt32(24, bytes.lengthInBytes ~/ 2)
-    ..setInt32(28, 1000, Endian.little)
-    ..setInt32(32, 1, Endian.little)
-    ..setFloat64(36, x, Endian.little)
-    ..setFloat64(44, y, Endian.little)
-    ..setFloat64(52, x, Endian.little)
-    ..setFloat64(60, y, Endian.little)
-    ..setInt32(100, 1)
-    ..setInt32(104, 10)
-    ..setInt32(108, 1, Endian.little)
-    ..setFloat64(112, x, Endian.little)
-    ..setFloat64(120, y, Endian.little);
-  return bytes.buffer.asUint8List();
 }

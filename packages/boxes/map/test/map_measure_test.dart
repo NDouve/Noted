@@ -47,6 +47,19 @@ void main() {
     return w;
   }
 
+  testWidgets('on a phone the card\'s buttons stay on one line, the close one too', (t) async {
+    final folder = MapFolder();
+    final w = MapWorld(t, seaMap(folder), folder: folder);
+    await w.pump(window: const Size(390, 780), touch: true);
+    await w.enter();
+    await w.key(LogicalKeyboardKey.keyM);
+    await w.click(w.middle);
+    double line(String tip) => t.getCenter(find.byTooltip(tip)).dy;
+    for (final tip in ['Finish measuring', 'Clear the measurement', 'Stop measuring']) {
+      expect(line(tip), line('Step back'), reason: tip);
+    }
+  });
+
   testWidgets('clicks measure, with step back, finish and clear; nothing is saved', (t) async {
     final w = await open(t);
     final data = w.record!.data;

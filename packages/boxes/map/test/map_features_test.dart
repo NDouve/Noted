@@ -129,6 +129,25 @@ void main() {
       expect(t.widget<SelectableText>(long).data!.length, mapValueLength);
     });
 
+    // The readers cut at the same length; the panel does not count on it.
+    testWidgets('a value of more than $mapValueLength characters is cut in the panel', (t) async {
+      Future<MapLayerRead> longer(MapLayerRead Function() work) async => switch (work()) {
+        MapLayerReadDone(:final layer) => MapLayerReadDone(MapPreparedLayer(_longValues(layer.features))),
+        final other => other,
+      };
+      final folder = MapFolder();
+      final w = MapWorld(t, seaMap(folder), folder: folder, panel: true, runner: longer);
+      await w.pump();
+      await w.enter();
+      await w.click(w.place(seaLon + 0.0065, seaLat + 0.001));
+      // The heading is a value too, and shorter.
+      final lengths = [
+        for (final words in t.widgetList<SelectableText>(find.byType(SelectableText)))
+          if (words.data!.startsWith('yyy')) words.data!.length,
+      ]..sort();
+      expect(lengths.last, mapValueLength);
+    });
+
     testWidgets('a size that isn\'t available is said in words', (t) async {
       final folder = MapFolder();
       // Nearly opposite places have no length.
@@ -243,4 +262,22 @@ void main() {
     // Those kept out of view count too.
     expect(find.textContaining(RegExp(r'^p\d+$'), skipOffstage: false).evaluate().length, lessThan(60));
   });
+}
+
+/// [features] with values no reader of today would give.
+MapFeatures _longValues(MapFeatures features) => MapFeatures(
+  kinds: features.kinds,
+  featureParts: features.featureParts,
+  partStarts: features.partStarts,
+  coordinates: features.coordinates,
+  fields: features.fields,
+  values: _Long(),
+);
+
+final class _Long implements MapFieldValues {
+  @override
+  String valueOf(int feature, int field) => 'y' * (mapValueLength + 500);
+
+  @override
+  int get heldBytes => 0;
 }

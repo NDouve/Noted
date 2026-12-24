@@ -43,19 +43,42 @@ class _FeatureDetails extends StatefulWidget {
 }
 
 class _FeatureDetailsState extends State<_FeatureDetails> {
-  // A big shape takes a while to measure, so it is done once.
+  // A big shape takes a while to measure, so it is done once for the layer as
+  // it was read; a file or a system that changes reads it anew.
+  (MapPreparedLayer, int, MapUnits)? _measured;
+
+  /// Null while they are worked out.
   List<String>? _measures;
-  MapUnits? _units;
+
+  // What a job answers for another feature, layer or unit is dropped.
+  void _measure((MapPreparedLayer, int, MapUnits) of) {
+    if (_measured == of) return;
+    _measured = of;
+    final (layer, feature, units) = of;
+    if (mapVerticesOf(layer.features, feature) <= mapMeasuredHere) {
+      _measures = mapMeasures(layer, feature, units);
+      return;
+    }
+    _measures = null;
+    widget.map.offUi(mapMeasureJob(layer.features, feature, units)).then(
+      (lines) => _measuredAs(of, lines),
+      onError: (Object e) {
+        debugPrint('Noted: measuring a map feature failed: ${e.runtimeType}');
+        _measuredAs(of, const ['The size isn\'t available.']);
+      },
+    );
+  }
+
+  void _measuredAs((MapPreparedLayer, int, MapUnits) of, List<String> lines) {
+    if (mounted && _measured == of) setState(() => _measures = lines);
+  }
 
   @override
   Widget build(BuildContext context) {
     final map = widget.map, prepared = widget.layer.prepared, feature = map.selectedFeature;
     final features = prepared.features, metrics = NotedMetrics.of(context), text = NotedTypography.of(context);
     final layer = map.data[widget.layer.id];
-    if (_units != map.data.units || _measures == null) {
-      _units = map.data.units;
-      _measures = mapMeasures(prepared, feature, map.data.units);
-    }
+    _measure((prepared, feature, map.data.units));
     final (place, count) = map.atPlace;
     final description = features.descriptions?[feature];
     final muted = text.small.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
@@ -66,7 +89,10 @@ class _FeatureDetailsState extends State<_FeatureDetails> {
       ),
       SelectableText(mapFeatureName(widget.layer, feature), style: text.bodyStrong),
       Text('${mapKindName(features.kindOf(feature))} in ${layer is MapLayer ? mapLayerName(layer) : ''}', style: muted),
-      for (final line in _measures!) SelectableText(line, style: text.body),
+      if (_measures case final lines?)
+        for (final line in lines) SelectableText(line, style: text.body)
+      else
+        Text('Working out…', style: muted),
       Wrap(
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
