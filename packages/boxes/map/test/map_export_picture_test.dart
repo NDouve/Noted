@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_map/map_model.dart';
 import 'package:noted_box_map/noted_box_map.dart';
 import 'package:noted_box_map/src/ui/export/map_export_picture.dart';
+import 'package:noted_box_map/src/ui/map_overlay.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
 import 'imagery_support.dart' show blockNetwork;
@@ -129,6 +130,9 @@ void main() {
           expect(find.byType(MapImagery), findsNothing);
           expect(find.textContaining('USGS'), findsNothing);
           expect(find.byType(MapExportPicture), findsOneWidget);
+          // Too small a thing for the goldens to hold.
+          expect(find.text('Sea plots'), findsOneWidget);
+          expect(find.byType(MapScaleBarView), findsOneWidget);
           await t.pumpWidget(const MaterialApp(home: Scaffold()));
         },
       );

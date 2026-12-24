@@ -7,6 +7,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -57,6 +58,12 @@ Future<Object?> _kml(
 
 MapFeatures _read(ExportedFile file) =>
     readKml('written.kml', file.bytes, MapLimits.desktop);
+
+bool _isHere = false;
+
+/// A file in another isolate, a refusal in the test's.
+KmlWritten _whereAmI() =>
+    _isHere ? const KmlTooLarge() : KmlDone(Uint8List(0));
 
 void main() {
   blockNetwork();
@@ -201,6 +208,14 @@ void main() {
       ),
     );
     expect(_read(file!).length, 6);
+  });
+
+  testWidgets('the default writer runs in another isolate', (t) async {
+    // Another isolate has its own copy of this, as it started.
+    _isHere = true;
+    addTearDown(() => _isHere = false);
+    final written = await t.runAsync(() => writeKmlOffUi(_whereAmI));
+    expect(written, isA<KmlDone>());
   });
 
   testWidgets(
