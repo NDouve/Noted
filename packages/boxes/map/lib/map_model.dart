@@ -4,3 +4,12 @@
 
 /// The data side of the Map box: pure Dart, no Flutter.
 library;
+
+export 'src/model/map_codec.dart';
+export 'src/model/map_commands.dart';
+export 'src/model/map_data.dart';
+export 'src/model/map_data_limits.dart' show MapDataLimits, MapRefusalReason;
+export 'src/model/map_edit.dart';
+export 'src/model/map_features.dart';
+export 'src/model/map_items.dart' hide isLatitude, isLongitude, readItem;
+export 'src/model/map_snapshot.dart' show snapshotBytes;
