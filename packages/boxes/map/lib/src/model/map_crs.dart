@@ -187,6 +187,8 @@ const Map<String, MapDatum> _datums = {
   'northamerican1983harn': MapDatum.nad83,
   'nad1983harn': MapDatum.nad83,
   'nad83highaccuracyreferencenetwork': MapDatum.nad83,
+  // The same network, as older programs name it.
+  'nad83highaccuracyregionalnetwork': MapDatum.nad83,
   'nad1983cors96': MapDatum.nad83,
   'nad83continuouslyoperatingreferencestation1996': MapDatum.nad83,
   'nad1983nsrs2007': MapDatum.nad83,

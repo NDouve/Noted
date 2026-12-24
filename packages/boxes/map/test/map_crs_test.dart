@@ -125,6 +125,7 @@ void main() {
       ('D_WGS_1984', MapDatum.wgs84), ('WGS_1984', MapDatum.wgs84), //
       ('D_North_American_1983', MapDatum.nad83), ('North_American_Datum_1983', MapDatum.nad83),
       ('D_North_American_1983_HARN', MapDatum.nad83), ('NAD83_High_Accuracy_Reference_Network', MapDatum.nad83),
+      ('NAD83_High_Accuracy_Regional_Network', MapDatum.nad83),
       ('D_NAD_1983_CORS96', MapDatum.nad83), ('NAD83_Continuously_Operating_Reference_Station_1996', MapDatum.nad83),
       ('D_NAD_1983_NSRS2007', MapDatum.nad83), ('NAD83_National_Spatial_Reference_System_2007', MapDatum.nad83),
       ('D_NAD_1983_2011', MapDatum.nad83), ('NAD83_National_Spatial_Reference_System_2011', MapDatum.nad83),
