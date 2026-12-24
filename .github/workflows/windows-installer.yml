@@ -16,7 +16,6 @@ on:
       - app/pubspec.yaml
       - LICENSE
       - .github/workflows/windows-installer.yml
-      - .github/scripts/installer_red.ps1
   pull_request:
     paths:
       - app/windows/**
@@ -29,7 +28,6 @@ on:
       - app/pubspec.yaml
       - LICENSE
       - .github/workflows/windows-installer.yml
-      - .github/scripts/installer_red.ps1
   workflow_call:
     inputs:
       ref:
@@ -50,9 +48,9 @@ concurrency:
 
 jobs:
   installer:
-    name: Test the installer without its guards
+    name: Build and test the installer
     runs-on: windows-latest
-    timeout-minutes: 150
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -94,19 +92,52 @@ jobs:
           NOTED_MS_CLIENT_ID: ${{ vars.NOTED_MS_CLIENT_ID }}
         run: ./app/scripts/package-windows.ps1
 
-      - name: Prepare the test stages
+      - name: Build the installer
         shell: pwsh
-        run: ./app/scripts/test/installer.runner.ps1 -Prepare
+        run: ./app/scripts/build-installer.ps1
 
-      - name: Run the tests without the guards
+      # An older and a newer version from changed copies of the staged folder,
+      # with test hooks and without compression.
+      - name: Build the test installers
         shell: pwsh
-        run: ./.github/scripts/installer_red.ps1
+        run: |
+          ./app/scripts/test/installer.runner.ps1 -Prepare
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $work = 'app/build/installer-test'
+          ./app/scripts/build-installer.ps1 -Stage "$work/stage-old" -OutputDir "$work/setups" -Version '0.0.9+1' -TestHooks -Fast
+          ./app/scripts/build-installer.ps1 -Stage "$work/stage-new" -OutputDir "$work/setups" -Version '9.9.9+1' -TestHooks -Fast
+
+      - name: Test the installer
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem app/build/Noted-setup-*.exe)
+          if ($setup.Count -ne 1) { Write-Host "Expected one installer, found $($setup.Count)"; exit 1 }
+          $setups = 'app/build/installer-test/setups'
+          ./app/scripts/test/installer.runner.ps1 -Shipped $setup[0].FullName -Older "$setups/Noted-setup-0.0.9-build1.exe" -Newer "$setups/Noted-setup-9.9.9-build1.exe"
 
       - name: Upload the test logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: installer-red-logs
-          path: app/build/installer-test/red/*/work/logs
+          name: installer-test-logs
+          path: app/build/installer-test/logs
           if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Collect the installer and the zip
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem app/build/Noted-setup-*.exe)[0]
+          $version = $setup.BaseName -replace '^Noted-setup-', ''
+          [void](New-Item -ItemType Directory -Force app/build/installer-out)
+          Copy-Item $setup.FullName app/build/installer-out
+          Copy-Item app/build/Noted-windows-x64.zip "app/build/installer-out/Noted-windows-x64-$version.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Noted-windows-installer
+          path: |
+            app/build/installer-out/Noted-setup-*.exe
+            app/build/installer-out/Noted-windows-x64-*.zip
+          if-no-files-found: error
           retention-days: 14
