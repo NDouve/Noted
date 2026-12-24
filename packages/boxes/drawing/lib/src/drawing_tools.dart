@@ -250,7 +250,8 @@ class _PenSession extends ToolSession {
 }
 
 /// The stroke eraser: removes whole strokes it touches. One drag is one
-/// undo step. A drawing box left without strokes is deleted.
+/// undo step. A drawing box left without strokes is deleted, as a step of its
+/// own.
 class EraserTool extends CanvasTool {
   EraserTool(this.module);
 
@@ -333,6 +334,8 @@ class _EraserSession extends ToolSession {
   @override
   void end() {
     final c = context.controller;
+    // The boxes that stay: one step together, each part on its own (0204).
+    final kept = <PageChange>[];
     for (final MapEntry(key: id, value: strokes) in _erased.entries) {
       final box = c.page.node(id);
       if (box is! BoxRecord) continue;
@@ -344,11 +347,13 @@ class _EraserSession extends ToolSession {
       // A box with a recorded other version is never removed (0020, 0120).
       if (r is LiveBox && !box.hasRecordedConflicts && r.codec.isEmpty(r.data)) {
         // Emptied: delete it, and let one undo bring it back with its ink.
+        // Known limit: [CanvasController.delete] records a step of its own.
         c.delete(id, undoTo: _before[id]);
       } else {
-        c.recordChange(PageChange.content(id, StrokeEdit(add: strokes, storedErased: _storedErased[id])));
+        kept.add(PageChange.content(id, StrokeEdit(add: strokes, storedErased: _storedErased[id])));
       }
     }
+    if (kept.isNotEmpty) c.recordChange(PageChange.group(kept, independent: true));
   }
 
   @override
