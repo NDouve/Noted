@@ -30,6 +30,7 @@ final class AttachmentRef {
     this.file,
     this.bytes,
     this.damagedData,
+    this.asStored = const {},
     this.extra = const {},
   });
 
@@ -53,11 +54,20 @@ final class AttachmentRef {
   /// is kept in the page (invariant 2: the hash is the identity).
   final String? damagedData;
 
+  /// The stored values of the known keys that hold another type than [toJson]
+  /// writes (`"size": 77.0`, a number as the name), written back unchanged:
+  /// the fields hold only what could be read of them.
+  final Map<String, Object?> asStored;
+
   /// Keys this version doesn't know, written back unchanged. They stay with
   /// the file when it moves between the folder and the page.
   final Map<String, Object?> extra;
 
   bool get isEmbedded => bytes != null;
+
+  /// Whether [inFolder] or [embedded] would drop a stored `file` or `data`
+  /// that this version can't read (null holds nothing to lose).
+  bool get moveLosesStored => asStored['file'] != null || asStored['data'] != null;
 
   /// Embedded data that does not match its hash and no folder file to use
   /// instead.
@@ -94,11 +104,17 @@ final class AttachmentRef {
     if (hash is! String || (file is! String && bytes == null && damaged == null)) return null;
     return AttachmentRef(
       name: name is String ? name : (file is String ? file : 'file'),
-      size: size is int ? size : (decodedLength ?? 0),
+      size: wholeNumber(size) ?? decodedLength ?? 0,
       hash: hash,
       file: file is String ? file : null,
       bytes: bytes,
       damagedData: damaged,
+      asStored: valuesAsStored(json, {
+        'name': name is String,
+        'size': size is int,
+        'file': file is String,
+        'data': data is String,
+      }),
       extra: extraKeys(json, const {'name', 'size', 'hash', 'file', 'data'}),
     );
   }
@@ -109,16 +125,29 @@ final class AttachmentRef {
     'hash': hash,
     'file': ?file,
     if (bytes != null) 'data': base64Encode(bytes!) else 'data': ?damagedData,
+    ...asStored,
     ...extra,
   };
 
   /// The same file kept in the assets folder as [fileName].
-  AttachmentRef inFolder(String fileName) =>
-      AttachmentRef(name: name, size: size, hash: hash, file: fileName, extra: extra);
+  AttachmentRef inFolder(String fileName) => _moved(file: fileName);
 
   /// The same file embedded as [data].
-  AttachmentRef embedded(Uint8List data) =>
-      AttachmentRef(name: name, size: size, hash: hash, bytes: data, extra: extra);
+  AttachmentRef embedded(Uint8List data) => _moved(bytes: data);
+
+  // `file` and `data` are replaced, every other stored value stays.
+  AttachmentRef _moved({String? file, Uint8List? bytes}) => AttachmentRef(
+    name: name,
+    size: size,
+    hash: hash,
+    file: file,
+    bytes: bytes,
+    asStored: {
+      for (final e in asStored.entries)
+        if (e.key != 'file' && e.key != 'data') e.key: e.value,
+    },
+    extra: extra,
+  );
 
   @override
   bool operator ==(Object other) =>
@@ -129,6 +158,7 @@ final class AttachmentRef {
       other.file == file &&
       other.isEmbedded == isEmbedded &&
       other.damagedData == damagedData &&
+      jsonEncode(other.asStored) == jsonEncode(asStored) &&
       jsonEncode(other.extra) == jsonEncode(extra);
 
   @override
@@ -142,6 +172,22 @@ T? pickMerged<T>(T base, T mine, T theirs) {
   if (mine == base) return theirs;
   return null;
 }
+
+/// [v] as an int: an int, or a whole number written with a fraction or an
+/// exponent (800.0). Null for anything else, or past what a double holds
+/// exactly.
+int? wholeNumber(Object? v) => switch (v) {
+  int() => v,
+  double() when v.abs() <= 9007199254740992 && v == v.truncateToDouble() => v.toInt(),
+  _ => null,
+};
+
+/// The values of [json] at the keys of [usual] marked false (not the type this
+/// version writes), as they are stored. A missing key isn't one.
+Map<String, Object?> valuesAsStored(Map<Object?, Object?> json, Map<String, bool> usual) => {
+  for (final e in usual.entries)
+    if (!e.value && json.containsKey(e.key)) e.key: json[e.key],
+};
 
 /// Keys of [json] other than [known], kept so a newer version's fields
 /// survive.
