@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/attachment_copy.dart';
@@ -750,6 +751,56 @@ void main() {
       await again.recoverNowForTest();
       expect(rawRecords(pageFile(pages, x), bx.id), '[$newerRecord]');
       expect(recFiles().where((f) => f.endsWith('.entry')), isEmpty);
+    });
+
+    // R-5 of the 2026-12-20 data-integrity review.
+    test('a base-less entry whose merge the page reader could not read back: a refusal like any other, at replay and at a keep', () async {
+      final (x, baseText) = await twoBoxes();
+      final base = readPage(baseText);
+      final theirs = base.insertNode(nestedBox('deep', 'r-1', depth: 1));
+      final theirsText = writePage(theirs);
+      pageFile(pages, x).writeAsStringSync(theirsText);
+      await RecoveryStore(rec).write(folder: pages.path, page: base.insertNode(nestedBox('deep', 'r-2')), baseText: null, time: DateTime.now());
+      final nb = make();
+      await nb.load();
+      await nb.recoverNowForTest();
+      expect(nb.recoveryProblems.single, contains('did not make it into the saved page'));
+      final out = await nb.keepClosedForTest(theirs.withMeta(theirs.meta.withTitle('Mine')), base, pages.path);
+      expect(out.kind, KeepKind.refused);
+      expect(out.why, contains('could not be read back'));
+      expect(pageFile(pages, x).readAsStringSync(), theirsText);
+      expect(recFiles().where((f) => f.endsWith('.entry')), hasLength(1));
+    });
+
+    test('a landed entry whose lost edit can not be recorded: the log says the page could not be read back', () async {
+      final (x, baseText) = await twoBoxes();
+      final base = readPage(baseText).insertNode(nestedBox('deep', 'r-0', depth: 1));
+      pageFile(pages, x).writeAsStringSync(writePage(base));
+      await RecoveryStore(rec).write(
+        folder: pages.path,
+        page: base.replaceNode(nestedBox('deep', 'r-2')),
+        baseText: writePage(base),
+        time: DateTime.now(),
+      );
+      final after = writePage(base.replaceNode(nestedBox('deep', 'r-1', depth: 2)));
+      final nb = make();
+      var fired = false;
+      nb.syncHook = (point, path) async {
+        if (point != 'recover-published' || fired) return;
+        fired = true;
+        File(path).writeAsStringSync(after); // another writer, right after the page landed
+      };
+      final log = <String>[];
+      final print = debugPrint;
+      debugPrint = (m, {wrapWidth}) => log.add('$m');
+      addTearDown(() => debugPrint = print);
+      await nb.load();
+      debugPrint = print;
+      expect(fired, isTrue);
+      expect(log.where((l) => l.contains('not accepted')), isNotEmpty);
+      expect(log.firstWhere((l) => l.contains('not accepted')), contains('could not be read back'));
+      expect(pageFile(pages, x).readAsStringSync(), after);
+      expect(recFiles().where((f) => f.endsWith('.entry')), hasLength(1));
     });
 
     // Discovery 2026-12-22 R-1 and RV-1: refused before the publish, not after.

@@ -667,12 +667,17 @@ String? verifyConflictCopyMerge(
 /// The nodes whose ids are in [touched], and with [headerTouched] the AI
 /// access, are this app's own changes since the merge and are not checked.
 ///
+/// [ownEnds] holds, by box id, the version this app's own edits since the merge
+/// ended at ([nextOwnEnd]): a disk box with its id, revision and content holds
+/// the copy's box too, however many edits lie between.
+///
 /// Returns null if all is held, otherwise what is missing.
 String? consumedCopyHeld(
   NotedPage onDisk,
   NotedPage copy, {
   Set<String> touched = const {},
   bool headerTouched = false,
+  Map<String, BoxRecord> ownEnds = const {},
   required bool topOfChain,
 }) {
   if (!headerTouched &&
@@ -692,7 +697,8 @@ String? consumedCopyHeld(
 
   String? holds(BoxRecord c, BoxRecord d) {
     final same = sameBoxVersion(d, c);
-    final derived = directlyDescends(d, c);
+    final end = d.id == c.id ? ownEnds[c.id] : null;
+    final derived = directlyDescends(d, c) || (end != null && d.rev == end.rev && sameBoxContent(d, end));
     final recorded = d.conflicts.any((k) => k.node == _recordedForm(c, false) || k.node == _recordedForm(c, true));
     if (!same && !derived && !recorded) return 'box ${c.id} holds an older version';
     if (!holdsConflictRecords(d, c)) return 'a recorded version of box ${c.id} is missing';
@@ -746,6 +752,29 @@ String? consumedCopyHeld(
     if (claim((d) => _sameModuloId(d, c)) == null) return 'foreign node ${c.id} is missing or changed';
   }
   return null;
+}
+
+/// The version this app's own edits of a merged copy's box end at, after one
+/// change this app made itself, [from] to [to]: [to] when it was edited directly
+/// from [from] and [from] is the copy's version ([copied]), one step from it
+/// (which [consumedCopyHeld] accepts from any writer) or the [end] so far; null
+/// when the chain is broken. A change that left the version alone, or that is
+/// already the end, keeps [end].
+///
+/// Never call it for a change that came from a file: a revision can claim any
+/// base there. For the same reason a version taken from [from]'s recorded
+/// conflicts is no edit of this app's.
+BoxRecord? nextOwnEnd({
+  required BoxRecord copied,
+  required BoxRecord? end,
+  required BoxRecord from,
+  required BoxRecord to,
+}) {
+  if (sameBoxVersion(from, to) || (end != null && sameBoxVersion(to, end))) return end;
+  final known =
+      sameBoxVersion(from, copied) || _derivedFrom(from, copied) || (end != null && sameBoxVersion(from, end));
+  final taken = from.conflicts.any((k) => k.node != null && _nodeIsVersion(k.node!, to));
+  return known && !taken && directlyDescends(to, from) ? to : null;
 }
 
 /// Whether [o] is accounted for by the copy's node at its id. Not for a node

@@ -520,15 +520,20 @@ class _ImageBoxState extends State<_ImageBox> {
     // neither when the device has no name (0052).
     final time = c.deviceName == null ? null : DateTime.now().millisecondsSinceEpoch;
     final mine = commitBox(base, codec, next, device: c.deviceName, at: time);
+    final basePage = c.page.replaceNode(base);
+    final minePage = c.page.replaceNode(mine);
     final merged = mergePage(
-      c.page.replaceNode(base),
-      c.page.replaceNode(mine),
+      basePage,
+      minePage,
       c.page,
       c.modules.codecs,
       theirsTime: now.editedAt ?? time ?? DateTime.now().millisecondsSinceEpoch,
       markLanded: false,
-    );
-    c.applyExternal(merged.page, save: true);
+    ).page;
+    // Asked here, before the page is shown and saved: the autosave writes what
+    // the screen holds, also a page that could not be read back.
+    if (mergeLosesRecord(base: basePage, mine: minePage, theirs: c.page, merged: merged) != null) return _showBox(c);
+    c.applyExternal(merged, save: true);
     // The field shows what the box holds now.
     _showBox(c);
   }

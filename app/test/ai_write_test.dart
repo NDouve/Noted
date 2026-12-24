@@ -5006,6 +5006,38 @@ void main() {
       expect(json(r)['revision'], isNot(matches(RegExp(r'^\s*$'))));
     });
 
+    // A merged conflict copy is retired once the file holds its boxes, or this
+    // app's own edits of them, an AI write among them (R-6 of 2026-12-23).
+    for (final closed in [false, true]) {
+      test('${closed ? 'closed' : 'open'} page: two replaces of a box a merged copy brought: the copy retires, no conflict', () async {
+        final nb = make(recovery: Directory('${root.path}/rec-copy')..createSync());
+        await nb.load();
+        final a = nb.currentId!;
+        nb.current!.insertBox(box('bb', text: 'other'));
+        await nb.flush();
+        final away = await nb.createPage();
+        final copy = File('${pages.path}/$a-DESKTOP-ABC.canvas')
+          ..writeAsStringSync(writePage(readPage(fileOf(a).readAsStringSync()).insertNode(box('ba', text: 'old'))));
+        await nb.checkFile(copy.path);
+        expect(savedText(a), 'old');
+        expect(nb.consumedCopiesForTest, hasLength(1));
+        final code = await issue('ba');
+        if (!closed) await nb.open(a);
+        for (final text in ['one', 'two']) {
+          final r = await write(nb, code, 'replace', text, expect: savedRevision(a));
+          expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+        }
+        await nb.flush();
+        if (!closed) await nb.open(away);
+        final file = fileOf(a).readAsStringSync();
+        await until(() => !nb.isBusy(a), what: 'the page to be free');
+        expect(await nb.recheckConsumedCopiesForTest(), isEmpty);
+        expect(savedText(a), 'two');
+        expect(fileOf(a).readAsStringSync(), file, reason: 'the page is not written again');
+        expect(nb.consumedCopiesForTest, isEmpty);
+      });
+    }
+
     test('open page: a replace and a replace_ai after an append the AI never saw are stale, and write nothing', () async {
       final t = await withBox();
       final read = savedRevision(t.a);

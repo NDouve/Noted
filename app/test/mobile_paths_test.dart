@@ -1078,6 +1078,25 @@ void _recoveryTests() {
     expect(entryFiles(), isEmpty);
   });
 
+  // Beside 2026-12-23 run-diff R-3: the authority is part of what an alias holds.
+  test('an alias that holds another AI authority when its twin is deleted: it stays, and is listed as an entry of its own', () async {
+    await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+    final alias = entryFiles().single;
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    final twin = (await s.list()).entries.single;
+    s.deleteForTest = null;
+    final ai = {'code': 'c', 'hash': 'h', 'box': 'b', 'mode': 'replace'};
+    alias.writeAsStringSync(jsonEncode({...jsonDecode(alias.readAsStringSync()) as Map<String, dynamic>, 'ai': ai}));
+    final bytes = alias.readAsBytesSync();
+    await s.delete(twin);
+    expect(entryFiles().map((f) => f.path), [alias.path], reason: 'only the twin went');
+    expect(alias.readAsBytesSync(), bytes);
+    final e = (await s.list()).entries.single;
+    expect(e.ai, isNotNull);
+    expect(s.isLanded(e.gen), isFalse, reason: 'it was never saved');
+  });
+
   test('an old-form entry that landed before the re-key and could not be deleted is not re-keyed into a generation that replays again', () async {
     await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
     final s = store();
