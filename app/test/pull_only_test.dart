@@ -1151,6 +1151,82 @@ void main() {
       });
     }
   });
+
+  // Codex discovery of T1, R-1 and R-2: what holds the pages under one that
+  // can't be read stays until the page's new header is taken in.
+  group('AI access under a pull-only page that cannot be read', () {
+    late Notebook nb;
+    late String own;
+    late List<AiAccess> seen;
+
+    setUp(() async {
+      final before = w.pull(roots: []);
+      await before.load();
+      await before.setBinderAiAccess(w.work.path, AiAccess.open);
+      await before.flush();
+      nb = w.pull();
+      await nb.load();
+      own = w.path(w.work, w.pB);
+      expect(nb.aiAccessFor(w.pB2).value, AiAccess.open);
+      seen = [];
+    });
+
+    String guarded(String text) {
+      final p = readPage(text);
+      return writePage(p.withMeta(p.meta.withAiAccess(AiAccess.guarded)));
+    }
+
+    void watch() => nb.addListener(() => seen.add(nb.aiAccessFor(w.pB2).value));
+
+    test('a failed open of the binder\'s new place puts the hold back with the listing', () async {
+      File(own).writeAsStringSync('${File(own).readAsStringSync()}\n');
+      nb.syncHook = (point, path) async {
+        if (point == 'check-read' && path.endsWith('${w.pB}.canvas')) throw const FileSystemException('held');
+      };
+      await nb.checkFile(own);
+      nb.syncHook = null;
+      expect(nb.aiAccessFor(w.pB2).value, AiAccess.guarded);
+      final oldPath = w.work.path;
+      await busyRetry(() async => Directory(oldPath).renameSync('${w.acct.path}/Work moved'));
+      nb.binderHook = (point, path) async {
+        if (point == 'parsed') throw FileSystemException('locked', path);
+      };
+      await nb.discoverBinders();
+      nb.binderHook = null;
+      expect(nb.binderOfPage(w.pB2), oldPath);
+      expect(nb.aiAccessFor(w.pB2).value, AiAccess.guarded);
+    });
+
+    test('the open page moves to another file of its folder and back to its own: no notify sees Open', () async {
+      final text = File(own).readAsStringSync();
+      final other = '${w.work.path}/other.canvas';
+      await nb.open(w.pB);
+      await w.engineDelete(nb, own);
+      await nb.checkFile(own);
+      expect(nb.aiAccessFor(w.pB2).value, AiAccess.guarded);
+      watch();
+      await w.engineWrite(nb, other, guarded(text));
+      await nb.checkFile(other);
+      expect(nb.ownAiAccess(w.pB), AiAccess.guarded);
+      expect(seen, isNotEmpty);
+      expect(seen, everyElement(AiAccess.guarded));
+
+      // Open again from that file, which is then damaged, and its own is back.
+      await w.engineWrite(nb, other, text);
+      await nb.checkFile(other);
+      expect(nb.aiAccessFor(w.pB2).value, AiAccess.open);
+      await w.engineWrite(nb, other, 'not a page');
+      await nb.checkFile(other);
+      expect(nb.aiAccessFor(w.pB2).value, AiAccess.guarded);
+      seen.clear();
+      await w.engineWrite(nb, own, guarded(text));
+      await nb.checkFile(own);
+      expect(nb.currentId, w.pB);
+      expect(nb.ownAiAccess(w.pB), AiAccess.guarded);
+      expect(seen, isNotEmpty);
+      expect(seen, everyElement(AiAccess.guarded));
+    });
+  });
 }
 
 final Uint8List good2 = Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8]);

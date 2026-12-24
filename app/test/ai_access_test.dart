@@ -379,5 +379,240 @@ void main() {
       await nb.checkFile(file.path);
       expect(nb.aiAccessFor(child).value, AiAccess.open);
     });
+
+    // Codex discovery of T1, R-1 and R-2: a parent that can't be read holds its
+    // children until its new header is taken in, and at no notify before that.
+    group('held until the new header is taken in', () {
+      late String text;
+      // What a listener saw of the child since [watch].
+      late List<AiAccess> seen;
+
+      setUp(() async {
+        await nb.setAiAccess(parent, AiAccess.open);
+        await nb.flush();
+        text = file.readAsStringSync();
+        expect(nb.aiAccessFor(child).value, AiAccess.open);
+        seen = [];
+      });
+
+      void watch() => nb.addListener(() => seen.add(nb.aiAccessFor(child).value));
+
+      // The page file with its AI access Guarded.
+      String guarded() {
+        final p = readPage(text);
+        return writePage(p.withMeta(p.meta.withAiAccess(AiAccess.guarded)));
+      }
+
+      test('open, its file gone: Guarded, told to the listeners, until it is saved again', () async {
+        await nb.open(parent);
+        watch();
+        file.deleteSync();
+        await nb.checkFile(file.path);
+        expectHeld(types: false);
+        expect(seen, [AiAccess.guarded]);
+        expect(nb.aiAccessFor(parent).value, AiAccess.open, reason: 'the page itself keeps its header');
+        await nb.checkFolders();
+        expectHeld(types: false);
+        await nb.rename(parent, 'Again');
+        await nb.flush();
+        expect(file.existsSync(), isTrue);
+        expect(nb.aiAccessFor(child).value, AiAccess.open);
+      });
+
+      test('open, its file gone and back', () async {
+        await nb.open(parent);
+        file.deleteSync();
+        await nb.checkFile(file.path);
+        expectHeld(types: false);
+        file.writeAsStringSync(text);
+        await nb.checkFile(file.path);
+        expect(nb.aiAccessFor(child).value, AiAccess.open);
+      });
+
+      test('open, its file gone, then another page is opened: still held', () async {
+        await nb.open(parent);
+        file.deleteSync();
+        await nb.checkFile(file.path);
+        await nb.open(grandchild);
+        expect(nb.currentId, grandchild);
+        expectHeld(types: false);
+        await nb.checkFolders();
+        expectHeld(types: false);
+      });
+
+      test('open, its file gone, then there and not a page, then closed: still held', () async {
+        await nb.open(parent);
+        file.deleteSync();
+        await nb.checkFile(file.path);
+        file.writeAsStringSync('not a page');
+        await nb.checkFile(file.path);
+        expect(nb.current!.readOnly, isTrue);
+        await nb.open(grandchild);
+        expectHeld(types: false);
+      });
+
+      test('open and blocked, then its file gone: held at every notify until it is saved again', () async {
+        await nb.open(parent);
+        file.writeAsStringSync('not a page');
+        await nb.checkFile(file.path);
+        expectHeld(types: false);
+        watch();
+        nb.syncHook = (point, path) async => seen.add(nb.aiAccessFor(child).value);
+        file.deleteSync();
+        await nb.checkFile(file.path);
+        expect(nb.current!.readOnly, isFalse, reason: 'the page can be edited again, as before');
+        final before = seen.toList();
+        nb.syncHook = null;
+        await nb.flush();
+        expect(before, isNotEmpty);
+        expect(before, everyElement(AiAccess.guarded));
+        expect(file.existsSync(), isTrue, reason: 'its next save writes the file');
+        expect(nb.aiAccessFor(child).value, AiAccess.open);
+      });
+
+      for (final (what, isOpen, unreadable) in <(String, bool, Future<void> Function())>[
+        ('listed, not downloaded', false, () async => debugMarkDataless(file.path)),
+        ('open, not downloaded', true, () async => debugMarkDataless(file.path)),
+        ('listed, not text', false, () async => file.writeAsBytesSync([0xC3, 0x28, 0xFF])),
+        ('open, not a page', true, () async => file.writeAsStringSync('not a page')),
+        ('open, a field twice', true, () async => addPageField(file, '"nodes":[]')),
+        ('open, gone', true, () async => file.deleteSync()),
+      ]) {
+        test('$what, then a Guarded version: no notify sees Open', () async {
+          addTearDown(() => debugDatalessPaths = null);
+          if (isOpen) await nb.open(parent);
+          await unreadable();
+          await nb.checkFile(file.path);
+          expectHeld(types: false);
+          watch();
+          debugUnmarkDataless(file.path);
+          file.writeAsStringSync(guarded());
+          await nb.checkFile(file.path);
+          expect(nb.ownAiAccess(parent), AiAccess.guarded);
+          expect(seen, isNotEmpty);
+          expect(seen, everyElement(AiAccess.guarded));
+        });
+      }
+
+      for (final (what, unreadable) in <(String, void Function())>[
+        ('not downloaded', () => debugMarkDataless(file.path)),
+        ('not a page', () => file.writeAsStringSync('not a page')),
+        ('gone', () => file.deleteSync()),
+      ]) {
+        test('open, $what, then a version that can\'t be merged: held until one is', () async {
+          addTearDown(() => debugDatalessPaths = null);
+          await nb.open(parent);
+          unreadable();
+          await nb.checkFile(file.path);
+          watch();
+          debugUnmarkDataless(file.path);
+          file.writeAsStringSync(guarded());
+          nb.mergeOpenFailsForTest = () => true;
+          await nb.checkFile(file.path);
+          expect(nb.ownAiAccess(parent), AiAccess.open, reason: 'nothing was taken in');
+          expectHeld(types: false);
+          await nb.checkFolders();
+          expectHeld(types: false);
+          nb.mergeOpenFailsForTest = null;
+          await nb.checkFolders();
+          expect(nb.ownAiAccess(parent), AiAccess.guarded);
+          expect(seen, everyElement(AiAccess.guarded));
+          file.writeAsStringSync(text);
+          await nb.checkFile(file.path);
+          expect(nb.aiAccessFor(child).value, AiAccess.open);
+        });
+      }
+
+      test('listed and unread, then rewritten by a rename: no moment sees Open', () async {
+        addTearDown(() => debugDatalessPaths = null);
+        debugMarkDataless(file.path);
+        await nb.checkFile(file.path);
+        expectHeld(types: false);
+        debugUnmarkDataless(file.path);
+        file.writeAsStringSync(guarded());
+        watch();
+        final content = nb.onPageContent;
+        nb.onPageContent = (loc, page) {
+          if (page.id == parent) seen.add(nb.aiAccessFor(child).value);
+          content?.call(loc, page);
+        };
+        await nb.rename(parent, 'New name');
+        expect(nb.ownAiAccess(parent), AiAccess.guarded);
+        expect(seen, isNotEmpty);
+        expect(seen, everyElement(AiAccess.guarded));
+      });
+
+      test('listed and unread, then a conflict copy is merged into it: no moment sees Open', () async {
+        addTearDown(() => debugDatalessPaths = null);
+        debugMarkDataless(file.path);
+        await nb.checkFile(file.path);
+        expectHeld(types: false);
+        debugUnmarkDataless(file.path);
+        final copy = File('${file.parent.path}/$parent-conflict-0123abcd.canvas')..writeAsStringSync(guarded());
+        watch();
+        final content = nb.onPageContent;
+        nb.onPageContent = (loc, page) {
+          if (page.id == parent) seen.add(nb.aiAccessFor(child).value);
+          content?.call(loc, page);
+        };
+        await nb.checkFile(copy.path);
+        expect(copy.existsSync(), isFalse, reason: 'merged');
+        expect(nb.ownAiAccess(parent), AiAccess.guarded);
+        expect(seen, isNotEmpty);
+        expect(seen, everyElement(AiAccess.guarded));
+      });
+
+      test('listed and unread, then moved with the page above it: still held', () async {
+        final top = await nb.createPage(binderPath: binder);
+        await nb.setAiAccess(top, AiAccess.open);
+        await nb.move(parent, parentId: top);
+        await nb.flush();
+        text = file.readAsStringSync();
+        final other = await nb.addBinder((await Directory('${root.path}/C').create()).path);
+        await nb.setBinderAiAccess(other.path, AiAccess.open);
+        file.writeAsStringSync('$text\n');
+        nb.syncHook = (point, path) async {
+          if (point == 'check-read' && path.endsWith('$parent.canvas')) throw const FileSystemException('held');
+        };
+        await nb.checkFile(file.path);
+        expectHeld(types: false);
+        watch();
+        await nb.moveToLocation(top, binderPath: other.path);
+        expect(seen, isNotEmpty);
+        expect(seen, everyElement(AiAccess.guarded));
+        expect(nb.binderOfPage(child), other.path);
+        expectHeld(types: false);
+        nb.syncHook = null;
+        await nb.checkFolders();
+        expect(nb.aiAccessFor(child).value, AiAccess.open);
+      });
+
+      for (final (what, there) in [('without its file', false), ('with its file not a page', true)]) {
+        test('its folder goes and comes back $what: held at every notify', () async {
+          final extra = await Directory('${root.path}/Extra').create();
+          await nb.addStandaloneFolder(extra.path);
+          final top = await nb.createPage(folderPath: extra.path);
+          await nb.setAiAccess(top, AiAccess.open);
+          child = await nb.createPage(parentId: top);
+          grandchild = await nb.createPage(parentId: child);
+          await nb.open(top);
+          await nb.flush();
+          expect(nb.aiAccessFor(grandchild).value, AiAccess.open);
+          final away = Directory('${root.path}/Elsewhere-away');
+          await extra.rename(away.path);
+          await nb.checkFolders();
+          expect(nb.current!.readOnly, isTrue);
+          final f = File('${away.path}/$top.canvas');
+          there ? f.writeAsStringSync('not a page') : f.deleteSync();
+          watch();
+          await away.rename(extra.path);
+          await nb.checkFolders();
+          expect(nb.currentId, top);
+          expect(nb.current!.readOnly, there);
+          expectHeld(types: false);
+          expect(seen, everyElement(AiAccess.guarded));
+        });
+      }
+    });
   });
 }
