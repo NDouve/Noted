@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import '../model/map_data.dart';
 import 'imagery_address.dart';
 import 'imagery_gate.dart';
+import 'imagery_status.dart';
 import 'imagery_store.dart';
 import 'imagery_tiles.dart';
 import 'on_screen.dart';
@@ -31,6 +32,7 @@ class MapImagery extends StatefulWidget {
     required this.zoom,
     required this.size,
     this.store,
+    this.status,
   });
 
   final String boxId;
@@ -58,6 +60,9 @@ class MapImagery extends StatefulWidget {
   /// Replaces the store all maps share, in tests.
   final ImageryStore? store;
 
+  /// Told what becomes of the tiles, for the words the caller shows.
+  final ImageryStatus? status;
+
   @override
   State<MapImagery> createState() => _MapImageryState();
 }
@@ -65,6 +70,10 @@ class MapImagery extends StatefulWidget {
 class _MapImageryState extends State<MapImagery> with WidgetsBindingObserver {
   late ImageryStore _store = widget.store ?? ImageryStore.shared;
   final Set<TileAddress> _failed = {};
+  final Set<TileAddress> _absent = {};
+
+  /// Counts the layers built to ask again for a view of which nothing came.
+  int _attempt = 0;
 
   /// Set exactly while imagery may be fetched.
   ImagerySession? _session;
@@ -103,13 +112,24 @@ class _MapImageryState extends State<MapImagery> with WidgetsBindingObserver {
       _store.release();
       _store = (widget.store ?? ImageryStore.shared)..hold();
       _failed.clear();
+      _absent.clear();
     }
     // The view changed: what failed may be asked for again.
     if (widget.longitude != oldWidget.longitude ||
         widget.latitude != oldWidget.latitude ||
         widget.zoom != oldWidget.zoom ||
         widget.size != oldWidget.size) {
+      // The layer keeps a tile that failed for as long as it is near: where
+      // nothing came, only a new layer asks again. Nothing is shown to lose.
+      final before = ImageryView.of(
+        longitude: oldWidget.longitude,
+        latitude: oldWidget.latitude,
+        zoom: oldWidget.zoom,
+        size: oldWidget.size,
+      );
+      if (widget.status?.phaseOf(before, oldWidget.size) == ImageryPhase.failed) _attempt++;
       _failed.clear();
+      _absent.clear();
     }
     _decide();
   }
@@ -146,7 +166,7 @@ class _MapImageryState extends State<MapImagery> with WidgetsBindingObserver {
     if (!may) {
       _close();
     } else {
-      _session ??= ImagerySession(_store, _failed);
+      _session ??= ImagerySession(_store, _failed, _absent);
     }
   }
 
@@ -174,7 +194,7 @@ class _MapImageryState extends State<MapImagery> with WidgetsBindingObserver {
         },
         child: view == null || session == null
             ? const SizedBox.expand()
-            : ImageryTiles(key: ObjectKey(session), session: session, view: view),
+            : ImageryTiles(key: ValueKey((session, _attempt)), session: session, view: view, status: widget.status),
       ),
     );
   }

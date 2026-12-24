@@ -10,6 +10,11 @@ import 'imagery_address.dart';
 /// Shown on the map while imagery is.
 const String imageryCredit = 'USGS The National Map';
 
+/// Shown instead of the credit while no tile is on the screen.
+const String imageryLoadingText = 'Loading imagery…';
+const String imageryFailedText = 'Imagery didn\'t load. Move the map to try again.';
+const String imageryAbsentText = 'No imagery here.';
+
 /// The text of the imagery switch, and of the question it asks once.
 const String imageryConsentText =
     'Imagery comes from $imageryHost and covers the United States. Showing it sends requests there, which reveal the area you view.';

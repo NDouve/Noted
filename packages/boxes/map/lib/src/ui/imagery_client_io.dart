@@ -118,7 +118,8 @@ final class _Request implements TileRequest {
     if (status == HttpStatus.tooManyRequests || status == HttpStatus.serviceUnavailable) {
       return _end(TileBusy(_retryAfter(headers)));
     }
-    if (status != HttpStatus.ok || !_isImage(headers) || response.contentLength > maxTileBytes) {
+    if (status == HttpStatus.notFound) return _end(const TileMissing(isAbsent: true));
+    if (status != HttpStatus.ok ||!_isImage(headers) || response.contentLength > maxTileBytes) {
       return _end(const TileMissing());
     }
     final keep = _keep(headers);

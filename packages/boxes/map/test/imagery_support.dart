@@ -208,3 +208,9 @@ Future<void> settle(WidgetTester tester) async {
     await tester.pump();
   }
 }
+
+/// Answers every open request with a tile, and draws what comes of it.
+Future<void> deliver(WidgetTester tester, FakeClient client) async {
+  client.answerAll();
+  await settle(tester);
+}

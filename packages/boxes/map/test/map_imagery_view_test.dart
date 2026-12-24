@@ -11,7 +11,7 @@ import 'package:noted_box_map/noted_box_map.dart';
 import 'package:noted_box_map/src/ui/imagery_store.dart';
 import 'package:noted_core/noted_core.dart';
 
-import 'imagery_support.dart' show FakeClient, FakePermission, blockNetwork;
+import 'imagery_support.dart' show FakeClient, FakePermission, blockNetwork, deliver;
 import 'map_ui_support.dart';
 
 void main() {
@@ -85,6 +85,7 @@ void main() {
     expect(w.saved.isImageryOn, isTrue);
     expect(permission.isAllowed(w.id), isTrue);
     expect(client.requests, isNotEmpty);
+    await deliver(t, client);
     expect(find.text(imageryCredit), findsOneWidget);
 
     w.c.undo();
@@ -95,6 +96,7 @@ void main() {
     w.c.redo();
     await w.settle();
     expect(find.byType(AlertDialog), findsNothing);
+    await deliver(t, client);
     expect(find.text(imageryCredit), findsOneWidget);
 
     // Off and on again, without a question.
@@ -118,6 +120,7 @@ void main() {
     expect(find.text('Turn on'), findsNothing);
     await w.tap(confirm);
     expect(client.requests, isNotEmpty);
+    await deliver(t, client);
     expect(find.text(imageryCredit), findsOneWidget);
     expect(find.byKey(mapAskKey), findsNothing);
     expect(identical(w.record!.data, data), isTrue, reason: 'allowing is this device\'s, not the map\'s');
@@ -233,6 +236,7 @@ void main() {
     permission.allow(w.id);
     await w.settle();
     expect(find.byKey(mapAskKey), findsNothing);
+    await deliver(t, client);
     expect(find.text(imageryCredit), findsOneWidget);
     permission.revoke(w.id);
     await w.settle();
