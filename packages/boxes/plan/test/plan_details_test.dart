@@ -905,6 +905,37 @@ void main() {
   });
 
   group('the plan tab', () {
+    testWidgets('shows a tracing image whose place no unit can say', (t) async {
+      for (final (more, shown) in [
+        (const {'units': 'metric'}, '1e+308 m'),
+        (const {'units': 'imperial'}, '? ft'),
+        (
+          const {
+            'units': 'imperial',
+            'display': {'feetInches': true},
+          },
+          '?\'',
+        ),
+        (const {'units': 'imperial', 'scaled': false}, '?'),
+      ]) {
+        final w = await _open(
+          t,
+          data: planOf(
+            more: {
+              'scaled': true,
+              ...more,
+              'image': tracing(more: {'at': [1e308, 0]}),
+            },
+          ),
+        );
+        await t.tap(find.byKey(planDetailsTabKey(PlanDetailsTab.plan)));
+        await w.settle();
+        expect(t.takeException(), isNull, reason: '$more');
+        expect(_shown(w, 'image-x'), shown, reason: '$more');
+        await t.pumpWidget(const SizedBox());
+      }
+    });
+
     testWidgets('sets units, decimals and layers', (t) async {
       final w = await _open(t);
       await t.tap(find.byKey(planDetailsTabKey(PlanDetailsTab.plan)));

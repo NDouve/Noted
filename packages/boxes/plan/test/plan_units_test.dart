@@ -152,7 +152,12 @@ void main() {
           for (final scaled in [false, true]) {
             for (var decimals = 0; decimals <= PlanLimits.decimals; decimals++) {
               final labels = PlanLabels(units: units, feetInches: feetInches, scaled: scaled, decimals: decimals);
-              for (final huge in [1e14, 1e18, 1e21, 1e200, double.maxFinite, double.infinity, double.nan]) {
+              // From 5.5e307 m on it is no finite number of feet.
+              for (final huge in [
+                1e14, 1e18, 1e21, 1e200, 5e306, 5.4e307, 5.5e307, 1e308, double.maxFinite, double.infinity, double.nan, //
+              ]) {
+                expect(labels.editableLength(huge), isNot(matches('Infinity|NaN')));
+                expect(labels.editableLength(-huge), isNot(matches('Infinity|NaN')));
                 expect(labels.length(huge), isNot(matches('Infinity|NaN')));
                 expect(labels.length(-huge), isNot(matches('Infinity|NaN')));
                 expect(labels.area(huge), isNot(matches('Infinity|NaN')));
@@ -164,6 +169,10 @@ void main() {
       const labels = PlanLabels(units: PlanUnits.imperial, feetInches: true);
       expect(labels.length(3.048e13), '100000000000000\'');
       expect(labels.length(double.infinity), '?\'');
+      expect((labels.editableLength(1e308), labels.area(1e308)), ('?\'', '? ft²'));
+      const feet = PlanLabels(units: PlanUnits.imperial);
+      expect((feet.length(1e308), feet.editableLength(1e308)), ('? ft', '? ft'));
+      expect(const PlanLabels().editableLength(1e308), '1e+308 m');
       expect(const PlanLabels().length(double.nan), '? m');
       expect(const PlanLabels().length(1e200), '1e+200 m');
       expect(angleLabel(double.infinity), '?°');

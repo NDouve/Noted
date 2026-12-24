@@ -95,8 +95,9 @@ final class PlanLabels {
   /// chosen decimals, up to [PlanLimits.decimals], until they say the length.
   String editableLength(double meters) {
     if (_isFeetInches) return _feetInches(meters, 64);
-    if (!meters.isFinite) return length(meters);
     final (unit, name) = units == PlanUnits.metric ? (1.0, 'm') : (metersPerFoot, 'ft');
+    // A file can hold a length that is no finite number of feet.
+    if (!(meters / unit).isFinite) return length(meters);
     var places = decimals;
     // Rounded ends make a slanted wall a hair longer or shorter than it was
     // typed: nearer than touching is the same length.
