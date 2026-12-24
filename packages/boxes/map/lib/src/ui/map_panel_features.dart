@@ -56,17 +56,12 @@ class _FeatureDetailsState extends State<_FeatureDetails> {
     _measured = of;
     final (layer, feature, units) = of;
     if (mapVerticesOf(layer.features, feature) <= mapMeasuredHere) {
+      widget.map.sizes.drop();
       _measures = mapMeasures(layer, feature, units);
       return;
     }
     _measures = null;
-    widget.map.offUi(mapMeasureJob(layer.features, feature, units)).then(
-      (lines) => _measuredAs(of, lines),
-      onError: (Object e) {
-        debugPrint('Noted: measuring a map feature failed: ${e.runtimeType}');
-        _measuredAs(of, const ['The size isn\'t available.']);
-      },
-    );
+    widget.map.sizes.ask(() => mapMeasureJob(layer.features, feature, units), (lines) => _measuredAs(of, lines));
   }
 
   void _measuredAs((MapPreparedLayer, int, MapUnits) of, List<String> lines) {

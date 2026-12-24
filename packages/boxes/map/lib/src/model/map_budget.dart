@@ -19,9 +19,15 @@ final class MapBudget {
   int get heldBytes => _shares.fold(0, (sum, share) => sum + share.heldBytes);
 
   /// A share for one map. [onEvicted] drops a layer's data that another map
-  /// needs the room of; [onRoom] says that room came free.
-  MapShare share({required void Function(String layer) onEvicted, void Function()? onRoom}) {
-    final share = MapShare._(this, onEvicted, onRoom);
+  /// needs the room of; [onRoom] says that room came free. A share that reads
+  /// a layer [instead] of another share's copy of it doesn't count that copy:
+  /// for as long as it takes, the total may be over by that one layer.
+  MapShare share({
+    required void Function(String layer) onEvicted,
+    void Function()? onRoom,
+    (MapShare, String)? instead,
+  }) {
+    final share = MapShare._(this, onEvicted, onRoom, instead);
     _shares.add(share);
     return share;
   }
@@ -35,9 +41,10 @@ final class MapBudget {
 
 /// One map's part of the budget.
 final class MapShare {
-  MapShare._(this._budget, this._onEvicted, this._onRoom);
+  MapShare._(this._budget, this._onEvicted, this._onRoom, this._instead);
 
   final MapBudget _budget;
+  final (MapShare, String)? _instead;
   final void Function(String layer) _onEvicted;
   final void Function()? _onRoom;
   final Map<String, MapCost> _held = {};
@@ -90,7 +97,11 @@ final class MapShare {
     }
     // What one map may show, whatever the others leave.
     if (bytes > limits.heldBytes || features > limits.mapFeatures || vertices > limits.mapVertices) return null;
-    var over = _budget.heldBytes + cost.bytes - limits.allHeldBytes;
+    final replaced = switch (_instead) {
+      (final share, final layer) => share._held[layer]?.bytes ?? 0,
+      null => 0,
+    };
+    var over = _budget.heldBytes - replaced + cost.bytes - limits.allHeldBytes;
     final victims = <(MapShare, String)>[];
     if (over <= 0) return victims;
     final others = [

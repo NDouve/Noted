@@ -238,40 +238,83 @@ void main() {
     expect(w.saved, before);
   });
 
-  testWidgets('the read for the question is under the budget the maps share', (t) async {
-    final first = MapFolder();
-    final probe = MapWorld(t, sparMap(first), folder: first);
-    await probe.pump();
-    final shown = probe.module.budget.heldBytes;
-    expect(shown, greaterThan(0));
-    await t.pumpWidget(const SizedBox());
-
-    // Room for the layer once.
-    const desktop = MapLimits.desktop;
+  /// What the one point's layer takes while it is shown.
+  Future<int> costOfSpar(WidgetTester t) async {
     final folder = MapFolder();
-    final w = MapWorld(
-      t,
-      sparMap(folder),
-      folder: folder,
-      panel: true,
-      limits: MapLimits(
-        shpBytes: desktop.shpBytes,
-        dbfBytes: desktop.dbfBytes,
-        kmlBytes: desktop.kmlBytes,
-        zipBytes: desktop.zipBytes,
-        unzippedBytes: desktop.unzippedBytes,
-        vertices: desktop.vertices,
-        mapVertices: desktop.mapVertices,
-        heldBytes: desktop.heldBytes,
-        allHeldBytes: shown,
-      ),
+    final probe = MapWorld(t, sparMap(folder), folder: folder);
+    await probe.pump();
+    final cost = probe.module.budget.heldBytes;
+    expect(cost, greaterThan(0));
+    await t.pumpWidget(const SizedBox());
+    return cost;
+  }
+
+  MapLimits totalOf(int bytes) {
+    const desktop = MapLimits.desktop;
+    return MapLimits(
+      shpBytes: desktop.shpBytes,
+      dbfBytes: desktop.dbfBytes,
+      kmlBytes: desktop.kmlBytes,
+      zipBytes: desktop.zipBytes,
+      unzippedBytes: desktop.unzippedBytes,
+      vertices: desktop.vertices,
+      mapVertices: desktop.mapVertices,
+      heldBytes: desktop.heldBytes,
+      allHeldBytes: bytes,
     );
+  }
+
+  /// The spar, shown or hidden, and in front of it a second one that is shown.
+  MapData twoSpars(MapFolder folder, {required bool isFirstShown}) {
+    final spar = (sparMap(folder).json['layers']! as List).single as Map<String, Object?>;
+    final data = MapData.read({
+      'layers': [
+        spar,
+        {...spar, 'id': 'r', 'name': 'Reef'},
+      ],
+    });
+    return isFirstShown ? data : (MapCommands(data).showLayer('s', visible: false) as MapChanged).data;
+  }
+
+  bool canChange(WidgetTester t) => t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Change')).onPressed != null;
+
+  testWidgets('a layer over half of the memory can change its system', (t) async {
+    final cost = await costOfSpar(t);
+    final folder = MapFolder();
+    final w = MapWorld(t, sparMap(folder), folder: folder, panel: true, limits: totalOf(cost));
+    await w.pump();
+    await w.enter();
+    await pickSystem(t, w, '32625');
+    expect(find.textContaining('Not enough memory'), findsNothing);
+    expect(canChange(t), isTrue);
+    expect(w.module.budget.heldBytes, cost);
+  });
+
+  testWidgets('what else is shown counts against the read for the question', (t) async {
+    final cost = await costOfSpar(t);
+    final folder = MapFolder();
+    final data = twoSpars(folder, isFirstShown: false);
+    final w = MapWorld(t, data, folder: folder, panel: true, limits: totalOf(cost));
     await w.pump();
     await w.enter();
     await pickSystem(t, w, '32625');
     expect(find.textContaining('Not enough memory'), findsOneWidget);
-    expect(t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Change')).onPressed, isNull);
-    expect(w.module.budget.heldBytes, shown);
+    expect(canChange(t), isFalse);
+  });
+
+  testWidgets('a hidden layer\'s system can be changed, with its bounds', (t) async {
+    final folder = MapFolder();
+    final w = MapWorld(t, twoSpars(folder, isFirstShown: false), folder: folder, panel: true);
+    await w.pump();
+    await w.enter();
+    await pickSystem(t, w, '32625');
+    expect(canChange(t), isTrue);
+    await w.tap(find.text('Change'));
+    await t.pumpAndSettle();
+    await w.settle();
+    final layer = w.saved['s']! as MapLayer;
+    expect((layer.system.id, layer.isVisible), ('EPSG:32625', false));
+    expect(layer.summary.bounds, isNotNull);
   });
 
   testWidgets('a read for the question ends with the map', (t) async {

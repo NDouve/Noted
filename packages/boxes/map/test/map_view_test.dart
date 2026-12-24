@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_map/map_model.dart';
+import 'package:noted_box_map/noted_box_map.dart' show imageryConsentText;
 import 'package:noted_box_map/src/ui/map_overlay.dart';
 import 'package:noted_box_map/src/ui/map_panel.dart';
 
@@ -159,7 +160,7 @@ void main() {
       expect(t.getTopLeft(w.surface), isNot(before));
       // The button is what stays in view.
       await w.tap(find.text('Show'));
-      expect(permission.isAllowed(w.id), isTrue);
+      expect(find.text(imageryConsentText), findsOneWidget);
     });
 
     testWidgets('a double click opens Focus view', (t) async {

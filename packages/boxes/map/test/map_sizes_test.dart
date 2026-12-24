@@ -37,31 +37,38 @@ final class Gate {
   }
 }
 
-/// A round plot of [vertices] corners, the closing one included.
-Uint8List roundKml(int vertices, {double radius = 0.003}) {
-  final ring = [
-    for (var i = 0; i < vertices; i++)
-      '${seaLon + radius * math.cos(2 * math.pi * (i % (vertices - 1)) / (vertices - 1))},'
-          '${seaLat + radius * math.sin(2 * math.pi * (i % (vertices - 1)) / (vertices - 1))}',
-  ].join(' ');
+/// A round plot of [vertices] corners, the closing one included, a short line
+/// and then [more] plots like the first, each half a time larger.
+Uint8List roundKml(int vertices, {double radius = 0.003, int more = 0}) {
+  String plot(String name, double radius) {
+    final ring = [
+      for (var i = 0; i < vertices; i++)
+        '${seaLon + radius * math.cos(2 * math.pi * (i % (vertices - 1)) / (vertices - 1))},'
+            '${seaLat + radius * math.sin(2 * math.pi * (i % (vertices - 1)) / (vertices - 1))}',
+    ].join(' ');
+    return '<Placemark><name>$name</name><Polygon><outerBoundaryIs><LinearRing><coordinates>$ring'
+        '</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>';
+  }
+
   return utf8.encode(
-    '<kml><Document><Placemark><name>Round</name><Polygon><outerBoundaryIs><LinearRing><coordinates>$ring'
-    '</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>'
+    '<kml><Document>${plot('Round', radius)}'
     '<Placemark><name>Spit</name><LineString><coordinates>${seaLon + 0.005},$seaLat ${seaLon + 0.007},$seaLat'
-    '</coordinates></LineString></Placemark></Document></kml>',
+    '</coordinates></LineString></Placemark>'
+    '${[for (var i = 1; i <= more; i++) plot('Round $i', radius * (1 + i / 2))].join()}</Document></kml>',
   );
 }
 
 void main() {
   blockNetwork();
 
-  MapData roundMap(MapFolder folder, int vertices, {double radius = 0.003}) => MapData.read({
-    'layers': [kmlLayer(folder, 'r', 'Rounds', roundKml(vertices, radius: radius))],
+  MapData roundMap(MapFolder folder, int vertices, {double radius = 0.003, int more = 0}) => MapData.read({
+    'layers': [kmlLayer(folder, 'r', 'Rounds', roundKml(vertices, radius: radius, more: more))],
   });
 
-  Future<MapWorld> open(WidgetTester t, int vertices, {Gate? gate}) async {
+  Future<MapWorld> open(WidgetTester t, int vertices, {Gate? gate, int more = 0}) async {
     final folder = MapFolder();
-    final w = MapWorld(t, roundMap(folder, vertices), folder: folder, panel: true, importRunner: gate?.run);
+    final data = roundMap(folder, vertices, more: more);
+    final w = MapWorld(t, data, folder: folder, panel: true, importRunner: gate?.run);
     await w.pump();
     await w.enter();
     return w;
@@ -129,23 +136,56 @@ void main() {
     final w = await open(t, mapMeasuredHere + 1, gate: gate);
     await select(w);
     await w.outside(roundMap(w.folder, mapMeasuredHere + 1, radius: 0.006));
-    expect(gate.waiting, hasLength(2));
+    expect(gate.waiting, hasLength(1), reason: 'one at a time');
     gate.waiting.first();
     await w.settle();
     expect(working, findsOneWidget);
+    expect(gate.waiting, hasLength(2));
     gate.waiting.last();
     await w.settle();
     expect(area, findsOneWidget);
   });
 
-  testWidgets('an answer after the map is left is dropped', (t) async {
+  testWidgets('one is measured at a time, and next the one asked for last', (t) async {
     final gate = Gate();
-    final w = await open(t, mapMeasuredHere + 1, gate: gate);
+    final w = await open(t, mapMeasuredHere + 1, gate: gate, more: 3);
+    // Round, then the plots after the line, as a key held down goes over them.
+    for (final feature in [0, 2, 3, 4]) {
+      await select(w, feature);
+    }
+    expect(gate.waiting, hasLength(1));
+    gate.waiting.single();
+    await w.settle();
+    expect(gate.waiting, hasLength(2));
+    expect(working, findsOneWidget);
+    gate.waiting.last();
+    await w.settle();
+    final last = w.map.selected!.prepared;
+    expect(shownArea(t), mapMeasures(last, 4, w.map.data.units).first);
+    expect(gate.waiting, hasLength(2));
+  });
+
+  testWidgets('a job that waits is dropped by a feature that is measured here', (t) async {
+    final gate = Gate();
+    final w = await open(t, mapMeasuredHere + 1, gate: gate, more: 1);
+    for (final feature in [0, 2, 1]) {
+      await select(w, feature);
+    }
+    gate.waiting.single();
+    await w.settle();
+    expect(gate.waiting, hasLength(1));
+  });
+
+  testWidgets('after the map is left its answer is dropped and nothing more starts', (t) async {
+    final gate = Gate();
+    final w = await open(t, mapMeasuredHere + 1, gate: gate, more: 1);
     await select(w);
+    await select(w, 2);
     w.c.leaveFocusView();
     await w.settle();
     gate.waiting.single();
     await w.settle();
+    expect(gate.waiting, hasLength(1));
     expect(t.takeException(), isNull);
     expect(find.byKey(mapFeatureDetailsKey), findsNothing);
   });

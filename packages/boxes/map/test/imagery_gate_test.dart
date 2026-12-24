@@ -49,10 +49,8 @@ void main() {
   }
 
   test('the texts name the host and what it learns', () {
-    for (final text in [imageryConsentText, imageryAskText]) {
-      expect(text, contains('basemap.nationalmap.gov'));
-      expect(text, contains('reveal the area you view'));
-    }
+    expect(imageryConsentText, contains('basemap.nationalmap.gov'));
+    expect(imageryConsentText, contains('reveal the area you view'));
     expect(imageryCredit, 'USGS The National Map');
   });
 }

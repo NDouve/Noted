@@ -6,6 +6,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_map/map_model.dart';
 import 'package:noted_box_map/noted_box_map.dart';
 import 'package:noted_box_map/src/ui/imagery_store.dart';
 import 'package:noted_core/noted_core.dart';
@@ -108,10 +109,78 @@ void main() {
     expect(find.byKey(mapCreditKey), findsNothing);
     final data = w.record!.data;
     await w.tap(find.text('Show'));
+    await w.tap(find.text('Turn on'));
     expect(client.requests, isNotEmpty);
     expect(find.text(imageryCredit), findsOneWidget);
     expect(find.byKey(mapAskKey), findsNothing);
     expect(identical(w.record!.data, data), isTrue, reason: 'allowing is this device\'s, not the map\'s');
+  });
+
+  for (final (size, textScale) in [
+    (newMapBoxSize, 1.0),
+    (const Size(300, 160), 1.0),
+    (const Size(240, 140), 1.0),
+    (const Size(240, 140), 2.0),
+    (newMapBoxSize, 2.0),
+  ]) {
+    for (final focus in [false, true]) {
+      testWidgets('nothing is allowed before the whole question is answered: ${size.width.round()}x'
+          '${size.height.round()}, text $textScale, ${focus ? 'Focus view' : 'on the page'}', (t) async {
+        final permission = FakePermission(const []);
+        final folder = MapFolder();
+        final w = MapWorld(
+          t,
+          seaMap(folder, more: on),
+          size: size,
+          folder: folder,
+          permission: permission,
+          tiles: store,
+        );
+        await w.pump(textScale: textScale);
+        if (focus) await w.enter();
+        bool sent() => permission.isAllowed(w.id) || client.requests.isNotEmpty;
+        final data = w.record!.data;
+        await t.tapAt(t.getCenter(find.byKey(mapAskKey)) - const Offset(100, 0));
+        await w.settle();
+        expect(sent(), isFalse);
+        await w.tap(find.text('Show'));
+        expect(find.text(imageryConsentText), findsOneWidget);
+        expect(sent(), isFalse);
+        await w.tap(find.text('Cancel'));
+        expect(sent(), isFalse);
+        expect(find.byKey(mapAskKey), findsOneWidget);
+        expect(identical(w.record!.data, data), isTrue);
+        await w.tap(find.text('Show'));
+        await w.tap(find.text('Turn on'));
+        expect(permission.isAllowed(w.id), isTrue);
+        expect(identical(w.record!.data, data), isTrue);
+      });
+    }
+  }
+
+  testWidgets('in a low window with large text the question\'s text scrolls and its buttons stay', (t) async {
+    final permission = FakePermission(const []);
+    final folder = MapFolder();
+    final w = MapWorld(t, seaMap(folder, more: on), folder: folder, permission: permission, tiles: store);
+    await w.pump(window: const Size(640, 340), textScale: 2, touch: true);
+    await w.enter();
+    await w.tap(find.text('Show'));
+    final text = find.text(imageryConsentText);
+    expect(find.ancestor(of: text, matching: find.byType(Scrollable)), findsOneWidget);
+    expect(find.text('Cancel').hitTestable(), findsOneWidget);
+    expect(find.text('Turn on').hitTestable(), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await w.tap(find.text('Cancel'));
+    expect(permission.isAllowed(w.id), isFalse);
+  });
+
+  testWidgets('a map that turned imagery off while the question was open allows nothing', (t) async {
+    final permission = FakePermission(const []);
+    final w = await open(t, permission: permission, more: on, focus: false);
+    await w.tap(find.text('Show'));
+    await w.outside((MapCommands(w.saved).setImagery(on: false) as MapChanged).data);
+    await w.tap(find.text('Turn on'));
+    expect(permission.isAllowed(w.id), isFalse);
   });
 
   testWidgets('without the app\'s permission object there is no imagery', (t) async {

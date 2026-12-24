@@ -122,8 +122,15 @@ final class _Entry {
 /// budget. It tells its listeners when a layer's state changes, never from
 /// [show].
 final class MapLayerLoader extends ChangeNotifier {
-  MapLayerLoader({required this.budget, MapRunner? runner, this.timer = Timer.new}) : _runner = runner ?? _inIsolate {
-    _share = budget.share(onEvicted: _evicted, onRoom: _roomCame);
+  /// With [instead], reads a layer another loader holds, without counting that
+  /// copy against it ([MapBudget.share]).
+  MapLayerLoader({required this.budget, MapRunner? runner, this.timer = Timer.new, (MapLayerLoader, String)? instead})
+    : _runner = runner ?? _inIsolate {
+    _share = budget.share(
+      onEvicted: _evicted,
+      onRoom: _roomCame,
+      instead: instead == null ? null : (instead.$1._share, instead.$2),
+    );
   }
 
   final MapBudget budget;

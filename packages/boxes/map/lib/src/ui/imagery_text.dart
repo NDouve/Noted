@@ -15,9 +15,8 @@ const String imageryConsentText =
     'Imagery comes from $imageryHost and covers the United States. Showing it sends requests there, which reveal the area you view.';
 
 /// On a device that hasn't allowed a map that has imagery on, with a Show
-/// button.
-const String imageryAskText =
-    'Imagery is on for this map. Showing it sends requests to $imageryHost, which reveal the area you view.';
+/// button that asks the question. Short, so that no box is too small for it.
+const String imageryAskText = 'Imagery is on for this map.';
 
 /// Why this build of Noted can't show imagery at all.
 enum ImageryUnavailable {

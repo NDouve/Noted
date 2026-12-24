@@ -18,6 +18,7 @@ import 'imagery_gate.dart';
 import 'imagery_text.dart';
 import 'map_active.dart';
 import 'map_controls.dart';
+import 'map_dialogs.dart';
 import 'map_files_store.dart';
 import 'map_imagery.dart';
 import 'map_keys.dart';
@@ -678,6 +679,15 @@ class MapBoxViewState extends State<MapBoxView> {
     return _canEdit ? 'Nothing on this map yet. Select Edit map, then add a layer.' : 'Nothing on this map yet';
   }
 
+  // The card is too short to say what showing does: the whole question does,
+  // and only its answer allows this device to.
+  Future<void> _askToShow() async {
+    final boxId = widget.box.boxId;
+    if (!await askImagery(context) || !mounted || widget.box.boxId != boxId) return;
+    // The map may have changed while it was read.
+    if (_data.isImageryOn && _data.isImageryKnown) widget.module.imagery?.allow(boxId);
+  }
+
   // The question, the measurement and the notice are beside the drawing's one
   // node for assistive technology, not in it.
   List<Widget> _cards(BuildContext context) {
@@ -703,12 +713,13 @@ class MapBoxViewState extends State<MapBoxView> {
             key: mapAskKey,
             child: Padding(
               padding: EdgeInsets.all(metrics.space2),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: metrics.space2,
                 children: [
                   Text(question, style: text.small),
-                  if (why == null && data.isImageryKnown)
-                    MapTextButton(label: 'Show', onPressed: () => permission!.allow(widget.box.boxId)),
+                  if (why == null && data.isImageryKnown) MapTextButton(label: 'Show', onPressed: _askToShow),
                 ],
               ),
             ),

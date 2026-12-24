@@ -12,7 +12,7 @@ import 'package:noted_core/noted_core.dart' show BoxCodec, BoxRecord, RawJson;
 import '../../map_model.dart';
 import 'imagery_gate.dart';
 import 'imagery_text.dart';
-import 'import/map_import_flow.dart' show MapImportRunner, MapPlacement;
+import 'import/map_import_flow.dart' show MapPlacement;
 import 'import/map_import_target.dart';
 import 'import/map_importer.dart';
 import 'map_dialogs.dart';
@@ -20,6 +20,7 @@ import 'map_files_store.dart';
 import 'map_live.dart';
 import 'map_loader.dart';
 import 'map_measure.dart';
+import 'map_size_queue.dart';
 import 'map_viewport.dart';
 import 'map_words.dart';
 
@@ -101,8 +102,8 @@ final class ActiveMap extends ChangeNotifier {
   /// Runs the reading of a layer; null for an isolate.
   final MapRunner? runner;
 
-  /// Runs a long job off the UI thread, as the import's are.
-  MapImportRunner get offUi => importer.run;
+  /// Measures features too large for the UI thread, as the import's jobs run.
+  late final MapSizeQueue sizes = MapSizeQueue(importer.run);
 
   /// The module's, which imports one thing at a time.
   final MapImporter importer;
@@ -165,6 +166,7 @@ final class ActiveMap extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    sizes.drop();
     _endText();
     _endRead();
     _gone.value = true;
@@ -503,7 +505,10 @@ final class ActiveMap extends ChangeNotifier {
   Future<MapPlacement> _place(String id, MapCrsEntry entry) async {
     final tried = MapCommands(data).changeLayerSystem(id, entry.id, name: entry.name, bounds: null);
     if (tried case MapRefused(:final message)) return (bounds: null, problem: message);
-    final layer = (tried is MapChanged ? tried.data : data)[id];
+    var taken = tried is MapChanged ? tried.data : data;
+    // A hidden layer is read too: its bounds are asked for.
+    if (MapCommands(taken).showLayer(id, visible: true) case MapChanged(data: final shown)) taken = shown;
+    final layer = taken[id];
     if (layer is! MapLayer) return (bounds: null, problem: 'The map changed.');
     return switch (await _read(layer)) {
       MapLayerReady(layer: final prepared) => (bounds: prepared.bounds, problem: null),
@@ -513,7 +518,8 @@ final class ActiveMap extends ChangeNotifier {
   }
 
   // The one read that is under way, apart from what is shown, under the budget
-  // the maps share.
+  // the maps share. The layer's shown copy isn't counted against it, or one
+  // over half the limit could never change.
   MapLayerLoader? _reader;
   Completer<MapLayerState?>? _reading;
 
@@ -521,7 +527,7 @@ final class ActiveMap extends ChangeNotifier {
   Future<MapLayerState?> _read(MapLayer layer) async {
     _endRead();
     if (_isDisposed) return null;
-    final reader = _reader = MapLayerLoader(budget: loader.budget, runner: runner);
+    final reader = _reader = MapLayerLoader(budget: loader.budget, runner: runner, instead: (loader, layer.id));
     final done = _reading = Completer<MapLayerState?>();
     reader.addListener(() {
       final state = reader.stateOf(layer.id);
@@ -573,9 +579,6 @@ final class ActiveMap extends ChangeNotifier {
     }
     if (edit((c) => c.setImagery(on: true), done: 'Imagery on') is MapChanged && !isAllowed) permission.allow(boxId);
   }
-
-  /// Allows imagery on this device for a map that has it on.
-  void allowImagery() => permission?.allow(boxId);
 
   // Tools -----------------------------------------------------------------------
 
