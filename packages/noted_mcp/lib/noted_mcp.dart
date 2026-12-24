@@ -16,6 +16,7 @@ export 'src/connection.dart';
 export 'src/inbox_append.dart';
 export 'src/library.dart';
 export 'src/link_client.dart';
+export 'src/remote_tools.dart';
 export 'src/running_probe.dart';
 export 'src/server.dart';
 export 'src/toolbox.dart';

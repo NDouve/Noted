@@ -125,6 +125,7 @@ void main() {
   const linkClient = 'package:noted_mcp/src/link_client.dart';
   const closedWriter = 'package:noted_mcp/src/closed_writer.dart';
   const runningProbe = 'package:noted_mcp/src/running_probe.dart';
+  const remoteTools = 'package:noted_mcp/src/remote_tools.dart';
   const exclusivePublish = 'package:noted_core/src/storage/exclusive_publish.dart';
   const dropVerifiedLib = 'package:noted_core/src/storage/drop_verified.dart';
 
@@ -212,6 +213,7 @@ void main() {
     expect(names, contains('package:noted_core/src/ai/ai_access.dart'));
     expect(names, contains('package:noted_core/src/ai/ai_link.dart'));
     expect(names, contains(dropVerifiedLib));
+    expect(names, containsAll([for (final n in ['connection', 'inbox_append', 'remote_tools']) 'package:noted_mcp/src/$n.dart']));
     expect(names.where((n) => n.startsWith('file:')), isNotEmpty, reason: 'the executable\'s entry');
   });
 
@@ -251,6 +253,8 @@ void main() {
                 !(e.key == exclusivePublish && w.key == 'open') &&
                 // The checked drop renames and deletes once each (checked below).
                 !(e.key == dropVerifiedLib && (w.key == 'rename' || w.key == 'delete')) &&
+                // The remote tools derive the project key in an isolate (checked below).
+                !(e.key == remoteTools && w.key == 'Isolate') &&
                 w.value.hasMatch(e.value))
               '${e.key}: ${w.key}',
     ];
@@ -266,6 +270,9 @@ void main() {
             if (!modelConstructors.contains(m.group(1))) '${e.key}: ${m.group(0)}',
     ];
     expect(badCreate, isEmpty);
+    final remote = sources[remoteTools]!;
+    expect(writes['Isolate']!.allMatches(remote).length, 1);
+    expect(remote, contains('Isolate.run(() => deriveProjectKey(phrase, salt))'));
     final probe = sources[runningProbe]!;
     expect(writes['open']!.allMatches(probe).length, 1);
     expect(probe, contains('FileMode.read'));
