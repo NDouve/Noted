@@ -177,6 +177,14 @@ const Map<String, (int, String)> _callers = {
     2,
     'editBox refuses a sealed record (null): commitFlowOps answers it as a FlowOpError; the draft saved at deactivate has no view left to tell, and a sealed box opens no draft (read-only binding)',
   ),
+  'packages/boxes/map/lib/src/ui/import/map_import_flow.dart|commit': (
+    1,
+    'MapImportTarget.commit, after target.current() refused a sealed record: the dialog says the map couldn\'t be changed',
+  ),
+  'packages/boxes/map/lib/src/ui/import/map_import_target.dart|editBox': (
+    1,
+    'current() refuses a sealed record first, and editBox refuses one too (null): the dialog says the map can\'t be changed',
+  ),
   'packages/boxes/plan/lib/src/ui/active_plan.dart|editBox': (
     1,
     'LiveRecord.check blocks a sealed record first, and editBox refuses one too (null): the plan says that it can\'t be changed; a sealed box has no active plan (read-only binding)',
