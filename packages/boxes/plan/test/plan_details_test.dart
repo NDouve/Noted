@@ -543,6 +543,71 @@ void main() {
       expect((ring.width, ring.color), (2, Theme.of(t.element(w.surface)).colorScheme.primary));
     });
 
+    group('in feet and inches', () {
+      const display = {
+        'scaled': true,
+        'units': 'imperial',
+        'display': {'feetInches': true},
+      };
+
+      testWidgets('shows a typed length as it was typed, to 1/64 in', (t) async {
+        final w = await _open(
+          t,
+          data: planOf(walls: [wall('a', 0, 0, 4, 0)], openings: [window('o', 'a', 1, 1)], more: display),
+          select: ['a'],
+        );
+        for (final text in ["12' 3 5/16\"", "12' 3 11/32\"", "12' 3 21/64\"", "12' 1/64\""]) {
+          await _type(w, 'length', text);
+          await _enter(w);
+          expect(_shown(w, 'length'), text);
+        }
+        expect((w.saved['a']! as PlanWall).length, 3.657996875);
+        await _type(w, 'x', "-1' 2 3/64\"");
+        await _enter(w);
+        expect(_shown(w, 'x'), "-1' 2 3/64\"");
+        w.plan.select(['o']);
+        await w.settle();
+        for (final (field, text) in [('width', "2' 7 1/32\""), ('offset', "0' 5/64\"")]) {
+          await _type(w, field, text);
+          await _enter(w);
+          expect(_shown(w, field), text, reason: field);
+        }
+      });
+
+      testWidgets('that is left or entered without an edit changes nothing', (t) async {
+        // No whole number of 1/64 in.
+        final data = planOf(
+          walls: [wall('a', 0.1, 0.2, 3.3, 1.7)],
+          openings: [window('o', 'a', 1.0001, 0.7777)],
+          symbols: [symbol('s', 'bed', 'furniture', 1.0123, 2.0456)],
+          more: display,
+        );
+        final w = await _open(t, data: data);
+        for (final (id, fields) in [
+          ('a', ['length', 'angle', 'x', 'y']),
+          ('o', ['width', 'offset']),
+          ('s', ['x', 'y', 'width', 'height', 'angle']),
+        ]) {
+          w.plan.select([id]);
+          await w.settle();
+          for (final field in fields) {
+            final shown = _shown(w, field);
+            await t.ensureVisible(find.byKey(planFieldKey(field)));
+            await t.tap(find.byKey(planFieldKey(field)));
+            await w.settle();
+            await _enter(w);
+            // Typed and put back, and left.
+            await _type(w, field, '$shown ');
+            await _type(w, field, shown);
+            await t.sendKeyEvent(LogicalKeyboardKey.tab);
+            await w.settle();
+            expect(w.plan.text, isNull);
+            expect((encoded(w.saved), w.c.canUndo), (encoded(data), false), reason: '$id $field');
+          }
+        }
+      });
+    });
+
     testWidgets('that moves or turns shows its unit until one is typed', (t) async {
       for (final (more, unit) in [
         (const <String, Object?>{}, null),
@@ -816,7 +881,12 @@ void main() {
       expect(find.text('Use 1 unit = 1 m'), findsOneWidget);
       await t.tap(find.text('Imperial'));
       await w.settle();
-      expect(w.saved.units, PlanUnits.imperial);
+      expect((w.saved.units, w.saved.labels.feetInches), (PlanUnits.imperial, true));
+      w.c.undo();
+      await w.settle();
+      expect((w.saved.units, w.saved.labels.feetInches), (PlanUnits.metric, false), reason: 'one step');
+      await t.tap(find.text('Imperial'));
+      await w.settle();
       await t.tap(find.text('2'));
       await t.pumpAndSettle();
       await t.tap(find.text('3'));

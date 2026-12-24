@@ -548,8 +548,13 @@ final class PlanCommands {
     return _finish(_withKey('layers', changedJson(layers, {layer.name: next.isEmpty ? null : next})));
   });
 
-  PlanOutcome setUnits(PlanUnits units) =>
-      _edit(addsNothing: true, () => _finish(data.change(keys: {'units': units.name})));
+  /// Imperial comes with feet and inches; decimal feet is set after it.
+  PlanOutcome setUnits(PlanUnits units) => _edit(addsNothing: true, () {
+    final after = data.change(keys: {'units': units.name});
+    if (units != PlanUnits.imperial || data.units == units) return _finish(after);
+    final display = data.json['display'] as Map<String, Object?>? ?? const {};
+    return _finish(after.change(keys: {'display': freezeJson(changedJson(display, {'feetInches': true}))}));
+  });
 
   /// Null leaves one as it is.
   PlanOutcome setDisplay({int? decimals, bool? feetInches}) => _edit(addsNothing: true, () {

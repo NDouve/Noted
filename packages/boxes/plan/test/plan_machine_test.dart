@@ -1016,12 +1016,13 @@ void main() {
     test('units, labels and the scale', () {
       final rig = PlanRig(furnished);
       expect(rig.plan.setUnits(PlanUnits.imperial), isTrue);
-      expect(rig.saved.units, PlanUnits.imperial);
+      expect((rig.saved.units, rig.saved.labels.feetInches), (PlanUnits.imperial, true));
       expect(rig.plan.setUnits(PlanUnits.imperial), isFalse, reason: 'nothing changes');
       expect(rig.plan.setDisplay(decimals: 1), isTrue);
       expect(rig.saved.labels.decimals, 1);
-      expect(rig.plan.setDisplay(feetInches: true), isTrue);
-      expect((rig.saved.labels.decimals, rig.saved.labels.feetInches), (1, true));
+      expect(rig.plan.setDisplay(feetInches: false), isTrue);
+      expect((rig.saved.labels.decimals, rig.saved.labels.feetInches), (1, false));
+      expect(rig.plan.setUnits(PlanUnits.imperial), isFalse, reason: 'decimal feet stays a choice');
       expect(rig.plan.setDisplay(decimals: 9), isFalse);
       expect(rig.plan.notice!.text, 'Labels have 0 to 4 decimals.');
       expect(rig.saved.scaled, isFalse);
