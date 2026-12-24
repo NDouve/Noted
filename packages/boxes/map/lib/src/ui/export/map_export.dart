@@ -2,9 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-/// A map's export: the picture the host makes of it, and what is said with the
-/// file.
+/// A map's export: the picture the host makes of it, the KML of its layers, and
+/// what is said with the file.
 library;
+
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -14,8 +16,19 @@ import '../map_module.dart';
 import '../map_words.dart';
 import 'map_export_hold.dart';
 
-/// The formats of [data].
-List<ExportFormat> mapExportFormats(MapData data) => const [ExportFormat.png];
+/// Writes a KML file away from the screen.
+typedef MapKmlRunner = Future<KmlWritten> Function(KmlWritten Function() work);
+
+Future<KmlWritten> writeKmlOffUi(KmlWritten Function() work) =>
+    Isolate.run(work);
+
+/// The formats of [data]: KML only where there is something to write.
+List<ExportFormat> mapExportFormats(MapData data) => [
+  ExportFormat.png,
+  if (data.shownPins.isNotEmpty ||
+      data.shownLayers.any((layer) => layer.isVisible))
+    ExportFormat.kml,
+];
 
 /// The file of [format] from the saved [data]; null when nothing can be made,
 /// or the box went away meanwhile.
@@ -29,6 +42,7 @@ Future<ExportedFile?> exportMap(
   final hold = await module.exports.hold(module, data, context.attachments);
   if (hold == null) return null;
   try {
+    if (format == ExportFormat.kml) return await _kml(module, hold);
     final Uint8List? png = await context.renderView();
     if (png == null) return null;
     return ExportedFile('', png, notice: mapPictureNotice(hold));
@@ -36,6 +50,74 @@ Future<ExportedFile?> exportMap(
     module.exports.release(hold);
   }
 }
+
+Future<ExportedFile?> _kml(MapModule module, MapExportHold hold) async {
+  final data = hold.data;
+  if (hold.scene.isEmpty && data.shownPins.isEmpty) {
+    throw const ExportRefused(
+      'None of the map\'s layers could be read. Nothing was exported.',
+    );
+  }
+  final most = module.budget.limits.kmlBytes;
+  final written = await module.kmlRunner(
+    _job(
+      mapShown(data.title),
+      [
+        for (final drawn in hold.scene)
+          if (data[drawn.id] case final MapLayer layer)
+            (
+              name: mapLayerName(layer),
+              id: layer.id,
+              format: layer.format,
+              color: layer.color,
+              width: layer.width,
+              label: layer.label,
+              features: drawn.prepared.features,
+            ),
+      ],
+      [
+        for (final pin in data.shownPins)
+          (
+            name: mapPinName(pin),
+            longitude: pin.longitude,
+            latitude: pin.latitude,
+          ),
+      ],
+      most,
+    ),
+  );
+  if (hold.isStopped) return null;
+  switch (written) {
+    case KmlTooLarge():
+      throw ExportRefused(
+        'This map is too large for a KML file: over ${most ~/ (1024 * 1024)} MB. '
+        'Hide some layers and export again. Nothing was exported.',
+      );
+    case KmlDone(:final bytes, :final areasWithoutHoles):
+      return ExportedFile(
+        '',
+        bytes,
+        notice: mapNotice([
+          if (data.shownPins.any((pin) => pin.href != null))
+            'page links of pins left out',
+          ...mapLeftOut(data, hold.unread),
+          if (areasWithoutHoles > 0)
+            'the holes of ${mapCount(areasWithoutHoles, 'area', 'areas')} couldn\'t be worked out',
+        ]),
+      );
+  }
+}
+
+// Made here, so that what goes to the other thread holds nothing but what it is
+// given.
+KmlWritten Function() _job(
+  String title,
+  List<KmlLayer> layers,
+  List<KmlPin> pins,
+  int maxBytes,
+) =>
+    () =>
+        writeKml(title: title, layers: layers, pins: pins, maxBytes: maxBytes);
 
 /// How many names a notice lists.
 const int _mostNames = 3;

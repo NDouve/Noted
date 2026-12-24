@@ -42,6 +42,33 @@ const int _fillAlpha = 0x40000000;
 /// painted.
 typedef MapStyle = ({int line, double width, int fill});
 
+/// The style of feature [f] of the layer [id]: the layer's [color] and [width]
+/// where it has them, else the file's, else [mapDefaultColor] and the default
+/// width. A color of the layer's leaves off what the file's style turns off,
+/// unless that is all of it.
+MapStyle mapFeatureStyle(MapFeatures features, int f, {required String id, int? color, double? width}) {
+  final index = features.styleOf?[f] ?? -1;
+  final own = index < 0 || index >= features.styles.length ? null : features.styles[index];
+  final chosen = color;
+  int line, fill;
+  if (chosen != null) {
+    final rgb = chosen & 0xFFFFFF;
+    line = own?.line != null && own!.line! >> 24 == 0 ? 0 : 0xFF000000 | rgb;
+    fill = own?.fill != null && own!.fill! >> 24 == 0 ? 0 : _fillAlpha | rgb;
+    if (line == 0 && fill == 0) {
+      line = 0xFF000000 | rgb;
+      fill = _fillAlpha | rgb;
+    }
+  } else {
+    final base = mapDefaultColor(id);
+    line = own?.line ?? base;
+    fill = own?.fill ?? (_fillAlpha | ((line >> 24 == 0 ? base : line) & 0xFFFFFF));
+  }
+  var wide = width ?? own?.width ?? mapDefaultWidth;
+  if (!wide.isFinite) wide = mapDefaultWidth;
+  return (line: line, width: wide.clamp(MapDataLimits.minWidth, MapDataLimits.maxWidth).toDouble(), fill: fill);
+}
+
 /// One visible layer as it is drawn. The list of them is in the data's order,
 /// the first at the bottom.
 final class MapSceneLayer {
@@ -68,33 +95,8 @@ final class MapSceneLayer {
   /// The field its labels show, or -1.
   final int labelField;
 
-  /// The style of feature [f]: the layer's color and width where it has them,
-  /// else the file's, else [mapDefaultColor] and the default width. A color of the
-  /// layer's leaves off what the file's style turns off, unless that is all of
-  /// it.
-  MapStyle styleOf(int f) {
-    final features = prepared.features;
-    final index = features.styleOf?[f] ?? -1;
-    final own = index < 0 || index >= features.styles.length ? null : features.styles[index];
-    final chosen = color;
-    int line, fill;
-    if (chosen != null) {
-      final rgb = chosen & 0xFFFFFF;
-      line = own?.line != null && own!.line! >> 24 == 0 ? 0 : 0xFF000000 | rgb;
-      fill = own?.fill != null && own!.fill! >> 24 == 0 ? 0 : _fillAlpha | rgb;
-      if (line == 0 && fill == 0) {
-        line = 0xFF000000 | rgb;
-        fill = _fillAlpha | rgb;
-      }
-    } else {
-      final base = mapDefaultColor(id);
-      line = own?.line ?? base;
-      fill = own?.fill ?? (_fillAlpha | ((line >> 24 == 0 ? base : line) & 0xFFFFFF));
-    }
-    var wide = width ?? own?.width ?? mapDefaultWidth;
-    if (!wide.isFinite) wide = mapDefaultWidth;
-    return (line: line, width: wide.clamp(MapDataLimits.minWidth, MapDataLimits.maxWidth).toDouble(), fill: fill);
-  }
+  /// [mapFeatureStyle] of feature [f].
+  MapStyle styleOf(int f) => mapFeatureStyle(prepared.features, f, id: id, color: color, width: width);
 
   /// The color of a feature drawn as a dot.
   static int dotColor(MapStyle style, MapFeatureKind kind) {

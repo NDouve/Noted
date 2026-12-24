@@ -7,6 +7,7 @@ library;
 
 export 'src/model/dbf_reader.dart' show DbfHead;
 export 'src/model/kml_reader.dart';
+export 'src/model/kml_writer.dart';
 export 'src/model/map_budget.dart';
 export 'src/model/map_camera.dart';
 export 'src/model/map_codec.dart';

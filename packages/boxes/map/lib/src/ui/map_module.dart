@@ -47,6 +47,7 @@ final class MapModule extends BoxModule<MapData> {
     @visibleForTesting this.importRunner = runOffUi,
     @visibleForTesting this.imageryStore,
     @visibleForTesting this.imageryProblem = imageryUnavailable,
+    @visibleForTesting this.kmlRunner = writeKmlOffUi,
   }) : budget = MapBudget(limits ?? mapLimitsFor(defaultTargetPlatform));
 
   /// Which maps this device may fetch imagery for. Without it there is none.
@@ -73,6 +74,7 @@ final class MapModule extends BoxModule<MapData> {
   final MapImportRunner importRunner;
   final ImageryStore? imageryStore;
   final ImageryUnavailable? imageryProblem;
+  final MapKmlRunner kmlRunner;
 
   /// The map that is edited in Focus view.
   final MapInFocus active = MapInFocus();

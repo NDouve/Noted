@@ -19,10 +19,14 @@ import '../map_module.dart';
 
 /// What one export holds until [MapExports.release].
 final class MapExportHold {
-  MapExportHold._(this.data, this._loader, this.scene, this.unread);
+  MapExportHold._(this.data, this._loader, this._isStopped, this.scene, this.unread);
 
   final MapData data;
   final MapLayerLoader _loader;
+  final bool Function() _isStopped;
+
+  /// Whether the box went from the screen: nobody waits for the file.
+  bool get isStopped => _isStopped();
 
   /// The visible layers that were read, in the order they are drawn.
   final List<MapSceneLayer> scene;
@@ -115,6 +119,7 @@ final class MapExports {
     final hold = MapExportHold._(
       data,
       loader,
+      isStopped,
       [
         for (final (place, layer) in data.shownLayers.indexed)
           if (layer.isVisible && ready[layer.id] != null)
