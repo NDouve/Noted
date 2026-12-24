@@ -18,7 +18,7 @@ final class ExportFormat {
   const ExportFormat(this.id, this.label, this.extension);
 
   /// One of [text], [markdown], [html], [png], [svg], [csv], [json],
-  /// [xlsx], [original] (the ids a module may list), or [jpeg] and [pdf] (made by the host from a module's
+  /// [xlsx], [kml], [original] (the ids a module may list), or [jpeg] and [pdf] (made by the host from a module's
   /// PNG; never passed to a module, and dropped from a module's list).
   final String id;
 
@@ -45,6 +45,9 @@ final class ExportFormat {
 
   /// Box API 0.28.
   static const ExportFormat xlsx = ExportFormat('xlsx', 'Excel workbook (.xlsx)', 'xlsx');
+
+  /// Box API 0.29.
+  static const ExportFormat kml = ExportFormat('kml', 'Google Earth (.kml)', 'kml');
 
   /// Host-derived from the PNG (see the class comment).
   static const ExportFormat jpeg = ExportFormat('jpeg', 'Image (.jpg)', 'jpg');
