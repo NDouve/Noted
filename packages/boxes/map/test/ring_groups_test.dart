@@ -209,6 +209,54 @@ void _agrees(List<_Ring> rings, {String? reason}) {
   }
 }
 
+/// Corners in hundredths of a degree from the corner of the chart.
+(double, double) _hundredth((num, num) corner) => (_lon + corner.$1 / 100, _lat + corner.$2 / 100);
+
+/// Whether a closed ring of whole-numbered corners crosses itself, told by brute
+/// force: every edge cut where any other meets it, and the turns of the ring
+/// round a place just beside each piece counted. Crossed, when they are twice
+/// round somewhere, or one way somewhere and the other elsewhere.
+bool _isCrossedByTurns(List<(int, int)> ring) {
+  int turns(double x, double y) {
+    var turns = 0;
+    for (var i = 0; i + 1 < ring.length; i++) {
+      final (ax, ay) = ring[i];
+      final (bx, by) = ring[i + 1];
+      if ((ay > y) != (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay)) turns += by > ay ? 1 : -1;
+    }
+    return turns;
+  }
+
+  final found = <int>{};
+  for (var i = 0; i + 1 < ring.length; i++) {
+    final (ax, ay) = ring[i];
+    final dx = ring[i + 1].$1 - ax, dy = ring[i + 1].$2 - ay;
+    if (dx == 0 && dy == 0) continue;
+    final cuts = <double>[0, 1];
+    for (var j = 0; j + 1 < ring.length; j++) {
+      final (cx, cy) = ring[j];
+      final ex = ring[j + 1].$1 - cx, ey = ring[j + 1].$2 - cy;
+      final turn = dx * ey - dy * ex;
+      if (turn != 0) {
+        final t = ((cx - ax) * ey - (cy - ay) * ex) / turn;
+        final u = ((cx - ax) * dy - (cy - ay) * dx) / turn;
+        if (u >= 0 && u <= 1) cuts.add(t);
+      } else if ((cx - ax) * dy == (cy - ay) * dx) {
+        cuts.add(((cx - ax) * dx + (cy - ay) * dy) / (dx * dx + dy * dy));
+      }
+    }
+    final within = cuts.where((t) => t >= 0 && t <= 1).toList()..sort();
+    for (var k = 0; k + 1 < within.length; k++) {
+      if (within[k + 1] - within[k] < 1e-9) continue;
+      final t = (within[k] + within[k + 1]) / 2;
+      for (final side in const [-1e-6, 1e-6]) {
+        found.add(turns(ax + t * dx - side * dy, ay + t * dy + side * dx));
+      }
+    }
+  }
+  return found.any((turns) => turns.abs() > 1) || (found.contains(1) && found.contains(-1));
+}
+
 /// Rectangles none of which has ground in common with another, but for lying
 /// wholly inside it: holes, islands in them, and parcels side by side.
 List<_Box> _apartOrWithin(math.Random random) {
@@ -421,6 +469,161 @@ void main() {
       }
       expect(holes, greaterThan(100));
       expect(islands, greaterThan(0));
+    });
+  });
+
+  group('a ring that crosses itself', () {
+    // Lobes to the left and the right of where it crosses.
+    _Ring bowtie(num leftTop) => [(0, 0), (10, 10), (10, 0), (0, leftTop), (0, 0)].map(_hundredth).toList();
+    // In one lobe.
+    final square = _rect(1, 4, 2, 6);
+
+    bool? crosses(_Ring ring) {
+      final (coordinates, partStarts) = _laid([ring]);
+      return ringCrossesItself(coordinates, partStarts, 0, MapReadMeter());
+    }
+
+    test('has no area, with or without rings in it', () {
+      for (final rings in [
+        [bowtie(10)],
+        [bowtie(9)],
+        [bowtie(10), square],
+        [bowtie(9), square],
+      ]) {
+        final measured = _measure(rings);
+        expect((measured.area, measured.gap), (null, AreaGap.selfCrossing), reason: '$rings');
+        expect(measured.perimeter, isNotNull);
+      }
+      final words = mapMeasures(MapPreparedLayer(_area([bowtie(10)])), 0, MapUnits.metric);
+      expect(words.first, 'Its outline crosses itself, so the area isn\'t given.');
+    });
+
+    test('is drawn and clicked alike, a ring in it being a hole', () {
+      for (final top in [10, 9]) {
+        final features = _area([bowtie(top), square]), clicked = _clicked(features);
+        final (x, y) = _hundredth((1.5, 5));
+        expect(clicked(x, y), isFalse, reason: '$top');
+        final (lx, ly) = _hundredth((0.5, 3));
+        expect(clicked(lx, ly), isTrue, reason: '$top');
+        // By even and odd, together: as the drawing is.
+        expect(MapPreparedLayer(features).ringGroup, [-1, -1]);
+        // And the file has the hole too.
+        expect(_polygonsOf(_write(features).bytes).map((polygon) => polygon.$2.length), [1]);
+      }
+    });
+
+    test('keeps its area where it only touches itself or runs back along an edge', () {
+      for (final corners in <List<(num, num)>>[
+        // A hole cut into the outline by a slit.
+        [(0, 0), (10, 0), (10, 10), (5, 10), (5, 7), (7, 3), (3, 3), (5, 7), (5, 10), (0, 10), (0, 0)],
+        // Pinched to a point between two vertices of its own.
+        [(0, 0), (10, 0), (10, 10), (5, 0), (0, 10), (0, 0)],
+        // Two squares at a corner, the same way round.
+        [(0, 0), (5, 0), (5, 5), (10, 5), (10, 10), (5, 10), (5, 5), (0, 5), (0, 0)],
+        // Out along a line and back.
+        [(0, 0), (10, 0), (10, 10), (0, 10), (0, 0), (-4, 0), (0, 0)],
+      ]) {
+        final ring = corners.map(_hundredth).toList();
+        expect(crosses(ring), isFalse, reason: '$corners');
+        expect(_measure([ring]).area, greaterThan(0), reason: '$corners');
+      }
+      // The same two squares, one the other way round: what they cover cancels.
+      final eight = [(0, 0), (5, 0), (5, 5), (5, 10), (10, 10), (10, 5), (5, 5), (0, 5), (0, 0)];
+      expect(crosses(eight.map(_hundredth).toList()), isTrue);
+    });
+
+    test('is told from one that doesn\'t as counting the turns round every part tells it', () {
+      var crossing = 0, plain = 0, met = 0;
+      for (var seed = 0; seed < 4000; seed++) {
+        final random = math.Random(seed);
+        var corners = [
+          for (var i = 3 + random.nextInt(6); i > 0; i--) (random.nextInt(7), random.nextInt(7)),
+        ];
+        // Every other one around a middle, so that many cross nothing.
+        if (seed.isEven) {
+          corners.sort((a, b) => math.atan2(a.$2 - 3.1, a.$1 - 3.2).compareTo(math.atan2(b.$2 - 3.1, b.$1 - 3.2)));
+        }
+        corners = [...corners, corners.first];
+        final expected = _isCrossedByTurns(corners);
+        final ring = corners.map(_hundredth).toList();
+        expect(crosses(ring), expected, reason: 'seed $seed $corners');
+        // The same with each place a little off, within the tolerance.
+        final off = [
+          for (final (x, y) in ring.sublist(1)) (x + (random.nextDouble() - 0.5) * 6e-10, y + random.nextDouble() * 3e-10),
+        ];
+        expect(crosses([...off, off.first]), expected, reason: 'seed $seed, off');
+        expected ? crossing++ : plain++;
+        if (!expected && corners.toSet().length < corners.length - 1) met++;
+      }
+      expect(crossing, greaterThan(1000));
+      expect(plain, greaterThan(1000));
+      expect(met, greaterThan(50));
+    });
+
+    test('of a million vertices is told in a few steps for each', () {
+      _Ring circle(int vertices) => [
+        for (var i = 0; i <= vertices; i++)
+          (
+            _lon + math.cos(2 * math.pi * (i % vertices) / vertices),
+            _lat + math.sin(2 * math.pi * (i % vertices) / vertices),
+          ),
+      ];
+      final (coordinates, partStarts) = _laid([circle(1000000)]);
+      final meter = MapReadMeter();
+      expect(ringCrossesItself(coordinates, partStarts, 0, meter), isFalse);
+      expect(meter.steps, lessThan(5000000));
+    });
+  });
+
+  group('the step limit', () {
+    // A comb, and a hole that zigzags over its teeth: every edge of the hole
+    // passes every edge of the comb.
+    List<_Ring> combs(int n) => [
+      [for (var i = 0; i <= n; i++) (i / n, i.isEven ? 0.0 : -1.0), (1.0, 0.01), (0.0, 0.01), (0.0, 0.0)],
+      [
+        for (var i = 1; i < n; i++) (i / n, i.isEven ? 0.002 : 0.003),
+        (1 - 1 / n, 0.008),
+        (1 / n, 0.008),
+        (1 / n, 0.003),
+      ],
+    ];
+
+    test('stops the work between two rings, however long they are', () {
+      final meter = MapReadMeter();
+      expect(_sorted(combs(16000), most: 1000000, meter: meter), isNull);
+      expect(meter.steps, lessThan(1100000));
+    });
+
+    test('of one area leaves the rest of its layer sorted', () {
+      final rings = [...combs(16000), _rect(0, 0, 12, 12), _rect(2, 2, 10, 10)];
+      final (coordinates, partStarts) = _laid(rings);
+      final layer = MapPreparedLayer(
+        MapFeatures(
+          kinds: Uint8List.fromList([MapFeatureKind.polygon.index, MapFeatureKind.polygon.index]),
+          featureParts: Int32List.fromList([0, 2, 4]),
+          partStarts: partStarts,
+          coordinates: coordinates,
+          fields: const [],
+          values: _NoValues(),
+        ),
+      );
+      expect(layer.ringGroup, [-1, -1, 2, 2]);
+    });
+
+    test('is said in the panel', () {
+      final rings = [
+        for (var ring = 1; ring <= maxAreaRings; ring++)
+          [
+            for (var i = 0; i <= 100; i++)
+              (
+                _lon + ring * 1e-4 * math.cos(2 * math.pi * (i % 100) / 100),
+                _lat + ring * 1e-4 * math.sin(2 * math.pi * (i % 100) / 100),
+              ),
+          ],
+      ];
+      final words = mapMeasureJob(_area(rings), 0, MapUnits.metric)();
+      expect(words.first, 'Its shape is too complex, so the area isn\'t given.');
+      expect(words.last, startsWith('Perimeter: '));
     });
   });
 

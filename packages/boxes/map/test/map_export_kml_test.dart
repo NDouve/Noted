@@ -156,6 +156,24 @@ void main() {
     },
   );
 
+  testWidgets('features too complex to sort are named, as their holes are filled', (t) async {
+    for (final (count, words) in [
+      (1, '1 feature was too complex to sort, and its holes are filled.'),
+      (3, '3 features were too complex to sort, and their holes are filled.'),
+    ]) {
+      final data = MapData.read({
+        'pins': [
+          {'id': 'p1', 'lon': seaLon, 'lat': seaLat},
+        ],
+      });
+      final module = _module(
+        runner: (work) async => KmlDone((work() as KmlDone).bytes, areasWithoutHoles: count),
+      );
+      final file = (await _kml(t, module, data, MapFolder()))! as ExportedFile;
+      expect(file.notice, words);
+    }
+  });
+
   testWidgets('a map of pins alone writes them', (t) async {
     final data = MapData.read({
       'pins': [

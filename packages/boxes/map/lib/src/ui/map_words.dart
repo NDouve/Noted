@@ -111,8 +111,9 @@ List<String> _sizeWords(
           'Area: ${units.area(area)}'
         else
           switch (gap) {
+            AreaGap.selfCrossing => 'Its outline crosses itself, so the area isn\'t given.',
             AreaGap.overlapping => 'Its areas overlap, so the area isn\'t given.',
-            AreaGap.tooComplex => 'Too complex to sort its rings, so the area isn\'t given.',
+            AreaGap.tooComplex => 'Its shape is too complex, so the area isn\'t given.',
             null => 'Area isn\'t available for this shape.',
           },
         perimeter == null ? 'Perimeter isn\'t available for this shape.' : 'Perimeter: ${units.length(perimeter)}',

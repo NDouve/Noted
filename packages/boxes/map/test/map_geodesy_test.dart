@@ -66,8 +66,8 @@ void main() {
             rectangle(column * 0.001, row * 0.001, (column + 1) * 0.001, (row + 1) * 0.001),
       ], meter);
       expect(groups, List.generate(200000, (i) => i));
-      // Each looks at its neighbors and no further.
-      expect(meter.steps, lessThan(200000 * 20));
+      // Each looks at itself and its neighbors, and no further.
+      expect(meter.steps, lessThan(200000 * 25));
     });
 
     test('holes on both sides of the 180 degree meridian are their outline\'s', () {

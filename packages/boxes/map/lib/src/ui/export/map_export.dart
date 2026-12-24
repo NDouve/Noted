@@ -102,7 +102,8 @@ Future<ExportedFile?> _kml(MapModule module, MapExportHold hold) async {
             'page links of pins left out',
           ...mapLeftOut(data, hold.unread),
           if (areasWithoutHoles > 0)
-            'the holes of ${mapCount(areasWithoutHoles, 'area', 'areas')} couldn\'t be worked out',
+            '${mapCount(areasWithoutHoles, 'feature was', 'features were')} too complex to sort, '
+                'and ${areasWithoutHoles == 1 ? 'its' : 'their'} holes are filled',
         ]),
       );
   }

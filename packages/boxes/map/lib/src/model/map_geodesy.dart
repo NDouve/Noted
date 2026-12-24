@@ -42,9 +42,9 @@ double? measureLine(Float64List coordinates, Int32List partStarts, int firstPart
   return length;
 }
 
-/// Why a shape that could be measured has no area: outlines of it overlap, or
-/// its rings take too long to sort.
-enum AreaGap { overlapping, tooComplex }
+/// Why a shape that could be measured has no area: a ring of it crosses itself,
+/// outlines of it overlap, or telling takes too long.
+enum AreaGap { selfCrossing, overlapping, tooComplex }
 
 /// The area in square meters and the length of all rings of the polygon with
 /// the rings `firstPart` to `endPart`. Each is null when there is none, and
@@ -294,12 +294,20 @@ typedef _Ring = ({int part, double area});
   List<_Ring> rings,
   int most,
 ) {
+  // Even one that adds up to nothing: the lobes of a bowtie take each other away.
+  final groups = Int32List(partStarts.length - 1);
+  if (endPart - firstPart == 1) {
+    final crosses = ringCrossesItself(coordinates, partStarts, firstPart, MapReadMeter(), most: most);
+    if (crosses == null) return (area: null, gap: AreaGap.tooComplex);
+    if (crosses) return (area: null, gap: AreaGap.selfCrossing);
+  } else {
+    final sorting = ringGroups(coordinates, partStarts, firstPart, endPart, groups, MapReadMeter(), most: most);
+    if (sorting == null) return (area: null, gap: AreaGap.tooComplex);
+    if (sorting.isCrossing) return (area: null, gap: AreaGap.selfCrossing);
+    if (sorting.isOverlapping) return (area: null, gap: AreaGap.overlapping);
+  }
   if (rings.isEmpty) return (area: 0, gap: null);
   if (rings.length == 1) return (area: rings.single.area, gap: null);
-  final groups = Int32List(partStarts.length - 1);
-  final sorting = ringGroups(coordinates, partStarts, firstPart, endPart, groups, MapReadMeter(), most: most);
-  if (sorting == null) return (area: null, gap: AreaGap.tooComplex);
-  if (sorting.isOverlapping) return (area: null, gap: AreaGap.overlapping);
 
   var area = 0.0;
   for (final ring in rings..sort((r, s) => s.area.compareTo(r.area))) {

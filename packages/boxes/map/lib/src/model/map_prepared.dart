@@ -166,7 +166,8 @@ final class MapPreparedLayer {
 
   /// For each ring of an area with several, the part of the outline it is filled
   /// with: see [ringGroups]. -1 for the rings of an area where that isn't worked
-  /// out, which are filled together by even and odd. Null without such an area.
+  /// out, or where a ring crosses itself: they are filled together by even and
+  /// odd. Null without an area of several.
   final Int32List? ringGroup;
 
   /// The areas whose outlines overlap. They are filled by winding, outlines one
@@ -247,7 +248,9 @@ int _partOf(MapFeatures features, int v) {
     if (features.kindOf(f) != MapFeatureKind.polygon || end - first < 2) continue;
     final all = groups ??= Int32List(parts);
     final sorting = ringGroups(features.coordinates, features.partStarts, first, end, all, meter);
-    if (sorting == null) {
+    // A ring that crosses itself has no inside to sort by: by even and odd, the
+    // map draws and clicks the same.
+    if (sorting == null || sorting.isCrossing) {
       all.fillRange(first, end, -1);
       continue;
     }

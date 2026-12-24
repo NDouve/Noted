@@ -21,19 +21,25 @@ import 'map_limits.dart' show MapReadMeter;
 /// ground: neighbors whose shared edge differs in the ninth decimal only touch.
 const double ringTolerance = 2e-9;
 
-/// Rings and edges looked at, after which the rings aren't sorted.
+/// Rings and edges looked at, after which no more areas of those that share a
+/// meter are sorted.
 const int ringSortSteps = 200000000;
 
-/// What sorting an area's rings found; [isOverlapping] when outlines of it, or
-/// rings that would have been holes, have ground in common.
-typedef RingSorting = ({bool isOverlapping});
+/// The steps one area of so many vertices may take of them, so that one made to
+/// be costly leaves the rest sorted.
+int ringStepsFor(int vertices) => 2000000 + 200 * vertices;
+
+/// What sorting an area's rings found: [isOverlapping] when outlines of it, or
+/// rings that would have been holes, have ground in common; [isCrossing] when a
+/// ring of it crosses itself.
+typedef RingSorting = ({bool isOverlapping, bool isCrossing});
 
 /// Sorts the rings `firstPart` to `endPart`: each one's entry in [groups] becomes
 /// the part of the outline it is filled with, its own for an outline.
 ///
-/// Null, with [groups] untouched, when it takes more than [most] steps, which
-/// [meter] counts over as many calls as share it. A ring with a vertex that is no
-/// number is its own outline.
+/// Null, with [groups] untouched, when the area takes more than [ringStepsFor]
+/// its vertices, or [meter], which counts over as many calls as share it, passes
+/// [most]. A ring with a vertex that is no number is its own outline.
 RingSorting? ringGroups(
   Float64List coordinates,
   Int32List partStarts,
@@ -48,6 +54,17 @@ RingSorting? ringGroups(
   if (endPart - firstPart > 1) {
     for (var part = firstPart; part < endPart; part++) {
       if (_Ring.of(coordinates, partStarts[part], partStarts[part + 1], part) case final ring?) rings.add(ring);
+    }
+  }
+  final limit = _limit(partStarts, firstPart, endPart, meter, most);
+  var isCrossing = false;
+  for (final ring in rings) {
+    final crosses = ring.crossesItself(meter, limit);
+    if (crosses == null) return null;
+    if (crosses) {
+      isCrossing = true;
+      // Its lobes take from one another, so what is in it may look larger.
+      ring.area = (ring.east - ring.west) * (ring.north - ring.south);
     }
   }
   // Largest first: a ring is only in one before it.
@@ -66,9 +83,9 @@ RingSorting? ringGroups(
     var roundAt = -1;
     over.clear();
     grid.near(i, meter, (j, shift) {
-      if (meter.steps > most) return;
+      if (meter.steps > limit) return;
       final other = rings[j];
-      final at = ring.against(other, shift, meter);
+      final at = ring.against(other, shift, meter, limit);
       if (at.isInside && !at.isOutside) {
         // The smallest ring round it is the last of them.
         if (j > roundAt) {
@@ -81,7 +98,7 @@ RingSorting? ringGroups(
         over.add(other);
       }
     });
-    if (meter.steps > most) return null;
+    if (meter.steps > limit) return null;
     // In a hole it is an outline again.
     final outline = round;
     if (outline != null && outline.holeOf == null && !over.any((other) => other.holeOf == outline)) {
@@ -96,8 +113,25 @@ RingSorting? ringGroups(
   for (final ring in rings) {
     if (ring.holeOf case final outline?) groups[ring.part] = outline.part;
   }
-  return (isOverlapping: isOverlapping);
+  return (isOverlapping: isOverlapping, isCrossing: isCrossing);
 }
+
+/// Whether the ring `part` passes from one side of itself to the other, which
+/// leaves it no area. Touching itself at a point, or running back along an edge,
+/// isn't that. Null when it takes too long to tell.
+bool? ringCrossesItself(
+  Float64List coordinates,
+  Int32List partStarts,
+  int part,
+  MapReadMeter meter, {
+  int most = ringSortSteps,
+}) {
+  final ring = _Ring.of(coordinates, partStarts[part], partStarts[part + 1], part);
+  return ring == null ? false : ring.crossesItself(meter, _limit(partStarts, part, part + 1, meter, most));
+}
+
+int _limit(Int32List partStarts, int firstPart, int endPart, MapReadMeter meter, int most) =>
+    math.min(most, meter.steps + ringStepsFor(partStarts[endPart] - partStarts[firstPart]));
 
 /// Where the edge of one ring runs, seen from another.
 typedef _Against = ({bool isInside, bool isOutside});
@@ -106,7 +140,7 @@ enum _Place { inside, outside, edge }
 
 /// A ring laid flat, its longitudes running on past 180 where an edge does.
 final class _Ring {
-  _Ring._(this.xy, this.part, {required this.isRound}) : count = xy.length ~/ 2 {
+  _Ring._(this.xy, this.part, {required this.isRound, required this.isClosedByPole}) : count = xy.length ~/ 2 {
     var sum = 0.0;
     for (var v = 0; v < count; v++) {
       final next = _after(v);
@@ -163,7 +197,8 @@ final class _Ring {
     }
     // A ring round the earth holds the pole it has a vertex at, else the nearer
     // one: it is closed along that pole.
-    if (turned.abs() > 180) {
+    final isClosedByPole = turned.abs() > 180;
+    if (isClosedByPole) {
       final y = 90.0 * (pole != 0 ? pole : (latitudes < 0 ? -1 : 1));
       final first = xy[0], latitude = xy[1];
       add(first + turned, latitude);
@@ -183,8 +218,11 @@ final class _Ring {
         xy[i] += back;
       }
     }
-    return _Ring._(Float64List.sublistView(xy, 0, used), part, isRound: isRound);
+    return _Ring._(Float64List.sublistView(xy, 0, used), part, isRound: isRound, isClosedByPole: isClosedByPole);
   }
+
+  /// Whether it was closed with three places of its own, along a pole.
+  final bool isClosedByPole;
 
   final Float64List xy;
   final int count, part;
@@ -192,7 +230,8 @@ final class _Ring {
   /// Round the earth: the same place 360 degrees on is in it too.
   final bool isRound;
   double west = double.infinity, south = double.infinity, east = -double.infinity, north = -double.infinity;
-  late final double area;
+  /// What rings are ordered by.
+  late double area;
 
   /// The outline this is a hole of, or null.
   _Ring? holeOf;
@@ -251,11 +290,11 @@ final class _Ring {
   /// Whether this ring's edge has parts in [other], and parts outside it. Each
   /// edge is cut where it meets [other], and the middle of each piece placed.
   /// [shift] degrees east brings this ring to where [other] is.
-  _Against against(_Ring other, double shift, MapReadMeter meter) {
+  _Against against(_Ring other, double shift, MapReadMeter meter, int limit) {
     var isInside = false, isOutside = false;
     final strips = other._strips;
     final cuts = <double>[];
-    for (var v = 0; v < count && !(isInside && isOutside); v++) {
+    for (var v = 0; v < count && !(isInside && isOutside) && meter.steps <= limit; v++) {
       meter.steps++;
       final next = _after(v);
       final ax = xy[2 * v] + shift, ay = xy[2 * v + 1], bx = xy[2 * next] + shift, by = xy[2 * next + 1];
@@ -290,7 +329,8 @@ final class _Ring {
         }
       }
       cuts.sort();
-      for (var i = 0; i + 1 < cuts.length; i++) {
+      // An edge can be cut thousands of times, and each piece is placed.
+      for (var i = 0; i + 1 < cuts.length && meter.steps <= limit; i++) {
         final piece = cuts[i + 1] - cuts[i];
         // Too short to be anywhere but where its ends are.
         if (piece * piece * length <= 4 * ringTolerance * ringTolerance) continue;
@@ -307,6 +347,154 @@ final class _Ring {
     }
     return (isInside: isInside, isOutside: isOutside);
   }
+
+  /// See [ringCrossesItself]. Where edges meet, it is crossed when the ring goes
+  /// round some ground twice, or round some one way and other ground the other:
+  /// an edge over one run twice changes nothing. Null past [limit] steps.
+  bool? crossesItself(MapReadMeter meter, int limit) {
+    // A ring closed along a pole is the path between its two ends.
+    final places = isClosedByPole ? count - 2 : count;
+    final from = <int>[];
+    // The number of the edge that starts at each place, or -1.
+    final edgeAt = Int32List(count)..fillRange(0, count, -1);
+    for (var v = 0; v < (isClosedByPole ? places - 1 : places); v++) {
+      final next = _after(v);
+      if ((xy[2 * next] - xy[2 * v]).abs() <= ringTolerance &&
+          (xy[2 * next + 1] - xy[2 * v + 1]).abs() <= ringTolerance) {
+        continue;
+      }
+      edgeAt[v] = from.length;
+      from.add(v);
+    }
+    if (from.length < 3) return false;
+
+    double west(int v) => math.min(xy[2 * v], xy[2 * _after(v)]);
+    double east(int v) => math.max(xy[2 * v], xy[2 * _after(v)]);
+    double south(int v) => math.min(xy[2 * v + 1], xy[2 * _after(v) + 1]);
+
+    /// Where on each edge that meets another it does.
+    final met = <int, List<double>>{};
+    // Each strip swept from west to east, so only edges near one another meet.
+    for (final (at, strip) in _strips.indexed) {
+      final here = [
+        for (final v in strip)
+          if (edgeAt[v] >= 0) v,
+      ]..sort((a, b) => west(a).compareTo(west(b)));
+      meter.steps += here.length;
+      for (var i = 0; i < here.length; i++) {
+        final v = here[i], end = east(v) + ringTolerance;
+        for (var j = i + 1; j < here.length && west(here[j]) <= end; j++) {
+          if (++meter.steps > limit) return null;
+          final w = here[j];
+          // Once: in the first strip that holds both.
+          if (_stripOf(math.max(south(v), south(w)) - ringTolerance) != at) continue;
+          if (_meet(from, edgeAt[v], edgeAt[w], met, meter)) return true;
+        }
+        if (meter.steps > limit) return null;
+      }
+    }
+    if (met.isEmpty || isClosedByPole) return false;
+
+    var isLeft = false, isRight = false;
+    for (final MapEntry(key: e, value: cuts) in met.entries) {
+      final v = from[e], next = _after(v);
+      final ax = xy[2 * v], ay = xy[2 * v + 1], dx = xy[2 * next] - ax, dy = xy[2 * next + 1] - ay;
+      final length = math.sqrt(dx * dx + dy * dy);
+      cuts
+        ..add(0)
+        ..add(1)
+        ..sort();
+      for (var i = 0; i + 1 < cuts.length; i++) {
+        if ((cuts[i + 1] - cuts[i]) * length <= 2 * ringTolerance) continue;
+        final t = (cuts[i] + cuts[i + 1]) / 2;
+        // Just beside the middle of the piece, on each side.
+        for (final side in const [-4.0, 4.0]) {
+          final turns = _turnsAround(
+            ax + t * dx - side * ringTolerance * dy / length,
+            ay + t * dy + side * ringTolerance * dx / length,
+            meter,
+          );
+          if (meter.steps > limit) return null;
+          if (turns == null) continue;
+          if (turns > 1 || turns < -1) return true;
+          isLeft = isLeft || turns == 1;
+          isRight = isRight || turns == -1;
+        }
+        if (isLeft && isRight) return true;
+      }
+    }
+    return false;
+  }
+
+  /// What a place where edges meet counts as, so that no more are noted than
+  /// fit in memory.
+  static const int _meetingSteps = 100;
+
+  /// Notes in [met], under each, where edges [e] and [f] of [from] meet. Whether
+  /// that settles it: two that cross, in a ring whose turns can't be counted.
+  bool _meet(List<int> from, int e, int f, Map<int, List<double>> met, MapReadMeter meter) {
+    final a = from[e], b = _after(a), c = from[f], d = _after(c);
+    final ax = xy[2 * a], ay = xy[2 * a + 1], bx = xy[2 * b], by = xy[2 * b + 1];
+    final cx = xy[2 * c], cy = xy[2 * c + 1], dx = xy[2 * d], dy = xy[2 * d + 1];
+    if (math.max(ax, bx) < math.min(cx, dx) - ringTolerance ||
+        math.min(ax, bx) > math.max(cx, dx) + ringTolerance ||
+        math.max(ay, by) < math.min(cy, dy) - ringTolerance ||
+        math.min(ay, by) > math.max(cy, dy) + ringTolerance) {
+      return false;
+    }
+    // Neighbors share a place, which is no meeting.
+    final isNext = f == (e + 1) % from.length, isLast = e == (f + 1) % from.length;
+    if (!isNext && !isLast) {
+      final first = _sideOf(cx, cy, ax, ay, bx, by), second = _sideOf(dx, dy, ax, ay, bx, by);
+      final third = _sideOf(ax, ay, cx, cy, dx, dy), fourth = _sideOf(bx, by, cx, cy, dx, dy);
+      if (first * second < 0 && third * fourth < 0) {
+        if (isClosedByPole) return true;
+        final rx = bx - ax, ry = by - ay, sx = dx - cx, sy = dy - cy, turn = rx * sy - ry * sx;
+        met.putIfAbsent(e, () => []).add(((cx - ax) * sy - (cy - ay) * sx) / turn);
+        met.putIfAbsent(f, () => []).add(((cx - ax) * ry - (cy - ay) * rx) / turn);
+        meter.steps += 2 * _meetingSteps;
+        return false;
+      }
+    }
+    void note(double x, double y, int on, int of, double px, double py, double qx, double qy) {
+      if (!_isOn(x, y, px, py, qx, qy)) return;
+      final rx = qx - px, ry = qy - py;
+      met.putIfAbsent(on, () => []).add(((x - px) * rx + (y - py) * ry) / (rx * rx + ry * ry));
+      met.putIfAbsent(of, () => []);
+      meter.steps += _meetingSteps;
+    }
+
+    if (!isLast) note(dx, dy, e, f, ax, ay, bx, by);
+    if (!isNext) note(cx, cy, e, f, ax, ay, bx, by);
+    if (!isLast) note(ax, ay, f, e, cx, cy, dx, dy);
+    if (!isNext) note(bx, by, f, e, cx, cy, dx, dy);
+    return false;
+  }
+
+  /// How often the ring goes round the place, one way less the other; null on
+  /// its edge.
+  int? _turnsAround(double x, double y, MapReadMeter meter) {
+    if (x < west - ringTolerance || x > east + ringTolerance) return 0;
+    if (y < south - ringTolerance || y > north + ringTolerance) return 0;
+    final strips = _strips;
+    var turns = 0;
+    for (final v in strips[_stripOf(y)]) {
+      meter.steps++;
+      final next = _after(v);
+      final ax = xy[2 * v], ay = xy[2 * v + 1], bx = xy[2 * next], by = xy[2 * next + 1];
+      if (_isOn(x, y, ax, ay, bx, by)) return null;
+      if ((ay > y) != (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay)) turns += by > y ? 1 : -1;
+    }
+    return turns;
+  }
+}
+
+/// 1 or -1 by the side of the line from a to b the place is on, 0 within the
+/// tolerance of it.
+int _sideOf(double x, double y, double ax, double ay, double bx, double by) {
+  final dx = bx - ax, dy = by - ay, turn = dx * (y - ay) - dy * (x - ax);
+  if (turn * turn <= ringTolerance * ringTolerance * (dx * dx + dy * dy)) return 0;
+  return turn > 0 ? 1 : -1;
 }
 
 bool _isPole(double latitude) => latitude.abs() >= 90 - 1e-9;
