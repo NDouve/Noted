@@ -338,6 +338,8 @@ void main() {
     expect(load.stateOf('b'), isA<MapLayerWaiting>());
     // The one being read is removed.
     load.show([layers.last], folder);
+    await Future<void>.delayed(Duration.zero);
+    expect(folder.reads, 1);
     folder.gate!.complete();
     folder.gate = null;
     await settled(load);
