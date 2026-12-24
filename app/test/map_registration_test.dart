@@ -60,6 +60,7 @@ Finder _tab(ToolbarStyle style) =>
 Future<void> _until(WidgetTester t, bool Function() done, String what) async {
   for (var i = 0; i < 300 && !done(); i++) {
     await t.pump(const Duration(milliseconds: 50));
+    // no-fixed-wait: a bounded poll of the condition.
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
   }
   expect(done(), isTrue, reason: 'waited too long for $what');
