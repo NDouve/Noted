@@ -496,12 +496,14 @@ void main() {
       pins: [
         _pin('q', seaLon + 0.0042, seaLat + 0.0035, href: notedPageLink(_page)),
         _pin('w', seaLon, seaLat + 0.0035, href: 'https://example.org/secret'),
+        _pin('b', seaLon + 0.001, seaLat + 0.0035, href: notedBoxLink(_page)),
       ],
     );
     for (final (id, result) in [
       ('q', NotedLinkResult.pageGone),
       ('q', NotedLinkResult.pageUnavailable),
       ('w', NotedLinkResult.opened),
+      ('b', NotedLinkResult.opened),
     ]) {
       host.result = result;
       w.map.selectPin(id);
