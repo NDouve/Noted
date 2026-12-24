@@ -1546,7 +1546,7 @@ void main() {
       final theirs = b.withContent(
         data: RawJson.trusted(b.data!.text.replaceFirst('{', '{"x":$nested,')),
         dataVersion: b.dataVersion,
-        snapshotText: b.snapshotText!,
+        snapshotText: b.snapshotText,
         newRev: 'r-3',
       );
       c.applyExternal(c.page.replaceNode(theirs), save: false);

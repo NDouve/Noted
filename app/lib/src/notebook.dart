@@ -19228,7 +19228,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final n in to.nodes) {
         if (n is! BoxRecord) continue;
         final was = from.node(n.id);
-        final copied = m.copy.node(n.id);
+        final copied = m.page.node(n.id);
         if (was is! BoxRecord || copied is! BoxRecord || identical(was, n)) continue;
         final end = nextOwnEnd(copied: copied, end: m.ownEnds[n.id], from: was, to: n);
         if (end == null) {
@@ -27551,12 +27551,12 @@ typedef _OwnEdits = ({
 // A conflict copy that a merge consumed and that is kept as recovery entry
 // [gen] until a read of its page file shows the merge holds (copy retire).
 class _ConsumedCopy {
-  _ConsumedCopy(this.gen, this.pageId, this.copyTime, this.since, this.copy);
+  _ConsumedCopy(this.gen, this.pageId, this.copyTime, this.since, this.page);
 
   String gen; // moves with the entry when a move re-keys it
   final String pageId;
-  final NotedPage copy; // the copy, as kept in the entry
-  RawJson? get copyAi => copy.meta.rawAiAccess; // its own `ai` field, as written
+  final NotedPage page; // the copy, as kept in the entry
+  RawJson? get copyAi => page.meta.rawAiAccess; // its own `ai` field, as written
   final int copyTime; // the copy's time, for the conflicts a redo records
   DateTime since; // the merge or the last redo: due [copyRetireAfter] after
   int rounds = 0; // redos made
