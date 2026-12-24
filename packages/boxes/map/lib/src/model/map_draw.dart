@@ -15,9 +15,10 @@ import 'map_scene.dart';
 /// enough for 32 bits.
 abstract interface class MapDrawSink {
   /// A line or an area starts. Areas are filled by the even-odd rule, so a ring
-  /// inside another is a hole. With [fillOnly] the area gets no outline here:
-  /// its outline follows as a line.
-  void begin(MapStyle style, MapFeatureKind kind, {bool fillOnly = false});
+  /// inside another is a hole; with [byWinding] by the non-zero rule, for one
+  /// whose outlines overlap. With [fillOnly] the area gets no outline here: its
+  /// outline follows as a line.
+  void begin(MapStyle style, MapFeatureKind kind, {bool fillOnly = false, bool byWinding = false});
   void moveTo(double x, double y);
   void lineTo(double x, double y);
   void close();
@@ -121,13 +122,18 @@ final class MapDrawJob {
         final area = kind == MapFeatureKind.polygon;
         // Too many vertices for one path that is filled and stroked.
         final isLarge = area && to - from > mapPathMost;
+        final byWinding = area && prepared.overlapping.contains(f);
+        // Where part [p] is gone through from: its end, for a ring that must run
+        // the other way.
+        bool isBackward(int p) =>
+            byWinding && prepared.backward![prepared.partOfVertex(level.vertexAt(level.partStarts[p]))] == 1;
         if (isLarge) {
           // The fill alone. A hole goes in one path with its outline, and no
           // ring is left out. A group over mapPathMost has its path to itself:
           // each of its rings then holds at most that many vertices in view
           // and those outside, so the area's own vertices bound it. Outlines
-          // that partly overlap, which is invalid, are filled twice where
-          // they do when they are in different paths.
+          // that overlap are filled twice where they do when they are in
+          // different paths.
           final together = <int, List<int>>{};
           for (var p = first; p < last; p++) {
             final start = level.partStarts[p];
@@ -149,7 +155,7 @@ final class MapDrawJob {
               yield _featureCost;
             }
             if (!open) {
-              _sink.begin(style, kind, fillOnly: true);
+              _sink.begin(style, kind, fillOnly: true, byWinding: byWinding);
               open = true;
             }
             held += size;
@@ -168,10 +174,11 @@ final class MapDrawJob {
                 thinning = math.max(1, (inside / mapPathMost).ceil());
               }
               var seen = 0;
+              final backward = isBackward(p);
               ring.start(_sink);
               for (var i = start; i < end; i++) {
                 vertices++;
-                final v = level.vertexAt(i), px = x(v), py = y(v);
+                final v = level.vertexAt(backward ? start + end - 1 - i : i), px = x(v), py = y(v);
                 final isInside = px >= left && px <= right && py >= top && py <= bottom;
                 if (!isInside || seen++ % thinning == 0) ring.add(px, py);
                 yield 1;
@@ -197,15 +204,16 @@ final class MapDrawJob {
             continue;
           }
           if (!open) {
-            _sink.begin(style, outline);
+            _sink.begin(style, outline, byWinding: byWinding);
             open = true;
           }
           if (isRing) ring.start(_sink);
           var lastX = 0.0, lastY = 0.0;
           var penX = double.nan, penY = double.nan;
+          final backward = isRing && isBackward(p);
           for (var i = start; i < end; i++) {
             vertices++;
-            final v = level.vertexAt(i), px = x(v), py = y(v);
+            final v = level.vertexAt(backward ? start + end - 1 - i : i), px = x(v), py = y(v);
             // Closer than a quarter pixel to the last one changes nothing.
             final isNear = i > start && i < end - 1 && (px - lastX).abs() < 0.25 && (py - lastY).abs() < 0.25;
             if (!isNear) {

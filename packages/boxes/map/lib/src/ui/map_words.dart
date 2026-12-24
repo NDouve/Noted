@@ -105,9 +105,16 @@ List<String> _sizeWords(
       final length = measureLine(coordinates, partStarts, first, end);
       return [length == null ? 'Length isn\'t available for this line.' : 'Length: ${units.length(length)}'];
     case MapFeatureKind.polygon:
-      final (:area, :perimeter) = measurePolygon(coordinates, partStarts, first, end);
+      final (:area, :perimeter, :gap) = measurePolygon(coordinates, partStarts, first, end);
       return [
-        area == null ? 'Area isn\'t available for this shape.' : 'Area: ${units.area(area)}',
+        if (area != null)
+          'Area: ${units.area(area)}'
+        else
+          switch (gap) {
+            AreaGap.overlapping => 'Its areas overlap, so the area isn\'t given.',
+            AreaGap.tooComplex => 'Too complex to sort its rings, so the area isn\'t given.',
+            null => 'Area isn\'t available for this shape.',
+          },
         perimeter == null ? 'Perimeter isn\'t available for this shape.' : 'Perimeter: ${units.length(perimeter)}',
       ];
   }

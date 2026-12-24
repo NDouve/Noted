@@ -143,7 +143,7 @@ final class Recording implements MapDrawSink {
   final List<double> numbers = [];
 
   @override
-  void begin(MapStyle style, MapFeatureKind kind, {bool fillOnly = false}) =>
+  void begin(MapStyle style, MapFeatureKind kind, {bool fillOnly = false, bool byWinding = false}) =>
       shapes.add(Drawn(style, kind, fillOnly: fillOnly));
 
   @override

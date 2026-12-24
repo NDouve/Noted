@@ -30,8 +30,9 @@ Float64List labelAnchors(
   MapFeatureKind Function(int feature) kindOf,
   Int32List featureParts,
   Int32List partStarts,
-  int Function(int i) vertexAt,
-) {
+  int Function(int i) vertexAt, [
+  int Function(int part)? groupOf,
+]) {
   final anchors = Float64List(2 * count)..fillRange(0, 2 * count, double.nan);
   for (var f = 0; f < count; f++) {
     final first = featureParts[f], end = featureParts[f + 1];
@@ -53,7 +54,7 @@ Float64List labelAnchors(
     }
     final start = partStarts[part], stop = partStarts[part + 1];
     if (kind == MapFeatureKind.polygon) {
-      _inside(world, featureParts, partStarts, vertexAt, f, part, anchors);
+      _inside(world, featureParts, partStarts, vertexAt, groupOf, f, part, anchors);
     } else {
       final v = vertexAt(kind == MapFeatureKind.line ? start + (stop - start) ~/ 2 : start);
       anchors[2 * f] = world[2 * v];
@@ -93,6 +94,7 @@ void _inside(
   Int32List featureParts,
   Int32List partStarts,
   int Function(int) vertexAt,
+  int Function(int)? groupOf,
   int f,
   int largest,
   Float64List anchors,
@@ -110,10 +112,16 @@ void _inside(
   }
 
   final box = boxOf(largest);
-  // The largest ring and what lies within its box: its holes are among these.
+  // The largest ring and its holes. Where the rings aren't sorted, what lies
+  // within its box: its holes are among these.
+  final group = featureParts[f + 1] - featureParts[f] > 1 ? groupOf?.call(largest) ?? -1 : -1;
   final rings = [largest];
   for (var p = featureParts[f]; p < featureParts[f + 1]; p++) {
     if (p == largest) continue;
+    if (group >= 0) {
+      if (groupOf!(p) == group) rings.add(p);
+      continue;
+    }
     final other = boxOf(p);
     if (other.left >= box.left && other.right <= box.right && other.top >= box.top && other.bottom <= box.bottom) {
       rings.add(p);

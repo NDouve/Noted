@@ -10,11 +10,11 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'kml_rings.dart';
 import 'map_features.dart';
 import 'map_items.dart';
 import 'map_limits.dart' show MapReadMeter;
 import 'map_scene.dart';
+import 'ring_groups.dart';
 
 /// One layer as it is written: a folder. [color], [width] and [label] are the
 /// layer's own settings, and [id] picks its color without one.
@@ -60,7 +60,7 @@ KmlWritten writeKml({
   required List<KmlLayer> layers,
   required List<KmlPin> pins,
   required int maxBytes,
-  int ringSteps = kmlRingSteps,
+  int ringSteps = ringSortSteps,
 }) {
   try {
     return _Writer(maxBytes, ringSteps).write(title, layers, pins);
@@ -238,6 +238,7 @@ final class _Writer {
     final label = layer.label == null
         ? -1
         : features.fields.indexWhere((field) => field.name == layer.label);
+    Int32List? groups;
     for (var f = 0; f < features.length; f++) {
       out.add('<Placemark>');
       final name = _nameOf(features, f, isNamed: isNamed, label: label);
@@ -248,7 +249,10 @@ final class _Writer {
       }
       out.add('<styleUrl>#s${styleOf[f]}</styleUrl>');
       _fields(features, f, from: isNamed ? 1 : 0);
-      _geometry(features, f);
+      if (features.kindOf(f) == MapFeatureKind.polygon) {
+        groups ??= Int32List(features.partStarts.length - 1);
+      }
+      _geometry(features, f, groups);
       out.add('</Placemark>\n');
     }
     out.add('</Folder>\n');
@@ -300,7 +304,7 @@ final class _Writer {
       if (features.partStarts[p + 1] > features.partStarts[p]) p,
   ];
 
-  void _geometry(MapFeatures features, int f) {
+  void _geometry(MapFeatures features, int f, Int32List? groups) {
     final parts = _partsOf(features, f);
     if (parts.isEmpty) return;
     switch (features.kindOf(f)) {
@@ -319,7 +323,7 @@ final class _Writer {
           out.add('</LineString>');
         });
       case MapFeatureKind.polygon:
-        final holes = _rings(features, parts);
+        final holes = _rings(features, f, parts, groups!);
         _many([for (final MapEntry(:key) in holes.entries) key], (outer) {
           out.add('<Polygon><tessellate>1</tessellate><outerBoundaryIs>');
           _ring(features, outer);
@@ -340,14 +344,31 @@ final class _Writer {
     if (parts.length > 1) out.add('</MultiGeometry>');
   }
 
-  /// Each outline of an area with the holes in it, however the rings are wound.
-  Map<int, List<int>> _rings(MapFeatures features, List<int> parts) {
-    final sorted = parts.length == 1
-        ? null
-        : kmlPolygons(features.coordinates, features.partStarts, parts, meter, most: ringSteps);
-    if (sorted != null) return sorted;
-    if (parts.length > 1) areasWithoutHoles++;
-    return {for (final p in parts) p: const []};
+  /// Each outline of an area with the holes in it: see [ringGroups]. [groups]
+  /// has a place for every part of the layer.
+  Map<int, List<int>> _rings(MapFeatures features, int f, List<int> parts, Int32List groups) {
+    final first = features.featureParts[f], end = features.featureParts[f + 1];
+    final sorting = ringGroups(
+      features.coordinates,
+      features.partStarts,
+      first,
+      end,
+      groups,
+      meter,
+      most: ringSteps,
+    );
+    if (sorting == null) {
+      areasWithoutHoles++;
+      return {for (final p in parts) p: const []};
+    }
+    final outlines = <int, List<int>>{
+      for (final p in parts)
+        if (groups[p] == p) p: [],
+    };
+    for (final p in parts) {
+      if (groups[p] != p) outlines[groups[p]]!.add(p);
+    }
+    return outlines;
   }
 
   void _ring(MapFeatures features, int part) {

@@ -8,10 +8,10 @@ import 'dart:typed_data';
 import 'map_anchors.dart';
 import 'map_camera.dart';
 import 'map_features.dart';
-import 'map_geodesy.dart';
 import 'map_index.dart';
 import 'map_items.dart';
 import 'map_limits.dart' show MapReadMeter;
+import 'ring_groups.dart';
 
 /// The zooms a layer has simplified copies for, coarse to fine. Each is within
 /// a pixel of the file at its zoom; closer than the last, the file's own
@@ -57,6 +57,8 @@ final class MapPreparedLayer {
     this.levels,
     this.bounds,
     this.ringGroup,
+    this.overlapping,
+    this.backward,
     this.anchors,
   );
 
@@ -119,6 +121,7 @@ final class MapPreparedLayer {
       if (simpler.vertexCount * 4 < finer.vertexCount * 3) finer = simpler;
       levels[at] = finer;
     }
+    final (:ringGroup, :overlapping, :backward) = _sortRings(features, world);
     return MapPreparedLayer._(
       features,
       world,
@@ -129,8 +132,19 @@ final class MapPreparedLayer {
       west <= east && south <= north
           ? MapBounds.tryOf(math.max(-180, west), math.max(-90, south), math.min(180, east), math.min(90, north))
           : null,
-      _ringGroups(features),
-      labelAnchors(world, count, features.kindOf, full.featureParts, full.partStarts, full.vertexAt),
+      ringGroup,
+      overlapping,
+      backward,
+      labelAnchors(
+        world,
+        count,
+        features.kindOf,
+        full.featureParts,
+        full.partStarts,
+        full.vertexAt,
+        // A level's parts aren't the features' where an empty one was left out.
+        ringGroup == null ? null : (p) => ringGroup[_partOf(features, full.vertexAt(full.partStarts[p]))],
+      ),
     );
   }
 
@@ -150,27 +164,27 @@ final class MapPreparedLayer {
   /// Null when nothing has a place.
   final MapBounds? bounds;
 
-  /// For each ring of an area with more than [mapPathMost] vertices, the part it
-  /// is filled with: see [ringGroups]. -1 for the rings of an area where that
-  /// isn't worked out, which are filled together. Null without such an area.
+  /// For each ring of an area with several, the part of the outline it is filled
+  /// with: see [ringGroups]. -1 for the rings of an area where that isn't worked
+  /// out, which are filled together by even and odd. Null without such an area.
   final Int32List? ringGroup;
+
+  /// The areas whose outlines overlap. They are filled by winding, outlines one
+  /// way round and holes the other, so that all the ground of each outline shows.
+  final Set<int> overlapping;
+
+  /// For each ring of such an area, 1 where it is gone through from its end to
+  /// run the right way. Null without such an area.
+  final Uint8List? backward;
 
   /// Where each feature's label goes, x and y in Web Mercator: [labelAnchors].
   final Float64List anchors;
 
-  /// The group of the ring that has vertex [v], of such an area.
-  int groupOfVertex(int v) {
-    var low = 0, high = features.partStarts.length;
-    while (low < high) {
-      final middle = (low + high) >> 1;
-      if (features.partStarts[middle] <= v) {
-        low = middle + 1;
-      } else {
-        high = middle;
-      }
-    }
-    return ringGroup?[low - 1] ?? -1;
-  }
+  /// The part of the features that has vertex [v].
+  int partOfVertex(int v) => _partOf(features, v);
+
+  /// The group of the ring that has vertex [v], of an area with several.
+  int groupOfVertex(int v) => ringGroup?[partOfVertex(v)] ?? -1;
 
   MapLevel levelFor(double zoom) {
     for (var at = 0; at < levels.length; at++) {
@@ -200,7 +214,7 @@ final class MapPreparedLayer {
         if (list != null && counted.add(list)) bytes += list.lengthInBytes;
       }
     }
-    bytes += ringGroup?.lengthInBytes ?? 0;
+    bytes += (ringGroup?.lengthInBytes ?? 0) + (backward?.lengthInBytes ?? 0) + 8 * overlapping.length;
     for (final field in features.fields) {
       bytes += 32 + 2 * field.name.length;
     }
@@ -208,18 +222,50 @@ final class MapPreparedLayer {
   }();
 }
 
-Int32List? _ringGroups(MapFeatures features) {
+int _partOf(MapFeatures features, int v) {
+  var low = 0, high = features.partStarts.length;
+  while (low < high) {
+    final middle = (low + high) >> 1;
+    if (features.partStarts[middle] <= v) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low - 1;
+}
+
+({Int32List? ringGroup, Set<int> overlapping, Uint8List? backward}) _sortRings(MapFeatures features, Float64List world) {
   Int32List? groups;
-  // One cap on the work, whatever the number of large areas.
+  Uint8List? backward;
+  final overlapping = <int>{};
+  // One cap on the work, whatever the number of areas.
   final meter = MapReadMeter();
+  final parts = features.partStarts.length - 1;
   for (var f = 0; f < features.length; f++) {
     final first = features.featureParts[f], end = features.featureParts[f + 1];
-    if (features.kindOf(f) != MapFeatureKind.polygon) continue;
-    if (first == end || features.partStarts[end] - features.partStarts[first] <= mapPathMost) continue;
-    final all = groups ??= Int32List(features.partStarts.length - 1);
-    if (!ringGroups(features.coordinates, features.partStarts, first, end, all, meter)) all.fillRange(first, end, -1);
+    if (features.kindOf(f) != MapFeatureKind.polygon || end - first < 2) continue;
+    final all = groups ??= Int32List(parts);
+    final sorting = ringGroups(features.coordinates, features.partStarts, first, end, all, meter);
+    if (sorting == null) {
+      all.fillRange(first, end, -1);
+      continue;
+    }
+    if (!sorting.isOverlapping) continue;
+    overlapping.add(f);
+    final turned = backward ??= Uint8List(parts);
+    for (var p = first; p < end; p++) {
+      // Which way the ring runs as it is drawn.
+      final start = features.partStarts[p], stop = features.partStarts[p + 1];
+      var sum = 0.0;
+      for (var v = start; v < stop; v++) {
+        final next = v + 1 < stop ? v + 1 : start;
+        sum += (world[2 * next] - world[2 * v]) * (world[2 * next + 1] + world[2 * v + 1] - 2 * world[2 * start + 1]);
+      }
+      turned[p] = (sum > 0) != (all[p] == p) ? 1 : 0;
+    }
   }
-  return groups;
+  return (ringGroup: groups, overlapping: overlapping, backward: backward);
 }
 
 MapLevel _finiteOnly(MapFeatures features, Float64List world) {

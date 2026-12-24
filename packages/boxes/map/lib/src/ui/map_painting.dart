@@ -123,6 +123,7 @@ final class MapCanvasSink implements MapDrawSink {
   late MapStyle _style;
   late MapFeatureKind _kind;
   bool _fillOnly = false;
+  PathFillType _fillType = PathFillType.evenOdd;
 
   // How long the path is, and where it ends, to stroke a long line in pieces.
   int _points = 0;
@@ -139,16 +140,17 @@ final class MapCanvasSink implements MapDrawSink {
   double _size = 0;
 
   @override
-  void begin(MapStyle style, MapFeatureKind kind, {bool fillOnly = false}) {
+  void begin(MapStyle style, MapFeatureKind kind, {bool fillOnly = false, bool byWinding = false}) {
     flush();
     _style = style;
     _kind = kind;
     _fillOnly = fillOnly;
+    _fillType = byWinding ? PathFillType.nonZero : PathFillType.evenOdd;
     _newPath();
   }
 
   void _newPath() {
-    _path = Path()..fillType = PathFillType.evenOdd;
+    _path = Path()..fillType = _fillType;
     _points = 0;
   }
 

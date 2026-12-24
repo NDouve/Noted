@@ -44,7 +44,8 @@ final class MapMeasure {
           ? 'Area isn\'t available for these points.'
           : 'Side: ${units.length(side)}. Pick a third corner.';
     }
-    final (:area, :perimeter) = measurePolygon(coordinates, starts, 0, 1);
+    // One ring: there is nothing for it to overlap.
+    final (:area, :perimeter, gap: _) = measurePolygon(coordinates, starts, 0, 1);
     return area == null || perimeter == null
         ? 'Area isn\'t available for these points.'
         : 'Area: ${units.area(area)}, ${units.length(perimeter)} around';

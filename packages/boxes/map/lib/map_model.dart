@@ -35,4 +35,5 @@ export 'src/model/map_projector.dart' show MapProjection, MapProjectionMethod;
 export 'src/model/map_scene.dart';
 export 'src/model/map_snapshot.dart' show snapshotBytes;
 export 'src/model/map_units.dart';
+export 'src/model/ring_groups.dart';
 export 'src/model/shapefile_reader.dart';

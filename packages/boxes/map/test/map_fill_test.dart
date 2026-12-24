@@ -151,6 +151,74 @@ void main() {
     }
   });
 
+  // Ring corners in pixels of the view, as `at` takes them.
+  Ring box(double west, double north, double east, double south) => [
+    at(west, north),
+    at(east, north),
+    at(east, south),
+    at(west, south),
+    at(west, north),
+  ];
+
+  /// Whether the pixel is filled, and whether a click there selects the area.
+  Future<List<(bool, bool)>> filledAndHit(WidgetTester tester, MapSceneLayer layer, List<(int, int)> places) async {
+    final data = await pixels(tester, (canvas) => paintMapNow(canvas, camera, [layer], look));
+    return [
+      for (final (x, y) in places)
+        (
+          alphaAt(data, x, y) > 0,
+          hitTestMap([layer], camera, x.toDouble(), y.toDouble(), radius: 0).isNotEmpty,
+        ),
+    ];
+  }
+
+  const filled = (true, true), empty = (false, false);
+
+  testWidgets('overlapping and identical outlines all show and take clicks', (tester) async {
+    // Either way round, as a file may have them.
+    for (final b in [box(200, 200, 400, 400), box(200, 200, 400, 400).reversed.toList()]) {
+      final layer = area([box(100, 100, 300, 300), b]);
+      expect(
+        await filledAndHit(tester, layer, [(150, 150), (250, 250), (350, 350), (350, 150)]),
+        [filled, filled, filled, empty],
+      );
+    }
+    final same = area([box(100, 100, 300, 300), box(100, 100, 300, 300)]);
+    expect(await filledAndHit(tester, same, [(200, 200), (350, 200)]), [filled, empty]);
+  });
+
+  testWidgets('a hole stays open where no other outline covers it', (tester) async {
+    for (final turned in [false, true]) {
+      Ring way(Ring ring) => turned ? ring.reversed.toList() : ring;
+      // An outline with a hole, and a second outline over part of both.
+      final layer = area([box(100, 100, 400, 400), way(box(150, 150, 300, 300)), way(box(250, 200, 500, 250))]);
+      expect(
+        await filledAndHit(tester, layer, [(120, 120), (200, 200), (275, 225), (450, 225), (450, 300)]),
+        [filled, empty, filled, filled, empty],
+      );
+    }
+  });
+
+  testWidgets('a large area with overlapping outlines fills all of both, and keeps its hole', (tester) async {
+    final layer = area([circle(300, 300, 200, 4000), circle(500, 300, 200, 4000), circle(200, 300, 50, 400)]);
+    expect(layer.prepared.features.vertexCount, greaterThan(mapPathMost));
+    expect(
+      await filledAndHit(tester, layer, [(150, 200), (400, 300), (650, 300), (200, 300), (750, 100)]),
+      [filled, filled, filled, empty, empty],
+    );
+  });
+
+  test('a label is in the outline it stands for, outside its holes alone', () {
+    // The ring across the outline's middle is no hole of it: ground it fills.
+    final rings = [box(100, 100, 500, 500), box(130, 130, 190, 470), box(180, 280, 480, 320)];
+    final layer = area(rings);
+    final x = longitudeOfMercator(layer.prepared.anchors[0]), y = latitudeOfMercator(layer.prepared.anchors[1]);
+    final at = camera.screenOfWorld(mercatorX(x), mercatorY(y));
+    // The widest stretch of the largest ring outside its hole runs to its edge.
+    expect(at.x, closeTo(345, 1));
+    expect(at.y, closeTo(300, 1));
+  });
+
   test('where the groups aren\'t worked out, the rings of an area are filled together', () {
     final coordinates = Float64List.fromList([
       for (final (x, y) in [...circle(400, 300, 100, 8), ...circle(400, 300, 50, 8)]) ...[x, y],
@@ -158,9 +226,9 @@ void main() {
     final parts = Int32List.fromList([0, 9, 18]);
     final groups = Int32List.fromList([7, 7]);
     // All the work for the layer is spent already.
-    expect(ringGroups(coordinates, parts, 0, 2, groups, MapReadMeter()..steps = 1 << 40), isFalse);
+    expect(ringGroups(coordinates, parts, 0, 2, groups, MapReadMeter()..steps = 1 << 40), isNull);
     expect(groups, [7, 7]);
-    expect(ringGroups(coordinates, parts, 0, 2, groups, MapReadMeter()), isTrue);
+    expect(ringGroups(coordinates, parts, 0, 2, groups, MapReadMeter()), isNotNull);
     expect(groups, [0, 0]);
   });
 }

@@ -25,7 +25,8 @@ typedef _Place = (double, double);
 
 ({double? area, double? perimeter}) _measure(List<List<_Place>> rings) {
   final (coordinates, starts) = _parts(rings);
-  return measurePolygon(coordinates, starts, 0, rings.length);
+  final (:area, :perimeter, gap: _) = measurePolygon(coordinates, starts, 0, rings.length);
+  return (area: area, perimeter: perimeter);
 }
 
 /// A closed square with its middle at [x], [y].
@@ -44,7 +45,7 @@ List<int>? groupsOf(List<List<(double, double)>> rings, [MapReadMeter? meter]) {
     starts[i + 1] = starts[i] + rings[i].length;
   }
   final groups = Int32List(rings.length);
-  return ringGroups(coordinates, starts, 0, rings.length, groups, meter ?? MapReadMeter()) ? groups : null;
+  return ringGroups(coordinates, starts, 0, rings.length, groups, meter ?? MapReadMeter()) == null ? null : groups;
 }
 
 List<(double, double)> rectangle(double west, double south, double east, double north) => [
@@ -65,7 +66,8 @@ void main() {
             rectangle(column * 0.001, row * 0.001, (column + 1) * 0.001, (row + 1) * 0.001),
       ], meter);
       expect(groups, List.generate(200000, (i) => i));
-      expect(meter.steps, lessThan(200000 * 12));
+      // Each looks at its neighbors and no further.
+      expect(meter.steps, lessThan(200000 * 20));
     });
 
     test('holes on both sides of the 180 degree meridian are their outline\'s', () {
@@ -183,7 +185,10 @@ void main() {
       expect(area([outer, touching]), closeTo(whole - area([touching]), 1));
     });
 
-    test('drawn twice cancel, as they are drawn', () => expect(area([outer, outer]), 0));
+    test('drawn twice overlap, and have no area', () {
+      final measured = _measure([outer, outer]);
+      expect((measured.area, measured.perimeter! > 0), (null, true));
+    });
 
     test('of no area count for nothing', () {
       expect(

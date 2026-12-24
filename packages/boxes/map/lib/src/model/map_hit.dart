@@ -87,9 +87,13 @@ List<MapHit> hitTestMap(
 double _distance(MapPreparedLayer prepared, int f, MapFeatureKind kind, double px, double py) {
   final level = prepared.full, world = prepared.world;
   var best = double.infinity;
-  var isInside = false;
+  // The outlines that hold the point an odd number of times, counted with their
+  // holes: it is in the area when there is one. Rings that aren't sorted count
+  // together.
+  final odd = <int>{};
   for (var p = level.featureParts[f]; p < level.featureParts[f + 1]; p++) {
     final start = level.partStarts[p], end = level.partStarts[p + 1];
+    var isOdd = false;
     var ax = 0.0, ay = 0.0;
     for (var i = start; i < end; i++) {
       final v = level.vertexAt(i), bx = world[2 * v] - px, by = world[2 * v + 1] - py;
@@ -100,12 +104,17 @@ double _distance(MapPreparedLayer prepared, int f, MapFeatureKind kind, double p
         final t = length == 0 ? 0.0 : (-(ax * dx + ay * dy) / length).clamp(0.0, 1.0);
         final nx = ax + t * dx, ny = ay + t * dy;
         best = math.min(best, nx * nx + ny * ny);
-        // Even and odd over all rings, so a hole is outside.
-        if (kind == MapFeatureKind.polygon && (ay > 0) != (by > 0) && ax - ay * dx / dy > 0) isInside = !isInside;
+        if (kind == MapFeatureKind.polygon && (ay > 0) != (by > 0) && ax - ay * dx / dy > 0) isOdd = !isOdd;
       }
       ax = bx;
       ay = by;
     }
+    if (isOdd) {
+      final group = level.featureParts[f + 1] - level.featureParts[f] > 1
+          ? prepared.groupOfVertex(level.vertexAt(start))
+          : -1;
+      if (!odd.remove(group)) odd.add(group);
+    }
   }
-  return isInside ? 0 : math.sqrt(best);
+  return odd.isNotEmpty ? 0 : math.sqrt(best);
 }
