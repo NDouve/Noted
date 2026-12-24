@@ -48,7 +48,8 @@ double? measureLine(Float64List coordinates, Int32List partStarts, int firstPart
 ///
 /// Rings are combined by how they lie in one another, not by which way they
 /// run: one inside another is a hole, one inside that is land again. A ring that
-/// doesn't end where it starts is closed.
+/// doesn't end where it starts is closed. One round the earth holds the pole it
+/// has a vertex at, else the nearer one; there is no area when neither is.
 ({double? area, double? perimeter}) measurePolygon(
   Float64List coordinates,
   Int32List partStarts,
@@ -56,12 +57,13 @@ double? measureLine(Float64List coordinates, Int32List partStarts, int firstPart
   int endPart,
 ) {
   final rings = <_Ring>[];
-  final measurable = endPart - firstPart <= maxAreaRings;
+  var measurable = endPart - firstPart <= maxAreaRings;
   var perimeter = 0.0;
   for (var part = firstPart; part < endPart; part++) {
     final start = partStarts[part], end = partStarts[part + 1];
     if (end <= start) continue;
     var sum = 0.0, turned = 0.0;
+    var atSouth = false, atNorth = false;
     for (var v = start; v < end; v++) {
       final edge = _edgeTo(coordinates, v, v + 1 < end ? v + 1 : start);
       if (edge == null) return (area: null, perimeter: null);
@@ -69,11 +71,22 @@ double? measureLine(Float64List coordinates, Int32List partStarts, int firstPart
       if (measurable) {
         sum += edge.areaToEquator();
         turned += edge.longitude;
+        final latitude = coordinates[2 * v + 1];
+        if (_isPole(latitude)) latitude < 0 ? atSouth = true : atNorth = true;
       }
     }
-    // Round a pole: what is counted is the other side of the ring.
-    if (turned.abs() > math.pi) sum = _hemisphere - sum.abs();
-    if (sum != 0) rings.add(_Ring(start, end, sum.abs()));
+    if (turned.abs() > math.pi) {
+      // Round the earth: what is counted is between the ring and the equator.
+      final north = turned > 0 ? sum : -sum;
+      if (atSouth == atNorth && (atSouth || north == 0)) {
+        measurable = false;
+        continue;
+      }
+      final pole = atNorth || (!atSouth && north > 0) ? _Pole.north : _Pole.south;
+      rings.add(_Ring(start, end, pole == _Pole.north ? _hemisphere - north : _hemisphere + north, pole));
+    } else if (sum != 0) {
+      rings.add(_Ring(start, end, sum.abs()));
+    }
   }
   return (area: measurable ? _combined(coordinates, rings) : null, perimeter: perimeter);
 }
@@ -86,13 +99,18 @@ final double _hemisphere = 2 * math.pi * _authalic2;
 _Edge? _edgeTo(Float64List coordinates, int from, int to) =>
     _edge(coordinates[2 * from], coordinates[2 * from + 1], coordinates[2 * to], coordinates[2 * to + 1]);
 
+/// How far east the second longitude is of the first, the shorter way round;
+/// below 0 for west. In degrees, where the difference of near places is exact.
+double _eastward(double longitude1, double longitude2) {
+  final degrees = longitude2 - longitude1;
+  if (degrees > 180) return degrees - 360;
+  if (degrees < -180) return degrees + 360;
+  return degrees;
+}
+
 /// Vincenty's inverse solution. Null where it doesn't converge.
 _Edge? _edge(double longitude1, double latitude1, double longitude2, double latitude2) {
-  // In degrees, where the difference of near places is exact.
-  var degrees = longitude2 - longitude1;
-  if (degrees > 180) degrees -= 360;
-  if (degrees < -180) degrees += 360;
-  final longitude = degrees * _radians;
+  final longitude = _eastward(longitude1, longitude2) * _radians;
 
   // The latitudes on the auxiliary sphere.
   final u1 = math.atan((1 - _f) * math.tan(latitude1 * _radians));
@@ -243,13 +261,20 @@ const List<(double, double)> _nodes = [
   (0.9602898564975363, 0.1012285362903763),
 ];
 
+enum _Pole { south, north }
+
+bool _isPole(double latitude) => latitude.abs() >= 90 - 1e-9;
+
 final class _Ring {
-  _Ring(this.start, this.end, this.area);
+  _Ring(this.start, this.end, this.area, [this.pole]);
 
   final int start, end;
   final double area;
 
-  /// A place inside this ring, in plain longitude and latitude.
+  /// The pole inside a ring that goes round the earth.
+  final _Pole? pole;
+
+  /// A place inside this ring, its longitude from -180 to below 180.
   late double x, y;
 
   /// How many larger rings are round it.
@@ -268,24 +293,28 @@ double? _combined(Float64List coordinates, List<_Ring> rings) {
     _placeInside(coordinates, ring);
   }
 
+  // A place is inside a ring when the way from it to the south pole, down its
+  // meridian, crosses the ring an odd number of times; an even number for a ring
+  // that holds that pole. Meridians, since they have two ends: a parallel comes
+  // back round the earth to where it began.
+  //
   // One pass over the edges, each with only the rings whose place is as far
-  // north, so many small holes in a long outline are quick.
-  final byLatitude = [for (var i = 0; i < rings.length; i++) i]..sort((i, j) => rings[i].y.compareTo(rings[j].y));
-  final latitudes = Float64List.fromList([for (final i in byLatitude) rings[i].y]);
+  // east, so many small holes in a long outline are quick.
+  final byLongitude = [for (var i = 0; i < rings.length; i++) i]..sort((i, j) => rings[i].x.compareTo(rings[j].x));
+  final longitudes = Float64List.fromList([for (final i in byLongitude) rings[i].x]);
   final inside = Uint8List(rings.length);
   var crossings = 0;
   for (var outer = 0; outer < rings.length; outer++) {
-    inside.fillRange(0, inside.length, 0);
     final ring = rings[outer];
+    inside.fillRange(0, inside.length, ring.pole == _Pole.south ? 1 : 0);
     for (var v = ring.start; v < ring.end; v++) {
-      final w = v + 1 < ring.end ? v + 1 : ring.start;
-      final x1 = coordinates[2 * v], y1 = coordinates[2 * v + 1];
-      final x2 = coordinates[2 * w], y2 = coordinates[2 * w + 1];
-      final low = math.min(y1, y2), high = math.max(y1, y2);
-      for (var k = _firstFrom(latitudes, low); k < latitudes.length && latitudes[k] < high; k++) {
-        if (++crossings > _maxCrossings) return null;
-        final i = byLatitude[k];
-        if (rings[i].x < x1 + (rings[i].y - y1) / (y2 - y1) * (x2 - x1)) inside[i] ^= 1;
+      final span = _Span(coordinates, v, v + 1 < ring.end ? v + 1 : ring.start);
+      for (final (from, to) in span.ranges) {
+        for (var k = _firstFrom(longitudes, from); k < longitudes.length && longitudes[k] < to; k++) {
+          if (++crossings > _maxCrossings) return null;
+          final i = byLongitude[k];
+          if (span.latitudeAt(longitudes[k]) < rings[i].y) inside[i] ^= 1;
+        }
       }
     }
     for (var i = outer + 1; i < rings.length; i++) {
@@ -314,32 +343,77 @@ int _firstFrom(Float64List sorted, double value) {
   return low;
 }
 
-/// Finds a place inside [ring]: the middle of the widest stretch of it at half
-/// its height. A vertex wouldn't do, since a hole may touch the outline there.
-void _placeInside(Float64List coordinates, _Ring ring) {
-  var south = double.infinity, north = double.negativeInfinity;
-  for (var v = ring.start; v < ring.end; v++) {
-    south = math.min(south, coordinates[2 * v + 1]);
-    north = math.max(north, coordinates[2 * v + 1]);
+/// A longitude from -180 to below 180.
+double _normal(double longitude) =>
+    longitude >= 180 ? longitude - 360 : (longitude < -180 ? longitude + 360 : longitude);
+
+/// The meridians an edge crosses, the shorter way round. The one at its west end
+/// counts and the one at its east end doesn't, so that a meridian through a
+/// vertex crosses the ring there once, or not at all.
+final class _Span {
+  factory _Span(Float64List coordinates, int from, int to) {
+    final x1 = coordinates[2 * from], y1 = coordinates[2 * from + 1];
+    final x2 = coordinates[2 * to], y2 = coordinates[2 * to + 1];
+    final width = _eastward(x1, x2);
+    return width >= 0
+        ? _Span._(_normal(x1), y1, _normal(x2), y2, width)
+        : _Span._(_normal(x2), y2, _normal(x1), y1, -width);
   }
-  final y = south + (north - south) / 2;
-  final crossings = <double>[];
+
+  const _Span._(this._west, this._westLatitude, this._east, this._eastLatitude, this._width);
+
+  final double _west, _westLatitude, _east, _eastLatitude, _width;
+
+  /// As longitudes from -180 to 180: two ranges across the 180° meridian.
+  List<(double, double)> get ranges {
+    if (_width == 0) return const [];
+    return _west < _east ? [(_west, _east)] : [(_west, 180), (-180, _east)];
+  }
+
+  bool crosses(double longitude) => ranges.any((range) => longitude >= range.$1 && longitude < range.$2);
+
+  double latitudeAt(double longitude) {
+    // To or from a pole an edge runs along the other end's meridian, and passes
+    // the rest of them at the pole.
+    if (_isPole(_westLatitude)) return _westLatitude;
+    if (_isPole(_eastLatitude)) return _eastLatitude;
+    final along = longitude < _west ? longitude + 360 - _west : longitude - _west;
+    return _westLatitude + along / _width * (_eastLatitude - _westLatitude);
+  }
+}
+
+/// Finds a place inside [ring]: the middle of the longest stretch of it on the
+/// meridian halfway along it. A vertex wouldn't do, since a hole may touch the
+/// outline there.
+void _placeInside(Float64List coordinates, _Ring ring) {
+  // How far the ring goes east and west of its first vertex.
+  var at = 0.0, west = 0.0, east = 0.0;
+  for (var v = ring.start + 1; v < ring.end; v++) {
+    at += _eastward(coordinates[2 * v - 2], coordinates[2 * v]);
+    west = math.min(west, at);
+    east = math.max(east, at);
+  }
+  final x = _normal((coordinates[2 * ring.start] + (west + east) / 2 + 540) % 360 - 180);
+
+  final crossings = [
+    // The part that holds a pole ends there.
+    if (ring.pole == _Pole.south) -90.0,
+    if (ring.pole == _Pole.north) 90.0,
+  ];
   for (var v = ring.start; v < ring.end; v++) {
-    final w = v + 1 < ring.end ? v + 1 : ring.start;
-    final x1 = coordinates[2 * v], y1 = coordinates[2 * v + 1];
-    final x2 = coordinates[2 * w], y2 = coordinates[2 * w + 1];
-    if ((y1 <= y) != (y2 <= y)) crossings.add(x1 + (y - y1) / (y2 - y1) * (x2 - x1));
+    final span = _Span(coordinates, v, v + 1 < ring.end ? v + 1 : ring.start);
+    if (span.crosses(x)) crossings.add(span.latitudeAt(x));
   }
   crossings.sort();
   ring
-    ..x = coordinates[2 * ring.start]
-    ..y = y;
-  var widest = -1.0;
+    ..x = x
+    ..y = coordinates[2 * ring.start + 1];
+  var longest = -1.0;
   for (var i = 0; i + 1 < crossings.length; i += 2) {
-    final width = crossings[i + 1] - crossings[i];
-    if (width > widest) {
-      widest = width;
-      ring.x = (crossings[i] + crossings[i + 1]) / 2;
+    final length = crossings[i + 1] - crossings[i];
+    if (length > longest) {
+      longest = length;
+      ring.y = (crossings[i] + crossings[i + 1]) / 2;
     }
   }
 }

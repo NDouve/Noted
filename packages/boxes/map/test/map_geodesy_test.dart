@@ -176,8 +176,139 @@ void main() {
 
     test('made to take for ever have no area', () {
       // Every edge passes every ring's middle.
-      List<_Place> comb(int i) => [for (var k = 0; k < 400; k++) (k * 1e-5, k.isEven ? -1 - i * 1e-6 : 1 + i * 1e-6)];
+      List<_Place> comb(int i) => [for (var k = 0; k < 400; k++) (k.isEven ? -1 - i * 1e-6 : 1 + i * 1e-6, k * 1e-5)];
       expect(_measure([for (var i = 0; i < 1000; i++) comb(i)]).area, isNull);
+    });
+  });
+
+  // The areas of the single rings are GeographicLib 2.1's.
+  group('rings across the 180° meridian', () {
+    /// A closed box from [west] to [east], which may be on the other side.
+    List<_Place> box(double west, double south, double east, double north) => [
+      (west, south), (east, south), (east, north), (west, north), (west, south), //
+    ];
+
+    /// The ring from each of its vertices, both ways.
+    Iterable<List<_Place>> ways(List<_Place> ring) sync* {
+      final open = ring.sublist(1);
+      for (var i = 0; i < open.length; i++) {
+        final turned = [...open.skip(i), ...open.take(i)];
+        yield [...turned, turned.first];
+        yield [turned.first, ...turned.reversed];
+      }
+    }
+
+    void expectArea(List<_Place> outer, List<_Place> other, double area) {
+      for (final a in ways(outer)) {
+        for (final b in ways(other)) {
+          expect(_measure([a, b]).area, closeTo(area, area * 1e-9), reason: '$a $b');
+          expect(_measure([b, a]).area, closeTo(area, area * 1e-9), reason: '$b $a');
+        }
+      }
+    }
+
+    test('an island beside is not a hole', () {
+      expectArea(box(179, -1, -179, 1), box(170, -0.5, 171, 0.5), 49238887518.55441 + 12309234582.502958);
+    });
+
+    test('a hole on either side of it is one', () {
+      final outer = box(178, -2, -178, 2);
+      expectArea(outer, box(178.5, -1, 179.5, 1), 196986686059.25967 - 24617556722.938904);
+      expectArea(outer, box(-179.5, -1, -178.5, 1), 196986686059.25967 - 24617556722.938904);
+      expectArea(outer, box(179, -1, -179, 1), 196986686059.25967 - 49238887518.55441);
+    });
+
+    test('longitudes of 180 and -180 are the same there', () {
+      final east = box(-180, -2, -178, 2), small = box(-180, -1, -179, 1);
+      final whole = _measure([east]).area!, part = _measure([small]).area!;
+      expectArea(east, small, whole - part);
+      expectArea(box(180, -2, -178, 2), small, whole - part);
+      expectArea(box(178, -2, 180, 2), small, whole + part);
+    });
+  });
+
+  group('a ring round a pole', () {
+    const cap = 15434664387546.562, lake = 159551410744.9746;
+    final coast = <_Place>[for (var x = -180.0; x < 180; x += 10) (x, -70)];
+    final outlines = {
+      'closed at its first vertex': [...coast, coast.first],
+      'along 180° and the pole': <_Place>[...coast, (180, -70), (180, -90), (-180, -90), coast.first],
+      'along the pole in steps': <_Place>[
+        ...coast,
+        (180, -70),
+        for (var x = 180.0; x >= -180; x -= 45) (x, -90),
+        coast.first,
+      ],
+      'reversed': [...coast.reversed, coast.last],
+    };
+    List<_Place> water(double west, double east) => [(west, -85), (east, -85), (east, -80), (west, -80), (west, -85)];
+    List<_Place> mirrored(List<_Place> ring) => [for (final (x, y) in ring) (x, -y)];
+
+    for (final MapEntry(key: how, value: outline) in outlines.entries) {
+      test('$how has its holes taken out, and islands added', () {
+        for (final turn in [(List<_Place> ring) => ring, mirrored]) {
+          final land = turn(outline);
+          expect(_measure([land]).area, closeTo(cap, cap * 1e-9));
+          for (final hole in [water(20, 40), water(170, -170), water(-10, 10)]) {
+            expect(_measure([land, turn(hole)]).area, closeTo(cap - lake, cap * 1e-9));
+            expect(_measure([turn(hole), land]).area, closeTo(cap - lake, cap * 1e-9));
+          }
+          final island = [for (final (x, y) in water(20, 40)) (x, y + 30)];
+          expect(_measure([land, turn(island)]).area, closeTo(cap + _measure([island]).area!, cap * 1e-9));
+        }
+      });
+    }
+
+    test('has a hole round the pole too', () {
+      final inner = <_Place>[for (var x = -180.0; x < 180; x += 10) (x, -80)];
+      final outer = _measure([coast]).area!, cut = _measure([inner]).area!;
+      expect(_measure([coast, inner]).area, closeTo(outer - cut, 1000));
+      expect(_measure([coast, mirrored(inner)]).area, closeTo(outer + cut, 1000));
+    });
+
+    test('is the one it has a vertex at, however large', () {
+      final large = <_Place>[
+        for (var x = -180.0; x <= 180; x += 10) (x, 30),
+        (180, -90),
+        (-180, -90),
+      ];
+      final rest = _measure([
+        [for (var x = -180.0; x < 180; x += 10) (x, 30)],
+      ]).area!;
+      const earth = 510065621724088.44;
+      expect(_measure([large]).area, closeTo(earth - rest, 1e6));
+      expect(_measure([large, _square(0, 0, 5)]).area, closeTo(earth - rest - _measure([_square(0, 0, 5)]).area!, 1e6));
+    });
+
+    test('that is the equator, or has both, has no area', () {
+      final equator = <_Place>[for (var x = -180.0; x < 180; x += 10) (x, 0)];
+      expect(_measure([equator]).area, isNull);
+      expect(_measure([equator]).perimeter, closeTo(2 * math.pi * 6378137, 1));
+      expect(_measure([equator, _square(0, 40, 1)]).area, isNull);
+      expect(
+        _measure([
+          [(0, -90), (120, 0), (-120, 90)],
+        ]).area,
+        isNull,
+      );
+    });
+
+    test('is not one that only touches it', () {
+      // A slice 60° wide, with the pole written at any longitude.
+      final slice = <double, double>{
+        for (final x in [0.0, 150.0, 180.0, -150.0])
+          x: _measure([
+            [(x, -90), (150, -70), (180, -70), (-150, -70), (x, -90)],
+            _square(170, -80, 1),
+          ]).area!,
+      };
+      final whole = _measure([
+        [(180, -90), (150, -70), (180, -70), (-150, -70)],
+      ]).area!;
+      for (final area in slice.values) {
+        expect(area, closeTo(whole - _measure([_square(170, -80, 1)]).area!, 1000));
+      }
+      expect(whole, closeTo(cap / 6, cap / 100));
     });
   });
 
