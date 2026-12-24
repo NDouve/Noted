@@ -10,6 +10,10 @@ import 'dart:typed_data';
 
 import 'package:noted_core/noted_core.dart';
 
+/// The space the pen leaves between a stroke's edge and its box's, in page
+/// pixels.
+const double strokePadding = 2;
+
 /// One ink stroke. Immutable; edits add or remove whole strokes.
 ///
 /// The stroke model is meant to be shared with reMarkable strokes (0030):
@@ -225,7 +229,7 @@ final class DrawingCodec extends BoxCodec<DrawingData> {
   /// Strokes merge as a union (0020), minus every stroke either side erased.
   /// Content coordinates don't depend on [DrawingData.origin] (only the
   /// box's anchor does), so the strokes need no conversion; [mine]'s origin
-  /// is kept.
+  /// is kept, and [mergeFrame] fits it to the merged bounds.
   @override
   MergeResult<DrawingData> merge(
     DrawingData base,
@@ -240,10 +244,147 @@ final class DrawingCodec extends BoxCodec<DrawingData> {
     return Merged(mine.copyWith(strokes: byId.values, erased: erased));
   }
 
+  /// Merges, per axis, the anchor (where content zero is on the page: position
+  /// plus origin) and the frame (the box's edges in content coordinates). A
+  /// move changes only the anchor; growing or cropping the box changes the
+  /// frame. Position and origin taken from different sides would shift the ink.
+  ///
+  /// Null when no side changed the origin or the strokes: plain moves and
+  /// resizes are last write wins (0051).
+  @override
+  ({DrawingData data, Bounds bounds})? mergeFrame({
+    required DrawingData base,
+    required Bounds baseBounds,
+    required DrawingData mine,
+    required Bounds mineBounds,
+    required DrawingData theirs,
+    required Bounds theirsBounds,
+    required DrawingData merged,
+    required Bounds mergedBounds,
+    required bool positionFromLayout,
+  }) {
+    if (!_inkChanged(base, mine) && !_inkChanged(base, theirs)) return null;
+    final old = {for (final s in base.strokes) s.id};
+    final added = {
+      for (final s in merged.strokes)
+        if (!old.contains(s.id)) s.id,
+    };
+    final (mineX, mineY) = _shownInk(mine, mineBounds, added);
+    final (theirsX, theirsY) = _shownInk(theirs, theirsBounds, added);
+    final x = _mergeAxis(
+      _Axis(baseBounds.x, baseBounds.width, base.originX),
+      _Axis(mineBounds.x, mineBounds.width, mine.originX, mineX),
+      _Axis(theirsBounds.x, theirsBounds.width, theirs.originX, theirsX),
+      positionFromLayout ? mergedBounds.x : null,
+    );
+    final y = _mergeAxis(
+      _Axis(baseBounds.y, baseBounds.height, base.originY),
+      _Axis(mineBounds.y, mineBounds.height, mine.originY, mineY),
+      _Axis(theirsBounds.y, theirsBounds.height, theirs.originY, theirsY),
+      positionFromLayout ? mergedBounds.y : null,
+    );
+    return (
+      data: merged.copyWith(originX: x.origin, originY: y.origin),
+      bounds: Bounds(x.position, y.position, x.size, y.size),
+    );
+  }
+
+  static bool _inkChanged(DrawingData base, DrawingData side) {
+    if (side.originX != base.originX || side.originY != base.originY) return true;
+    final ids = {for (final s in base.strokes) s.id};
+    return side.strokes.length != ids.length || side.strokes.any((s) => !ids.contains(s.id));
+  }
+
+  /// The extent on each axis, in content coordinates, of the strokes of [d]
+  /// in [ids] with the pen's padding, as far as the box at [bounds] shows them:
+  /// a stroke its own side cropped stays cropped.
+  static ((double, double)?, (double, double)?) _shownInk(DrawingData d, Bounds bounds, Set<String> ids) {
+    final left = -d.originX, top = -d.originY;
+    final right = left + bounds.width, bottom = top + bounds.height;
+    (double, double)? x, y;
+    for (final s in d.strokes) {
+      if (!ids.contains(s.id)) continue;
+      final (l, t, r, b) = s.extent;
+      final half = s.size / 2;
+      if (l - half >= right || r + half <= left || t - half >= bottom || b + half <= top) continue;
+      final pad = half + strokePadding;
+      final x0 = math.max(l - pad, left), x1 = math.min(r + pad, right);
+      final y0 = math.max(t - pad, top), y1 = math.min(b + pad, bottom);
+      x = x == null ? (x0, x1) : (math.min(x.$1, x0), math.max(x.$2, x1));
+      y = y == null ? (y0, y1) : (math.min(y.$1, y0), math.max(y.$2, y1));
+    }
+    return (x, y);
+  }
+
+  /// One axis of [mergeFrame]. [placed] is the position the layout's rules
+  /// chose, or null.
+  static _Axis _mergeAxis(_Axis base, _Axis mine, _Axis theirs, double? placed) {
+    final _Axis moved;
+    if (placed != null && mine.position != theirs.position) {
+      moved = placed == mine.position ? mine : theirs;
+    } else {
+      moved = _equal(mine.anchor, base.anchor) ? theirs : mine;
+    }
+
+    // An edge is the side's that changed it; when both grew it, the outer one;
+    // else mine.
+    final double near;
+    if (_equal(mine.near, base.near)) {
+      near = theirs.near;
+    } else if (theirs.near < base.near && mine.near < base.near) {
+      near = math.min(mine.near, theirs.near);
+    } else {
+      near = mine.near;
+    }
+    final double far;
+    if (_equal(mine.far, base.far)) {
+      far = theirs.far;
+    } else if (theirs.far > base.far && mine.far > base.far) {
+      far = math.max(mine.far, theirs.far);
+    } else {
+      far = mine.far;
+    }
+    // Edges from two sides can cross: mine then.
+    var (from, to) = far > near ? (near, far) : (mine.near, mine.far);
+    for (final ink in [mine.added, theirs.added]) {
+      if (ink == null) continue;
+      from = math.min(from, ink.$1);
+      to = math.max(to, ink.$2);
+    }
+
+    // Bounds are whole pixels: round outwards, and let the origin take up the
+    // difference so the ink doesn't shift.
+    final start = _snap(moved.anchor + from).floorToDouble();
+    final end = _snap(moved.anchor + to).ceilToDouble();
+    return _Axis(start, end - start, moved.anchor - start);
+  }
+
+  static bool _equal(double a, double b) => (a - b).abs() < 1e-6;
+
+  static double _snap(double v) => _equal(v, v.roundToDouble()) ? v.roundToDouble() : v;
+
   static num _num(double v) => v == v.roundToDouble() ? v.toInt() : v;
 
   static num _round(double v, int precision) =>
       _num((v * precision).roundToDouble() / precision);
+}
+
+/// One axis of a drawing box: its [position] on the page, its [size], its
+/// [origin], and the extent of the ink [added] since the base.
+final class _Axis {
+  const _Axis(this.position, this.size, this.origin, [this.added]);
+
+  final double position;
+  final double size;
+  final double origin;
+  final (double, double)? added;
+
+  /// Where content zero is on the page.
+  double get anchor => position + origin;
+
+  /// The box's edges in content coordinates.
+  double get near => -origin;
+  double get far => size - origin;
 }
 
 /// A diff to a drawing for page undo: strokes to add, stroke ids to remove,

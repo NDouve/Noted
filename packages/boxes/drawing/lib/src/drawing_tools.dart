@@ -175,7 +175,7 @@ class _PenSession extends ToolSession {
       maxY = math.max(maxY, _points[i + 1]);
     }
     // The ink's page extent, padded for the stroke's width, on whole pixels.
-    final pad = size / 2 + 2;
+    final pad = size / 2 + strokePadding;
     final ink = Rect.fromLTRB(
       (minX - pad).floorToDouble(),
       (minY - pad).floorToDouble(),
