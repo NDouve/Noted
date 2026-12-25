@@ -74,6 +74,38 @@ void main() {
       expect(channel.unresolvedOf(file.path), isEmpty);
     });
 
+    test('T14 the inbox of a binder lands as Inbox-icloud-<h>.md, a copy the inbox merges', () async {
+      final f = await w.picked();
+      final file = w.write('Inbox.md', 'inbox A');
+      w.write('noted-binder.json', 'binder');
+      channel.addVersion(file.path, b('inbox B'));
+      await f.landVersions([file.path]);
+      final copy = 'Inbox-icloud-${h8('inbox B')}.md';
+      expect(text(copy), 'inbox B');
+      expect(text('Inbox.md'), 'inbox A');
+      expect(inboxCopyKindOf(copy), InboxCopyKind.explicit);
+      expect(channel.unresolvedOf(file.path), isEmpty);
+      expect(temps(), isEmpty);
+    });
+
+    test('T14 an Inbox.md with no binder file beside it is left alone, its version too', () async {
+      final f = await w.picked();
+      final file = w.write('Inbox.md', 'mine');
+      channel.addVersion(file.path, b('mine too'));
+      await f.landVersions([file.path]);
+      expect(w.names(), ['Inbox.md']);
+      expect(channel.unresolvedOf(file.path), hasLength(1));
+    });
+
+    test('T14 the temp of an inbox version is placed, never removed, when the binder file is gone', () async {
+      final f = await w.picked();
+      w.write('Inbox.md', 'inbox A');
+      w.write('.Inbox.md.noted-version-0123456789abcdef.tmp', 'inbox B');
+      await f.landVersions([w.drive.path]);
+      expect(text('Inbox-icloud-${h8('inbox B')}.md'), 'inbox B');
+      expect(temps(), isEmpty);
+    });
+
     test('a version equal to the current file is resolved with no copy', () async {
       final f = await w.picked();
       final file = w.write('p1.canvas', 'same');

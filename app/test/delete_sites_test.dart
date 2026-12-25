@@ -515,13 +515,13 @@ const List<Site> writeSites = [
     'app/lib/src/notebook_inbox.dart',
     'candidate.createSync(exclusive: true);',
     1,
-    "$_tempMark: Create Inbox.md's temp, a random name made exclusively (up to five draws), published by publishExclusive or removed by deleteFileIfMatches",
+    '$_tempMark: the temp of Create Inbox.md and of tidy, a random name made exclusively (up to five draws), published by publishExclusive or removed by deleteFileIfMatches',
   ),
   (
     'app/lib/src/notebook_inbox.dart',
     'await tmp.writeAsBytes(bytes, flush: true);',
     1,
-    "$_tempMark: Create Inbox.md's temp, the header only, published by publishExclusive or removed by deleteFileIfMatches",
+    '$_tempMark: the temp of Create Inbox.md (the header only) or of tidy (the new text), published by publishExclusive or replaceIfUnchanged, or removed by deleteFileIfMatches',
   ),
   (
     'app/lib/src/export/export_write.dart',

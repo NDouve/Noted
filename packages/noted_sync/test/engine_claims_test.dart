@@ -262,7 +262,7 @@ void _cases(RemoteKind kind) {
       expect(h.tree(), ['B1/b.canvas', 'B1/noted-binder.json']);
       expect(host.askedNames, ['B1']);
       expect(during.last, 1);
-      expect(owned('b1'), ['b1', 'b1/b.canvas', 'b1/noted-binder.json']);
+      expect(owned('b1'), ['b1', 'b1/noted-binder.json', 'b1/b.canvas']);
       await h.round();
       expect(host.askedNames, ['B1'], reason: 'the journal owns it now');
     });
@@ -381,7 +381,7 @@ void _cases(RemoteKind kind) {
         expect(h.engine.issues, isEmpty);
       });
 
-      test('a publication that fails leaves no folder below it${identity ? '' : ' (no identity)'}, so the next round makes it again', () async {
+      test('a publication that fails after the binder file is recorded: the next round finishes${identity ? '' : ' (no identity)'}', () async {
         debugNoFolderIdentity = !identity;
         h.remote.addFile('Noted/B1/noted-binder.json', Harness.b('{}'));
         h.remote.addFile('Noted/B1/b.assets/x.bin', Harness.b('X'));
@@ -396,12 +396,22 @@ void _cases(RemoteKind kind) {
         });
         await h.round();
         expect(lapsed, isTrue);
-        expect(owned('b1'), isEmpty);
-        expect(dir('B1').listSync(), isEmpty);
+        expect(owned('b1'), ['b1', 'b1/noted-binder.json']);
+        // Without identity the empty folder can't be told from another, and stays.
+        expect(dir('B1/b.assets').existsSync(), !identity);
         await h.round();
         expect(h.tree(), ['B1/b.assets/x.bin', 'B1/noted-binder.json']);
       });
     }
+
+    test('a set-aside file someone put in the made folder before its first file: refused, and not swept in the next round', () async {
+      seedBinder();
+      at('blobWritten', () => h.write('B1/p.canvas.77-1-2.cas-old', 'old'));
+      await h.round();
+      await h.round();
+      expect(h.tree(), ['B1/p.canvas.77-1-2.cas-old']);
+      expect(issues(), refuses('B1'));
+    });
 
     test('a folder with anything in it is refused: an empty folder, a hidden file, or a link in its place', () async {
       seedBinder();
@@ -439,19 +449,321 @@ void _cases(RemoteKind kind) {
       expect(h.tree(), ['B1/b.canvas', 'B1/noted-binder.json']);
     });
 
-    test('known limit: killed between the first publication and its save, the folder has content no record names, and is refused until it is moved', () async {
+    test('known limit: killed between the first publication and its save, and the remote\'s binder file changed before the restart: refused until it is moved', () async {
       seedBinder();
       killAt('published');
       await h.round();
-      expect(h.tree(), ['B1/b.canvas']);
+      expect(h.tree(), ['B1/noted-binder.json']);
       expect(owned('b1'), isEmpty);
+      h.remote.replaceFile('Noted/B1/noted-binder.json', Harness.b('{"v":2}'));
       engine();
       await h.round();
-      expect(h.tree(), ['B1/b.canvas']);
+      expect(h.tree(), ['B1/noted-binder.json']);
       expect(issues(), refuses('B1'));
       dir('B1').renameSync('${h.base.path}/moved');
       await h.round();
       expect(h.tree(), ['B1/b.canvas', 'B1/noted-binder.json']);
+    });
+  });
+
+  group('a folder no record names that holds this binder\'s own file', () {
+    /// As after the state folder was lost: the working copy stays.
+    void loseJournal() {
+      h.state.deleteSync(recursive: true);
+      engine();
+      host.asked.clear();
+    }
+
+    Future<void> pulledThenLost() async {
+      seedBinder();
+      h.remote.addFile('Noted/B1/c.canvas', Harness.b('C'));
+      h.remote.addFile('Noted/B1/b.assets/x.bin', Harness.b('X'));
+      await h.round();
+      loseJournal();
+    }
+
+    test('is this binder: matching files are recorded, missing ones arrive, no claim is asked, and later changes apply', () async {
+      await pulledThenLost();
+      h.file('B1/c.canvas').deleteSync();
+      final r = await h.round();
+      expect(r.error, isNull);
+      expect(h.engine.issues, isEmpty);
+      expect(h.tree(), ['B1/b.assets/x.bin', 'B1/b.canvas', 'B1/c.canvas', 'B1/noted-binder.json']);
+      expect(host.asked, isEmpty);
+      h.remote.replaceFile('Noted/B1/b.canvas', Harness.b('B v2'));
+      await h.round();
+      expect(h.read('B1/b.canvas'), 'B v2');
+    });
+
+    test('a page changed here is left as it is and listed, whatever the remote does, and the others are pulled', () async {
+      await pulledThenLost();
+      h.write('B1/b.canvas', 'B edited here');
+      h.remote.replaceFile('Noted/B1/noted-binder.json', Harness.b('{}'));
+      for (var i = 0; i < 2; i++) {
+        await h.round();
+        expect(h.read('B1/b.canvas'), 'B edited here');
+        expect(h.engine.issues, hasIssue('B1/b.canvas'));
+        expect(issues(), contains('A different file is already here; left alone'));
+        expect(owned('b1'), isNot(contains('b1/b.canvas')));
+        h.remote.replaceFile('Noted/B1/b.canvas', Harness.b('B v2'));
+        h.remote.replaceFile('Noted/B1/c.canvas', Harness.b('C v2'));
+      }
+      expect(h.read('B1/c.canvas'), 'C v2');
+      expect(h.tree().where((p) => p.contains('-conflict-') || p.contains('-recovered-')), isEmpty);
+    });
+
+    for (final (how, change) in <(String, void Function(Harness))>[
+      ('gone', (h) => h.file('B1/noted-binder.json').deleteSync()),
+      ('different', (h) => h.write('B1/noted-binder.json', '[]')),
+      ('empty', (h) => h.write('B1/noted-binder.json', '')),
+      ('a folder', (h) {
+        h.file('B1/noted-binder.json').deleteSync();
+        Directory(h.path('B1/noted-binder.json')).createSync();
+      }),
+      ('a stub', (h) {
+        h.file('B1/noted-binder.json').deleteSync();
+        h.write('B1/.noted-binder.json.icloud', '');
+      }),
+      ('a link', (h) {
+        h.file('B1/noted-binder.json').renameSync('${h.base.path}/binder');
+        Link(h.path('B1/noted-binder.json')).createSync('${h.base.path}/binder');
+      }),
+    ]) {
+      test('stays refused when that file is $how', () async {
+        await pulledThenLost();
+        try {
+          change(h);
+        } on FileSystemException {
+          markTestSkipped('links can not be made here');
+          return;
+        }
+        h.file('B1/c.canvas').deleteSync();
+        final before = h.tree();
+        await h.round();
+        expect(h.tree(), before);
+        expect(owned('b1'), isEmpty);
+        expect(issues(), refuses('B1'));
+      });
+    }
+
+    test('stays refused when that file is empty on both sides: it names no binder', () async {
+      await pulledThenLost();
+      h.write('B1/noted-binder.json', '');
+      h.remote.replaceFile('Noted/B1/noted-binder.json', const []);
+      await h.round();
+      expect(owned('b1'), isEmpty);
+      expect(issues(), refuses('B1'));
+    });
+
+    for (final restart in [false, true]) {
+      final again = restart ? 'after a restart' : 'on the same engine';
+
+      /// Two more rounds: the folder stays as [tree], unowned and refused.
+      Future<void> staysRefused(List<String> tree) async {
+        for (var i = 0; i < 2; i++) {
+          if (restart) engine();
+          expect((await h.round()).error, isNull);
+          expect(h.tree(), tree);
+          expect(owned('b1'), isEmpty);
+          expect(issues(), refuses('B1'));
+        }
+      }
+
+      // The first row and a later one: what is missing here is downloaded.
+      for (final page in ['b.canvas', 'c.canvas']) {
+        test('its file changed while $page is downloaded: nothing is published there, then or later $again', () async {
+          await pulledThenLost();
+          h.file('B1/$page').deleteSync();
+          at('blobWritten', () => h.write('B1/noted-binder.json', '[]'));
+          final before = h.tree();
+          await h.round();
+          expect(h.tree(), before);
+          expect(owned('b1'), isEmpty);
+          await staysRefused(before);
+        });
+
+        test('the folder exchanged for an unrelated one while $page is downloaded: nothing is published there, then or later $again', () async {
+          await pulledThenLost();
+          h.file('B1/$page').deleteSync();
+          at('blobWritten', () {
+            exchange('B1');
+            h.write('B1/mine.txt', 'mine');
+          });
+          await h.round();
+          expect(h.tree(), ['B1/mine.txt']);
+          await staysRefused(['B1/mine.txt']);
+        });
+      }
+
+      test('the folder exchanged for another with the same file while a page is downloaded: nothing is published that round; $again it is this binder too', () async {
+        await pulledThenLost();
+        h.file('B1/c.canvas').deleteSync();
+        at('blobWritten', () {
+          exchange('B1');
+          h.write('B1/noted-binder.json', '{}');
+        });
+        await h.round();
+        expect(h.tree(), ['B1/noted-binder.json']);
+        expect(owned('b1'), isEmpty);
+        if (restart) engine();
+        await h.round();
+        expect(h.tree(), ['B1/b.assets/x.bin', 'B1/b.canvas', 'B1/c.canvas', 'B1/noted-binder.json']);
+      });
+
+      test('the first save fails and the folder is then exchanged: nothing is written into the other one $again', () async {
+        await pulledThenLost();
+        h.file('B1/b.canvas').deleteSync();
+        // A page before the folder's rows, so the folder's first save is what fails.
+        h.remote.addFile('Noted/a.canvas', Harness.b('A'));
+        at('journalSaved', () => blockJournal(h));
+        expect((await h.round()).error, isA<FileSystemException>());
+        expect(owned('b1'), isEmpty);
+        exchange('B1');
+        h.write('B1/mine.txt', 'mine');
+        unblockJournal(h);
+        await staysRefused(['B1/mine.txt', 'a.canvas']);
+      });
+
+      test('the save of a downloaded page fails and the folder is then exchanged: its binder file is not written into the other one $again', () async {
+        await pulledThenLost();
+        h.file('B1/b.canvas').deleteSync();
+        at('published', () => blockJournal(h));
+        expect((await h.round()).error, isA<FileSystemException>());
+        exchange('B1');
+        h.write('B1/mine.txt', 'mine');
+        unblockJournal(h);
+        if (!restart) {
+          await staysRefused(['B1/mine.txt']);
+          return;
+        }
+        // Known limit: the binder file's record was saved, and the journal owns
+        // a name, not a folder.
+        expect(owned('b1'), allOf(contains('b1/noted-binder.json'), isNot(contains('b1/b.canvas'))));
+        engine();
+        await h.round();
+        expect(h.has('B1/noted-binder.json'), isFalse);
+      });
+
+      test('the save of a downloaded page fails: the next round $again records it', () async {
+        await pulledThenLost();
+        h.file('B1/b.canvas').deleteSync();
+        at('published', () => blockJournal(h));
+        expect((await h.round()).error, isA<FileSystemException>());
+        unblockJournal(h);
+        if (restart) engine();
+        await h.round();
+        expect(h.engine.issues, isEmpty);
+        expect(owned('b1'), containsAll(['b1/b.canvas', 'b1/c.canvas', 'b1/noted-binder.json']));
+      });
+    }
+
+    test('its file is recorded with the folder in one save, before anything else there', () async {
+      await pulledThenLost();
+      h.file('B1/b.canvas').deleteSync();
+      dir('B1/b.assets').deleteSync(recursive: true);
+      List<String>? then;
+      at('downloaded', () => then = owned('b1'));
+      await h.round();
+      expect(then, ['b1', 'b1/noted-binder.json']);
+    });
+
+    test('its file changed before a folder is made in it: none is made', () async {
+      await pulledThenLost();
+      dir('B1/b.assets').deleteSync(recursive: true);
+      engine((s) {
+        if (s == 'journalSaved') h.write('B1/noted-binder.json', '[]');
+      });
+      h.file('B1/b.canvas').deleteSync();
+      h.file('B1/c.canvas').deleteSync();
+      h.remote.addFile('Noted/B1/a.canvas', Harness.b('A'));
+      for (var i = 0; i < 3; i++) {
+        if (i == 2) engine();
+        await h.round();
+        expect(h.tree(), ['B1/a.canvas', 'B1/noted-binder.json']);
+        expect(dir('B1/b.assets').existsSync(), isFalse);
+        expect(owned('b1'), isEmpty);
+      }
+    });
+
+    test('a file an interrupted replace set aside there is put back in the next round', () async {
+      await pulledThenLost();
+      h.file('B1/b.canvas').renameSync('${h.path('B1/b.canvas')}.77-1-2.cas-old');
+      await h.round();
+      await h.round();
+      expect(h.tree(), ['B1/b.assets/x.bin', 'B1/b.canvas', 'B1/c.canvas', 'B1/noted-binder.json']);
+      expect(h.engine.issues, isEmpty);
+    });
+
+    test('a compare the remote refuses holds it for the round, and the next round answers', () async {
+      await pulledThenLost();
+      h.file('B1/c.canvas').deleteSync();
+      h.remote.failDownloads(status: 403);
+      expect((await h.round()).error, isNull);
+      if (!h.engine.driver.caps.serverHash) {
+        expect(owned('b1'), isEmpty);
+        expect(h.has('B1/c.canvas'), isFalse);
+        expect(issues(), allOf(contains('Can\'t tell yet'), isNot(refuses('B1'))));
+      }
+      await h.round();
+      expect(h.has('B1/c.canvas'), isTrue);
+      expect(h.engine.issues, isEmpty);
+    });
+
+    test('no folder lock is held while its file is compared', () async {
+      await pulledThenLost();
+      var violations = 0;
+      h.remote.onAnyRequest = () {
+        if (h.locks.busyCount != 0) violations++;
+      };
+      await h.round();
+      expect(h.engine.issues, isEmpty);
+      expect(violations, 0);
+    });
+  });
+
+  group('a kill at each step of a first pull', () {
+    const all = ['B1/b.assets/x.bin', 'B1/b.canvas', 'B1/noted-binder.json'];
+    for (final step in ['downloaded', 'blobWritten', 'published', 'journalSaved']) {
+      for (var nth = 1; nth <= (step == 'blobWritten' ? 2 : 3); nth++) {
+        test('$step, time $nth: a restarted engine finishes', () async {
+          seedBinder();
+          h.remote.addFile('Noted/B1/b.assets/x.bin', Harness.b('X'));
+          var seen = 0;
+          engine((s) {
+            if (s == step && ++seen == nth) throw Killed(s);
+          });
+          expect((await h.round()).error, isA<Killed>());
+          engine();
+          expect((await h.round()).error, isNull);
+          expect(h.tree(), all);
+          expect(h.engine.issues, isEmpty);
+        });
+      }
+    }
+
+    test('a binder file the remote refuses holds the whole binder, on one download, until it is given', () async {
+      seedBinder();
+      h.remote.failDownloads(status: 403);
+      final before = h.remote.downloadCount;
+      expect((await h.round()).error, isNull);
+      expect(h.remote.downloadCount - before, lessThanOrEqualTo(1));
+      expect(dir('B1').listSync(), isEmpty);
+      expect(h.engine.issues, hasIssue('B1/noted-binder.json'));
+      await h.round();
+      expect(h.tree(), ['B1/b.canvas', 'B1/noted-binder.json']);
+      expect(h.engine.issues, isEmpty);
+    });
+
+    test('nothing is published before the binder file', () async {
+      seedBinder();
+      h.remote.addFile('Noted/B1/b.assets/x.bin', Harness.b('X'));
+      final order = <List<String>>[];
+      engine((s) {
+        if (s == 'published') order.add(h.tree());
+      });
+      await h.round();
+      expect(order.first, ['B1/noted-binder.json']);
+      expect(order, hasLength(3));
     });
   });
 
@@ -466,8 +778,8 @@ void _cases(RemoteKind kind) {
       seedMore();
       at('journalSaved', () => h.write('B1/c.canvas', 'C'));
       expect((await h.round()).error, isNull);
-      expect(h.tree(), ['B1/b.canvas', 'B1/c.canvas']);
-      expect(owned('b1'), ['b1', 'b1/b.canvas']);
+      expect(h.tree(), ['B1/b.canvas', 'B1/c.canvas', 'B1/noted-binder.json']);
+      expect(owned('b1'), ['b1', 'b1/noted-binder.json', 'b1/b.canvas']);
       expect(h.engine.issues, hasIssue('B1/c.canvas'));
     });
 
@@ -492,7 +804,7 @@ void _cases(RemoteKind kind) {
 
     test('its files gone, under the same identity: nothing more is published', () async {
       seedMore();
-      at('journalSaved', () => h.file('B1/b.canvas').deleteSync());
+      at('journalSaved', () => h.file('B1/noted-binder.json').deleteSync());
       expect((await h.round()).error, isNull);
       expect(h.tree(), isEmpty);
     });
@@ -504,10 +816,10 @@ void _cases(RemoteKind kind) {
       h.remote.addFile('Noted/B1/a.canvas', Harness.b('A'));
       var saves = 0;
       engine((s) {
-        if (s == 'journalSaved' && ++saves == 2) exchange('B1/b.assets');
+        if (s == 'journalSaved' && ++saves == 3) exchange('B1/b.assets');
       });
       expect((await h.round()).error, isNull);
-      expect(h.tree(), ['B1/a.canvas']);
+      expect(h.tree(), ['B1/a.canvas', 'B1/noted-binder.json']);
     });
 
     test('a save that fails on a later file: the binder stays owned, and the next round on this engine completes it', () async {
@@ -518,7 +830,7 @@ void _cases(RemoteKind kind) {
       });
       expect((await h.round()).error, isA<FileSystemException>());
       unblockJournal(h);
-      expect(owned('b1'), ['b1', 'b1/b.canvas']);
+      expect(owned('b1'), ['b1', 'b1/noted-binder.json']);
       await h.round();
       expect(h.tree(), ['B1/b.canvas', 'B1/c.canvas', 'B1/noted-binder.json', 'B1/p.assets/x.bin']);
       expect(h.engine.issues, isEmpty);
@@ -699,6 +1011,154 @@ void _cases(RemoteKind kind) {
       expect(h.read('B1/b.canvas'), 'B edited here');
     });
 
+    renameTest('the claim lapses with a page set aside by a replace: the next round on this engine puts it back and applies the change', () async {
+      seedBinder();
+      await h.round();
+      h.remote.rename('Noted/B1', 'B2');
+      h.remote.replaceFile('Noted/B2/b.canvas', Harness.b('B v2'));
+      at('replaceBeforePublish', () => host.valid = false);
+      await h.round();
+      expect(h.has('B2/b.canvas'), isFalse, reason: 'set aside, and nothing published');
+      host.valid = true;
+      await h.round();
+      expect(h.tree(), moved);
+      expect(h.read('B2/b.canvas'), 'B v2');
+      expect(h.engine.issues, isEmpty);
+    });
+
+    renameTest('the claim lapses on the first copy: it is taken back all the same, and a later round completes', () async {
+      await pulled();
+      at('repathCopied', () => host.valid = false);
+      await h.round();
+      expect(dir('B2').listSync(), isEmpty);
+      expect(owned('b2'), isEmpty);
+      host.valid = true;
+      await h.round();
+      expect(h.tree(), moved);
+      expect(h.read('B2/b.canvas'), 'B edited here');
+    });
+
+    renameTest('the claim lapses and the new folder is exchanged for one with the same bytes: that file is not taken back', () async {
+      await pulled();
+      at('repathCopied', () {
+        host.valid = false;
+        exchange('B2');
+        h.write('B2/b.canvas', 'B edited here');
+      });
+      await h.round();
+      expect(h.tree(), ['B1/b.canvas', 'B1/noted-binder.json', 'B2/b.canvas']);
+      host.valid = true;
+    });
+
+    for (final restart in [false, true]) {
+      renameTest('into a folder already here with its binder file, exchanged during the first copy: nothing is owned or written there, then or ${restart ? 'after a restart' : 'on the same engine'}', () async {
+        await pulled();
+        h.write('B2/noted-binder.json', '{}');
+        at('beforeKeepPut', () {
+          exchange('B2');
+          h.write('B2/mine.txt', 'mine');
+        });
+        for (var i = 0; i < 3; i++) {
+          if (restart && i > 0) engine();
+          await h.round();
+          expect(h.tree(), ['B1/b.canvas', 'B1/noted-binder.json', 'B2/mine.txt']);
+          expect(owned('b2'), isEmpty);
+        }
+        expect(issues(), refuses('B2'));
+      });
+    }
+
+    renameTest('into a folder already here with its binder file, the old page a hard link to the one there: no record is taken over for it', () async {
+      seedBinder();
+      await h.round();
+      h.remote.rename('Noted/B1', 'B2');
+      h.write('B2/noted-binder.json', '{}');
+      h.write('B2/b.canvas', 'B');
+      h.file('B1/b.canvas').deleteSync();
+      if (Platform.isWindows || Process.runSync('ln', [h.path('B2/b.canvas'), h.path('B1/b.canvas')]).exitCode != 0) {
+        markTestSkipped('hard links can not be made here');
+        return;
+      }
+      await h.round();
+      expect(owned('b2'), contains('b2/b.canvas'));
+      for (final e in (journal()['files'] as Map).entries) {
+        expect('${(e.value as Map)['path']}'.toLowerCase(), e.key);
+      }
+      expect(h.read('B2/b.canvas'), 'B');
+    });
+
+    for (final restart in [false, true]) {
+      final again = restart ? 'after a restart' : 'on the same engine';
+
+      /// Moves [what] on the remote from B1 into B2, which is here with its own
+      /// binder file only, and runs [change] during a later download into it.
+      Future<void> movedThen(String what, void Function() change) async {
+        h.remote.addFile('Noted/B2/noted-binder.json', Harness.b('{"id":2}'));
+        h.remote.addFile('Noted/B2/z.canvas', Harness.b('Z'));
+        h.write('B2/noted-binder.json', '{"id":2}');
+        h.remote.move('Noted/B1/$what', 'Noted/B2');
+        at('blobWritten', change);
+        expect((await h.round()).error, isNull);
+        expect(h.has('B2/z.canvas'), isFalse);
+        if (restart) engine();
+      }
+
+      renameTest('an edited page moved into a recognised folder whose binder file then changes keeps its record $again', () async {
+        seedBinder();
+        await h.round();
+        h.write('B1/b.canvas', 'B edited here');
+        await movedThen('b.canvas', () => h.write('B2/noted-binder.json', '[]'));
+        expect(owned('b2'), ['b2', 'b2/b.canvas']);
+        await h.round();
+        expect(h.read('B2/b.canvas'), 'B edited here');
+        expect(h.engine.issues, hasIssue('B2/b.canvas'));
+        expect(issues(), contains('Changed on this device'));
+        h.write('B2/b.canvas', 'B');
+        h.remote.replaceFile('Noted/B2/b.canvas', Harness.b('B v2'));
+        await h.round();
+        expect(h.read('B2/b.canvas'), 'B v2');
+      });
+
+      renameTest('a page moved into a recognised folder that is then exchanged: the other folder is not owned $again', () async {
+        seedBinder();
+        await h.round();
+        await movedThen('b.canvas', () {
+          exchange('B2');
+          h.write('B2/mine.txt', 'mine');
+        });
+        expect(owned('b2'), isEmpty);
+        await h.round();
+        expect(h.tree(), ['B1/noted-binder.json', 'B2/mine.txt']);
+        expect(issues(), refuses('B2'));
+      });
+
+      renameTest('an attachment moved into a recognised folder whose binder file then changes has its old record back $again', () async {
+        seedBinder();
+        h.remote.addFile('Noted/B1/b.assets/x.bin', Harness.b('X'));
+        await h.round();
+        final before = (journal()['files'] as Map)['b1/b.assets/x.bin'];
+        await movedThen('b.assets', () => h.write('B2/noted-binder.json', '[]'));
+        expect((journal()['files'] as Map)['b1/b.assets/x.bin'], before);
+        expect(owned('b2'), isEmpty);
+        await h.round();
+        expect(h.read('B1/b.assets/x.bin'), 'X');
+        expect(issues(), refuses('B2'));
+      });
+    }
+
+    renameTest('a page moved into a new binder: that binder\'s own file goes first', () async {
+      seedBinder();
+      h.remote.addFile('Noted/B1/c.canvas', Harness.b('C'));
+      await h.round();
+      h.remote.addFile('Noted/B3/noted-binder.json', Harness.b('{"id":3}'));
+      h.remote.move('Noted/B1/c.canvas', 'Noted/B3');
+      killAt('repathCopied');
+      await h.round();
+      engine();
+      await h.round();
+      expect(h.tree(), ['B1/b.canvas', 'B1/noted-binder.json', 'B3/c.canvas', 'B3/noted-binder.json']);
+    });
+
     renameTest('the new folder exchanged and the old one gone after the move is written: the kept copy is not put back into the other folder, and stays kept', () async {
       await pulled();
       at('movingWritten', () {
@@ -724,6 +1184,32 @@ void _cases(RemoteKind kind) {
       await h.round();
       expect(h.read('B2/b.canvas'), 'B');
       expect(h.tree(), ['B2/b.canvas', 'B2/q.canvas.77-1-2.cas-old']);
+      await h.round();
+      expect(h.tree(), contains('B2/q.canvas.77-1-2.cas-old'), reason: 'not swept in the next round either');
+    });
+
+    renameTest('a new attachment while the old files are being replaced: no folder is made below the new one before its download', () async {
+      seedBinder();
+      await h.round();
+      h.remote.rename('Noted/B1', 'B2');
+      h.remote.addFile('Noted/B2/b.assets/x.bin', Harness.b('X'));
+      List<FileSystemEntity>? there;
+      engine((s) {
+        if (s == 'mapSaved') {
+          for (final f in ['b.canvas', 'noted-binder.json']) {
+            h.file('B1/$f').renameSync('${h.path('B1/$f')}.77-1-2.cas-old');
+          }
+        }
+        if (s == 'downloaded') {
+          there = dir('B2').listSync();
+          throw Killed(s);
+        }
+      });
+      expect((await h.round()).error, isA<Killed>());
+      expect(there, isEmpty);
+      engine();
+      await h.round();
+      expect(h.tree(), ['B2/b.assets/x.bin', ...moved]);
     });
   });
 }
