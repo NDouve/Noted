@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -62,6 +64,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   final TextEditingController _search = TextEditingController(), _title = TextEditingController();
   final ScrollController _scroll = ScrollController();
   final GlobalKey _view = GlobalKey();
+  final RangeDraft _range = RangeDraft();
 
   /// The step asked for in the menu; null is what the data calls for.
   _Step? _step;
@@ -96,7 +99,15 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   bool get canClear => _canEdit && _data.isFiltering;
 
   @override
-  void clear() => _change(SlicerCommands.pickAll);
+  void clear() {
+    _range.drop?.call();
+    _commitDrafts();
+    _change(SlicerCommands.pickAll);
+  }
+
+  // What was typed before an edit here is written before it, so that undo
+  // takes the steps back in the order the user made them.
+  void _commitDrafts() => _canvas?.commitOpenEditors();
 
   // Life -------------------------------------------------------------------
 
@@ -325,11 +336,27 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     _go(null);
   }
 
-  void _toggle(Object? value) => _change((data) {
-    final picked = _picked(data);
-    if (!picked.remove(value)) picked.add(value);
-    return SlicerCommands.pickValues(data, picked);
-  });
+  void _toggle(Object? value) {
+    _commitDrafts();
+    _change((data) {
+      final picked = _picked(data);
+      if (!picked.remove(value)) picked.add(value);
+      return SlicerCommands.pickValues(data, picked);
+    });
+  }
+
+  void _chooseFromMenu(_MenuAction action) {
+    _range.isHeld = false;
+    switch (action) {
+      case _MenuAction.rename:
+        _commitDrafts();
+        _rename();
+      case _MenuAction.field || _MenuAction.source:
+        // What is typed was for the range that is being replaced.
+        _range.drop?.call();
+        _go(action == _MenuAction.field ? _Step.field : _Step.source);
+    }
+  }
 
   // The picked values as values of the field's type.
   static List<Object?> _picked(SlicerData data) {
@@ -502,11 +529,9 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
               iconSize: metrics.icon,
               tooltip: 'Chart filter options',
               icon: const Icon(Icons.more_vert_rounded),
-              onSelected: (action) => switch (action) {
-                _MenuAction.rename => _rename(),
-                _MenuAction.field => _go(_Step.field),
-                _MenuAction.source => _go(_Step.source),
-              },
+              onOpened: () => _range.isHeld = true,
+              onCanceled: () => _range.isHeld = false,
+              onSelected: _chooseFromMenu,
               itemBuilder: (context) => const [
                 NotedMenuItem(value: _MenuAction.rename, label: 'Rename'),
                 NotedMenuItem(value: _MenuAction.field, label: 'Change field'),
@@ -615,7 +640,8 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
       slivers.add(
         SliverToBoxAdapter(
           child: SlicerRange(
-            key: ValueKey((field.name, field.nth, field.of, field.type)),
+            // A draft is for one column of one source.
+            key: ValueKey((jsonEncode(data.json['source']), field.name, field.nth, field.of, field.type)),
             type: field.type,
             min: pick is PickRange ? pick.min : null,
             max: pick is PickRange ? pick.max : null,
@@ -624,6 +650,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
             enabled: _canEdit,
             canvas: _canvas,
             boxId: _id,
+            draft: _range,
             onPick: (min, max) => _change((data) => SlicerCommands.pickRange(data, min, max)),
           ),
         ),
