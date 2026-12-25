@@ -15,10 +15,13 @@ import 'package:noted_core/noted_core.dart';
 import 'about_dialog.dart';
 import 'app_commands.dart';
 import 'app_settings.dart';
+import 'binder_zip/binder_zip_flow.dart' show binderZipSupported;
 import 'brand_mark.dart';
+import 'getting_started.dart';
 import 'microsoft_account.dart';
 import 'notebook.dart';
 import 'notebook_search.dart';
+import 'problem_report_dialog.dart';
 import 'shortcuts_dialog.dart';
 
 /// The height of the menu bar row (`menu-bar-height`, its bottom rule included).
@@ -333,26 +336,52 @@ class AppMenuBarState extends State<AppMenuBar> {
           icon: Icons.keyboard_rounded,
           invoke: () => showShortcutsDialog(context, _shortcutRegistries()),
         ),
+      )
+      ..register(
+        Command(
+          id: AppCommands.helpReportProblem,
+          label: 'Report a problem…',
+          icon: Icons.bug_report_outlined,
+          invoke: () => showProblemReport(
+            context,
+            notebook: widget.notebook,
+            settings: widget.settings,
+            microsoftSignIn: widget.microsoft != null,
+          ),
+        ),
+      )
+      ..register(
+        Command(
+          id: AppCommands.helpAbout,
+          label: 'About Noted',
+          icon: Icons.info_outline_rounded,
+          invoke: () => showAboutNoted(context),
+        ),
       );
+    if (binderZipSupported) {
+      r.register(
+        Command(
+          id: AppCommands.helpGettingStarted,
+          label: 'Getting started',
+          icon: Icons.menu_book_rounded,
+          invoke: () {
+            unawaited(openGettingStarted(context, widget.notebook));
+            // Chosen here, so the first-start offer of it is answered too.
+            widget.settings?.answerGettingStartedOffer();
+          },
+        ),
+      );
+    }
     final ms = widget.microsoft;
     if (ms != null) {
-      r
-        ..register(
-          Command(
-            id: AppCommands.helpAccounts,
-            label: 'Accounts…',
-            icon: Icons.account_circle_outlined,
-            invoke: () => showAccounts(context, ms),
-          ),
-        )
-        ..register(
-          Command(
-            id: AppCommands.helpAbout,
-            label: 'About Noted',
-            icon: Icons.info_outline_rounded,
-            invoke: () => showAboutNoted(context),
-          ),
-        );
+      r.register(
+        Command(
+          id: AppCommands.helpAccounts,
+          label: 'Accounts…',
+          icon: Icons.account_circle_outlined,
+          invoke: () => showAccounts(context, ms),
+        ),
+      );
     }
     _appRegistries.add(r);
     // A check mark or label that changes (theme, toolbar, panel) redraws the bar.
@@ -956,11 +985,11 @@ class AppMenuBarState extends State<AppMenuBar> {
   ];
 
   List<_Entry> _help() => [
+    if (binderZipSupported) _appItem(AppCommands.helpGettingStarted),
     _appItem(AppCommands.helpShortcuts),
-    if (widget.microsoft != null) ...[
-      _appItem(AppCommands.helpAccounts),
-      _appItem(AppCommands.helpAbout),
-    ],
+    if (widget.microsoft != null) _appItem(AppCommands.helpAccounts),
+    _appItem(AppCommands.helpReportProblem),
+    _appItem(AppCommands.helpAbout),
   ];
 
   // Choosing an item ---------------------------------------------------------
