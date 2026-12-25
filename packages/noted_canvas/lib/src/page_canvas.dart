@@ -30,6 +30,7 @@ import 'find_bar.dart';
 import 'commands.dart';
 import 'geometry.dart';
 import 'import_target.dart';
+import 'new_box_place.dart';
 import 'noted_colors.dart';
 import 'noted_theme.dart';
 import 'page_background.dart';
@@ -320,17 +321,58 @@ class PageCanvasState extends State<PageCanvas>
   @override
   AttachmentStore? get attachments => widget.attachments;
 
-  /// Gap between boxes made for several files at once, in page units.
-  static const double _fileGap = 16;
-
   /// The page point in the middle of the view. In Focus view, of the page's
   /// view that comes back: what is inserted there is seen.
-  @override
-  Offset? get viewCentre {
+  Offset? get _viewCentre {
     final v = _pageView ?? _view;
     final g = _geometry;
     if (v == null || g == null) return null;
     return v.toWorld(g.viewport.center(Offset.zero));
+  }
+
+  /// The middle of the view, for a module's insert command. It is remembered: a
+  /// box centred on it was meant for the view, not for a point the user chose,
+  /// so [_placeInserted] finds it a free place.
+  @override
+  Offset? get viewCentre => _centreGiven = _viewCentre;
+
+  Offset? _centreGiven;
+
+  // New boxes are moved clear of the ones there, but not on a managed page: its
+  // layout does the placing (0276).
+  bool get _placesFreely => !_c.page.meta.isManaged;
+
+  // [CanvasController.placeInserted]: a box a command centred in the view goes
+  // to a free place, and the view follows it there.
+  Bounds _placeInserted(BoxRecord box) {
+    final at = box.bounds;
+    final given = _centreGiven;
+    // A tool's box is where its strokes are.
+    if (given == null || !_placesFreely || _c.isInteracting) return at;
+    // Modules round the corner to whole units.
+    if ((at.rect.center - given).distance > 1) return at;
+    final free = freePlaceFor(_c.page, at);
+    if (free != at) _panTo(box.id);
+    return free;
+  }
+
+  /// After the next frame, pans by the least that shows box [id] (its start, if
+  /// it is larger than the view). The zoom stays.
+  void _panTo(String id) {
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      final rect = mounted ? _c.page.node(id)?.bounds?.rect.inflate(canvasChromePadding) : null;
+      if (rect == null || _focusOn) return;
+      double axis(double start, double end, double extent) {
+        if (start < 0 || end - start > extent) return -start;
+        return end > extent ? extent - end : 0;
+      }
+
+      _setView((g, v) {
+        final a = v.toScreen(rect.topLeft), b = v.toScreen(rect.bottomRight);
+        return g.pan(v, Offset(axis(a.dx, b.dx, g.viewport.width), axis(a.dy, b.dy, g.viewport.height)));
+      });
+    });
+    SchedulerBinding.instance.scheduleFrame();
   }
 
   @override
@@ -347,7 +389,34 @@ class PageCanvasState extends State<PageCanvas>
   _PasteTarget? _pasteTarget(Offset? at) {
     final store = widget.attachments;
     if (store == null || _readOnly) return null;
-    return _PasteTarget(_c, _c.page.id, store, at ?? viewCentre ?? Offset.zero, _off);
+    final centre = _viewCentre;
+    return _PasteTarget(
+      _c,
+      _c.page.id,
+      store,
+      at ?? centre ?? Offset.zero,
+      _off,
+      inView: at == null && centre != null && _placesFreely,
+    );
+  }
+
+  // Where [box], made of a file, goes: its corner at [point], if the user chose
+  // one. In the middle of the view the first box is centred on [point], and
+  // each goes to a free place; the view follows the first one there.
+  BoxRecord _placeFile(_PasteTarget t, Offset point, BoxRecord box) {
+    final size = box.bounds;
+    if (!t.inView) return box;
+    final first = !t.placed;
+    t.placed = true;
+    final at = Bounds(
+      first ? point.dx - size.width / 2 : point.dx,
+      first ? point.dy - size.height / 2 : point.dy,
+      size.width,
+      size.height,
+    );
+    final free = freePlaceFor(t.controller.page, at);
+    if (first && free != at) _panTo(box.id);
+    return box.withBounds(free);
   }
 
   bool _pasteHolds(_PasteTarget t) =>
@@ -401,19 +470,23 @@ class PageCanvasState extends State<PageCanvas>
       }
       final (data, size) = made;
       final codec = module.codec;
-      final box = commitBox(
-        createBox(
+      final box = _placeFile(
+        target,
+        point,
+        commitBox(
+          createBox(
+            codec,
+            Bounds(point.dx, point.dy, size.width, size.height),
+            device: _c.deviceName,
+          ),
           codec,
-          Bounds(point.dx, point.dy, size.width, size.height),
+          data,
           device: _c.deviceName,
-        ),
-        codec,
-        data,
-        device: _c.deviceName,
-      ).withFixedHeight(true);
+        ).withFixedHeight(true),
+      );
       _c.insertBox(box);
       last = box.id;
-      point = point.translate(0, size.height + _fileGap);
+      point = Offset(box.bounds.x, box.bounds.y + size.height + newBoxGap);
     }
     if (stopped) {
       store.notify(
@@ -537,10 +610,12 @@ class PageCanvasState extends State<PageCanvas>
         device: _c.deviceName,
       );
       if (!grows) box = box.withFixedHeight(true);
+      box = _placeFile(paste, point, box);
       _c.insertBox(box);
       added++;
       last = box.id;
-      point = grows ? Offset(point.dx + size.width + _importGap, point.dy) : point.translate(0, size.height + _fileGap);
+      final at = Offset(box.bounds.x, box.bounds.y);
+      point = grows ? at.translate(size.width + _importGap, 0) : at.translate(0, size.height + newBoxGap);
     }
     target.point = point;
     if (stopped) store.notify(stopNotice);
@@ -557,7 +632,7 @@ class PageCanvasState extends State<PageCanvas>
     unawaited(
       insertFiles(
         files,
-        at: b == null ? null : Offset(b.x + b.width + _fileGap * 1.5, b.y),
+        at: b == null ? null : Offset(b.x + b.width + newBoxGap * 1.5, b.y),
       ),
     );
   }
@@ -827,6 +902,7 @@ class PageCanvasState extends State<PageCanvas>
   void initState() {
     super.initState();
     _c.addListener(_changed);
+    _c.placeInserted = _placeInserted;
     _tools.addListener(_toolChanged);
     _find = _makeFind();
     _buildCommands();
@@ -902,7 +978,10 @@ class PageCanvasState extends State<PageCanvas>
       _showIssuesOnOpen();
       _cancelSession(on: oldWidget.controller);
       oldWidget.controller.removeListener(_changed);
+      if (oldWidget.controller.placeInserted == _placeInserted) oldWidget.controller.placeInserted = null;
       widget.controller.addListener(_changed);
+      widget.controller.placeInserted = _placeInserted;
+      _centreGiven = null;
       _view = null;
       _pageView = null;
       _focusShown = _c.focusViewId;
@@ -971,6 +1050,7 @@ class PageCanvasState extends State<PageCanvas>
     // Listeners first: ending a session notifies the controller, and a
     // canvas being disposed must not rebuild.
     _c.removeListener(_changed);
+    if (_c.placeInserted == _placeInserted) _c.placeInserted = null;
     _tools.removeListener(_toolChanged);
     _cancelSession();
     _autoPan?.dispose();
@@ -2853,7 +2933,7 @@ class _PickClaim extends OneSequenceGestureRecognizer {
 /// What a paste or drop keeps from its start: the controller object, its
 /// page, the store and the point (the context menus' paste target).
 class _PasteTarget {
-  _PasteTarget(this.controller, this.pageId, this.store, this.point, this.off);
+  _PasteTarget(this.controller, this.pageId, this.store, this.point, this.off, {required this.inView});
 
   final CanvasController controller;
   final String pageId;
@@ -2862,6 +2942,13 @@ class _PasteTarget {
 
   /// The box types the page disallowed when the paste started.
   final Set<String> off;
+
+  /// [point] is the middle of the view, not a point the user chose: the boxes
+  /// go to free places around it.
+  final bool inView;
+
+  /// A box was placed for this target already.
+  bool placed = false;
 }
 
 /// What the open context menu was made for: the canvas objects, the page, the
