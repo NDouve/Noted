@@ -36,6 +36,11 @@ final List<(String, String)> _cases = [
   ('<//home/bob/part>', 'part>'),
   // No paths.
   ('M3: 8/10', 'M3: 8/10'),
+  ('1/4 inch spacer.stl', '1/4 inch spacer.stl'),
+  ('M3/M4 adapter.stl', 'M3/M4 adapter.stl'),
+  ('1/4 x 1/2 spacer.stl', '1/4 x 1/2 spacer.stl'),
+  ('M3/M4/M5 plate.stl', 'M3/M4/M5 plate.stl'),
+  ('left/right.stl', 'left/right.stl'),
   ('1/4 inch', '1/4 inch'),
   ('A/B plate', 'A/B plate'),
   ('left / right', 'left / right'),

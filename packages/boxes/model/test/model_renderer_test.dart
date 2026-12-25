@@ -388,7 +388,8 @@ void main() {
       );
     }
     work.picture(ModelPictureRequest(camera: camera));
-    expect(work.heldBytes, inInclusiveRange(says * 0.8, says));
+    // The picture's places are held only while it is drawn.
+    expect(work.heldBytes, inInclusiveRange((says - 12 * limits.vertices) * 0.8, says));
   });
 
   test('the app’s own renderer reads away from the page’s thread', () async {

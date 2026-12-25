@@ -174,10 +174,10 @@ final class ModelViewport extends ChangeNotifier {
 
   /// Whether what the box keeps as its view is what is seen. A view that was
   /// saved without its picture, as an edit that waited is, is not: keeping it
-  /// again makes one.
-  bool isKept(ModelData data) {
+  /// again makes one, unless the model [isTooDense] for any.
+  bool isKept(ModelData data, {bool isTooDense = false}) {
     final view = data.view;
-    if (view == null || data.picture == null) return false;
+    if (view == null || data.picture == null && !isTooDense) return false;
     final at = place;
     if (at == null) return true;
     final drawn = camera;

@@ -83,7 +83,8 @@ final class ModelWork {
   );
 
   /// The model, the lighter one, 12 bytes for the place on the screen of each
-  /// vertex of either, and for each pixel its depth, shade and color.
+  /// vertex of either and again of the model for its picture, and for each pixel
+  /// its depth, shade and color.
   int get _mostHeld {
     final isLight = _mesh.triangleCount <= mostMovingTriangles && _shape.edges.length <= mostMovingEdges;
     final lighterVertices = isLight ? 0 : mostMovingVertices;
@@ -91,6 +92,8 @@ final class ModelWork {
         _corners.vertices.lengthInBytes +
         _corners.parts.lengthInBytes +
         12 * math.max<int>(_mesh.vertexCount, lighterVertices) +
+        // The picture's own places, beside the views'.
+        12 * _mesh.vertexCount +
         24 * lighterVertices +
         (isLight ? 0 : 12 * mostMovingTriangles + 12 * mostMovingEdges) +
         9 * mostPixels;

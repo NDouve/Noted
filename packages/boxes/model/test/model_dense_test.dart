@@ -7,6 +7,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_model/model_model.dart';
 import 'package:noted_box_model/noted_box_model.dart';
@@ -14,6 +15,7 @@ import 'package:noted_box_model/src/render/create_model_renderer.dart';
 import 'package:noted_box_model/src/render/model_work.dart';
 import 'package:noted_box_model/src/ui/model_import.dart';
 import 'package:noted_box_model/src/ui/model_picture_maker.dart';
+import 'package:noted_box_model/src/ui/model_words_ui.dart';
 
 import 'model_ui_support.dart';
 
@@ -46,8 +48,7 @@ void main() {
     final bytes = threeMf(
       modelXml(
         resources:
-            objectXml(1, meshXml(_plates(40))) +
-            objectXml(2, components([for (var i = 0; i < 200; i++) component(1)])),
+            objectXml(1, meshXml(_plates(40))) + objectXml(2, components([for (var i = 0; i < 200; i++) component(1)])),
         build: item(2),
       ),
     );
@@ -132,5 +133,55 @@ void main() {
     final picture = await makeBoxPicture(renderer, description, ModelData.empty(), newModelBoxSize, isBrowser: true);
     expect(picture, isNull);
     expect(fake.made.single.imaged.single.mostWork, ModelRaster.pictureWork);
+  });
+
+  testWidgets('a view of a model too dense for a picture is kept, and said so once', (t) async {
+    final folder = ModelFolder(), fake = FakeRenderers()..isTooDense = true;
+    final w = ModelWorld(t, folder: folder, fake: fake, data: modelData(folder, rackStl()));
+    await w.pump();
+    await w.select();
+    w.control.keepView();
+    await w.settle();
+    expect(w.saved.view, isNotNull);
+    expect(w.saved.picture, isNull);
+    expect(find.text(ModelText.keepView), findsNothing);
+    expect(find.text(ModelText.tooDenseForPicture), findsOneWidget);
+    w.control.closeNotice();
+    w.control.setHidden(['none'], hidden: true);
+    await w.settle();
+    expect(find.text(ModelText.tooDenseForPicture), findsNothing);
+  });
+
+  testWidgets('a view kept without waiting for its picture is offered again', (t) async {
+    final folder = ModelFolder(), fake = FakeRenderers()..holdsPictures = true;
+    final w = ModelWorld(t, folder: folder, fake: fake, data: modelData(folder, rackStl()));
+    await w.pump();
+    await w.select();
+    w.control.keepView();
+    await w.settle();
+    w.control.edits!.flush();
+    await w.settle();
+    expect(w.saved.view, isNotNull);
+    expect(find.text(ModelText.keepView), findsOneWidget);
+  });
+
+  testWidgets('leaving the page while a file is added ends its reading', (t) async {
+    final fake = FakeRenderers()..holdsReading = true;
+    final w = ModelWorld(t, fake: fake, pick: () async => offered('rack.stl', rackStl()));
+    await w.pump();
+    await w.select();
+    unawaited(w.control.addFile());
+    await w.settle();
+    expect(fake.made.single.isStopped, isFalse);
+    await t.pumpWidget(const SizedBox());
+    await w.settle();
+    expect(fake.made.single.isStopped, isTrue);
+  });
+
+  test('what a model is said to hold has the places of its picture too', () {
+    final work = ModelWork(_read(binaryStl(_plates(10))));
+    final vertices = _read(binaryStl(_plates(10))).vertexCount;
+    // A light model: 12 bytes for each vertex for the views, and 12 for the picture.
+    expect(work.description.heldBytes - work.heldBytes, 24 * vertices + 9 * mostPixels);
   });
 }
