@@ -1291,6 +1291,12 @@ class AppMenuBarState extends State<AppMenuBar> {
           onTapOutside: (_) => _outsidePress(),
           child: FocusScope(
             node: _bar,
+            // Shut out of focus itself while its buttons are: a scope with nothing
+            // focusable in it would be a Tab stop nobody can see.
+            canRequestFocus: !_excluding || _toggleHeld,
+            // Said outright: left out, the widget reads it back from the scope,
+            // which answers false while it is shut out, and keeps it false.
+            descendantsAreFocusable: true,
             child: ExcludeFocus(
               excluding: _excluding && !_toggleHeld,
               child: Row(
