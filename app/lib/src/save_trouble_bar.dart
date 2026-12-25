@@ -248,6 +248,11 @@ Future<bool> showTroubleQuestion(
       'The cover of $title couldn\'t be saved. Leaving loses these changes.',
       'Leave and lose the changes',
     ),
+    UserQuestion.leaveCoverUnsure => (
+      'Leave without checking the cover?',
+      'The cover of $title may have been saved, but the binder file changed meanwhile. Cancel to check the cover first.',
+      'Leave',
+    ),
     UserQuestion.deleteBinderCopy => (
       'Delete this copy?',
       '"$title" is a copy of the binder file. Deleting it can\'t be undone.',

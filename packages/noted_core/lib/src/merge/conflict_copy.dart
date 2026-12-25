@@ -9,7 +9,7 @@ import '../ai/box_settings.dart' show rawBoxForCopy;
 import '../box_api/codec_registry.dart';
 import '../format/conflict_names.dart';
 import '../format/page_format.dart' show pageReadProblem, writePage;
-import '../json/keep_stored.dart' show jsonValuesEqual;
+import '../json/keep_stored.dart' show jsonTextsEqual;
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/ids.dart';
@@ -794,7 +794,7 @@ bool _placedFrom(BoxRecord d, BoxRecord c) {
   if (d.typeId != c.typeId || d.dataVersion != c.dataVersion || data == null || kept == null) return false;
   if (!directlyDescends(d, c)) return false;
   try {
-    return data == kept || jsonValuesEqual(data.decode(), kept.decode());
+    return data == kept || jsonTextsEqual(data.text, kept.text);
   } on FormatException {
     return false;
   }
