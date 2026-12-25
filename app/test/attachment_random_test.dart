@@ -5,7 +5,8 @@
 // Random sequences over one page with two attachments: any page file, two to
 // four kept entries (each box embedded, in the folder, damaged or deleted in
 // each version), folder files that are right, wrong or missing, then restarts,
-// edits, types switched off and on, and a folder that stops answering.
+// edits, types switched off and on, and a folder that stops answering. Then the
+// app crashes at some moment of a keep, three times.
 //
 // What must hold after every step: a file that something still refers to, and
 // that was somewhere, still is; an edit the user made stays. At the end: the
@@ -33,6 +34,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/io_trace.dart' show IoTrace, TracingFile;
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/trouble_world.dart' show FailStore, accessDenied;
 
 const String _range = String.fromEnvironment('ATTACHMENT_SEEDS');
 const bool _log = bool.fromEnvironment('ATTACHMENT_LOG');
@@ -142,6 +144,7 @@ class _Run {
   static const page = 'page-1';
 
   Notebook? nb;
+  late final FailStore store = FailStore(pages);
   String? title;
   final Set<_Attached> deleted = {};
   Set<_Attached> had = {};
@@ -221,6 +224,10 @@ class _Run {
       await step(i);
     }
 
+    for (var i = 0; i < 3; i++) {
+      await crash(i);
+    }
+
     io.slow = false;
     await start('end');
     await start('end, again');
@@ -251,7 +258,7 @@ class _Run {
   Future<void> start(String name) async {
     await close();
     final n = nb = Notebook(
-      PageStore(pages),
+      store,
       buildModules(),
       saveDelay: const Duration(minutes: 5),
       leaveSaveLimit: const Duration(milliseconds: 400),
@@ -331,6 +338,60 @@ class _Run {
         io.slow = !io.slow;
         await done(io.slow ? 'the folder stops answering' : 'the folder answers');
     }
+  }
+
+  // Two keeps while the page can't be saved, the second cut short: the recovery
+  // folder is put back as it was at some moment of it. The page then has the edits
+  // of the one or of the other, never some of both.
+  Future<void> crash(int i) async {
+    if (nb!.current!.readOnly) return;
+    final n = nb!;
+    final c = n.current!;
+    final a = both[r.nextInt(2)];
+    final there = c.page.node(a.id) != null;
+    store.failWith = accessDenied();
+    c.updateMeta(c.page.meta.withTitle('Kept $i'));
+    final edit = r.nextInt(3); // nothing, the box deleted, or embedded anew
+    if (edit > 0 && there) c.delete(a.id);
+    if (edit == 2) c.insertBox(a.box('e'));
+    final kept = c.page.node(a.id) != null;
+    await n.flush();
+    if (r.nextBool()) io.slow = !io.slow;
+    c.updateMeta(c.page.meta.withTitle('Crashed $i'));
+    final gone = kept && r.nextBool();
+    if (gone) c.delete(a.id);
+
+    Map<String, List<int>> now() => io.pass(() => {for (final f in entries) f.path: f.readAsBytesSync()});
+    final at = r.nextInt(12);
+    var count = 0;
+    Map<String, List<int>>? then;
+    var point = 'the end';
+    n.recoveryStoreForTest!.hook = (p) async {
+      if (count++ != at) return;
+      then = now();
+      point = p;
+    };
+    await n.flush();
+    then ??= now();
+    n.recoveryStoreForTest!.hook = null;
+    nb = null;
+    n.dispose();
+    for (final f in entries) {
+      f.deleteSync();
+    }
+    then!.forEach((path, bytes) => File(path).writeAsBytesSync(bytes));
+    store.failWith = null;
+    title = null;
+    deleted.remove(a);
+    steps.add('crash $i (${const ['', 'deleted, ', 'embedded, '][edit]}${there ? 'there' : 'not there'}) at $point${gone ? ', box ${both.indexOf(a)} deleted' : ''}');
+    final whole = then!.entries.any((f) => f.key.endsWith('.entry') && utf8.decode(f.value).contains('Crashed $i'));
+    await start('start after crash $i');
+    final p = io.pass(() => saved);
+    if (p.meta.title != 'Crashed $i' && (whole || p.meta.title != 'Kept $i')) throw _Broken('the title is "${p.meta.title}" after crash $i');
+    final want = p.meta.title == 'Crashed $i' ? kept && !gone : kept;
+    if ((p.node(a.id) != null) != want) throw _Broken('box ${both.indexOf(a)} is ${want ? 'gone' : 'back'} after crash $i');
+    title = p.meta.title;
+    if (!want) deleted.add(a);
   }
 
   Future<void> done(String name) async {

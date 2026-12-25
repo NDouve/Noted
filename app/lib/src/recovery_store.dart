@@ -535,9 +535,6 @@ class FolderLooks {
   /// Whether [folder] may be asked.
   bool open(String folder) => !_ended.isCompleted && _spent < _budget && !_silent.contains(folder);
 
-  /// Whether [folder] was asked and didn't answer in time.
-  bool silent(String folder) => _silent.contains(folder);
-
   /// Ends the look that is running, and every later one.
   void end() {
     if (!_ended.isCompleted) _ended.complete();
@@ -646,13 +643,13 @@ class RecoveryStore {
   /// user asked for. Null: nothing is asked.
   EntryGuard? mayGo;
 
-  // [also]: an entry on disk that the index may not have yet.
+  // [also]: entries on disk that the index may not have yet.
   // [looks]: as in [EntryGuard].
-  Future<bool Function()> _askMayGo(HeldPage going, String path, FolderLooks? looks, [HeldPage? by, HeldPage? also]) async {
+  Future<bool Function()> _askMayGo(HeldPage going, String path, FolderLooks? looks, [HeldPage? by, List<HeldPage> also = const []]) async {
     final guard = mayGo;
     if (guard == null) return () => true;
     try {
-      final still = await guard(going, by, () => [..._othersOf(going, path), ?also], looks);
+      final still = await guard(going, by, () => [..._othersOf(going, path), ...also], looks);
       return () {
         try {
           return still();
@@ -1869,7 +1866,7 @@ class RecoveryStore {
           pageFile.path,
           looks,
           null,
-          (folder: m.folder, pageId: m.id, page: text, base: heldBase),
+          [(folder: m.folder, pageId: m.id, page: text, base: heldBase)],
         );
         if (tx?.abandoned ?? false) throw const RecoveryTimeout();
         if (!mayGo()) {
@@ -1996,7 +1993,10 @@ class RecoveryStore {
             // the temp takes the next free name and is offered.
             if (e.landed?.done ?? false) continue;
             if (e.rawKey == env.rawKey && e.timeOk && env.time.isAfter(e.time)) {
-              if (!(await _askMayGo(_heldBy(e), target.path, looks, _heldBy(env)))()) continue;
+              // The copies its writer made of what [e] alone holds let it be replaced:
+              // beside it, both would be merged. The first listing has no index yet.
+              final others = [for (final x in envs!) if (x.id == env.id && x.path != target.path) _heldBy(x)];
+              if (!(await _askMayGo(_heldBy(e), target.path, looks, _heldBy(env), others))()) continue;
               await f.rename(target.path);
               envs = null;
               break;
@@ -3034,13 +3034,19 @@ class RecoveryTx {
 
   Future<void> delete(RecoveryEntry entry, {bool guarded = false, bool byUser = false}) => store._deleteNow(entry, this, guarded, byUser);
 
-  /// What [RecoveryStore.mayGo] says of [entry] now.
-  Future<bool> mayGo(RecoveryEntry entry) async => (await store._askMayGo(RecoveryStore._heldByEntry(entry), entry.file.path, looks))();
+  /// What [RecoveryStore.mayGo] says of [entry] now. With [by], what is about to
+  /// take its place: new edits, so no page folder is looked at.
+  Future<bool> mayGo(RecoveryEntry entry, {HeldPage? by}) async =>
+      (await store._askMayGo(RecoveryStore._heldByEntry(entry), entry.file.path, by == null ? looks : null, by))();
 
   /// As [mayGo], of one version [entry] holds, asked as an entry with no base
   /// and not as a kept copy; nothing is said for [entry] itself.
-  Future<bool> pageMayGo(RecoveryEntry entry, String page) async =>
-      (await store._askMayGo((folder: entry.folder, pageId: entry.pageId, page: page, base: null), entry.file.path, looks))();
+  Future<bool> pageMayGo(RecoveryEntry entry, String page, {HeldPage? by}) async => (await store._askMayGo(
+    (folder: entry.folder, pageId: entry.pageId, page: page, base: null),
+    entry.file.path,
+    by == null ? looks : null,
+    by,
+  ))();
 
   /// Deletes the file of [write] while it still holds exactly what was listed.
   /// False: it changed since, or [stillAllowed] (asked synchronously, last right

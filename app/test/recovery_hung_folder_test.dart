@@ -203,6 +203,84 @@ void main() {
     await expectStoreWorks(nb);
   }));
 
+  // A crash at any moment of a keep: what the recovery folder held then, after a
+  // restart. The page file is as it was before both keeps.
+  for (final byName in [false, true]) {
+    test('a crash at any moment of a keep leaves the older edits or the newer, never both (${byName ? 'the file named' : 'the file deleted'})', () => inHungWorld(() async {
+      const codec = FileCodec();
+      var nb = await start();
+      final st = w.storeFor(w.pages);
+      final id = nb.currentId!;
+      final moved = words('to be moved'), added = words('to be deleted');
+      nb.current!.insertBox(moved);
+      await nb.flush();
+      final file = File('${w.pages.path}/$id.canvas');
+      final saved = file.readAsStringSync();
+
+      st.failWith = accessDenied();
+      final box = withFile(nb.current!.page, 0).nodes.whereType<BoxRecord>().last;
+      final ref = codec.decode(box.data!.decode(), 1)!.ref;
+      final before = nb.current!.page.node(moved.id)! as BoxRecord;
+      nb.current!.insertBox(box);
+      nb.current!.insertBox(added);
+      nb.current!.replaceBoxData({moved.id: codec.decode(words('changed').data!.decode(), 1)});
+      await nb.flush();
+      expect(kept(), hasLength(1), reason: 'set-up');
+
+      // The newer edits take back all of it but the file's name.
+      nb.current!.delete(added.id);
+      nb.current!.replaceBoxData({moved.id: codec.decode(before.data!.decode(), 1)});
+      if (byName) {
+        nb.current!.replaceBoxData({box.id: FileData(ref: ref.inFolder('${ref.hash}.txt'))});
+      } else {
+        nb.current!.delete(box.id);
+      }
+      nb.current!.insertBox(words('typed words'));
+      final moments = <(String, Map<String, List<int>>)>[];
+      Map<String, List<int>> now() => {for (final f in w.rec.listSync().whereType<File>()) f.path: f.readAsBytesSync()};
+      io
+        ..hung = true
+        ..onAsk = () => moments.add(('look', now()));
+      nb.recoveryStoreForTest!.hook = (point) async => moments.add((point, now()));
+      await nb.flush();
+      moments.add(('end', now()));
+      expect(moments.map((m) => m.$1), containsAll(['tmp-written', 'look']), reason: 'set-up');
+      nb.recoveryStoreForTest!.hook = null;
+      w.crash(nb);
+      io
+        ..hung = false
+        ..onAsk = null;
+      st.failWith = null;
+
+      for (final (i, (point, files)) in moments.indexed) {
+        for (final f in w.rec.listSync().whereType<File>()) {
+          f.deleteSync();
+        }
+        for (final MapEntry(:key, :value) in files.entries) {
+          File(key).writeAsBytesSync(value);
+        }
+        file.writeAsStringSync(saved);
+        nb = await start();
+        await nb.recoverNowForTest();
+        await nb.open(id);
+        await nb.flush();
+        final page = readPage(file.readAsStringSync());
+        final text = writePage(page);
+        final newer = text.contains('typed words');
+        final why = 'crash $i, at $point';
+        if (files.keys.any((k) => k.endsWith('.entry') && utf8.decode(files[k]!).contains('typed words'))) expect(newer, isTrue, reason: why);
+        expect(text.contains('to be deleted'), !newer, reason: why);
+        expect(text.contains('changed'), !newer, reason: why);
+        expect((page.node(moved.id)! as BoxRecord).conflicts, isEmpty, reason: why);
+        expect(page.node(box.id) != null, !newer || byName, reason: why);
+        if (!newer || byName) {
+          expect(holds(base64Encode(ref.bytes!)) || text.contains(base64Encode(ref.bytes!)) || File('${w.pages.path}/$id.assets/${ref.hash}.txt').existsSync(), isTrue, reason: '$why: the file');
+        }
+        w.crash(nb);
+      }
+    }));
+  }
+
   // The page is read back before an entry it justifies goes, and again,
   // synchronously, at the unlink. The drive stops in between.
   void hangAtDelete(Notebook nb) => nb.recoveryStoreForTest!.hook = (point) async {
@@ -243,6 +321,27 @@ void main() {
     expect(io.hung, isTrue, reason: 'set-up');
     expect(io.blocked, 0);
     expect(kept(), hasLength(1));
+    await expectStoreWorks(nb);
+  }));
+
+  test('a drive that stops while a keep waits is not read synchronously, asked or not', () => inHungWorld(() async {
+    final nb = await start();
+    final disk = closed('disk'), other = closed('other');
+    final edited = typed(disk, 'typed words');
+    File('${w.pages.path}/disk.canvas').writeAsStringSync(writePage(edited));
+    await nb.recoveryStoreForTest!.write(folder: w.pages.path, page: edited, baseText: writePage(disk), time: DateTime.utc(2026));
+    hangBeforeDelete(nb);
+    clock.held = true; // only the other page's keep ends the look
+    Future<KeepOutcome>? second;
+    io.onAsk = () => second ??= nb.keepClosedForTest(typed(other, 'typed in other'), other, w.pages.path).whenComplete(() {
+      clock.held = false; // for the looks after it
+      clock.pass(const Duration(seconds: 10));
+    });
+    await nb.recoverNowForTest();
+    expect(second, isNotNull, reason: 'set-up');
+    expect((await second!).kind, KeepKind.kept);
+    expect(io.blocked, 0);
+    expect((holds('typed words'), holds('typed in other')), (true, true));
     await expectStoreWorks(nb);
   }));
 

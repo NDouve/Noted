@@ -94,7 +94,7 @@ void main() {
       var asked = false;
       expect(await looks.soon('/a', s, () async => asked = true), isNull);
       expect(looks.now('/a', () => asked = true), isNull);
-      expect((asked, looks.silent('/a')), (false, true));
+      expect((asked, looks.open('/a')), (false, false));
       expect(await looks.soon('/b', s, () async => true), isTrue);
       expect(looks.now('/b', () => true), isTrue);
     });
@@ -122,11 +122,11 @@ void main() {
 
     test('ending them ends the one that runs; one that throws is no answer', () async {
       expect(await looks.soon<bool>('/a', s, () => throw const FileSystemException('gone')), isNull);
-      expect(looks.silent('/a'), isFalse);
+      expect(looks.open('/a'), isTrue);
       final a = looks.soon('/a', s, () => Completer<bool>().future);
       looks.end();
       expect(await a, isNull);
-      expect((looks.open('/a'), looks.silent('/a')), (false, false));
+      expect(looks.open('/a'), isFalse);
     });
   });
 
