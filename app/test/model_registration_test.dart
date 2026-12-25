@@ -7,6 +7,7 @@
 // into both kinds of page, which then goes with its page: to another folder, a
 // template, a .zip, and with the module off.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -66,6 +67,18 @@ void _answerPicker(List<String> paths) {
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(channel, (call) async => paths);
   addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+}
+
+/// Adds the wedge through Insert, the file dialog and the question of its unit.
+Future<void> _addWedge(WidgetTester t, ShellWorld w) async {
+  File('${w.dir.path}/wedge.stl').writeAsBytesSync(_bytes);
+  _answerPicker(['${w.dir.path}/wedge.stl']);
+  w.canvas(t).commands[ModelCommandIds.insert]!.run();
+  final add = find.widgetWithText(FilledButton, 'Add');
+  await _until(t, () => add.evaluate().isNotEmpty, 'the question of the unit');
+  await t.tap(add);
+  await _until(t, () => _saved(w.nb.current!.page).picture != null, 'the file and its picture');
+  await w.settle(t);
 }
 
 void main() {
@@ -173,14 +186,7 @@ void main() {
       final w = await ShellWorld.open(t, size: const Size(1440, 900), picker: ({required imagesOnly}) async => []);
       final page = w.nb.currentId!;
       await w.run(t, () => w.nb.setAttachmentStorage(page, storage));
-      File('${w.dir.path}/wedge.stl').writeAsBytesSync(_bytes);
-      _answerPicker(['${w.dir.path}/wedge.stl']);
-      w.canvas(t).commands[ModelCommandIds.insert]!.run();
-      final add = find.widgetWithText(FilledButton, 'Add');
-      await _until(t, () => add.evaluate().isNotEmpty, 'the question of the unit');
-      await t.tap(add);
-      await _until(t, () => _saved(w.nb.current!.page).picture != null, 'the file and its picture');
-      await w.settle(t);
+      await _addWedge(t, w);
 
       final data = _saved(w.nb.current!.page), ref = data.file!;
       expect((data.fileName, data.fileUnit, data.summary.triangles), ('wedge.stl', ModelFileUnit.mm, 1));
@@ -281,6 +287,50 @@ void main() {
     final made = readPage(File('$opened$sep$id.canvas').readAsStringSync());
     expect(_box(made).data!.text, text);
     expect(File('$opened$sep$id.assets$sep$name').readAsBytesSync(), _bytes);
+  });
+
+  testWidgets('a page copied to another place keeps the model and its file, and the original', (t) async {
+    final w = await ShellWorld.open(t, size: const Size(1440, 900), picker: ({required imagesOnly}) async => []);
+    final page = w.nb.currentId!;
+    await _addWedge(t, w);
+    final text = _box(w.nb.current!.page).data!.text, name = _saved(w.nb.current!.page).file!['file']! as String;
+    await settleSaves(t, w.nb);
+    // A folder a rename can't reach, as another drive is.
+    Notebook.forceCopyMoveForTest = true;
+    addTearDown(() => Notebook.forceCopyMoveForTest = false);
+    final extra = Directory('${w.dir.path}/Elsewhere')..createSync();
+    // It was copied, and says that the original is still there.
+    Object? said;
+    unawaited(w.nb.moveToFolder(page, extra.path).then<void>((_) => said = 'moved', onError: (Object e) => said = e));
+    await _until(t, () => said != null, 'the copy');
+    expect('$said', contains('was copied'));
+    await settleSaves(t, w.nb);
+    for (final folder in ['${w.dir.path}/pages', extra.path]) {
+      expect(_box(readPage(File('$folder/$page.canvas').readAsStringSync())).data!.text, text, reason: folder);
+      expect(File('$folder/$page.assets/$name').readAsBytesSync(), _bytes, reason: folder);
+    }
+    await w.close(t);
+  });
+
+  testWidgets('switched off on the page the model shows its picture, and comes back as it was', (t) async {
+    final w = await ShellWorld.open(t, size: const Size(1440, 900), picker: ({required imagesOnly}) async => []);
+    final page = w.nb.currentId!;
+    await _addWedge(t, w);
+    await settleSaves(t, w.nb);
+    final before = _box(w.nb.current!.page).toRaw().text;
+    final file = File('${w.dir.path}/pages/$page.canvas');
+    await w.run(t, () => w.nb.setBoxType(page, ModelCodec.id, false));
+    await w.settle(t);
+    expect(find.byType(ModelBoxView), findsNothing);
+    expect(find.descendant(of: find.byType(PageCanvas), matching: find.byType(Image)), findsOneWidget);
+    expect(w.canvas(t).commands[ModelCommandIds.insert]!.enabled, isFalse);
+    await settleSaves(t, w.nb);
+    expect(_box(readPage(file.readAsStringSync())).toRaw().text, before);
+    await w.run(t, () => w.nb.setBoxType(page, ModelCodec.id, null));
+    await w.settle(t);
+    expect(find.byType(ModelBoxView), findsOneWidget);
+    expect(_box(w.nb.current!.page).toRaw().text, before);
+    await w.close(t);
   });
 
   testWidgets('with the module off the saved picture shows, and the box is as it was, byte for byte', (t) async {

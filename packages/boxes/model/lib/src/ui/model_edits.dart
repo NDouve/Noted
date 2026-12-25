@@ -163,10 +163,6 @@ final class ModelEdits extends ChangeNotifier {
       // Nothing to draw: the box takes no edit, refuses it, or has it.
       if (outcome is! ModelChanged) break;
       final after = outcome.data;
-      if (after.look == before!.look && before.picture != null) {
-        _queue.removeAt(0).done?.call(false);
-        return;
-      }
       ModelPicture? made;
       try {
         made = await first.picture!(after);

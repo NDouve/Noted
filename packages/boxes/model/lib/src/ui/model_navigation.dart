@@ -209,9 +209,9 @@ KeyEventResult modelKey(ModelViewport view, KeyEvent event, {required VoidCallba
     view.zoomBy(0.8);
   } else if (key == LogicalKeyboardKey.home || event.character == '0') {
     view.fit();
-  } else if (key != LogicalKeyboardKey.delete && key != LogicalKeyboardKey.backspace) {
+  } else {
+    // Delete among them: in Focus view the canvas keeps the box.
     return KeyEventResult.ignored;
   }
-  // Delete does nothing: the canvas would delete the box.
   return KeyEventResult.handled;
 }
