@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_report/noted_box_report.dart';
 import 'package:noted_box_report/src/slicer/slicer_list.dart';
+import 'package:noted_box_report/src/slicer/slicer_offers.dart';
 import 'package:noted_box_sheet/sheet_model.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -188,6 +189,58 @@ void main() {
       expect((world.slicerData().source! as SheetRef).box, 'other');
       expect(world.slicerData().field!.type, FieldType.boolean);
       expect(world.text('true'), findsOneWidget);
+    });
+
+    group('tells sources of one name apart', () {
+      List<String> offered(WidgetTester t, List<BoxRecord> boxes) {
+        final world = SlicerWorld(t, boxes);
+        return [for (final offer in slicerOffers(world.c.boxes)) offer.name];
+      }
+
+      BoxRecord titled(BoxRecord box, String title) =>
+          visual(box.id, {...box.data!.decode()! as Map<String, Object?>, 'title': title});
+
+      testWidgets('by the title of a chart that reads them', (t) async {
+        final one = _fileVisual(_records(['East'])), two = _fileVisual(_records(['West']), id: 'w');
+        expect(offered(t, [titled(one, 'Sales'), titled(two, 'Costs')]), ['sales.json · Sales', 'sales.json · Costs']);
+        final again = titled(_fileVisual(_records(['West']), id: 'x'), 'Costs');
+        expect(offered(t, [one, two, again]), ['sales.json', 'sales.json · Costs']);
+      });
+
+      testWidgets('else by a number', (t) async {
+        BoxRecord file(String id, String region) => _fileVisual(_records([region]), id: id);
+        expect(offered(t, [file('v', 'a'), file('w', 'b'), file('x', 'c')]), [
+          'sales.json',
+          'sales.json (2)',
+          'sales.json (3)',
+        ]);
+        expect(offered(t, [titled(file('v', 'a'), 'Sales'), titled(file('w', 'b'), 'Sales')]), [
+          'sales.json',
+          'sales.json (2)',
+        ]);
+      });
+
+      testWidgets('a range with and without a header', (t) async {
+        final range = {
+          ...mainSheet,
+          'range': {'top': 0, 'left': 0, 'bottom': 2, 'right': 1},
+        };
+        final boxes = [
+          _sheet,
+          visual('v', sumJson(source: range)),
+          visual('w', sumJson(source: {...range, 'header': false})),
+        ];
+        expect(offered(t, boxes), ['Main · A1:B3', 'Main · A1:B3 (2)']);
+      });
+
+      testWidgets('without a title of an encrypted Sheet', (t) async {
+        final boxes = [
+          boxOf('s', SheetCodec.id, 'secret', isEncrypted: true),
+          visual('v', sumJson()),
+          visual('w', sumJson(source: {...mainSheet, 'header': false})),
+        ];
+        expect(offered(t, boxes), ['Encrypted box', 'Encrypted box (2)']);
+      });
     });
 
     testWidgets('goes back from the fields of a source to the sources', (t) async {
@@ -679,12 +732,104 @@ void main() {
       expect((world.slicerData().source! as SheetRef).box, 'other');
       expect(world.storedPick(), isNull);
     });
+
+    group('and moves by itself only to the source that was offered:', () {
+      const places = [
+        ['Place', 'Amount'],
+        ['North', 1],
+      ];
+      BoxRecord chartOn(String box, [String id = 'v']) =>
+          placed(visual(id, sumJson(source: {...mainSheet, 'box': box})), 340, 340, 200, 100);
+      final onRegion = _slicer(_on('Region', pick: values(['North'])));
+
+      void expectStill(SlicerWorld world) {
+        expect((world.slicerData().source! as SheetRef).box, 's');
+        expect(world.storedPick(), values(['North']));
+        expect(world.c.canUndo, isFalse);
+      }
+
+      testWidgets('not to another that comes with a sync', (t) async {
+        final world = await open(t, [
+          _sheet,
+          sheet(places, id: 'other'),
+          sheet(_rows, id: 'third'),
+          chartOn('other'),
+          onRegion,
+        ]);
+        await world.menu('Change source');
+        expect(world.text('Place'), findsOneWidget);
+        await world.replace(chartOn('third'));
+        expectStill(world);
+        // It is offered instead.
+        await world.pick('Main');
+        expect((world.slicerData().source! as SheetRef).box, 'third');
+        expect(world.storedPick(), values(['North']));
+      });
+
+      testWidgets('not when it gets the field with a sync', (t) async {
+        final world = await open(t, [_sheet, sheet(places, id: 'other'), chartOn('other'), onRegion]);
+        await world.menu('Change source');
+        await world.replace(sheet(_rows, id: 'other'));
+        expect(world.text('Region'), findsWidgets);
+        expectStill(world);
+      });
+
+      testWidgets('not to the last of a list', (t) async {
+        final world = await open(t, [_sheet, sheet(_rows, id: 'other'), chartOn('s'), chartOn('other', 'x'), onRegion]);
+        await world.menu('Change source');
+        await world.remove('v');
+        expectStill(world);
+        expect(world.text('Filter the charts that read'), findsOneWidget);
+      });
+    });
   });
 
   group('a source that no chart reads', () {
     const unused = 'No chart on this page uses this data.', again = 'Pick the source again';
+    const maybe = 'A chart that can\'t be read here may use this data.';
     const range = {'top': 0, 'left': 0, 'bottom': 2, 'right': 1};
     final onRange = visual('v', sumJson(source: {...mainSheet, 'range': range}));
+
+    // The other boxes, and what is done to the page.
+    final unread = <String, (List<BoxRecord>, void Function(SlicerWorld world)?)>{
+      'encrypted': ([boxOf('w', VisualCodec.id, 'secret', isEncrypted: true)], null),
+      'unreadable': ([visual('w', 3)], null),
+      'of a newer version': (
+        [
+          visual('w', {
+            ...sumJson(source: {...mainSheet, 'range': range}),
+            'v': 9,
+          }),
+        ],
+        null,
+      ),
+      'in conflict': (
+        [
+          onRange.withConflicts([BoxConflict.other(node: _visual.toRaw(), at: 5)]),
+        ],
+        null,
+      ),
+      'switched off': ([onRange], (world) => world.c.disallowedTypes = {VisualCodec.id}),
+      'not allowed': ([onRange], (world) => world.c.fileDisallowedTypes = {VisualCodec.id}),
+    };
+    for (final MapEntry(key: how, value: (boxes, change)) in unread.entries) {
+      testWidgets('isn\'t called so next to a chart that is $how', (t) async {
+        final rows = _records(['East']);
+        for (final (isFile, source) in [(false, _on('Region')), (true, _fileSlicer(rows))]) {
+          // Another Visual, or an encrypted one is taken for the file's.
+          final off = visual('u', {
+            'v': 1,
+            'chart': {'kind': 'radar'},
+          });
+          final world = await open(t, [_sheet, ...boxes, if (isFile && how == 'encrypted') off, _slicer(source)]);
+          change?.call(world);
+          await world.settle();
+          expect(world.text(maybe), findsOneWidget, reason: 'a file: $isFile');
+          expect(world.shownText(), isNot(contains(unused)), reason: 'a file: $isFile');
+          await t.pumpWidget(const SizedBox());
+        }
+      });
+    }
 
     testWidgets('of a Sheet says so, and picked again keeps the field and the pick', (t) async {
       final slicer = _slicer(_on('Region', pick: values(['North'])));
@@ -1069,8 +1214,35 @@ void main() {
         expect(shown(world), everyElement(contains('…')));
       });
 
+      for (final scale in [1.0, 2.0]) {
+        testWidgets('that differ only in the middle show where, text at $scale', (t) async {
+          String name(int region, int product) =>
+              'A long name of sales in region $region of this company and of product $product with the same words at the end';
+          final labels = [
+            for (final region in [3, 4])
+              for (final product in [5, 6]) name(region, product),
+          ];
+          final world = await listOf(t, labels, textScale: scale);
+          final texts = shown(world);
+          expect(texts.toSet(), hasLength(texts.length));
+          expect(texts.first, allOf(contains('3'), contains('5'), contains('…')));
+          if (scale == 1) {
+            expect(texts.first, startsWith('A l'));
+            expect(texts, hasLength(4));
+            expect(texts[1], allOf(contains('3'), contains('6')));
+          }
+          for (final text in texts) {
+            expect(t.renderObject<RenderParagraph>(world.text(text)).didExceedMaxLines, isFalse, reason: text);
+          }
+          // All of it is still read aloud.
+          expect(world.shownText(), contains(labels.first));
+        });
+      }
+
       testWidgets('that differ before the cut keep their start', (t) async {
-        final labels = [for (final name in ['Apples', 'Pears']) '$name are a category with a very long name indeed, really'];
+        final labels = [
+          for (final name in ['Apples', 'Pears']) '$name are a category with a very long name indeed, really',
+        ];
         final world = await listOf(t, labels);
         expect(shown(world), labels);
       });

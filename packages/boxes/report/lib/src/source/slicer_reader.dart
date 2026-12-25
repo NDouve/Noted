@@ -60,6 +60,18 @@ final class SlicerReader extends SourceReader<SlicerData, SlicerState> {
         : const SourceGone(isFile: true);
   }
 
+  /// Whether the page has a Visual that isn't fully seen here, so that nobody can
+  /// say that no Visual has a source.
+  bool get hasUnreadVisual {
+    bool isNewer(PageBox box) => switch (box.data) {
+      VisualData(:final isNewer) => isNewer,
+      _ => false,
+    };
+    return (report.boxes?.ofType(VisualCodec.id) ?? const <PageBox>[]).any(
+      (box) => box.state == PageBoxState.encrypted || _mayHaveFile(box) || isNewer(box),
+    );
+  }
+
   /// Whether [box] can have a file that isn't seen here.
   bool _mayHaveFile(PageBox box) => switch (box.state) {
     PageBoxState.off || PageBoxState.unreadable || PageBoxState.notAllowed => true,

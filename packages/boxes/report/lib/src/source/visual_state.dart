@@ -46,6 +46,9 @@ final class SourceGone extends SourceProblem {
 /// nothing.
 const String noChartReads = 'No chart on this page uses this data.';
 
+/// The same, where a Visual's source can't be told.
+const String unreadChartMayRead = 'A chart that can\'t be read here may use this data.';
+
 final class SourceEncrypted extends SourceProblem {
   const SourceEncrypted();
 
