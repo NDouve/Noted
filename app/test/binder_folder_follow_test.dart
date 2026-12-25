@@ -140,6 +140,7 @@ void main() {
       await t.nb.addBinder(at('Copy'));
       expect(t.nb.heldTitleOf(t.page), isNull);
       await t.nb.checkFolders();
+      // no-fixed-wait: nothing may give the title in this time either
       await Future<void>.delayed(const Duration(milliseconds: 50));
       await t.nb.flush();
       expect(titleIn(at('Copy'), t.page), 'Typed');
@@ -156,6 +157,7 @@ void main() {
       await t.nb.removeBinder(at('Old'));
       await t.nb.addBinder(other.path);
       await t.nb.checkFolders();
+      // no-fixed-wait: nothing may give the title in this time either
       await Future<void>.delayed(const Duration(milliseconds: 50));
       await t.nb.flush();
       expect(t.nb.binderOfPage(t.page), other.path);

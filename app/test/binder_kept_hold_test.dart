@@ -22,6 +22,7 @@ import 'package:noted/src/save_trouble.dart';
 import 'package:noted/src/save_trouble_bar.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/real_io.dart';
 import 'support/notebook_folder.dart';
 
 // A synced binder that arrives in a folder recovery still keeps edits for: discovery
@@ -353,17 +354,13 @@ void main() {
       final look = nb.discoverBinders();
       await here.future;
       final making = make(nb, other).whenComplete(named.complete);
-      for (var i = 0; i < 200 && nb.namersForTest == 0; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
+      await realIoUntil(() => nb.namersForTest > 0, 'the turn at naming');
       expect(nb.namersForTest, 1);
       expect(named.isCompleted, isFalse, reason: 'it waits for the queue');
       await keep(nb, at('Else'));
       go.complete();
       await Future.wait([look, making]).timeout(const Duration(seconds: 20));
-      for (var i = 0; i < 200 && nb.binders.length < 2; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      await realIoUntil(() => nb.binders.length == 2, 'both binders');
       expect(nb.binders.map((b) => b.title), unorderedEquals(['Theirs', how == 'New binder' ? 'Mine' : 'other']));
       expect(guardTripsForTest, isEmpty);
     });

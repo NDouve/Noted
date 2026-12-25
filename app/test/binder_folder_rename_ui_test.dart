@@ -345,6 +345,7 @@ void main() {
     unawaited(nb.checkFolders());
     for (var i = 0; i < 200 && !here.isCompleted; i++) {
       await t.idle();
+      // no-fixed-wait: one step of a wait on the condition above, with no frame drawn
       await t.runAsync(() => realIoPause(10));
     }
     expect((here.isCompleted, nb.binderOfPage(page)), (true, null));
