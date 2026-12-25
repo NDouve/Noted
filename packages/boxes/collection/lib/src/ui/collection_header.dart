@@ -109,10 +109,13 @@ final class _ViewDrag {
 }
 
 /// Lets Tab reach [child], with a ring around it then; Enter and Space are
-/// [onTap]. A click leaves the keyboard where it is.
+/// [onTap]. A click leaves the keyboard where it is. For a screen reader it is
+/// a button with [label], and nothing in [child] is there.
 class _TabStop extends StatefulWidget {
-  const _TabStop({required this.onTap, required this.child});
+  const _TabStop({required this.label, this.selected, required this.onTap, required this.child});
 
+  final String label;
+  final bool? selected;
   final VoidCallback onTap;
   final Widget child;
 
@@ -122,21 +125,32 @@ class _TabStop extends StatefulWidget {
 
 class _TabStopState extends State<_TabStop> {
   bool _hasRing = false;
+  bool _hasFocus = false;
 
   @override
-  Widget build(BuildContext context) => FocusableActionDetector(
-    // The buttons of the header have semantics of their own.
-    includeFocusSemantics: false,
-    onShowFocusHighlight: (shows) => setState(() => _hasRing = shows),
-    actions: {
-      ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => widget.onTap()),
-    },
-    child: DecoratedBox(
-      position: DecorationPosition.foreground,
-      decoration: BoxDecoration(
-        border: _hasRing ? Border.all(color: Theme.of(context).colorScheme.primary, width: 2) : null,
+  Widget build(BuildContext context) => Semantics(
+    container: true,
+    button: true,
+    selected: widget.selected,
+    focusable: true,
+    focused: _hasFocus,
+    label: widget.label,
+    excludeSemantics: true,
+    onTap: widget.onTap,
+    child: FocusableActionDetector(
+      includeFocusSemantics: false,
+      onFocusChange: (has) => setState(() => _hasFocus = has),
+      onShowFocusHighlight: (shows) => setState(() => _hasRing = shows),
+      actions: {
+        ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => widget.onTap()),
+      },
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          border: _hasRing ? Border.all(color: Theme.of(context).colorScheme.primary, width: 2) : null,
+        ),
+        child: widget.child,
       ),
-      child: widget.child,
     ),
   );
 }
@@ -330,41 +344,35 @@ class CollectionHeaderState extends State<CollectionHeader> {
     return Tooltip(
       message: label,
       excludeFromSemantics: true,
-      child: Semantics(
-        container: true,
-        button: true,
+      child: _TabStop(
         label: label,
-        excludeSemantics: true,
         onTap: onTap,
-        child: _TabStop(
+        child: InkWell(
+          key: key,
+          canRequestFocus: false,
           onTap: onTap,
-          child: InkWell(
-            key: key,
-            canRequestFocus: false,
-            onTap: onTap,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minWidth: size, minHeight: double.infinity),
-              child: Center(
-                widthFactor: 1,
-                child: Container(
-                  padding: EdgeInsets.symmetric(horizontal: metrics.space1, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: isSet ? scheme.primaryContainer : null,
-                    borderRadius: metrics.borderSm,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(icon, size: 16, color: isSet ? scheme.onPrimaryContainer : scheme.onSurfaceVariant),
-                      if (isSet && showsCount)
-                        Text(
-                          '$count',
-                          style: NotedTypography.of(
-                            context,
-                          ).small.copyWith(color: scheme.onPrimaryContainer, fontWeight: FontWeight.w600),
-                        ),
-                    ],
-                  ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: size, minHeight: double.infinity),
+            child: Center(
+              widthFactor: 1,
+              child: Container(
+                padding: EdgeInsets.symmetric(horizontal: metrics.space1, vertical: 2),
+                decoration: BoxDecoration(
+                  color: isSet ? scheme.primaryContainer : null,
+                  borderRadius: metrics.borderSm,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 16, color: isSet ? scheme.onPrimaryContainer : scheme.onSurfaceVariant),
+                    if (isSet && showsCount)
+                      Text(
+                        '$count',
+                        style: NotedTypography.of(
+                          context,
+                        ).small.copyWith(color: scheme.onPrimaryContainer, fontWeight: FontWeight.w600),
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -460,34 +468,30 @@ class CollectionHeaderState extends State<CollectionHeader> {
     final hasMenu = shown && menu != null && !narrow;
     final most = math.max(48.0, room - (hasMenu ? (metrics.touch ? metrics.touchTarget : 28) : 0));
     final plain = GestureDetector(
+      excludeFromSemantics: true,
       onTapDown: (_) => widget.onShow(view.id),
       onDoubleTap: widget.onRename == null ? null : () => widget.onRename!(view.id),
-      child: Semantics(
-        button: true,
-        selected: shown,
+      child: _TabStop(
         label: 'View ${view.name}',
-        excludeSemantics: true,
+        selected: shown,
         onTap: () => widget.onShow(view.id),
-        child: _TabStop(
-          onTap: () => widget.onShow(view.id),
-          child: Container(
-            key: ValueKey('collection-view-${view.id}'),
-            constraints: BoxConstraints(minWidth: 48, maxWidth: math.min(180, most)),
-            padding: EdgeInsets.symmetric(horizontal: metrics.space3),
-            decoration: BoxDecoration(
-              color: shown ? scheme.surface : null,
-              border: Border(bottom: BorderSide(color: shown ? scheme.primary : Colors.transparent, width: 2)),
-            ),
-            child: Center(
-              widthFactor: 1,
-              child: Text(
-                view.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: type.small.copyWith(
-                  color: shown ? scheme.onSurface : scheme.onSurfaceVariant,
-                  fontWeight: shown ? FontWeight.w600 : null,
-                ),
+        child: Container(
+          key: ValueKey('collection-view-${view.id}'),
+          constraints: BoxConstraints(minWidth: 48, maxWidth: math.min(180, most)),
+          padding: EdgeInsets.symmetric(horizontal: metrics.space3),
+          decoration: BoxDecoration(
+            color: shown ? scheme.surface : null,
+            border: Border(bottom: BorderSide(color: shown ? scheme.primary : Colors.transparent, width: 2)),
+          ),
+          child: Center(
+            widthFactor: 1,
+            child: Text(
+              view.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: type.small.copyWith(
+                color: shown ? scheme.onSurface : scheme.onSurfaceVariant,
+                fontWeight: shown ? FontWeight.w600 : null,
               ),
             ),
           ),

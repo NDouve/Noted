@@ -89,6 +89,26 @@ void main() {
     handle.dispose();
   });
 
+  testWidgets('the tabs and buttons of the header say that the keyboard can reach them, and when it has', (t) async {
+    await open(t, small);
+    await w.click('r1', 'text');
+    const labels = ['View Table', 'View menu', 'Add view', 'Filter', 'Sort', 'Fields'];
+    for (final label in labels) {
+      expect(node(label), isSemantics(isFocusable: true, isFocused: false, isButton: true, hasTapAction: true), reason: label);
+    }
+    await w.key(LogicalKeyboardKey.keyL, ctrl: true, shift: true);
+    await w.settle();
+    for (final label in ['Clear search', 'Filter', 'Sort', 'Fields']) {
+      await w.key(LogicalKeyboardKey.tab);
+      // The semantics come with the frame after the one the focus moves in.
+      await w.settle();
+      for (final each in ['Clear search', ...labels]) {
+        expect(node(each), isSemantics(isFocusable: true, isFocused: each == label), reason: '$each at $label');
+      }
+    }
+    handle.dispose();
+  });
+
   testWidgets('cards say their name, record and values, and which is selected', (t) async {
     await open(t, small, kind: CollectionViewKind.cards);
     await w.selectCard('r2');
