@@ -524,6 +524,7 @@ void main() {
       sync(c, replaced);
       await answer(t, _here);
       expect(live(c).toRaw(), replaced.toRaw(), reason: 'nothing is settled');
+      expect(t.widget<Text>(k('conflict-keep-note')).data, 'The box changed. Choose again.');
     });
 
     testWidgets('undo of Keep this version after a synced edit is refused', (t) async {
