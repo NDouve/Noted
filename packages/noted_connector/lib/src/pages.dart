@@ -71,6 +71,7 @@ h2{font-size:1.15rem;margin:2rem 0 .5rem}
 h3{font-size:1rem;margin:0}
 section.card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:1rem;margin:.75rem 0}
 p{margin:.5rem 0}
+code{white-space:nowrap}
 .muted{color:var(--muted);font-size:.9rem}
 .notice{border-left:4px solid var(--warn);padding:.5rem .75rem;background:var(--surface)}
 .saved{border-left:4px solid var(--accent);padding:.5rem .75rem;background:var(--bg);scroll-margin-top:4rem}

@@ -53,7 +53,7 @@ final class SetupPages {
     try {
       change = await _changeOf(form);
     } on _Problem catch (e) {
-      return _settings(session, problem: e.text, status: 400, callback: e.callback);
+      return _settings(session, problem: e.text, status: 400, callback: e.callback, isOfFolder: form['action'] == 'folder');
     }
     // From here to the change nothing else runs.
     if (_sessions.of(cookie) == null) return _again(request, _expired);
@@ -66,6 +66,7 @@ final class SetupPages {
     return Reply.seeOther('/setup#saved');
   }
 
+  static const String _kept = 'The chosen folders and the permissions are kept for when you sign in with the same account again.';
   static const String _expired = 'The page had expired. Nothing was changed. Try again.';
   static const String _changed = 'The settings changed meanwhile, so nothing was changed now. This is how they are.';
 
@@ -102,7 +103,7 @@ final class SetupPages {
       case 'microsoft-signout':
         drive().signIn.cancel();
         if (!(state.oneDrive?.isSignedIn ?? false)) throw const _Problem('The server isn\'t signed in to Microsoft.');
-        return (event: 'signed_out', data: const <String, Object?>{}, place: 'storage', now: 'The server is signed out of Microsoft, and its copies of the binders are deleted.');
+        return (event: 'signed_out', data: const <String, Object?>{}, place: 'storage', now: 'The server is signed out of Microsoft, and its copies of the binders are deleted. $_kept');
       case 'folder':
         final item = form['item'] ?? '';
         if (state.oneDrive?.folders.containsKey(item) ?? false) throw const _Problem('That folder is chosen already.');
@@ -225,8 +226,16 @@ final class SetupPages {
   );
 
   // [callback] is an address that was refused for [problem], said at its field.
-  // [folder] is the folder on OneDrive the owner looks into, empty for its top.
-  Future<Reply> _settings(OwnerSession session, {String? problem, int status = 200, String? callback, String? folder}) async {
+  // [folder] is the folder on OneDrive the owner looks into, empty for its top. With
+  // [isOfFolder] the problem is one of choosing it, said there while it is shown.
+  Future<Reply> _settings(
+    OwnerSession session, {
+    String? problem,
+    int status = 200,
+    String? callback,
+    String? folder,
+    bool isOfFolder = false,
+  }) async {
     final isChosen = _store.state.storage == _storage.kind;
     CloudFolder? open;
     String? noFolder;
@@ -241,8 +250,13 @@ final class SetupPages {
     // Read after the wait, with the revision the forms carry.
     final saved = session.takeSaved();
     final refused = callback == null ? null : (uri: callback, problem: problem!);
+    final isAtFolders = isOfFolder && switch (_storage) {
+      final OneDriveStorage drive => isChosen && drive.signIn.isSignedIn,
+      _ => false,
+    };
+    if (isAtFolders) noFolder = problem;
     final page = _Page(_store.state, session.newForm(), found, _storage, problem == null ? saved : null, refused, open, noFolder);
-    return ownerPage('Set up AI access', '${problem == null || refused != null ? '' : notice(problem)}${page.body}', status: status);
+    return ownerPage('Set up AI access', '${problem == null || refused != null || isAtFolders ? '' : notice(problem)}${page.body}', status: status);
   }
 }
 
@@ -323,8 +337,9 @@ final class _Page {
   String _savedAt(String place) =>
       saved?.place == place ? '<p class="saved" id="saved" role="status">${escaped(saved!.text)}</p>' : '';
 
-  String _form(String action, Map<String, String> fields, String content, {bool row = true}) =>
-      '<form method="post" action="/setup"${row ? ' class="row"' : ''}>'
+  // [at] is the part of the page an answer that isn't a new page is seen at.
+  String _form(String action, Map<String, String> fields, String content, {bool row = true, String at = ''}) =>
+      '<form method="post" action="/setup$at"${row ? ' class="row"' : ''}>'
       '${hiddenFields({'csrf': csrf, 'revision': '${state.revision}', 'action': action, ...fields})}$content</form>';
 
   // A labelled field: [make] gets its id.
@@ -382,7 +397,7 @@ final class _Page {
         '<p>Open <a href="${escaped('${p.address}')}" target="_blank" rel="noreferrer">${escaped('${p.address}')}</a> and type this code before ${shownTime(p.ends)}:</p>'
             '<p><strong>${escaped(p.userCode)}</strong></p>'
             '<p class="muted">Type it only there, and only because you started this sign-in yourself.</p>'
-            '<p><a href="/setup">I have done that</a></p>${_form('microsoft-cancel', const {}, _button('Cancel the sign-in'))}',
+            '<p>Microsoft hasn&#39;t confirmed the sign-in yet. That can take a few seconds after you typed the code: <a href="/setup">look again</a>.</p>${_form('microsoft-cancel', const {}, _button('Cancel the sign-in'))}',
       _ when signIn.isSignedIn =>
         '<p>Signed in to Microsoft${signIn.name == null ? '' : ' as ${shownName(signIn.name!)}'}.</p>'
             '${choice!.account.isPersonal ? '' : '<p class="notice">This is a work or school account. AIs can read its binders, but filing to an inbox isn&#39;t possible there.</p>'}',
@@ -392,27 +407,27 @@ final class _Page {
     };
     final out = choice == null || !choice.isSignedIn
         ? ''
-        : _taking('Sign out of Microsoft', 'microsoft-signout', const {}, about: 'OneDrive', stops: 'AIs get nothing from any binder at once, and the server deletes its copies. To end the sign-in at Microsoft too, remove the app from your account there.', yes: 'Sign out');
+        : _taking('Sign out of Microsoft', 'microsoft-signout', const {}, about: 'OneDrive', stops: 'AIs get nothing from any binder at once, and the server deletes its copies. ${SetupPages._kept} To end the sign-in at Microsoft too, remove the app from your account there.', yes: 'Sign out');
     final folders = [
       for (final f in chosen.entries)
         '<li>${shownName(f.value)}${_taking('Remove', 'folder_removed', {'item': f.key}, about: shownName(f.value), stops: 'AIs get nothing from this folder at once, and the server deletes its copy.', yes: 'Remove the folder')}</li>',
     ].join();
     final left = drive.leftFiles;
     return '${signIn.problem == null ? '' : notice(signIn.problem!)}$account$out'
-        '<p class="muted">The server keeps a copy of the folders you choose. Anyone who can open its data folder can read them, and can read your OneDrive as the server does. Keep it private, and its backups too.</p>'
+        '<p class="muted">The server keeps a copy of the folders you choose, and its sign-in. Anyone who can open its data folder can read the copies, and can read, change and delete everything in this OneDrive, whether filing is on or off. Keep that folder and its backups private.</p>'
         '${left.isEmpty ? '' : '<p class="notice">These files of old copies in the data folder could not be deleted, or aren&#39;t the server&#39;s: ${left.map(escaped).join(', ')}</p>'}'
-        '${choice == null || !choice.isSignedIn ? '' : '<h3>Chosen folders</h3><p class="muted">A copy of a page in a folder you don\'t choose isn\'t seen, so a restriction set only there doesn\'t hold here.</p>${folders.isEmpty ? '<p>None yet.</p>' : '<ul>$folders</ul>'}${signIn.isSignedIn ? _picker(chosen) : ''}'}';
+        '${choice == null || !choice.isSignedIn ? '' : '<h3 id="folders">Chosen folders</h3><p class="muted">A restriction has to be on the page in a folder you choose: one set only on a copy in another folder doesn&#39;t hold here.</p>${folders.isEmpty ? '<p>None yet.</p>' : '<ul>$folders</ul>'}${signIn.isSignedIn ? _picker(chosen) : ''}'}';
   }
 
   // Looking for a binder's folder: links go into folders, a button chooses one.
   String _picker(Map<String, String> chosen) {
-    if (noFolder case final problem?) return '${notice(problem)}<p><a href="/setup?folder=">Choose a folder</a></p>';
+    String into(String text, String? item) => '<a href="/setup?folder=${escaped(Uri.encodeQueryComponent(item ?? ''))}#folders">$text</a>';
+    if (noFolder case final problem?) return '${notice(problem)}<p>${into('Choose a folder', null)}</p>';
     final at = open;
-    if (at == null) return '<p><a href="/setup?folder=">Choose a folder</a></p>';
-    String into(String text, String? item) => '<a href="/setup?folder=${escaped(Uri.encodeQueryComponent(item ?? ''))}">$text</a>';
+    if (at == null) return '<p>${into('Choose a folder', null)}</p>';
     String choose(String item, String name, bool isBinder) => switch (isBinder) {
       _ when chosen.containsKey(item) => ' (chosen)',
-      true => _form('folder', {'item': item}, _button('Choose', about: shownName(name))),
+      true => _form('folder', {'item': item}, _button('Choose', about: shownName(name)), at: '#folders'),
       false => '',
     };
     final rows = [
@@ -423,7 +438,7 @@ final class _Page {
         '${at.isBinder ? '<p>This folder holds a binder.</p>${choose(at.item, at.path, true)}' : ''}'
         '${rows.isEmpty ? '<p>No folders in here.</p>' : '<ul>$rows</ul>'}'
         '<p class="muted">A folder can be chosen when it holds a binder.${at.isAllChecked ? '' : ' Only the first 50 were looked into. Open another one to choose it.'}</p>'
-        '<p><a href="/setup">Done</a></p>';
+        '<p><a href="/setup#folders">Done</a></p>';
   }
 
   String get _binders {
@@ -436,10 +451,18 @@ final class _Page {
     ];
     return '<h2>Binders</h2>${_savedAt('binders')}'
         '<p class="muted">What a new connection may do in each binder. The connections you have keep what they were given; their own lists are below.</p>'
-        '${storage.whyNoFiling == null ? '' : '<p class="muted">${escaped(storage.whyNoFiling!)}</p>'}'
+        '<p class="muted">$_filing</p>'
         '${unsettled == null ? '' : '<p class="notice">${escaped(unsettled!)}</p>'}'
-        '${cards.isNotEmpty ? cards.join() : unsettled == null ? '<p>No binder was found.</p>' : ''}';
+        '${cards.isNotEmpty ? cards.join() : unsettled == null ? '<p>${_hasNoFolder ? 'Choose a binder&#39;s folder above first.' : 'No binder was found.'}</p>' : ''}';
   }
+
+  bool get _hasNoFolder => storage is OneDriveStorage && (state.oneDrive?.folders.isEmpty ?? true);
+
+  // What filing does on this server, or why it does nothing. As HTML.
+  String get _filing => switch (storage.whyNoFiling) {
+    final why? => escaped(why).replaceAll(OneDriveStorage.filingOption, '<code>${OneDriveStorage.filingOption}</code>'),
+    null => 'Filing adds the entry to Inbox.md in the binder&#39;s folder${storage is OneDriveStorage ? ' on your OneDrive' : ''}, and makes that file when there is none.',
+  };
 
   String _binder(FoundBinder b) {
     final name = shownName(b.name), id = b.binderId;
@@ -495,7 +518,7 @@ final class _Page {
         '${[
           for (final g in c.grants.entries) ...[
             _form('grant', {'connection': c.id, 'binder': g.key}, '${_choice(_plain(g.key), 'permission', _permissions, chosen: g.value.name)}${_button('Change', about: '${_nameOf(g.key)}, $name')}'),
-            _taking('Take ${_plain(g.key, status: false)} away', 'grant', {'connection': c.id, 'binder': g.key, 'permission': 'none'}, about: name, stops: 'This connection stops reading and filing in ${_nameOf(g.key)} at once.', yes: 'Take it away'),
+            _taking('Take ${_plain(g.key, status: false)} away', 'grant', {'connection': c.id, 'binder': g.key, 'permission': 'none'}, about: name, stops: 'This connection stops reading and filing in ${escaped(_plain(g.key, status: false))} at once.', yes: 'Take it away'),
           ],
         ].join()}'
         '${more.isEmpty ? '' : _form('grant', {'connection': c.id}, '${_choice('Another binder', 'binder', more)}${_choice('It may', 'permission', _permissions)}${_button('Add', about: name)}')}'

@@ -299,7 +299,7 @@ A user saves a code in Noted under a name (an alias); the AI passes the name as 
 
 When two folders hold one binder, the one chosen in setup is read, and connections can still be allowed. When none was chosen, or the chosen one is gone and several others hold the binder, none is read: setup and the consent page name the folders, and nothing can be allowed until one is left or the binder is removed in setup.
 
-**Filing** works for binders on a personal OneDrive, when the server is started with `--onedrive-filing`: see [Filing on OneDrive](#filing-on-onedrive). Otherwise `file_to_inbox` answers `not_filed` with the reason, and no binder file is written: for a binder folder of this computer, a work or school account, and without that option. The AI's instructions, setup and the consent page say what this server can do now, apart from what you allowed.
+**Filing** works for binders on a personal OneDrive, when the server is started with `--onedrive-filing`: see [Filing on OneDrive](#filing-on-onedrive). Otherwise no binder file is written, and `file_to_inbox` answers `not_filed` with the reason: for a binder folder of this computer, a work or school account, and without that option. The one exception is an `entry_id` that was filed to OneDrive before filing was switched off: it still answers `already_filed`, or `unknown` while it isn't known whether it landed. The AI's instructions, setup and the consent page say what this server can do now, apart from what you allowed.
 
 ### Starting it
 
@@ -331,13 +331,15 @@ The server needs an app registration of your own at Microsoft, for personal and 
 
 In setup, choose OneDrive as the storage, sign in, then choose the binder folders. The sign-in shows a code to enter at Microsoft's page, on any device. The refresh token is stored in the data folder, each new one on disk before the old one is dropped. A work or school account can be read, but nothing will be filed there.
 
+**Keep the data folder and its backups private.** Anyone who can open it can read the copies. With the sign-in in it they can also read, change and delete everything in this OneDrive, whether filing is on or off.
+
 - **The copy.** The chosen folders are copied to `cache` in the data folder: the binder files and pages, never attachments. All of them are copied, whatever connections were given, because a page that is in two folders must be known. A copy of a page in a folder that isn't chosen isn't seen: a restriction set only there doesn't hold here. The server's copy takes twice the size of the binder's page files on the disk. Nothing in it is written back to OneDrive.
 - **A call** first asks OneDrive for changes and waits at most three minutes. A page that got a restriction on OneDrive is read no more from then on.
 - **Out of reach.** The answer comes from the copy, however old, and says when it was made and that later changes, new restrictions included, aren't in it. A copy whose last round didn't finish is never served: the call answers `storage_unavailable`. So does every call while Microsoft takes no sign-in, until the owner signs in again.
 - **Refused.** When Microsoft refuses to list a chosen folder, every call answers `storage_unavailable`, also offline and after a restart, until that folder could be listed again: the others may hold a copy of a page that is restricted in it. Too many requests, a fault at Microsoft and no network aren't refusals.
 - **Several folders** are read as they were at one moment. A folder counts as unchanged between two looks only when OneDrive names no item in it, not even a removed one. A page that passes through a folder in between without OneDrive ever naming it isn't noticed.
 - **Removed on OneDrive, removed here**, however many at once: the server has nobody to ask.
-- **Sign-out**, another account, or a folder that isn't chosen any more ends what is served from it at once, then deletes its copy. Only files the server made are deleted; anything else stays and is named in setup. Another account starts with no folders and no permissions.
+- **Sign-out**, another account, or a folder that isn't chosen any more ends what is served from it at once, then deletes its copy. Only files the server made are deleted; anything else stays and is named in setup. Another account starts with no folders, permissions or project phrases, and so does another storage; the same account signed in again goes on with its own.
 
 ### Filing on OneDrive
 
@@ -350,7 +352,7 @@ In setup, choose OneDrive as the storage, sign in, then choose the binder folder
 - **A binder that moved.** When a binder is read from another chosen folder than the one the owner allowed, nothing is filed to it until the owner chooses it on the setup page.
 - **Right before the commit** the server reads the folder's binder file on OneDrive once more. Unless it is the one the call was decided by, byte for byte, nothing is written. No condition can span two files: a change to the binder file in the moment between that look and the commit isn't noticed.
 - **Out of reach**, nothing is filed: restrictions made meanwhile can't be known.
-- **Receipts.** The data folder keeps one per filing until its connection is revoked. It has the entry's text only while the outcome is open, but the journal keeps that row until the server has been started twice more.
+- **Receipts.** The data folder keeps one per filing until its connection is revoked. A receipt has the entry's text only while the outcome is open, but the text stays on the disk longer, with no fixed end. The first start after the filing moves the journal's old rows to `state.v1.previous.jsonl`; that file is replaced only by a start that follows another change, so without one it stays. A damaged journal that was kept (`state.v1.damaged-1.jsonl` and so on) is never deleted. Revoking the connection removes the receipt, not these.
 
 ### In a container
 
@@ -368,7 +370,7 @@ docker run -d --name noted --restart unless-stopped --stop-timeout 30 \
 
 `--onedrive-filing` goes at the end.
 
-It runs as user 10001, who owns the volume, and has no shell. The volume holds the connections, the refresh token and the copies in the clear: keep it on a disk of the computer, and don't share it. For `replace-owner`, stop the container and run it as `init` above.
+It runs as user 10001, who owns the volume, and has no shell. The volume holds the connections, the refresh token and the copies in the clear. Whoever has it or a backup of it can read, change and delete everything in this OneDrive: keep it on a disk of the computer, and don't share it. For `replace-owner`, stop the container and run it as `init` above.
 
 ### How it protects itself
 - **Tokens.** An access token lasts an hour, a code five minutes and one use. PKCE (S256) and the `resource` are required. A refresh gives a new pair; repeating the last refresh gives the same pair, and using an older one ends the connection's tokens. Only hashes are stored.

@@ -51,7 +51,7 @@ Future<int> runConnector(
     final command = first == null || first.startsWith('--') ? null : first;
     final rest = arguments.skip(command == null ? 0 : 1).toList();
     // The one option without a value.
-    final isFilingOn = command == null && rest.remove(_filingFlag);
+    final isFilingOn = command == null && rest.remove(OneDriveStorage.filingOption);
     final options = _options(rest);
     switch (command) {
       case final String owner when owner == 'init' || owner == 'replace-owner':
@@ -86,7 +86,6 @@ Future<int> runConnector(
   return 1;
 }
 
-const String _filingFlag = '--onedrive-filing';
 
 // Asked by a server of the program it is itself, never by a person.
 const String _lockCommand = 'is-lock-refused';

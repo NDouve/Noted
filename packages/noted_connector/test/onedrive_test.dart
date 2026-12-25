@@ -235,14 +235,22 @@ void main() {
     });
 
     test('a renewed token that can\'t be kept ends the sign-in, and nothing is served', () async {
-      final c = await connected();
-      clock.time = clock.time.add(const Duration(hours: 2));
-      // Something of another kind is in the way of the new file.
-      File('${bench.dataPath}/${FileTokenStore.name}').deleteSync();
-      Directory('${bench.dataPath}/${FileTokenStore.name}').createSync();
-      await refused(c, OneDriveStorage.signedOut);
-      expect((await owner.page()).body, contains('Sign in to Microsoft again'));
-      Directory('${bench.dataPath}/${FileTokenStore.name}').deleteSync();
+      for (final step in ['create ${FileTokenStore.name}.new', 'replace ${FileTokenStore.name}']) {
+        final c = await connected();
+        expect((await read(c)).$1, 'ok');
+        final old = microsoft.refresh;
+        clock.time = clock.time.add(const Duration(hours: 2));
+        final forms = microsoft.forms.length;
+        bench.files.failAt = (operation) => operation == step;
+        await refused(c, OneDriveStorage.signedOut);
+        bench.files.failAt = null;
+        final renewals = microsoft.forms.skip(forms).where((f) => f['grant_type'] == 'refresh_token');
+        expect(renewals.map((f) => f['refresh_token']), [old], reason: 'Microsoft renewed the token that was read: $step');
+        expect(microsoft.refresh, isNot(old));
+        expect((await owner.page()).body, contains('Sign in to Microsoft again'));
+        await done('microsoft-signout');
+        await done('folder_removed', {'item': microsoft.graph.idOf('Noted/Trips')});
+      }
     });
   });
 
@@ -723,10 +731,110 @@ void main() {
     expect(drive().leftFiles, isEmpty);
   });
 
-  test('setup says that copies in folders that aren\'t chosen don\'t count', () async {
-    await done('storage', {'kind': 'onedrive'});
-    await signInToMicrosoft();
-    expect((await owner.page()).body, contains('A copy of a page in a folder you don\'t choose isn\'t seen, so a restriction set only there doesn\'t hold here.'));
+  group('the setup page says', () {
+    setUp(() async {
+      await done('storage', {'kind': 'onedrive'});
+    });
+
+    for (final isFilingOn in [false, true]) {
+      test('what the data folder gives away, with filing ${isFilingOn ? 'on' : 'off'}', () async {
+        await bench.stop();
+        bench.onDrive = (files, store) => driveOn(microsoft, files: files, store: store, clock: clock, isFilingOn: isFilingOn);
+        await bench.restart();
+        owner = Owner(bench);
+        await owner.signIn();
+        const says =
+            'Anyone who can open its data folder can read the copies, and can read, change and delete everything in this OneDrive, whether filing is on or off.';
+        expect((await owner.page()).body, contains(says), reason: 'before the sign-in');
+        await signInToMicrosoft();
+        expect((await owner.page()).body, contains(says));
+      });
+
+      test('what filing ${isFilingOn ? 'writes' : 'being off means for a connection that may file'}', () async {
+        await bench.stop();
+        bench.onDrive = (files, store) => driveOn(microsoft, files: files, store: store, clock: clock, isFilingOn: isFilingOn);
+        await bench.restart();
+        owner = Owner(bench);
+        await owner.signIn();
+        final page = (await owner.page()).body;
+        const writes = 'Filing adds the entry to Inbox.md in the binder&#39;s folder on your OneDrive, and makes that file when there is none.';
+        const reads = 'Filing to inboxes is switched off: a connection that may read and file only reads';
+        expect(page, contains(isFilingOn ? writes : reads));
+        expect(page, isNot(contains(isFilingOn ? reads : writes)));
+        // Never broken after its hyphens on a narrow screen.
+        if (!isFilingOn) expect(page, contains('<code>--onedrive-filing</code>'));
+        expect(page, contains('code{white-space:nowrap}'));
+      });
+    }
+
+    test('that a page in a folder that isn\'t chosen doesn\'t restrict its copy', () async {
+      await signInToMicrosoft();
+      expect((await owner.page()).body, contains('A restriction has to be on the page in a folder you choose: one set only on a copy in another folder doesn&#39;t hold here.'));
+    });
+
+    test('that a sign-out keeps the folders and permissions for the same account', () async {
+      await signInToMicrosoft();
+      const kept = 'The chosen folders and the permissions are kept for when you sign in with the same account again.';
+      expect((await owner.page()).body, contains(kept));
+      await done('microsoft-signout');
+      expect((await owner.page()).body, contains(kept));
+    });
+
+    test('that it still waits for Microsoft, on every load', () async {
+      await done('microsoft-start');
+      for (var i = 0; i < 2; i++) {
+        expect((await owner.page()).body, contains('Microsoft hasn&#39;t confirmed the sign-in yet.'));
+      }
+      microsoft.approve();
+      await clock.poll(signIn());
+      expect((await owner.page()).body, isNot(contains('hasn&#39;t confirmed')));
+    });
+
+    test('to choose a folder while there is none, and otherwise that no binder was found', () async {
+      await signInToMicrosoft();
+      var page = (await owner.page()).body;
+      expect(page, allOf(contains('Choose a binder&#39;s folder above first.'), isNot(contains('No binder was found'))));
+      await choose('Noted/Trips');
+      microsoft.graph.delete('Noted/Trips');
+      page = (await owner.page()).body;
+      expect(page, allOf(contains('No binder was found.'), isNot(contains('folder above first'))));
+    });
+
+    test('what the owner can do, and not what an AI is told of the owner', () async {
+      Future<void> says(String text) async {
+        final consent = await owner.browser.get(Client(bench).target());
+        for (final body in [(await owner.page()).body, consent.body]) {
+          expect(body, contains(text));
+          expect(body, isNot(contains('ts owner')));
+        }
+      }
+
+      await says('The server isn&#39;t signed in to OneDrive now. Sign in to Microsoft to go on.');
+      await signInToMicrosoft();
+      await choose('Noted/Trips');
+      microsoft.graph.fail('/delta', status: 403, times: 1000);
+      await says('Microsoft doesn&#39;t let the server read one of the chosen folders. Look at it on OneDrive, or sign out of Microsoft and in again.');
+    });
+
+    test('at the folders what is wrong with one, and leads back to them', () async {
+      await signInToMicrosoft();
+      final a = await owner.act('folder', {'item': microsoft.graph.idOf('Photos')});
+      expect(a.status, 400);
+      const problem = 'That folder holds no binder.';
+      expect(problem.allMatches(a.body), hasLength(1));
+      expect(a.body.indexOf(problem), greaterThan(a.body.indexOf('id="folders"')));
+      expect(a.body.indexOf('id="folders"'), greaterThan(0));
+      for (final page in [a.body, (await owner.page()).body, (await owner.browser.get('/setup?folder=${microsoft.graph.idOf('Noted')}')).body]) {
+        final links = RegExp('href="/setup\\?folder=[^"]*"').allMatches(page).map((m) => m[0]!);
+        expect(links, isNotEmpty);
+        expect(links, everyElement(endsWith('#folders"')));
+      }
+      final choose = (await owner.browser.get('/setup?folder=${microsoft.graph.idOf('Noted')}')).body;
+      expect(choose, contains('action="/setup#folders"'));
+      // Nowhere to say it at: at the top.
+      await done('microsoft-signout');
+      expect((await owner.act('folder', {'item': 'nowhere'})).body, contains('role="alert"'));
+    });
   });
 
   test('looking for a folder: only one with a binder can be chosen', () async {

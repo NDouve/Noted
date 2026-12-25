@@ -59,7 +59,7 @@ final class Connector {
     );
     // What was allowed in another storage's binders isn't in this one's.
     Future<FoundBinders> discover() async => switch (store.state.storage) {
-      final kind? when kind != storage.kind => const FoundBinders([], settled: false, note: 'The settings are for another storage. Choose this one in setup first.'),
+      final kind? when kind != storage.kind => const FoundBinders([], settled: false, note: 'The settings are for another storage. Choose this one on the setup page first.'),
       _ => storage.discover(),
     };
     final setup = SetupPages(store, sessions, storage, derivations);

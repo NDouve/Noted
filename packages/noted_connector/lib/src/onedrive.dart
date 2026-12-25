@@ -65,8 +65,10 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
     _copies = Copies(CacheFolder(_files), () => _files.isStopping);
   }
 
-  /// Whether the owner started the server with filing.
+  /// Whether the owner started the server with filing: [filingOption].
   final bool isFilingOn;
+
+  static const String filingOption = '--onedrive-filing';
 
   /// How long an answer waits for OneDrive, and how long a page does.
   final Duration wait;
@@ -106,7 +108,9 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
   @override
   String? get whyNoFiling => switch (isFilingOn) {
     _ when _isWorkAccount => 'Filing to an inbox isn\'t possible with a work or school account: an AI that tries is told that nothing was filed.',
-    false => 'Filing to inboxes is switched off, so an AI that tries is told that nothing was filed. Starting the server with --onedrive-filing switches it on.',
+    false =>
+      'Filing to inboxes is switched off: a connection that may read and file only reads, and an AI that tries to file is told that nothing was filed. '
+          'Starting the server with $filingOption switches it on.',
     true => null,
   };
 
@@ -144,6 +148,13 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
   /// refusal until a listing of that folder, whatever is out of reach in between.
   static const String refused =
       'Microsoft doesn\'t let this server read one of the binders\' folders. Its owner can look at it on OneDrive, or sign in again on the setup page.';
+
+  /// [message], one of these for an AI, as the owner is told it on the pages.
+  static String _forOwner(String message) => switch (message) {
+    signedOut => 'The server isn\'t signed in to OneDrive now. Sign in to Microsoft to go on.',
+    refused => 'Microsoft doesn\'t let the server read one of the chosen folders. Look at it on OneDrive, or sign out of Microsoft and in again.',
+    _ => message,
+  };
 
   /// What it is told when no copy is whole.
   static const String incomplete = 'This server\'s copy of the binders isn\'t complete, because OneDrive can\'t be reached now. Try again later.';
@@ -228,7 +239,7 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
       final note = oldest == null ? null : 'OneDrive can\'t be reached now, so nothing can be chosen. Try again later.';
       return foundBinders(folders, settled: oldest == null, note: note, areChosen: true);
     } on StorageUnavailable catch (e) {
-      return FoundBinders(const [], settled: false, note: e.message, areChosen: true);
+      return FoundBinders(const [], settled: false, note: _forOwner(e.message), areChosen: true);
     }
   }
 
@@ -316,9 +327,17 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
     }
   }
 
-  /// The folder [item] of the drive (the top when null) with the folders in it.
-  /// Throws a [StorageUnavailable] when OneDrive doesn't show it.
+  /// The folder [item] of the drive (the top when null) with the folders in it, for
+  /// the owner. Throws a [StorageUnavailable] when OneDrive doesn't show it.
   Future<CloudFolder> browse(String? item) async {
+    try {
+      return await _browse(item);
+    } on StorageUnavailable catch (e) {
+      throw StorageUnavailable(_forOwner(e.message));
+    }
+  }
+
+  Future<CloudFolder> _browse(String? item) async {
     _requireSignIn();
     final drive = _choices.now!.account.drive;
     try {

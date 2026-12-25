@@ -132,11 +132,11 @@ final class ConsentPages {
       'Connect an AI to Noted',
       '${problem == null ? '' : notice(problem)}${_who(p)}'
           '<h2>What it gets</h2>'
-          '${list.isEmpty ? '<p>No binder yet. Choose binders in <a href="/setup">setup</a>.</p>' : '<ul>$list</ul>'}'
+          '${list.isEmpty ? '<p>No binder yet. Choose binders on the <a href="/setup">setup page</a>.</p>' : '<ul>$list</ul>'}'
           '${state.defaults.keys.any(state.bindings.containsKey) ? '<p class="muted">$phraseText</p>' : ''}'
           '${found.settled ? '' : notice('Nothing can be allowed now. ${found.unsettledText}')}'
-          '${one ? '' : notice('Nothing can be allowed until then. Or remove the binder in setup.')}'
-          '<p class="muted">You can change this or revoke the connection in <a href="/setup">setup</a> at any time.</p>'
+          '${one ? '' : notice('Nothing can be allowed until then. Or remove the binder on the setup page.')}'
+          '<p class="muted">You can change this or revoke the connection on the <a href="/setup">setup page</a> at any time.</p>'
           '<form method="post" action="/authorize" class="row">'
           '${hiddenFields({'transaction': p.id, 'csrf': session.newForm(), 'revision': '${state.revision}'})}'
           '<button name="action" value="deny">Deny</button>'
@@ -214,7 +214,7 @@ String binderName(ConnectorState state, String id, String? found, {bool status =
 String twoFolders(BinderPlace place) {
   final two = place.holding.length == 2;
   return '${two ? 'Two' : '${place.holding.length}'} folders hold this binder, so it can&#39;t be given: ${foldersOf(place.holding)}. '
-      '${place.areChosen ? 'Keep one of them and remove the other${two ? '' : 's'} from the chosen folders in setup' : 'Keep one of them in the storage folder, move the other${two ? '' : 's'} out of it'}, and load this page again.';
+      '${place.areChosen ? 'Keep one of them and remove the other${two ? '' : 's'} from the chosen folders' : 'Keep one of them in the storage folder, move the other${two ? '' : 's'} out of it'}, and load this page again.';
 }
 
 /// The names of the folders of [binders], as HTML.
