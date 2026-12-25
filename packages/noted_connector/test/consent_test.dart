@@ -98,6 +98,8 @@ void main() {
       bench.putBinder('b1', 'Zeta', folder: 'Trips B');
       final page = await asked();
       expect(page.body, contains('Two folders hold this binder, so it can&#39;t be given: Trips A, Trips B.'));
+      expect('folders hold'.allMatches(page.body), hasLength(1), reason: 'said once');
+      expect(page.body, allOf(contains('move the other out of it, and load this page again.'), isNot(contains('the others'))));
       expect(page.body, isNot(contains('value="allow"')));
       expect((await browser.post('/authorize', press(page, 'allow'))).status, 409);
       expect(connections(), 0);

@@ -35,6 +35,9 @@ final class TestStorage implements ConnectorStorage {
   set canFile(bool value) => _canFile = value;
 
   @override
+  String? get whyNoFiling => _canFile ? null : 'This version can\'t file yet.';
+
+  @override
   bool get canFile {
     beforeTools?.call();
     return _canFile;
@@ -46,8 +49,11 @@ final class TestStorage implements ConnectorStorage {
   @override
   Future<FoundBinders> discover() async {
     final found = await _local.discover();
-    return FoundBinders(found.all, unreadable: found.unreadable, settled: found.settled && settled);
+    return FoundBinders(found.all, unreadable: found.unreadable, settled: found.settled && settled, note: found.note);
   }
+
+  @override
+  Future<void> close() => _local.close();
 
   @override
   Future<List<BinderFolder>> read(List<Grant> grants) async {

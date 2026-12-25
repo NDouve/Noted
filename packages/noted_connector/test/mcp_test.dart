@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/derivations.dart';
+import 'package:noted_connector/src/local_storage.dart';
 import 'package:noted_connector/src/mcp_endpoint.dart';
 import 'package:noted_connector/src/state.dart';
 import 'package:noted_connector/src/store.dart';
@@ -123,11 +124,11 @@ void main() {
         expect(instructions, can ? promise[1] : isNot(promise[1]));
         expect(tools, can ? promise[2] : isNot(promise[2]));
         if (can) continue;
-        const says = 'This server can\'t file to an inbox yet';
-        expect(consent.body, contains('Filing to its inbox is allowed too, but this version can&#39;t do that yet.'));
+        const says = 'This server can\'t file to an inbox now';
+        expect(consent.body, contains('Filing to its inbox is allowed too, but this server can&#39;t do that now.'));
         expect(instructions, contains(says));
         expect(tools, contains(says));
-        expect((await c.call('file_to_inbox', {'text': 'x', 'entry_id': 'e'})).$1, 'not_filed');
+        expect(await c.call('file_to_inbox', {'text': 'x', 'entry_id': 'e'}), ('not_filed', LocalStorage.noFiling));
         expect(bench.store.state.connections[c.connectionId]!.grants, {'b1': Permission.readAndFile});
       }
     });
@@ -232,6 +233,19 @@ void main() {
       expect(utf8.decode(bench.inbox.files['b1/Trips']!.bytes), contains('Book it.'));
     });
 
+    for (final isOther in [false, true]) {
+      test('a binder folder with another name now, ${isOther ? 'another binder in' : 'nothing under'} the old one: read, not filed to', () async {
+        give('b1', 'Trips', Permission.readAndFile);
+        final c = await connected();
+        bench.binderFolder('Trips').renameSync(bench.binderFolder('Moved').path);
+        if (isOther) bench.putBinder('b9', 'Other', folder: 'Trips');
+        expect((await c.call('read_page', {'page_id': lisbon})).$1, 'ok');
+        final (status, why) = await c.call('file_to_inbox', {'text': 'x', 'entry_id': 'e1'});
+        expect([status, why], ['not_filed', contains('in another folder now')]);
+        expect(bench.inbox.writes, 0);
+      });
+    }
+
     test('one connection\'s token never reaches another\'s binders', () async {
       give('b1', 'Trips', Permission.readAndFile);
       final a = await connected();
@@ -301,7 +315,7 @@ void main() {
       for (final change in ['revoke', 'grant']) {
         final c = await connected();
         final id = c.connectionId;
-        final endpoint = McpEndpoint(bench.authority, ConnectionGrants(bench.store), Derivations(), (connection, tool, arguments, {required revision}) async {
+        final endpoint = McpEndpoint(bench.authority, ConnectionGrants(bench.store, bench.storage.kind), Derivations(), (connection, tool, arguments, {required revision}) async {
           bench.store.change(change, {
             'connection': id,
             if (change == 'grant') ...{'binder': 'b1', 'folder': 'b1/Trips', 'permission': null},

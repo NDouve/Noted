@@ -141,6 +141,12 @@ class AuthSession {
       codeVerifier: grant.codeVerifier,
       redirectUri: grant.redirectUri,
     );
+    await accept(res);
+  }
+
+  /// Completes a sign-in whose tokens are already here (a device code's), as
+  /// [signIn] does after the exchange.
+  Future<void> accept(TokenResponse res) async {
     final refresh = res.refreshToken;
     final id = res.idToken;
     if (refresh == null || id == null) {

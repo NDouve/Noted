@@ -7,5 +7,5 @@ import 'dart:io';
 import 'package:noted_connector/src/command_line.dart';
 
 Future<void> main(List<String> arguments) async {
-  exitCode = await runConnector(arguments, out: stdout, err: stderr);
+  exitCode = await runConnector(arguments, out: stdout, err: stderr, isLockHeld: isLockHeldByProgram);
 }

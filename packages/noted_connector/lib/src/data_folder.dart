@@ -21,7 +21,7 @@ final class DataFolderProblem implements Exception {
 }
 
 /// The connector's own folder, held by one process at a time: every file the
-/// connector writes is directly in it.
+/// connector writes is directly in it, or in the copies of [CacheFolder].
 ///
 /// On macOS and Linux the folder is 0700 and its files 0600, made so and checked at
 /// the start. `dart:io` can neither set nor read a Windows ACL, so there the
@@ -66,6 +66,32 @@ final class DataFolder {
   }
 
   static const String lockName = 'connector.lock';
+
+  /// Whether the lock of the data folder [path], which another holder has, is refused
+  /// here. On some network disks a lock holds nobody back, and then two servers could
+  /// write one folder.
+  ///
+  /// Asked in the process that holds it on Windows, where a lock belongs to a handle;
+  /// on macOS and Linux only ever in another one.
+  static bool isLockRefused(String path) {
+    final RandomAccessFile file;
+    try {
+      file = File('$path/$lockName').openSync(mode: FileMode.append);
+    } on FileSystemException {
+      return true;
+    }
+    try {
+      file.lockSync(FileLock.exclusive);
+      return false;
+    } on FileSystemException {
+      return true;
+    } finally {
+      file.closeSync();
+    }
+  }
+
+  /// The one folder in it, of [CacheFolder].
+  static const String cacheName = 'cache';
 
   /// The file that says a folder holds a store.
   static const String storeName = 'state.v1.jsonl';
@@ -155,7 +181,7 @@ final class DataFolder {
     }
   }
 
-  // Every entry a file (no link, no folder), for the owner only.
+  // Every entry but the copies' folder a file, none a link, for the owner only.
   static void _checkEntries(String real) {
     void private(String path, String what) {
       if (_posix && FileStat.statSync(path).mode & 0x3f != 0) {
@@ -166,7 +192,12 @@ final class DataFolder {
     private(real, 'data folder');
     for (final e in Directory(real).listSync(followLinks: false)) {
       final name = e.path.split(RegExp(r'[\\/]')).last;
-      if (FileSystemEntity.typeSync(e.path, followLinks: false) != FileSystemEntityType.file) {
+      final type = FileSystemEntity.typeSync(e.path, followLinks: false);
+      if (name == cacheName && type == FileSystemEntityType.directory) {
+        private(e.path, 'folder "$name" in the data folder');
+        continue;
+      }
+      if (type != FileSystemEntityType.file) {
         throw DataFolderProblem('"$name" in the data folder isn\'t a file. Only the connector\'s files belong there.');
       }
       private(e.path, 'file "$name" in the data folder');
@@ -249,4 +280,103 @@ class StoreFiles {
     _write();
     if (exists(name)) folder.file(name).deleteSync();
   }
+}
+
+/// Where the copies of a cloud's folders are: `cache` in the data folder. Each copy
+/// has a numbered folder below the key of what it copies, with its files (`work`)
+/// and what the pull keeps about them (`state`). A key has a second copy while a new one
+/// is on its way to take the place of a damaged one. This makes and removes folders
+/// only, and goes through no link.
+final class CacheFolder {
+  CacheFolder(this._files);
+
+  final StoreFiles _files;
+
+  static final RegExp _key = RegExp(r'^[0-9a-f]{64}$'), _number = RegExp(r'^[1-9][0-9]{0,8}$');
+
+  // An empty folder in a copy's, as long as that isn't whole and another one is used.
+  static const String _beside = 'beside';
+
+  // One in a copy's, while Microsoft refuses to list what it copies.
+  static const String _refused = 'refused';
+
+  String get _root => _files.folder.file(DataFolder.cacheName).path;
+  String _at(String key, int number) => '$_root/$key/$number';
+
+  /// The numbers of the copies there are, ascending, by key. What isn't a copy's
+  /// folder is left out.
+  Map<String, List<int>> copies() => {
+    for (final key in _foldersIn(_root))
+      if (_key.hasMatch(key))
+        key: [
+          for (final n in _foldersIn('$_root/$key'))
+            if (_number.hasMatch(n)) int.parse(n),
+        ]..sort(),
+  };
+
+  ({Directory work, Directory state}) folders(String key, int number) =>
+      (work: Directory('${_at(key, number)}/work'), state: Directory('${_at(key, number)}/state'));
+
+  /// Whether the folders of a copy are there, and none of them is a link.
+  bool isThere(String key, int number) =>
+      [_root, '$_root/$key', _at(key, number), '${_at(key, number)}/work', '${_at(key, number)}/state'].every(_isFolder);
+
+  /// Makes the empty folders of a new copy. One that is [isBeside] another says so from
+  /// its first moment, until [settle].
+  void make(String key, int number, {bool isBeside = false}) {
+    _files._write();
+    final at = _at(key, number);
+    for (final path in [_root, '$_root/$key', at, if (isBeside) '$at/$_beside', '$at/work', '$at/state']) {
+      if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) Directory(path).createSync();
+      if (!_isFolder(path)) throw FileSystemException('Not a folder', path);
+    }
+  }
+
+  /// Whether a copy was made beside another and isn't to be used in its place yet.
+  bool isBeside(String key, int number) =>
+      FileSystemEntity.typeSync('${_at(key, number)}/$_beside', followLinks: false) != FileSystemEntityType.notFound;
+
+  /// Has a copy made beside another be used from now on, also after a restart.
+  void settle(String key, int number) {
+    _files._write();
+    if (!isThere(key, number)) throw FileSystemException('Not a folder', _at(key, number));
+    Directory('${_at(key, number)}/$_beside').deleteSync();
+  }
+
+  /// Whether [setRefused] said so last.
+  bool isRefused(String key, int number) =>
+      FileSystemEntity.typeSync('${_at(key, number)}/$_refused', followLinks: false) != FileSystemEntityType.notFound;
+
+  /// Keeps with a copy, over a restart, whether Microsoft refuses to list its folder.
+  void setRefused(String key, int number, bool isRefused) {
+    if (this.isRefused(key, number) == isRefused) return;
+    _files._write();
+    if (!isThere(key, number)) throw FileSystemException('Not a folder', _at(key, number));
+    final mark = Directory('${_at(key, number)}/$_refused');
+    if (isRefused) {
+      mark.createSync();
+    } else {
+      mark.deleteSync();
+    }
+  }
+
+  /// Removes the empty folders of a copy, and its key's when that is empty then.
+  /// Whether nothing of the copy is left.
+  bool dropEmpty(String key, int number) {
+    _files._write();
+    final at = _at(key, number), above = [_root, '$_root/$key'];
+    for (final path in ['$at/work', '$at/state', '$at/$_beside', '$at/$_refused', at, '$_root/$key']) {
+      final isReached = above.every(_isFolder) && (path.length <= at.length || _isFolder(at));
+      if (isReached && _isFolder(path) && Directory(path).listSync(followLinks: false).isEmpty) Directory(path).deleteSync();
+    }
+    return FileSystemEntity.typeSync(at, followLinks: false) == FileSystemEntityType.notFound;
+  }
+
+  static bool _isFolder(String path) => FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.directory;
+
+  static List<String> _foldersIn(String path) => [
+    if (_isFolder(path))
+      for (final e in Directory(path).listSync(followLinks: false))
+        if (e is Directory) e.path.split(RegExp(r'[\\/]')).last,
+  ];
 }

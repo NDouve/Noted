@@ -45,6 +45,19 @@ void main() {
     expect(text.length, greaterThan(100000));
   });
 
+  test('a cut answer keeps the warning about its age', () {
+    for (final (tool, Object? data) in [
+      ('read_page', 'line\n' * 60000),
+      ('read_box', 'line\n' * 60000),
+      ('search', [for (var i = 0; i < 9000; i++) 'entry $i of a long list']),
+      ('search', {'x': 'y' * 200000}),
+    ]) {
+      final out = cutAnswer(tool, output(jsonEncode({'status': 'ok', 'warning': 'From a copy.', 'data': data})));
+      expect(out.length, lessThanOrEqualTo(maxAnswer));
+      expect((jsonDecode(out) as Map)['warning'], 'From a copy.', reason: tool);
+    }
+  });
+
   test('a page of very many boxes still fits', () {
     final (page, boxes) = pageOf([for (var i = 0; i < 9000; i++) ('$i'.padLeft(90, 'x'), 'short')]);
     expect(cut('read_page', page, boxes)['boxes'], hasLength(500));

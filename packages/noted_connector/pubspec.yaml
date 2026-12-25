@@ -19,10 +19,16 @@ dependencies:
   crypto: 3.0.7
   # The Dart team's MCP implementation (BSD-3-Clause).
   dart_mcp: 0.5.2
+  # The calls to Microsoft (BSD-3-Clause, the Dart team); the pin of noted_auth.
+  http: 1.6.0
+  noted_auth:
+    path: ../noted_auth
   noted_core:
     path: ../noted_core
   noted_mcp:
     path: ../noted_mcp
+  noted_sync:
+    path: ../noted_sync
 
 dev_dependencies:
   flutter_test:

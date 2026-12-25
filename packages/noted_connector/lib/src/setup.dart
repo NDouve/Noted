@@ -2,11 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'package:noted_mcp/noted_mcp.dart' show Binding, Fallback, Permission;
+import 'package:noted_mcp/noted_mcp.dart' show Binding, Fallback, Permission, StorageUnavailable;
 
 import 'clients.dart';
 import 'consent.dart';
 import 'derivations.dart';
+import 'onedrive.dart';
 import 'owner_sessions.dart';
 import 'pages.dart';
 import 'state.dart';
@@ -28,7 +29,7 @@ final class SetupPages {
   final Derivations _derivations;
 
   Future<Reply> show(WebRequest request) async {
-    if (_sessions.of(request.cookie(ownerCookie)) case final session?) return _settings(session);
+    if (_sessions.of(request.cookie(ownerCookie)) case final session?) return _settings(session, folder: request.query()['folder']);
     final (:visit, :headers) = visitOf(request);
     return _signIn(visit, headers: headers);
   }
@@ -52,30 +53,38 @@ final class SetupPages {
     try {
       change = await _changeOf(form);
     } on _Problem catch (e) {
-      return _settings(session, problem: e.text, status: 400);
+      return _settings(session, problem: e.text, status: 400, callback: e.callback, isOfFolder: form['action'] == 'folder');
     }
     // From here to the change nothing else runs.
     if (_sessions.of(cookie) == null) return _again(request, _expired);
     if (form['revision'] != '${_store.state.revision}') return _settings(session, problem: _changed, status: 409);
-    _store.change(change.event, change.data);
-    session.tell((place: change.place, text: 'Saved. ${change.now}'));
+    if (change.event case final event?) {
+      _store.change(event, change.data);
+      if (_storage case final OneDriveStorage drive) drive.follow();
+    }
+    session.tell((place: change.place, text: change.event == null ? change.now : 'Saved. ${change.now}'));
     return Reply.seeOther('/setup#saved');
   }
 
+  static const String _kept = 'The chosen folders and the permissions are kept for when you sign in with the same account again.';
   static const String _expired = 'The page had expired. Nothing was changed. Try again.';
   static const String _changed = 'The settings changed meanwhile, so nothing was changed now. This is how they are.';
 
   // The event a form asks for, its values checked against what is there.
   Future<_Change> _changeOf(Map<String, String> form) async {
     final state = _store.state;
+    OneDriveStorage drive() => switch (_storage) {
+      final OneDriveStorage s when state.storage == s.kind => s,
+      _ => throw const _Problem('Choose OneDrive as the storage first.'),
+    };
     final binder = form['binder'] ?? '', atBinder = 'binder:$binder';
     ConnectionRecord connection() => state.connections[form['connection']] ?? (throw const _Problem('That connection is gone.'));
     Permission permission() =>
         Permission.values.where((p) => p.name == form['permission']).firstOrNull ?? (throw const _Problem('Choose what is allowed.'));
     Future<FoundBinder> found() async {
-      if (state.storage == null) throw const _Problem('Choose the storage first.');
+      if (state.storage != _storage.kind) throw const _Problem('Choose the storage first.');
       final all = await _storage.discover();
-      if (!all.settled) throw const _Problem('The binder folders are changing just now. Try again in a moment.');
+      if (!all.settled) throw _Problem(all.unsettledText);
       final place = all.placeOf(binder, state.folders[binder]);
       if (place.at case final at?) return at;
       throw _Problem(place.isAmbiguous ? 'Two folders hold that binder.' : 'That binder can\'t be read now.');
@@ -84,10 +93,37 @@ final class SetupPages {
     switch (form['action']) {
       case 'storage':
         if (form['kind'] != _storage.kind) throw const _Problem('Choose a storage.');
-        return (event: 'storage', data: {'kind': _storage.kind}, place: 'storage', now: 'Now choose what AIs may do in each binder.');
+        return (event: 'storage', data: {'kind': _storage.kind}, place: 'storage', now: _storage is OneDriveStorage ? 'Now sign in to Microsoft.' : 'Now choose what AIs may do in each binder.');
+      case 'microsoft-start':
+        await drive().signIn.begin();
+        return (event: null, data: const <String, Object?>{}, place: 'storage', now: drive().signIn.pending == null ? 'The sign-in didn\'t start.' : 'The sign-in has started.');
+      case 'microsoft-cancel':
+        drive().signIn.cancel();
+        return (event: null, data: const <String, Object?>{}, place: 'storage', now: 'The sign-in was cancelled.');
+      case 'microsoft-signout':
+        drive().signIn.cancel();
+        if (!(state.oneDrive?.isSignedIn ?? false)) throw const _Problem('The server isn\'t signed in to Microsoft.');
+        return (event: 'signed_out', data: const <String, Object?>{}, place: 'storage', now: 'The server is signed out of Microsoft, and its copies of the binders are deleted. $_kept');
+      case 'folder':
+        final item = form['item'] ?? '';
+        if (state.oneDrive?.folders.containsKey(item) ?? false) throw const _Problem('That folder is chosen already.');
+        final CloudFolder at;
+        try {
+          at = await drive().browse(item);
+        } on StorageUnavailable catch (e) {
+          throw _Problem(e.message);
+        }
+        if (!at.isBinder) throw const _Problem('That folder holds no binder.');
+        return (event: 'folder', data: {'item': at.item, 'name': at.path}, place: 'storage', now: 'The server copies the folder. Now choose what AIs may do in its binder.');
+      case 'folder_removed':
+        final item = form['item'] ?? '';
+        if (!(state.oneDrive?.folders.containsKey(item) ?? false)) throw const _Problem('That folder isn\'t chosen.');
+        return (event: 'folder_removed', data: {'item': item}, place: 'storage', now: 'AIs don\'t get anything from the folder any more, and its copy is deleted.');
       case 'default':
         if (form['permission'] == 'none') {
-          if (!state.defaults.containsKey(binder)) throw const _Problem('New connections get nothing from that binder already.');
+          if (!state.defaults.containsKey(binder)) {
+            return (event: null, data: const <String, Object?>{}, place: atBinder, now: 'Nothing was changed: new connections get nothing from this binder.');
+          }
           return (
             event: 'default',
             data: {'binder': binder, 'permission': null},
@@ -100,7 +136,7 @@ final class SetupPages {
           event: 'default',
           data: {'binder': binder, 'permission': allowed.name, 'folder': at.folderId, 'name': cleanName(at.name)},
           place: atBinder,
-          now: 'New connections may ${permissionText(allowed)}.',
+          now: 'New connections may ${_canDo(allowed)}',
         );
       case 'remove':
         final known = state.defaults.containsKey(binder) || state.connections.values.any((c) => c.grants.containsKey(binder));
@@ -151,7 +187,7 @@ final class SetupPages {
           event: 'grant',
           data: {'connection': c.id, 'binder': binder, 'permission': allowed.name, 'folder': at.folderId, 'name': name},
           place: 'connection:${c.id}',
-          now: 'In ${binderName(state, binder, at.name)} it may ${permissionText(allowed)}.',
+          now: 'In ${binderName(state, binder, at.name)} it may ${_canDo(allowed)}',
         );
       case 'revoke':
         final c = connection();
@@ -159,7 +195,7 @@ final class SetupPages {
       case 'callback':
         final uri = (form['uri'] ?? '').trim();
         final problem = callbackProblem(uri);
-        if (problem != null) throw _Problem(problem);
+        if (problem != null) throw _Problem(problem, callback: uri);
         return (event: 'callback', data: {'uri': uri}, place: 'callbacks', now: 'Apps may use $uri.');
       case 'callback_removed':
         if (!state.callbacks.contains(form['uri'])) throw const _Problem('That address isn\'t in the list.');
@@ -168,6 +204,11 @@ final class SetupPages {
         throw const _Problem('Nothing was changed.');
     }
   }
+
+  // What [allowed] comes to on this server, as the end of a sentence.
+  String _canDo(Permission allowed) => allowed == Permission.readAndFile && !_storage.canFile
+      ? '${permissionText(Permission.read)}. Filing to its inbox is allowed too, but this server can\'t do that now.'
+      : '${permissionText(allowed)}.';
 
   Reply _again(WebRequest request, String problem) {
     final (:visit, :headers) = visitOf(request);
@@ -184,28 +225,58 @@ final class SetupPages {
     headers: headers,
   );
 
-  Future<Reply> _settings(OwnerSession session, {String? problem, int status = 200}) async {
-    final found = _store.state.storage == null ? FoundBinders.none : await _storage.discover();
+  // [callback] is an address that was refused for [problem], said at its field.
+  // [folder] is the folder on OneDrive the owner looks into, empty for its top. With
+  // [isOfFolder] the problem is one of choosing it, said there while it is shown.
+  Future<Reply> _settings(
+    OwnerSession session, {
+    String? problem,
+    int status = 200,
+    String? callback,
+    String? folder,
+    bool isOfFolder = false,
+  }) async {
+    final isChosen = _store.state.storage == _storage.kind;
+    CloudFolder? open;
+    String? noFolder;
+    if (_storage case final OneDriveStorage drive when isChosen && folder != null) {
+      try {
+        open = await drive.browse(folder.isEmpty ? null : folder);
+      } on StorageUnavailable catch (e) {
+        noFolder = e.message;
+      }
+    }
+    final found = isChosen ? await _storage.discover() : FoundBinders.none;
     // Read after the wait, with the revision the forms carry.
     final saved = session.takeSaved();
-    final page = _Page(_store.state, session.newForm(), found, _storage, problem == null ? saved : null);
-    return ownerPage('Set up AI access', '${problem == null ? '' : notice(problem)}${page.body}', status: status);
+    final refused = callback == null ? null : (uri: callback, problem: problem!);
+    final isAtFolders = isOfFolder && switch (_storage) {
+      final OneDriveStorage drive => isChosen && drive.signIn.isSignedIn,
+      _ => false,
+    };
+    if (isAtFolders) noFolder = problem;
+    final page = _Page(_store.state, session.newForm(), found, _storage, problem == null ? saved : null, refused, open, noFolder);
+    return ownerPage('Set up AI access', '${problem == null || refused != null || isAtFolders ? '' : notice(problem)}${page.body}', status: status);
   }
 }
 
 /// A change a form asks for, where the page then says that it was saved, and what
-/// holds from now on.
-typedef _Change = ({String event, Map<String, Object?> data, String place, String now});
+/// holds from now on. With no event nothing is to be changed.
+typedef _Change = ({String? event, Map<String, Object?> data, String place, String now});
 
 final class _Problem implements Exception {
-  const _Problem(this.text);
+  const _Problem(this.text, {this.callback});
 
   final String text;
+
+  /// The callback address that is refused: the page says so at its field.
+  final String? callback;
 }
 
 /// The settings as one page shows them.
 final class _Page {
-  _Page(this.state, this.csrf, FoundBinders all, this.storage, Saved? saved) {
+  _Page(this.state, this.csrf, FoundBinders all, this.storage, Saved? saved, this.refused, this.open, this.noFolder)
+    : unsettled = all.settled ? null : all.unsettledText {
     for (final id in {for (final b in all.all) b.binderId}) {
       final place = all.placeOf(id, state.folders[id]);
       if (place.at case final at?) {
@@ -247,15 +318,28 @@ final class _Page {
   late final Set<String> gone;
   final ConnectorStorage storage;
   Saved? saved;
+
+  // A callback address that was typed and refused.
+  final ({String uri, String problem})? refused;
+
+  // The folder on OneDrive that is looked into, or why it can't be.
+  final CloudFolder? open;
+  final String? noFolder;
+
+  // Why the binders can't be read now.
+  final String? unsettled;
   int _ids = 0;
 
-  String get body => '$_storageSection${state.storage == null ? '' : _binders}$_connections$_callbacks';
+  bool get _isChosen => state.storage == storage.kind;
+
+  String get body => '$_storageSection${_isChosen ? _binders : ''}$_connections$_callbacks';
 
   String _savedAt(String place) =>
       saved?.place == place ? '<p class="saved" id="saved" role="status">${escaped(saved!.text)}</p>' : '';
 
-  String _form(String action, Map<String, String> fields, String content, {bool row = true}) =>
-      '<form method="post" action="/setup"${row ? ' class="row"' : ''}>'
+  // [at] is the part of the page an answer that isn't a new page is seen at.
+  String _form(String action, Map<String, String> fields, String content, {bool row = true, String at = ''}) =>
+      '<form method="post" action="/setup$at"${row ? ' class="row"' : ''}>'
       '${hiddenFields({'csrf': csrf, 'revision': '${state.revision}', 'action': action, ...fields})}$content</form>';
 
   // A labelled field: [make] gets its id.
@@ -285,15 +369,76 @@ final class _Page {
   static final Map<String, String> _permissions = {for (final p in Permission.values) p.name: permissionText(p)};
 
   // For a label, which is escaped there.
-  String _plain(String binderId) => binderName(state, binderId, found[binderId]?.name ?? doubled[binderId]?.holding.first.name);
+  String _plain(String binderId, {bool status = true}) =>
+      binderName(state, binderId, found[binderId]?.name ?? doubled[binderId]?.holding.first.name, status: status);
 
   String _nameOf(String binderId) => escaped(_plain(binderId));
 
   String get _storageSection {
-    const local = 'Binder folders on this computer';
-    if (state.storage != null) return '<h2>Storage</h2><section class="card">$local${_savedAt('storage')}</section>';
-    return '<h2>Storage</h2><section class="card"><p>$local</p>'
+    final drive = switch (storage) {
+      final OneDriveStorage s => s,
+      _ => null,
+    };
+    final name = drive == null ? 'Binder folders on this computer' : 'Binder folders on OneDrive';
+    if (_isChosen) return '<h2>Storage</h2><section class="card">$name${_savedAt('storage')}${drive == null ? '' : _oneDrive(drive)}</section>';
+    return '<h2>Storage</h2><section class="card"><p>$name</p>'
+        '${state.storage == null ? '' : '<p class="notice">The settings you have are for another storage. With this one, no connection has a binder until you give it one again.</p>'}'
         '${_form('storage', {'kind': storage.kind}, _button('Use this storage', main: true))}</section>';
+  }
+
+  String _oneDrive(OneDriveStorage drive) {
+    final signIn = drive.signIn, choice = state.oneDrive;
+    final chosen = choice?.folders ?? const <String, String>{};
+    const start = 'Sign in to Microsoft';
+    final hasEnded = choice != null && choice.isSignedIn && !signIn.isSignedIn;
+    final account = switch (signIn.pending) {
+      _ when signIn.clientId == null => '<p class="notice">The server has no Microsoft app id, so it can&#39;t sign in. Set NOTED_MS_CLIENT_ID as the documentation says, and start it again.</p>',
+      final p? =>
+        '<p>Open <a href="${escaped('${p.address}')}" target="_blank" rel="noreferrer">${escaped('${p.address}')}</a> and type this code before ${shownTime(p.ends)}:</p>'
+            '<p><strong>${escaped(p.userCode)}</strong></p>'
+            '<p class="muted">Type it only there, and only because you started this sign-in yourself.</p>'
+            '<p>Microsoft hasn&#39;t confirmed the sign-in yet. That can take a few seconds after you typed the code: <a href="/setup">look again</a>.</p>${_form('microsoft-cancel', const {}, _button('Cancel the sign-in'))}',
+      _ when signIn.isSignedIn =>
+        '<p>Signed in to Microsoft${signIn.name == null ? '' : ' as ${shownName(signIn.name!)}'}.</p>'
+            '${choice!.account.isPersonal ? '' : '<p class="notice">This is a work or school account. AIs can read its binders, but filing to an inbox isn&#39;t possible there.</p>'}',
+      _ =>
+        '${hasEnded ? '<p class="notice">Microsoft doesn&#39;t take the server&#39;s sign-in any more. AIs get nothing until you sign in to Microsoft again.</p>' : ''}'
+            '${_form('microsoft-start', const {}, _button(hasEnded ? '$start again' : start, main: true))}',
+    };
+    final out = choice == null || !choice.isSignedIn
+        ? ''
+        : _taking('Sign out of Microsoft', 'microsoft-signout', const {}, about: 'OneDrive', stops: 'AIs get nothing from any binder at once, and the server deletes its copies. ${SetupPages._kept} To end the sign-in at Microsoft too, remove the app from your account there.', yes: 'Sign out');
+    final folders = [
+      for (final f in chosen.entries)
+        '<li>${shownName(f.value)}${_taking('Remove', 'folder_removed', {'item': f.key}, about: shownName(f.value), stops: 'AIs get nothing from this folder at once, and the server deletes its copy.', yes: 'Remove the folder')}</li>',
+    ].join();
+    final left = drive.leftFiles;
+    return '${signIn.problem == null ? '' : notice(signIn.problem!)}$account$out'
+        '<p class="muted">The server keeps a copy of the folders you choose, and its sign-in. Anyone who can open its data folder can read the copies, and can read, change and delete everything in this OneDrive, whether filing is on or off. Keep that folder and its backups private.</p>'
+        '${left.isEmpty ? '' : '<p class="notice">These files of old copies in the data folder could not be deleted, or aren&#39;t the server&#39;s: ${left.map(escaped).join(', ')}</p>'}'
+        '${choice == null || !choice.isSignedIn ? '' : '<h3 id="folders">Chosen folders</h3><p class="muted">A restriction has to be on the page in a folder you choose: one set only on a copy in another folder doesn&#39;t hold here.</p>${folders.isEmpty ? '<p>None yet.</p>' : '<ul>$folders</ul>'}${signIn.isSignedIn ? _picker(chosen) : ''}'}';
+  }
+
+  // Looking for a binder's folder: links go into folders, a button chooses one.
+  String _picker(Map<String, String> chosen) {
+    String into(String text, String? item) => '<a href="/setup?folder=${escaped(Uri.encodeQueryComponent(item ?? ''))}#folders">$text</a>';
+    if (noFolder case final problem?) return '${notice(problem)}<p>${into('Choose a folder', null)}</p>';
+    final at = open;
+    if (at == null) return '<p>${into('Choose a folder', null)}</p>';
+    String choose(String item, String name, bool isBinder) => switch (isBinder) {
+      _ when chosen.containsKey(item) => ' (chosen)',
+      true => _form('folder', {'item': item}, _button('Choose', about: shownName(name)), at: '#folders'),
+      false => '',
+    };
+    final rows = [
+      for (final f in at.folders) '<li>${into(shownName(f.name), f.item)}${choose(f.item, f.name, f.isBinder)}</li>',
+    ].join();
+    return '<h3>${at.path.isEmpty ? 'Your OneDrive' : shownName(at.path)}</h3>'
+        '${at.above == null ? '' : '<p>${into('Up', at.above!.item)}</p>'}'
+        '${at.isBinder ? '<p>This folder holds a binder.</p>${choose(at.item, at.path, true)}' : ''}'
+        '${rows.isEmpty ? '<p>No folders in here.</p>' : '<ul>$rows</ul>'}'
+        '<p class="muted">A folder can be chosen when it holds a binder.${at.isAllChecked ? '' : ' Only the first 50 were looked into. Open another one to choose it.'}</p>'
+        '<p><a href="/setup#folders">Done</a></p>';
   }
 
   String get _binders {
@@ -306,9 +451,18 @@ final class _Page {
     ];
     return '<h2>Binders</h2>${_savedAt('binders')}'
         '<p class="muted">What a new connection may do in each binder. The connections you have keep what they were given; their own lists are below.</p>'
-        '${storage.canFile ? '' : '<p class="muted">This version can\'t file to an inbox yet: an AI that tries is told that nothing was filed.</p>'}'
-        '${cards.isEmpty ? '<p>No binder was found.</p>' : cards.join()}';
+        '<p class="muted">$_filing</p>'
+        '${unsettled == null ? '' : '<p class="notice">${escaped(unsettled!)}</p>'}'
+        '${cards.isNotEmpty ? cards.join() : unsettled == null ? '<p>${_hasNoFolder ? 'Choose a binder&#39;s folder above first.' : 'No binder was found.'}</p>' : ''}';
   }
+
+  bool get _hasNoFolder => storage is OneDriveStorage && (state.oneDrive?.folders.isEmpty ?? true);
+
+  // What filing does on this server, or why it does nothing. As HTML.
+  String get _filing => switch (storage.whyNoFiling) {
+    final why? => escaped(why).replaceAll(OneDriveStorage.filingOption, '<code>${OneDriveStorage.filingOption}</code>'),
+    null => 'Filing adds the entry to Inbox.md in the binder&#39;s folder${storage is OneDriveStorage ? ' on your OneDrive' : ''}, and makes that file when there is none.',
+  };
 
   String _binder(FoundBinder b) {
     final name = shownName(b.name), id = b.binderId;
@@ -327,13 +481,19 @@ final class _Page {
         '<p class="muted">$phraseText${state.bindings.containsKey(id) ? ' Another phrase takes the place of the one that is set, which then stops working.' : ''}</p></section>';
   }
 
-  // Taking back what a binder has.
+  // Taking back what a binder has. With no connection that has it there is only what
+  // new ones get, which a binder that can be read has a choice for.
   String _taken(String id) {
     final name = _nameOf(id);
     final count = state.connections.values.where((c) => c.grants.containsKey(id)).length;
+    final taking = switch (state.defaults.containsKey(id)) {
+      _ when count > 0 => _taking('Remove from all', 'remove', {'binder': id}, about: name, stops: 'Every connection stops reading and filing here at once, and new ones get nothing from this binder.', yes: 'Remove the binder from all'),
+      true when !found.containsKey(id) => _taking('Remove', 'remove', {'binder': id}, about: name, stops: 'New connections get nothing from this binder.', yes: 'Remove the binder'),
+      _ => '',
+    };
     final have = '$count ${count == 1 ? 'connection has' : 'connections have'} this binder.';
     return '${!state.bindings.containsKey(id) ? '' : '<p>A project phrase is set.</p>${_taking('Remove phrase', 'unbind', {'binder': id}, about: name, stops: 'The phrase stops working, and every chat of a connection with this binder gets the full access of that connection.', yes: 'Remove the phrase')}'}'
-        '${!state.defaults.containsKey(id) && count == 0 ? '' : '<p>$have</p>${_taking('Remove from all', 'remove', {'binder': id}, about: name, stops: 'Every connection stops reading and filing here at once, and new ones get nothing from this binder.', yes: 'Remove the binder from all')}'}';
+        '${count == 0 ? '' : '<p>$have</p>'}$taking';
   }
 
   String get _connections {
@@ -358,7 +518,7 @@ final class _Page {
         '${[
           for (final g in c.grants.entries) ...[
             _form('grant', {'connection': c.id, 'binder': g.key}, '${_choice(_plain(g.key), 'permission', _permissions, chosen: g.value.name)}${_button('Change', about: '${_nameOf(g.key)}, $name')}'),
-            _taking('Take ${_plain(g.key)} away', 'grant', {'connection': c.id, 'binder': g.key, 'permission': 'none'}, about: name, stops: 'This connection stops reading and filing in ${_nameOf(g.key)} at once.', yes: 'Take it away'),
+            _taking('Take ${_plain(g.key, status: false)} away', 'grant', {'connection': c.id, 'binder': g.key, 'permission': 'none'}, about: name, stops: 'This connection stops reading and filing in ${escaped(_plain(g.key, status: false))} at once.', yes: 'Take it away'),
           ],
         ].join()}'
         '${more.isEmpty ? '' : _form('grant', {'connection': c.id}, '${_choice('Another binder', 'binder', more)}${_choice('It may', 'permission', _permissions)}${_button('Add', about: name)}')}'
@@ -368,9 +528,17 @@ final class _Page {
 
   String get _callbacks =>
       '<h2>Other apps</h2>${_savedAt('callbacks')}'
-      '<p class="muted">Claude can connect already. Another app can when its callback address is in this list: the address the app goes back to after you press Allow. The app or its help gives it.</p>'
+      '<p class="muted">Claude can connect already. Another app can when its callback address is in this list. That is the address the app gets its answer at; the app or its help gives it.</p>'
       '${[
         for (final u in state.callbacks) '<section class="card"><div>${escaped(u)}</div>${_taking('Remove', 'callback_removed', {'uri': u}, about: escaped(u), stops: 'No app can connect with this address any more. The connections you have stay.', yes: 'Remove the address')}</section>',
       ].join()}'
-      '${_form('callback', const {}, '${_field('Callback address', (id) => '<input id="$id" name="uri" type="url" autocomplete="off" required>')}${_button('Allow')}')}';
+      '${_form('callback', const {}, '${_field('Callback address', _callbackField)}${_button('Add address')}')}';
+
+  // The field, with what is wrong with the address it has. The browser goes to it.
+  String _callbackField(String id) => switch (refused) {
+    null => '<input id="$id" name="uri" type="url" autocomplete="off" required>',
+    (:final uri, :final problem) =>
+      '<input id="$id" name="uri" type="url" autocomplete="off" required value="${escaped(uri)}" aria-invalid="true" aria-describedby="$id-problem" autofocus>'
+          '<p class="notice" id="$id-problem" role="alert">${escaped(problem)}</p>',
+  };
 }

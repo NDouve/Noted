@@ -11,6 +11,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 
 import 'support/bench.dart';
 import 'support/faulty_files.dart';
+import 'support/listening.dart';
 
 void main() {
   late Bench bench;
@@ -212,10 +213,10 @@ void main() {
       out: out,
       err: err,
       stop: stop.future,
+      // The program that runs this test isn't noted_connector (see start_test.dart).
+      isLockHeld: (_) async => true,
     );
-    while (!'$err'.contains('Listening')) {
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-    }
+    await untilListening(running, err);
     stop.complete();
     expect(await running, 0);
 

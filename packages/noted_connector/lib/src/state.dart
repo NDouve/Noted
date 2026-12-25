@@ -2,7 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'package:noted_mcp/noted_mcp.dart' show Binding, Fallback, Permission;
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:noted_mcp/noted_mcp.dart' show Binding, Fallback, InboxProgress, InboxReceipt, Permission;
+
+import 'storage.dart' show OneDriveAccount, OneDriveChoice;
 
 /// An authorization code that was given out: its hash and all it is bound to.
 final class IssuedCode {
@@ -165,6 +170,7 @@ final class ConnectorState {
     required this.salt,
     required this.registrationKey,
     this.storage,
+    this.oneDrive,
     this.revision = 0,
     this.folders = const {},
     this.names = const {},
@@ -172,6 +178,7 @@ final class ConnectorState {
     this.bindings = const {},
     this.callbacks = const [],
     this.connections = const {},
+    this.filings = const {},
   });
 
   final String ownerHash;
@@ -184,6 +191,10 @@ final class ConnectorState {
 
   /// The kind of storage the owner chose; null before that.
   final String? storage;
+
+  /// The OneDrive account the server was last signed in to, and the folders chosen
+  /// in it.
+  final OneDriveChoice? oneDrive;
 
   /// The number of the last change the setup page shows. Tokens don't count.
   final int revision;
@@ -202,6 +213,10 @@ final class ConnectorState {
   /// The redirect addresses the owner allowed beside Claude's.
   final List<String> callbacks;
   final Map<String, ConnectionRecord> connections;
+
+  /// The receipts of each connection's filings, by its own entry ids. Only one
+  /// whose write may still land has the entry's text.
+  final Map<String, Map<String, InboxReceipt>> filings;
 
   /// The state after the change [event] with [data], recorded as number [seq].
   /// [before] is null for the first. Throws a [FormatException] for a change
@@ -234,7 +249,36 @@ final class ConnectorState {
       case 'owner':
         return s._with(ownerHash: d['owner']! as String);
       case 'storage':
-        return s._with(storage: d['kind']! as String, revision: seq, touched: (seq, null));
+        final kind = d['kind']! as String;
+        return (s.storage == null || s.storage == kind ? s : s._withoutBinders)._with(storage: kind, revision: seq, touched: (seq, null));
+      case 'account':
+        final account = _account(d), had = s.oneDrive;
+        // The same account goes on with what was chosen. What was allowed in
+        // another one's binders is not allowed in this one's.
+        return had?.account == account
+            ? s._with(oneDrive: OneDriveChoice(account, folders: had!.folders), revision: seq, touched: (seq, null))
+            : (had == null ? s : s._withoutBinders)._with(oneDrive: OneDriveChoice(account), revision: seq, touched: (seq, null));
+      case 'signed_out':
+        final had = s.oneDrive ?? (throw const FormatException('No account.'));
+        return s._with(
+          oneDrive: OneDriveChoice(had.account, isSignedIn: false, folders: had.folders),
+          revision: seq,
+          touched: (seq, null),
+        );
+      case 'folder':
+        final had = s.oneDrive ?? (throw const FormatException('No account.'));
+        return s._with(
+          oneDrive: OneDriveChoice(had.account, isSignedIn: had.isSignedIn, folders: {...had.folders, d['item']! as String: d['name']! as String}),
+          revision: seq,
+          touched: (seq, null),
+        );
+      case 'folder_removed':
+        final had = s.oneDrive ?? (throw const FormatException('No account.'));
+        return s._with(
+          oneDrive: OneDriveChoice(had.account, isSignedIn: had.isSignedIn, folders: {...had.folders}..remove(d['item']! as String)),
+          revision: seq,
+          touched: (seq, null),
+        );
       case 'default':
         final binder = d['binder']! as String;
         // Nothing for new connections; the others keep what they have.
@@ -299,7 +343,16 @@ final class ConnectorState {
           touched: folder == null || s.folders[binder] == folder ? null : (seq, binder),
         );
       case 'revoke':
-        return s._with(connections: {...s.connections}..remove(connection().id), revision: seq);
+        final id = connection().id;
+        return s._with(connections: {...s.connections}..remove(id), filings: {...s.filings}..remove(id), revision: seq);
+      case 'filing':
+        final id = connection().id;
+        return s._with(
+          filings: {
+            ...s.filings,
+            id: {...?s.filings[id], d['entry']! as String: _receipt(d)},
+          },
+        );
       case 'exchange':
         final c = connection();
         if (c.codeUsed || c.code == null) throw const FormatException('A code used twice.');
@@ -342,11 +395,23 @@ final class ConnectorState {
     }
   }
 
+  // For another storage or account: whatever was set was for the binders of the one
+  // before, and a binder there can have the id of one here. The [filings] stay: each
+  // is of one folder of one account, and says when that comes back what was filed.
+  ConnectorState get _withoutBinders => _with(
+    folders: const {},
+    names: const {},
+    defaults: const {},
+    bindings: const {},
+    connections: {for (final c in connections.values) c.id: c._with(grants: const {})},
+  );
+
   // [touched] is the number of a change that every connection granted a binder
   // (or, with no binder, every connection) is changed by.
   ConnectorState _with({
     String? ownerHash,
     String? storage,
+    OneDriveChoice? oneDrive,
     int? revision,
     Map<String, String>? folders,
     Map<String, String>? names,
@@ -354,6 +419,7 @@ final class ConnectorState {
     Map<String, Binding>? bindings,
     List<String>? callbacks,
     Map<String, ConnectionRecord>? connections,
+    Map<String, Map<String, InboxReceipt>>? filings,
     (int, String?)? touched,
   }) {
     final all = connections ?? this.connections;
@@ -362,12 +428,14 @@ final class ConnectorState {
       salt: salt,
       registrationKey: registrationKey,
       storage: storage ?? this.storage,
+      oneDrive: oneDrive ?? this.oneDrive,
       revision: revision ?? this.revision,
       folders: folders ?? this.folders,
       names: names ?? this.names,
       defaults: defaults ?? this.defaults,
       bindings: bindings ?? this.bindings,
       callbacks: callbacks ?? this.callbacks,
+      filings: filings ?? this.filings,
       connections: touched == null
           ? all
           : {for (final c in all.values) c.id: touched.$2 == null || c.grants.containsKey(touched.$2) ? c._with(revision: touched.$1) : c},
@@ -379,6 +447,14 @@ final class ConnectorState {
     'salt': salt,
     'registration': registrationKey,
     'storage': storage,
+    if (oneDrive case final o?)
+      'oneDrive': {
+        'account': o.account.account,
+        'drive': o.account.drive,
+        'personal': o.account.isPersonal,
+        'signedIn': o.isSignedIn,
+        'folders': o.folders,
+      },
     'revision': revision,
     'folders': folders,
     if (names.isNotEmpty) 'names': names,
@@ -386,6 +462,11 @@ final class ConnectorState {
     'bindings': {for (final b in bindings.entries) b.key: bindingJson(b.value)},
     'callbacks': callbacks,
     'connections': [for (final c in connections.values) c.toJson()],
+    if (filings.isNotEmpty)
+      'filings': [
+        for (final c in filings.entries)
+          for (final r in c.value.entries) receiptJson(c.key, r.key, r.value),
+      ],
   };
 
   static ConnectorState _fromJson(Map<String, Object?> d) => ConnectorState._(
@@ -393,6 +474,10 @@ final class ConnectorState {
     salt: d['salt']! as String,
     registrationKey: d['registration']! as String,
     storage: d['storage'] as String?,
+    oneDrive: switch (d['oneDrive']) {
+      null => null,
+      final o => _choice(o as Map<String, Object?>),
+    },
     revision: d['revision']! as int,
     folders: {for (final e in (d['folders']! as Map<String, Object?>).entries) e.key: e.value! as String},
     names: {for (final e in (d['names'] as Map<String, Object?>? ?? const {}).entries) e.key: e.value! as String},
@@ -403,11 +488,53 @@ final class ConnectorState {
       for (final c in d['connections']! as List<Object?>)
         (c! as Map<String, Object?>)['id']! as String: ConnectionRecord.fromJson(c as Map<String, Object?>),
     },
+    filings: _filings(d['filings'] as List<Object?>? ?? const []),
   );
+
+  /// What a `filing` change holds of the receipt [r] of a connection's entry.
+  static Map<String, Object?> receiptJson(String connection, String entry, InboxReceipt r) => {
+    'connection': connection,
+    'entry': entry,
+    'binder': r.binderId,
+    'folder': r.folderId,
+    'content': r.content,
+    'version': r.version,
+    'progress': r.progress.name,
+    if (r.progress == InboxProgress.pending) 'text': base64Encode(r.entry),
+  };
 
   /// What a `bind` change holds of [b].
   static Map<String, Object?> bindingJson(Binding b) => {'salt': b.salt, 'hash': b.hash, 'fallback': b.fallback.name};
 }
+
+InboxReceipt _receipt(Map<String, Object?> d) {
+  final progress = InboxProgress.values.where((p) => p.name == d['progress']).firstOrNull ?? (throw const FormatException('Not a filing.'));
+  return InboxReceipt(
+    binderId: d['binder']! as String,
+    folderId: d['folder']! as String,
+    content: d['content']! as String,
+    entry: progress == InboxProgress.pending ? base64Decode(d['text']! as String) : Uint8List(0),
+    version: d['version']! as String,
+    progress: progress,
+  );
+}
+
+Map<String, Map<String, InboxReceipt>> _filings(List<Object?> all) {
+  final out = <String, Map<String, InboxReceipt>>{};
+  for (final f in all.cast<Map<String, Object?>>()) {
+    (out[f['connection']! as String] ??= {})[f['entry']! as String] = _receipt(f);
+  }
+  return out;
+}
+
+OneDriveAccount _account(Map<String, Object?> d) =>
+    (account: d['account']! as String, drive: d['drive']! as String, isPersonal: d['personal']! as bool);
+
+OneDriveChoice _choice(Map<String, Object?> d) => OneDriveChoice(
+  _account(d),
+  isSignedIn: d['signedIn']! as bool,
+  folders: {for (final f in (d['folders']! as Map<String, Object?>).entries) f.key: f.value! as String},
+);
 
 Permission _permission(Object? name) =>
     Permission.values.where((p) => p.name == name).firstOrNull ?? (throw const FormatException('Not a permission.'));

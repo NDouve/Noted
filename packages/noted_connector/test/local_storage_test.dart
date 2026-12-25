@@ -59,9 +59,9 @@ void main() {
     final found = await storage.discover();
     expect(found.unreadable, {'Pages'});
     expect(found.all, [
-      (binderId: 'b1', folderId: 'b1/One', name: 'Name of b1', allGuarded: false),
-      (binderId: 'b2', folderId: 'b2/Two', name: 'Name of b2', allGuarded: true),
-      (binderId: 'b3', folderId: 'b3/Empty', name: 'Name of b3', allGuarded: false),
+      (binderId: 'b1', folderId: 'b1/One', folder: 'One', name: 'Name of b1', allGuarded: false),
+      (binderId: 'b2', folderId: 'b2/Two', folder: 'Two', name: 'Name of b2', allGuarded: true),
+      (binderId: 'b3', folderId: 'b3/Empty', folder: 'Empty', name: 'Name of b3', allGuarded: false),
     ]);
   });
 
@@ -332,6 +332,10 @@ void main() {
 
   test('its inbox files nothing', () async {
     expect(storage.canFile, isFalse);
-    expect(storage.inbox((_) => true), isA<NoInboxStore>());
+    final inbox = storage.inbox((_) => true) as ExplainedInboxStore;
+    const request = InboxRequest(connectionId: 'c', entryId: 'e', binderId: 'b1', folderId: 'b1/One', revision: 'r', label: 'AI', text: 'x');
+    expect(await inbox.append(request), InboxOutcome.notFiled);
+    expect(await inbox.file(request), (outcome: InboxOutcome.notFiled, why: LocalStorage.noFiling));
+    expect(inbox.mayHold('c', 'e'), isFalse);
   });
 }

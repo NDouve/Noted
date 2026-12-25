@@ -6,8 +6,10 @@ import 'package:noted_core/noted_core_read.dart' show newProjectSalt;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'data_folder.dart';
+import 'filing.dart' show InboxReceipts;
 import 'journal.dart';
 import 'state.dart';
+import 'storage.dart';
 import 'tokens.dart';
 
 /// The connector's state with the journal it is kept in.
@@ -64,15 +66,20 @@ final class ConnectorStore {
 /// The store as the remote tools see it: the grants of one connection, and
 /// nothing of keys, tokens or other connections.
 final class ConnectionGrants implements GrantStore {
-  ConnectionGrants(this._store);
+  ConnectionGrants(this._store, this._storage);
 
   final ConnectorStore _store;
+
+  // The kind of storage the server runs with. What was allowed in another one isn't
+  // allowed in this one.
+  final String _storage;
 
   @override
   Future<GrantSnapshot?> read(String connectionId) async {
     final s = _store.state;
     final c = s.connections[connectionId];
     if (c == null) return null;
+    if ((s.storage ?? _storage) != _storage) return GrantSnapshot(Connection(c.id, c.label), '${c.revision}', s.salt, const []);
     return GrantSnapshot(Connection(c.id, c.label), '${c.revision}', s.salt, [
       for (final g in c.grants.entries) Grant(g.key, s.folders[g.key]!, g.value, s.bindings[g.key]),
     ]);
@@ -84,4 +91,43 @@ final class ConnectionGrants implements GrantStore {
     final c? => '${c.revision}',
     null => null,
   };
+}
+
+/// The store as the OneDrive storage sees it.
+final class StoredOneDrive implements OneDriveChoices {
+  const StoredOneDrive(this._store);
+
+  final ConnectorStore _store;
+
+  // Nothing while the owner's storage is another one.
+  @override
+  OneDriveChoice? get now => _store.state.storage == 'onedrive' ? _store.state.oneDrive : null;
+
+  @override
+  void signedIn(OneDriveAccount account) =>
+      _store.change('account', {'account': account.account, 'drive': account.drive, 'personal': account.isPersonal});
+}
+
+/// The store as a filing sees it: the receipts, and nothing else.
+final class StoredReceipts implements InboxReceipts {
+  const StoredReceipts(this._store);
+
+  final ConnectorStore _store;
+
+  @override
+  InboxReceipt? of(String connectionId, String entryId) => _store.state.filings[connectionId]?[entryId];
+
+  @override
+  Iterable<InboxReceipt> others(String connectionId, String entryId) => [
+    for (final c in _store.state.filings.entries)
+      for (final r in c.value.entries)
+        if (c.key != connectionId || r.key != entryId) r.value,
+  ];
+
+  @override
+  void keep(String connectionId, String entryId, InboxReceipt receipt) {
+    // Revoked: a receipt is for this connection's next call, which there won't be.
+    if (receipt.progress != InboxProgress.pending && !_store.state.connections.containsKey(connectionId)) return;
+    _store.change('filing', ConnectorState.receiptJson(connectionId, entryId, receipt));
+  }
 }
