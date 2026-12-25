@@ -158,6 +158,31 @@ void main() {
     );
   });
 
+  testWidgets('an older version put back leaves the newer text and the caret', (
+    t,
+  ) async {
+    await open(t, ['first', 'second'], caret(0, 5));
+    final old = c.page;
+    outside(['first', 'second, newer']);
+    await frames(t);
+    final saved = c.page;
+    final memory = ReplacedVersions()..saved(old, saved);
+    final merge = memory.merge(
+      saved,
+      c.page,
+      old,
+      CodecRegistry()..register(const NoteCodec()),
+      theirsTime: 9,
+    );
+    c.applyExternal(merge.page);
+    await frames(t);
+    expect(shown(t), ['first', 'second, newer']);
+    expect(ed(t).selection, caret(0, 5));
+    await key(t, '?');
+    expect(box().snapshotText, 'first?\nsecond, newer');
+    expect(box().conflicts, hasLength(1));
+  });
+
   testWidgets('a line that arrives inside a selection is not typed over', (
     t,
   ) async {

@@ -1,0 +1,168 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart' show sha256;
+
+import '../box_api/codec_registry.dart';
+import '../model/page.dart';
+import 'conflict_copy.dart';
+import 'conflict_records.dart';
+import 'page_merge.dart';
+
+/// The versions of one page's boxes that this app's own saves of the open page
+/// replaced, so a file that brings one back (a sync client puts an older file in
+/// place of a newer one) doesn't take the newer text away.
+///
+/// Kept in memory only, as revisions and hashes of the stored bytes: no box data
+/// is held or decoded.
+final class ReplacedVersions {
+  final Map<String, _Box> _boxes = {};
+
+  /// The most replaced versions remembered for a box; the oldest goes first.
+  static const int limit = 200;
+
+  /// Takes in that [page] was saved over [base], the page as it was in the file.
+  void saved(NotedPage? base, NotedPage page) {
+    _boxes.removeWhere((id, _) => page.node(id) is! BoxRecord);
+    for (final n in page.nodes) {
+      if (n is! BoxRecord) continue;
+      final b = base?.node(n.id);
+      // Never replaced here: nothing to remember yet.
+      if (!_boxes.containsKey(n.id) && b is BoxRecord && sameBoxVersion(n, b)) continue;
+      final now = _versionOf(n);
+      final before = b is BoxRecord ? _versionOf(b) : null;
+      if (now == null) {
+        _boxes.remove(n.id);
+        continue;
+      }
+      var box = _boxes[n.id];
+      if (box == null || before == null || !box.knows(before)) {
+        box = _boxes[n.id] = _Box(before ?? now);
+      }
+      // A version still in the box's conflicts is not gone from the page.
+      final recorded = {
+        for (final c in n.conflicts)
+          if (_boxIn(c) case final r?) ?_versionOf(r),
+      };
+      for (final v in [box.last, ?before]) {
+        if (v != now && !recorded.contains(v)) box.replaced.add(v);
+      }
+      box.replaced.remove(now);
+      while (box.replaced.length > limit) {
+        box.replaced.remove(box.replaced.first);
+      }
+      box.last = now;
+    }
+  }
+
+  /// [mergePage], where a box of [theirs] in a version this app replaced doesn't
+  /// replace the newer one: the newer content stays, with the place, size, layout
+  /// and label of [theirs], and the older version is recorded as a conflict.
+  ///
+  /// When the box in [base] already records that version and nothing was changed
+  /// here since, the version of [theirs] is taken, as someone chose it, and the
+  /// newer one is recorded: without this two devices would put each other's
+  /// choice back without end. A box of [theirs] that records the newer version
+  /// itself is merged as usual, as is a sealed one, one without a revision and
+  /// one with a record this build can't read.
+  PageMerge merge(NotedPage base, NotedPage mine, NotedPage theirs, CodecRegistry codecs, {required int theirsTime}) {
+    // What to record in the merged box, by id.
+    final record = <String, ({BoxRecord version, List<BoxConflict> others})>{};
+    var arrived = theirs;
+    for (final t in theirs.nodes) {
+      final b = base.node(t.id);
+      final m = mine.node(t.id);
+      if (t is! BoxRecord || b is! BoxRecord || m is! BoxRecord) continue;
+      if (!_older(b, m, t)) continue;
+      if (sameBoxContent(m, b) && _records(b, t)) {
+        record[t.id] = (
+          version: m,
+          others: [
+            for (final c in m.conflicts)
+              if (!_isVersion(c, t)) c,
+          ],
+        );
+        continue;
+      }
+      record[t.id] = (version: t, others: t.conflicts);
+      final landed = t.landed;
+      final placed = b
+          .withBounds(t.bounds)
+          .withRawLayout(t.rawLayout)
+          .withFixedHeight(t.fixedHeight)
+          .withRawLabel(t.rawLabel);
+      arrived = arrived.replaceNode(landed == null ? placed.withoutLanded() : placed.withLanded(landed));
+    }
+    final merged = mergePage(base, mine, arrived, codecs, theirsTime: theirsTime);
+    if (record.isEmpty) return merged;
+    var page = merged.page;
+    for (final MapEntry(key: id, value: add) in record.entries) {
+      final r = page.node(id);
+      if (r is BoxRecord) page = page.replaceNode(_with(r, add.version, add.others, theirsTime));
+    }
+    return PageMerge(page, {...merged.conflictedIds, ...record.keys});
+  }
+
+  // Whether [t], in the file, is a version this app replaced on the way to [b],
+  // the version it last knew there.
+  bool _older(BoxRecord b, BoxRecord m, BoxRecord t) {
+    final box = _boxes[t.id];
+    if (box == null || m.isSealed) return false;
+    if (sameBoxContent(t, b) || sameBoxContent(t, m)) return false;
+    if (![b, m, t].every(conflictsAllReadable)) return false;
+    final before = _versionOf(b);
+    return before != null && box.knows(before) && box.replaced.contains(_versionOf(t)) && !_records(t, b);
+  }
+
+  // [r] with [version] recorded, and with [others], the records it had: each only
+  // when [r] doesn't have it.
+  static BoxRecord _with(BoxRecord r, BoxRecord version, List<BoxConflict> others, int at) {
+    final all = [...r.conflicts];
+    for (final c in others) {
+      if (!holdsRecord(all, c) && !_isVersion(c, r)) all.add(c);
+    }
+    if (!sameBoxVersion(version, r) && !all.any((c) => _isVersion(c, version))) {
+      all.add(BoxConflict.other(node: version.withoutConflicts().toRaw(), at: at, device: version.device));
+    }
+    return r.withConflicts(flatRecords(r, all));
+  }
+
+  static bool _records(BoxRecord box, BoxRecord version) => box.conflicts.any((c) => _isVersion(c, version));
+
+  static bool _isVersion(BoxConflict c, BoxRecord version) {
+    final b = _boxIn(c);
+    return b != null && sameBoxVersion(b, version);
+  }
+
+  static BoxRecord? _boxIn(BoxConflict c) {
+    final node = c.node;
+    final box = node == null ? null : readNode(node, fallbackId: '');
+    return box is BoxRecord ? box : null;
+  }
+
+  // The revision and a hash of the content (0199); null for a box without a
+  // revision and for a sealed one.
+  static String? _versionOf(BoxRecord b) {
+    if (b.rev == null || b.isSealed) return null;
+    return _versions[b] ??=
+        '${b.rev} ${sha256.convert(utf8.encode(jsonEncode([b.typeId, b.dataVersion, b.data?.text, b.snapshotText])))}';
+  }
+
+  // A box is the same object from save to save until it changes.
+  static final Expando<String> _versions = Expando('box version');
+}
+
+final class _Box {
+  _Box(this.last);
+
+  // The version this app last saved.
+  String last;
+
+  // Those its saves replaced before that, in order.
+  final Set<String> replaced = {};
+
+  bool knows(String version) => version == last || replaced.contains(version);
+}
