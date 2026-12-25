@@ -240,3 +240,10 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   does nothing, as `jumpTo` already did.
 - Why: they only scrolled, so what was typed next landed at the old place, and
   Ctrl+Up and Ctrl+Down threw in a note.
+
+## 18. The plain paste can be called from outside
+
+- File: `paste_command.dart`.
+- What: the extension with `pastePlainText` has a name, `EditorPasteText`.
+- Why: the note has its own paste (blocks copied in Noted) and
+  falls back to this one for plain text, with one Undo for either.

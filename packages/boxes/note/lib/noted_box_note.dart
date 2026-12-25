@@ -5,6 +5,7 @@
 /// The plain note box module for Noted.
 library;
 
+export 'src/note_clipboard.dart' show NoteClipboard;
 export 'src/note_codec.dart';
 export 'src/note_commands.dart' show NoteCommands, formatDateTime;
 export 'src/note_merge.dart' show mergeNoteJson;

@@ -1,0 +1,254 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:flutter/material.dart';
+import 'package:noted_canvas/noted_canvas.dart' show IncomingFile;
+
+import 'note_clipboard.dart';
+import 'note_codec.dart';
+import 'note_commands.dart';
+import 'note_link.dart';
+
+/// Ctrl+V. In this order: an image becomes an image box beside the note, the
+/// blocks of a copy made in Noted, plain text.
+final CommandShortcutEvent notePasteCommand = pasteCommand.copyWith(
+  handler: (editor) {
+    if (editor.selection == null) return KeyEventResult.ignored;
+    final target = NoteCommandFocus.active.value;
+    unawaited(_paste(WeakReference(editor), target == null ? null : WeakReference(target)));
+    return KeyEventResult.handled;
+  },
+);
+
+/// Ctrl+Shift+V: the clipboard's text and nothing else.
+final CommandShortcutEvent notePastePlainCommand = pasteTextWithoutFormattingCommand.copyWith(
+  handler: (editor) {
+    if (editor.selection == null) return KeyEventResult.ignored;
+    unawaited(_pastePlain(WeakReference(editor)));
+    return KeyEventResult.handled;
+  },
+);
+
+// The editor and the note stay weakly held across the clipboard waits, so a box
+// that locks meanwhile is not kept alive by them (invariant 3).
+Future<void> _paste(WeakReference<EditorState> weak, WeakReference<NoteCommandTarget>? weakTarget) async {
+  final images = await clipboardImages();
+  if (images.isNotEmpty && weakTarget != null) {
+    _insertImages(images, weak.target, weakTarget.target);
+    return;
+  }
+  final text = (await AppFlowyClipboard.getData()).text;
+  final blocks = NoteClipboard.blocksFor(text);
+
+  final editor = weak.target;
+  if (editor == null || editor.isDisposed || editor.selection == null) return;
+  await _asOneStep(editor, () async {
+    if (blocks != null && blocks.isNotEmpty) {
+      await insertBlocks(editor, blocks);
+    } else if (text != null && text.isNotEmpty) {
+      await editor.pastePlainText(text);
+    }
+  });
+}
+
+Future<void> _pastePlain(WeakReference<EditorState> weak) async {
+  final text = (await AppFlowyClipboard.getData()).text;
+  final editor = weak.target;
+  if (editor == null || editor.isDisposed || text == null || text.isEmpty) return;
+  await _asOneStep(editor, () => editor.pastePlainText(text));
+}
+
+void _insertImages(List<IncomingFile> images, EditorState? editor, NoteCommandTarget? target) {
+  if (target == null) return;
+  // Only into the note that still has this editor (not locked, gone or
+  // read-only meanwhile, even if not yet collected).
+  if (editor != null && !editor.isDisposed && identical(target.commandEditor, editor)) {
+    target.insertFilesBeside(images);
+  } else {
+    linkLog('paste image skipped: the note was locked, gone or not focused');
+  }
+}
+
+/// One Undo takes back what [change] does, and nothing typed just before it.
+Future<void> _asOneStep(EditorState editor, Future<void> Function() change) async {
+  void seal() {
+    final steps = editor.undoManager.undoStack;
+    if (steps.isNonEmpty) steps.last.seal();
+  }
+
+  seal();
+  await change();
+  if (!editor.isDisposed) seal();
+}
+
+/// Puts [blocks] (as the note stores them) at [editor]'s caret, in place of
+/// the selection, and the caret after them.
+///
+/// A single line of text goes into the line the caret is in. Otherwise that
+/// line is split: a paragraph at either end of [blocks] joins its half, any
+/// other block stays one. In a table cell text becomes lines of the cell,
+/// and any other block goes below the table.
+Future<void> insertBlocks(EditorState editor, List<Object?> blocks) async {
+  final nodes = [
+    for (final b in jsonDecode(jsonEncode(blocks)) as List) Node.fromJson(Map<String, Object>.from(b as Map)),
+  ];
+  if (nodes.isEmpty) return;
+
+  final selection = await editor.deleteSelectionIfNeeded();
+  if (selection == null) return;
+  final line = editor.getNodeAtPath(selection.end.path);
+  final delta = line?.delta;
+  if (line == null || delta == null) return;
+  final offset = selection.end.offset.clamp(0, delta.length);
+  final tx = editor.transaction;
+
+  final table = line.parent?.type == NoteFormat.tableCellType
+      ? line.findParent((n) => n.type == TableBlockKeys.type)
+      : null;
+  if (table != null) {
+    final text = _lines(nodes);
+    if (text != null) {
+      _insertText(tx, line, offset, text);
+    } else {
+      final at = table.path.next;
+      tx
+        ..insertNodes(at, nodes)
+        ..afterSelection = _endOf(nodes, at) ?? Selection.collapsed(selection.end);
+    }
+    await editor.apply(tx);
+    return;
+  }
+
+  final isEmpty = delta.isEmpty && line.children.isEmpty;
+  if (nodes.length == 1 && _isText(nodes.first) && !(isEmpty && line.type == ParagraphBlockKeys.type)) {
+    _insertText(tx, line, offset, nodes.first.delta!);
+    await editor.apply(tx);
+    return;
+  }
+
+  // A list item can't hold a table or an equation: they go after the whole list.
+  final outside = line.path.length > 1 && nodes.any((n) => !_isTextTree(n));
+  final before = delta.slice(0, offset);
+  final after = delta.slice(offset);
+
+  if (outside && (before.isEmpty || after.isNotEmpty)) {
+    // The line stays as it is: a half of it would leave the list.
+    final at = [line.path.first + 1];
+    var caret = _endOf(nodes, at);
+    if (caret == null) {
+      nodes.add(paragraphNode());
+      caret = _at([at.first + nodes.length - 1], 0);
+    }
+    tx
+      ..insertNodes(at, nodes)
+      ..afterSelection = caret;
+    await editor.apply(tx);
+    return;
+  }
+
+  if (before.isEmpty && !isEmpty) {
+    // The caret is at the start of the line: the blocks go above it.
+    var caret = 0;
+    if (_isParagraph(nodes.last)) {
+      final last = nodes.removeLast().delta!;
+      caret = last.length;
+      tx.updateNode(line, {
+        blockComponentDelta:
+            (Delta()
+                  ..addAll(last)
+                  ..addAll(after))
+                .toJson(),
+      });
+    }
+    if (nodes.isNotEmpty) tx.insertNodes(line.path, nodes);
+    tx.afterSelection = _at([...line.path]..last += nodes.length, caret);
+    await editor.apply(tx);
+    return;
+  }
+
+  final replaced = isEmpty && !(line.type != ParagraphBlockKeys.type && _isParagraph(nodes.first));
+  if (!replaced) {
+    final head = Delta()..addAll(before);
+    if (_isParagraph(nodes.first)) head.addAll(nodes.removeAt(0).delta!);
+    tx.updateNode(line, {blockComponentDelta: head.toJson()});
+  }
+  final at = replaced ? line.path : (outside ? [line.path.first] : line.path).next;
+
+  // What is nested under the line follows its second half.
+  final nested = after.isEmpty ? const <Node>[] : line.children.toList();
+  Selection? caret;
+  if (after.isNotEmpty) {
+    if (_isParagraph(nodes.last)) {
+      final last = nodes.last.delta!;
+      caret = _at([...at]..last += nodes.length - 1, last.length);
+      nodes.last.updateAttributes({
+        blockComponentDelta:
+            (Delta()
+                  ..addAll(last)
+                  ..addAll(after))
+                .toJson(),
+      });
+    } else {
+      nodes.add(Node(type: line.type, attributes: {...line.attributes, blockComponentDelta: after.toJson()}));
+      caret = _at([...at]..last += nodes.length - 1, 0);
+    }
+  } else {
+    caret = _endOf(nodes, at);
+    if (caret == null) {
+      // After a table or a divider: the next line, or a new one.
+      final next = outside ? editor.document.root.children.elementAtOrNull(at.first) : line.next;
+      if (next?.delta == null) nodes.add(paragraphNode());
+      caret = _at([...at]..last += next?.delta == null ? nodes.length - 1 : nodes.length, 0);
+    }
+  }
+  for (final child in nested) {
+    nodes.last.insert(child.deepCopy());
+  }
+  tx.insertNodes(at, nodes);
+  if (nested.isNotEmpty) tx.deleteNodes(nested);
+  if (replaced) tx.deleteNode(line);
+  tx.afterSelection = caret;
+  await editor.apply(tx);
+}
+
+Selection _at(Path path, int offset) => Selection.collapsed(Position(path: path, offset: offset));
+
+/// The end of the text of the last of [nodes], put at [path] on; null if that
+/// is no text.
+Selection? _endOf(List<Node> nodes, Path path) {
+  var at = [...path]..last += nodes.length - 1;
+  var last = nodes.last;
+  while (last.children.isNotEmpty && last.type != TableBlockKeys.type) {
+    at = [...at, last.children.length - 1];
+    last = last.children.last;
+  }
+  final delta = last.delta;
+  return delta == null ? null : _at(at, delta.length);
+}
+
+void _insertText(Transaction tx, Node line, int offset, Delta text) => tx
+  ..insertTextDelta(line, offset, text)
+  ..afterSelection = _at(line.path, offset + text.length);
+
+bool _isText(Node node) => node.delta != null && node.children.isEmpty;
+bool _isParagraph(Node node) => node.type == ParagraphBlockKeys.type && _isText(node);
+bool _isTextTree(Node node) => node.delta != null && node.children.every(_isTextTree);
+
+/// The text of [nodes] with a line break between two, or null if one is no text.
+Delta? _lines(List<Node> nodes) {
+  if (!nodes.every(_isTextTree)) return null;
+  final out = Delta();
+  void add(Node node) {
+    if (out.isNotEmpty) out.insert('\n');
+    out.addAll(node.delta!);
+    node.children.forEach(add);
+  }
+
+  nodes.forEach(add);
+  return out;
+}

@@ -94,7 +94,8 @@ RegExp _hrefRegex = RegExp(
 // "\r" of a Windows line break at the end of each line.
 final RegExp _lineBreak = RegExp(r'\r\n|\r|\n');
 
-extension on EditorState {
+/// Noted patch: named, so that the note's own paste can use [pastePlainText].
+extension EditorPasteText on EditorState {
   Future<bool> pasteHtml(String html) async {
     final nodes = htmlToDocument(html).root.children.toList();
     // remove the front and back empty line
