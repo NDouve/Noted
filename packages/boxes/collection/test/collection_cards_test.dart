@@ -14,6 +14,7 @@ import 'package:noted_box_collection/noted_box_collection.dart';
 import 'package:noted_box_collection/src/model/collection_cell.dart' show cellReads;
 import 'package:noted_box_collection/src/ui/card_geometry.dart';
 import 'package:noted_box_collection/src/ui/record_form.dart' show recordFormKey;
+import 'package:noted_box_collection/src/ui/table_selection.dart';
 
 import 'collection_ui_support.dart';
 import 'model_test_support.dart';
@@ -475,17 +476,38 @@ void main() {
       final data = changed(on(many(grouped: false)).addView('Other', CollectionViewKind.cards)).data;
       final w = CollectionWorld(t, data, size: const Size(660, 420));
       await w.pump();
+      double place() => t.state<ScrollableState>(find.descendant(
+        of: find.byKey(recordCardsKey),
+        matching: find.byType(Scrollable),
+      ).first).position.pixels;
+      Future<void> tab(String view) async {
+        await t.tap(find.text(view), kind: PointerDeviceKind.mouse);
+        await w.settle();
+      }
+
       await w.wheel(t.getCenter(_card('r0')), const Offset(0, 4000));
-      await t.pump();
-      final shown = _card('r0').evaluate().length;
-      final offset = w.editor.scrolls['v'];
-      expect((shown, offset!.dy), (0, 4000));
-      await t.tap(find.text('Other'), kind: PointerDeviceKind.mouse);
       await w.settle();
-      expect(_card('r0').hitTestable(), findsOneWidget);
-      await t.tap(find.text('Table'), kind: PointerDeviceKind.mouse);
+      expect((_card('r0').evaluate().length, place()), (0, 4000));
+      // The selected card is brought into view, so it is one that shows.
+      final card = find.byWidgetPredicate(
+        (widget) => widget.key is ValueKey<String> && (widget.key! as ValueKey<String>).value.startsWith('collection-card-'),
+      );
+      final shown = t.widget(card.hitTestable().first).key! as ValueKey<String>;
+      expect(w.editor.select(TableSelection(w.editor.rowOf(shown.value.split('-').last), 0), show: false), isTrue);
       await w.settle();
-      expect(w.editor.scrolls['v']!.dy, isNot(greaterThan(4000)));
+      expect(place(), 4000);
+      await tab('Other');
+      await w.wheel(t.getCenter(find.byKey(recordCardsKey)), Offset(0, -place()));
+      await w.settle();
+      expect((_card('r0').hitTestable().evaluate().length, place()), (1, 0));
+      await tab('Table');
+      expect(place(), 4000);
+
+      await w.clickAt(t.getCenter(find.byKey(shown)));
+      expect(w.editor.isRecordOpen, isTrue);
+      await w.key(LogicalKeyboardKey.escape);
+      await w.settle();
+      expect((w.editor.isRecordOpen, place()), (false, 4000));
     });
   });
 
