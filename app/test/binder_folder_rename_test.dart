@@ -16,11 +16,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
+import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode;
 import 'package:noted_mcp/noted_mcp.dart' show NotedLibrary;
 
 import 'support/alias_world.dart';
+import 'support/fake_cloud_folder_channel.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
 
@@ -191,6 +195,25 @@ void main() {
       expect(folders(), ['Work']);
       expect(listedOnDisk(), ['Work']);
       expect(again.binderOfPage(page), at('Work'));
+    });
+
+    test('a conflict copy that arrived before the move is merged after it', () async {
+      final nb = await started();
+      final b = await nb.createBinder();
+      final page = await nb.createPage(binderPath: b.path);
+      await nb.open(standalone(nb));
+      await nb.flush();
+      nb.binderHook = (point, path) async {
+        if (point != 'rename-claimed') return;
+        final p = readPage(File('${b.path}$sep$page.canvas').readAsStringSync());
+        final box = BoxRecord.create(
+          id: 'fromcopy', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'copy', rev: 'r-copy',
+        );
+        File('${b.path}$sep$page-DESKTOP-4QK2N8L.canvas').writeAsStringSync(writePage(NotedPage.fromParts(p.top, p.meta, [...p.nodes, box])));
+      };
+      expect(await title(nb, b.path, 'Work'), 'Work');
+      expect(readPage(File('${at('Work')}$sep$page.canvas').readAsStringSync()).node('fromcopy'), isNotNull);
+      expect(File('${at('Work')}$sep$page-DESKTOP-4QK2N8L.canvas').existsSync(), isFalse);
     });
 
     test('the title is the one in the file when the folder is named', () async {
@@ -385,6 +408,80 @@ void main() {
       expect(await title(nb, b.path, 'Work'), 'New binder');
       expect(nb.binderFolderRenameReason(b.path)?.text, contains('another folder Noted uses'));
       expect(Directory(inside).existsSync(), isTrue);
+    });
+
+    test('on a Mac, access to the folder it is in; one inside it that Noted has access to keeps the name', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      Notebook withCloud(FakeCloudFolderChannel channel, List<String> own) {
+        final f = IcloudFolders(channel: channel, file: File('${root.path}${sep}app${sep}folder-access.json'), platform: CloudPlatform.macos, ownFolders: own);
+        addTearDown(f.dispose);
+        final nb = Notebook(
+          PageStore(Directory('${root.path}${sep}pages')),
+          buildModules(),
+          saveDelay: Duration.zero,
+          bindersFile: binders(),
+          folderCheckInterval: Duration.zero,
+          icloud: f,
+        );
+        opened.add(nb);
+        return nb;
+      }
+
+      final shelf = Directory('${root.path}${sep}Shelf${sep}Mine')..createSync(recursive: true);
+      File('${shelf.path}$sep$binderFileName').writeAsStringSync(Binder.create(id: 'aaaaaaaaaaaaaaaa', title: 'Work', color: 'blue').write());
+      final channel = FakeCloudFolderChannel();
+      final nb = withCloud(channel, ['${root.path}${sep}app', '${root.path}${sep}pages']);
+      await nb.loadChecked();
+      await nb.icloud!.pick(pickDirectory: () async => shelf.parent.path);
+      final b = await nb.addBinder(shelf.path);
+      expect(nb.binderFolderRenameReason(b.path), isNull);
+      final inside = Directory('${shelf.path}${sep}Picked')..createSync();
+      await nb.icloud!.pick(pickDirectory: () async => inside.path);
+      expect(nb.icloud!.entries.map((e) => last(e.path)), contains('Picked'));
+      expect(nb.binderFolderRenameReason(b.path)?.text, contains('another folder Noted uses'));
+      await expectLater(nb.renameBinderFolderToTitle(b.path), throwsA(isA<NotebookException>()));
+      expect(shelf.existsSync(), isTrue);
+      await close(nb);
+
+      // Access to the binder's folder alone: a folder in its parent can't be made.
+      File('${root.path}${sep}app${sep}folder-access.json').deleteSync();
+      final other = FakeCloudFolderChannel();
+      final again = withCloud(other, ['${root.path}${sep}app', '${root.path}${sep}pages']);
+      await again.loadChecked();
+      await again.icloud!.pick(pickDirectory: () async => shelf.path);
+      if (again.binders.single.missing || !again.binders.single.available) await again.checkFolders();
+      final c = again.binders.single;
+      expect(c.available, isTrue);
+      expect(again.binderFolderRenameReason(c.path)?.text, contains('no access to the folder it is in'));
+      await expectLater(again.renameBinderFolderToTitle(c.path), throwsA(isA<NotebookException>()));
+      expect(shelf.existsSync(), isTrue);
+    });
+
+    test('files that aren\'t downloaded on a Mac: they are asked for, and the folder keeps its name', () async {
+      final nb = await started();
+      final b = await nb.addBinder((Directory('${root.path}${sep}Shelf${sep}Mine')..createSync(recursive: true)).path);
+      final page = await nb.createPage(binderPath: b.path);
+      await nb.open(standalone(nb));
+      await nb.updateBinder(b.path, title: 'Work');
+      final file = '${b.path}$sep$page.canvas';
+      final asked = <String>[];
+      nb.askDownload = (p) async {
+        asked.add(p);
+        return null;
+      };
+      debugAppleMode = true;
+      addTearDown(() => debugAppleMode = null);
+      debugMarkDataless(file);
+      addTearDown(() => debugUnmarkDataless(file));
+      await expectLater(
+        nb.renameBinderFolderToTitle(b.path),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains("aren't downloaded yet"))),
+      );
+      expect(File(file).existsSync(), isTrue);
+      debugUnmarkDataless(file);
+      await nb.renameBinderFolderToTitle(b.path);
+      expect(last(nb.binders.single.path), 'Work');
+      expect(File('${nb.binders.single.path}$sep$page.canvas').existsSync(), isTrue);
     });
 
     test('its id in the list on disk: a stop right after the move can be followed only by it', () async {

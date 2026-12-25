@@ -1083,8 +1083,6 @@ extension NotebookFolders on Notebook {
   Future<_RenameEnd> _renameBinderFolder(String id, {required bool byUser}) async {
     final path = _binderWithId(id)?.path;
     if (path == null) return const (reason: 'That binder is not available.', again: false);
-    // Inbox work that is under way ends first; what comes after it waits or is refused.
-    await _inboxQueue[path];
     // The turn at naming comes before the queue, as for a new folder.
     final end = await _namingTurn();
     try {

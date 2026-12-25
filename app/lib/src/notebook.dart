@@ -5070,7 +5070,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// (opened first if it isn't): every image and file box keeps its file
   /// the [to] way, as one undo step. Files over [embedLimitBytes] stay in
   /// the folder and are listed in the result.
-  Future<AttachmentConversion> convertAttachments(String id, AttachmentStorage to) async {
+  Future<AttachmentConversion> convertAttachments(String id, AttachmentStorage to) => holdingFolderNames(() async {
     _assertWritable(_loc[id] ?? _standalone);
     const none = AttachmentConversion(changed: 0, overLimit: []);
     if (currentId != id) await open(id);
@@ -5104,7 +5104,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       stillCurrent: still,
       failedDestinations: (expected) => _failedAttachmentDestinations(folder, expected),
     );
-  }
+  });
 
   /// A test seam: runs synchronously in the check of the folder files, after
   /// every file was hashed and before the final sweep.
