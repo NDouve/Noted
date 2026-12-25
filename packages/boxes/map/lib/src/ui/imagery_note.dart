@@ -17,11 +17,11 @@ import 'map_overlay.dart';
 import 'map_painting.dart';
 
 /// Null for [ImageryPhase.none]: there is nothing to say.
-String? imageryWords(ImageryPhase phase) => switch (phase) {
+String? imageryWords(ImageryPhase phase, {bool canMove = true}) => switch (phase) {
   ImageryPhase.none => null,
   ImageryPhase.shown => imageryCredit,
   ImageryPhase.loading => imageryLoadingText,
-  ImageryPhase.failed => imageryFailedText,
+  ImageryPhase.failed => canMove ? imageryFailedText : imageryFailedOnPageText,
   ImageryPhase.absent => imageryAbsentText,
 };
 
@@ -37,9 +37,13 @@ class ImageryNote extends StatelessWidget {
     required this.style,
     required this.look,
     this.textKey,
+    this.canMove = true,
   });
 
   final ImageryPhase phase;
+
+  /// Whether the user can move the map here.
+  final bool canMove;
   final MapScaleBar? bar;
 
   /// The width of the map.
@@ -53,7 +57,7 @@ class ImageryNote extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final words = imageryWords(phase);
+    final words = imageryWords(phase, canMove: canMove);
     if (words == null) return const SizedBox.shrink();
     var left = width / 3;
     // The credit keeps its place; other words are longer and clear the bar,

@@ -59,21 +59,15 @@ List<MapLegendItem> mapLegendItems(MapData data, List<MapSceneLayer> scene) => [
 ];
 
 MapLegendItem _layerItem(MapLayer layer, MapSceneLayer drawn) {
-  final features = drawn.prepared.features;
-  // The first shape says how the layer looks; a file can style each its own.
-  var first = 0;
-  while (first < features.length &&
-      features.kindOf(first) == MapFeatureKind.empty) {
-    first++;
-  }
-  final color = 0xFF000000 | (layer.color ?? mapDefaultColor(layer.id));
-  final style = first < features.length
-      ? drawn.styleOf(first)
-      : (line: color, width: 2.0, fill: 0);
+  final swatch = mapLayerSwatch(
+    layer.id,
+    color: layer.color,
+    features: drawn.prepared.features,
+  );
   return (
     name: mapLayerName(layer),
-    line: style.line,
-    fill: style.fill,
+    line: swatch.line,
+    fill: swatch.fill,
     isPins: false,
     isMore: false,
   );
@@ -187,9 +181,7 @@ class _LegendPainter extends CustomPainter {
           Paint()
             ..style = PaintingStyle.stroke
             ..strokeWidth = 2
-            ..color = Color(
-              item.line >> 24 != 0 ? item.line : 0xFF000000 | item.fill,
-            ),
+            ..color = Color(item.line),
         );
         x += _swatch + _gap;
       }

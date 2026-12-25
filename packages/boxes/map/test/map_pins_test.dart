@@ -313,14 +313,54 @@ void main() {
     expect(w.record!.data!.text, before);
   });
 
-  testWidgets('a pin that is not selected is not dragged: the map pans', (t) async {
+  for (final kind in [PointerDeviceKind.mouse, PointerDeviceKind.stylus]) {
+    testWidgets('a drag with a ${kind.name} that starts on a pin selects and moves it, as one step', (t) async {
+      final w = await _open(t);
+      final before = w.record!.data!.text, camera = w.view.camera;
+      // Another one is selected.
+      await w.click(_head(w, 'p'));
+      final from = _head(w, 'q');
+      await _drag(w, from, const Offset(60, -30), kind: kind);
+      final moved = _head(w, 'q') - from;
+      expect(moved.dx, closeTo(60, 0.1));
+      expect(moved.dy, closeTo(-30, 0.1));
+      expect((w.view.camera.longitude, w.view.camera.latitude), (camera.longitude, camera.latitude));
+      expect(w.map.selectedPin?.id, 'q');
+      w.c.undo();
+      await w.settle();
+      expect(w.record!.data!.text, before);
+    });
+  }
+
+  testWidgets('Escape ends a drag of a pin that was not selected, without a write', (t) async {
+    final w = await _open(t);
+    final before = w.record!.data!.text, camera = w.view.camera;
+    final from = _head(w, 'q');
+    final gesture = await t.startGesture(from, kind: PointerDeviceKind.mouse, buttons: kPrimaryButton);
+    await gesture.moveTo(from + const Offset(50, 0));
+    await w.settle();
+    expect((w.map.selectedPin?.id, w.map.dragged.value?.pin), ('q', 'q'));
+    await w.key(LogicalKeyboardKey.escape);
+    await gesture.moveTo(from + const Offset(80, 0));
+    await gesture.up();
+    await w.settle();
+    expect(w.map.dragged.value, isNull);
+    expect(w.record!.data!.text, before);
+    expect((w.view.camera.longitude, w.view.camera.latitude), (camera.longitude, camera.latitude));
+  });
+
+  testWidgets('a finger drags only the selected pin: on another the map pans', (t) async {
     final w = await _open(t);
     final before = w.record!.data!.text, longitude = w.view.camera.longitude;
-    await _drag(w, _head(w, 'q'), const Offset(60, 0));
+    await _drag(w, _head(w, 'q'), const Offset(60, 0), kind: PointerDeviceKind.touch);
     expect(w.record!.data!.text, before);
+    expect(w.map.selectedPin, isNull);
     expect(w.view.camera.longitude, lessThan(longitude));
+  });
 
-    // Nor is the selected one by a press beside it.
+  testWidgets('a press beside a selected pin pans', (t) async {
+    final w = await _open(t);
+    final before = w.record!.data!.text;
     await w.click(_head(w, 'q'));
     await _drag(w, _head(w, 'q') + const Offset(0, 120), const Offset(60, 0));
     expect(w.record!.data!.text, before);
@@ -536,6 +576,9 @@ void main() {
     expect(w.canvas.currentState!.commands[MapCommandIds.tool(MapTool.pin)]!.enabled, isFalse);
     await w.key(LogicalKeyboardKey.keyP);
     expect(w.map.tool, MapTool.select);
+    // A drag on a pin selects nothing either.
+    await _drag(w, _head(w, 'q'), const Offset(30, 0));
+    expect(w.map.selectedPin, isNull);
     await w.click(_head(w, 'q'));
     expect(w.map.selectedPin?.id, 'q');
     expect(_text(t), contains('Mooring'));

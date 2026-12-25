@@ -110,7 +110,8 @@ void main() {
           }
           await settle(t);
         }
-        expect(find.text(imageryFailedText), findsOneWidget);
+        // The narrow one is on the page, where the map can't be moved.
+        expect(find.text(width == 'wide' ? imageryFailedText : imageryFailedOnPageText), findsOneWidget);
         await matches(t, 'imagery_failed_$width');
       }, skip: skip);
     }

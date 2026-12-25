@@ -90,6 +90,8 @@ void main() {
       (widget) =>
           widget is DecoratedBox &&
           widget.decoration is BoxDecoration &&
+          // A layer's swatch has an edge as wide, and a fill.
+          (widget.decoration as BoxDecoration).color == null &&
           ((widget.decoration as BoxDecoration).border?.top.width ?? 0) == 2,
     );
     expect(ring, findsOneWidget);

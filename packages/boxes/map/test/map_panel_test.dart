@@ -58,6 +58,37 @@ void main() {
     expect(w.map.panel.isOpen, isTrue);
   });
 
+  testWidgets('a layer\'s swatch has the legend\'s colors, the file\'s own', (t) async {
+    final folder = MapFolder();
+    final corners = [(0, 0), (0.004, 0), (0.004, 0.004), (0, 0)]
+        .map((c) => '${seaLon + c.$1},${seaLat + c.$2}')
+        .join(' ');
+    final styled = utf8.encode(
+      '<kml><Document><Placemark><Style><LineStyle><color>ff248846</color></LineStyle>'
+      '<PolyStyle><color>66248846</color></PolyStyle></Style><Polygon><outerBoundaryIs><LinearRing>'
+      '<coordinates>$corners</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark></Document></kml>',
+    );
+    final w = MapWorld(
+      t,
+      MapData.read({
+        'layers': [kmlLayer(folder, 'survey', 'Survey', styled)],
+      }),
+      folder: folder,
+      panel: true,
+    );
+    await w.pump(window: const Size(1100, 800));
+    await w.enter();
+    await w.settle();
+    BoxDecoration swatch() =>
+        t.widget<Container>(find.byKey(const ValueKey('map-swatch-survey'))).decoration! as BoxDecoration;
+    expect(swatch().color, const Color(0x66468824));
+    expect((swatch().border! as Border).top.color, const Color(0xFF468824));
+    // A color the user chose goes over the file's.
+    w.map.setColor('survey', 0x1A73E8);
+    await w.settle();
+    expect((swatch().border! as Border).top.color, const Color(0xFF1A73E8));
+  });
+
   testWidgets('hide and show', (t) async {
     final w = await open(t);
     final before = w.saved;
@@ -403,7 +434,8 @@ void main() {
           (widget) => widget is Container && widget.decoration is BoxDecoration && widget.constraints?.maxWidth == 12,
         ),
       );
-      expect((t.widget<Container>(swatch).decoration! as BoxDecoration).color, Color(mapDefaultColor(id)), reason: id);
+      final border = (t.widget<Container>(swatch).decoration! as BoxDecoration).border! as Border;
+      expect(border.top.color, Color(mapDefaultColor(id)), reason: id);
     }
   });
 

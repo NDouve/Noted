@@ -69,6 +69,23 @@ MapStyle mapFeatureStyle(MapFeatures features, int f, {required String id, int? 
   return (line: line, width: wide.clamp(MapDataLimits.minWidth, MapDataLimits.maxWidth).toDouble(), fill: fill);
 }
 
+/// The colors of the little square that stands for a layer, in the panel and in
+/// a picture's legend: its edge and its inside, which may be clear.
+///
+/// The first shape says how the layer looks; a file can style each its own.
+/// Until the [features] are read it is solid in the layer's color.
+({int line, int fill}) mapLayerSwatch(String id, {int? color, MapFeatures? features}) {
+  final own = 0xFF000000 | (color ?? mapDefaultColor(id));
+  if (features == null) return (line: own, fill: own);
+  var first = 0;
+  while (first < features.length && features.kindOf(first) == MapFeatureKind.empty) {
+    first++;
+  }
+  if (first == features.length) return (line: own, fill: 0);
+  final style = mapFeatureStyle(features, first, id: id, color: color);
+  return (line: style.line >> 24 != 0 ? style.line : 0xFF000000 | style.fill, fill: style.fill);
+}
+
 /// One visible layer as it is drawn. The list of them is in the data's order,
 /// the first at the bottom.
 final class MapSceneLayer {

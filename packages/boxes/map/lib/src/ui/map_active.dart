@@ -868,12 +868,18 @@ final class ActiveMap extends ChangeNotifier {
   // The pin a press took, and where its tip was on the view.
   ({String pin, Offset from})? _grab;
 
-  /// Whether a press at [at] takes the selected pin, to drag it.
+  /// Whether a press at [at] takes a pin, to drag it: the selected one, or with
+  /// a mouse or pen the one on top there. A finger that pans the map must not
+  /// shift a pin by accident.
   bool grabPin(Offset at, {bool isTouch = false}) {
-    final pin = selectedPin;
-    if (pin == null || _isReadOnly || _tool != MapTool.select) return false;
+    if (_isReadOnly || _tool != MapTool.select) return false;
     final radius = isTouch ? mapTouchHitRadius : mapHitRadius;
-    if (!hitsMapPin(view.camera, pin, at.dx, at.dy, radius: radius)) return false;
+    bool isHit(MapPin pin) => hitsMapPin(view.camera, pin, at.dx, at.dy, radius: radius);
+    var pin = selectedPin;
+    if (pin == null || !isHit(pin)) {
+      pin = isTouch ? null : data.shownPins.reversed.where(isHit).firstOrNull;
+      if (pin == null) return false;
+    }
     final tip = view.camera.toScreen(pin.longitude, pin.latitude);
     _grab = (pin: pin.id, from: Offset(tip.x, tip.y));
     view.letPinGo();
@@ -885,6 +891,13 @@ final class ActiveMap extends ChangeNotifier {
     final grab = _grab;
     final pin = grab == null ? null : data[grab.pin];
     if (grab == null || pin is! MapPin) return;
+    if (_selected != grab.pin) {
+      commitText();
+      _hits = const [];
+      _hit = 0;
+      _hitAt = null;
+      _select(grab.pin, -1);
+    }
     final at = _movedTo(pin, grab.from, by);
     dragged.value = (pin: grab.pin, longitude: at.longitude, latitude: at.latitude);
   }

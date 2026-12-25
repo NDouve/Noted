@@ -13,6 +13,9 @@ const String imageryCredit = 'USGS The National Map';
 /// Shown instead of the credit while no tile is on the screen.
 const String imageryLoadingText = 'Loading imagery…';
 const String imageryFailedText = 'Imagery didn\'t load. Move the map to try again.';
+
+/// The same on the page, where the map can't be moved.
+const String imageryFailedOnPageText = 'Imagery didn\'t load.';
 const String imageryAbsentText = 'No imagery here.';
 
 /// The text of the imagery switch, and of the question it asks once.

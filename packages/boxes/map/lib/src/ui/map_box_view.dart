@@ -703,6 +703,7 @@ class MapBoxViewState extends State<MapBoxView> {
               child: IgnorePointer(
                 child: ImageryNote(
                   phase: imagery,
+                  canMove: _inFocusView,
                   bar: bar,
                   width: size.width,
                   gap: metrics.space2,

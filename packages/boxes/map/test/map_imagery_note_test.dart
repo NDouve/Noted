@@ -89,7 +89,9 @@ void main() {
       await open(t, focus: focus);
       final asked = client.requests.length;
       await fail(t);
-      expect(note(imageryFailedText), findsOneWidget);
+      // Only where the map can be moved is that said to help.
+      expect(note(focus ? imageryFailedText : imageryFailedOnPageText), findsOneWidget);
+      expect(note(focus ? imageryFailedOnPageText : imageryFailedText), findsNothing);
       expect(find.byKey(mapCreditKey), findsNothing);
       expect(barColor(t), isNot(white));
       // Nothing more is sent, and no frame is waiting.
@@ -189,7 +191,7 @@ void main() {
           // wide for the window.
           if (focus && textScale == 2) expect('${t.takeException()}', contains('overflowed'));
           await fail(t);
-          final words = t.getRect(note(imageryFailedText)), bar = t.getRect(find.byType(MapScaleBarView));
+          final words = t.getRect(note(focus ? imageryFailedText : imageryFailedOnPageText)), bar = t.getRect(find.byType(MapScaleBarView));
           expect(words.overlaps(bar), isFalse, reason: '$words $bar');
           expect(words.right, lessThanOrEqualTo(t.getRect(find.byKey(mapSurfaceKey)).right));
           expect(t.takeException(), isNull);

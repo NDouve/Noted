@@ -93,6 +93,11 @@ class _LayerTile extends StatelessWidget {
     final words = state == null ? 'Hidden' : mapStateWords(state);
     final isProblem = state != null && state is! MapLayerWaiting && state is! MapLayerReading && words != null;
     final color = Color(layer.color == null ? mapDefaultColor(layer.id) : 0xFF000000 | layer.color!);
+    final swatch = mapLayerSwatch(
+      layer.id,
+      color: layer.color,
+      features: state is MapLayerReady ? state.layer.features : null,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -107,11 +112,17 @@ class _LayerTile extends StatelessWidget {
                 isOn: layer.isVisible,
                 onPressed: () => map.setVisible(layer.id, visible: !layer.isVisible),
               ),
+            // As in the legend of the map's picture.
             Container(
+              key: ValueKey('map-swatch-${layer.id}'),
               width: 12,
               height: 12,
               margin: EdgeInsets.only(right: metrics.space2),
-              decoration: BoxDecoration(color: color, borderRadius: metrics.borderSm),
+              decoration: BoxDecoration(
+                color: Color(swatch.fill),
+                border: Border.all(color: Color(swatch.line), width: 2),
+                borderRadius: metrics.borderSm,
+              ),
             ),
             Expanded(
               child: Semantics(
