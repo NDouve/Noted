@@ -156,18 +156,18 @@ void main() {
   }
 
   testWidgets('the names of bars are apart at every height', (t) async {
-    // Of 43 bars the last is named in some heights, and moved up to fit.
-    for (final count in [2, 5, 13, 30, 43]) {
+    // In large text the last name of many bars is moved up to fit.
+    for (final (count, textScale) in [(5, 1.0), (30, 1.0), (56, 2.0), (56, 3.0), (59, 3.0)]) {
       final asked = (await t.runAsync(
         () => ask(ChartKind.bar, [
           for (var i = 0; i < count; i++) ['Name $i', 'x', i],
         ]),
       ))!;
-      for (var height = 20.0; height <= 240; height += 5) {
+      for (var height = 20.0; height <= 240; height += 4) {
         final size = Size(300, height);
-        await t.pumpChart(asked, size: size);
+        await t.pumpChart(asked, size: size, textScale: textScale);
         final layout = t.state<ChartPlotState>(find.byType(ChartPlot)).plot;
-        _expectApart(layout.labels, layout.size, '$count bars, $size');
+        _expectApart(layout.labels, layout.size, '$count bars, $size, text at $textScale');
       }
     }
   });
