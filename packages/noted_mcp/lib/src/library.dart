@@ -11,6 +11,7 @@ import 'package:noted_core/noted_core_read.dart';
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/dataless.dart' show isDataless, stubTargetName;
 
+import 'connection.dart' show BinderFolder;
 import 'running_probe.dart';
 import 'tools.dart' show boxDataVersions;
 
@@ -140,6 +141,10 @@ final class LibrarySources {
   /// The binder id `binders.json` records for each listed binder, by the binder
   /// file path, when it records one.
   final Map<String, String> recordedIds = {};
+
+  /// The files refused for a field that is there twice, each with the ids its
+  /// headers count for ([fileIdsOf]).
+  final Map<String, Set<String>> refused = {};
 }
 
 /// Every saved page this device can reach, read from the page files only
@@ -271,7 +276,7 @@ final class NotedLibrary {
     };
     // A page refused for a field that is there twice holds the pages under it
     // as an ambiguous one does.
-    final refused = {for (final s in scans.values) ...s.refusedIds};
+    final refused = {for (final s in scans.values) ...s.refused.keys};
     bool isAmb(String id) => allAmbiguous || ambiguous.contains(id) || refused.contains(id);
     // By the spelling `distinct` fixed for each folder.
     _FolderScan scanOf(String path) => bySpelling[path] ?? _FolderScan(FolderState.failed, const [], const {});
@@ -283,9 +288,12 @@ final class NotedLibrary {
     // the box type rules (strict reading), though they are not served. So do
     // those of a page refused for a field that is there twice.
     final looseHeaders = <PageMeta>[];
+    final looseRefused = <String, List<PageMeta>>{};
     for (final path in standalone) {
       final loc = LibraryLocation(path);
-      looseHeaders.addAll(scanOf(path).refused);
+      for (final e in scanOf(path).refused.entries) {
+        (looseRefused[e.key] ??= []).addAll(e.value);
+      }
       for (final (p, _) in scanOf(path).found) {
         looseHeaders.add(p.meta);
       }
@@ -293,7 +301,7 @@ final class NotedLibrary {
         loose.add((p, loc, file));
       }
     }
-    pages.addAll(_withAccess(loose, binder: null, locked: false, isAmb: isAmb, allHeaders: looseHeaders));
+    pages.addAll(_withAccess(loose, binder: null, locked: false, isAmb: isAmb, allHeaders: looseHeaders, refused: looseRefused));
     final standaloneCount = pages.length;
     // The binder entries of a folder that is listed as standalone too.
     final alsoStandalone = <String, int>{};
@@ -330,7 +338,8 @@ final class NotedLibrary {
         binder: binder,
         locked: isLockedBinder(binder),
         isAmb: isAmb,
-        allHeaders: [for (final (p, _) in scanOf(path).found) p.meta, ...scanOf(path).refused],
+        allHeaders: [for (final (p, _) in scanOf(path).found) p.meta],
+        refused: scanOf(path).refused,
       );
       for (final p in made) {
         if (standalone.contains(path) && p.path != null) alsoStandalone[p.path!] = pages.length;
@@ -436,12 +445,129 @@ final class NotedLibrary {
     return NotedLibrary._(pages, [...standalone, ...binderPaths], standalone, kept, ambiguous, allAmbiguous, binderLocations, unusableBinders);
   }
 
+  /// The library of a remote connector: the binder folders it serves, as read
+  /// into [folders], without this device's data folder, a standalone folder or a
+  /// file access. As strict as [load]: every folder's files are counted, those
+  /// of a locked, unusable or not granted binder too, and a folder that couldn't
+  /// be listed makes every id ambiguous. Only granted binders give [binders] and
+  /// [pages]. Throws a [FormatException] that names nothing if [folders] can't
+  /// be what a source read.
+  static NotedLibrary fromFolders(List<BinderFolder> folders) {
+    final ids = <String>{}, grantedIds = <String>{};
+    final scans = <String, _FolderScan>{};
+    final counts = <String, Set<String>>{};
+    var allAmbiguous = false;
+    for (final f in folders) {
+      if (f.folderId.isEmpty || f.binderId.isEmpty || !ids.add(f.folderId)) throw const FormatException('A folder is there twice.');
+      if (f.granted && !grantedIds.add(f.binderId)) throw const FormatException('A binder is there twice.');
+      if (f.state != FolderState.listed && f.files.isNotEmpty) throw const FormatException('Files in a folder that was not listed.');
+      final s = scans[f.folderId] = _scanFiles(f);
+      if (s.state == FolderState.failed) allAmbiguous = true;
+      for (final e in s.carried.entries) {
+        if (e.value.unknown) allAmbiguous = true;
+        for (final id in e.value.ids) {
+          (counts[id] ??= {}).add(e.key);
+        }
+      }
+    }
+    final ambiguous = {
+      for (final e in counts.entries)
+        if (e.value.length > 1) e.key,
+    };
+    final refused = {for (final s in scans.values) ...s.refused.keys};
+    bool isAmb(String id) => allAmbiguous || ambiguous.contains(id) || refused.contains(id);
+    final pages = <LibraryPage>[];
+    final binders = <LibraryLocation>[];
+    final unusable = <({String path, String? binderId})>[];
+    for (final f in folders) {
+      if (!f.granted) continue;
+      final binder = usableBinder(f.files[binderFileName], f.binderId);
+      if (binder == null) {
+        unusable.add((path: f.folderId, binderId: f.binderId));
+        continue;
+      }
+      final proposals = mergeTrackerProposals(binder.trackerProposalEntries ?? const [], [
+        for (final e in f.files.entries)
+          if (isStewardCopyName(e.key))
+            if (stewardCopyOf(e.key, e.value).binder case final copy? when copy.id == binder.id) ...[?copy.trackerProposalEntries],
+      ]).entries;
+      final loc = LibraryLocation(f.folderId, binder: binder, proposals: proposals);
+      binders.add(loc);
+      final scan = scans[f.folderId]!;
+      pages.addAll(
+        _withAccess(
+          [for (final (p, file) in choosePages(scan.found)) (p, loc, file)],
+          binder: binder,
+          locked: isLockedBinder(binder),
+          isAmb: isAmb,
+          allHeaders: [for (final (p, _) in scan.found) p.meta],
+          refused: scan.refused,
+        ),
+      );
+    }
+    return NotedLibrary._(pages, const [], const [], null, ambiguous, allAmbiguous, binders, unusable);
+  }
+
+  // [_scanFolder] over files already read. A path is <folder id>/<name>.
+  static _FolderScan _scanFiles(BinderFolder folder) {
+    final found = <(NotedPage, String)>[];
+    final refused = <String, List<PageMeta>>{};
+    final carried = <String, FileIds>{};
+    for (final e in folder.files.entries) {
+      final name = e.key;
+      if (name.isEmpty || name == '.' || name == '..' || name.contains(RegExp(r'[\\/\x00]'))) {
+        throw const FormatException('Not a file name.');
+      }
+      final target = stubTargetName(name);
+      if (target != null) {
+        // Not downloaded: a page that is there and can't be read.
+        if (target.endsWith('.canvas') && !folder.files.containsKey(target)) {
+          carried['${folder.folderId}/$target'] = fileIdsOf(target, null);
+        }
+        continue;
+      }
+      if (!name.endsWith('.canvas')) continue;
+      final path = '${folder.folderId}/$name';
+      final bytes = e.value;
+      carried[path] = bytes == null ? fileIdsOf(path, null) : _readFound(path, bytes, found, refused);
+    }
+    return _FolderScan(folder.state, found, carried, refused: refused);
+  }
+
+  // Reads the page file [path] into [found], or if it is refused for a field
+  // that is there twice, its headers into [refused] by every id it may carry.
+  // Returns the ids it counts for, as [fileIdsOf] would, from this one parse.
+  static FileIds _readFound(
+    String path,
+    List<int> bytes,
+    List<(NotedPage, String)> found,
+    Map<String, List<PageMeta>> refused, [
+    LibrarySources? kept,
+  ]) {
+    try {
+      final page = readPage(decodePageBytes(bytes));
+      found.add((page, path));
+      return FileIds({page.id});
+    } on DuplicatePageFieldException catch (ex) {
+      final ids = {..._unusableIds(path, bytes), ..._refusedIds(path, ex.headers)};
+      kept?.refused[path] = ids;
+      for (final id in ids) {
+        (refused[id] ??= []).addAll(ex.headers);
+      }
+      return FileIds(ids);
+    } on Object {
+      // Doesn't parse: not given out, but it may be a copy.
+      return FileIds(_unusableIds(path, bytes));
+    }
+  }
+
   static List<LibraryPage> _withAccess(
     List<(NotedPage, LibraryLocation, String)> pages, {
     required Binder? binder,
     required bool locked,
     required bool Function(String id) isAmb,
     Iterable<PageMeta> allHeaders = const [],
+    Map<String, List<PageMeta>> refused = const {},
   }) {
     // One entry per page id (the first copy is kept). If copies of an id
     // disagree, the strictest access of any copy applies.
@@ -451,6 +577,10 @@ final class NotedLibrary {
     final copies = <String, List<PageMeta>>{};
     for (final m in allHeaders) {
       copies.putIfAbsent(m.id, () => []).add(m);
+    }
+    // Every header of a refused file counts for every id that file may carry.
+    for (final e in refused.entries) {
+      copies.putIfAbsent(e.key, () => []).addAll(e.value);
     }
     for (final e in pages) {
       if (allHeaders.isEmpty) copies.putIfAbsent(e.$1.id, () => []).add(e.$1.meta);
@@ -718,8 +848,7 @@ final class NotedLibrary {
   static Future<_FolderScan> _scanFolder(LockIdentity identity, String path, LibrarySources? kept) async {
     final dir = Directory(path);
     final found = <(NotedPage, String)>[];
-    final refused = <PageMeta>[];
-    final refusedIds = <String>{};
+    final refused = <String, List<PageMeta>>{};
     final carried = <String, FileIds>{};
     final stats = <String, String>{};
     try {
@@ -748,36 +877,25 @@ final class NotedLibrary {
         }
         final bytes = await identity.readBytes(e.path);
         kept?.files[e.path] = bytes;
-        String? parsed;
         if (bytes != null) {
-          try {
-            final page = readPage(decodePageBytes(bytes));
-            parsed = page.id;
-            found.add((page, e.path));
-          } on DuplicatePageFieldException catch (ex) {
-            refused.addAll(ex.headers);
-            refusedIds.addAll([...ex.headers.map((m) => m.id), ...fileIdsOf(e.path, bytes).ids]);
-          } on Object {
-            // Doesn't parse: not given out, but it may be a copy (fileIdsOf).
-          }
+          carried[e.path] = _readFound(e.path, bytes, found, refused, kept);
+          continue;
         }
         // The lock file (or a link to it) is not a page file: it counts for nothing.
-        carried[e.path] = bytes == null && await identity.isLockFile(e.path)
-            ? const FileIds({})
-            : fileIdsOf(e.path, bytes, parsedId: parsed);
+        carried[e.path] = await identity.isLockFile(e.path) ? const FileIds({}) : fileIdsOf(e.path, null);
       }
     } on FileSystemException {
       kept?.listings[dir.path] = FolderListing(FolderState.failed);
       return _FolderScan(FolderState.failed, const [], const {});
     }
     kept?.listings[dir.path] = FolderListing(FolderState.listed, carried, stats);
-    return _FolderScan(FolderState.listed, found, carried, refused: refused, refusedIds: refusedIds);
+    return _FolderScan(FolderState.listed, found, carried, refused: refused);
   }
 }
 
 /// What listing one folder found.
 final class _FolderScan {
-  _FolderScan(this.state, this.found, this.carried, {this.refused = const [], this.refusedIds = const {}});
+  _FolderScan(this.state, this.found, this.carried, {this.refused = const {}});
 
   final FolderState state;
 
@@ -785,10 +903,10 @@ final class _FolderScan {
   final List<(NotedPage, String)> found;
   final Map<String, FileIds> carried;
 
-  /// The headers and the ids of the files refused for a field that is there
-  /// twice ([DuplicatePageFieldException]).
-  final List<PageMeta> refused;
-  final Set<String> refusedIds;
+  /// The files refused for a field that is there twice
+  /// ([DuplicatePageFieldException]): by each id such a file may carry, every
+  /// header it can be read with (maybe none).
+  final Map<String, List<PageMeta>> refused;
 }
 
 final RegExp _idShape = RegExp(r'^[0-9a-f]{16}$');
@@ -800,16 +918,43 @@ final RegExp _idShape = RegExp(r'^[0-9a-f]{16}$');
 /// - one that doesn't, but reads, counts for the id in its header (found by
 ///   [scanHeaderId]) and for the page ids its name carries ([nameIds]), both;
 ///   with neither it isn't a page and counts for nothing;
+/// - one refused for a field that is there twice counts for the id of every
+///   header it can be read with too, and for its whole name without the
+///   extension, whatever its shape (as in the app);
 /// - one that can't be read counts for its name's ids; with none it may be
 ///   any page ([FileIds.unknown]).
 FileIds fileIdsOf(String path, List<int>? bytes, {String? parsedId}) {
   if (parsedId != null) return FileIds({parsedId});
   if (bytes != null) {
-    final scanned = scanHeaderId(utf8.decode(bytes, allowMalformed: true));
-    return FileIds({?scanned, ...nameIds(path)});
+    var refused = const <String>{};
+    try {
+      readPage(decodePageBytes(bytes));
+    } on DuplicatePageFieldException catch (e) {
+      refused = _refusedIds(path, e.headers);
+    } on Object {
+      // Damaged another way.
+    }
+    return FileIds({..._unusableIds(path, bytes), ...refused});
   }
   final ids = nameIds(path);
   return FileIds(ids, unknown: ids.isEmpty);
+}
+
+// The ids a file that reads but doesn't parse counts for: its header's and its
+// name's.
+Set<String> _unusableIds(String path, List<int> bytes) => {
+  ?scanHeaderId(utf8.decode(bytes, allowMalformed: true)),
+  ...nameIds(path),
+};
+
+// The ids [fileIdsOf] adds for a file refused for a field that is there twice,
+// with the [headers] it can be read with.
+Set<String> _refusedIds(String path, List<PageMeta> headers) {
+  final name = path.split(RegExp(r'[\\/]')).last;
+  return {
+    for (final h in headers) h.id,
+    if (name.endsWith('.canvas')) name.substring(0, name.length - '.canvas'.length),
+  };
 }
 
 /// The page ids the file name of [path] starts with: `<id>.canvas`, a sync

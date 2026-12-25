@@ -1023,8 +1023,21 @@ final class ClosedAccess {
           if (a.path != null && p.path == a.path && p.location.binder != null) NotedLibrary.binderFilePath(p.location.path),
       for (final p in chain.pages.skip(1))
         if (p.path != null) p.path!,
+      // And the refused files whose headers restrict the page.
+      for (final e in s.refused.entries)
+        if (e.value.any(_restrictedBy(library, chain).contains)) e.key,
     };
     s.files.removeWhere((path, _) => !keep.contains(path));
+  }
+
+  // The ids of every page whose restrictions reach the page of [chain], above a
+  // page the server does not serve too ([LibraryPage.restrictedBy]).
+  static Set<String> _restrictedBy(NotedLibrary library, _Chain chain) {
+    final paths = {for (final p in chain.pages) ?p.path};
+    return {
+      for (final p in library.pages)
+        if (paths.contains(p.path)) ...p.restrictedBy,
+    };
   }
 
   static bool _sameBytes(List<int>? a, List<int>? b) {
@@ -1062,13 +1075,7 @@ final class ClosedAccess {
       if (expired()) return null;
       if (now != e.value) return false;
     }
-    final ids = <String>{for (final p in chain.pages) p.id, ?chain.endId};
-    // And of every page whose restrictions reach this one, above a page the
-    // server does not serve too ([LibraryPage.restrictedBy]).
-    final above = {for (final p in chain.pages) ?p.path};
-    for (final p in library.pages) {
-      if (above.contains(p.path)) ids.addAll(p.restrictedBy);
-    }
+    final ids = <String>{for (final p in chain.pages) p.id, ?chain.endId, ..._restrictedBy(library, chain)};
     final own = <String>{for (final p in chain.pages) ?p.path};
     for (final e in s.listings.entries.toList()) {
       final (state, names) = await _list(Directory(e.key));
@@ -2533,10 +2540,12 @@ final class ClosedAccess {
       final seen = <String>{};
       String? at = id;
       while (at != null && seen.add(at)) {
-        final m = inBinder[at]?.page.meta;
+        var m = inBinder[at]?.page.meta;
         if (m == null) break;
+        // The header as moved: a chain that ends at a recorded parent is not whole.
+        if (after && at == page.id) m = m.withParent(parentId);
         out.add(m);
-        at = after && at == page.id ? parentId : m.parentId;
+        at = m.parentId;
       }
       return out;
     }
