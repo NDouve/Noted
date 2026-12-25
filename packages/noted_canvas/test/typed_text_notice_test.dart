@@ -19,8 +19,8 @@ void main() {
     t.platformDispatcher.textScaleFactorTestValue = scale;
     addTearDown(t.view.reset);
     addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
-    await t.pumpWidget(MaterialApp(theme: notedThemeData(Brightness.light), home: const Scaffold()));
-    final messenger = t.state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger));
+    await t.pumpWidget(MaterialApp(theme: notedThemeData(Brightness.light), builder: (_, child) => NotedMessenger(child: child!), home: const Scaffold()));
+    final messenger = t.state<ScaffoldMessengerState>(find.byType(NotedMessenger));
     showTypedTextNotice(messenger, message: 'Not saved.', text: text);
     await t.pumpAndSettle();
     return messenger;
@@ -61,11 +61,34 @@ void main() {
     expect(notice, findsOneWidget);
   });
 
-  testWidgets('notices waiting behind another survive a clear, once each, after the bar shown next', (t) async {
+  testWidgets('two notices make way at once for a bar that hides nothing, and come back after it', (t) async {
+    final messenger = await show(t, 'one');
+    showTypedTextNotice(messenger, message: 'Not saved.', text: 'two');
+    messenger.showSnackBar(const SnackBar(content: Text('Error')));
+    messenger.showSnackBar(const SnackBar(content: Text('Next')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    expect((find.text('Error').evaluate().length, notice.evaluate().length), (1, 0));
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    expect((find.text('Next').evaluate().length, notice.evaluate().length), (1, 0));
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    for (final text in ['one', 'two']) {
+      expect(find.text(text), findsOneWidget);
+      await t.tap(find.byIcon(Icons.close));
+      await t.pumpAndSettle();
+    }
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('a clear drops the bars that wait, never a notice', (t) async {
     final messenger = await show(t, 'one');
     showTypedTextNotice(messenger, message: 'Not saved.', text: 'two');
     messenger.showSnackBar(const SnackBar(content: Text('Ordinary')));
-    clearSnackBarsButTypedText(messenger);
+    messenger.showSnackBar(const SnackBar(content: Text('Waiting')));
+    await t.pumpAndSettle();
+    messenger.clearSnackBars();
     messenger.showSnackBar(const SnackBar(content: Text('Deleted')));
     await t.pumpAndSettle();
     expect(find.text('Deleted'), findsOneWidget);
@@ -76,6 +99,17 @@ void main() {
       await t.tap(find.byIcon(Icons.close));
       await t.pumpAndSettle();
     }
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('closed just before another bar shows: it does not come back', (t) async {
+    final messenger = await show(t, 'typed');
+    await t.tap(find.byIcon(Icons.close));
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(const SnackBar(content: Text('Other')));
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
     expect(find.byType(SnackBar), findsNothing);
   });
 

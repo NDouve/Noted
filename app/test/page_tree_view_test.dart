@@ -14,7 +14,7 @@ import 'package:noted/src/app_commands.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/page_tree_view.dart';
 import 'package:noted/src/sidebar_tree_rows.dart';
-import 'package:noted_canvas/noted_canvas.dart' show NotedMenuItem, notedThemeData, showTypedTextNotice;
+import 'package:noted_canvas/noted_canvas.dart' show NotedMenuItem, NotedMessenger, notedThemeData, showTypedTextNotice;
 import 'package:noted_core/noted_core.dart';
 import 'support/busy_retry.dart';
 import 'support/real_io.dart';
@@ -244,6 +244,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: theme,
+        builder: (_, child) => NotedMessenger(child: child!),
         home: Scaffold(
           body: SizedBox(
             width: 260,

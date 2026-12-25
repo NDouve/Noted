@@ -1098,9 +1098,9 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     final messenger = ScaffoldMessenger.maybeOf(context);
     try {
       final text = await _nb.assignStewardOrphansIn(binderPath, pageId: pageId);
-      if (messenger == null) return;
-      clearSnackBarsButTypedText(messenger);
-      messenger.showSnackBar(SnackBar(content: Text(text)));
+      messenger
+        ?..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text(text)));
     } on NotebookException catch (e) {
       _report(messenger, e);
     }
@@ -1557,7 +1557,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     if (messenger == null) return;
     final title = p.title.isEmpty ? 'Untitled page' : p.title;
     final keptNote = deleted.keptNote;
-    clearSnackBarsButTypedText(messenger);
+    messenger.clearSnackBars();
     if (deleted.pages.isEmpty) {
       // Everything was kept (a newer version landed): nothing to undo.
       messenger.showSnackBar(

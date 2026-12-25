@@ -572,10 +572,9 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
       // Under a sort the place in a phase isn't the stored one: the drop would
       // change an order that can't be seen. Into another phase it may go.
       if (widget.sort != FlowTrackerSort.stored && _data.itemsById[id]?.parent == drop.parent) {
-        final messenger = ScaffoldMessenger.maybeOf(context);
-        if (messenger == null) return;
-        clearSnackBarsButTypedText(messenger);
-        messenger.showSnackBar(const SnackBar(content: Text(flowClearToMoveText)));
+        ScaffoldMessenger.maybeOf(context)
+          ?..clearSnackBars()
+          ..showSnackBar(const SnackBar(content: Text(flowClearToMoveText)));
         return;
       }
       final op = dropOp(id, drop);
