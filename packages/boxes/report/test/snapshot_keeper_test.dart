@@ -100,16 +100,11 @@ void main() {
     );
   });
 
-  reportTest(
-    'a page that can not be written, and a sealed box, are left alone',
-    [visual('v', sumJson(), text: shownRows)],
-    (rig) async {
-      rig.watch('v');
-      await rig.wait();
-      expect(rig.commits, isEmpty);
-    },
-    isReadOnly: true,
-  );
+  reportTest('a page that can not be written is left alone', [visual('v', sumJson(), text: shownRows)], (rig) async {
+    rig.watch('v');
+    await rig.wait();
+    expect(rig.commits, isEmpty);
+  }, isReadOnly: true);
 
   reportTest('a sealed box keeps what it has', [visual('v', sumJson(), text: shownRows)], (rig) async {
     rig.watch('v', isSealed: true);
@@ -175,6 +170,45 @@ void main() {
     await rig.wait();
     expect(rig.visualData('v').chart.kind, ChartKind.pie);
   });
+
+  reportTest(
+    'a new title keeps the rows while Sheets are switched off on this device',
+    [sheet(regions), visual('v', sumJson())],
+    (rig) async {
+      rig.watch('v');
+      await rig.wait();
+      rig.controller.disallowedTypes = {'noted.sheet'};
+      await rig.wait();
+      rig.edit<VisualData>('v', (data) => VisualCommands.setTitle(data, 'New'));
+      await rig.wait();
+      expect(rig.snapshot('v'), 'New\nColumn chart\nSource: Box · cells\n\nRegion\tSum of Amount\nNorth\t4\nSouth\t2');
+    },
+  );
+
+  reportTest(
+    'the snapshot of another chart is no edit',
+    [sheet(regions), visual('v', sumJson()), visual('w', sumJson())],
+    (rig) async {
+      final readers = {'v': rig.read('v'), 'w': rig.read('w')};
+      bool settle(String id) => SnapshotKeeper(rig.report, id).settleVisual(
+        rig.visualData(id),
+        readers[id]!.settled,
+        stored: rig.snapshot(id),
+        isReadOnly: false,
+        isSealed: false,
+        commit: (data) => rig.controller.commit(id, data),
+      );
+      await rig.wait();
+      rig.editSheet(regions.sublist(0, 2));
+      await rig.wait();
+      expect((settle('w'), settle('v')), (true, true));
+      // Another device sees other rows.
+      rig.replace(visual('w', sumJson(), text: shownRows));
+      await rig.wait();
+      expect((settle('w'), settle('v')), (false, false));
+      expect(rig.snapshot('w'), shownRows);
+    },
+  );
 
   test('when a snapshot is due', () {
     bool due(

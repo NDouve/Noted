@@ -199,6 +199,31 @@ void main() {
       expect(rowsOf(seen.single).first, ['North', 3.0]);
     });
 
+    reportTest(
+      'a run that reads many rows ends when its question changes',
+      [
+        sheet([
+          _header,
+          for (var i = 0; i < 9000; i++) ['North', i],
+        ]),
+        visual('v', sumJson()),
+      ],
+      (rig) async {
+        final reader = rig.read('v');
+        final seen = <VisualState?>[];
+        reader.addListener(() => seen.add(reader.state));
+        // No timer runs, so the run stops at its first pause.
+        for (var i = 0; i < 1000; i++) {
+          await Future<void>.value();
+        }
+        expect((rig.report.queries, seen.length), (1, 0));
+        reader.show(VisualCommands.setAggregation(rig.visualData('v'), 'm', Aggregation.max), attachments: rig.files);
+        await rig.wait();
+        expect(rowsOf(seen.single).first, ['North', 8999.0]);
+        expect(rig.report.queries, 2);
+      },
+    );
+
     reportTest('a source that can not be read any more shows nothing of it at once', page, (rig) async {
       final reader = rig.read('v');
       await rig.wait();
@@ -289,6 +314,14 @@ void main() {
       text: 'The source has more than 2 rows.',
       before: (rig) => rig.report.limits = const ReportLimits(rows: 2),
     );
+
+    reportTest('too many rows of a Sheet, before a question is asked of them', [sheet(regions), chart], (rig) async {
+      rig.report.limits = const ReportLimits(rows: 2);
+      final reader = rig.read('v');
+      await rig.wait();
+      expect(reader.settled, isA<TooLarge>());
+      expect(rig.report.queries, 0);
+    });
 
     reportTest('each when it happens, and the chart when it is over', [sheet(regions), chart], (rig) async {
       final reader = rig.read('v');

@@ -79,11 +79,6 @@ final class FileRef extends ReportSource {
 
   /// The name the user sees.
   String get name => file['name'] as String? ?? '';
-
-  /// Whether [other] reads the same table from the same bytes, wherever they are
-  /// kept.
-  bool readsAs(FileRef other) =>
-      other.hash == hash && other.isCsv == isCsv && other.delimiter == delimiter && other.header == header;
 }
 
 /// A file by its content only: a Slicer reads it through a Visual that has it.
