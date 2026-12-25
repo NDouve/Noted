@@ -827,17 +827,13 @@ extension NotebookFolders on Notebook {
   }
 
   // Gives the titles kept by [holdTitle] to their pages that can be written again. A page
-  // that was renamed meanwhile keeps its newer title, and that is said. A title whose page
-  // is deleted goes; one that is only not listed now waits.
+  // that was renamed meanwhile keeps its newer title, and that is said. The title of a page
+  // that isn't listed waits: a folder that arrives through sync can be there before its pages.
   Future<void> _giveHeldTitles() async {
     for (final MapEntry(key: key, value: held) in _heldTitles.entries.toList()) {
       final (at, page) = key;
       final loc = _loc[page];
       final open = currentId == page ? _current : null;
-      if (loc == null && !_disposed && _titlePageGone(at, page)) {
-        _heldTitles.remove(key);
-        continue;
-      }
       if (_disposed || loc == null || binderKeyOf(loc) != at || _isLocked(loc) || (open?.readOnly ?? false)) continue;
       if (_heldTitles[key] != held) continue;
       _heldTitles.remove(key);
@@ -855,20 +851,6 @@ extension NotebookFolders on Notebook {
         debugPrint('Giving page $page the title typed for it failed: $e');
         if (!_disposed) _heldTitles.putIfAbsent(key, () => held);
       }
-    }
-  }
-
-  // Whether [page] is deleted from the place with the key [at]: that is there and can be
-  // used, and holds no file, stub or aside of the page.
-  bool _titlePageGone(String at, String page) {
-    final loc = _placeOf(at);
-    if (loc == null || _titleAway(loc) || _isLocked(loc) || !(_binders[loc]?.available ?? true)) return false;
-    try {
-      final store = _storeOf(loc);
-      final file = store.pathFor(page);
-      return _pageGone(file, store.directory.path)() && !_hasAside(file);
-    } on NotebookException {
-      return false;
     }
   }
 

@@ -178,11 +178,12 @@ void main() {
       expect(t.nb.heldTitleOf(t.page), isNull);
     });
 
-    for (final deleted in [true, false]) {
-      test(deleted ? 'it goes with its page when that was deleted meanwhile' : "it stays while its page's file is there and can't be read", () async {
+    for (final late in [true, false]) {
+      test(late ? "it waits for a page's file that arrives after its folder" : "it stays while its page's file is there and can't be read", () async {
         final t = await kept();
         final file = File('${root.path}${sep}gone$sep${t.page}.canvas');
-        deleted ? file.deleteSync() : file.writeAsStringSync('no page');
+        final text = file.readAsStringSync();
+        late ? file.deleteSync() : file.writeAsStringSync('no page');
         Directory('${root.path}${sep}gone').renameSync(at('Old'));
         await t.nb.checkFolders();
         await realIoUntil(() => byId(t.nb, t.id).available, 'the folder');
@@ -191,10 +192,18 @@ void main() {
         final asked = <String>[];
         t.nb.questioner = (q, title) async {
           asked.add(title);
-          return true;
+          return false;
         };
-        await t.nb.prepareToExit();
-        expect(asked, deleted ? isEmpty : ['Typed']);
+        expect(await t.nb.prepareToExit(), isFalse);
+        expect(asked, ['Typed']);
+        if (!late) return;
+        final arrived = File('${at('Old')}$sep${t.page}.canvas')..writeAsStringSync(text);
+        await t.nb.filesChanged({arrived.path});
+        await realIoUntil(() => t.nb.binderOfPage(t.page) != null, 'the page');
+        await t.nb.checkFolders();
+        await realIoUntil(() => t.nb.pageTitleOf(t.page) == 'Typed', 'the title');
+        await t.nb.flush();
+        expect(titleIn(at('Old'), t.page), 'Typed');
       });
     }
 
