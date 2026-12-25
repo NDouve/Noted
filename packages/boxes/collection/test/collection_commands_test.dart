@@ -301,7 +301,9 @@ void main() {
   });
 
   test('a field added beside another in a view has its place there', () {
-    final done = changed(commands.addField('New', CollectionFieldType.text, after: 'number', inView: 'v'));
+    // The view has another order than the box.
+    final moved = changed(commands.moveFieldInView('v', 'number', after: 'url')).data;
+    final done = changed(on(moved).addField('New', CollectionFieldType.text, after: 'number', inView: 'v'));
     final order = [for (final (field, _) in done.data.fieldsIn(done.data.view('v')!)) field.id];
     expect(order.indexOf(done.item!), order.indexOf('number') + 1);
     expect(done.data.fields.indexWhere((field) => field.id == done.item), 3);
