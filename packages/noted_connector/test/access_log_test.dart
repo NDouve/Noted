@@ -109,6 +109,47 @@ void main() {
     expect(log().readAsStringSync(), isNot(contains('SENTINEL')));
   });
 
+  test('every way a tool call is refused at the door has one line, with nothing the client sent', () async {
+    final c = Client(bench);
+    await c.connect(Browser(bench));
+    const call = {
+      'jsonrpc': '2.0',
+      'id': 1,
+      'method': 'tools/call',
+      'params': {'name': 'read_page', 'arguments': {'page_id': form}, 'x': 'SENTINEL'}, //
+    };
+    final auth = {'authorization': 'Bearer ${c.access}'};
+    for (final (message, headers, status, outcome) in <(Object, Map<String, String>, int, String)>[
+      ({...call, 'params': ['SENTINEL']}, {}, 200, 'invalid_arguments'),
+      ({...call, 'params': 'SENTINEL'}, {}, 200, 'invalid_arguments'),
+      ({...call, 'jsonrpc': 'SENTINEL'}, {}, 400, 'invalid_request'),
+      ({...call, 'id': ['SENTINEL']}, {}, 400, 'invalid_request'),
+      ({...call}..remove('id'), {}, 202, 'invalid_request'),
+      ([call, call], {}, 400, 'invalid_request'),
+      (call, {'accept': 'text/SENTINEL'}, 406, 'not_acceptable'),
+      (call, {'mcp-protocol-version': 'SENTINEL'}, 400, 'unsupported_protocol_version'),
+    ]) {
+      final before = log().existsSync() ? lines().length : 0;
+      final reason = '$message $headers';
+      expect((await bench.postJson('/mcp', message, headers: {...auth, ...headers})).status, status, reason: reason);
+      final all = log().existsSync() ? lines() : const <Map<String, Object?>>[];
+      expect(
+        [for (final l in all.skip(before)) (l['connection'], l['tool'], l['binder'], l['outcome'])],
+        [(c.connectionId, null, null, outcome)],
+        reason: reason,
+      );
+    }
+    final before = lines().length;
+    for (final m in [
+      {'id': 1, 'method': 'ping', 'params': <Object?>[]},
+      {'id': 1, 'method': 'SENTINEL'},
+    ]) {
+      await c.send(m);
+    }
+    expect(lines(), hasLength(before), reason: 'only tool calls are logged');
+    expect(log().readAsStringSync(), isNot(contains('SENTINEL')));
+  });
+
   test('a line a stop left half written stays, and the next is whole', () async {
     final c = Client(bench);
     await c.connect(Browser(bench));

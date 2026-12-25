@@ -165,9 +165,13 @@ final class RemoteTools {
   /// [connectionId]. Never throws, and an answer names no cause that could hold
   /// a saved text or a key. Every call is logged, one that is refused too: its
   /// tool and its outcome, never what was sent.
-  Future<RemoteOutput> call(String connectionId, String tool, Map<String, Object?> arguments) async {
+  ///
+  /// [revision] is that of the grants when the transport authenticated the call
+  /// ([GrantSnapshot.revision]). Grants changed since then answer `try_again`, and
+  /// nothing is read or filed by them.
+  Future<RemoteOutput> call(String connectionId, String tool, Map<String, Object?> arguments, {String? revision}) async {
     try {
-      return await _call(connectionId, tool, arguments);
+      return await _call(connectionId, tool, arguments, revision);
     } on Object {
       return _refused(connectionId, tool, 'unavailable');
     }
@@ -179,9 +183,10 @@ final class RemoteTools {
       ? _answer(status, problem)
       : _answer('unavailable');
 
-  Future<RemoteOutput> _call(String connectionId, String tool, Map<String, Object?> arguments) async {
+  Future<RemoteOutput> _call(String connectionId, String tool, Map<String, Object?> arguments, String? revision) async {
     final snapshot = await _grantsOf(connectionId);
     if (snapshot == null) return _refused(connectionId, tool, 'not_connected');
+    if (revision != null && snapshot.revision != revision) return _refused(connectionId, tool, 'try_again');
     final definition = tools.where((t) => t.name == tool).firstOrNull;
     if (definition == null) return _refused(connectionId, tool, 'no_such_tool');
     final key = arguments['project_key'];

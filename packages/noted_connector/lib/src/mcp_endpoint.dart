@@ -16,8 +16,9 @@ import 'derivations.dart';
 import 'store.dart';
 import 'web.dart';
 
-/// Runs a tool for a connection ([RemoteTools.call]).
-typedef RunTool = Future<RemoteOutput> Function(String connectionId, String tool, Map<String, Object?> arguments);
+/// Runs a tool for a connection, as it was when its request was authenticated
+/// ([RemoteTools.call]).
+typedef RunTool = Future<RemoteOutput> Function(String connectionId, String tool, Map<String, Object?> arguments, {required String revision});
 
 /// `/mcp`: MCP's Streamable HTTP, one message in a `POST` and one JSON answer.
 /// It keeps no session, so a restart loses nothing.
@@ -65,24 +66,36 @@ final class McpEndpoint {
     final bearer = RegExp(r'^[Bb]earer ([A-Za-z0-9_-]+)$').firstMatch(r.header('authorization') ?? '');
     final caller = bearer == null ? null : _authority.callerOf(bearer[1]!);
     if (caller == null) return _unauthorized;
+    // In one step with the check above: what the whole call stands on.
+    final revision = _grants.revisionOf(caller.connectionId)!;
     // No stream is offered, and there is no session to end.
     if (r.method != 'POST') return Reply.error(405, 'method_not_allowed', headers: const {'allow': 'POST'});
-    if (!_takesJson(r.header('accept'))) return Reply.error(406, 'not_acceptable');
-    final version = r.header('mcp-protocol-version') ?? '2025-03-26';
-    if (!versions.contains(version)) return Reply.error(400, 'unsupported_protocol_version');
-    final revision = _grants.revisionOf(caller.connectionId);
-
+    // Read before anything of it is refused: a tool call has its line in the log
+    // then too.
     final message = await r.json();
-    if (message is! Map<String, Object?> || message['jsonrpc'] != '2.0') return _invalid;
+    bool isCall(Object? m) => m is Map<String, Object?> && m['method'] == 'tools/call';
+    final call = isCall(message) || message is List<Object?> && message.any(isCall);
+    Reply refused(Reply reply, String outcome) {
+      if (call) _logRefused(caller.connectionId, null, outcome);
+      return reply;
+    }
+
+    if (!_takesJson(r.header('accept'))) return refused(Reply.error(406, 'not_acceptable'), 'not_acceptable');
+    final version = r.header('mcp-protocol-version') ?? '2025-03-26';
+    if (!versions.contains(version)) {
+      return refused(Reply.error(400, 'unsupported_protocol_version'), 'unsupported_protocol_version');
+    }
+    if (message is! Map<String, Object?> || message['jsonrpc'] != '2.0') return refused(_invalid, 'invalid_request');
     final id = message['id'], method = message['method'];
     if (method == null) {
       return message.containsKey('result') || message.containsKey('error') ? Reply(202) : _invalid;
     }
     if (method is! String) return _invalid;
-    if (!message.containsKey('id')) return Reply(202);
-    if (id is! String && id is! int) return _invalid;
+    // Nothing waits for an answer, so a tool isn't run either.
+    if (!message.containsKey('id')) return refused(Reply(202), 'invalid_request');
+    if (id is! String && id is! int) return refused(_invalid, 'invalid_request');
     final params = message['params'] ?? const <String, Object?>{};
-    if (params is! Map<String, Object?>) return _error(id, -32602, 'Invalid params');
+    if (params is! Map<String, Object?>) return refused(_error(id, -32602, 'Invalid params'), 'invalid_arguments');
     switch (method) {
       case 'initialize':
         final asked = params['protocolVersion'];
@@ -128,7 +141,7 @@ final class McpEndpoint {
     WebRequest r,
     Object? id,
     Caller caller,
-    String? revision,
+    String revision,
     String tool,
     Map<String, Object?> arguments,
     String version,
@@ -148,7 +161,7 @@ final class McpEndpoint {
     try {
       String? status;
       final json = await _dispatch(id, 'tools/call', {'name': tool, 'arguments': arguments}, version, (name, args) async {
-        final out = await _run(caller.connectionId, name, args);
+        final out = await _run(caller.connectionId, name, args, revision: revision);
         status = (jsonDecode(out.text) as Map<String, Object?>)['status']! as String;
         return (text: cutAnswer(name, out), isError: out.isError);
       });

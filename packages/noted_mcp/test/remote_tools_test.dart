@@ -744,6 +744,20 @@ void main() {
       expect(w.derived, 0);
     });
 
+    test('whose grants changed since its call was authenticated gets try_again, and nothing is read or filed', () async {
+      var read = false;
+      w.onFolders = () => read = true;
+      Future<Object?> at(String? revision, String tool, Map<String, Object?> args) async =>
+          (jsonDecode((await w.tools.call('c1', tool, args, revision: revision)).text) as Map)['status'];
+      const filing = {'text': 'x', 'entry_id': 'e', 'binder': 'Trips'};
+      w.revision = 2;
+      expect(await at('1', 'file_to_inbox', filing), 'try_again');
+      expect(await at('1', 'list_pages', {}), 'try_again');
+      expect((read, w.inbox.requests.length), (false, 0));
+      expect(await at('2', 'list_pages', {}), 'ok');
+      expect(await at(null, 'list_pages', {}), 'ok');
+    });
+
     test('that is revoked while the folders are read isn\'t told the names of its binders', () async {
       final b = _Served(_binder('Work'), []);
       w = _World([a, b]);

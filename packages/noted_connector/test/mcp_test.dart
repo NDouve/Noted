@@ -301,7 +301,7 @@ void main() {
       for (final change in ['revoke', 'grant']) {
         final c = await connected();
         final id = c.connectionId;
-        final endpoint = McpEndpoint(bench.authority, ConnectionGrants(bench.store), Derivations(), (connection, tool, arguments) async {
+        final endpoint = McpEndpoint(bench.authority, ConnectionGrants(bench.store), Derivations(), (connection, tool, arguments, {required revision}) async {
           bench.store.change(change, {
             'connection': id,
             if (change == 'grant') ...{'binder': 'b1', 'folder': 'b1/Trips', 'permission': null},

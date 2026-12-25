@@ -97,6 +97,26 @@ void main() {
     });
   }
 
+  test('what changes between a request\'s authentication and its grants being read: nothing is filed or given', () async {
+    for (final (event, answer) in [('end_tokens', '401'), ('label', 'try_again')]) {
+      for (final (tool, arguments) in [
+        ('file_to_inbox', {'text': 'x', 'entry_id': 'e'}),
+        ('read_page', {'page_id': lisbon}),
+      ]) {
+        final c = Client(bench);
+        await c.connect(owner.browser);
+        final id = c.connectionId;
+        bench.storage.beforeTools = () {
+          bench.storage.beforeTools = null;
+          bench.store.change(event, {'connection': id, if (event == 'label') 'label': 'New'});
+        };
+        expect(await c.call(tool, arguments), (answer, null), reason: '$event $tool');
+        expect(bench.storage.beforeTools, isNull);
+        expect(bench.inbox.requests, isEmpty);
+      }
+    }
+  });
+
   test('each filing\'s write is checked by its own grant, not by the last one queued', () async {
     // Both are queued before the first is written.
     InboxRequest from(String connection) => InboxRequest(
