@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/access_log.dart';
+import 'package:noted_core/noted_core_read.dart';
 
 import 'support/bench.dart';
 
@@ -60,6 +61,52 @@ void main() {
     await c.connect(Browser(bench));
     if ((await c.call('read_page', {'page_id': form})).$1 != 'ok') fail('not read');
     expect(lines().last['binder'], 'b2');
+  });
+
+  test('the line of a page and of a box names the binder they were read from, not one with a file of that name', () async {
+    const other = 'a000000000000003';
+    File('${bench.root}/Taxes/$form.canvas').renameSync('${bench.root}/Taxes/other.canvas');
+    File('${bench.root}/Trips/$form.canvas').writeAsStringSync(writePage(note(other, 'Another page', 'Not asked for.')));
+    final c = Client(bench);
+    await c.connect(Browser(bench));
+    if ((await c.call('read_page', {'page_id': form})).$1 != 'ok') fail('not read');
+    if ((await c.call('read_box', {'box_id': 'b${form.substring(1)}'})).$1 != 'ok') fail('not read');
+    expect([for (final l in lines()) (l['tool'], l['binder'])], [('read_page', 'b2'), ('read_box', 'b2')]);
+  });
+
+  test('a call that was refused before anything was read has its line too, with the outcome and never what was sent', () async {
+    final c = Client(bench);
+    await c.connect(Browser(bench));
+    Future<Object?> code(Map<String, Object?> params) async =>
+        ((await c.send({'id': 1, 'method': 'tools/call', 'params': params})).json['error']! as Map<String, Object?>)['code'];
+    expect(await code({'name': 'SENTINEL-1', 'arguments': <String, Object?>{}}), -32602);
+    expect(
+      await code({
+        'name': 'read_page',
+        'arguments': ['SENTINEL-2'],
+      }),
+      -32602,
+    );
+    expect(await code({'name': 5}), -32602);
+    expect((await c.call('read_page', {'page_id': form, 'SENTINEL-3': 'SENTINEL-4'})).$1, 'invalid_arguments');
+    bench.storage.onRead = () async => throw const FileSystemException('SENTINEL-5');
+    expect((await c.call('read_page', {'page_id': form})).$1, 'unavailable');
+    bench.storage.onRead = () async => bench.store.change('callback', {'uri': 'https://app.example.com/callback'});
+    await c.call('list_pages');
+    bench.storage.onRead = () async => bench.store.change('label', {'connection': c.connectionId, 'label': 'New'});
+    expect((await c.call('search', {'query': 'x'})).$1, 'try_again');
+    expect([for (final l in lines()) (l['tool'], l['binder'], l['outcome'])], [
+      (null, null, 'no_such_tool'),
+      ('read_page', null, 'invalid_arguments'),
+      (null, null, 'no_such_tool'),
+      ('read_page', null, 'invalid_arguments'),
+      ('read_page', null, 'unavailable'),
+      ('list_pages', 'b1', 'ok'),
+      ('list_pages', 'b2', 'ok'),
+      ('search', null, 'try_again'),
+    ]);
+    expect({for (final l in lines()) l['connection']}, {c.connectionId});
+    expect(log().readAsStringSync(), isNot(contains('SENTINEL')));
   });
 
   test('a line a stop left half written stays, and the next is whole', () async {

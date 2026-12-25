@@ -6,23 +6,35 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/cut.dart';
+import 'package:noted_mcp/noted_mcp.dart' show RemoteOutput, RenderedBox;
 
 void main() {
   String answer(Object? data) => jsonEncode({'status': 'ok', 'data': data});
-  Map<String, Object?> cut(String tool, Object? data) {
-    final out = cutAnswer(tool, answer(data));
+  RemoteOutput output(String text, [List<RenderedBox> boxes = const []]) => (text: text, isError: false, boxes: boxes);
+  Map<String, Object?> cut(String tool, Object? data, [List<RenderedBox> boxes = const []]) {
+    final out = cutAnswer(tool, output(answer(data), boxes));
     expect(out.length, lessThanOrEqualTo(maxAnswer));
     return jsonDecode(out) as Map<String, Object?>;
   }
 
+  (String, List<RenderedBox>) pageOf(List<(String, String)> parts) {
+    final b = StringBuffer('# Page\n');
+    final boxes = <RenderedBox>[];
+    for (final (id, text) in parts) {
+      b.write('**note** · box `$id`\n$text\n');
+      boxes.add((id: id, end: b.length));
+    }
+    return ('$b', boxes);
+  }
+
   test('an answer that fits is given as it is', () {
     final short = answer('x' * 1000);
-    expect(cutAnswer('read_page', short), same(short));
+    expect(cutAnswer('read_page', output(short)), same(short));
   });
 
   test('a long page says it is cut and names the boxes that are cut or missing', () {
-    final page = [for (var i = 0; i < 5; i++) '**note** · box `box$i`\n${'line $i\n' * 8000}'].join('\n');
-    final json = cut('read_page', '# Page\n$page');
+    final (page, boxes) = pageOf([for (var i = 0; i < 5; i++) ('box$i', 'line $i\n' * 8000)]);
+    final json = cut('read_page', page, boxes);
     expect(json['status'], 'ok');
     expect(json['note'], startsWith('Cut: this is the start of the page. Read the boxes that are cut or missing with read_box'));
     final text = json['data']! as String;
@@ -34,8 +46,8 @@ void main() {
   });
 
   test('a page of very many boxes still fits', () {
-    final page = [for (var i = 0; i < 9000; i++) '**note** · box `${'$i'.padLeft(90, 'x')}`\nshort'].join('\n');
-    expect(cut('read_page', page)['boxes'], hasLength(lessThanOrEqualTo(500)));
+    final (page, boxes) = pageOf([for (var i = 0; i < 9000; i++) ('$i'.padLeft(90, 'x'), 'short')]);
+    expect(cut('read_page', page, boxes)['boxes'], hasLength(500));
   });
 
   test('a long box is cut, says so, and half a character is never left', () {

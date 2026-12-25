@@ -8,7 +8,7 @@ import 'dart:io';
 
 import 'package:dart_mcp/server.dart';
 import 'package:dart_mcp/stdio.dart';
-import 'package:noted_mcp/noted_mcp.dart' show RemoteTools, ToolOutput;
+import 'package:noted_mcp/noted_mcp.dart' show RemoteOutput, RemoteTools, ToolOutput;
 
 import 'authority.dart';
 import 'cut.dart';
@@ -17,7 +17,7 @@ import 'store.dart';
 import 'web.dart';
 
 /// Runs a tool for a connection ([RemoteTools.call]).
-typedef RunTool = Future<ToolOutput> Function(String connectionId, String tool, Map<String, Object?> arguments);
+typedef RunTool = Future<RemoteOutput> Function(String connectionId, String tool, Map<String, Object?> arguments);
 
 /// `/mcp`: MCP's Streamable HTTP, one message in a `POST` and one JSON answer.
 /// It keeps no session, so a restart loses nothing.
@@ -26,12 +26,18 @@ typedef RunTool = Future<ToolOutput> Function(String connectionId, String tool, 
 /// one request. Only what is listed here reaches it, and no text of it or of a
 /// request comes back in an error.
 final class McpEndpoint {
-  McpEndpoint(this._authority, this._grants, this._derivations, this._run);
+  McpEndpoint(this._authority, this._grants, this._derivations, this._run, this._logRefused, {required this._canFile});
 
   final Authority _authority;
   final ConnectionGrants _grants;
   final Derivations _derivations;
   final RunTool _run;
+
+  /// Logs a call that is refused before the tools get it.
+  final void Function(String connectionId, Object? tool, String outcome) _logRefused;
+
+  /// Whether what this server says of filing is that it can.
+  final bool Function() _canFile;
 
   // The sockets of the tool calls that run.
   final Set<Socket> _open = {};
@@ -86,7 +92,9 @@ final class McpEndpoint {
         return Reply.json(await _dispatch(id, method, const {}, version));
       case 'tools/call':
         final tool = params['name'], arguments = params['arguments'] ?? const <String, Object?>{};
-        if (arguments is! Map<String, Object?> || !RemoteTools.tools.any((t) => t.name == tool)) {
+        final known = RemoteTools.tools.any((t) => t.name == tool);
+        if (arguments is! Map<String, Object?> || !known) {
+          _logRefused(caller.connectionId, tool, known ? 'invalid_arguments' : 'no_such_tool');
           return _error(id, -32602, 'Unknown tool or invalid arguments');
         }
         await _call(r, id, caller, revision, tool! as String, arguments, version);
@@ -142,7 +150,7 @@ final class McpEndpoint {
       final json = await _dispatch(id, 'tools/call', {'name': tool, 'arguments': arguments}, version, (name, args) async {
         final out = await _run(caller.connectionId, name, args);
         status = (jsonDecode(out.text) as Map<String, Object?>)['status']! as String;
-        return (text: cutAnswer(name, out.text), isError: out.isError);
+        return (text: cutAnswer(name, out), isError: out.isError);
       });
       final changed = Reply.json(
         _result(id, {
@@ -186,7 +194,7 @@ final class McpEndpoint {
   static Map<String, Object?> _result(Object? id, Object? result) => {'jsonrpc': '2.0', 'id': id, 'result': result};
 
   // Has a server made for this request answer it.
-  static Future<Map<String, Object?>> _dispatch(
+  Future<Map<String, Object?>> _dispatch(
     Object? id,
     String method,
     Map<String, Object?> params,
@@ -194,7 +202,7 @@ final class McpEndpoint {
     Future<ToolOutput> Function(String tool, Map<String, Object?> arguments)? run,
   ]) async {
     final input = StreamController<List<int>>(), output = StreamController<List<int>>();
-    final server = _Server(stdioChannel(input: input.stream, output: output.sink), run);
+    final server = _Server(stdioChannel(input: input.stream, output: output.sink), run, canFile: _canFile());
     final answers = StreamIterator(output.stream.transform(utf8.decoder).transform(const LineSplitter()));
     Future<Object?> ask(String method, Map<String, Object?> params) async {
       input.add(utf8.encode('${jsonEncode({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params})}\n'));
@@ -232,17 +240,19 @@ final class McpEndpoint {
 }
 
 base class _Server extends MCPServer with ToolsSupport {
-  _Server(super.channel, this._run)
-    : super.fromStreamChannel(
+  _Server(super.channel, this._run, {required bool canFile})
+    : _tools = RemoteTools.toolsFor(canFile: canFile),
+      super.fromStreamChannel(
         implementation: Implementation(name: 'noted', version: '1.0.0'),
-        instructions: RemoteTools.instructions,
+        instructions: RemoteTools.instructionsFor(canFile: canFile),
       );
 
+  final List<Tool> _tools;
   final Future<ToolOutput> Function(String tool, Map<String, Object?> arguments)? _run;
 
   @override
   FutureOr<InitializeResult> initialize(InitializeRequest request) {
-    for (final tool in RemoteTools.tools) {
+    for (final tool in _tools) {
       registerTool(tool, (r) async {
         final out = await _run!(tool.name, r.arguments ?? const {});
         return CallToolResult(

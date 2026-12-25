@@ -162,7 +162,7 @@ final class Bench {
     _other = await ConnectorServer.start(
       store: store,
       authority: authority,
-      consent: ConsentPages(store, authority, sessions, () async => FoundBinders.none),
+      consent: ConsentPages(store, authority, sessions, () async => FoundBinders.none, canFile: () => true),
       mcp: mcp,
       setup: (show: none, answer: none),
       problem: problems.add,

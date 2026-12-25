@@ -12,6 +12,9 @@ import 'library.dart';
 /// What a tool returns: text for the AI, and whether it is an error.
 typedef ToolOutput = ({String text, bool isError});
 
+/// A box in a page's text: its id and the offset its part ends at.
+typedef RenderedBox = ({String id, int end});
+
 /// The text a tool gives for a page that doesn't exist or that AI can't
 /// see: the same either way, so a Privileged or Guarded page can't be told
 /// from no page.
@@ -188,16 +191,25 @@ final class NotedTools {
 
   /// The page as markdown: its title, then each box in reading order (top
   /// to bottom, then left to right) with its type and content.
-  ToolOutput readPage(String id) {
+  ToolOutput readPage(String id) => switch (renderPage(id)) {
+    null => (text: noSuchPage(id), isError: true),
+    final r => (text: r.text, isError: false),
+  };
+
+  /// What [readPage] says of a visible page, with where each box ends in it, or
+  /// null when there is none.
+  ({String text, List<RenderedBox> boxes})? renderPage(String id) {
     final p = _visiblePage(id);
-    if (p == null) return (text: noSuchPage(id), isError: true);
+    if (p == null) return null;
     final b = StringBuffer('# ${p.title}\n');
     final nodes = readingOrder(p.page.nodes);
     if (nodes.isEmpty) b.write('\n(This page has no boxes.)\n');
+    final boxes = <RenderedBox>[];
     for (final n in nodes) {
       b.write('\n${_boxBlock(n, p.disallowed, p)}\n');
+      boxes.add((id: n.id, end: b.length));
     }
-    return (text: b.toString(), isError: false);
+    return (text: b.toString(), boxes: boxes);
   }
 
   /// The box [boxId] on a visible page, as [readPage] shows it. A box id is

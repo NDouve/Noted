@@ -39,13 +39,13 @@ final class Connector {
     final sessions = OwnerSessions(store, clock);
     final grants = ConnectionGrants(store);
     final derivations = derive == null ? Derivations() : Derivations(derive);
-    final log = AccessLog(files, storage);
+    final log = AccessLog(files, clock);
     bool mayFile(InboxRequest r) => !files.isStopping && grants.revisionOf(r.connectionId) == r.revision;
     final tools = RemoteTools(
       grants,
-      log.folders,
+      storage,
       storage.inbox(mayFile),
-      log.sink,
+      log,
       deriveFor: derivations.derive,
       clock: clock,
     );
@@ -53,13 +53,15 @@ final class Connector {
       authority,
       grants,
       derivations,
-      (connection, tool, arguments) => log.during(() => tools.call(connection, tool, arguments)),
+      tools.call,
+      log.refused,
+      canFile: () => storage.canFile,
     );
     final setup = SetupPages(store, sessions, storage, derivations);
     final server = await ConnectorServer.start(
       store: store,
       authority: authority,
-      consent: ConsentPages(store, authority, sessions, storage.discover),
+      consent: ConsentPages(store, authority, sessions, storage.discover, canFile: () => storage.canFile),
       mcp: endpoint.handle,
       setup: (show: setup.show, answer: setup.answer),
       problem: problem,

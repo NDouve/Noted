@@ -34,13 +34,16 @@ Map<String, String> setCookie(String name, String value) => {'set-cookie': '$nam
 /// `GET` and `POST /authorize`: the owner signs in and allows a client, or not.
 /// A `GET` never gives anything.
 final class ConsentPages {
-  ConsentPages(this._store, this._authority, this._sessions, this._discover);
+  ConsentPages(this._store, this._authority, this._sessions, this._discover, {required this._canFile});
 
   final ConnectorStore _store;
   final Authority _authority;
   final OwnerSessions _sessions;
 
   final Future<FoundBinders> Function() _discover;
+
+  /// Whether this version can file at all, whatever a binder allows.
+  final bool Function() _canFile;
 
   // What each page said the AI gets.
   final Expando<String> _shown = Expando();
@@ -141,9 +144,11 @@ final class ConsentPages {
   }
 
   // What a new connection gets, as list items, and whether all of it can be given.
-  static ({String list, bool canAllow}) _gets(ConnectorState state, FoundBinders found) {
+  ({String list, bool canAllow}) _gets(ConnectorState state, FoundBinders found) {
     var canAllow = true;
-    String binder(String id, Permission permission) {
+    String binder(String id, Permission allowed) {
+      final waits = allowed == Permission.readAndFile && !_canFile();
+      final permission = waits ? Permission.read : allowed;
       final place = found.placeOf(id, state.folders[id]);
       if (place.isAmbiguous) {
         canAllow = false;
@@ -155,7 +160,8 @@ final class ConsentPages {
         Fallback.readOnly when permission == Permission.read => '',
         Fallback.readOnly => ', without your project phrase only read',
       };
-      return '<li>${shownName(place.at?.name ?? '', fallback: 'A binder that can\'t be read now')}: ${permissionText(permission)}$without</li>';
+      return '<li>${shownName(place.at?.name ?? '', fallback: 'A binder that can\'t be read now')}: ${permissionText(permission)}$without'
+          '${waits ? '. Filing to its inbox is allowed too, but this version can&#39;t do that yet.' : ''}</li>';
     }
 
     return (list: [for (final d in state.defaults.entries) binder(d.key, d.value)].join(), canAllow: canAllow);

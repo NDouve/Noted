@@ -4,13 +4,16 @@
 
 import 'dart:convert';
 
+import 'package:noted_mcp/noted_mcp.dart' show RemoteOutput, RemoteTools;
+
 /// The longest answer of a tool: Claude takes about 150,000 characters.
 const int maxAnswer = 140000;
 
-/// [answer], a [RemoteTools] answer of [tool], cut to [maxAnswer] characters
-/// when it is longer: still one JSON object with its status, and a `note` that
-/// says it was cut and how to read the rest.
-String cutAnswer(String tool, String answer) {
+/// The text of [output], a [RemoteTools] answer of [tool], cut to [maxAnswer]
+/// characters when it is longer: still one JSON object with its status, and a
+/// `note` that says it was cut and how to read the rest.
+String cutAnswer(String tool, RemoteOutput output) {
+  final answer = output.text;
   if (answer.length <= maxAnswer) return answer;
   final json = jsonDecode(answer) as Map<String, Object?>;
   final data = json['data'];
@@ -29,19 +32,15 @@ String cutAnswer(String tool, String answer) {
       'Cut: this is the start of the page. Read the boxes that are cut or missing with read_box: `boxes` has their ids, '
       'the first ones if there are many.';
   // Room for the ids first, then what is left for the text.
-  final heads = _boxHead.allMatches(data).toList();
   List<String> after(int length) => [
-    for (final (i, h) in heads.indexed)
-      if ((i + 1 < heads.length ? heads[i + 1].start : data.length) > length) h[1]!,
+    for (final b in output.boxes)
+      if (b.end > length) b.id,
   ].take(_mostBoxes).toList();
   String page(int n) => made(data.substring(0, n), note, after(n));
   return page(_most(data.length, page));
 }
 
 const int _mostBoxes = 500;
-
-// How read_page heads each box.
-final RegExp _boxHead = RegExp(r'^\*\*[^\n]*\*\* · box `([^`\n]{1,100})`', multiLine: true);
 
 // The largest n up to [length] whose answer fits. A text is never cut inside
 // a character: JSON writes half of one as six characters, so the whole one fits too.

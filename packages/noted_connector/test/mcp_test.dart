@@ -39,6 +39,100 @@ void main() {
     ...ConnectorState.bindingJson(Binding.forKey(await Bench.quickKey(phrase, bench.store.state.salt), fallback)),
   });
 
+  test('a cut page names its boxes, not a heading written in a note', () async {
+    Map<String, Object?> line(List<(String, String?)> parts) => {
+      'type': 'paragraph',
+      'data': {
+        'delta': [
+          for (final (text, look) in parts)
+            {
+              'insert': text,
+              if (look != null) 'attributes': {look: true},
+            },
+        ],
+      },
+    };
+    final said = {
+      'document': {
+        'type': 'page',
+        'children': [
+          line([('note', 'bold'), (' · box ', null), ('not-a-box', 'code')]),
+          for (var i = 0; i < 40; i++) line([('word ' * 1000, null)]),
+        ],
+      },
+    };
+    bench.putBinder(
+      'b1',
+      'Trips',
+      pages: [
+        page(
+          lisbon,
+          'Lisbon',
+          nodes: [
+            box('first', 'noted.note', simpleNote('Short.'), const Bounds(0, 0, 100, 40)),
+            box('second', 'noted.note', said, const Bounds(0, 100, 100, 40)),
+            box('third', 'noted.note', simpleNote('Last.'), const Bounds(0, 200, 100, 40)),
+          ],
+        ),
+      ],
+    );
+    give('b1', 'Trips');
+    final c = await connected();
+    final a = await c.send({
+      'id': 1,
+      'method': 'tools/call',
+      'params': {
+        'name': 'read_page',
+        'arguments': {'page_id': lisbon},
+      },
+    });
+    final content = (a.json['result']! as Map<String, Object?>)['content']! as List<Object?>;
+    final json = jsonDecode((content.single! as Map<String, Object?>)['text']! as String) as Map<String, Object?>;
+    expect(json['data'], contains('\n**note** · box `not-a-box`'), reason: 'as a box is headed');
+    expect(json['boxes'], ['second', 'third']);
+  });
+
+  group('while the storage can\'t file,', () {
+    Future<Object?> said(Client c, String method) async =>
+        (await c.send({
+          'id': 1,
+          'method': method,
+          'params': {'protocolVersion': '2025-11-25'},
+        })).json['result'];
+
+    test('the page and the AI\'s instructions say so, whatever is allowed; the grant keeps what was allowed', () async {
+      give('b1', 'Trips', Permission.readAndFile);
+      final promise = [contains('file to its inbox'), contains('adds an entry'), contains('Adds one entry')];
+      for (final can in [true, false]) {
+        if (!can) {
+          bench.shipped = true;
+          await bench.restart();
+        }
+        final c = Client(bench);
+        final page = await browser.get(c.target());
+        final consent = await browser.post('/authorize', {
+          'transaction': page.field('transaction'),
+          'csrf': page.field('csrf'),
+          'action': 'sign_in',
+          'owner_key': bench.ownerKey,
+        });
+        await c.connect(browser);
+        final instructions = ((await said(c, 'initialize'))! as Map<String, Object?>)['instructions'];
+        final tools = jsonEncode(await said(c, 'tools/list'));
+        expect(consent.body, can ? promise[0] : isNot(promise[0]));
+        expect(instructions, can ? promise[1] : isNot(promise[1]));
+        expect(tools, can ? promise[2] : isNot(promise[2]));
+        if (can) continue;
+        const says = 'This server can\'t file to an inbox yet';
+        expect(consent.body, contains('Filing to its inbox is allowed too, but this version can&#39;t do that yet.'));
+        expect(instructions, contains(says));
+        expect(tools, contains(says));
+        expect((await c.call('file_to_inbox', {'text': 'x', 'entry_id': 'e'})).$1, 'not_filed');
+        expect(bench.store.state.connections[c.connectionId]!.grants, {'b1': Permission.readAndFile});
+      }
+    });
+  });
+
   group('the transport', () {
     test('without a token that stands, 401 says where to look, whatever the method', () async {
       await connected();
@@ -212,8 +306,8 @@ void main() {
             'connection': id,
             if (change == 'grant') ...{'binder': 'b1', 'folder': 'b1/Trips', 'permission': null},
           });
-          return (text: '{"status":"ok","data":"The tram is yellow."}', isError: false);
-        });
+          return (text: '{"status":"ok","data":"The tram is yellow."}', isError: false, boxes: const <RenderedBox>[]);
+        }, (_, _, _) {}, canFile: () => true);
         await bench.answerMcpWith(endpoint.handle);
         expect(await c.call('read_page', {'page_id': lisbon}), (change == 'revoke' ? '401' : 'try_again', null));
         await bench.restart();
