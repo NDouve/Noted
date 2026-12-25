@@ -296,8 +296,8 @@ void main() {
         if (f.path.endsWith('.dart') && f.path.replaceAll('\\', '/').contains('/lib/')) f.path,
     ];
     // Box types with a codec that the server deliberately doesn't render.
-    // Charts, chart filters and collections show as [unsupported box] over MCP (rendering is parked).
-    const unrendered = {'noted.template.sticky-label', 'noted.visual', 'noted.slicer', 'noted.collection'};
+    // Charts, chart filters, collections and photo comparisons show as [unsupported box] over MCP (rendering is parked).
+    const unrendered = {'noted.template.sticky-label', 'noted.visual', 'noted.slicer', 'noted.collection', 'noted.photos'};
 
     /// type id -> data version, for every codec class in [codecFiles].
     Map<String, int> moduleVersions() {

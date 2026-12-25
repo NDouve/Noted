@@ -62,6 +62,7 @@ String boxTypeName(String typeId) => switch (typeId) {
   'noted.visual' => 'Charts',
   'noted.slicer' => 'Chart filters',
   'noted.collection' => 'Collections',
+  'noted.photos' => 'Photo comparisons',
   'noted.encrypted' => 'Encrypted boxes',
   stewardBoxTypeId => 'Steward boxes',
   stewardInboxTypeId => 'Steward inbox boxes',
@@ -82,6 +83,8 @@ String? boxTypeNote(String typeId) => switch (typeId) {
   'noted.slicer' => 'Search finds a chart filter by "chart filter", its title, its field and what is picked.',
   // Its snapshot stops at a size (collection_snapshot.dart).
   'noted.collection' => 'Search finds only the first part of a large collection.',
+  // So does this one (photos_snapshot.dart).
+  'noted.photos' => 'Search finds the captions, dates, labels and names of a photo comparison, of a very large one only the first.',
   _ => null,
 };
 
@@ -102,6 +105,7 @@ String? boxTypeSingularName(String typeId) => switch (typeId) {
   'noted.visual' => 'Chart',
   'noted.slicer' => 'Chart filter',
   'noted.collection' => 'Collection',
+  'noted.photos' => 'Photo comparison',
   'noted.encrypted' => 'Encrypted box',
   _ => null,
 };

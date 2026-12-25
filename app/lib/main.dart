@@ -20,6 +20,7 @@ import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_box_map/noted_box_map.dart' show ImageryPermission, MapModule;
 import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_photos/noted_box_photos.dart' show PhotosModule, PhotosUnit;
 import 'package:noted_box_plan/noted_box_plan.dart' show PlanModule, PlanUnits;
 import 'package:noted_box_report/noted_box_report.dart' show SlicerModule, VisualModule;
 import 'package:noted_box_sheet/noted_box_sheet.dart' show SheetModule;
@@ -75,7 +76,8 @@ const List<String> mapFileExtensions = ['kml', 'kmz', 'zip', 'shp', 'shx', 'dbf'
 /// what the flow box's tracker proposals come from and are decided through
 /// ([flowProposalsOf]); without it the box shows none.
 ///
-/// [newBoxUnits] gives the units a new Plan box starts with; metric without it.
+/// [newBoxUnits] gives the units a new Plan box, and the unit a new Photo
+/// comparison box, starts with; metric without it.
 /// [imagery] is which maps this device may fetch imagery for; without it the
 /// Map box has none.
 ///
@@ -119,6 +121,12 @@ ModuleRegistry buildModules({
       ..register(VisualModule())
       ..register(SlicerModule())
       ..register(CollectionModule(pickPage: pickPage, openAddress: (address) => linkOpener(address)))
+      ..register(PhotosModule(
+        newUnit: () => switch (newBoxUnits?.call()) {
+          UnitSystem.imperial => PhotosUnit.inch,
+          UnitSystem.metric || null => PhotosUnit.cm,
+        },
+      ))
       ..register(EncryptedModule(access: encryptedAccess, derive: encryptedDerive))
       // The steward's box and inbox (0239); its rules merge as a note does.
       ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson), actions: steward))

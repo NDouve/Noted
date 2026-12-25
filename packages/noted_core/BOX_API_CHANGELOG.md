@@ -8,6 +8,14 @@ version.
 
 Versions are listed newest first.
 
+## 0.34 — 2026-12-25
+- One `FileTaker` in noted_canvas, a mixin class (lane photos), in place of the function form `Future<void> Function(List<OfferedFile> files)` of 0.31: `takesFile(String name)`, `maxFileBytes`, `maxBatchBytes` (mixed in, 500 MB), `takeFiles(FileBatch batch)`, and `FileBatch` (`files`, `tooLarge`, `overTotal`, `unreadable`). `CanvasController.addFileTaker(String boxId, FileTaker taker)` and `removeFileTaker` take it. A box's widget registers one to get files dropped, pasted, picked or imported onto its box, in place of new boxes. Of several for one box the last registered counts, and the one before it once that is removed.
+- It is asked in Focus view for the box shown, and on the page for a drop only, on the topmost box under the point; only while the page can be changed and the box isn't sealed, its module is on, its type is allowed and its data version is supported. It is asked by name before a file is read; a file over `maxFileBytes` is never read and is named with its size. So are the first file that would take the batch past `maxBatchBytes` and every one after it. The files it takes come in one call; those it declines go on as before.
+- A box that reads its files itself returns true from `readsFiles` (default false) and gets `takeOffered(List<OfferedFile> files)` (the `OfferedFile` of 0.31): every file of a drop, unread, with its size, only while the box is in Focus view. Nothing else is asked of it, and a paste or an import asks it nothing. All or none: a folder, or a file whose size can't be had, keeps the rest out and is named. The Map box does this.
+- Behaviour note: `CommandHost.insertFiles` asks the taker of the box in Focus view. `BoxContext.insertFilesBeside` asks none.
+- Behaviour note: a question to the taker that throws counts as a no. When `takeFiles` throws, the user is told once and the declined files still go on; when `takeOffered` fails, the user is told once.
+- Changed: the 0.31 function form of `FileTaker`. Under 0.x `canHost` matches the exact version, so every 0.33 module must be rebuilt for 0.34. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
 ## 0.33 — 2026-12-25
 - `BoxCodec.savedTextIsDerived` (lane reports): a type whose saved text Noted rebuilds says true, and a conflict-copy merge of two boxes that differ only in that text (and `rev`, `baseRev`, `device`, `at`) keeps one and records no conflict. It applies only while the codec is registered and on, reads both data versions, both pages allow the type and neither box is sealed or encrypted. `verifyConflictCopyMerge` and `consumedCopyHeld` take an optional `codecs`; without it they are as before. Only `noted.visual` answers true.
 - Additive: a getter with a default. Under 0.x `canHost` matches the exact version, so every 0.32 module must be rebuilt for 0.33. Decided by the PM under delegated authority.

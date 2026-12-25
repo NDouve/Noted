@@ -26,6 +26,7 @@ import 'attachment_store.dart';
 import 'command_host.dart';
 import 'command_toolbar.dart';
 import 'export_target.dart';
+import 'file_taker.dart';
 import 'find_bar.dart';
 import 'commands.dart';
 import 'geometry.dart';
@@ -337,17 +338,186 @@ class PageCanvasState extends State<PageCanvas>
   Future<void> insertFiles(List<IncomingFile> files, {Offset? at}) async {
     final target = _pasteTarget(at);
     if (target == null || files.isEmpty) return;
-    await _insertFilesInto(target, files);
+    await _insertFilesInto(target, _handOver(target, files));
   }
 
   /// What a paste or drop keeps from the moment it starts to the last box it
   /// makes: the controller object, its page, the store, and the point. A page
   /// opened meanwhile must not get the boxes (they would show files of the
-  /// other page's folder).
-  _PasteTarget? _pasteTarget(Offset? at) {
+  /// other page's folder). With [drop] the files are dropped at [at], so on the
+  /// page the box there may take them.
+  _PasteTarget? _pasteTarget(Offset? at, {bool drop = false}) {
     final store = widget.attachments;
     if (store == null || _readOnly) return null;
-    return _PasteTarget(_c, _c.page.id, store, at ?? viewCentre ?? Offset.zero, _off);
+    return _PasteTarget(
+      _c,
+      _c.page.id,
+      store,
+      at ?? viewCentre ?? Offset.zero,
+      _off,
+      _takerAt(drop ? at : null),
+    );
+  }
+
+  /// The box whose file taker is asked: the one in Focus view, else the topmost
+  /// box under the page point [dropped] (never one below it), or null. A box
+  /// that reads its files itself is asked for a drop in Focus view only.
+  _BoxTaker? _takerAt(Offset? dropped) {
+    final id = _c.focusViewId ?? (dropped == null ? null : nodesAtPoint(_c.page, dropped).firstOrNull);
+    final taker = id == null ? null : _c.fileTakerOf(id);
+    if (taker == null || !_canTakeFiles(id!)) return null;
+    final bool reads;
+    try {
+      reads = taker.readsFiles;
+    } on Object catch (e) {
+      debugPrint('A file taker failed: ${e.runtimeType}');
+      return null;
+    }
+    if (reads && (dropped == null || _c.focusViewId != id)) return null;
+    return (boxId: id, taker: taker, reads: reads);
+  }
+
+  /// Whether box [id] can be changed here: not sealed, its module on, its type
+  /// allowed and its data version one the codec reads.
+  bool _canTakeFiles(String id) {
+    final box = _c.page.node(id);
+    return box is BoxRecord && !box.isSealed && !_off.contains(box.typeId) && _c.canFocusView(id);
+  }
+
+  /// Whether [t] still holds, and the box that takes its files, if any, still
+  /// has the same taker and can still be changed.
+  bool _takerHolds(_PasteTarget t) {
+    if (!_pasteHolds(t)) return false;
+    final to = t.taker;
+    return to == null || (identical(_c.fileTakerOf(to.boxId), to.taker) && _canTakeFiles(to.boxId));
+  }
+
+  /// Gives [target]'s file taker the [files] it takes, as one batch, and
+  /// returns the others. They are in memory, so there is nothing to wait for.
+  List<IncomingFile> _handOver(_PasteTarget target, List<IncomingFile> files) {
+    final taker = target.taker?.taker;
+    if (target.taker?.reads ?? false) {
+      unawaited(
+        _takeOffered(target, taker!, [
+          for (final f in files) OfferedFile(f.name, length: f.bytes.length, read: () async => f.bytes),
+        ]),
+      );
+      return const [];
+    }
+    final batch = taker == null ? null : _BatchMaker.of(taker);
+    if (taker == null || batch == null) return files;
+    final rest = <IncomingFile>[];
+    for (final f in files) {
+      _takesFile(taker, f.name) ? batch.add(f) : rest.add(f);
+    }
+    if (rest.length < files.length) _giveBatch(target, taker, batch);
+    return rest;
+  }
+
+  /// Whether [taker] takes a file called [name]; one that throws doesn't.
+  bool _takesFile(FileTaker taker, String name) {
+    try {
+      return taker.takesFile(name);
+    } on Object catch (e) {
+      debugPrint('A file taker failed: ${e.runtimeType}');
+      return false;
+    }
+  }
+
+  /// Hands [batch] over. A taker that throws doesn't stop the files it
+  /// declined; the user is told once.
+  void _giveBatch(_PasteTarget target, FileTaker taker, _BatchMaker batch) {
+    try {
+      taker.takeFiles(batch.batch);
+    } on Object catch (e) {
+      debugPrint('A file taker failed: ${e.runtimeType}');
+      target.store.notify('The files could not be added to the box.');
+    }
+  }
+
+  /// Host only. Offers [files] to the file taker of the box [target] was
+  /// captured for, before an import, and returns those to import as usual: the
+  /// ones it declined, or all of them if there is no taker. Each name is asked
+  /// for first; a file it takes is read only if its size is within the taker's
+  /// limits. A box that reads its files itself gets them all unread.
+  ///
+  /// The target, the box and the taker are checked after every wait. If they no
+  /// longer hold, nothing is handed over, the user is told once and nothing is
+  /// left to import.
+  Future<List<T>> offerFiles<T extends UnreadFile>(ImportTarget target, List<T> files) async {
+    final paste = target.wrapped as _PasteTarget;
+    final to = paste.taker;
+    final taker = to?.taker;
+    if (taker == null || files.isEmpty) return files;
+    if (to!.reads) {
+      await _offerUnread(paste, to, files);
+      return const [];
+    }
+    List<T> stop() {
+      paste.store.notify(importStoppedNotice);
+      return const [];
+    }
+
+    // The command's open dialog was a wait too.
+    if (!_takerHolds(paste)) return stop();
+    final batch = _BatchMaker.of(taker);
+    if (batch == null) return files;
+    final accepted = <T>[];
+    final rest = <T>[];
+    for (final f in files) {
+      (_takesFile(taker, f.name) ? accepted : rest).add(f);
+    }
+    if (accepted.isEmpty) return rest;
+    for (final f in accepted) {
+      try {
+        final size = await f.length();
+        if (!_takerHolds(paste)) return stop();
+        if (!batch.admits(f.name, size)) continue;
+        final bytes = await f.read();
+        if (!_takerHolds(paste)) return stop();
+        // Checked again: the file may have grown since its size was asked.
+        batch.add(IncomingFile(f.name, bytes));
+      } on Object catch (e) {
+        debugPrint('Reading a file for a box failed: ${e.runtimeType}');
+        if (!_takerHolds(paste)) return stop();
+        batch.unreadable.add(f.name);
+      }
+    }
+    _giveBatch(paste, taker, batch);
+    return rest;
+  }
+
+  /// [offerFiles] for a box that reads its files itself. All or none: files can
+  /// belong together (a shapefile's parts), so one whose size can't be had
+  /// keeps the rest out too, and is named.
+  Future<void> _offerUnread(_PasteTarget paste, _BoxTaker to, List<UnreadFile> files) async {
+    final offered = <OfferedFile>[];
+    for (final f in files) {
+      try {
+        offered.add(OfferedFile(f.name, length: await f.length(), read: f.read));
+      } on Object catch (e) {
+        debugPrint('Reading the size of a dropped file failed: ${e.runtimeType}');
+        final why = f.isFolder ? 'is a folder' : 'could not be read';
+        paste.store.notify('"${f.name}" $why. Nothing was added.');
+        return;
+      }
+    }
+    // The box may have left Focus view, or the page changed, meanwhile.
+    if (!_takerHolds(paste) || _c.focusViewId != to.boxId) {
+      paste.store.notify(importStoppedNotice);
+      return;
+    }
+    await _takeOffered(paste, to.taker, offered);
+  }
+
+  /// Hands unread [files] over; a failure is told.
+  Future<void> _takeOffered(_PasteTarget target, FileTaker taker, List<OfferedFile> files) async {
+    try {
+      await taker.takeOffered(files);
+    } on Object catch (e) {
+      debugPrint('A file taker failed: ${e.runtimeType}');
+      target.store.notify('The files could not be added.');
+    }
   }
 
   bool _pasteHolds(_PasteTarget t) =>
@@ -427,9 +597,10 @@ class PageCanvasState extends State<PageCanvas>
   /// read: the controller, page, store, the page point [at] (the middle of
   /// the view if null) and the disallowed types. Null on a page that can't
   /// be changed or has no store. [ImportTarget.holds] says whether it still
-  /// does.
+  /// does. A non-null [at] is where files were dropped: on the page the box
+  /// there may take them ([offerFiles]).
   ImportTarget? captureImportTarget(Offset? at) {
-    final t = _pasteTarget(at);
+    final t = _pasteTarget(at, drop: true);
     if (t == null) return null;
     return ImportTarget.internal(
       wrapped: t,
@@ -438,6 +609,8 @@ class PageCanvasState extends State<PageCanvas>
       point: t.point,
       disallowed: Set.unmodifiable(t.off),
       check: () => _pasteHolds(t),
+      hasTaker: t.taker != null,
+      takerReadsFiles: t.taker?.reads ?? false,
     );
   }
 
@@ -551,15 +724,13 @@ class PageCanvasState extends State<PageCanvas>
   /// Gap between the note boxes of one import, in page units.
   static const double _importGap = 24;
 
-  /// Boxes for [files] to the right of box [boxId], top-aligned with it.
+  /// Boxes for [files] to the right of box [boxId], top-aligned with it. The
+  /// box asked for new boxes, so no file taker is asked.
   void _insertFilesBeside(String boxId, List<IncomingFile> files) {
     final b = _c.page.node(boxId)?.bounds;
-    unawaited(
-      insertFiles(
-        files,
-        at: b == null ? null : Offset(b.x + b.width + _fileGap * 1.5, b.y),
-      ),
-    );
+    final target = _pasteTarget(b == null ? null : Offset(b.x + b.width + _fileGap * 1.5, b.y));
+    if (target == null || files.isEmpty) return;
+    unawaited(_insertFilesInto(target, files));
   }
 
   @override
@@ -578,11 +749,11 @@ class PageCanvasState extends State<PageCanvas>
     if (target == null) return false;
     final files = await FileClipboard.read();
     if (files.isEmpty) return false;
-    if (!_pasteHolds(target)) {
+    if (!_takerHolds(target)) {
       target.store.notify('The paste stopped; nothing was added to another page.');
       return false;
     }
-    await _insertFilesInto(target, files);
+    await _insertFilesInto(target, _handOver(target, files));
     return true;
   }
 
@@ -2325,9 +2496,13 @@ class PageCanvasState extends State<PageCanvas>
     return (Offset.zero & box.size).contains(box.globalToLocal(global));
   }
 
-  /// Creates boxes for files dropped at the screen point [global].
-  Future<void> dropFiles(List<IncomingFile> files, Offset global) =>
-      insertFiles(files, at: pageAtGlobal(global));
+  /// Creates boxes for files dropped at the screen point [global], or gives
+  /// them to the file taker of the box there.
+  Future<void> dropFiles(List<IncomingFile> files, Offset global) async {
+    final target = _pasteTarget(pageAtGlobal(global), drop: true);
+    if (target == null || files.isEmpty) return;
+    await _insertFilesInto(target, _handOver(target, files));
+  }
 
   Widget _canvasLayout(ColorScheme scheme) {
     return LayoutBuilder(
@@ -2812,7 +2987,7 @@ class _PickClaim extends OneSequenceGestureRecognizer {
 /// What a paste or drop keeps from its start: the controller object, its
 /// page, the store and the point (the context menus' paste target).
 class _PasteTarget {
-  _PasteTarget(this.controller, this.pageId, this.store, this.point, this.off);
+  _PasteTarget(this.controller, this.pageId, this.store, this.point, this.off, this.taker);
 
   final CanvasController controller;
   final String pageId;
@@ -2821,6 +2996,56 @@ class _PasteTarget {
 
   /// The box types the page disallowed when the paste started.
   final Set<String> off;
+
+  /// The box whose file taker is asked first, or null.
+  final _BoxTaker? taker;
+}
+
+typedef _BoxTaker = ({String boxId, FileTaker taker, bool reads});
+
+/// Collects the files for one [FileTaker.takeFiles] call within its limits.
+class _BatchMaker {
+  _BatchMaker._(this.maxFile, this.maxTotal);
+
+  /// For [taker]'s limits, or null if it throws when asked for them.
+  static _BatchMaker? of(FileTaker taker) {
+    try {
+      return _BatchMaker._(taker.maxFileBytes, taker.maxBatchBytes);
+    } on Object catch (e) {
+      debugPrint('A file taker failed: ${e.runtimeType}');
+      return null;
+    }
+  }
+
+  final int maxFile;
+  final int maxTotal;
+  final List<IncomingFile> files = [];
+  final List<({String name, int bytes})> tooLarge = [];
+  final List<({String name, int bytes})> overTotal = [];
+  final List<String> unreadable = [];
+  int _total = 0;
+
+  /// Whether the file [name] of [bytes] fits; one that doesn't is noted. Once
+  /// a file would pass the total, no later one fits.
+  bool admits(String name, int bytes) {
+    if (bytes > maxFile) {
+      tooLarge.add((name: name, bytes: bytes));
+    } else if (overTotal.isNotEmpty || _total + bytes > maxTotal) {
+      overTotal.add((name: name, bytes: bytes));
+    } else {
+      return true;
+    }
+    return false;
+  }
+
+  void add(IncomingFile f) {
+    if (!admits(f.name, f.bytes.length)) return;
+    _total += f.bytes.length;
+    files.add(f);
+  }
+
+  FileBatch get batch =>
+      FileBatch(files, tooLarge: tooLarge, overTotal: overTotal, unreadable: unreadable);
 }
 
 /// What the open context menu was made for: the canvas objects, the page, the

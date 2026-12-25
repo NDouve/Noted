@@ -108,7 +108,7 @@ void main() {
 
     testWidgets('$name: no control edits, no file is taken', (t) async {
       final w = await open(t, isReadOnly: isReadOnly, sealed: sealed);
-      expect(w.c.fileTaker, isNull);
+      expect(w.takesDrops, isFalse);
       expect(find.text('Sea plots'), findsOneWidget, reason: 'the title, which has no field');
       await expectNoEditControls(w);
     });
@@ -178,14 +178,14 @@ void main() {
     expect(map.measure!.points, hasLength(2));
     expect(find.byKey(mapMeasureCardKey), findsOneWidget);
     expect(inTile('plots', find.byType(TextField)), findsNothing);
-    expect(w.c.fileTaker, isNull);
+    expect(w.takesDrops, isFalse);
 
     w.c.readOnly = false;
     await w.settle();
     expect(w.map, same(map));
     expect(inTile('plots', find.byType(TextField)), findsOneWidget);
     expect(find.text('Add layer'), findsOneWidget);
-    expect(w.c.fileTaker, isNotNull);
+    expect(w.takesDrops, isTrue);
     expect(enabled(w, MapCommandIds.addLayer), isTrue);
     expect(map.measure!.points, hasLength(2));
   });
@@ -220,7 +220,7 @@ void main() {
     final w = await open(t);
     final before = w.saved;
     final bytes = trackKml();
-    w.c.fileTaker!([OfferedFile('far.kml', length: bytes.length, read: () async => bytes)]);
+    w.give([OfferedFile('far.kml', length: bytes.length, read: () async => bytes)]);
     await t.pumpAndSettle();
     expect(find.byType(Dialog), findsOneWidget);
     w.c.readOnly = true;

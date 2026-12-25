@@ -37,9 +37,6 @@ final class OfferedFile {
   final Future<Uint8List> Function() read;
 }
 
-/// Takes files the user dropped (Box API 0.31).
-typedef FileTaker = Future<void> Function(List<OfferedFile> files);
-
 /// What [AttachmentStore.put] did with a file.
 @immutable
 final class StoredAttachment {

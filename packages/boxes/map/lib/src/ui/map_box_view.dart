@@ -57,6 +57,28 @@ const double _scaleBarWidth = 100;
 /// A Map box: the page's view of the map, read-only, on the page; a map that
 /// pans, zooms, selects and measures in Focus view, which changes the data when
 /// it is [editing].
+/// Gives the open map the files dropped on it, unread: it asks how to import
+/// them itself.
+final class _MapTaker with FileTaker {
+  _MapTaker(this.map);
+
+  final ActiveMap map;
+
+  @override
+  bool get readsFiles => true;
+
+  @override
+  Future<void> takeOffered(List<OfferedFile> files) => map.import(files);
+
+  // Not asked of a box that reads its files itself.
+  @override
+  bool takesFile(String name) => false;
+  @override
+  int get maxFileBytes => 0;
+  @override
+  void takeFiles(FileBatch batch) {}
+}
+
 class MapBoxView extends StatefulWidget {
   const MapBoxView({super.key, required this.module, required this.box, this.editing = false});
 
@@ -242,7 +264,7 @@ class MapBoxViewState extends State<MapBoxView> {
       isReadOnly: isReadOnly,
     )..addListener(_mapChanged);
     // The canvas itself drops nothing on a box that can't be changed.
-    _taker = map.import;
+    _taker = _MapTaker(map);
     canvas.addFileTaker(widget.box.boxId, _taker!);
     _afterFrame(() {
       if (!identical(map, _map)) return;

@@ -289,6 +289,7 @@ const ToolbarLayout _insertTools = [
     // Acts on the chart filter that is worked in.
     'noted.slicer.clear',
     'noted.collection.insert',
+    'noted.photos.insert',
     'noted.ai.insertDecisionLog',
     'noted.steward.insert',
     'noted.encrypted.insert',
@@ -429,6 +430,42 @@ const ToolbarLayout collectionTools = [
   ['noted.collection.addField', 'noted.collection.fieldSettings'],
 ];
 
+/// The commands of the selected marks of a Photo comparison box, for its context
+/// menu and the toolbar.
+const ToolbarLayout photosMarkTools = [
+  ['noted.photos.color'],
+  ['noted.photos.editLabel', 'noted.photos.follow', 'noted.photos.unfollow', 'noted.photos.delete'],
+  ['noted.photos.selectAll', 'noted.photos.selectSeveral', 'noted.photos.details'],
+];
+
+/// The commands of the Photo comparison box that is edited in Focus view: in the
+/// toolbar while there is one. Its context menu has [photosMarkTools] only.
+const ToolbarLayout photosTools = [
+  [
+    'noted.photos.select',
+    'noted.photos.pin',
+    'noted.photos.arrow',
+    'noted.photos.line',
+    'noted.photos.outline',
+    'noted.photos.text',
+    'noted.photos.setScale',
+    'noted.photos.pan',
+  ],
+  [
+    'noted.photos.single',
+    'noted.photos.sideBySide',
+    'noted.photos.slider',
+    'noted.photos.overlay',
+    'noted.photos.swap',
+    'noted.photos.otherSide',
+  ],
+  ['noted.photos.lineUp', 'noted.photos.resetLineUp'],
+  ...photosMarkTools,
+  ['noted.photos.addPhotos', 'noted.photos.previousPhoto', 'noted.photos.nextPhoto', 'noted.photos.deletePhoto'],
+  ['noted.photos.unit'],
+  ['noted.photos.zoomOut', 'noted.photos.zoomIn', 'noted.photos.fit'],
+];
+
 /// The commands that act on the box being worked in, for its context menu. A
 /// box gets those of its own type (their ids start with the type's), while any
 /// of them is on.
@@ -438,6 +475,7 @@ const ToolbarLayout boxTools = [
   ...visualTools,
   ...slicerTools,
   ...collectionTools,
+  ...photosMarkTools,
 ];
 
 /// The layering commands (the selected box), for the Draw tab (OneNote keeps
@@ -450,9 +488,9 @@ const List<String> _layeringTools = [
 ];
 
 /// Tabs (OneNote-style): Home, Insert, Draw and View, Sheet while a Sheet box
-/// is active, Plan while a Plan box is edited, Map while a Map box is, and
-/// Collection while a Collection box is active, with Undo and Redo left of the
-/// tabs and Search all pages at the right, always visible.
+/// is active, Plan, Map or Photos while such a box is edited, and Collection
+/// while a Collection box is active, with Undo and Redo left of the tabs and
+/// Search all pages at the right, always visible.
 const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
   leading: [_undoRedo],
   tabs: [
@@ -480,6 +518,7 @@ const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
     ToolbarTab(id: 'plan', label: 'Plan', whileEnabled: true, groups: planTools),
     ToolbarTab(id: 'map', label: 'Map', whileEnabled: true, groups: mapTools),
     ToolbarTab(id: 'collection', label: 'Collection', whileEnabled: true, groups: collectionTools),
+    ToolbarTab(id: 'photos', label: 'Photos', whileEnabled: true, groups: photosTools),
   ],
   trailing: [
     ['app.search'],
@@ -490,9 +529,8 @@ const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
 /// Search, Fit all, the zoom level and the page background; between them
 /// the pen's colors and widths while the pen is active, the text tools
 /// while the caret is in a note, the sheet tools while a Sheet box is active,
-/// the plan tools while a Plan box is edited, the map tools while a Map box
-/// is, the collection tools while a Collection box is active, and the insert
-/// tools otherwise.
+/// the plan, map or photo tools while such a box is edited, the collection
+/// tools while a Collection box is active, and the insert tools otherwise.
 const ContextualToolbarLayout contextualToolbarLayout = ContextualToolbarLayout(
   leading: [_tools, _undoRedo],
   sections: [
@@ -530,6 +568,7 @@ const ContextualToolbarLayout contextualToolbarLayout = ContextualToolbarLayout(
     ContextualSection(id: 'plan', whileEnabled: true, groups: planTools),
     ContextualSection(id: 'map', whileEnabled: true, groups: mapTools),
     ContextualSection(id: 'collection', whileEnabled: true, groups: collectionTools),
+    ContextualSection(id: 'photos', whileEnabled: true, groups: photosTools),
     ContextualSection(id: 'insert', groups: [..._insertTools, _layeringTools]),
   ],
   trailing: [
