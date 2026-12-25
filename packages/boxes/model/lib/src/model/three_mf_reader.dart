@@ -68,6 +68,7 @@ final class _ThreeMfReader {
 
   ThreeMfPart _read(String name) => _parts[name] ??= readThreeMfPart(_package.text(name), _limits, _counts, _meter);
 
+  /// Settings that can't be read only cost the names.
   ThreeMfSettings _readSettings() {
     try {
       final name = _package.find(ThreeMfSettings.part);

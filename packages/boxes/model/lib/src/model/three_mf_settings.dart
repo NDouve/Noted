@@ -15,20 +15,16 @@ import 'model_words.dart';
 final class ThreeMfSettings implements XmlHandler {
   ThreeMfSettings._();
 
-  /// Settings that can't be read are none.
+  /// Throws an [ImportException] for settings that can't be read.
   factory ThreeMfSettings.parse(String xml) {
     final settings = ThreeMfSettings._();
-    try {
-      parseXml(
-        xml,
-        settings,
-        maxDepth: ModelLimits.xmlDepth,
-        keepPrefixes: true,
-        maxAttributes: ModelLimits.xmlAttributes,
-      );
-    } on ImportException {
-      return none;
-    }
+    parseXml(
+      xml,
+      settings,
+      maxDepth: ModelLimits.xmlDepth,
+      keepPrefixes: true,
+      maxAttributes: ModelLimits.xmlAttributes,
+    );
     return settings;
   }
 

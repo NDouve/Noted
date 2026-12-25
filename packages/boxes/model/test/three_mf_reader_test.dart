@@ -123,13 +123,11 @@ void main() {
     test('triangles without an area are skipped, and an object of only those is noted', () {
       final mesh = _readMesh(_mesh(triangles: '<triangle v1="0" v2="1" v3="2"/><triangle v1="0" v2="0" v3="2"/>'));
       expect((mesh.triangleCount, mesh.skipped), (1, 1));
-      final both = _read(
-        _cube(
-          resources: objectXml(2, _mesh(triangles: '<triangle v1="0" v2="0" v3="2"/>')) + objectXml(3, ''),
-          build: item(2) + item(3) + item(1),
-        ),
-      );
-      expect([...keysOf(both), ...both.notes], ['2', ModelNote.empty]);
+      final flat = objectXml(2, _mesh(triangles: '<triangle v1="0" v2="0" v3="2"/>'));
+      for (final none in [flat, objectXml(2, ''), objectXml(2, components([]))]) {
+        final others = _read(_cube(resources: none, build: item(2) + item(1)));
+        expect([...keysOf(others), ...others.notes], ['1', ModelNote.empty], reason: none);
+      }
     });
 
     test('transforms that can’t be read refuse the file', () {
