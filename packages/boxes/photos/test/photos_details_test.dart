@@ -182,7 +182,35 @@ void main() {
       expect(w.active.notice, isNull);
       notice.action!();
       await w.settle();
+      expect(w.active.notice!.text, ActivePhotos.changedSinceText);
       expect((w.saved.unit, w.saved.photo('y')), (PhotosUnit.m, null), reason: 'it undoes only its own step');
+    });
+
+    for (final (field, typed) in const [('caption', 'North wall'), ('date', '2026-06-09')]) {
+      testWidgets('Undo beside a deleted photo keeps a $field that was typed since, and undoes nothing', (t) async {
+        final w = await _open(t);
+        await _press(w, 'Delete photo');
+        await t.enterText(find.byKey(photosFieldKey(field)), typed);
+        await w.settle();
+        expect(w.active.text, isNotNull, reason: 'it isn\'t written yet');
+        await t.tap(find.text('Undo'));
+        await w.settle();
+        final two = w.saved.photo('two')!;
+        expect(field == 'date' ? two.date!.json : two.caption, typed);
+        expect((w.saved.photo('one'), w.active.text), (null, null));
+        expect(w.active.notice!.text, ActivePhotos.changedSinceText);
+      });
+    }
+
+    testWidgets('Undo beside a deleted photo waits for a date that is refused', (t) async {
+      final w = await _open(t);
+      await _press(w, 'Delete photo');
+      await t.enterText(find.byKey(photosFieldKey('date')), 'last May');
+      await w.settle();
+      await t.tap(find.text('Undo'));
+      await w.settle();
+      expect((w.saved.photo('one'), w.active.text?.controller.text), (null, 'last May'));
+      expect(find.text(dateProblem), findsOneWidget);
     });
 
     testWidgets('the unit is above the length, and is said to be for all', (t) async {

@@ -434,6 +434,9 @@ final class ActivePhotos extends ChangeNotifier {
 
   static const String blockedText = 'The photos can\'t be changed now.';
 
+  /// What is said of an Undo that would take back something else.
+  static const String changedSinceText = 'Something changed since. Use Undo in the toolbar.';
+
   bool _changes(
     PhotosOutcome Function(PhotosCommands commands) change, {
     String? done,
@@ -569,8 +572,11 @@ final class ActivePhotos extends ChangeNotifier {
       tells: (left) => PhotosNotice(
         what,
         actionLabel: 'Undo',
-        // Only while that is the last change of the box.
-        action: () => identical(_record, left) ? undo() : dismissNotice(),
+        action: () {
+          // Undo takes the last change back, and a text that is open would be one.
+          if (!commitOrRecall()) return;
+          identical(_record, left) ? undo() : say(const PhotosNotice(changedSinceText));
+        },
       ),
     );
   }
