@@ -141,7 +141,7 @@ void main() {
 
   test('neighbors whose corners are far outside leave no crack', () {
     final random = math.Random(4);
-    for (var i = 0; i < 30; i++) {
+    for (var i = 0; i < 200; i++) {
       // Two triangles on the diagonal of a sheet, and views of its middle.
       final size = math.pow(10, 1 + random.nextInt(30)).toDouble();
       final wide = size * (0.2 + random.nextDouble());
@@ -155,7 +155,7 @@ void main() {
       final camera = ModelCamera(
         turn: ModelTurn.of(0, 0, random.nextDouble(), 1)!,
         center: (x: 0, y: 0, z: 0),
-        span: size * math.pow(10, -1 - random.nextInt(5)),
+        span: size * math.pow(10, -1 - random.nextInt(14)),
         width: 50,
         height: 40,
       );
@@ -203,6 +203,22 @@ void main() {
       if (raster.covered > 0) filled++;
     }
     expect(filled, greaterThan(100));
+  });
+
+  test('places that are too large for a number, beside others that aren’t', () {
+    final random = math.Random(12);
+    double number() => (random.nextDouble() - 0.5) * const [0.0, 1.0, 1e38][random.nextInt(3)];
+    for (var i = 0; i < 300; i++) {
+      final mesh = soupOf([for (var j = 0; j < 9 * 10; j++) number()]);
+      final camera = ModelCamera(
+        turn: i.isEven ? ModelTurn.front : randomTurn(random),
+        center: (x: 0, y: 0, z: 0),
+        span: math.pow(10, -267 - random.nextInt(5)).toDouble(),
+        width: 40,
+        height: 30,
+      );
+      expect(drawn(shapeOf(mesh), camera).shades.every((shade) => shade <= ModelRaster.edge), isTrue);
+    }
   });
 
   test('a view without a size draws nothing', () {

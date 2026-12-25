@@ -50,7 +50,6 @@ final class QueuedModelRenderer implements ModelRenderer {
 
   @override
   Future<ModelFrame?> draw(ModelDrawRequest request) {
-    if (_stopped != null) return Future.value();
     final frame = Completer<ModelFrame?>();
     if (_isDrawing) {
       _waiting?.frame.complete();
@@ -84,8 +83,6 @@ final class QueuedModelRenderer implements ModelRenderer {
   Future<void> dispose() {
     if (_stopped case final stopped?) return stopped;
     final stopped = _stopped = _worker.stop();
-    _waiting?.frame.complete();
-    _waiting = null;
     for (final end in _open.toList()) {
       end();
     }

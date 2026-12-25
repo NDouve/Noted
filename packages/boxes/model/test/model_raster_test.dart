@@ -346,6 +346,8 @@ void main() {
     final all = raster.pixelsTested;
     raster.draw(shape, camera, 200, 200, mostWork: all ~/ 4);
     expect(raster.isComplete, isFalse);
+    raster.draw(shape, camera, 200, 200, mostWork: all ~/ 4, edges: false);
+    expect(raster.isComplete, isFalse);
     expect(raster.pixelsTested, lessThan(all ~/ 4 + 200 * 200));
     expect(raster.covered, greaterThan(16000));
     raster.draw(shape, camera, 200, 200);

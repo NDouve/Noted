@@ -119,7 +119,7 @@ void main() {
       one,
       // Touches the first.
       moved(one, 20),
-      box(0.01, 0.02, 0.03, 40, 0, 0),
+      moved(prism(0.01, 0.02, 0.03), 40),
       // Many triangles, much smaller than a cell.
       moved(ellipsoid(40, 30, 1e-3, 2e-3, 3e-3), 50),
     ]);
@@ -132,7 +132,14 @@ void main() {
       final bounds = boundsOf(light.mesh, shown: {part.key})!;
       _expectWithin(bounds, boundsOf(mesh, shown: {part.key})!, part.key == '0' || part.key == '1' ? 4 : 0);
     }
-    expect(light.mesh.parts[2].triangles, 12);
+    final whole = mesh.parts[2], kept = light.mesh.parts[2];
+    expect(kept.triangles, 8);
+    for (var i = 0; i < 24; i++) {
+      expect(
+        pointOfVertex(light.mesh, light.mesh.corners[3 * kept.firstTriangle + i]),
+        pointOfVertex(mesh, mesh.corners[3 * whole.firstTriangle + i]),
+      );
+    }
     expect(light.mesh.parts[3].triangles, 12);
     final camera = ModelCamera(turn: ModelTurn.front, center: (x: 50, y: 0, z: 0), span: 0.01, width: 90, height: 90);
     // The box is as large as the part.
@@ -151,8 +158,11 @@ void main() {
     final shape = shapeOf(readStl(binaryStl(blocks), ModelLimits.desktop));
     expect(shape.mesh.triangleCount, 12 * 1728);
     for (final most in [4000, 10000, 20000]) {
-      final light = lighterShape(shape, mostTriangles: most).mesh;
-      expect(light.triangleCount, inInclusiveRange(most ~/ 10, most));
+      final light = lighterShape(shape, mostTriangles: most);
+      expect(light.mesh.triangleCount, inInclusiveRange(most ~/ 10, most));
+      // Lines that fell together are one.
+      final ends = light.edges.ends;
+      expect({for (var i = 0; i < ends.length; i += 2) '${ends[i]} ${ends[i + 1]}'}, hasLength(light.edges.length));
     }
   });
 

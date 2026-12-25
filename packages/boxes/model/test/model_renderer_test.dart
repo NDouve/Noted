@@ -283,9 +283,12 @@ void main() {
     expect(work.heldBytes, inInclusiveRange(says * 0.8, says));
   });
 
-  test('the app’s own renderer', () async {
+  test('the app’s own renderer reads away from the page’s thread', () async {
     final one = createModelRenderer();
+    var pageHadItsTurn = false;
+    Timer.run(() => pageHadItsTurn = true);
     expect((await load(one)).triangles, 84);
+    expect(pageHadItsTurn, isTrue);
     await one.dispose();
   });
 }

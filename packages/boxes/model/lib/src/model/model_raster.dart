@@ -392,6 +392,9 @@ final class ModelRaster {
 
   // Triangles that reach far out of the picture.
 
+  /// Beyond this many pixels a distance can be too large for a number.
+  static const double _farthest = 1e300;
+
   /// x, y and depth of the corners that are left, and room for the next cut.
   /// Each of the four cuts adds one corner at most.
   Float64List _cut = Float64List(3 * 8);
@@ -403,7 +406,8 @@ final class ModelRaster {
       final vertex = corners[3 * triangle + i];
       _view.place(_mesh.positions, vertex, _cut, 3 * i);
       final x = _cut[3 * i], y = _cut[3 * i + 1], z = _cut[3 * i + 2];
-      if (!(x.isFinite && y.isFinite && z.isFinite)) return;
+      // Also false for what isn't a number.
+      if (!(x.abs() < _farthest && y.abs() < _farthest && z.abs() < _farthest)) return;
     }
     var count = 3;
     for (var side = 0; side < 4 && count > 0; side++) {
