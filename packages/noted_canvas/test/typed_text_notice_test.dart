@@ -61,6 +61,24 @@ void main() {
     expect(notice, findsOneWidget);
   });
 
+  testWidgets('notices waiting behind another survive a clear, once each, after the bar shown next', (t) async {
+    final messenger = await show(t, 'one');
+    showTypedTextNotice(messenger, message: 'Not saved.', text: 'two');
+    messenger.showSnackBar(const SnackBar(content: Text('Ordinary')));
+    clearSnackBarsButTypedText(messenger);
+    messenger.showSnackBar(const SnackBar(content: Text('Deleted')));
+    await t.pumpAndSettle();
+    expect(find.text('Deleted'), findsOneWidget);
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    for (final text in ['one', 'two']) {
+      expect(find.text(text), findsOneWidget);
+      await t.tap(find.byIcon(Icons.close));
+      await t.pumpAndSettle();
+    }
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
   testWidgets('a long text is shortened on screen, also at a large size, and copied whole', (t) async {
     final copied = clipboard(t);
     final long = 'A typed line. 👩‍👩‍👧\n' * 100;

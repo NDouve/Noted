@@ -15,6 +15,25 @@ import 'scroll_cue.dart';
 const int _shownCharacters = 200;
 const int _shownLines = 3;
 
+// The notices of each messenger that the user hasn't closed, shown or waiting.
+final Expando<Set<_TypedText>> _open = Expando();
+
+typedef _TypedText = ({String message, String text, Object id});
+
+/// [ScaffoldMessengerState.clearSnackBars], but the notices of
+/// [showTypedTextNotice] come back, also those still waiting for their turn: after
+/// a bar shown right after this call.
+void clearSnackBarsButTypedText(ScaffoldMessengerState messenger) {
+  final open = [...?_open[messenger]];
+  _open[messenger]?.clear();
+  messenger.clearSnackBars();
+  scheduleMicrotask(() {
+    for (final n in open) {
+      showTypedTextNotice(messenger, message: n.message, text: n.text);
+    }
+  });
+}
+
 /// Says [message] about [text] the user typed, whose only copy may be here. The
 /// notice stays until the user closes it or presses Copy, which puts all of [text]
 /// on the clipboard: when another notice takes its place, it comes back after that
@@ -23,6 +42,8 @@ void showTypedTextNotice(ScaffoldMessengerState? messenger, {required String mes
   if (messenger == null || !messenger.mounted) return;
   void again() => showTypedTextNotice(messenger, message: message, text: text);
   final shown = text.characters.length > _shownCharacters ? '${text.characters.take(_shownCharacters)}…' : text;
+  final _TypedText notice = (message: message, text: text, id: Object());
+  (_open[messenger] ??= {}).add(notice);
   final bar = messenger.showSnackBar(
     SnackBar(
       key: const ValueKey('typed-text-notice'),
@@ -48,6 +69,8 @@ void showTypedTextNotice(ScaffoldMessengerState? messenger, {required String mes
   );
   unawaited(
     bar.closed.then((reason) {
+      // Not there any more: [clearSnackBarsButTypedText] has shown it again.
+      if (!_open[messenger]!.remove(notice)) return;
       if (reason == SnackBarClosedReason.hide || reason == SnackBarClosedReason.remove) again();
     }),
   );

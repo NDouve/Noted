@@ -221,12 +221,13 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
 
   // Committing -----------------------------------------------------------
 
-  /// Applies [ops] as one undo step. False (with a notice) when refused.
-  bool apply(List<FlowOp> ops) {
-    if (!widget.editable || ops.isEmpty) return false;
+  /// Applies [ops] as one undo step. False (with a notice) when refused; [typed] is
+  /// the text of the editor they are from, which the notice then keeps.
+  bool apply(List<FlowOp> ops, {String typed = ''}) {
+    if (ops.isEmpty || !widget.editable && typed.isEmpty) return false;
     final why = commitDraftOps(ops);
     if (why == null) return true;
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(why)));
+    showFlowRefusal(ScaffoldMessenger.maybeOf(context), why, typed: typed);
     return false;
   }
 
@@ -571,9 +572,10 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
       // Under a sort the place in a phase isn't the stored one: the drop would
       // change an order that can't be seen. Into another phase it may go.
       if (widget.sort != FlowTrackerSort.stored && _data.itemsById[id]?.parent == drop.parent) {
-        ScaffoldMessenger.maybeOf(context)
-          ?..clearSnackBars()
-          ..showSnackBar(const SnackBar(content: Text(flowClearToMoveText)));
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        if (messenger == null) return;
+        clearSnackBarsButTypedText(messenger);
+        messenger.showSnackBar(const SnackBar(content: Text(flowClearToMoveText)));
         return;
       }
       final op = dropOp(id, drop);
@@ -660,7 +662,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
       case _EditTitle(:final id):
         final item = _data.itemsById[id];
         if (item != null && item.title != text) {
-          apply([FlowWireOp.updateItem(id, {'title': text})]);
+          apply([FlowWireOp.updateItem(id, {'title': text})], typed: text);
         }
       case _AddStep(:final phase):
         if (text.trim().isEmpty) return;
@@ -685,7 +687,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
         'after': flowLastChildId(_data, phase),
         ...flowTrackerNewItemFields(_data, widget.trackerView),
       }),
-    ]);
+    ], typed: title);
   }
 
   /// Adds a phase titled [title] after the last one: one undo step. In a
@@ -698,7 +700,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
         'after': flowLastChildId(_data, null),
         if (_data.isTracker) ...{'kind': FlowItemKind.phase, 'state': FlowPhaseStateValue.later},
       }),
-    ]);
+    ], typed: title);
   }
 
   /// Adds an empty row below the selected one, with the same parent, and

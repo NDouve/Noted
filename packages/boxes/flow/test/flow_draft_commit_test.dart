@@ -363,6 +363,71 @@ void main() {
     });
   });
 
+  group('a refused edit is said until it is closed, with what was typed:', () {
+    Future<void> expectKept(WidgetTester t, String reason, String text) async {
+      await t.pump(const Duration(minutes: 5));
+      await t.pumpAndSettle();
+      expect(find.text("What you typed isn't saved. $reason"), findsOneWidget);
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+        return null;
+      });
+      await t.tap(find.text('Copy'));
+      await t.pumpAndSettle();
+      expect(copied, text);
+    }
+
+    const date = '"start" is not a date (yyyy-mm-dd).';
+    const long = '"title" is longer than ${FlowLimits.title} characters.';
+    final title = 'Typed ' * FlowLimits.title;
+
+    testWidgets('a timeline cell', (t) async {
+      final (c, _) = await pump(t, sampleFlow());
+      await doubleTap(t, t.getCenter(find.byKey(const ValueKey('flow-cell-a-start'))));
+      await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'soon');
+      c.commitOpenEditors();
+      await expectKept(t, date, 'soon');
+    });
+
+    testWidgets('a timeline cell whose view is taken away', (t) async {
+      await pump(t, sampleFlow());
+      await doubleTap(t, t.getCenter(find.byKey(const ValueKey('flow-cell-a-start'))));
+      await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'soon');
+      await t.pumpWidget(const MaterialApp(home: Scaffold()));
+      await expectKept(t, date, 'soon');
+    });
+
+    testWidgets('a flowchart title', (t) async {
+      final (c, _) = await pump(t, sampleFlow().withTop({'view': 'flow'}));
+      final s = t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+      final chart = t.renderObject<RenderBox>(find.byKey(const ValueKey('flow-flowchart')));
+      await doubleTap(t, chart.localToGlobal(s.flowchart.nodes['a']!.center - s.flowchartScroll));
+      await t.enterText(find.byKey(const ValueKey('flow-node-editor')), title);
+      c.commitOpenEditors();
+      await expectKept(t, long, title);
+    });
+
+    for (final what in ['title', 'step', 'phase']) {
+      testWidgets('a Roadmap $what', (t) async {
+        final (c, _) = await pump(t, roadmapFlow());
+        final s = t.state<RoadmapViewState>(find.byType(RoadmapView));
+        final chart = t.renderObject<RenderBox>(find.byKey(const ValueKey('flow-roadmap')));
+        final at = switch (what) {
+          'title' => s.layout.byRow['s3']!.$2.rect.center,
+          'step' => s.layout.byPhase['p2']!.addRow.center,
+          _ => s.layout.addPhase.center,
+        };
+        final p = chart.localToGlobal(s.contentToLocal(at));
+        await (what == 'title' ? doubleTap(t, p) : t.tapAt(p));
+        await t.pump(const Duration(milliseconds: 400));
+        await t.enterText(find.byKey(const ValueKey('flow-roadmap-editor')), title);
+        c.commitOpenEditors();
+        await expectKept(t, long, title);
+      });
+    }
+  });
+
   group('typed in the frame of a change made elsewhere:', () {
     BoxRecord record(CanvasController c, String id) => c.page.node(id)! as BoxRecord;
 

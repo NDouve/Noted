@@ -6,6 +6,22 @@ import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+// [refusal] as a sentence: without the op's name it may start with.
+String _reason(String refusal) {
+  final why = refusal.replaceFirst(RegExp(r'^[a-z]+[A-Z][A-Za-z]*: '), '').replaceFirst(RegExp(r'\.?$'), '.');
+  return '${why[0].toUpperCase()}${why.substring(1)}';
+}
+
+/// Says that an edit was refused, and why. With [typed], the text of an editor that
+/// closed with it, the notice stays and has the text to copy.
+void showFlowRefusal(ScaffoldMessengerState? messenger, String refusal, {String typed = ''}) {
+  if (typed.trim().isEmpty) {
+    messenger?.showSnackBar(SnackBar(content: Text(refusal)));
+  } else {
+    showTypedTextNotice(messenger, message: "What you typed isn't saved. ${_reason(refusal)}", text: typed);
+  }
+}
+
 /// A view with an inline editor whose draft is committed on submit, tap
 /// outside or blur. While a draft is open it is registered with the page's
 /// canvas ([CanvasController.addEditorCommit]), so the notebook can have it
@@ -73,11 +89,9 @@ mixin DraftCommitHook<T extends StatefulWidget> on State<T> {
       why = commitDraftOps(ops);
       if (why == null) return;
     }
-    // Without the op's name that a refusal starts with, and with a full stop.
-    final reason = (why ?? lost.refusal ?? '').replaceFirst(RegExp(r'^[a-z]+[A-Z][A-Za-z]*: '), '').replaceFirst(RegExp(r'\.?$'), '.');
     showTypedTextNotice(
       ScaffoldMessenger.maybeOf(context),
-      message: "${lost.item} was deleted elsewhere, so what you typed in it isn't saved. ${reason[0].toUpperCase()}${reason.substring(1)}",
+      message: "${lost.item} was deleted elsewhere, so what you typed in it isn't saved. ${_reason(why ?? lost.refusal!)}",
       text: lost.text,
     );
   }
