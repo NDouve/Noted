@@ -350,6 +350,35 @@ void main() {
     });
   }
 
+  for (final (what, pageOff, baseOff) in [('both its pages disallow', true, true), ('only its base disallows', false, true)]) {
+    test('7 the versions of a landed entry are judged with no codec call when $what the type', () async {
+      await start();
+      final id = nb.currentId!;
+      nb.current!.insertBox(spyDrawingBox(boxId, [s0]));
+      await nb.flush();
+      await nb.open(await nb.createPage()); // [id] is closed now
+      final now = readFile(pathIn(dir, id));
+      NotedPage as(NotedPage p, bool off) => off ? p.withMeta(p.meta.withBoxType(spyDrawing, false)) : p;
+      final store = nb.recoveryStoreForTest!;
+      await store.write(
+        folder: dir.path,
+        page: as(now.replaceNode(withStrokes(boxOf(now), [s1])), pageOff),
+        baseText: writePage(as(now.replaceNode(withStrokes(boxOf(now), [s2])), baseOff)),
+        time: DateTime.utc(2026),
+      );
+      // Counted when the first copy is written: that one is read by the page's
+      // header later.
+      int? decodes;
+      store.hook = (p) async {
+        if (p == 'write') decodes ??= SpyCalls.total(spyDrawing);
+      };
+      SpyCalls.reset();
+      await nb.recoverNowForTest();
+      await pump();
+      expect(decodes, 0);
+    });
+  }
+
   // ------------------------------------------------------------------------
   // 14. The notebook is the one pusher of the controller's set: with no canvas
   // mounted, it is current before the notebook's own listeners run.

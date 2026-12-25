@@ -18485,16 +18485,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       if (await tx.mayGo(e)) return false; // something else kept it
       final base = e.baseText == null ? null : _tryRead(e.baseText!);
+      // Each version is judged under the headers of both, as [e] is: a type one of
+      // them disallows is not decoded (0166). Only a copy, once it is there, is
+      // judged without its own old header ([_attachmentRisk]).
+      final off = _typesOffUnder(e.pageId, [e.page.meta, ?base?.meta]);
       for (final p in [e.page, ?base]) {
+        final asked = p.withMeta(off.fold(p.meta, (m, t) => m.withBoxType(t, false)));
         // Not what the page, its folder or another copy holds already.
-        if (!await tx.pageMayGo(e, writePage(p))) await _writeCopy(rec, tx, e.folder, p, e.time);
-      }
-      // A copy is judged without its own old header ([_attachmentRisk]), [e] with
-      // it: what may not go with [e] is kept as copies, judged on their own later.
-      if (!await tx.mayGo(e)) {
-        for (final p in [e.page, ?base]) {
-          await _writeCopy(rec, tx, e.folder, p, e.time);
-        }
+        if (!await tx.pageMayGo(e, writePage(asked))) await _writeCopy(rec, tx, e.folder, p, e.time);
       }
       if (stillHeld == null) {
         await tx.delete(e);

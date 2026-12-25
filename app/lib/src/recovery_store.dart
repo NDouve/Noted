@@ -2946,9 +2946,10 @@ class RecoveryTx {
   /// What [RecoveryStore.mayGo] says of [entry] now.
   Future<bool> mayGo(RecoveryEntry entry) async => (await store._askMayGo(RecoveryStore._heldByEntry(entry), entry.file.path))();
 
-  /// As [mayGo], of one version [entry] holds, with nothing said for the entry.
+  /// As [mayGo], of one version [entry] holds, asked as an entry with no base
+  /// and not as a kept copy; nothing is said for [entry] itself.
   Future<bool> pageMayGo(RecoveryEntry entry, String page) async =>
-      (await store._askMayGo((folder: entry.folder, pageId: entry.pageId, page: page, base: page), entry.file.path))();
+      (await store._askMayGo((folder: entry.folder, pageId: entry.pageId, page: page, base: null), entry.file.path))();
 
   /// Deletes the file of [write] while it still holds exactly what was listed.
   /// False: it changed since, or [stillAllowed] (asked synchronously, last right
