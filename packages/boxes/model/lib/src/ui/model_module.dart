@@ -135,16 +135,18 @@ final class ModelModule extends BoxModule<ModelData> {
 
   final _Told _liveChanges = _Told();
 
-  /// Tells when one of [live] goes.
+  /// Tells when one of [live] goes, or gets another file.
   Listenable get liveChanges => _liveChanges;
 
   void addLive(ModelControl control) => live.add(control);
 
   void removeLive(ModelControl control) {
     live.remove(control);
-    // Not while the tree is taken down.
-    scheduleMicrotask(_liveChanges.tell);
+    fileChanged();
   }
+
+  // Not while the tree is built or taken down.
+  void fileChanged() => scheduleMicrotask(_liveChanges.tell);
 
   final ModelExportSettings exports = ModelExportSettings();
 

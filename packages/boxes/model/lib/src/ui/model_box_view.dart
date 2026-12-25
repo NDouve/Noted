@@ -83,6 +83,8 @@ class ModelBoxViewState extends State<ModelBoxView> {
     _sync();
   }
 
+  String? _fileHash;
+
   void _begin() {
     ModelControl? made;
     final control = made = _control = ModelControl(
@@ -236,6 +238,11 @@ class ModelBoxViewState extends State<ModelBoxView> {
       // Nothing is read before the box is selected or opened.
       final wanted = waiting || (_onScreen && (_inFocusView || _isSelected) && _canvas != null);
       control.loader.update(control.data, widget.box.attachments, wanted: wanted);
+      // A box that reads nothing says nothing of its new file itself.
+      if (control.data.fileHash != _fileHash) {
+        _fileHash = control.data.fileHash;
+        widget.module.fileChanged();
+      }
       if (widget.module.wantsFile.remove(widget.box.boxId)) {
         _afterFrame(() => unawaited(this.control.addFile()));
       }

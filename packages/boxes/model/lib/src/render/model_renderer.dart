@@ -25,18 +25,17 @@ abstract interface class ModelRenderer {
   /// at rest that is being drawn is left off for a newer one, and gives null.
   Future<ModelFrame?> draw(ModelDrawRequest request);
 
-  /// Draws a view with every pixel, for a file: apart from the views of [draw],
-  /// which go on meanwhile and neither drop it nor give it their frames. Null
-  /// when there is no memory for it.
+  /// Draws a view with every pixel and all of the model, however long that
+  /// takes, for a file: apart from the views of [draw], which go on meanwhile and
+  /// neither drop it nor give it their frames. Only [dispose] ends it early. Null
+  /// when it couldn't be drawn.
   Future<ModelFrame?> image(ModelDrawRequest request);
 
   /// What is at a place on a view, or null when nothing is.
   Future<ModelHit?> pick(ModelPickRequest request);
 
-  /// The picture that is saved in the box. A model with so many surfaces behind
-  /// each other that drawing stops before the last (`ModelFrame.isComplete`) has
-  /// them left out here too, which isn't said. The browser can't make one: there it
-  /// throws an [UnsupportedError].
+  /// The picture that is saved in the box, with all of the model. The browser
+  /// can't make one: there it throws an [UnsupportedError].
   Future<ModelPicture> picture(ModelPictureRequest request);
 
   /// Lets go of the model, at any time. What is being waited for ends with a

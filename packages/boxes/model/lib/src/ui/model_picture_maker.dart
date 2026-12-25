@@ -13,7 +13,7 @@ import '../render/model_renderer.dart';
 import 'model_viewport.dart';
 
 /// The saved picture of [data] in a box of [size], or null when none can be
-/// made. Where the renderer makes none (the browser) or fails at it, a frame is
+/// made. Where the renderer makes none (the browser) or fails at it, an image is
 /// drawn and made a PNG, smaller until the box takes it.
 Future<ModelPicture?> makeBoxPicture(
   ModelRenderer renderer,
@@ -43,13 +43,12 @@ Future<ModelPicture?> makeBoxPicture(
 
 Future<ModelPicture?> _fromFrames(ModelRenderer renderer, ModelDrawRequest view) async {
   final longer = math.max(view.camera.width, view.camera.height);
-  var side = 480.0;
-  // A frame another replaces is asked for again.
-  for (var attempt = 0; attempt < 16 && side >= 16; attempt++) {
-    final frame = await renderer.draw(
+  for (var side = 480.0; side >= 16; side *= 0.7) {
+    // Not `draw`, whose frames can leave surfaces out.
+    final frame = await renderer.image(
       ModelDrawRequest(camera: view.camera, pixelRatio: side / longer, hidden: view.hidden),
     );
-    if (frame == null) continue;
+    if (frame == null || !frame.isComplete) return null;
     final done = Completer<ui.Image>();
     ui.decodeImageFromPixels(frame.rgba, frame.width, frame.height, ui.PixelFormat.rgba8888, done.complete);
     final image = await done.future;
@@ -58,7 +57,6 @@ Future<ModelPicture?> _fromFrames(ModelRenderer renderer, ModelDrawRequest view)
     if (png == null) return null;
     final picture = ModelPicture.tryOf(png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes));
     if (picture != null) return picture;
-    side *= 0.7;
   }
   return null;
 }
