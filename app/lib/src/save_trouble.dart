@@ -5,7 +5,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:noted_core/noted_core.dart' show ContentIdentity;
+import 'package:noted_core/noted_core.dart' show ContentIdentity, NotedPage;
 
 /// The pieces of R-1 v5 (failed saves never lose edits) that don't need the
 /// notebook: the save chain (L1), the open page's session, the outcome of a
@@ -186,6 +186,11 @@ class SaveSession {
   /// How many saves have not returned in time and are still running: until they
   /// do, what is typed is kept for recovery as it would be saved.
   int slowSaves = 0;
+
+  /// What a save that has not returned put in the page's file: snapshot `seq` of
+  /// the page, over the text `over`. Null once that save has landed; if it turns
+  /// out not to have, what is kept because of it is still right.
+  ({int seq, NotedPage page, String over, String text})? published;
 
   /// The keep of that kind that is running, and whether another is due after it.
   Future<void>? keeping;

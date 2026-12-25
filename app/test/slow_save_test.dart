@@ -24,11 +24,28 @@ class _StopStore extends FailStore {
   Stop? at;
   Completer<void> returns = Completer<void>();
 
+  /// How many saves have stopped.
+  int stopped = 0;
+
+  /// How many wait now, for [returns] or for as long as they take.
+  int waiting = 0;
+
+  Future<void> _wait(Future<void> f) async {
+    waiting++;
+    try {
+      await f;
+    } finally {
+      waiting--;
+    }
+  }
+
   /// How long each save takes.
   Duration slow = Duration.zero;
 
   Future<void> pause(Stop s) async {
-    if (at == s) await returns.future;
+    if (at != s) return;
+    stopped++;
+    await _wait(returns.future);
   }
 
   @override
@@ -48,7 +65,7 @@ class _StopStore extends FailStore {
     CoordinationCheck? expect,
   }) async {
     await pause(Stop.write);
-    if (slow > Duration.zero) await Future<void>.delayed(slow);
+    if (slow > Duration.zero) await _wait(Future<void>.delayed(slow));
     return super.saveIfUnchanged(
       page,
       expectedText,
@@ -95,10 +112,10 @@ void main() {
     await clock.run(w.dispose);
   });
 
+  FileData fileOf(int n) => FileData(ref: AttachmentRef(name: 'word $n.', size: 1, hash: contentHash([1])).inFolder('x.txt'));
   BoxRecord word(int n) {
     const codec = FileCodec();
-    final ref = AttachmentRef(name: 'word $n.', size: 1, hash: contentHash([1])).inFolder('x.txt');
-    return commitBox(createBox(codec, Bounds(0, 100.0 * n, 100, 50)), codec, FileData(ref: ref));
+    return commitBox(createBox(codec, Bounds(0, 100.0 * n, 100, 50)), codec, fileOf(n));
   }
 
   Future<Notebook> start() async {
@@ -139,12 +156,26 @@ void main() {
     return nb;
   }
 
+  // The page file now: it is briefly absent while it is replaced.
+  String pageNow() {
+    try {
+      return w.pageFile(id).readAsStringSync();
+    } on PathNotFoundException {
+      return '';
+    }
+  }
+
   bool kept(int n) => w.recFiles().any((f) => f.readAsStringSync().contains('word $n.'));
-  // The file work has ended, up to where the save stops.
+  // The file work has ended, up to where a save stops, or waits for the clock. That
+  // is seen, not timed, so a slow machine changes nothing.
   Future<void> Function() ioOf(Notebook nb) => () async {
-    for (var i = 0; i < 3; i++) {
+    for (var i = 0; i < 100; i++) {
       await realIoPause(8);
       await nb.recoveryStoreForTest!.transaction((tx) async {});
+      final unsaved = nb.unsavedDescription; // its autosave waits for the clock
+      final busy = nb.inFlightForTest;
+      if (i >= 2 && (busy == null || busy == unsaved)) return;
+      if (i >= 2 && store.waiting > 0 && !busy!.contains('keep while saving')) return;
     }
   };
 
@@ -167,20 +198,27 @@ void main() {
     return held;
   }
 
-  // The app is killed now: the words that the next start does not have.
-  Future<List<int>> lostIfKilled(Notebook nb, int typed) async {
+  // The app is killed now, [then] changes the files, and Noted starts again.
+  Future<Notebook> killed(Notebook nb, [void Function()? then]) async {
     final files = {for (final f in w.root.listSync(recursive: true).whereType<File>()) f.path: f.readAsBytesSync()};
     w.crash(nb);
     // What still runs here ends, and what it did is undone: a killed app does nothing.
     store.at = null;
     debugAfterMoveAside = null;
+    store.returns.future.ignore(); // when no save has got there
     store.returns.completeError(const FileSystemException('killed'));
     await realIoUntil(() => nb.inFlightForTest == null, 'the killed app to stop');
     for (final f in w.root.listSync(recursive: true).whereType<File>()) {
       if (!files.containsKey(f.path)) f.deleteSync();
     }
     files.forEach((path, bytes) => File(path).writeAsBytesSync(bytes));
-    final next = await reopen();
+    then?.call();
+    return reopen();
+  }
+
+  // The app is killed now: the words that the next start does not have.
+  Future<List<int>> lostIfKilled(Notebook nb, int typed) async {
+    final next = await killed(nb);
     final page = writePage(next.current!.page);
     expect(page, contains('word 99.'));
     for (var n = 0; n < typed; n++) {
@@ -213,14 +251,17 @@ void main() {
     });
   }
 
-  // The page holds each word once, nothing is kept and there is no copy of it.
-  Future<void> expectLandedOnce(Notebook nb, int words) async {
-    await realIoUntil(() => w.recFiles().isEmpty && nb.inFlightForTest == null, 'the edits to land and the entries to go');
-    final page = w.pageFile(id).readAsStringSync();
+  void expectOnce(String page, int words) {
     for (var n = 0; n < words; n++) {
       expect(page.split('"name":"word $n."').length - 1, 1, reason: 'word $n is there once');
     }
     expect(page, isNot(contains('conflicts')));
+  }
+
+  // The page holds each word once, nothing is kept and there is no copy of it.
+  Future<void> expectLandedOnce(Notebook nb, int words) async {
+    await realIoUntil(() => w.recFiles().isEmpty && nb.inFlightForTest == null, 'the edits to land and the entries to go');
+    expectOnce(w.pageFile(id).readAsStringSync(), words);
     expect(w.pages.listSync().where((f) => f.path.contains(id)), hasLength(1), reason: 'no copy');
   }
 
@@ -244,6 +285,165 @@ void main() {
       expect(w.pageFile(id).readAsStringSync(), before);
     }));
   }
+
+  void goOn() {
+    store.at = null;
+    if (!store.returns.isCompleted) store.returns.complete();
+  }
+
+  // [work] has ended, one way or the other: null, or what it threw. The drive
+  // answers again [returnsAfter] from now; until then [meanwhile] is asked.
+  Future<Object?> ended(Notebook nb, Future<void> work, {Duration? returnsAfter, void Function()? meanwhile}) async {
+    var over = false;
+    Object? error;
+    unawaited(work.then<void>((_) => over = true, onError: (Object e) {
+      error = e;
+      over = true;
+    }));
+    final start = clock.now;
+    while (!over && clock.now < start + const Duration(minutes: 3)) {
+      if (returnsAfter != null && clock.now >= start + returnsAfter) {
+        goOn();
+      } else {
+        meanwhile?.call();
+      }
+      await clock.forward(const Duration(milliseconds: 500), ioOf(nb));
+      await ioOf(nb)(); // the files too, when no timer was due
+    }
+    expect(over, isTrue, reason: 'it does not wait for the drive without an end');
+    if (returnsAfter != null) goOn();
+    return error;
+  }
+
+  // A save that has published the page and does not return from its check, and what
+  // was typed since: a box of that save is deleted, and one that it changed is
+  // changed again. The files before and after the publish.
+  Future<({Notebook nb, String before, String published})> publishedAndTyped() async {
+    final nb = await begin(null);
+    final old = word(98);
+    nb.current!.insertBox(old);
+    await nb.flush();
+    final before = w.pageFile(id).readAsStringSync();
+    store.at = Stop.check;
+    final c = nb.current!;
+    final edited = c.page.nodes.firstWhere((n) => n.toRaw().text.contains('word 99.')).id;
+    final added = word(0);
+    c.insertBox(added);
+    c.replaceBoxData({edited: fileOf(90)});
+    await clock.forward(const Duration(seconds: 1), ioOf(nb));
+    await realIoUntil(() => store.stopped > 0, 'the save to stop');
+    final published = w.pageFile(id).readAsStringSync();
+    expect(published, allOf(contains('word 0.'), contains('word 90.')), reason: 'set-up');
+    c.delete(added.id);
+    c.delete(old.id);
+    c.replaceBoxData({edited: fileOf(91)});
+    c.insertBox(word(1));
+    await clock.forward(const Duration(seconds: 5), ioOf(nb));
+    expect(kept(1), isTrue, reason: 'set-up');
+    return (nb: nb, before: before, published: published);
+  }
+
+  // Another device's page: [text] with a box more.
+  String withBox(String text, int n) {
+    final page = readPage(text);
+    return writePage(page.insertNode(word(n)));
+  }
+
+  void expectAsTyped(String page, {bool other = false}) {
+    expect(page, allOf(contains('word 1.'), contains('word 91.')));
+    expect(page, isNot(contains('word 0.')), reason: 'deleted');
+    expect(page, isNot(contains('word 98.')), reason: 'deleted');
+    expect(page, isNot(contains('word 90.')), reason: 'no version of what was typed over');
+    expect(page, isNot(contains('conflicts')));
+    expect(page.contains('word 50.'), other);
+  }
+
+  for (final (what, other, file) in <(String, bool, String Function(String before, String published))>[
+    ('is there', false, (_, published) => published),
+    ('did not reach the drive', false, (before, _) => before),
+    ('was replaced by another device that had not seen it', true, (before, _) => withBox(before, 50)),
+    ('was changed by another device', true, (_, published) => withBox(published, 50)),
+  ]) {
+    test('killed while a published save does not return, and the published page $what', () => clock.run(() async {
+      final s = await publishedAndTyped();
+      expect(writes, lessThanOrEqualTo(3));
+      final next = await killed(s.nb, () {
+        w.pageFile(id).writeAsStringSync(file(s.before, s.published));
+      });
+      await clock.forward(const Duration(minutes: 1), ioOf(next));
+      await realIoUntil(() => next.inFlightForTest == null && !next.recoveryStoreForTest!.indexEntries.any(next.isKeptEdit), 'the edits to land');
+      expectAsTyped(w.pageFile(id).readAsStringSync(), other: other);
+      expectAsTyped(writePage(next.current!.page), other: other);
+    }));
+  }
+
+  test('killed when a published save has just returned, while what was typed since is being kept', () => clock.run(() async {
+    final nb = await begin(null);
+    store.at = Stop.check;
+    final c = nb.current!, added = word(0);
+    c.insertBox(added);
+    await clock.forward(const Duration(seconds: 1), ioOf(nb));
+    await realIoUntil(() => store.stopped > 0, 'the save to stop');
+    expect(pageNow(), contains('word 0.'), reason: 'set-up');
+    // The keep waits for its turn in recovery until the save has landed.
+    final turn = Completer<void>();
+    final other = nb.recoveryStoreForTest!.transaction((tx) => turn.future);
+    c.delete(added.id);
+    c.insertBox(word(1));
+    await clock.forward(const Duration(milliseconds: 2800), () => realIoPause(20));
+    expect(w.recFiles(), isEmpty, reason: 'set-up');
+    final first = store.returns;
+    store.returns = Completer();
+    store.at = Stop.write; // the next save
+    store.stopped = 0;
+    first.complete();
+    await realIoUntil(() => w.pages.listSync().length == 1, 'the save to end');
+    await realIoPause(40);
+    turn.complete();
+    await other;
+    await realIoUntil(() => kept(1) && store.stopped == 1, 'the keep, and the next save');
+    final next = await killed(nb);
+    await clock.forward(const Duration(minutes: 1), ioOf(next));
+    final page = w.pageFile(id).readAsStringSync();
+    expect(page, allOf(contains('word 1.'), isNot(contains('word 0.')), isNot(contains('conflicts'))));
+  }));
+
+  test('the kept edits of a published save are tried from the page: the older first', () => clock.run(() async {
+    final s = await publishedAndTyped();
+    final next = await killed(s.nb, () {
+      w.pageFile(id).writeAsStringSync(s.before);
+      store.failWith = accessDenied();
+    });
+    expect(next.trouble.kind, TroubleKind.preview, reason: 'set-up');
+    expectAsTyped(writePage(next.current!.page));
+    store.failWith = null;
+    expect(await ended(next, next.retryPreview()), isNull);
+    await realIoUntil(() => next.trouble.kind == TroubleKind.saved, 'the page to be editable');
+    expectAsTyped(w.pageFile(id).readAsStringSync());
+  }));
+
+  test('a published save returns late, and another device replaced the page meanwhile: the edits land', () => clock.run(() async {
+    final s = await publishedAndTyped();
+    w.pageFile(id).writeAsStringSync(withBox(s.published, 50));
+    store.at = null;
+    store.returns.complete();
+    await clock.forward(const Duration(minutes: 1), ioOf(s.nb));
+    await realIoUntil(() => s.nb.inFlightForTest == null && !s.nb.trouble.isTrouble, 'the edits to land');
+    // The save can't tell that the page it replaced is anywhere else, so that one
+    // is merged in as a conflict copy, versions and all (0128).
+    final page = w.pageFile(id).readAsStringSync();
+    expect(page, allOf(contains('word 1.'), contains('word 91.'), contains('word 50.')));
+    expect(s.nb.recoveryStoreForTest!.indexEntries.where(s.nb.isKeptEdit), isEmpty);
+  }));
+
+  test('a published save returns late: the edits typed since land', () => clock.run(() async {
+    final s = await publishedAndTyped();
+    store.at = null;
+    store.returns.complete();
+    await clock.forward(const Duration(minutes: 1), ioOf(s.nb));
+    await realIoUntil(() => w.recFiles().isEmpty && s.nb.inFlightForTest == null, 'the edits to land');
+    expectAsTyped(w.pageFile(id).readAsStringSync());
+  }));
 
   test('a word typed long after a save stopped is kept as it would be saved, and none once the save has returned', () => clock.run(() async {
     final nb = await begin(Stop.write);
@@ -291,7 +491,7 @@ void main() {
     await writing.future.timeout(const Duration(milliseconds: 90));
     store.at = null;
     store.returns.complete();
-    await realIoUntil(() => w.pageFile(id).readAsStringSync().contains('word 0.'), 'the save to land');
+    await realIoUntil(() => pageNow().contains('word 0.'), 'the save to land');
     await realIoPause(40);
     goOn.complete();
     await expectLandedOnce(nb, 1);
@@ -313,6 +513,120 @@ void main() {
     await clock.forward(const Duration(minutes: 1), ioOf(nb));
     await expectLandedOnce(nb, 5);
   }));
+
+  for (final stop in Stop.values) {
+    test('another page is opened, and this one again, while its save does not return from the ${stop.name}', () => clock.run(() async {
+      final nb = await begin(null);
+      final other = await nb.createPage();
+      await nb.open(id);
+      store.at = stop;
+      await type(nb, const Duration(seconds: 2));
+      expect(await ended(nb, nb.open(other)), isNull);
+      expect(nb.currentId, other);
+      expect([kept(0), kept(1)], everyElement(isTrue));
+      expect(await ended(nb, nb.open(id)), isNull);
+      expect(writePage(nb.current!.page), allOf(contains('word 0.'), contains('word 1.')));
+      expect(await ended(nb, nb.open(other)), isNull);
+      goOn();
+      await clock.forward(const Duration(minutes: 1), ioOf(nb));
+      await expectLandedOnce(nb, 2);
+    }));
+
+    // A delete, a move and a look at the folders may wait for the drive: until it
+    // answers the edits are kept, and after that each is done or refused, whole.
+    test('the page is deleted while its save does not return from the ${stop.name}: it goes with what the user agreed to, or stays whole', () => clock.run(() async {
+      final nb = await begin(null);
+      await nb.createPage();
+      await nb.open(id);
+      final asked = <UserQuestion>[];
+      nb.questioner = (q, t) async {
+        asked.add(q);
+        expect([for (var n = 0; n < 4; n++) kept(n)], everyElement(isTrue), reason: 'not before the yes');
+        return true;
+      };
+      store.at = stop;
+      await type(nb, const Duration(seconds: 4));
+      DeletedPages? deleted;
+      final error = await ended(nb, nb.delete(id).then((d) => deleted = d), returnsAfter: const Duration(minutes: 1));
+      printTable('delete at the ${stop.name}: ${error ?? 'done'}; asked $asked, file ${w.pageFile(id).existsSync()}, kept ${w.recFiles().length}');
+      await clock.forward(const Duration(minutes: 1), ioOf(nb));
+      await realIoUntil(() => nb.inFlightForTest == null, 'the work to end');
+      if (deleted == null || w.pageFile(id).existsSync()) {
+        // Refused, or the late save landed first and the page stays as it is then:
+        // nothing has gone, and all of it lands.
+        if (nb.currentId != id) expect(await ended(nb, nb.open(id)), isNull);
+        await clock.forward(const Duration(minutes: 1), ioOf(nb));
+        return expectLandedOnce(nb, 4);
+      }
+      expect(asked, isNotEmpty, reason: 'the edits are not saved: they go only with a yes');
+      expect(w.pageFile(id).existsSync(), isFalse, reason: 'a deleted page does not come back by itself');
+      expect(w.recFiles(), isEmpty);
+      expect(await ended(nb, nb.undoDelete(deleted!)), isNull);
+      expect(w.pageFile(id).readAsStringSync(), contains('word 99.'));
+    }));
+
+    test('the page is moved while its save does not return from the ${stop.name}: its edits are in one place', () => clock.run(() async {
+      final nb = await begin(null);
+      final to = Directory('${w.root.path}/binder')..createSync();
+      await nb.addBinder(to.path);
+      if (nb.currentId != id) await nb.open(id);
+      store.at = stop;
+      await type(nb, const Duration(seconds: 4));
+      final error = await ended(
+        nb,
+        nb.moveToLocation(id, binderPath: to.path),
+        returnsAfter: const Duration(minutes: 1),
+        meanwhile: () => expect([for (var n = 0; n < 4; n++) kept(n)], everyElement(isTrue), reason: 'nothing is lost by a kill now'),
+      );
+      await clock.forward(const Duration(minutes: 1), ioOf(nb));
+      await realIoUntil(() => nb.inFlightForTest == null, 'the work to end');
+      await clock.forward(const Duration(minutes: 1), ioOf(nb));
+      final there = [for (final d in [w.pages, to]) if (w.pageFile(id, d).existsSync()) d];
+      printTable('move at the ${stop.name}: ${error ?? 'done'}; the page is in ${there.map((d) => d.path.split('/').last)}');
+      expect(there, hasLength(1), reason: 'one page');
+      await realIoUntil(() => w.recFiles().isEmpty && nb.inFlightForTest == null, 'the edits to land');
+      expectOnce(w.pageFile(id, there.single).readAsStringSync(), 4);
+    }));
+
+    test('the folder goes away while a save does not return from the ${stop.name}: the edits stay kept, and land when it is back', () => clock.run(() async {
+      final nb = await begin(stop);
+      await type(nb, const Duration(seconds: 4));
+      w.pages.renameSync('${w.pages.path}-away');
+      bool all() => [for (var n = 0; n < 4; n++) kept(n)].every((k) => k);
+      expect(await ended(nb, nb.checkFolders(), returnsAfter: const Duration(minutes: 1), meanwhile: () => expect(all(), isTrue)), isNull);
+      await clock.forward(const Duration(minutes: 1), ioOf(nb));
+      expect(all(), isTrue);
+      expect(w.pages.existsSync(), isFalse, reason: 'the late save does not make the folder again');
+      Directory('${w.pages.path}-away').renameSync(w.pages.path);
+      expect(await ended(nb, nb.checkFolders()), isNull);
+      await clock.forward(const Duration(minutes: 2), ioOf(nb));
+      await realIoUntil(() => nb.inFlightForTest == null && !nb.recoveryStoreForTest!.indexEntries.any(nb.isKeptEdit), 'the edits to land');
+      expectOnce(w.pageFile(id).readAsStringSync(), 4); // a copy of the page before can lie beside it
+    }));
+  }
+
+  test('thirty pages whose saves do not return at once: the edits of each are kept, and land', () => clock.run(() async {
+    final nb = await begin(null);
+    final pages = [id, for (var n = 1; n < 30; n++) await nb.createPage()];
+    await nb.flush();
+    store.at = Stop.write;
+    writes = 0;
+    for (var n = 0; n < pages.length; n++) {
+      if (nb.currentId != pages[n]) expect(await ended(nb, nb.open(pages[n])), isNull);
+      nb.current!.insertBox(word(n));
+      await clock.forward(const Duration(seconds: 1), ioOf(nb));
+    }
+    await clock.forward(const Duration(seconds: 4), ioOf(nb));
+    printTable('30 pages: $writes writes, ${w.recFiles().length} entries, ${clock.now.inSeconds} s');
+    expect([for (var n = 0; n < 30; n++) kept(n)], everyElement(isTrue));
+    expect(writes, 30, reason: 'one for each page');
+    goOn();
+    await clock.forward(const Duration(minutes: 3), ioOf(nb));
+    await realIoUntil(() => w.recFiles().isEmpty && nb.inFlightForTest == null, 'the edits to land');
+    for (var n = 0; n < 30; n++) {
+      expect(w.pageFile(pages[n]).readAsStringSync().split('"name":"word $n."').length - 1, 1, reason: 'page $n');
+    }
+  }), timeout: const Timeout(Duration(minutes: 5)));
 
   // How many recovery files typing makes while each save takes [each].
   Future<int> writesWith(Duration each) async {
@@ -354,6 +668,41 @@ void main() {
     await realIoUntil(() => !nb.trouble.isTrouble, 'the warning to end');
     await expectLandedOnce(nb, 1);
   }));
+
+  for (final stop in Stop.values) {
+    for (final minutes in [2, 30]) {
+      test('recovery refuses for $minutes minutes while a save does not return from the ${stop.name}: the edits are kept once it answers', () => clock.run(() async {
+        final nb = await begin(stop);
+        // Once published, the edits of that save have an entry of their own.
+        final entries = stop == Stop.check ? 2 : 1;
+        var refuses = true, tries = 0;
+        nb.recoveryStoreForTest!.hook = (point) async {
+          if (point != 'write') return;
+          tries++;
+          if (refuses) throw accessDenied();
+          writes++;
+        };
+        await type(nb, const Duration(seconds: 3));
+        await clock.forward(Duration(minutes: minutes), ioOf(nb));
+        printTable('${stop.name}: recovery refuses for $minutes min: $tries tries');
+        expect(nb.trouble.kind, TroubleKind.recoveryFailing, reason: 'the page says that nothing is kept');
+        expect(tries, inInclusiveRange((minutes * 2 - 1) * entries, (minutes * 2 + 10) * entries), reason: 'one for each wait, up to 30 s');
+        refuses = false;
+        await clock.forward(const Duration(seconds: 36), ioOf(nb));
+        expect([for (var n = 0; n < 3; n++) kept(n)], everyElement(isTrue));
+        expect(nb.trouble.isTrouble, isFalse, reason: 'the edits are safe again');
+        await clock.forward(const Duration(minutes: 5), ioOf(nb));
+        expect(writes, entries, reason: 'the same edits are written once');
+        final held = await type(nb, const Duration(seconds: 2), from: 3);
+        expect(held.keys, containsAll([3, 4]));
+        store.at = null;
+        store.returns.complete();
+        await clock.forward(const Duration(seconds: 31), ioOf(nb));
+        await expectLandedOnce(nb, 5);
+        expect(nb.trouble.isTrouble, isFalse);
+      }));
+    }
+  }
 }
 
 // For the numbers in a report.

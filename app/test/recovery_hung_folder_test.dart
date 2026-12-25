@@ -344,7 +344,7 @@ void main() {
       if (f.path.endsWith('.entry') && f.readAsStringSync().contains('typed words')) f.deleteSync();
     }
     disk.release.complete();
-    await realIoUntil(() => w.rec.listSync().every((f) => !f.path.endsWith('.tmp')), 'the late copy to go');
+    await realIoUntil(() => !nb.recoveryStoreForTest!.hasAbandonedJob && w.rec.listSync().every((f) => !f.path.endsWith('.tmp')), 'the late copy to go');
     expect(kept(), hasLength(1), reason: 'the older entry');
     expectFilesKeptOf(nb.currentId!, 2);
     await expectStoreWorks(nb);
@@ -605,11 +605,12 @@ void main() {
     Future<void> tenMinutes(Notebook nb) => clock.forward(
       const Duration(minutes: 10),
       () async {
-        // Idle for a while: a try has moments with nothing in flight, and it can
-        // schedule the next one before it is over.
-        var idle = 0;
-        await realIoUntil(() => (idle = nb.inFlightForTest == null ? idle + 1 : 0) > 5, 'the try to end');
+        // A try can schedule the next one before it is over. It is in flight from
+        // its timer to its end, however slow the machine is; then what it left
+        // for recovery to do.
+        await realIoUntil(() => nb.inFlightForTest == null, 'the try to end');
         await nb.recoveryStoreForTest!.transaction((tx) async {}).catchError((Object _) {}, test: (e) => e is RecoveryTimeout);
+        await realIoUntil(() => nb.inFlightForTest == null, 'the rest of it');
       },
     );
 
@@ -737,6 +738,9 @@ void main() {
       expect((lists, writes), (1, 0));
       returns.complete();
       nb.recoveryStoreForTest!.hook = null;
+      // Until that list has ended, every try fails at once: ten minutes of them could
+      // pass first on a slow machine.
+      await realIoUntil(() => !nb.recoveryStoreForTest!.hasAbandonedJob, 'the late list to end');
       await tenMinutes(nb);
       expect(kept(), isEmpty, reason: 'it returned: the edits land');
     }));

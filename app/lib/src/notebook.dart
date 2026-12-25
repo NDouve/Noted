@@ -631,13 +631,17 @@ class LeaveCancelled extends NotebookException {
 
 // The kept edits of a page shown read-only in its place.
 class _Preview {
-  _Preview(this.id, this.loc, this.entries, this.reason, {this.unlandable = false});
+  _Preview(this.id, this.loc, this.entries, this.reason, {this.unlandable = false, this.apart = false});
 
   final String id;
   final String loc;
   final List<RecoveryEntry> entries;
   String reason;
   bool unlandable;
+
+  /// Whether these are the edits of another page than the one listed with [id]:
+  /// [loc] is the place of their own page ([Notebook.openKept]).
+  final bool apart;
 }
 /// A save failed because the page's folder isn't there.
 class FolderUnavailableException extends NotebookException {
@@ -3140,7 +3144,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   late final SaveBackoff _backoff = SaveBackoff(
     first: backoffFirst,
     max: backoffMax,
-    onTick: () => _spawnOutside(() => unawaited(_backoffTick())),
+    onTick: () => _spawnOutside(() => unawaited(_inFlight('trying what waits again', _backoffTick))),
   );
 
   // The recovery index must be rebuilt before the next transaction (the lock
@@ -4485,7 +4489,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _coverPath = null;
       notifyListeners();
     }
-    if (id == currentId) return;
+    if (id == currentId && !(_preview?.apart ?? false)) return;
     // A page of a binder whose folder is away can't be read.
     if (_binders[_loc[id]]?.missing ?? false) {
       throw NotebookException(isPullOnlyPage(id) ? pullOnlyMessageFor(_loc[id]!) : 'That binder is not available.');
@@ -4547,7 +4551,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   PageAttachments _makeAttachmentsNow(String id, String loc) => PageAttachments(
-    pageFolder: _storeOf(loc).directory,
+    pageFolder: _storeOrFolder(loc).directory,
     pageId: id,
     storage: () => attachmentStorageFor(id),
     cacheDirectory: _cacheDir,
@@ -17789,6 +17793,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Safe nowhere: the user has to know.
       if (!keep.safe && open() && session.slowSaves > 0) {
         _troubleFrom(session, page, keep, reason: "the drive isn't responding", folderGone: false);
+      } else if (keep.safe && open() && _trouble.pageId == page.id && _trouble.kind == TroubleKind.recoveryFailing) {
+        _setTrouble(TroubleState.saved); // as if it had been kept at once
       }
     } on Object catch (e) {
       debugPrint('Keeping page ${page.id} while it is saved failed: $e');
@@ -17906,7 +17912,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           // A save of a page a delete holds (the close save that timed out and
           // detached, B10) writes only the file it was queued against: the delete
           // drops the store's path, and by id the write would land in another file.
-          final w = await _writeIfUnchangedFull(loc, toSave, known, wantIdentity: wantIdentity, onlyAtPath: _deleteHolds(page.id) ? path : null, marked: _isMarked(snapshotBase.text));
+          final w = await _writeIfUnchangedFull(
+            loc,
+            toSave,
+            known,
+            wantIdentity: wantIdentity,
+            onlyAtPath: _deleteHolds(page.id) ? path : null,
+            marked: _isMarked(snapshotBase.text),
+            onInstalled: (written, text) => session?.published = (seq: savedSeq, page: written, over: known!, text: text),
+          );
           landed = w.landed;
           identity = w.identity;
           toSave = w.written ?? toSave;
@@ -17961,6 +17975,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (session != null) {
         // What is being kept of this very save has to be there to be retired.
         await session.keeping;
+        session.published = null;
         await _retireOwn(session, st, toSave, savedSeq);
       }
       return SaveResult(SaveEnd.landed, null, identity);
@@ -18938,6 +18953,38 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return true;
   }
 
+  // The entry of the published edits themselves, over the text that they replaced:
+  // what was typed since is kept beside it, over the published text. A replay takes
+  // the older first, so the two are right whatever the file turns out to hold: the
+  // published text, the one before it (the drive never had the new one), or another
+  // device's. Its generation; null when it can't be written, and then all the edits
+  // go into one entry over the text before, which loses nothing either.
+  Future<String?> _keepPublished(
+    RecoveryStore rec,
+    RecoveryTx tx,
+    String folder,
+    ({int seq, NotedPage page, String over, String text}) published,
+    SaveSession session,
+    List<RecoveryEntry> entries,
+  ) async {
+    final text = writePage(published.page);
+    for (final e in entries) {
+      if (session.own.containsKey(e.gen) && e.baseText == published.over && e.pageText == text) return e.gen;
+    }
+    final time = DateTime.now().toUtc();
+    final gen = rec.generationFor(folder, time, published.over, text);
+    session.own[gen] = published.seq;
+    try {
+      await tx.write(folder: folder, page: published.page, baseText: published.over, time: time, freshSlot: true);
+      return gen;
+    } on RecoveryTimeout {
+      rethrow;
+    } on Object catch (e) {
+      debugPrint('Keeping the published edits of page ${session.pageId} apart failed: $e');
+      return null;
+    }
+  }
+
   // 3.4.1: the open page replaces only its own generations (and landed ones).
   Future<KeepOutcome> _keepAsSession(
     RecoveryStore rec,
@@ -18967,7 +19014,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // and a twin marked done (kept for its old-form aliases): the mark lives in
     // the entry and goes with it.
     final done = {for (final e in entries) if (e.isDone) e.gen};
+    // What a save that has not returned published, with what was typed since.
+    final published = session.published;
+    String? first;
+    if (published != null && seq > published.seq && baseText == published.over) {
+      first = await _keepPublished(rec, tx, folder, published, session, entries);
+      if (first != null) baseText = published.text;
+    }
     final consumed = {
+      ?first,
       for (final e in entries)
         if (_consumedCopies.containsKey(e.gen) || e.consumed != null || _superseded.containsKey(e.gen) || _landedText.containsKey(e.gen) || _unadoptable.contains(e.gen) || e.isDone || e.ai != null) e.gen,
     };
@@ -18986,7 +19041,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             if (done.contains(e.gen) == last) e,
       ];
       for (final e in rest) {
-        if (e.gen == written.gen) continue;
+        if (e.gen == written.gen || e.gen == first) continue;
         if (!session.own.containsKey(e.gen) && !rec.isLanded(e.gen)) continue;
         if (e.ai != null && !done.contains(e.gen)) continue; // an AI-origin entry is never deleted by a keep
         if (_superseded.containsKey(e.gen)) continue; // only its guarded delete removes it
@@ -19305,6 +19360,83 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _tryKeptAgain(rec, (x) => tried.contains(x.gen) || pages.contains(x.pageId) && _isKeptCopy(x));
   }
 
+  // The entries ([_entryKey]) listed as waiting because Noted shows a page with the
+  // same id in another place than their folder.
+  final Set<String> _saidApart = {};
+
+  // Entry [e] waits for its folder, at [loc] (null: in no place that is open). The
+  // page is not listed there then, so nothing about it says so: when another page
+  // has its id, the entry is listed with what it waits for.
+  void _sayWaitsApart(RecoveryEntry e, String? loc) {
+    final key = _entryKey(e);
+    final listed = _loc[e.pageId];
+    final away = switch (loc) {
+      null => true,
+      _standalone => _defaultGone,
+      _ => _folders[loc]?.available == false || _binders[loc]?.available == false && !_keyedOnlyHere(loc),
+    };
+    if (away && listed != null && !_pullOnly(loc ?? e.folder) && isKeptEdit(e) && !_superseded.containsKey(e.gen)) {
+      _saidApart.add(key);
+      _replayProblems[key] = (path: _entryPath(e), why: _apartWhy(e, loc ?? e.folder, listed, "isn't available"), line: null, transient: true);
+    } else if (_saidApart.remove(key)) {
+      _replayProblems.remove(key);
+    }
+  }
+
+  String _apartWhy(RecoveryEntry e, String loc, String listed, String state) =>
+      'the edits kept for "${_titleOrUntitled(e.page.meta.title)}" are for the page in ${_placeName(loc)}, which $state, and Noted '
+      'shows the page with the same id in ${_placeName(listed)}';
+
+  // The entry that the row of [path] is about, when it is for another page than
+  // the one that is listed with its id.
+  RecoveryEntry? _keptApart(String path) {
+    final rec = _recovery;
+    if (rec == null) return null;
+    for (final e in rec.indexEntries) {
+      if (_entryPath(e) != path || !_replayProblems.containsKey(_entryKey(e)) || !_waitingEntry(rec, e)) continue;
+      final listed = _loc[e.pageId];
+      return listed == null || listed == _locOfFolder(e.folder) ? null : e;
+    }
+    return null;
+  }
+
+  /// Whether [openKept] can show the edits that the "Can't open" row of [path] is
+  /// about.
+  bool canOpenKept(String path) => _keptApart(path) != null;
+
+  /// Shows the edits kept for a page that is not listed because another one has
+  /// its id, as those of a page whose file can't be read are shown: read-only, to
+  /// save elsewhere, copy or discard. [path] is that of their "Can't open" row.
+  Future<void> openKept(String path) async {
+    if (_keptApart(path) == null) return;
+    _coverPath = null;
+    final was = currentId;
+    try {
+      await _closeCurrent();
+    } on LeaveCancelled {
+      return; // the user chose to stay on this page
+    }
+    final turn = ++_openTurn;
+    _openToken++; // an open that is still reading has been overtaken
+    final rec = _recovery, e = _keptApart(path);
+    if (rec == null || e == null) {
+      // They landed, or went, while the page was left.
+      if (was != null) await _openAfterFailed('', was: was, turn: turn, create: true);
+      return;
+    }
+    final id = e.pageId, loc = _locOfFolder(e.folder) ?? e.folder;
+    _installPreview(
+      id,
+      loc,
+      _storeOrFolder(loc),
+      null,
+      null,
+      [for (final x in rec.entriesFor(e.folder, id)) if (_waitingEntry(rec, x)) x],
+      unreadable: _replayProblems[_entryKey(e)]!.why,
+      apart: true,
+    );
+  }
+
   String? _locOfFolder(String folder) {
     final k = _key(folder);
     if (k == _key(store.directory.path)) return _standalone;
@@ -19359,6 +19491,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A failure stays listed only while its entry does.
     final live = {for (final e in listing.entries) _entryKey(e)};
     _replayProblems.removeWhere((k, _) => !live.contains(k));
+    _saidApart.removeWhere((k) => !live.contains(k));
     // Landed text only for generations that are listed. A listing that could
     // not read an entry leaves its generation out of the index while the entry
     // is still there, so it prunes nothing.
@@ -19395,7 +19528,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final todo = [
         for (final e in round == 0 ? listing.entries : rec.indexEntries)
           if (!tried.contains(e.gen)) e,
-      ]..sort((a, b) => (stale(a) ? 0 : 1).compareTo(stale(b) ? 0 : 1));
+      ]..sort((a, b) {
+        final first = (stale(a) ? 0 : 1).compareTo(stale(b) ? 0 : 1);
+        return first != 0 ? first : a.time.compareTo(b.time); // see [_keepPublished]
+      });
       if (todo.isEmpty) break;
       for (final e in todo) {
         if (_disposed) return;
@@ -19409,13 +19545,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final id = e.pageId;
         if (_isBusy(id) || _deleteHolds(id) || _isEditableOpen(id)) continue; // a held page replays after the hold (B10)
         final loc = _locOfFolder(e.folder);
-        if (loc == null || _isLocked(loc) || (onlyLoc != null && loc != onlyLoc)) continue;
+        if (onlyLoc != null && loc != onlyLoc) continue;
+        if (loc == null || _isLocked(loc)) {
+          _sayWaitsApart(e, loc);
+          continue;
+        }
         if (_noteUnadoptable(e)) continue;
         await _inReplayTime(loc, () async {
           if (_superseded.containsKey(e.gen)) return _retireSuperseded(rec, e);
+          final key = _entryKey(e), before = _replayProblems[key];
+          final apart = _saidApart.remove(key);
           _busy[id] = _busyReplaying;
           try {
             await _replayEntry(rec, e, loc);
+            // It no longer waits because of the other page, and nothing else is said.
+            if (apart && !_saidApart.contains(key) && _replayProblems[key] == before) _replayProblems.remove(key);
           } finally {
             _free(id, _busyReplaying);
           }
@@ -19466,7 +19610,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (rec == null) return true;
     if (_lockProblem() != null) return false;
     var all = true;
-    for (final e in [...rec.entriesOfPage(id)]) {
+    for (final e in rec.entriesOfPage(id)..sort((a, b) => a.time.compareTo(b.time))) {
       if (rec.isLanded(e.gen) || _isKeptCopy(e)) continue;
       final loc = _locOfFolder(e.folder);
       if (loc == null || _isLocked(loc)) {
@@ -20462,9 +20606,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // while that page is there, or may be.
     switch (await _folderHolds(_storeOf(loc), loc, id)) {
       case null:
-        return _waits();
+        _waits();
+        _saidApart.add(_entryKey(e));
+        throw _ReplayFailure(_apartWhy(e, loc, listed, "can't be looked at just now"), detail: "whether its folder holds page $id can't be known", transient: true);
       case true:
         _waits();
+        _saidApart.add(_entryKey(e));
         final place = _placeName(loc);
         throw _ReplayFailure(
           'the edits kept for "${_titleOrUntitled(e.page.meta.title)}" are for the page in $place, and Noted shows '
@@ -20642,7 +20789,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       );
     }
     final st = _storeOf(loc);
-    if (!await st.directory.exists()) return false;
+    if (!await st.directory.exists()) {
+      final listed = _loc[id];
+      if (listed == null || listed == loc || _keyedOnlyHere(loc)) return false;
+      // The next look at the folders says that it is away.
+      _saidApart.add(_entryKey(e));
+      throw _ReplayFailure(_apartWhy(e, loc, listed, "isn't available"), transient: true);
+    }
     // A consumed conflict copy is re-checked, not replayed (it is merged again
     // only when the file no longer holds it).
     final mark = _consumedCopies[e.gen];
@@ -22146,6 +22299,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   //
   // [marked]: the page's last file started with a byte order mark (0306). With no
   // [expectedText] the page is written again with it, still only where no file is.
+  //
+  // [onInstalled] hears the page and its text as soon as they are in the file, in
+  // place of [expectedText]: before the replaced file is dropped, which may not
+  // return, and before it is known whether they stay there.
   Future<_WriteOutcome> _writeIfUnchangedFull(
     String loc,
     NotedPage page,
@@ -22162,8 +22319,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool marked = false,
     List<NotedPage> older = const [],
     void Function(NotedPage written)? onWriting,
+    void Function(NotedPage written, String text)? onInstalled,
   }) async {
     assert(atPath == null || expectedText != null, 'a write at a path is over the text read there');
+    assert(atPath == null || onInstalled == null, 'not heard there');
     assert(!marked || expectedText != null || holdFor == null && authorize == null, 'a refusal is not told apart there');
     _assertWritable(loc);
     final st = _storeOf(loc);
@@ -22248,7 +22407,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest, expect: check)
           : again
           ? ReplaceResult(await st.saveNewText(page, text(), onPublishStamp: (s) => pubStamp = s, expect: check) ? ReplaceOutcome.replaced : ReplaceOutcome.changed)
-          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest, expect: check);
+          : await st.saveIfUnchanged(
+              page,
+              expectedText,
+              onPublishStamp: (s) => pubStamp = s,
+              stillAllowed: stillAllowed,
+              stillRedundant: stillRedundant,
+              beforeAsideDelete: (aside) async {
+                onInstalled?.call(page, text());
+                await asideDeleteHookForTest?.call(aside);
+              },
+              afterFinalRead: asideFinalReadHookForTest,
+              expect: check,
+            );
       // The publication may have landed (discovery R-3..R-6), but nothing read
       // later can confirm it (verification R-3): it stays unconfirmed, with no
       // stamp, and the aside the store kept is never reconsidered.
@@ -27808,10 +27979,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     NotedPage? page,
     List<RecoveryEntry> entries, {
     String? unreadable,
+    bool apart = false,
   }) {
     // Computed first: a merge that throws changes nothing.
     final built = _previewMerge(id, loc, page, entries, unreadable);
-    _installBuiltPreview(id, loc, st, text, page, entries, built);
+    _installBuiltPreview(id, loc, st, text, page, entries, built, apart: apart);
   }
 
   // The page a preview shows: the file (or, with no readable file, the newest
@@ -27885,8 +28057,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String? text,
     NotedPage? page,
     List<RecoveryEntry> entries,
-    ({NotedPage shown, NotedPage merged, String? unlandable}) built,
-  ) {
+    ({NotedPage shown, NotedPage merged, String? unlandable}) built, {
+    bool apart = false,
+  }) {
     final merged = built.merged;
     final unlandable = built.unlandable;
     if (text != null) {
@@ -27895,13 +28068,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     _base = page;
     _baseMarked = _isMarked(text);
-    _metas[id] = built.shown.meta;
+    if (!apart) _metas[id] = built.shown.meta;
     final problem = _replayProblems.entries
         .where((p) => entries.any((e) => p.key == _entryKey(e)))
         .map((p) => p.value.why)
         .firstOrNull;
     final reason = unlandable ?? problem ?? (_isBusy(id) ? 'Noted is still trying to save this page' : 'the page file is not available');
-    final preview = _preview = _Preview(id, loc, entries, reason, unlandable: unlandable != null || problem != null && _replayHardFailure.contains(id));
+    final preview = _preview = _Preview(id, loc, entries, reason, unlandable: unlandable != null || problem != null && _replayHardFailure.contains(id), apart: apart);
     _session = null;
     late final CanvasController controller;
     controller = CanvasController(merged, modules, onChanged: (_) {}, deviceName: deviceName);
@@ -27942,6 +28115,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final e in rec.indexEntries)
         if (e.pageId == p.id && _keptFor(e.folder, folder) && _waitingEntry(rec, e)) e,
     ];
+    if (pending.isEmpty && p.apart) {
+      // The page that is listed with this id is another one.
+      _reopening = true;
+      try {
+        await _openPage(p.id);
+      } on Object catch (e) {
+        debugPrint('Opening page ${p.id} after its other edits went failed: $e');
+      } finally {
+        _reopening = false;
+      }
+      return;
+    }
     if (pending.isEmpty) {
       _reopening = true;
       try {
@@ -28135,8 +28320,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The tick's save of the open page; true when nothing is left to try. It waits
   // [_replayWait] at most, and queues no other while one has not returned: a
   // folder that has stopped answering must not hold up the entries of the others.
+  // The edits that recovery refused are kept meanwhile, once it answers.
   Future<bool> _tickSave(NotedPage page, SaveSession s) async {
-    if (_tickSaving) return false;
+    if (_tickSaving) {
+      _keepWhileSaving(s);
+      return false;
+    }
     _tickSaving = true;
     final save = _enqueueSave(page, s.seq).whenComplete(() => _tickSaving = false);
     final r = await save.then<SaveResult?>((r) => r).timeout(_replayWait, onTimeout: () => null);
@@ -28257,7 +28446,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (c == null) return '';
     final page = c.page;
     final oldId = page.id;
-    final loc = _loc[oldId] ?? _preview?.loc ?? _orphanLoc;
+    final loc = (_preview?.apart ?? false) ? _preview!.loc : _loc[oldId] ?? _preview?.loc ?? _orphanLoc;
     final chosen = await pick();
     if (chosen == null) return '';
     final dir = Directory(_normalizePath(chosen));
