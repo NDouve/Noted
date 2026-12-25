@@ -295,7 +295,9 @@ A user saves a code in Noted under a name (an alias); the AI passes the name as 
 
 **What an AI sees.** Pages that are Open or Privileged in effect, in the binders its connection was given; no code is asked for. Guarded pages and locked binders are never served.
 
-**Copies and folders that can't be read.** A page that more than one folder holds is given to no AI, and a folder counts for this even when its binder file is missing, not downloaded or not readable for now. Such a folder serves nothing itself. An answer comes from one state of the folders: they are read until two passes in a row are the same, and a folder that never holds still answers `unavailable`. A file that isn't downloaded is never fetched. Setup and the consent page name the folders when two hold one binder, and nothing can be allowed until one is moved away.
+**Copies and folders that can't be read.** A page that more than one folder holds is given to no AI, and a folder counts for this even when its binder file is missing, not downloaded or not readable for now. Such a folder serves nothing itself. A folder that can't be listed may hold a copy of any page, so meanwhile no page is given: `list_pages` answers `ok` with none. An answer comes from one state of all the folders: they are read until two passes over all of them in a row are the same. Folders that never hold still answer `unavailable`, and meanwhile no binder can be allowed. A file that isn't downloaded is never fetched.
+
+When two folders hold one binder, the one chosen in setup is read, and connections can still be allowed. When none was chosen, or the chosen one is gone and several others hold the binder, none is read: setup and the consent page name the folders, and nothing can be allowed until one is left or the binder is removed in setup.
 
 **Filing isn't there yet:** `file_to_inbox` answers `not_filed`, and no binder file is written. The AI's instructions, setup and the consent page say so.
 
@@ -326,7 +328,7 @@ Claude's own callback and callbacks on this computer (Claude Code) are allowed; 
 - **Tokens.** An access token lasts an hour, a code five minutes and one use. PKCE (S256) and the `resource` are required. A refresh gives a new pair; repeating the last refresh gives the same pair, and using an older one ends the connection's tokens. Only hashes are stored.
 - **The journal.** Every change is a row in a hash chain, flushed before it counts. A start repairs only what was never confirmed (one torn last line) and keeps the damaged file; anything else that doesn't fit stops the start and changes nothing, not even that line.
 - **The one address it contacts** is a client's metadata address: HTTPS, public addresses only, all checked and then connected to in turn without asking the name again, no redirects, 64 KiB, 5 seconds.
-- **The access log** (`access-log.jsonl`) has the time, connection, tool, binder and outcome of each call, refused ones too, never what was sent, a page's text, a phrase or a token. The binder is the one that was read. A call that can't be logged gives nothing.
+- **The access log** (`access-log.jsonl`) has the time, connection, tool, binder and outcome of each tool call, refused ones too, never what was sent, a page's text, a phrase or a token. The binder is the one that was read. A call that can't be logged gives nothing.
 - **Project phrases** are worked out two at a time, connections taking turns; nothing is refused for coming often.
 - **A long answer** is cut to what Claude takes and names the boxes that are cut or missing, to be read with `read_box`. The rest of a single box that is too long can't be read here.
 
