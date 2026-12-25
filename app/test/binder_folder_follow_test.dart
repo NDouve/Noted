@@ -554,6 +554,29 @@ void main() {
       expect(entries(), isEmpty);
     });
 
+    test('an edit kept while the only other folder is a copy that was there before: it is not put into the copy', () async {
+      final t = await started();
+      twin('Copy', t.id);
+      final copy = File('${at('Old')}$sep${t.page}.canvas').copySync('${at('Copy')}$sep${t.page}.canvas');
+      final was = copy.readAsStringSync();
+      await t.nb.discoverBinders();
+      expect(t.nb.binderAlsoIn(at('Old')), hasLength(1));
+      await keep(t, t.page, 'Kept');
+      Directory(at('Old')).renameSync('${root.path}${sep}gone');
+      for (var i = 0; i < 2; i++) {
+        await t.nb.checkFolders();
+        await t.nb.discoverBinders(); // which no longer sees the folder it is a copy of
+        stillAway(t.nb, t.id, 'the other folder is a copy');
+      }
+      expect(keptFor(), ['Old']);
+      expect(copy.readAsStringSync(), was);
+      Directory('${root.path}${sep}gone').renameSync(at('Old'));
+      await t.nb.checkFolders();
+      expect(readPage(File('${at('Old')}$sep${t.page}.canvas').readAsStringSync()).meta.title, 'Kept');
+      expect(entries(), isEmpty);
+      expect(copy.readAsStringSync(), was);
+    });
+
     test('an edit kept for a page that is not in the folder it is in now: the binder waits', () async {
       final t = await started();
       final gone = await keep(t, t.sub, 'New page');

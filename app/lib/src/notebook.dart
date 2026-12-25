@@ -2955,6 +2955,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // (by the key of the listed folder) and where an unavailable one went.
   Map<String, List<String>> _alsoIn = const {};
   Map<String, List<String>> _movedTo = const {};
+  // Folders seen in this session with the id of a listed binder whose own folder was there too, by
+  // key, with that id: copies, not that folder under another name (see [_carryKept]).
+  final Map<String, String> _knownCopies = {};
   // Ids found in more than one folder in the last pass, with those folders.
   Map<String, ({String title, List<String> folders})> _duplicateIds = const {};
   // Binders recorded as removed by the first pass of an upgrade, shown this
@@ -24912,6 +24915,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (at != null) {
         final others = paths.where((p) => _key(p) != _key(at)).toList();
         if (others.isEmpty) return;
+        if (File('$at$sep$binderFileName').existsSync()) _knownCopies.addAll({for (final p in others) _key(p): id});
         ((_binders[at]?.available ?? false) ? alsoIn : movedTo)[_key(at)] = others;
         return;
       }

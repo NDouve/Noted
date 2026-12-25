@@ -629,6 +629,7 @@ extension NotebookFolders on Notebook {
     final fromKey = Notebook._key(from), toKey = Notebook._key(to);
     _leftFolders[fromKey] = id;
     _leftFolders.remove(toKey); // back in a folder it left
+    _knownCopies.remove(toKey);
     _renameSeq++;
     if (_disposed || !identical(_binders[from], section)) return false;
     bool isIn(String path) => Notebook._key(path).startsWith('$fromKey/');
@@ -1014,6 +1015,8 @@ extension NotebookFolders on Notebook {
   ) async {
     final rec = _recovery;
     if (rec == null || _namers > 0 || reservationKey(from) == reservationKey(to)) return null;
+    // A copy that was beside the folder while that was there: the folder may come back.
+    if (_knownCopies[Notebook._key(to)] == _binderIds[Notebook._key(from)]) return null;
     List<RecoveryEntry> of(String folder) => [
       for (final e in rec.indexEntries)
         if (FolderReservations.within(e.folder, folder)) e,
