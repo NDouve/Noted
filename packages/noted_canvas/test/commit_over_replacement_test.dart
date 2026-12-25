@@ -203,6 +203,78 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  group('editBox with data made from the box as it was before', () {
+    BoxRecord? edit(String before, String data) => c.editBox(_id, data, undo: _SetText(before));
+
+    testWidgets('a replacement of the same frame: both are kept, with one undo step', (t) async {
+      await open(t);
+      final theirs = _box('theirs', 'r2');
+      replace(theirs);
+      expect(edit('one', 'one typed'), isNotNull);
+      holdsBoth(c.page, 'one typed', theirs);
+      holdsBoth(saved.last, 'one typed', theirs);
+      edit('one typed', 'one typed more');
+      holdsBoth(c.page, 'one typed more', theirs);
+      c.undo();
+      expect(text(live()), 'one typed');
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('two replacements of the same frame: the edit is told from the last', (t) async {
+      await open(t);
+      replace(_box('two', 'r2'));
+      final theirs = _box('three', 'r3');
+      replace(theirs);
+      edit('one', 'one typed');
+      holdsBoth(c.page, 'one typed', theirs);
+    });
+
+    testWidgets('a seal of the same frame: the box stays as certified, with the edit recorded', (t) async {
+      for (final data in ['certified', 'one']) {
+        await open(t);
+        final box = _box(data, 'r2');
+        replace(box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward')));
+        final record = edit('one', 'one typed');
+        expect((record!.isCertifiedSeal, text(record)), (true, data));
+        expect(text(readNode(live().conflicts.single.node!, fallbackId: _id) as BoxRecord), 'one typed');
+        expect(saved.last.node(_id)!.toRaw(), live().toRaw());
+        expect(c.canUndo, isFalse);
+        await t.pumpAndSettle();
+        await t.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('a newer data version: it is recorded as it is', (t) async {
+      await open(t);
+      final theirs = _box('theirs', 'r2', version: 2);
+      replace(theirs);
+      edit('one', 'one typed');
+      holdsBoth(c.page, 'one typed', theirs);
+    });
+
+    testWidgets('an own commit since, or data made from the replacement: a plain edit', (t) async {
+      await open(t);
+      replace(_box('theirs', 'r2'));
+      edit('theirs', 'theirs typed');
+      expect((text(live()), live().isConflicted), ('theirs typed', false));
+      c.undo();
+      expect(text(live()), 'theirs');
+      replace(_box('one', 'r3'));
+      c.commit(_id, 'mine');
+      edit('theirs', 'theirs again');
+      expect((text(live()), live().isConflicted), ('theirs again', false));
+    });
+
+    testWidgets('a view taken away in the frame writes its text after it: both are kept', (t) async {
+      await open(t);
+      final theirs = _box('theirs', 'r2');
+      replace(theirs);
+      WidgetsBinding.instance.addPostFrameCallback((_) => edit('one', 'one typed'));
+      await t.pump();
+      holdsBoth(c.page, 'one typed', theirs);
+    });
+  });
+
   group('a box an outside change removed, in the frame that still shows it:', () {
     void deleted(String mine) {
       expect(text(live()), mine);

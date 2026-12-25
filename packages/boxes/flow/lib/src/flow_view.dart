@@ -81,7 +81,9 @@ const String flowArrangeFlowchartOnly = 'Open the Flowchart to arrange it';
 
 /// Commits [ops] to [box] as one undo step: through the page's controller
 /// with a [FlowEdit] when the box is on a page canvas, else through
-/// [BoxContext.commit]. Returns the new data, or the refusal.
+/// [BoxContext.commit]. Returns the new data, or the refusal. The new data is what
+/// the box holds: when it was changed elsewhere in this frame, both changes, and
+/// when it was sealed, the sealed content (what [ops] made is recorded in the box).
 FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) {
   final r = applyFlowOps(data, ops);
   if (r is! FlowOpsApplied) return r;
@@ -91,8 +93,10 @@ FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, Flow
   if (why != null) return FlowOpError(why);
   final c = context.findAncestorStateOfType<PageCanvasState>()?.controller;
   if (c != null) {
-    if (c.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse)) == null) {
-      return const FlowOpError('This box can\'t be changed now.');
+    final record = c.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse));
+    if (record == null) return const FlowOpError('This box can\'t be changed now.');
+    if (record.data != RawJson.encode(const FlowCodec().encode(r.data))) {
+      if (c.modules.codecs.resolve(record) case LiveBox(:final FlowData data)) return FlowOpsApplied(data, r.inverse);
     }
   } else {
     box.commit(r.data);

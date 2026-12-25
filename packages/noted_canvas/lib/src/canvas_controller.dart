@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:noted_core/noted_core.dart';
 
+import 'commit_over.dart';
 import 'editor_focus_hold.dart';
 import 'module_registry.dart';
 import 'page_ai_merge.dart' show MergeSource;
@@ -446,6 +447,7 @@ class CanvasController extends ChangeNotifier {
     if (codec == null || box.dataVersion > codec.dataVersion) return null;
     final next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
     _mayShrink.add(id);
+    _replacedOutside.remove(id);
     _page = _page.replaceNode(next);
     _tellChanged();
     return next;
@@ -481,6 +483,85 @@ class CanvasController extends ChangeNotifier {
     } else {
       binding.addPostFrameCallback(forget);
     }
+  }
+
+  // The versions of a box replaced other than by its module in this frame, oldest
+  // first, for an [editBox] made from one of them. The module's next build, in the
+  // frame, hands it the new one.
+  final Map<String, List<BoxRecord>> _replacedOutside = {};
+
+  void _noteReplaced(NotedPage before, NotedPage after) {
+    if (!hasListeners) return; // no canvas shows the page
+    final noted = <String, List<BoxRecord>>{};
+    for (final n in before.nodes) {
+      if (n is! BoxRecord || n.isSealed) continue;
+      final now = after.node(n.id);
+      if (identical(now, n) || now is! BoxRecord) continue;
+      if (!now.isSealed && now.typeId == n.typeId && now.dataVersion == n.dataVersion && now.data == n.data) continue;
+      noted[n.id] = (_replacedOutside[n.id] ??= [])..add(n);
+    }
+    if (noted.isEmpty) return;
+    void forget(Duration _) => scheduleMicrotask(() {
+      // Not while the callbacks after this frame run: a view it took away writes
+      // its open editor's text in one.
+      noted.forEach((id, was) {
+        if (identical(_replacedOutside[id], was)) _replacedOutside.remove(id);
+      });
+    });
+
+    final binding = SchedulerBinding.instance;
+    if (binding.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      binding.addPostFrameCallback((_) => binding.addPostFrameCallback(forget));
+    } else {
+      binding.addPostFrameCallback(forget);
+    }
+  }
+
+  // The version in [_replacedOutside] that [data] was made from, or null when it
+  // was made from [now], the box as it is: [undo] tells what [data] was before.
+  BoxRecord? _madeFrom(BoxRecord now, Object? data, BoxEdit? undo) {
+    final was = _replacedOutside[now.id];
+    if (was == null || undo == null) return null;
+    final Object? before;
+    try {
+      before = undo.apply(data).$1;
+    } on Object {
+      return null;
+    }
+    bool holds(BoxRecord r) {
+      if (_disallowed.contains(r.typeId)) return false;
+      final live = modules.codecs.resolve(r);
+      if (live is! LiveBox) return false;
+      try {
+        return jsonSame(live.codec.encode(before), live.codec.encode(live.data));
+      } on Object {
+        return false; // another module's data
+      }
+    }
+
+    if (!now.isSealed && holds(now)) return null;
+    return was.reversed.where(holds).firstOrNull;
+  }
+
+  // [editBox] with [data] made from [base], which box [id] no longer holds.
+  BoxRecord? _editOver(String id, BoxRecord base, Object? data, {Bounds? bounds, BoxEdit? undo}) {
+    final codec = modules.codecs.codecFor(base.typeId)!;
+    final now = _clock();
+    var mine = commitBox(base, codec, data, device: deviceName, at: _stampTime);
+    if (bounds != null) mine = mine.withBounds(bounds);
+    final page = _page;
+    commitOver(this, base, mine, codec, now: now);
+    // The caller's next edit may be made from this one.
+    _replacedOutside[id] = [mine];
+    final live = _page.node(id);
+    if (live is! BoxRecord) return null;
+    if (undo != null && !identical(_page, page) && !live.isSealed && live.typeId == mine.typeId) {
+      _history.record(PageChange.content(id, undo, boundsBefore: bounds == null ? null : base.bounds));
+      // Merged with the other change, the step expects what the box doesn't hold.
+      if (live.data != mine.data) _history.changedElsewhere(page.replaceNode(mine), _page);
+      _notify();
+    }
+    return live;
   }
 
   // Puts box [id], which an outside change removed, back with the edit [data]:
@@ -839,11 +920,17 @@ class CanvasController extends ChangeNotifier {
   /// or saved at a newer data version than its codec reads (nothing changes,
   /// no undo step).
   /// A box an outside change removed in this frame is put back, as in [commit].
+  /// One it replaced or sealed in this frame is merged with [data] when that was
+  /// made from the box as it was, which [undo] shows: the record returned then
+  /// holds other data than [data].
   BoxRecord? editBox(String id, Object? data, {Bounds? bounds, BoxEdit? undo}) {
     if (_readOnly) return null;
     final box = _page.node(id);
     if (box == null) return _commitRemoved(id, data, bounds: bounds, undo: undo);
-    if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
+    if (box is! BoxRecord || _disallowed.contains(box.typeId)) return null;
+    final base = _madeFrom(box, data, undo);
+    if (base != null) return _editOver(id, base, data, bounds: bounds, undo: undo);
+    if (box.isSealed) return null;
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null || box.dataVersion > codec.dataVersion) return null;
     var next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
@@ -905,6 +992,7 @@ class CanvasController extends ChangeNotifier {
     _history.record(PageChange.replaced(box));
     _mayShrink.add(record.id);
     final page = _page.replaceNode(record);
+    _noteReplaced(_page, page);
     final shown = _reflowed(page);
     _page = shown;
     if (!identical(shown, page)) _tellChanged();
@@ -931,6 +1019,7 @@ class CanvasController extends ChangeNotifier {
     final next = commitBox(box, live.codec, data, device: deviceName, at: _stampTime);
     final page = _page.replaceNode(next);
     _history.changedElsewhere(_page, page);
+    _noteReplaced(_page, page);
     _set(page);
     return next;
   }
@@ -1118,6 +1207,7 @@ class CanvasController extends ChangeNotifier {
     _history.changedElsewhere(_page, page);
     _noteTakenIn(_page, page);
     _noteRemoved(_page, page);
+    _noteReplaced(_page, page);
     final shown = _reflowed(page);
     // The reflow moved something the file doesn't have: it is saved too.
     save = save || !identical(shown, page);
