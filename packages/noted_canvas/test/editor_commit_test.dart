@@ -8,6 +8,13 @@ import 'package:noted_core/noted_core.dart';
 
 import 'context_menu_world.dart' show TModule, tbox, tpage;
 
+final class _SetText implements BoxEdit {
+  const _SetText(this.before);
+  final String before;
+  @override
+  (Object?, BoxEdit) apply(Object? data) => (before, _SetText(data! as String));
+}
+
 // The canvas-level "commit open editors" hook: a module registers a commit
 // while it holds a draft; the host calls it before it saves and closes a page.
 void main() {
@@ -92,7 +99,7 @@ void main() {
     String? textOf(String id) => (c.page.node(id) as BoxRecord?)?.data!.decode() as String?;
 
     /// The boxes `a` and `b`, and `o` of another type, each with a draft open.
-    void open({String? Function(String id)? boxId}) {
+    void open({String? Function(String id)? boxId, String Function(String id)? draft}) {
       saved = [];
       c = CanvasController(
         tpage([
@@ -107,7 +114,7 @@ void main() {
       );
       addTearDown(c.dispose);
       for (final id in ['a', 'b', 'o']) {
-        c.addEditorCommit(() => c.commit(id, 'draft $id'), boxId: boxId == null ? id : boxId(id));
+        c.addEditorCommit(() => c.commit(id, draft == null ? 'draft $id' : draft(id)), boxId: boxId == null ? id : boxId(id));
       }
     }
 
@@ -124,6 +131,63 @@ void main() {
       open();
       c.applyExternal(c.page.removeNode('a').removeNode('o'), save: false);
       expect((textOf('a'), textOf('o')), ('draft a', 'draft o'));
+    });
+
+    group('is made when an outside change shuts the box to its editor:', () {
+      BoxRecord box(String id) => c.page.node(id)! as BoxRecord;
+      String? textIn(RawJson? raw) => (readNode(raw!, fallbackId: 'a') as BoxRecord).data!.decode() as String?;
+
+      BoxRecord newer(String id) => BoxRecord.create(
+        id: id,
+        typeId: type,
+        dataVersion: 9,
+        bounds: const Bounds(0, 0, 100, 40),
+        data: RawJson.encode('from v9'),
+        snapshotText: '',
+        rev: 'r9',
+      );
+
+      test('sealed, it stays as certified with the draft recorded', () {
+        open();
+        final sealed = box('a').withSeal(BoxSeal(rev: box('a').rev, at: 5, by: 'steward'));
+        c.applyExternal(c.page.replaceNode(sealed), save: false);
+        expect((box('a').isCertifiedSeal, textOf('a')), (true, 'alpha'));
+        expect(textIn(box('a').conflicts.single.node), 'draft a');
+        expect((textOf('b'), textOf('o')), ('bravo', 'oscar'), reason: 'their editors go on');
+        expect(saved.last.node('a')!.toRaw(), box('a').toRaw(), reason: 'a save is asked for');
+      });
+
+      test('at a newer data version, which is recorded as it is', () {
+        open();
+        final v9 = newer('a');
+        c.applyExternal(c.page.replaceNode(v9), save: false);
+        expect(textOf('a'), 'draft a');
+        expect(box('a').conflicts.single.node, v9.toRaw());
+        expect(saved.last.node('a')!.toRaw(), box('a').toRaw());
+      });
+
+      test('while another box is deleted: both drafts are kept', () {
+        open();
+        final sealed = box('a').withSeal(BoxSeal(rev: box('a').rev, at: 5, by: 'steward'));
+        c.applyExternal(c.page.replaceNode(sealed).removeNode('b'), save: false);
+        expect((box('a').isCertifiedSeal, textIn(box('a').conflicts.single.node)), (true, 'draft a'));
+        expect((textOf('b'), box('b').conflicts.single.deleted), ('draft b', true));
+      });
+
+      test('it is no undo step, which could never be undone', () {
+        open();
+        c.addEditorCommit(() => c.editBox('b', 'typed', undo: _SetText('bravo')), boxId: 'b');
+        c.applyExternal(c.page.replaceNode(box('b').withSeal(BoxSeal(rev: box('b').rev, at: 5, by: 'steward'))), save: false);
+        expect((textIn(box('b').conflicts.single.node), c.canUndo), ('typed', false));
+      });
+
+      test('a draft that changed nothing records nothing', () {
+        open(draft: (id) => id == 'a' ? 'alpha' : 'draft $id');
+        final sealed = box('a').withSeal(BoxSeal(rev: box('a').rev, at: 5, by: 'steward'));
+        c.applyExternal(c.page.replaceNode(sealed), save: false);
+        expect((textOf('a'), box('a').hasRecordedConflicts, box('a').isCertifiedSeal), ('alpha', false, true));
+        expect(saved, isEmpty);
+      });
     });
 
     test('one that didn\'t say its box lets the box go, as before', () {

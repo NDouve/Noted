@@ -347,7 +347,9 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   void didUpdateWidget(FlowBoxView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.module, oldWidget.module)) _listenRecords();
-    if (!identical(widget.box.data, oldWidget.box.data) && !identical(widget.box.data, _data)) {
+    // Compared with [_data] alone: a draft committed and set aside again in one
+    // frame leaves the box with the data of the last build.
+    if (!identical(widget.box.data, _data)) {
       final was = _data;
       _data = widget.box.data;
       _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
