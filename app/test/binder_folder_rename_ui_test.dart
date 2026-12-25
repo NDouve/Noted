@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
@@ -213,31 +214,51 @@ void main() {
     await end(t);
   });
 
-  testWidgets('a title being typed while another device renames the folder stays in its field; the binder is found once the field is left', (t) async {
-    await start(t);
-    late String path, page;
-    await t.runAsync(() async {
-      path = (await nb.addBinder((Directory('${root.path}${sep}Shelf${sep}Mine')..createSync(recursive: true)).path)).path;
-      page = await nb.createPage(binderPath: path);
-      await nb.flush();
+  // How the page's title is given to it after its folder was renamed elsewhere.
+  for (final (how, name) in [('left', 'Typed title'), ('page left', 'Typed title'), ('renamed there', 'Theirs'), ('escape', 'First name')]) {
+    testWidgets('a title being typed while another device renames the folder stays in its field and is given to the page once the binder is found: $how', (t) async {
+      await start(t);
+      late String path, page;
+      await t.runAsync(() async {
+        path = (await nb.addBinder((Directory('${root.path}${sep}Shelf${sep}Mine')..createSync(recursive: true)).path)).path;
+        page = await nb.createPage(binderPath: path);
+        await nb.rename(page, 'First name');
+        await nb.flush();
+      });
+      await t.pumpWidget(MaterialApp(home: Home(notebook: nb)));
+      await t.pumpAndSettle();
+      final to = '${root.path}${sep}Shelf${sep}Theirs';
+      final title = find.byKey(const ValueKey('page-title-field'));
+      await t.showKeyboard(title);
+      await t.enterText(title, 'Typed title');
+      final shown = nb.current;
+      Directory(path).renameSync(to);
+      await during(t, nb.checkFolders, 'the folder check');
+      await t.pump(const Duration(milliseconds: 50));
+      expect(nb.current, same(shown));
+      expect(t.widget<TextField>(title).controller!.text, 'Typed title');
+      expect(nb.binders.single.missing, isTrue);
+      final file = File('$to$sep$page.canvas');
+      if (how == 'renamed there') {
+        final p = readPage(file.readAsStringSync());
+        file.writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Theirs'))));
+      }
+      switch (how) {
+        case 'escape':
+          await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        case 'page left':
+          await during(t, () => nb.open(nb.tree.roots.firstWhere((p) => nb.binderOfPage(p.id) == null).id), 'the other page');
+        default:
+          FocusManager.instance.primaryFocus!.unfocus();
+      }
+      await pumpUntil(t, () => nb.binders.single.path == to && nb.binders.single.available && (how == 'page left' || nb.currentId == page), 'the binder and its page');
+      await pumpUntil(t, () => nb.pageTitleOf(page) == name && nb.heldTitleOf(page) == null, 'the title');
+      await during(t, nb.flush, 'the save');
+      expect(readPage(file.readAsStringSync()).meta.title, name);
+      if (how != 'page left') expect(t.widget<TextField>(title).controller!.text, name);
+      await end(t);
     });
-    await t.pumpWidget(MaterialApp(home: Home(notebook: nb)));
-    await t.pumpAndSettle();
-    final to = '${root.path}${sep}Shelf${sep}Theirs';
-    final title = find.byKey(const ValueKey('page-title-field'));
-    await t.showKeyboard(title);
-    await t.enterText(title, 'Typed title');
-    final shown = nb.current;
-    Directory(path).renameSync(to);
-    await during(t, nb.checkFolders, 'the folder check');
-    await t.pump(const Duration(milliseconds: 50));
-    expect(nb.current, same(shown));
-    expect(t.widget<TextField>(title).controller!.text, 'Typed title');
-    expect(nb.binders.single.missing, isTrue);
-    FocusManager.instance.primaryFocus!.unfocus();
-    await pumpUntil(t, () => nb.binders.single.path == to && nb.binders.single.available && nb.currentId == page, 'the binder and its page');
-    await end(t);
-  });
+  }
 
   testWidgets('a Remove question that was open while the folder got its name removes that binder, not one that took the old name', (t) async {
     await start(t);

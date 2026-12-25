@@ -2910,6 +2910,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Set<String> _renameRuns = {};
   int _folderWork = 0; // see [holdingFolderNames]
   int _openAsked = 0; // goes up with each open(): only the last one that waited goes on
+  // Titles typed for pages whose folder is away, by page id (see [holdTitle]).
+  final Map<String, ({String title, String was})> _heldTitles = {};
   // The title field of the open page, and whether a missing binder waits for a draft (see [_waitForDraft]).
   String? _titleTypingPage;
   bool Function()? _titleTyping;
@@ -25538,6 +25540,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final job = _checking.then((_) => _asCheckJob(() async {
       await _chain.idle;
       if (!_disposed) await _checkFolders();
+      if (_heldTitles.isNotEmpty) _spawnOutside(() => unawaited(_giveHeldTitles()));
     })).catchError((Object e) {
       debugPrint('Checking the folders failed: $e');
     });

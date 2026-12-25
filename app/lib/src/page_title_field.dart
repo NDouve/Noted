@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'notebook.dart';
@@ -100,7 +101,8 @@ class _PageTitleFieldState extends State<PageTitleField> {
 
   Notebook get _nb => widget.notebook;
 
-  String get _title => _nb.current?.page.meta.title ?? '';
+  // A title kept while the page's folder is away is shown as its own.
+  String get _title => _nb.heldTitleOf(widget.pageId) ?? _nb.current?.page.meta.title ?? '';
 
   @override
   void initState() {
@@ -121,7 +123,7 @@ class _PageTitleFieldState extends State<PageTitleField> {
     // Leaving the page keeps what was typed, as the cover does.
     final typed = _text.text.trim();
     final (nb, id) = (_nb, widget.pageId);
-    if (typed.isNotEmpty && typed != _known && nb.readOnlyReason == null) {
+    if (typed.isNotEmpty && typed != _known && !nb.holdTitle(id, typed, _known) && nb.readOnlyReason == null) {
       Future.microtask(() => nb.rename(id, typed).catchError((Object _) {}));
     }
     _nb.removeListener(_sync);
@@ -191,12 +193,24 @@ class _PageTitleFieldState extends State<PageTitleField> {
       if (t.isEmpty) _text.text = _title;
       return;
     }
+    final (nb, id, was) = (_nb, widget.pageId, _known);
     try {
       _known = t;
-      await _nb.rename(widget.pageId, t);
+      await nb.rename(id, t);
     } on NotebookException {
+      if (nb.holdTitle(id, t, was)) {
+        nb.pageDraftChanged(); // it isn't only in the field any more
+        return;
+      }
       if (mounted) _text.text = _known = _title;
     }
+  }
+
+  // Esc: the page keeps the title it has.
+  void _drop() {
+    _nb.dropHeldTitle(widget.pageId);
+    _text.text = _known = _title;
+    _focus.unfocus();
   }
 
   @override
@@ -205,18 +219,21 @@ class _PageTitleFieldState extends State<PageTitleField> {
     _text
       ..background = scheme.tertiaryContainer
       ..foreground = scheme.onTertiaryContainer;
-    return TextField(
-      key: const ValueKey('page-title-field'),
-      controller: _text,
-      focusNode: _focus,
-      readOnly: _nb.readOnlyReason != null,
-      style: Theme.of(context).textTheme.headlineSmall,
-      maxLines: 1,
-      decoration: const InputDecoration.collapsed(hintText: 'Untitled page'),
-      onSubmitted: (_) {
-        _commit();
-        _focus.unfocus();
-      },
+    return CallbackShortcuts(
+      bindings: {const SingleActivator(LogicalKeyboardKey.escape): _drop},
+      child: TextField(
+        key: const ValueKey('page-title-field'),
+        controller: _text,
+        focusNode: _focus,
+        readOnly: _nb.readOnlyReason != null,
+        style: Theme.of(context).textTheme.headlineSmall,
+        maxLines: 1,
+        decoration: const InputDecoration.collapsed(hintText: 'Untitled page'),
+        onSubmitted: (_) {
+          _commit();
+          _focus.unfocus();
+        },
+      ),
     );
   }
 }

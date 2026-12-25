@@ -710,6 +710,7 @@ extension NotebookFolders on Notebook {
     } on Object catch (e) {
       debugPrint('Looking for renamed binder folders failed: $e');
     }
+    if (_heldTitles.isNotEmpty) _spawnOutside(() => unawaited(_giveHeldTitles()));
   }
 
   // Whether something only this session knows is tied to the folder [path]: a
@@ -767,6 +768,48 @@ extension NotebookFolders on Notebook {
     if (_titleTyping != typing) return;
     _titleTypingPage = null;
     _titleTyping = null;
+  }
+
+  /// Keeps [title], typed for the page [page] while it was called [was], when it can't be
+  /// given to it because its folder is away: [_giveHeldTitles] does once it is back. False
+  /// when the folder isn't away, and nothing is kept.
+  bool holdTitle(String page, String title, String was) {
+    final loc = _loc[page] ?? (currentId == page ? _orphanLoc : null);
+    final away = loc == _standalone ? _defaultGone : (_binders[loc]?.missing ?? _folders[loc]?.missing ?? false);
+    if (away) _heldTitles[page] = (title: title, was: _heldTitles[page]?.was ?? was);
+    return away;
+  }
+
+  /// The title kept for [page] (see [holdTitle]), or null.
+  String? heldTitleOf(String page) => _heldTitles[page]?.title;
+
+  /// Forgets the title kept for [page].
+  void dropHeldTitle(String page) => _heldTitles.remove(page);
+
+  // Gives the titles kept by [holdTitle] to their pages that can be written again. A page
+  // that was renamed meanwhile keeps its newer title, and that is said.
+  Future<void> _giveHeldTitles() async {
+    for (final MapEntry(key: page, value: held) in _heldTitles.entries.toList()) {
+      final loc = _loc[page];
+      final open = currentId == page ? _current : null;
+      if (_disposed || loc == null || _isLocked(loc) || (open?.readOnly ?? false)) continue;
+      if (_heldTitles[page] != held) continue;
+      _heldTitles.remove(page);
+      final now = open?.page.meta.title ?? _metas[page]?.title;
+      if (now != held.was) {
+        if (now != held.title && !_notices.isClosed) {
+          _notices.add('The title "${held.title}" wasn\'t used: the page was renamed to "$now" meanwhile.');
+        }
+        notifyListeners();
+        continue;
+      }
+      try {
+        await rename(page, held.title);
+      } on Object catch (e) {
+        debugPrint('Giving page $page the title typed for it failed: $e');
+        if (!_disposed) _heldTitles.putIfAbsent(page, () => held);
+      }
+    }
   }
 
   // The open page, when it is one of the folder [path], also while that is away.
