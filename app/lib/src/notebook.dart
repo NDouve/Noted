@@ -937,6 +937,9 @@ class BinderSection {
   // Why a [BinderHold.damaged] hold was set: the file's problem.
   String? _holdReason;
 
+  // When a folder tick looks for this missing binder's folder again; null: at the next one.
+  _FindWait? _findWait;
+
   // A hold was cleared and what it kept is still to land (L).
   bool _landDue = false;
 
@@ -2914,6 +2917,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<String, ({String id, String path, String title, String? why})> _keptHolds = {};
   // Titles typed for pages whose folder is away, by binder (see [binderKeyOf]) and page id (see [holdTitle]).
   final Map<(String, String), ({String title, String was})> _heldTitles = {};
+
+  // The giving of them, one run after another.
+  Future<void> _givingTitles = Future<void>.value();
+
+  // The binder folders the OS can't rename, by key: not tried again by themselves.
+  final Set<String> _cantRenameAt = {};
+
   // The title field of the open page, and whether a missing binder waits for a draft (see [_waitForDraft]).
   String? _titleTypingPage;
   bool Function()? _titleTyping;
@@ -10402,7 +10412,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _known.remove(e.key);
       }
     }
+    final heldKey = binderKeyOf(path);
     _folders.remove(path);
+    _heldTitles.removeWhere((k, _) => k.$1 == heldKey);
     _dropLastDeletedIn(path);
     _rebuildTree();
     _syncWatchers();
@@ -25499,7 +25511,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       unawaited(cloud.retryBusy());
       unawaited(cloud.scanForVersions());
     }
-    await checkFolders();
+    await checkFolders(tick: true);
     unawaited(_inboxTick());
   }
 
@@ -25547,11 +25559,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// read-only. When the folder comes back it is read again, its watcher is
   /// restarted and the open page is merged with its file. The folder itself is
   /// never created or deleted here.
-  Future<void> checkFolders({bool nested = false}) {
+  ///
+  /// On a [tick] of the timer a missing binder's folder is looked for elsewhere only when
+  /// something may have changed.
+  Future<void> checkFolders({bool nested = false, bool tick = false}) {
     _assertNotInCheckJob('a folder check', nested);
     final job = _checking.then((_) => _asCheckJob(() async {
       await _chain.idle;
-      if (!_disposed) await _checkFolders();
+      if (!_disposed) await _checkFolders(tick);
       if (_heldTitles.isNotEmpty) _spawnOutside(() => unawaited(_giveHeldTitles()));
     })).catchError((Object e) {
       debugPrint('Checking the folders failed: $e');
@@ -25610,8 +25625,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Duration aliasFolderFallback = const Duration(minutes: 5);
   DateTime? _aliasFolderFallbackAt;
 
-  Future<void> _checkFolders() => _inFlight('checkFolders', () async {
-    await _checkFoldersInner();
+  Future<void> _checkFolders(bool tick) => _inFlight('checkFolders', () async {
+    await _checkFoldersInner(tick);
     _askRenames();
     final now = DateTime.now();
     final last = _aliasFolderFallbackAt;
@@ -25621,7 +25636,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   });
 
-  Future<void> _checkFoldersInner() async {
+  Future<void> _checkFoldersInner(bool tick) async {
     if (_drainRuns.isNotEmpty) await Future.wait([for (final r in _drainRuns) r.then<void>((_) {}, onError: (Object _) {})]);
     await _drainAfterDelete(inQueue: true); // what a ended hold kept away (B10)
     if (_disposed) return;
@@ -25670,7 +25685,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           await _binderBack(b.path);
           _wantRename(_binderIds[_key(b.path)]);
         } else {
-          await _findRenamed(b);
+          await _findRenamed(b, tick: tick);
         }
       } else if (!exists) {
         await _binderGone(b);
@@ -27441,6 +27456,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Cancel the cover stays open and its later typing is recorded as usual.
     _takeCoverTyping();
     _takeTitleTyping();
+    // The titles kept for pages that can be written by now are given first, and saved below.
+    if (_heldTitles.isNotEmpty) {
+      await checkFolders().then((_) => _giveHeldTitles()).timeout(bound, onTimeout: () {});
+    }
     try {
       await _leaveOpenPage();
     } on LeaveCancelled {

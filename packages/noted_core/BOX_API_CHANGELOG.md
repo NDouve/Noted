@@ -34,6 +34,14 @@ Host-only (not the Box API), lane binder-files, task 1 split (ii), all additive,
 - `RawFileInfo.reparse` and the 32-bit Android stat layouts (ARM, x86), not exported.
 No module-facing change, no version bump.
 
+Host-only (not the Box API), lane binder-files, inbox tidy, all additive, in noted_core (`inbox_tidy.dart`; pure, reads and writes nothing):
+- `InboxCopyKind` (`explicit`, `likely`, `other`) and `inboxCopyKindOf(name)`: how surely a file name says that the file is a conflict copy of `Inbox.md`; null for a name that isn't one.
+- `InboxCopyVerdict` and `judgeInboxCopy(kind:, copy:, main:, state:, mixedFolder:)`: what a copy is to this inbox.
+- `inboxHandledAge` (30 days), `inboxHandledTime(stored)` and `inboxDue(destroyed:, state:, now:, filedBoxAt:)`: the entries handled long enough ago to leave `Inbox.md`.
+- `inboxHolds(now:, destroyed:, due:)`: whether every entry of a text that is let go is accounted for. `inboxMissingCount(main:, copy:, withheld:)`: how many entries a copy would add.
+- `InboxTidyPlan` and `planInboxTidy(main:, copies:, due:, withheld:, adopted:)`: the one new text, or null when it can't be made.
+No module-facing change, no version bump.
+
 ## 0.24 — 2026-12-16
 - `CanvasController.recordContentStep(String id, BoxEdit undo)` in noted_canvas (lane text-file-fixes, task 4): records a content undo step for box `id` whose change is already in the page. The page isn't changed and `onChanged` isn't called; it works on a read-only controller. Returns false (nothing recorded) for a box that is gone or not a record. The code editor uses it for a session that was open when the page turned read-only.
 - `CanvasController.hasOpenEditorCommits`: true while any editor commit (`addEditorCommit`) is registered. Listeners are told when it turns true (`addEditorCommit` notifies only when the list goes from none to one); `removeEditorCommit` never notifies synchronously, and when it empties the list one notification is scheduled after the frame (skipped if the controller is disposed).

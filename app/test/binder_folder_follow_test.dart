@@ -126,6 +126,95 @@ void main() {
     await realIoUntil(() => last(byId(t.nb, t.id).path) == 'New' && byId(t.nb, t.id).available, 'the look after the naming');
   });
 
+  group('a binder that stays missing', () {
+    late Notebook nb;
+    late String id;
+    late DateTime clock;
+    var looks = 0;
+
+    // Its folder is away, and the first look for it has been.
+    setUp(() async {
+      final t = await started();
+      (nb, id) = (t.nb, t.id);
+      clock = DateTime(2030);
+      nb.now = () => clock;
+      Directory(at('Old')).renameSync('${root.path}${sep}gone');
+      looks = 0;
+      nb.folderSeams.list = (d) {
+        looks++;
+        return d.list(followLinks: false);
+      };
+      await nb.folderTickForTest();
+      expect((looks, byId(nb, id).missing), (1, true));
+    });
+
+    // Ticks of 3 s for [seconds].
+    Future<int> ticks(int seconds) async {
+      final before = looks;
+      for (var i = 0; i < seconds; i += 3) {
+        clock = clock.add(const Duration(seconds: 3));
+        await nb.folderTickForTest();
+      }
+      return looks - before;
+    }
+
+    test('is looked for ever less often, up to once a minute', () async {
+      expect(await ticks(66), 3, reason: 'after 6, 12 and 24 s; the next is after 48');
+      expect(await ticks(600), inInclusiveRange(9, 10));
+    });
+
+    test('is looked for at once when its shelf changed, on a check by hand and on resume', () async {
+      await ticks(60);
+      expect(await ticks(3), 0);
+      Directory('${root.path}${sep}gone').renameSync(at('New'));
+      expect(await ticks(3), 1);
+      expect((last(byId(nb, id).path), byId(nb, id).missing), ('New', false));
+
+      renameOnDisk('New', 'gone');
+      Directory(at('gone')).renameSync('${root.path}${sep}gone');
+      await ticks(60);
+      final before = looks;
+      await nb.checkFolders();
+      expect(looks, before + 1);
+      nb.lookForMissingBinders();
+      await realIoUntil(() => looks == before + 2, 'the look on resume');
+    });
+
+    test('is looked for at the next tick when the binder file that could not be read can be', () async {
+      var busy = true;
+      nb.binderHook = (point, path) async {
+        if (busy && point == 'candidate-read' && path.contains('New')) throw const FileSystemException('in use');
+      };
+      Directory('${root.path}${sep}gone').renameSync(at('New'));
+      expect(await ticks(3), 1);
+      expect(await ticks(9), 1, reason: 'then not for 12 s');
+      expect(byId(nb, id).missing, isTrue);
+      busy = false;
+      expect(await ticks(3), 1);
+      expect(last(byId(nb, id).path), 'New');
+    });
+
+    test('is looked for at the next tick when the edit kept for it is gone', () async {
+      final rec = nb.recoveryStoreForTest!;
+      Future<void> keep(String folder) => rec.write(
+        folder: folder,
+        page: NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Kept', order: 0)),
+        baseText: null,
+        time: DateTime.now(),
+      );
+      await keep(at('New'));
+      Directory('${root.path}${sep}gone').renameSync(at('New'));
+      expect(await ticks(3), 1);
+      expect(await ticks(9), 1, reason: 'then not for 12 s');
+      expect(byId(nb, id).missing, isTrue);
+      for (final e in (await rec.list()).entries) {
+        await rec.transaction((tx) => tx.delete(e));
+      }
+      expect(await ticks(3), 1);
+      expect(last(byId(nb, id).path), 'New');
+    });
+  });
+
   // A title typed while the page's folder is away belongs to that page of that binder.
   group('a title kept for a page whose folder is away', () {
     Future<({Notebook nb, String page, String sub, String id})> kept() async {
@@ -206,6 +295,81 @@ void main() {
         expect(titleIn(at('Old'), t.page), 'Typed');
       });
     }
+
+    test('it goes with the folder of pages that is removed', () async {
+      final t = await started();
+      final path = await t.nb.addStandaloneFolder((Directory(at('Loose'))..createSync()).path);
+      final page = await t.nb.createPage(folderPath: path);
+      await t.nb.flush();
+      await t.nb.open(page); // stays on screen while its folder is away
+      Directory(path).renameSync('${root.path}${sep}loose');
+      await t.nb.checkFolders();
+      expect(t.nb.holdTitle(page, 'Typed', t.nb.pageTitleOf(page) ?? ''), isTrue);
+      await t.nb.removeStandaloneFolder(path);
+      final asked = <String>[];
+      t.nb.questioner = (q, title) async {
+        asked.add(title);
+        return true;
+      };
+      await t.nb.prepareToExit();
+      expect(asked, isEmpty);
+    });
+
+    for (final renamed in [false, true]) {
+      test('closing Noted gives it first when the folder is back${renamed ? ', and asks when the page was renamed meanwhile' : ''}', () async {
+        final t = await kept();
+        if (renamed) {
+          final f = File('${root.path}${sep}gone$sep${t.page}.canvas');
+          final p = readPage(f.readAsStringSync());
+          f.writeAsStringSync(writePage(p.withMeta(p.meta.withTitle('Theirs'))));
+        }
+        Directory('${root.path}${sep}gone').renameSync(at('Old'));
+        final asked = <String>[];
+        t.nb.questioner = (q, title) async {
+          asked.add(title);
+          return true;
+        };
+        expect(await t.nb.prepareToExit(), isTrue);
+        expect(asked, renamed ? ['Typed'] : isEmpty);
+        expect(titleIn(at('Old'), t.page), renamed ? 'Theirs' : 'Typed');
+      });
+    }
+
+    test('while its write hangs it stays held: closing Noted asks, a newer one typed meanwhile is given after it, and neither twice', () async {
+      final t = await kept();
+      final go = Completer<void>();
+      var writes = 0;
+      registerCoordinator(
+        root.path,
+        _Stalled((w) => w.intents.any((i) => i.path.contains(t.page)), () {
+          writes++;
+          return go.future;
+        }),
+      );
+      Directory('${root.path}${sep}gone').renameSync(at('Old'));
+      final asked = <String>[];
+      t.nb.questioner = (q, title) async {
+        asked.add(title);
+        return false;
+      };
+      expect(await t.nb.prepareToExit(limit: const Duration(milliseconds: 300)), isFalse);
+      expect(writes, 1);
+      expect(asked, ['Typed']);
+      expect(t.nb.heldTitleOf(t.page), 'Typed');
+      expect(t.nb.holdTitle(t.page, 'Newer', 'Typed', awayIn: t.id), isTrue);
+      final said = <String>[];
+      final sub = t.nb.attachmentNotices.listen(said.add);
+      go.complete();
+      await realIoUntil(() => t.nb.heldTitleOf(t.page) == null, 'both titles to be given');
+      await t.nb.flush();
+      expect(titleIn(at('Old'), t.page), 'Newer');
+      expect(said, isEmpty);
+      final before = writes;
+      await t.nb.checkFolders();
+      await t.nb.flush();
+      expect(writes, before);
+      await sub.cancel();
+    });
 
     test('closing Noted asks before it is lost', () async {
       final t = await kept();
@@ -698,6 +862,20 @@ class _Refuser implements StorageCoordinator {
   @override
   Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) {
     if (refuse(write)) throw StorageBusy(StorageBusyReason.coordination, const []);
+    return body();
+  }
+}
+
+// Holds each write that [when] picks until what [wait] gives completes.
+class _Stalled implements StorageCoordinator {
+  _Stalled(this.when, this.wait);
+
+  final bool Function(CoordinatedWrite write) when;
+  final Future<void> Function() wait;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    if (when(write)) await wait();
     return body();
   }
 }
