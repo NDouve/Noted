@@ -73,15 +73,22 @@ ModelHit? pickPoint(ModelMesh mesh, ModelCamera camera, double x, double y, {Set
 const int _together = 64;
 const int _mostCorners = 512;
 
-/// What is this close to a corner, in logical pixels, covers it: a corner just
-/// behind an edge isn't seen beside it by rounding.
-const double _beside = 0.01;
+/// How many sides of one corner are looked at, and of all of them.
+const int _sidesOfCorner = 256;
+const int _mostSides = 4096;
 
-typedef _Candidate = ({int index, double away, double x, double y, double depth});
+/// How far from a corner its sides are looked at, in logical pixels.
+const double _beside = 0.05;
 
-/// The nearest of [corners] within [radius] logical pixels of [x], [y] that no
-/// visible triangle covers, with its stored coordinates; null when there is
-/// none.
+typedef _Candidate = ({int index, double away});
+
+/// A place on a side of the corner [corner] of a batch, close to it.
+typedef _Side = ({int corner, double x, double y, double depth});
+
+/// The nearest of [corners] within [radius] logical pixels of [x], [y] that is
+/// seen, with its stored coordinates; null when there is none. A corner is seen
+/// when one of its own sides is, right beside it. So one that is just behind the
+/// outline of something else isn't taken or left by rounding.
 ModelHit? snapToCorner(
   ModelMesh mesh,
   SnapCorners corners,
@@ -98,8 +105,7 @@ ModelHit? snapToCorner(
   for (var i = 0; i < corners.length; i++) {
     if (!partIsShown[corners.parts[i]]) continue;
     view.projectVertex(corners.vertices[i], 0);
-    final cx = view.out[0], cy = view.out[1];
-    final away = cx * cx + cy * cy;
+    final away = view.out[0] * view.out[0] + view.out[1] * view.out[1];
     if (away > radius * radius) continue;
     if (near.length == _mostCorners) {
       if (away >= near.last.away) continue;
@@ -109,74 +115,117 @@ ModelHit? snapToCorner(
     while (place > 0 && near[place - 1].away > away) {
       place--;
     }
-    near.insert(place, (index: i, away: away, x: cx, y: cy, depth: view.out[2]));
+    near.insert(place, (index: i, away: away));
   }
   if (near.isEmpty) return null;
-  // More than the rounding of what touches a corner.
+  // More than the rounding between surfaces that touch.
   final behind = 1e-6 * boundsOf(mesh, shown: shown)!.diagonal * camera.scale;
-  for (var from = 0; from < near.length; from += _together) {
+  var sidesLeft = _mostSides;
+  for (var from = 0; from < near.length && sidesLeft > 0; from += _together) {
     final batch = near.sublist(from, math.min(from + _together, near.length));
-    final covered = _covered(mesh, view, batch, behind, partIsShown);
-    final free = covered.indexOf(false);
-    if (free < 0) continue;
-    final corner = batch[free].index, vertex = corners.vertices[corner];
-    return ModelHit(point: pointOfVertex(mesh, vertex), part: corners.parts[corner], vertex: vertex);
+    final vertices = [for (final corner in batch) corners.vertices[corner.index]];
+    final sides = _sidesOf(mesh, view, vertices, partIsShown, sidesLeft);
+    sidesLeft -= sides.length;
+    final first = _firstSeen(mesh, view, sides, behind, partIsShown);
+    if (first == null) continue;
+    return ModelHit(
+      point: pointOfVertex(mesh, vertices[first]),
+      part: corners.parts[batch[first].index],
+      vertex: vertices[first],
+    );
   }
   return null;
 }
 
-/// Which corners have a triangle more than [behind] in front of them.
-List<bool> _covered(ModelMesh mesh, _Projection view, List<_Candidate> corners, double behind, List<bool> partIsShown) {
-  final covered = List.filled(corners.length, false), out = view.out;
-  final xs = corners.map((corner) => corner.x), ys = corners.map((corner) => corner.y);
-  final left = xs.reduce(math.min) - _beside, right = xs.reduce(math.max) + _beside;
-  final low = ys.reduce(math.min) - _beside, high = ys.reduce(math.max) + _beside;
-  final farthest = corners.map((corner) => corner.depth).reduce(math.min) + behind;
+/// The sides at [vertices] that aren't looked at from their edge, each by a
+/// place on it, from left to right.
+List<_Side> _sidesOf(ModelMesh mesh, _Projection view, List<int> vertices, List<bool> partIsShown, int most) {
+  final cornerOf = {for (final (i, vertex) in vertices.indexed) vertex: i};
+  final counts = List.filled(vertices.length, 0);
+  final lowest = vertices.reduce(math.min), highest = vertices.reduce(math.max);
+  final sides = <_Side>[], out = view.out;
+  for (final (i, part) in mesh.parts.indexed) {
+    if (!partIsShown[i]) continue;
+    final end = 3 * (part.firstTriangle + part.triangles);
+    for (var at = 3 * part.firstTriangle; at < end; at++) {
+      final vertex = mesh.corners[at];
+      if (vertex < lowest || vertex > highest) continue;
+      final corner = cornerOf[vertex];
+      if (corner == null || counts[corner] == _sidesOfCorner || sides.length == most) continue;
+      view.project(at ~/ 3);
+      if (_isOnEdge(out)) continue;
+      counts[corner]++;
+      final own = 3 * (at % 3);
+      final dx = (out[0] + out[3] + out[6]) / 3 - out[own];
+      final dy = (out[1] + out[4] + out[7]) / 3 - out[own + 1];
+      final dDepth = (out[2] + out[5] + out[8]) / 3 - out[own + 2];
+      final by = math.min(1.0, _beside / math.sqrt(dx * dx + dy * dy));
+      sides.add((corner: corner, x: out[own] + by * dx, y: out[own + 1] + by * dy, depth: out[own + 2] + by * dDepth));
+    }
+  }
+  return sides..sort((a, b) => a.x.compareTo(b.x));
+}
+
+/// Whether the triangle [t] is looked at from its edge, but for rounding.
+bool _isOnEdge(Float64List t) {
+  final ux = t[3] - t[0], uy = t[4] - t[1], uz = t[5] - t[2];
+  final vx = t[6] - t[0], vy = t[7] - t[1], vz = t[8] - t[2];
+  final x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+  return z.abs() <= 1e-9 * math.sqrt(x * x + y * y + z * z);
+}
+
+/// The first corner with one of its [sides] seen: no triangle is more than
+/// [behind] in front of it. Null when all are covered.
+int? _firstSeen(ModelMesh mesh, _Projection view, List<_Side> sides, double behind, List<bool> partIsShown) {
+  if (sides.isEmpty) return null;
+  final covered = List.filled(sides.length, false), out = view.out;
+  final low = sides.map((side) => side.y).reduce(math.min), high = sides.map((side) => side.y).reduce(math.max);
+  final farthest = sides.map((side) => side.depth).reduce(math.min) + behind;
   for (final (i, part) in mesh.parts.indexed) {
     if (!partIsShown[i]) continue;
     final end = part.firstTriangle + part.triangles;
     for (var triangle = part.firstTriangle; triangle < end; triangle++) {
       view.project(triangle);
       if (out[2] <= farthest && out[5] <= farthest && out[8] <= farthest) continue;
-      if (out[0] < left && out[3] < left && out[6] < left) continue;
-      if (out[0] > right && out[3] > right && out[6] > right) continue;
       if (out[1] < low && out[4] < low && out[7] < low) continue;
       if (out[1] > high && out[4] > high && out[7] > high) continue;
-      for (var j = 0; j < corners.length; j++) {
+      final left = math.min(out[0], math.min(out[3], out[6])), right = math.max(out[0], math.max(out[3], out[6]));
+      if (right < sides.first.x || left > sides.last.x) continue;
+      for (var j = _firstFrom(sides, left); j < sides.length && sides[j].x <= right; j++) {
         if (covered[j]) continue;
-        final corner = corners[j];
-        covered[j] = _depthAt(out, corner.x, corner.y) > corner.depth + behind;
+        final side = sides[j];
+        covered[j] = _depthAt(out, side.x, side.y) > side.depth + behind;
       }
     }
   }
-  return covered;
+  int? first;
+  for (var j = 0; j < sides.length; j++) {
+    if (!covered[j] && (first == null || sides[j].corner < first)) first = sides[j].corner;
+  }
+  return first;
 }
 
-/// The depth of the triangle [t] at [x], [y], or of its nearest place when that
-/// is at most [_beside] away; minus infinity when it isn't there.
+/// The index of the first of [sides] that isn't left of [x].
+int _firstFrom(List<_Side> sides, double x) {
+  var from = 0, to = sides.length;
+  while (from < to) {
+    final middle = (from + to) >> 1;
+    if (sides[middle].x < x) {
+      from = middle + 1;
+    } else {
+      to = middle;
+    }
+  }
+  return from;
+}
+
+/// The depth of the triangle [t] at [x], [y]; minus infinity beside it.
 double _depthAt(Float64List t, double x, double y) {
   final ax = t[0] - x, ay = t[1] - y, bx = t[3] - x, by = t[4] - y, cx = t[6] - x, cy = t[7] - y;
   final a = bx * cy - by * cx, b = cx * ay - cy * ax, c = ax * by - ay * bx;
   final sum = a + b + c;
-  if (sum != 0 && ((a >= 0 && b >= 0 && c >= 0) || (a <= 0 && b <= 0 && c <= 0))) {
-    return t[2] + (t[5] - t[2]) * (b / sum) + (t[8] - t[2]) * (c / sum);
-  }
-  return math.max(
-    _depthOnSide(ax, ay, t[2], bx, by, t[5]),
-    math.max(_depthOnSide(bx, by, t[5], cx, cy, t[8]), _depthOnSide(cx, cy, t[8], ax, ay, t[2])),
-  );
-}
-
-/// The depth of the line from a to b where it is nearest to 0, 0, when that is
-/// at most [_beside] away.
-double _depthOnSide(double ax, double ay, double aDepth, double bx, double by, double bDepth) {
-  final dx = bx - ax, dy = by - ay;
-  final length = dx * dx + dy * dy;
-  // Looked at along the line: its nearer end is what is seen.
-  if (length == 0) return ax * ax + ay * ay <= _beside * _beside ? math.max(aDepth, bDepth) : double.negativeInfinity;
-  final along = (-(ax * dx + ay * dy) / length).clamp(0.0, 1.0);
-  final x = ax + along * dx, y = ay + along * dy;
-  return x * x + y * y <= _beside * _beside ? aDepth + along * (bDepth - aDepth) : double.negativeInfinity;
+  if (sum == 0 || !((a >= 0 && b >= 0 && c >= 0) || (a <= 0 && b <= 0 && c <= 0))) return double.negativeInfinity;
+  return t[2] + (t[5] - t[2]) * (b / sum) + (t[8] - t[2]) * (c / sum);
 }
 
 /// Puts vertices on the view of a camera: right and up from one place on it,

@@ -1,0 +1,210 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_model/model_model.dart';
+
+import 'model_files.dart';
+
+ModelMesh _meshOf(List<Solid> solids) =>
+    readStl(bytesOf(textStl([for (final solid in solids) ('', solid)])), ModelLimits.desktop);
+
+/// A view of [mesh], 200 x 200 pixels, one pixel to a unit, around [center].
+ModelCamera _camera(ModelTurn turn, [ModelPoint center = (x: 0, y: 0, z: 0)]) =>
+    ModelCamera(turn: turn, center: center, span: 200, width: 200, height: 200);
+
+ModelHit? _snap(ModelMesh mesh, ModelCamera camera, double x, double y, {double radius = 12, Set<String>? shown}) =>
+    snapToCorner(mesh, snapCornersOf(mesh, sharpEdgesOf(mesh)), camera, x, y, radius: radius, shown: shown);
+
+/// All triangles the other way round.
+Solid _turned(Solid solid) => [
+  for (var i = 0; i < solid.length; i += 9) ...[
+    ...solid.sublist(i, i + 3),
+    ...solid.sublist(i + 6, i + 9),
+    ...solid.sublist(i + 3, i + 6),
+  ],
+];
+
+void main() {
+  group('a point', () {
+    test('is on the nearest side from each view, whichever way its triangles face', () {
+      for (final solid in [box(20, 30, 40), _turned(box(20, 30, 40))]) {
+        final mesh = _meshOf([solid]);
+        for (final (turn, point) in [
+          (ModelTurn.front, (x: 5.0, y: 0.0, z: 7.0)),
+          (ModelTurn.back, (x: 5.0, y: 30.0, z: 7.0)),
+          (ModelTurn.left, (x: 0.0, y: 5.0, z: 7.0)),
+          (ModelTurn.right, (x: 20.0, y: 5.0, z: 7.0)),
+          (ModelTurn.bottom, (x: 5.0, y: 7.0, z: 0.0)),
+          (ModelTurn.top, (x: 5.0, y: 7.0, z: 40.0)),
+        ]) {
+          final camera = _camera(turn, (x: 1, y: 2, z: 3));
+          final place = camera.toScreen(point);
+          final hit = pickPoint(mesh, camera, place.x, place.y)!;
+          expect(hit.point.x, closeTo(point.x, 1e-12));
+          expect(hit.point.y, closeTo(point.y, 1e-12));
+          expect(hit.point.z, closeTo(point.z, 1e-12));
+          expect((hit.part, hit.vertex), (0, null));
+          final corners = [for (var i = 0; i < 3; i++) pointOfVertex(mesh, mesh.corners[3 * hit.triangle! + i])];
+          // The triangle is of that side.
+          final viewer = turn.toViewer;
+          double along(ModelPoint p) => p.x * viewer.x + p.y * viewer.y + p.z * viewer.z;
+          expect(corners.every((corner) => (along(corner) - along(point)).abs() < 1e-9), isTrue);
+        }
+      }
+    });
+
+    test('is nothing beside the model', () {
+      final mesh = _meshOf([box(20, 20, 20)]);
+      expect(pickPoint(mesh, _camera(ModelTurn.front), 99, 90), isNull);
+      expect(pickPoint(mesh, _camera(ModelTurn.front), 101, 90), isNotNull);
+    });
+
+    test('is of a shown part', () {
+      final mesh = _meshOf([box(20, 5, 20), box(20, 5, 20, 0, 10)]);
+      final camera = _camera(ModelTurn.front);
+      expect(pickPoint(mesh, camera, 105, 95)!.part, 0);
+      final behind = pickPoint(mesh, camera, 105, 95, shown: {'1'})!;
+      expect((behind.part, behind.point.y), (1, 10));
+      expect(pickPoint(mesh, camera, 105, 95, shown: {}), isNull);
+    });
+
+    test('never falls between two triangles', () {
+      // Turned so that no number is round; places on the edges between them.
+      final mesh = _meshOf([box(50, 50, 50, -25, -25, -25)]);
+      final random = Random(3);
+      for (var i = 0; i < 500; i++) {
+        final turn = ModelTurn.of(random.nextDouble() - .5, random.nextDouble() - .5, random.nextDouble() - .5, 1)!;
+        final triangle = random.nextInt(mesh.triangleCount), along = random.nextDouble();
+        final a = pointOfVertex(mesh, mesh.corners[3 * triangle]);
+        final b = pointOfVertex(mesh, mesh.corners[3 * triangle + 2]);
+        final camera = _camera(turn);
+        final place = camera.toScreen((
+          x: a.x + (b.x - a.x) * along,
+          y: a.y + (b.y - a.y) * along,
+          z: a.z + (b.z - a.z) * along,
+        ));
+        // The outline itself may be missed by rounding; just inside may not.
+        final hit = pickPoint(mesh, camera, 100 + (place.x - 100) * 0.999999, 100 + (place.y - 100) * 0.999999);
+        expect(hit, isNotNull, reason: '$turn');
+      }
+    });
+
+    test('is exact far from zero', () {
+      final mesh = _meshOf([
+        [for (final value in box(8, 8, 8)) value + 1e6],
+      ]);
+      final hit = pickPoint(mesh, _camera(ModelTurn.top, (x: 1e6, y: 1e6, z: 1e6)), 102.5, 96.25)!;
+      expect(hit.point, (x: 1000002.5, y: 1000003.75, z: 1000008.0));
+    });
+  });
+
+  group('a snap', () {
+    test('gives the nearest corner within the radius, with its own coordinates', () {
+      final mesh = _meshOf([box(20.1, 30, 40.7)]);
+      final camera = _camera(ModelTurn.front);
+      // The top right corner is at 120.1, 59.3.
+      final hit = _snap(mesh, camera, 115, 65)!;
+      expect(hit.point, (x: 20.1, y: 0, z: 40.7));
+      expect((hit.part, hit.triangle), (0, null));
+      expect(pointOfVertex(mesh, hit.vertex!), hit.point);
+      expect(_snap(mesh, camera, 132, 59.3), isNotNull);
+      expect(_snap(mesh, camera, 132.2, 59.3), isNull);
+      expect(_snap(mesh, camera, 110, 80, radius: 24)!.point, isNotNull);
+      expect(_snap(mesh, camera, 110, 80), isNull);
+    });
+
+    test('is never a corner behind the model, at whatever angle', () {
+      final mesh = _meshOf([box(40, 40, 40, -20, -20, -20)]);
+      final random = Random(5);
+      for (var i = 0; i < 300; i++) {
+        final turn = i < 6
+            ? [
+                ...[ModelTurn.front, ModelTurn.back, ModelTurn.left, ModelTurn.right, ModelTurn.top, ModelTurn.bottom],
+              ][i]
+            : ModelTurn.of(random.nextDouble() - .5, random.nextDouble() - .5, random.nextDouble() - .5, .6)!;
+        final viewer = turn.toViewer;
+        for (final x in [-20.0, 20.0]) {
+          for (final y in [-20.0, 20.0]) {
+            for (final z in [-20.0, 20.0]) {
+              // A corner is seen when one of its three sides faces the viewer.
+              final facing = [x * viewer.x, y * viewer.y, z * viewer.z].reduce(max);
+              if (facing.abs() < 0.1 && facing != 0) continue;
+              final camera = _camera(turn), place = camera.toScreen((x: x, y: y, z: z));
+              final hit = _snap(mesh, camera, place.x, place.y, radius: 0.5);
+              if (facing > 0) {
+                expect(hit?.point, (x: x, y: y, z: z), reason: '$turn');
+              } else {
+                expect(hit?.point, isNot((x: x, y: y, z: z)), reason: '$turn');
+              }
+            }
+          }
+        }
+      }
+    });
+
+    test('takes the nearest that isn’t covered, and covers only with what is shown', () {
+      // A plate in front of the lower half of a box.
+      final mesh = _meshOf([box(40, 40, 40), box(60, 1, 20, -10, -10, -10)]);
+      final camera = _camera(ModelTurn.front);
+      // At the box's lower left corner, which the plate covers.
+      expect(_snap(mesh, camera, 100, 100), isNull);
+      expect(_snap(mesh, camera, 100, 100, shown: {'0'})!.point, (x: 0, y: 0, z: 0));
+      // The plate's own corner is farther, but free.
+      final free = _snap(mesh, camera, 100, 99, radius: 20)!;
+      expect((free.part, free.point), (1, (x: -10, y: -10, z: 10)));
+      expect(_snap(mesh, camera, 100, 100, radius: 20, shown: {}), isNull);
+    });
+
+    test('a corner on another part’s side is free', () {
+      // A cube standing on a plate, seen from above and from the corner.
+      final mesh = _meshOf([box(100, 100, 5, -50, -50, -5), box(10, 10, 10)]);
+      for (final turn in [ModelTurn.corner, ModelTurn.front]) {
+        final camera = _camera(turn);
+        final place = camera.toScreen((x: 10, y: 0, z: 0));
+        expect(_snap(mesh, camera, place.x, place.y, radius: 1)?.point, (x: 10, y: 0, z: 0));
+      }
+    });
+
+    test('a corner just behind the outline of another part is taken only when it is seen', () {
+      // Both have a corner behind the middle of the front box's right edge. One
+      // box goes on behind the front one, the other comes out beside it.
+      final front = box(20, 10, 20);
+      final mesh = _meshOf([front, box(10, 10, 10, 10, 50, 5), box(10, 10, 10, 20, 50, 5)]);
+      final camera = _camera(ModelTurn.front);
+      expect(_snap(mesh, camera, 120, 95, radius: 3, shown: {'0', '1'}), isNull);
+      expect(_snap(mesh, camera, 120, 95, radius: 3, shown: {'0', '2'})!.point, (x: 20, y: 50, z: 5));
+      expect(_snap(mesh, camera, 120, 95, radius: 3, shown: {'1'})!.point, (x: 20, y: 50, z: 5));
+    });
+
+    test('a corner is seen by any of its sides, the last one too', () {
+      // The tip of a cone of 200 sides, of which a plate leaves one free.
+      Solid sides(int count, double top, double low) => [
+        for (var i = 0; i < count; i++) ...[
+          ...[0, 0, top],
+          for (final angle in [2 * pi * i / 200, 2 * pi * (i + 1) / 200]) ...[30 * cos(angle), 30 * sin(angle), low],
+        ],
+      ];
+      final cone = sides(200, 90, 0), plate = sides(199, 95, 95);
+      final mesh = _meshOf([cone, plate]);
+      final corners = snapCornersOf(mesh, sharpEdgesOf(mesh));
+      final tip = SnapCorners(vertices: Uint32List.fromList([0]), parts: Uint32List(1));
+      expect(corners.vertices, isNotEmpty);
+      final hit = snapToCorner(mesh, tip, _camera(ModelTurn.top), 100, 100, radius: 5);
+      expect(hit?.point, (x: 0, y: 0, z: 90));
+    });
+
+    test('looks past many covered corners, up to a limit', () {
+      Solid behind(int count) => [for (var i = 0; i < count; i++) ...box(1, 1, 1, 10 + 0.01 * i, 20, 10)];
+      // Eight corners each, behind a plate whose own corner is farther away.
+      final mesh = _meshOf([behind(20), box(40, 1, 40)]);
+      expect(_snap(mesh, _camera(ModelTurn.front), 110, 90, radius: 20)?.part, 1);
+      final more = _meshOf([behind(80), box(40, 1, 40)]);
+      expect(_snap(more, _camera(ModelTurn.front), 110, 90, radius: 20), isNull);
+    });
+  });
+}

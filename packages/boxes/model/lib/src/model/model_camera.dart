@@ -96,8 +96,8 @@ final class ModelCamera {
       final space = margin.clamp(0.0, shorter / 4);
       span = shorter * math.max(across / (width - 2 * space), high / (height - 2 * space));
     }
-    // What has no size from here still gets a view.
-    if (!(span > 0)) span = bounds.diagonal > 0 ? bounds.diagonal : 1;
+    // What has no size from here, but for rounding, still gets a view.
+    if (!(span > 1e-9 * bounds.diagonal)) span = bounds.diagonal > 0 ? bounds.diagonal : 1;
     return ModelCamera(turn: by, center: bounds.center, span: span, width: width, height: height);
   }
 
