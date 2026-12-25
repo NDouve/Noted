@@ -54,12 +54,19 @@ void main() {
     await deleteTestFolder(root);
   });
 
-  Notebook make({Duration saveDelay = const Duration(minutes: 5), PageStore? at, Duration leaveSaveLimit = const Duration(seconds: 5)}) {
+  Notebook make({
+    Duration saveDelay = const Duration(minutes: 5),
+    PageStore? at,
+    Duration leaveSaveLimit = const Duration(seconds: 5),
+    Duration backoff = const Duration(seconds: 2),
+  }) {
     final nb = Notebook(
       at ?? store,
       buildModules(),
       saveDelay: saveDelay,
       leaveSaveLimit: leaveSaveLimit,
+      backoffFirst: backoff,
+      backoffMax: backoff,
       bindersFile: File('${root.path}/app/binders.json'),
       templatesDirectory: Directory('${root.path}/app/templates'),
       recoveryDirectory: rec,
@@ -629,6 +636,215 @@ void main() {
     });
   });
 
+  group('a file that can not be put back', () {
+    // [box], which embeds its file, as a damaged one: it names a folder file
+    // that isn't there, and holds data that is no file.
+    BoxRecord damaged(BoxRecord box) {
+      final file = (box.data!.decode()! as Map)['file'] as Map;
+      return commitBox(box, const FileCodec(), null).withContent(
+        data: RawJson.encode({
+          'file': {...file, 'file': '${file['hash']}.txt', 'data': 'no file'},
+        }),
+        dataVersion: 1,
+        snapshotText: box.snapshotText,
+        newRev: newId(),
+      );
+    }
+
+    // The older version has the embedded file and another box, the newer one the
+    // damaged box alone; [by] is what tried to let the older one go. The app has
+    // quit, and no page is open.
+    Future<({String page, String box, String gone, BoxRecord last})> kept([String by = 'the open page']) async {
+      final (nb, a) = await embeddedPage();
+      store.failWith = accessDenied();
+      final x = await attach(nb, bytes);
+      final gone = await attach(nb, second, name: 'b.txt');
+      await nb.flush();
+      final c = nb.current!;
+      final last = damaged(c.page.node(x)! as BoxRecord);
+      Future<void> edit() async {
+        expect(c.putBoxRecord(last), isTrue);
+        c.delete(gone);
+        await nb.flush();
+      }
+
+      switch (by) {
+        case 'the open page':
+          await edit();
+        case 'a landed save':
+          store.failWith = null;
+          await edit();
+      }
+      expect(holders(bytes), everyElement(contains('/rec/')), reason: 'set-up: no page file holds it');
+      expect(holders(bytes), isNotEmpty, reason: 'set-up: the last copy');
+      opened.remove(nb);
+      nb.dispose();
+      store.failWith = null;
+      return (page: a, box: x, gone: gone, last: last);
+    }
+
+    Future<void> staysAsLeft(({String page, String box, String gone, BoxRecord last}) k) async {
+      for (var start = 0; start < 3; start++) {
+        final nb = make();
+        await nb.load();
+        await nb.open(k.page);
+        await nb.recoverNowForTest();
+        expect(nb.current!.readOnly, isFalse, reason: 'start $start: ${nb.readOnlyReason}');
+        final saved = readPage(pageFile(k.page).readAsStringSync());
+        for (final page in [nb.current!.page, saved]) {
+          expect(page.node(k.gone), isNull, reason: 'start $start: the deleted box is back');
+          final box = page.node(k.box)! as BoxRecord;
+          expect(box.conflicts, isEmpty, reason: 'start $start');
+          expect(box.data!.text, k.last.data!.text, reason: 'start $start');
+        }
+        expect(holders(bytes), isNotEmpty, reason: 'start $start: the last copy');
+        // A later edit is saved, and stays too.
+        nb.current!.updateMeta(nb.current!.page.meta.withTitle('Start $start'));
+        await nb.flush();
+        expect(readPage(pageFile(k.page).readAsStringSync()).meta.title, 'Start $start');
+        opened.remove(nb);
+        nb.dispose();
+        // Another device saves the page.
+        final now = readPage(pageFile(k.page).readAsStringSync());
+        pageFile(k.page).writeAsStringSync(writePage(now.withMeta(now.meta.withTitle('Elsewhere $start'))));
+      }
+    }
+
+    for (final by in ['the open page', 'a landed save']) {
+      test('an older version $by keeps for it undoes no edit and makes no conflict after a restart', () async {
+        await staysAsLeft(await kept(by));
+      });
+    }
+
+    // The page file with the damaged box alone, and no entry kept.
+    Future<({String page, String box, String gone, BoxRecord last, NotedPage file})> saved() async {
+      final k = await kept('a landed save');
+      for (final f in rec.listSync().whereType<File>()) {
+        if (f.path.endsWith('.entry')) f.deleteSync();
+      }
+      return (page: k.page, box: k.box, gone: k.gone, last: k.last, file: readPage(pageFile(k.page).readAsStringSync()));
+    }
+
+    BoxRecord holding(String id, Uint8List b) {
+      const codec = FileCodec();
+      final ref = AttachmentRef(name: 'a.txt', size: b.length, hash: contentHash(b), bytes: b);
+      return commitBox(createBox(codec, const Bounds(0, 0, 100, 50)), codec, FileData(ref: ref)).withId(id);
+    }
+
+    test('a replayed edit is not taken back by the page file it replaced', () async {
+      final k = await saved();
+      final file = k.file.insertNode(holding(k.gone, second));
+      pageFile(k.page).writeAsStringSync(writePage(file));
+      // It deleted the other box; only its base holds the bytes.
+      await RecoveryStore(rec).write(
+        folder: pages.path,
+        page: k.file,
+        baseText: writePage(file.replaceNode(holding(k.box, bytes))),
+        time: DateTime.utc(2026),
+      );
+      final nb = make();
+      await nb.load();
+      await nb.open(k.page);
+      expect(nb.current!.page.node(k.gone), isNull);
+      expect(pages.listSync().map((f) => f.path), everyElement(isNot(contains('recovered'))));
+      opened.remove(nb);
+      nb.dispose();
+      await staysAsLeft((page: k.page, box: k.box, gone: k.gone, last: k.last));
+    });
+
+    test('nor does one a closed writer folded into its own', () async {
+      // The older version deleted a box; another device puts it back later.
+      final k = await saved();
+      final other = holding(k.gone, second);
+      final file = k.file.insertNode(other);
+      pageFile(k.page).writeAsStringSync(writePage(file));
+      final nb = make();
+      await nb.load();
+      await nb.open(await nb.createPage()); // the page is closed
+      await RecoveryStore(rec).write(
+        folder: pages.path,
+        page: k.file,
+        baseText: writePage(file.replaceNode(holding(k.box, bytes))),
+        time: DateTime.utc(2026),
+      );
+      await nb.refreshRecoveryIndexForTest();
+      final out = await nb.keepClosedForTest(file.withMeta(file.meta.withTitle('Closed')), file, pages.path);
+      expect(out.safe, isTrue, reason: out.why);
+      expect(holders(bytes), isNotEmpty);
+      opened.remove(nb);
+      nb.dispose();
+      for (var start = 0; start < 2; start++) {
+        final fresh = make();
+        await fresh.load();
+        await fresh.open(k.page);
+        await fresh.recoverNowForTest();
+        final c = fresh.current!;
+        expect(c.readOnly, isFalse, reason: 'start $start: ${fresh.readOnlyReason}');
+        expect(c.page.meta.title, 'Closed', reason: 'start $start');
+        expect((c.page.node(k.box)! as BoxRecord).conflicts, isEmpty);
+        expect(c.page.node(k.gone) != null, start == 1, reason: 'start $start');
+        expect(holders(bytes), isNotEmpty);
+        opened.remove(fresh);
+        fresh.dispose();
+        if (start == 0) pageFile(k.page).writeAsStringSync(writePage(readPage(pageFile(k.page).readAsStringSync()).insertNode(other)));
+      }
+    });
+
+    test('nor does one that was replayed', () async {
+      // Its replay adds the other box; the user then deletes that.
+      final k = await saved();
+      final base = k.file.replaceNode(holding(k.box, bytes));
+      await RecoveryStore(rec).write(
+        folder: pages.path,
+        page: base.insertNode(holding(k.gone, second)),
+        baseText: writePage(base),
+        time: DateTime.utc(2026),
+      );
+      final nb = make();
+      await nb.load();
+      await nb.open(k.page);
+      expect(nb.current!.page.node(k.gone), isNotNull, reason: 'set-up: it was replayed');
+      expect(nb.current!.readOnly, isFalse);
+      nb.current!.delete(k.gone);
+      await nb.flush();
+      opened.remove(nb);
+      nb.dispose();
+      expect(holders(bytes), isNotEmpty);
+      await staysAsLeft((page: k.page, box: k.box, gone: k.gone, last: k.last));
+    });
+
+    test('it is tried until that changes nothing, and again only after a change', () async {
+      final k = await kept();
+      final nb = make(backoff: const Duration(milliseconds: 5));
+      await nb.load();
+      await nb.open(k.page);
+      // No retry waits for a hundred looks in a row, each longer than its wait.
+      Future<void> quiet() {
+        var looks = 0;
+        return realIoUntil(() => (looks = nb.backoffScheduledForTest ? 0 : looks + 1) > 100, 'the retries to end');
+      }
+
+      await quiet();
+      final tried = nb.givesBackForTest;
+      expect(tried, inInclusiveRange(1, 3));
+      await nb.recoverNowForTest();
+      await quiet();
+      expect(nb.givesBackForTest, tried, reason: 'nothing changed');
+      expect(holders(bytes), isNotEmpty);
+
+      await nb.filesChanged(['${pages.path}/${k.page}.assets/other.txt']);
+      await realIoUntil(() => nb.givesBackForTest > tried, 'a try after the folder changed');
+      await quiet();
+
+      // The file is back: the copy goes.
+      asset(k.page, bytes)
+        ..parent.createSync()
+        ..writeAsBytesSync(bytes);
+      await nb.filesChanged([asset(k.page, bytes).path]);
+      await realIoUntil(() => rec.listSync().whereType<File>().where((f) => f.path.endsWith('.entry')).isEmpty, 'the kept copy to go');
+    });
+  });
+
   group('kept entries that hold the last copy', () {
     // A page whose file only refers to the attachment, whose folder file has
     // gone, with the page as it was embedded: [e], and as it is: [f].
@@ -800,7 +1016,18 @@ class _Stuck extends TracingFile {
   }
 
   @override
-  RandomAccessFile openSync({FileMode mode = FileMode.read}) {
+  RandomAccessFile openSync({FileMode mode = FileMode.read}) => _block();
+
+  @override
+  Future<Uint8List> readAsBytes() {
+    _io.asked = true;
+    return Completer<Uint8List>().future;
+  }
+
+  @override
+  Uint8List readAsBytesSync() => _block();
+
+  Never _block() {
     _io.blocked = true;
     throw const FileSystemException('never answers');
   }

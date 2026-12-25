@@ -2893,6 +2893,9 @@ class RecoveryTx {
 
   Future<void> delete(RecoveryEntry entry, {bool guarded = false, bool byUser = false}) => store._deleteNow(entry, this, guarded, byUser);
 
+  /// What [RecoveryStore.mayGo] says of [entry] now.
+  Future<bool> mayGo(RecoveryEntry entry) async => (await store._askMayGo(RecoveryStore._heldByEntry(entry), entry.file.path))();
+
   /// Deletes the file of [write] while it still holds exactly what was listed.
   /// False: it changed since, or [stillAllowed] (asked synchronously, last right
   /// before the unlink) says no, and it is kept.
