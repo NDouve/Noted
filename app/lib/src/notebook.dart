@@ -10063,7 +10063,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The page files and the binder file may have changed between the scan of
   // [path] and the start of its watcher, which saw nothing: looks again, as a
   // watcher event would. False if a found binder turned out to be another one
-  // and was taken out again.
+  // and was taken out again. With one of its pages open it stays listed and held:
+  // what is typed there is kept, never dropped with the page.
   Future<bool> _reconcileAdded(
     String path, {
     required bool found,
@@ -10081,6 +10082,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // is undone (nothing was listed for good). Only the removed ids this add
       // took out are put back; anything recorded meanwhile stays.
       if (found &&
+          _loc[currentId] != path &&
+          _openingLoc != path &&
           now != null &&
           ((now.binder != null && now.binder!.id != expectId) ||
               now.other != null ||

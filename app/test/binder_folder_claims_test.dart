@@ -21,6 +21,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/exclusive_move.dart' show debugNoFolderIdentity;
 
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 // Every way a binder folder is made or taken, on a desktop: what recovery
 // reserves, who holds a folder, and what a failed creation leaves.
@@ -846,6 +847,34 @@ void main() {
   // Codex discovery 3 (D-6): a binder file replaced after the scan is caught
   // before the registration is committed, or by the reconcile after it.
   group('a binder file replaced after the scan (D-6)', () {
+    test('one of its pages is already open when another binder takes the folder: it stays listed and held, and what was typed lands when its file is back', () async {
+      final nb = make();
+      await nb.load();
+      final t = await template(nb);
+      late String page, box, original;
+      late File file;
+      nb.binderHook = (point, path) async {
+        if (point != 'listed') return;
+        nb.binderHook = null;
+        file = File('$path$sep$binderFileName');
+        original = file.readAsStringSync();
+        page = namesIn(path).firstWhere((n) => n.endsWith('.canvas')).split('.').first;
+        await nb.open(page);
+        box = nb.current!.createBoxAt(const Bounds(10, 10, 0, 0)).id;
+        file.writeAsStringSync(Binder.create(title: 'Theirs', color: 'blue').write());
+      };
+      final s = await nb.createBinderFromTemplateInDefault(t);
+      expect(s.available, isFalse);
+      expect(nb.binders.map((b) => b.path), [s.path]);
+      expect(nb.isReadOnlyPage(page), isTrue);
+      expect(nb.recoveryStoreForTest!.indexEntries.where((e) => e.pageId == page).single.page.node(box), isNotNull);
+      file.writeAsStringSync(original);
+      await nb.checkBinderFile(file.path);
+      await nb.flush();
+      final landed = File('${s.path}$sep$page.canvas');
+      await realIoUntil(() => readPage(landed.readAsStringSync()).node(box) != null, 'the kept edits to land');
+    });
+
     test('damaged right after it was listed: the creation fails, and nothing stays listed', () async {
       final nb = make();
       await nb.load();
