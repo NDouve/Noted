@@ -182,6 +182,24 @@ void main() {
       await w.close(t);
     });
 
+    testWidgets('a CSV imported while a note is edited: the collection takes the keyboard', (t) async {
+      final w = await open(t);
+      await w.addNote(t, 'n', 'NOTE');
+      await w.editNote(t, 'n');
+      expect(w.nb.current!.editingId, 'n');
+      start(t, w, {'tools.csv': utf8.encode('Tool,Power\nJigsaw,650\n')});
+      await choose(t, 'tools.csv');
+      await until(t, done);
+      await t.pumpAndSettle();
+      final c = w.nb.current!;
+      final id = boxes(w).singleWhere((b) => b.typeId == CollectionCodec.id).id;
+      expect(c.selectedId, id);
+      expect(c.editingId, anyOf(isNull, id), reason: 'the note ended its editing');
+      final keyboard = FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<BoxHost>();
+      expect(keyboard?.node.id, anyOf(isNull, id));
+      await w.close(t);
+    });
+
     testWidgets('a box\'s own CSV comes back with the same values', (t) async {
       final w = await open(t);
       final first = utf8.encode('Tool,Power (W),Notes\r\n\'=x,-5,"a\r\nb, ""c"""\r\nDrill,,\r\n');
