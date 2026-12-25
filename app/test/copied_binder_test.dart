@@ -2,17 +2,25 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart' show MaterialApp, Scrollable, Size, SizedBox;
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/app_theme.dart' show buildNotedTheme;
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/page_tree_view.dart' show PageTreeView;
+import 'package:noted/src/recovery_notice.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted/src/save_trouble.dart';
+import 'package:noted/src/save_trouble_bar.dart';
+import 'package:noted/src/sidebar_row.dart';
+import 'package:noted/src/sidebar_tree_rows.dart' show SidebarPageRow;
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
@@ -28,6 +36,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); // the canvas asks the scheduler
   const soon = Duration(milliseconds: 30);
   const id = 'same';
+  // What the reason of edits that wait for another page than the listed one says.
+  const elsewhere = 'A copy of this page is in';
   const codec = FileCodec();
   late TroubleWorld w;
   late Directory b1, b2;
@@ -151,11 +161,12 @@ void main() {
     expect(keptFor(b2).single, contains('typed in the copy'));
     expect(keptFor(b1), isEmpty);
     // The user is told where the edits are and why they wait.
-    expect(nb.recoveryProblems.join('\n'), contains('the same id'));
+    expect(nb.recoveryProblems.join('\n'), contains(elsewhere));
     expect(nb.canOpenKept(nb.recoveryDamaged.single.path), isTrue);
     // The listed page can be used meanwhile.
     await nb.open(id);
-    expect(nb.trouble.isTrouble, isFalse);
+    // A try of recovery that holds the page right now shows it read-only first.
+    await realIoUntil(() => !nb.trouble.isTrouble && nb.currentId == id, 'the page to be editable');
     nb.current!.insertBox(words('typed in the first'));
     await nb.flush();
     expect(textIn(b1), contains('typed in the first'));
@@ -189,7 +200,7 @@ void main() {
       expect(textIn(b1), isNot(contains('of the copy')), reason: why);
       expect(keptFor(b2), hasLength(1), reason: why);
       expect(nb.backoffScheduledForTest || nb.inFlightForTest != null, isTrue, reason: why);
-      expect(nb.recoveryProblems.join(), contains('the same id'), reason: why);
+      expect(nb.recoveryProblems.join(), contains(elsewhere), reason: why);
     }
 
     pageIn(b2).writeAsStringSync('{"half');
@@ -239,21 +250,51 @@ void main() {
     });
   }
 
-  test('an entry whose edits the copy holds goes, whatever the first page holds or is opened with', () async {
-    final page = blank();
-    final nb = await both(page, backoff: const Duration(hours: 1));
-    final saved = page.insertNode(words('saved in the copy'));
-    pageIn(b2).writeAsStringSync(writePage(saved));
-    await keep(nb, b2, saved, page, landed: RecoveryLanded.settle(out: writePage(saved), superseded: true));
-    await nb.refreshRecoveryIndexForTest();
-    final first = nb.currentId!;
-    await nb.open(id);
-    await nb.open(first);
-    await tries(nb);
-    expect(keptFor(b2), isEmpty);
-    expect(textIn(b1), isNot(contains('saved in the copy')));
-    expect(textIn(b2), writePage(saved));
-  });
+  // What a row says never decides anything.
+  for (final reworded in [false, true]) {
+    test('an entry whose edits the copy holds goes, whatever the first page holds or is opened with${reworded ? ' (the row says something else)' : ''}', () async {
+      final page = blank();
+      final nb = await both(page, backoff: const Duration(hours: 1));
+      if (reworded) nb.rewordDuplicatesForTest(b2.path, 'other words');
+      final saved = page.insertNode(words('saved in the copy'));
+      pageIn(b2).writeAsStringSync(writePage(saved));
+      await keep(nb, b2, saved, page, landed: RecoveryLanded.settle(out: writePage(saved), superseded: true));
+      await nb.refreshRecoveryIndexForTest();
+      final first = nb.currentId!;
+      await nb.open(id);
+      await nb.open(first);
+      await tries(nb);
+      expect(keptFor(b2), isEmpty);
+      expect(textIn(b1), isNot(contains('saved in the copy')));
+      expect(textIn(b2), writePage(saved));
+    });
+
+    test('the copy is in two files with other names: its edits wait for it${reworded ? ' (the row says something else)' : ''}', () async {
+      final page = blank();
+      pageIn(b1).writeAsStringSync(writePage(page));
+      b2.createSync();
+      for (final name in ['another', 'one more']) {
+        File('${b2.path}/$name.canvas').writeAsStringSync(writePage(page));
+      }
+      final nb = await start(backoff: const Duration(hours: 1));
+      await nb.addBinder(b1.path);
+      await nb.addBinder(b2.path);
+      await nb.open(await nb.createPage());
+      await nb.flush();
+      expect(nb.binderOfPage(id), b1.path, reason: 'set-up');
+      if (reworded) nb.rewordDuplicatesForTest(b2.path, 'other words');
+      await keep(nb, b2, page.insertNode(words('of the copy')), page);
+      await tries(nb);
+      expect(textIn(b1), isNot(contains('of the copy')));
+      expect(keptFor(b2), hasLength(1));
+      expect(nb.recoveryProblems.join(), contains(elsewhere));
+      // As long as one of its files holds the page.
+      File(w.storeFor(b2).pathFor(id)).deleteSync();
+      await tries(nb);
+      expect(textIn(b1), isNot(contains('of the copy')));
+      expect(keptFor(b2), hasLength(1));
+    });
+  }
 
   test('a new keep for the copy looks for its files in the copy', () async {
     final old = blank().insertNode(fileBox(1));
@@ -343,9 +384,10 @@ void main() {
     await tries(nb);
     expect(nb.binderOfPage(id), b2.path, reason: 'set-up');
     expect(keptFor(b1), hasLength(1), reason: 'set-up');
-    final rows = nb.recoveryDamaged.where((u) => u.reason.contains('the same id')).toList();
+    final rows = nb.recoveryDamaged.where((u) => u.reason.contains(elsewhere)).toList();
     expect(rows, hasLength(1), reason: 'the user is told');
-    expect(rows.single.reason, allOf(contains("isn't available"), contains('b1'), contains('Recovery is waiting')));
+    expect(rows.single.reason, "Recovery is waiting: the edits wait for b1, which isn't available. A copy of this page is in b2.");
+    expect(nb.keptTitle(rows.single.path), 'Its other title');
     return (nb, rows.single.path);
   }
 
@@ -358,7 +400,7 @@ void main() {
       final listedTitle = nb.treeOfPage(id)[id]?.title;
       await nb.openKept(row);
       expect(nb.trouble.kind, TroubleKind.preview);
-      expect(nb.trouble.reason, contains('the same id'));
+      expect(nb.trouble.reason, contains(elsewhere));
       expect(nb.current!.readOnly, isTrue);
       expect(writePage(nb.current!.page), contains('of the first'));
       expect(nb.treeOfPage(id)[id]?.title, listedTitle);
@@ -387,7 +429,7 @@ void main() {
       nb.questioner = (q, t) async => false;
       await nb.discardKept();
       expect(keptFor(b1), hasLength(1), reason: 'not without a yes');
-      nb.questioner = (q, t) async => q == UserQuestion.discardKept;
+      nb.questioner = (q, t) async => q == UserQuestion.discardWaiting;
       await nb.discardKept();
       expect(keptFor(b1), isEmpty);
       expect(nb.recoveryDamaged, isEmpty);
@@ -422,7 +464,7 @@ void main() {
       if (looked) await nb.checkFolders();
       await tries(nb);
       final row = nb.recoveryDamaged.single;
-      expect(row.reason, allOf(contains("isn't available"), contains('the same id')), reason: 'looked: $looked');
+      expect(row.reason, allOf(contains("isn't available"), contains(elsewhere)), reason: 'looked: $looked');
       expect(nb.canOpenKept(row.path), isTrue, reason: 'looked: $looked');
     }
     expect(textIn(b1), isNot(contains('of the copy')));
@@ -438,7 +480,7 @@ void main() {
     await nb.removeBinder(b2.path);
     await tries(nb);
     expect(keptFor(b1), hasLength(1));
-    expect(nb.recoveryProblems.join(), isNot(contains('the same id')));
+    expect(nb.recoveryProblems.join(), isNot(contains(elsewhere)));
   });
 
   test('the listed page goes while the other folder is away: nothing is said of two pages', () async {
@@ -450,26 +492,321 @@ void main() {
     expect(keptFor(b1), hasLength(1));
   });
 
-  testWidgets('the row of the "Can\'t open" list opens the kept edits', (t) async {
-    late Notebook nb;
-    late String row;
-    await t.runAsync(() async => (nb, row) = await firstAway(blank()));
-    t.view.physicalSize = const Size(1200, 900);
+  // What acts on the open page takes its id: while kept edits of another page are
+  // on screen, that is the id of no page.
+  test('no action on the page on screen reaches the listed page, or changes the kept edits', () async {
+    final (nb, row) = await firstAway(blank());
+    await nb.openKept(row);
+    final shown = nb.currentId!;
+    expect(shown, isNot(id));
+    final listed = textIn(b2), kept = keptFor(b1), title = nb.treeOfPage(id)[id]!.title, screen = writePage(nb.current!.page);
+    nb.questioner = (q, t) async => fail('nothing to ask');
+    final actions = <String, Future<Object?> Function()>{
+      'delete': () => nb.delete(shown),
+      'rename': () => nb.rename(shown, 'Another title'),
+      'AI access': () => nb.setAiAccess(shown, AiAccess.values.last),
+      'a box type': () => nb.setBoxType(shown, FileCodec.id, false),
+      'attachment storage': () => nb.setAttachmentStorage(shown, AttachmentStorage.embedded),
+      'convert attachments': () => nb.convertAttachments(shown, AttachmentStorage.embedded),
+      'background': () => nb.setBackground(shown, PageBackground.values.last),
+      'managed layout': () => nb.setManagedLayout(shown, true),
+      'move': () => nb.move(shown, parentId: null),
+      'move to a binder': () => nb.moveToLocation(shown, binderPath: b2.path),
+      'move beside a page': () => nb.moveRelative(shown, id, after: true),
+      'move up': () => nb.moveUp(shown),
+      'move down': () => nb.moveDown(shown),
+      'indent': () => nb.indent(shown),
+      'outdent': () => nb.outdent(shown),
+      'connect a steward': () => nb.connectSteward('box', 'label'),
+      'revoke a steward': () => nb.revokeSteward('box', 'code'),
+      'write while closed': () => nb.setStewardClosedWrites('box', true),
+    };
+    for (final MapEntry(key: what, value: act) in actions.entries) {
+      Object? out;
+      try {
+        out = await act();
+      } on NotebookException catch (e) {
+        out = e;
+      }
+      expect(out, anyOf(false, isA<NotebookException>()), reason: what);
+      await nb.flush();
+      expect(nb.currentId, shown, reason: what);
+      expect(writePage(nb.current!.page), screen, reason: what);
+      expect(textIn(b2), listed, reason: what);
+      expect(keptFor(b1), kept, reason: what);
+      expect(nb.treeOfPage(id)[id]?.title, title, reason: what);
+    }
+    expect(nb.treeOfPage(shown)[shown], isNull, reason: 'the page menu has nothing to act on');
+    expect(nb.folderOfPage(shown), isNull);
+  });
+
+  test('the listed page is acted on as a page that is not open while the kept edits are on screen', () async {
+    final (nb, row) = await firstAway(blank());
+    await nb.openKept(row);
+    final shown = nb.currentId!;
+    await nb.rename(id, 'Renamed in the list');
+    expect(textIn(b2), contains('Renamed in the list'));
+    expect(nb.current!.page.meta.title, 'Its other title');
+    // Another device changes it.
+    pageIn(b2).writeAsStringSync(writePage(readPage(textIn(b2)).insertNode(words('from elsewhere'))));
+    await nb.checkFile(pageIn(b2).path);
+    expect(nb.currentId, shown);
+    expect(writePage(nb.current!.page), allOf(contains('of the first'), isNot(contains('from elsewhere'))));
+    // Deleted from the list, with no question: nothing is kept for it.
+    nb.questioner = (q, t) async => fail('$q');
+    await nb.delete(id);
+    expect(pageIn(b2).existsSync(), isFalse);
+    expect(keptFor(b1).single, contains('of the first'));
+    expect(nb.currentId, shown);
+    // No page has the id now: the edits can go too, and another page opens.
+    nb.questioner = (q, t) async => true;
+    await nb.discardKept();
+    expect(keptFor(b1), isEmpty);
+    await realIoUntil(() => nb.currentId != shown && nb.currentId != null && !nb.trouble.isTrouble, 'another page');
+  });
+
+  test('types that the binder of the kept edits disallows are off in them', () async {
+    final nb = await both(blank(), backoff: const Duration(hours: 1));
+    await nb.setBinderBoxType(b2.path, FileCodec.id, false);
+    await keep(nb, b2, blank().insertNode(words('of the copy')), blank());
+    await tries(nb);
+    expect(nb.disallowedBoxTypesFor(id), isEmpty, reason: 'set-up');
+    await nb.openKept(nb.recoveryDamaged.single.path);
+    expect(nb.binderOfPage(nb.currentId!), b2.path);
+    expect(nb.disallowedBoxTypesFor(nb.currentId!), {FileCodec.id});
+  });
+
+  test('types that the listed page or the own page disallows stay off in the kept edits', () async {
+    final page = blank();
+    for (final own in [true, false]) {
+      final (nb, row) = await firstAway(own ? NotedPage.create(page.meta.withBoxType(FileCodec.id, false)) : page);
+      if (!own) await nb.setBoxType(id, FileCodec.id, false);
+      if (own) {
+        // The listed page allows it again.
+        await nb.setBoxType(id, FileCodec.id, null);
+        expect(nb.disallowedBoxTypesFor(id), isEmpty, reason: 'set-up');
+      }
+      await nb.openKept(row);
+      expect(nb.disallowedBoxTypesFor(nb.currentId!), {FileCodec.id}, reason: 'own: $own');
+      expect(nb.current!.disallowedTypes, contains(FileCodec.id), reason: 'own: $own');
+      w.crash(nb);
+      for (final d in [Directory('${b1.path}-away'), b2, w.rec]) {
+        if (d.existsSync()) d.deleteSync(recursive: true);
+      }
+      w.settings.deleteSync();
+      b1.createSync();
+    }
+  });
+
+  // The app's window on [nb], with the "Can't open" list on screen.
+  Future<void> shown(WidgetTester t, Notebook nb, {Size size = const Size(1400, 900), double text = 1, GlobalKey<NavigatorState>? navigator}) async {
+    t.view.physicalSize = size;
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    await t.pumpWidget(MaterialApp(home: Home(notebook: nb)));
+    await t.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigator,
+        theme: buildNotedTheme(Brightness.light, touch: size.shortestSide < 600),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(text)),
+          child: child!,
+        ),
+        home: Home(notebook: nb),
+      ),
+    );
     for (var i = 0; i < 4; i++) {
       await t.pump(const Duration(milliseconds: 100));
       await t.runAsync(() => realIoPause(30));
     }
-    final name = find.text(row.split(RegExp(r'[\\/]')).last);
-    await t.scrollUntilVisible(name, 100, scrollable: find.descendant(of: find.byType(PageTreeView), matching: find.byType(Scrollable)).first);
+  }
+
+  Finder tree() => find.byType(PageTreeView);
+
+  Future<void> preview(WidgetTester t, Notebook nb, String row) async {
+    await t.runAsync(() async {
+      await nb.openKept(row);
+      await realIoUntil(() => nb.trouble.kind == TroubleKind.preview, 'the kept edits');
+    });
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  // No text on screen has a path, the id or the name of a recovery file.
+  void expectPlain(WidgetTester t, String row) {
+    final file = row.split(RegExp(r'[\\/]')).last;
+    for (final e in find.byType(Text).evaluate()) {
+      final said = (e.widget as Text).data ?? '';
+      expect(said, allOf(isNot(contains(w.root.path)), isNot(contains(file)), isNot(contains('same id'))));
+    }
+  }
+
+  testWidgets('the row of the "Can\'t open" list says the page and why, and opens the kept edits', (t) async {
+    late Notebook nb;
+    late String row;
+    await t.runAsync(() async => (nb, row) = await firstAway(blank()));
+    await shown(t, nb);
+    final name = find.descendant(of: tree(), matching: find.text('Its other title'));
+    await t.scrollUntilVisible(name, 100, scrollable: find.descendant(of: tree(), matching: find.byType(Scrollable)).first);
+    final reason = find.descendant(
+      of: find.ancestor(of: name, matching: find.byType(SidebarRow)),
+      matching: find.text(nb.recoveryDamaged.single.reason),
+    );
+    expect(reason, findsOneWidget);
+    expect(t.renderObject<RenderParagraph>(find.descendant(of: reason, matching: find.byType(RichText))).didExceedMaxLines, isFalse, reason: 'all of it');
+    expectPlain(t, row);
     await t.tap(name);
     await t.runAsync(() => realIoUntil(() => nb.trouble.kind == TroubleKind.preview, 'the kept edits'));
     await t.pump();
-    expect(find.textContaining("haven't been saved to this page yet"), findsOneWidget);
+    expect(find.text("Changes kept in local recovery haven't been saved yet: the edits wait for b1, which isn't available. A copy of this page is in b2."), findsOneWidget);
     expect(find.text('Discard kept changes'), findsOneWidget);
     expect(find.text('Copy page text'), findsOneWidget);
+    expectPlain(t, row);
     await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('the kept edits on screen name the place they belong to, and nothing takes the listed page for them', (t) async {
+    late Notebook nb;
+    late String row;
+    await t.runAsync(() async => (nb, row) = await firstAway(blank()));
+    await shown(t, nb);
+    String crumb() => t.widget<Text>(find.byKey(const ValueKey('breadcrumb'))).data!;
+    List<String> selected() => [
+      for (final p in t.widgetList<SidebarPageRow>(find.byType(SidebarPageRow)))
+        if (p.selected) p.title,
+    ];
+    Finder marked() => find.byKey(ValueKey('binder-contains-current-${b2.path}'));
+    // Whether the File menu acts on a page (Delete is in it), and on a binder.
+    Future<(bool, bool)> fileMenu() async {
+      await t.tap(find.byKey(const ValueKey('menu-top-File')));
+      await t.pumpAndSettle();
+      bool has(String sub) => find.byKey(ValueKey('menu-sub-$sub')).evaluate().isNotEmpty;
+      final there = (has('Page'), has('Binder'));
+      await t.tap(find.byKey(const ValueKey('menu-top-File')));
+      await t.pumpAndSettle();
+      return there;
+    }
+
+    await preview(t, nb, row);
+    expect(crumb(), 'b1 / Its other title');
+    expect(t.widget<Text>(find.byKey(const ValueKey('panel-binder-name'))).data, 'b1');
+    expect(selected(), isEmpty);
+    expect(marked(), findsNothing);
+    // The page's menu has nothing to act on; the binder's is that of the edits.
+    expect(await fileMenu(), (false, true));
+    // The listed page, opened from there, is marked as any other.
+    await t.runAsync(() => nb.open(id));
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    expect(crumb(), 'b2 / $id');
+    expect(selected(), [id]);
+    expect(await fileMenu(), (true, true));
+    expect(nb.keptPlace, isNull);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Discard says what the changes wait for and what goes', (t) async {
+    late Notebook nb;
+    late String row;
+    await t.runAsync(() async => (nb, row) = await firstAway(blank()));
+    final navigator = GlobalKey<NavigatorState>();
+    nb.questioner = (q, title) => showTroubleQuestion(navigator, q, title);
+    await shown(t, nb, navigator: navigator);
+    await preview(t, nb, row);
+    await t.tap(find.text('Discard kept changes'));
+    await t.pumpAndSettle();
+    expect(
+      find.text(
+        'The changes are for the page "Its other title" in b1 and wait to be saved there. Only these changes are deleted, '
+        "which can't be undone. The copy of the page that Noted lists stays as it is.",
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining("can't be saved"), findsNothing);
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(keptFor(b1), hasLength(1));
+    await t.pumpWidget(const SizedBox());
+  });
+
+  // The app's own font: the one that tests use is much wider.
+  Future<void> loadInter() async {
+    final font = FontLoader('Inter');
+    for (final w in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+      font.addFont(Future.value(ByteData.sublistView(File('assets/fonts/Inter/Inter-$w.ttf').readAsBytesSync())));
+    }
+    await font.load();
+  }
+
+  for (final (which, size) in [('a phone', const Size(390, 844)), ('a small phone', const Size(360, 640))]) {
+    testWidgets('with text twice as large on $which, the kept edits and the row fit', (t) async {
+      late Notebook nb;
+      late String row;
+      await t.runAsync(() async {
+        await loadInter();
+        (nb, row) = await firstAway(blank());
+      });
+      await shown(t, nb, size: size, text: 2);
+      if (find.byKey(const ValueKey('sidebar-menu')).evaluate().isNotEmpty) {
+        await t.tap(find.byKey(const ValueKey('sidebar-menu')));
+        await t.pumpAndSettle();
+      }
+      final name = find.descendant(of: tree(), matching: find.text('Its other title'));
+      await t.scrollUntilVisible(name, 100, scrollable: find.descendant(of: tree(), matching: find.byType(Scrollable)).first);
+      expect(name, findsOneWidget);
+      expect(t.takeException(), isNull);
+      await preview(t, nb, row);
+      expect(t.takeException(), isNull);
+      // Every button can be reached.
+      final discard = find.byKey(const ValueKey('save-trouble-discard-kept'));
+      await t.pumpAndSettle();
+      await t.ensureVisible(discard);
+      await t.pumpAndSettle();
+      expect(discard.hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('the notice at quit names the page, not its file', (t) async {
+    late Notebook nb;
+    late String row;
+    await t.runAsync(() async => (nb, row) = await firstAway(blank()));
+    final navigator = GlobalKey<NavigatorState>();
+    await t.pumpWidget(MaterialApp(navigatorKey: navigator, home: const SizedBox()));
+    await t.runAsync(() async => unawaited(showRecoveryNoticeOnExit(nb, navigator)));
+    final line = find.text('Its other title: ${nb.recoveryDamaged.single.reason}');
+    for (var i = 0; line.evaluate().isEmpty; i++) {
+      if (i == 500) fail('timed out waiting for the notice');
+      await t.runAsync(() => realIoPause(10));
+      await t.pump();
+    }
+    await t.pumpAndSettle();
+    expect(line, findsOneWidget);
+    expectPlain(t, row);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  test('a page without a title, and two places with one name, are told apart in plain words', () async {
+    b1 = Directory('${w.root.path}/x/Notes')..createSync(recursive: true);
+    b2 = Directory('${w.root.path}/y/Notes')..createSync(recursive: true);
+    final page = NotedPage.create(PageMeta.create(id: id, title: '', order: 5));
+    pageIn(b1).writeAsStringSync(writePage(page));
+    pageIn(b2).writeAsStringSync(writePage(page));
+    final nb = await start(backoff: const Duration(hours: 1));
+    await nb.addBinder(b1.path);
+    await nb.addBinder(b2.path);
+    await nb.open(await nb.createPage());
+    await nb.flush();
+    await keep(nb, b2, page.insertNode(words('of the copy')), page);
+    await tries(nb);
+    final row = nb.recoveryDamaged.single;
+    expect(nb.keptTitle(row.path), 'Untitled page');
+    expect(
+      row.reason,
+      'Recovery is waiting: the edits are for the page in Notes. A copy of this page is in another folder with the name Notes, and Noted lists that one. '
+      'They stay kept until only one of the two is left.',
+    );
   });
 }

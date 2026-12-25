@@ -51,7 +51,11 @@ final class ConflictCopyPage extends PageEntry {
 
 /// A file that couldn't be read. The store never overwrites it.
 final class UnreadablePage extends PageEntry {
-  const UnreadablePage(super.path, this.reason, {this.refused});
+  const UnreadablePage(super.path, this.reason, {this.refused, this.duplicateOf});
+
+  /// A readable file that holds the page id [id] of another file.
+  const UnreadablePage.duplicate(String path, String id, {String? reason})
+    : this(path, reason ?? 'duplicate page id $id', duplicateOf: id);
 
   final String reason;
 
@@ -59,6 +63,10 @@ final class UnreadablePage extends PageEntry {
   /// ([DuplicatePageFieldException.headers], maybe none); null for a file that
   /// can't be read for another reason. The pages under it are held by them.
   final List<PageMeta>? refused;
+
+  /// The page id that the file shares with another one, if that is why it is
+  /// listed. What a row is follows from this, never from the words of [reason].
+  final String? duplicateOf;
 }
 
 /// Page files in one local folder, one `<pageId>.canvas` file per page.
@@ -291,7 +299,7 @@ class PageStore {
         continue;
       }
       if (_paths.containsKey(page.id)) {
-        entries.add(UnreadablePage(path, 'duplicate page id ${page.id}'));
+        entries.add(UnreadablePage.duplicate(path, page.id));
         continue;
       }
       _paths[page.id] = path;

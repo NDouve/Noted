@@ -814,16 +814,21 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
 
   // A row of the "Can't open" list. An iCloud version row (R5.8) says its own
   // words; an attachment's other version has one action, "Keep it in iCloud".
-  // Edits kept for a page that is not listed open as a preview.
+  // Edits kept for a page that is not listed open as a preview; their row says
+  // the page and what they wait for.
   Widget _cantOpenRow(BuildContext context, UnreadablePage u) {
     final issue = _nb.cloudVersionIssues.where((i) => i.path == u.path && i.text == u.reason).firstOrNull;
-    final kept = issue == null && _nb.canOpenKept(u.path);
+    final keptTitle = issue == null ? _nb.keptTitle(u.path) : null;
+    final kept = keptTitle != null;
     final row = Tooltip(
       message: u.reason,
+      excludeFromSemantics: kept, // the row says it
       child: SidebarRow(
         key: issue == null ? null : ValueKey('cloud-version-${u.path}'),
-        title: issue == null ? u.path.split(RegExp(r'[\\/]')).last : issue.text,
-        titleLines: issue == null ? null : 2,
+        title: keptTitle ?? issue?.text ?? u.path.split(RegExp(r'[\\/]')).last,
+        titleLines: issue == null && !kept ? null : 2,
+        status: kept ? u.reason : null,
+        statusLines: 10,
         disabled: !kept,
         onTap: kept ? () => _guard(() => _nb.openKept(u.path)) : null,
         leading: Icon(

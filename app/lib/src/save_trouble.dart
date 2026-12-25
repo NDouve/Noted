@@ -5,7 +5,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:noted_core/noted_core.dart' show ContentIdentity, NotedPage;
+import 'package:noted_core/noted_core.dart' show ContentIdentity, NotedPage, PageStore;
 
 /// The pieces of R-1 v5 (failed saves never lose edits) that don't need the
 /// notebook: the save chain (L1), the open page's session, the outcome of a
@@ -180,6 +180,9 @@ class SaveSession {
   /// writing): those changes are part of the page as it reopens.
   bool landedPastFloor = false;
 
+  /// How many saves are queued or have not returned.
+  int saves = 0;
+
   /// The newest snapshot that a save landed.
   int landed = 0;
 
@@ -187,14 +190,25 @@ class SaveSession {
   /// do, what is typed is kept for recovery as it would be saved.
   int slowSaves = 0;
 
-  /// What a save that has not returned put in the page's file: snapshot `seq` of
-  /// the page, over the text `over`. Null once that save has landed; if it turns
-  /// out not to have, what is kept because of it is still right.
+  /// What a save that has not returned is putting, or has put, in the page's file:
+  /// snapshot `seq` of the page, over the text `over`. Which of the two the file
+  /// holds is not known until the save returns, so what is kept meanwhile is
+  /// right for both. It stays when the save has returned: a keep that began
+  /// before that is still over the text before.
   ({int seq, NotedPage page, String over, String text})? published;
+
+  /// The page as it was last left, and the file text it was taken against (moved
+  /// on by a save of this session that lands): what a save writes that comes to
+  /// its turn after the page closed, whatever it was queued with.
+  ({int seq, NotedPage page, String? over})? last;
 
   /// The keep of that kind that is running, and whether another is due after it.
   Future<void>? keeping;
   bool keepAgain = false;
+
+  /// The landed save whose kept generations are due to go, and whether that runs.
+  ({PageStore store, NotedPage saved, int upTo})? retireDue;
+  bool retiring = false;
 }
 
 // Recovery outcomes -------------------------------------------------------------
@@ -335,6 +349,7 @@ class TroubleState {
     this.advice = '',
     this.canDiscardKept = false,
     this.canSaveCopy = true,
+    this.apart = false,
   });
 
   static const saved = TroubleState(TroubleKind.saved);
@@ -355,6 +370,9 @@ class TroubleState {
   /// False where there is no folder picker (mobile).
   final bool canSaveCopy;
 
+  /// A preview of edits that wait for another page than the listed one.
+  final bool apart;
+
   bool get isTrouble => kind != TroubleKind.saved;
 
   @override
@@ -365,11 +383,12 @@ class TroubleState {
       other.reason == reason &&
       other.advice == advice &&
       other.canDiscardKept == canDiscardKept &&
+      other.apart == apart &&
       other.title == title;
 
   @override
   int get hashCode =>
-      Object.hash(kind, pageId, reason, advice, canDiscardKept, title);
+      Object.hash(kind, pageId, reason, advice, canDiscardKept, apart, title);
 }
 
 /// A question the notebook asks the user, answered by the window.
@@ -384,6 +403,10 @@ enum UserQuestion {
 
   /// Discarding the changes kept for a page that can't be saved. True: discard.
   discardKept,
+
+  /// Discarding edits that only wait for their own page, while a copy of it is
+  /// listed (the title is the page and its place). True: discard.
+  discardWaiting,
 
   /// Discarding cover changes of a binder that aren't saved (Use this binder,
   /// removing the binder). True: discard.

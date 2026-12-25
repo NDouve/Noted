@@ -29,6 +29,13 @@ class SaveTroubleBar extends StatefulWidget {
 
 class _SaveTroubleBarState extends State<SaveTroubleBar> {
   bool _expanded = false;
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
 
   Notebook get _nb => widget.notebook;
 
@@ -65,6 +72,7 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
     final m = NotedMetrics.of(context);
     final colors = NotedColors.of(context);
     final scheme = Theme.of(context).colorScheme;
+    final media = MediaQuery.sizeOf(context), insets = MediaQuery.viewInsetsOf(context);
     // State 4 is the danger role (the error container); state 2 and the preview
     // are the warm bar.
     final loud = t.kind == TroubleKind.recoveryFailing;
@@ -77,6 +85,8 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
       TroubleKind.failing => "Couldn't save this page: $why.",
       TroubleKind.recoveryFailing =>
         "Noted can't save anything on this computer. Your changes to \"${t.title}\" exist only on screen.",
+      TroubleKind.preview when t.apart =>
+        "Changes kept in local recovery haven't been saved yet: $why.",
       TroubleKind.preview =>
         "Changes kept in local recovery haven't been saved to this page yet: $why.",
       TroubleKind.saved => '',
@@ -140,66 +150,77 @@ class _SaveTroubleBarState extends State<SaveTroubleBar> {
         decoration: BoxDecoration(
           color: loud ? scheme.errorContainer : colors.conflictSoft,
         ),
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: m.space6,
-            vertical: m.space2,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              InkWell(
-                key: const ValueKey('save-trouble-expand'),
-                onTap: loud
-                    ? () => setState(() => _expanded = !_expanded)
-                    : null,
-                child: Row(
+        // At most two fifths of the window: large text on a phone leaves room for the page.
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: (media.height - insets.bottom) * 2 / 5),
+          child: Scrollbar(
+            controller: _scroll,
+            thumbVisibility: true,
+            child: SingleChildScrollView(
+              controller: _scroll,
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: m.space6,
+                  vertical: m.space2,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(
-                      loud ? Icons.error_outline_rounded : Icons.save_outlined,
-                      size: m.icon,
-                      color: loud ? scheme.onErrorContainer : scheme.onSurface,
-                    ),
-                    SizedBox(width: m.space2),
-                    Flexible(child: Text(text, style: loud ? bold : small)),
-                    if (loud) ...[
-                      SizedBox(width: m.space2),
-                      Icon(
-                        _expanded
-                            ? Icons.expand_less_rounded
-                            : Icons.expand_more_rounded,
-                        size: m.icon,
+                    InkWell(
+                      key: const ValueKey('save-trouble-expand'),
+                      onTap: loud
+                          ? () => setState(() => _expanded = !_expanded)
+                          : null,
+                      child: Row(
+                        children: [
+                          Icon(
+                            loud ? Icons.error_outline_rounded : Icons.save_outlined,
+                            size: m.icon,
+                            color: loud ? scheme.onErrorContainer : scheme.onSurface,
+                          ),
+                          SizedBox(width: m.space2),
+                          Flexible(child: Text(text, style: loud ? bold : small)),
+                          if (loud) ...[
+                            SizedBox(width: m.space2),
+                            Icon(
+                              _expanded
+                                  ? Icons.expand_less_rounded
+                                  : Icons.expand_more_rounded,
+                              size: m.icon,
+                            ),
+                          ],
+                        ],
                       ),
-                    ],
+                    ),
+                    if (loud && t.reason.isNotEmpty)
+                      Padding(
+                        padding: EdgeInsets.only(
+                          top: m.space1,
+                          left: m.icon + m.space2,
+                        ),
+                        child: Text(
+                          t.reason,
+                          key: const ValueKey('save-trouble-cause'),
+                          style: small,
+                        ),
+                      ),
+                    if (loud && _expanded && t.advice.isNotEmpty)
+                      Padding(
+                        padding: EdgeInsets.only(
+                          top: m.space1,
+                          left: m.icon + m.space2,
+                        ),
+                        child: Text(
+                          t.advice,
+                          key: const ValueKey('save-trouble-advice'),
+                          style: small,
+                        ),
+                      ),
+                    Wrap(spacing: m.space2, children: actions),
                   ],
                 ),
               ),
-              if (loud && t.reason.isNotEmpty)
-                Padding(
-                  padding: EdgeInsets.only(
-                    top: m.space1,
-                    left: m.icon + m.space2,
-                  ),
-                  child: Text(
-                    t.reason,
-                    key: const ValueKey('save-trouble-cause'),
-                    style: small,
-                  ),
-                ),
-              if (loud && _expanded && t.advice.isNotEmpty)
-                Padding(
-                  padding: EdgeInsets.only(
-                    top: m.space1,
-                    left: m.icon + m.space2,
-                  ),
-                  child: Text(
-                    t.advice,
-                    key: const ValueKey('save-trouble-advice'),
-                    style: small,
-                  ),
-                ),
-              Wrap(spacing: m.space2, children: actions),
-            ],
+            ),
           ),
         ),
       ),
@@ -236,6 +257,12 @@ Future<bool> showTroubleQuestion(
     UserQuestion.discardKept => (
       'Discard kept changes?',
       'The changes kept for "$title" can\'t be saved to the page. Discarding them can\'t be undone.',
+      'Discard kept changes',
+    ),
+    UserQuestion.discardWaiting => (
+      'Discard kept changes?',
+      'The changes are for the page $title and wait to be saved there. Only these changes are deleted, which '
+          'can\'t be undone. The copy of the page that Noted lists stays as it is.',
       'Discard kept changes',
     ),
     UserQuestion.discardCoverChanges => (

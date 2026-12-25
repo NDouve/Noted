@@ -58,6 +58,7 @@ class SidebarRow extends StatelessWidget {
     this.highlight = false,
     this.disabled = false,
     this.status,
+    this.statusLines,
     this.conflict = false,
     this.conflictKey,
     this.chevron,
@@ -80,6 +81,9 @@ class SidebarRow extends StatelessWidget {
 
   /// A `small` line under the title: "On another device".
   final String? status;
+
+  /// The most lines the status takes (null: one, with an ellipsis).
+  final int? statusLines;
   final bool conflict;
   final Key? conflictKey;
 
@@ -145,8 +149,9 @@ class SidebarRow extends StatelessWidget {
                         if (status != null)
                           Text(
                             status!,
+                            maxLines: statusLines,
                             overflow: TextOverflow.ellipsis,
-                            style: type.small.copyWith(color: colors.textDisabled),
+                            style: type.small.copyWith(color: disabled ? colors.textDisabled : scheme.onSurfaceVariant),
                           ),
                       ],
                     ),

@@ -788,10 +788,11 @@ class _HomeState extends State<Home> {
   ];
 
   // "Binder / Page", or "Pages / Page" for a standalone page.
+  // Kept edits of a page that isn't listed name the place they belong to.
   String _breadcrumb(String pageId) {
     final folder = notebook.binderOfPage(pageId);
     final binder = folder == null ? null : notebook.binders.where((b) => b.path == folder).firstOrNull;
-    return '${binder?.title ?? 'Pages'} / ${notebook.current?.page.meta.title ?? ''}';
+    return '${notebook.keptPlace ?? binder?.title ?? 'Pages'} / ${notebook.current?.page.meta.title ?? ''}';
   }
 
   // The desktop shell's band over the canvas: the breadcrumb and the title on
@@ -974,7 +975,7 @@ class _HomeState extends State<Home> {
                                   icon: const Icon(Icons.tune_rounded),
                                   iconSize: m.icon,
                                   color: Theme.of(context).colorScheme.onSurfaceVariant,
-                                  onPressed: () => showPageSettings(context, notebook, current.page.id),
+                                  onPressed: notebook.keptPlace != null ? null : () => showPageSettings(context, notebook, current.page.id),
                                 ),
                               ],
                             ),
