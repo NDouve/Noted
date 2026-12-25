@@ -361,6 +361,42 @@ void main() {
     },
   );
 
+  group('of several columns with one name', () {
+    // The second Amount.
+    final data = sumJson()
+      ..['fields'] = [
+        {'id': 'r', 'name': 'Region', 'type': 'text'},
+        {'id': 'a', 'name': 'Amount', 'nth': 1, 'of': 2, 'type': 'number'},
+      ];
+    const both = [
+      ['Region', 'Amount', 'Amount'],
+      ['North', 1, 10],
+    ];
+    void says(String name, List<List<Object?>> rows, {Map<String, Object?>? json}) =>
+        reportTest(name, [sheet(json == null ? both : regions), visual('v', json ?? data)], (rig) async {
+          final reader = rig.read('v');
+          await rig.wait();
+          expect(rowsOf(reader.state).first, ['North', json == null ? 10.0 : 4.0]);
+          rig.editSheet(rows);
+          await rig.wait();
+          expect(reader.settled, isA<FieldMissing>().having((state) => state.hasSeveral, 'several', isTrue));
+          expect(reader.settled!.text, 'The source has or had several columns “Amount”. Pick the column again.');
+        });
+
+    says('one that went never leaves its place to another', [
+      ['Region', 'Amount'],
+      ['North', 10],
+    ]);
+    says('nor does one that came', [
+      ['Region', 'Amount', 'Amount', 'Amount'],
+      ['North', 5, 1, 10],
+    ]);
+    says('nor when the name was the only one', [
+      ['Region', 'Amount', 'Amount'],
+      ['North', 5, 1],
+    ], json: sumJson());
+  });
+
   group('formulas', () {
     Object? invalid(VisualReader reader) => (reader.state! as VisualReady).invalid;
 
@@ -659,6 +695,27 @@ void main() {
       },
     );
   });
+
+  reportTest(
+    'the columns of a source end with nothing when the box shows another one before they are read',
+    [
+      sheet(regions),
+      visual('v', {'v': 1}),
+      visual('w', sumJson()),
+    ],
+    (rig) async {
+      rig.files.gate = Completer();
+      final reader = rig.read('v');
+      final asked = reader.readFields(FileRef(file: fileJson(_csv), isCsv: true));
+      await rig.wait();
+      reader.show(rig.visualData('w'), attachments: rig.files);
+      await rig.wait();
+      expect(await asked, isNull);
+      expect(rowsOf(reader.settled), _sums);
+      rig.files.gate!.complete();
+      await rig.wait();
+    },
+  );
 
   group('a result for an export', () {
     reportTest(

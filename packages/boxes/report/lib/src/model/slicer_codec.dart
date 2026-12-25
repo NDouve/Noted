@@ -14,12 +14,13 @@ import 'slicer_data.dart';
 ///
 /// source  {kind: "sheet", box, sheet, range?: {top, left, bottom, right}, header}
 ///       | {kind: "file", hash}
-/// field   {name, nth?, type: "text" | "number" | "integer" | "boolean" | "date" | "datetime"}
+/// field   {name, nth?, of?,
+///          type: "text" | "number" | "integer" | "boolean" | "date" | "datetime"}
 /// pick    {mode: "all" | "none"} | {mode: "values", values: [value]}
 ///       | {mode: "range", min?, max?}
 /// ```
 ///
-/// - A sheet source is as in `VisualCodec`. A file is named by its content only:
+/// - A sheet source and a field are as in `VisualCodec`. A file is named by its content only:
 ///   a Visual on the page owns it.
 /// - A value is a text, a number, true, false, or null for a missing one; a date
 ///   is its ISO text. The bounds of a range are in it, and one that isn't there

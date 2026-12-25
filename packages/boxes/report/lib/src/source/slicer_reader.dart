@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'package:noted_canvas/noted_canvas.dart' show PageBox;
+import 'package:noted_canvas/noted_canvas.dart' show PageBox, PageBoxState;
 
 import '../data/data_field.dart';
 import '../data/query.dart';
@@ -45,8 +45,13 @@ final class SlicerReader extends SourceReader<SlicerData, SlicerState> {
     return null;
   }
 
+  /// No Visual that can be read has the file. An encrypted one may have it, and
+  /// nobody can tell, so the pick is taken for values of an encrypted source.
   @override
-  VisualState get missing => const SourceGone(isFile: true);
+  VisualState get missing =>
+      report.boxes?.ofType(VisualCodec.id).any((box) => box.state == PageBoxState.encrypted) ?? false
+      ? const SourceEncrypted()
+      : const SourceGone(isFile: true);
 
   @override
   Object questionOf(SlicerData data) => switch (data.field) {
@@ -65,7 +70,7 @@ final class SlicerReader extends SourceReader<SlicerData, SlicerState> {
     final field = data.field;
     if (field == null) return const SlicerBlocked(CannotDraw('Pick a field.'));
     final column = field.columnIn(table);
-    if (column == null) return SlicerBlocked(FieldMissing(field.name));
+    if (column == null) return SlicerBlocked(FieldMissing.of(field, table));
     report.queries++;
     final result = await runQuery(
       GroupQuery(

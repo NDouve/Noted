@@ -4,6 +4,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_report/noted_box_report.dart';
+import 'package:noted_box_report/src/source/page_source.dart' show PageSource;
 import 'package:noted_box_report/src/source/snapshot_keeper.dart' show SnapshotRows, isSnapshotDue;
 import 'package:noted_core/noted_core.dart';
 
@@ -201,11 +202,122 @@ void main() {
       rig.editSheet(regions.sublist(0, 2));
       await rig.wait();
       expect((settle('w'), settle('v')), (true, true));
-      // Another device sees other rows.
-      rig.replace(visual('w', sumJson(), text: shownRows));
+      // Another device sees other rows, and its Sheet comes in the same turn.
+      rig
+        ..replace(visual('w', sumJson(), text: shownRows))
+        ..replace(sheet(regions, rev: 'r2'));
       await rig.wait();
       expect((settle('w'), settle('v')), (false, false));
       expect(rig.snapshot('w'), shownRows);
+    },
+  );
+
+  group('a snapshot is written for a change here of what the chart shows only:', () {
+    final other = {...mainSheet, 'box': 'other'};
+    final page = [
+      sheet(regions),
+      visual('v', sumJson(), text: shownRows),
+      sheet(regions, id: 'other'),
+      slicer('f', regionSlicer({'mode': 'all'})),
+      slicer('g', regionSlicer({'mode': 'all'}, source: other)),
+    ];
+    const north = [
+      ['Region', 'Amount'],
+      ['North', 7],
+    ];
+
+    reportTest('not another box, before the chart is there', page, (rig) async {
+      rig.watch('v');
+      rig.editSheet(north, id: 'other');
+      await rig.wait();
+      expect(rig.commits, isEmpty);
+    });
+
+    reportTest('not a change of another device after an edit of something else', page, (rig) async {
+      rig.watch('v');
+      await rig.wait();
+      rig.editSheet(north, id: 'other');
+      await rig.wait(0);
+      rig.replace(sheet(north, rev: 'r2'));
+      await rig.wait();
+      expect(rig.commits, isEmpty);
+      expect(rig.snapshot('v'), shownRows);
+    });
+
+    reportTest('not a change of another device after an edit of the chart', page, (rig) async {
+      rig.watch('v');
+      await rig.wait();
+      rig.edit<VisualData>('v', (data) => VisualCommands.setKind(data, ChartKind.bar));
+      await rig.wait();
+      expect(rig.commits, ['v']);
+      rig.replace(sheet(north, rev: 'r2'));
+      await rig.wait();
+      expect(rig.commits, ['v']);
+    });
+
+    reportTest('a Slicer with its source, not another one', page, (rig) async {
+      rig.watch('v');
+      await rig.wait();
+      rig.edit<SlicerData>('g', SlicerCommands.pickNone);
+      await rig.wait();
+      expect(rig.commits, isEmpty);
+      rig.edit<SlicerData>('f', (data) => SlicerCommands.pickValues(data, ['South']));
+      await rig.wait();
+      expect(rig.commits, ['v']);
+      expect(rig.snapshot('v'), endsWith('\nSouth\t2'));
+    });
+
+    reportTest('its Sheet, before the chart is there and while it is not on the screen', page, (rig) async {
+      bool settle(VisualReader reader) => SnapshotKeeper(rig.report, 'v').settleVisual(
+        rig.visualData('v'),
+        reader.settled,
+        stored: rig.snapshot('v'),
+        isReadOnly: false,
+        isSealed: false,
+        commit: (data) => rig.controller.commit('v', data),
+      );
+      Future<bool> visit({List<List<Object?>>? edit}) async {
+        final reader = VisualReader(rig.report)..show(rig.visualData('v'), attachments: rig.files);
+        if (edit != null) rig.editSheet(edit);
+        await rig.wait();
+        final isWritten = settle(reader);
+        reader.dispose();
+        return isWritten;
+      }
+
+      expect(await visit(edit: north), isTrue);
+      rig.editSheet(regions);
+      await rig.wait();
+      expect(await visit(), isTrue);
+      expect(await visit(), isFalse);
+      // Something else here, then the Sheet from another device.
+      rig.editSheet(north, id: 'other');
+      await rig.wait();
+      rig.replace(sheet(north, rev: 'r2'));
+      await rig.wait();
+      expect(await visit(), isFalse);
+    });
+  });
+
+  reportTest(
+    'a fault of Noted itself says so, and leaves the rows',
+    [sheet(regions), visual('v', sumJson(), text: shownRows)],
+    (rig) async {
+      final reader = _FailingReader(rig.report)..show(rig.visualData('v'), attachments: rig.files);
+      addTearDown(reader.dispose);
+      await rig.wait();
+      expect(reader.settled, isA<ReadingFailed>());
+      expect(reader.settled!.text, 'Something went wrong, so there is nothing to show here.');
+      rig.edit<VisualData>('v', (data) => VisualCommands.setBucket(data, DateBucket.week));
+      final isWritten = SnapshotKeeper(rig.report, 'v').settleVisual(
+        rig.visualData('v'),
+        reader.settled,
+        stored: shownRows,
+        isReadOnly: false,
+        isSealed: false,
+        commit: (_) => fail('written'),
+      );
+      expect(isWritten, isFalse);
     },
   );
 
@@ -247,8 +359,8 @@ void main() {
         ..watch('w');
     }
     await a.wait();
-    a.edit<VisualData>('v', (data) => VisualCommands.setTitle(data, 'A'));
-    b.edit<VisualData>('w', (data) => VisualCommands.setTitle(data, 'B'));
+    a.edit<VisualData>('v', (data) => VisualCommands.setKind(data, ChartKind.line));
+    b.edit<VisualData>('w', (data) => VisualCommands.setKind(data, ChartKind.line));
     await a.wait();
     final first = a.commits.length + b.commits.length;
     expect(first, greaterThan(0));
@@ -299,8 +411,56 @@ void main() {
       (rig) async => expect(await settle(rig), isEmpty),
       isReadOnly: true,
     );
+    final file = fileJson('Region,Amount\nNorth,1\n', isEmbedded: true);
+    final ofFile = slicer(
+      'f',
+      regionSlicer(values(['North']), source: {'kind': 'file', 'hash': file['hash']}),
+      text: 'Slicer\nRegion: North',
+    );
+    final owner = visual('v', sumJson(source: {'kind': 'file', 'format': 'csv', 'header': true, 'file': file}));
+    final sealedVisual = boxOf('w', 'noted.visual', _sealedSheet, isEncrypted: true);
+    reportTest('is cleared when only an encrypted Visual can have its file', [sealedVisual, ofFile], (rig) async {
+      final written = await settle(rig);
+      expect(written.single.json['pick'], {'mode': 'all'});
+      expect(rig.snapshot('f'), 'Slicer\nRegion: all');
+    });
+    reportTest('not while another Visual has the file', [
+      sealedVisual,
+      owner,
+      ofFile,
+    ], (rig) async => expect(await settle(rig), isEmpty));
+    reportTest('not when its file is gone and no Visual is encrypted', [
+      visual('v', sumJson()),
+      ofFile,
+    ], (rig) async => expect(await settle(rig), isEmpty));
     reportTest('not for any other reason', [
       slicer('f', regionSlicer(values(['North']))),
     ], (rig) async => expect(await settle(rig), isEmpty));
   });
+}
+
+/// A reader whose calculation throws.
+final class _FailingReader extends SourceReader<VisualData, VisualState> {
+  _FailingReader(super.report);
+
+  @override
+  VisualState? blockedBy(VisualData data) => null;
+  @override
+  ReportSource? targetOf(VisualData data) => data.source;
+  @override
+  VisualState get missing => const NoSource();
+  @override
+  Object questionOf(VisualData data) => 0;
+  @override
+  Future<VisualState?> answer(
+    VisualData data,
+    Object question,
+    PageSource source,
+    SourceTable table,
+    RunToken run,
+  ) async => throw StateError('a fault');
+  @override
+  VisualState? renamed(VisualState state, VisualData data) => null;
+  @override
+  VisualState blocked(VisualState why) => why;
 }

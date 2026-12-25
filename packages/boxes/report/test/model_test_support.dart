@@ -63,10 +63,10 @@ Map<String, Object?> slicerJson() => {
   },
 };
 
-/// A Visual that has just picked a sheet with columns of [types].
-VisualData picked(Map<String, FieldType> types, [VisualData? from]) => VisualCommands.pickSource(
+/// A Visual that has just picked the sheet of [box] with columns of [types].
+VisualData picked(Map<String, FieldType> types, [VisualData? from, String box = 's']) => VisualCommands.pickSource(
   from ?? VisualData.empty(),
-  SheetRef(box: 's', sheet: 'id-Main', header: true),
+  SheetRef(box: box, sheet: 'id-Main', header: true),
   columnsNamed(types.keys),
   types.values.toList(),
 );
