@@ -416,6 +416,7 @@ void main() {
         var left = 0;
         f.beforeListFinalCheck = (_) async => left = times;
         await withHeldFile(access.path, () => left > 0 && left-- > 0, () => f.pick(pickDirectory: () async => b.path));
+        expect(left, 0, reason: 'the list was held');
         expect({for (final e in entries()) e['path']}, {real(a), real(b)});
         expect(keptLists(), isEmpty);
       });

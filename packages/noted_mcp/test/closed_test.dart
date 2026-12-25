@@ -2039,6 +2039,9 @@ final class _MovedForAMoment extends IOOverrides {
   final String path;
   bool moved = false, back = false;
 
+  // By name: the server spells the folder its own way (`\` on Windows).
+  static String _name(String path) => path.split(RegExp(r'[\\/]')).last;
+
   @override
   File createFile(String path) {
     if (!moved && path.contains('.noted_mcp-')) {
@@ -2051,7 +2054,7 @@ final class _MovedForAMoment extends IOOverrides {
   @override
   FileSystemEntityType fseGetTypeSync(String path, bool followLinks) {
     final type = super.fseGetTypeSync(path, followLinks);
-    if (moved && !back && path == this.path && type == FileSystemEntityType.notFound) {
+    if (moved && !back && _name(path) == _name(this.path) && type == FileSystemEntityType.notFound) {
       back = true;
       super.createFile('$path.moved').renameSync(path);
     }

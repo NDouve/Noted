@@ -216,7 +216,13 @@ class ExportWriter {
     var published = false;
     try {
       await _copyTo(source, tmp);
-      published = await publish(tmp, target);
+      try {
+        published = await publish(tmp, target);
+      } on FileSystemException catch (e) {
+        final end = await _afterFailedPublish(e, target, name, identity);
+        if (end != null) return end;
+        rethrow;
+      }
       if (published) return _exported(name);
       // The replace reads only the temp and the target.
       return await _replaceTaken(tmp, target, name, Uint8List(0), identity, onPublished: () => published = true);
@@ -263,9 +269,16 @@ class ExportWriter {
     var published = false;
     try {
       await tmp.writeAsBytes(bytes, flush: true);
-      published = await publish(tmp, target);
+      final exported = ContentIdentity.ofBytes(bytes);
+      try {
+        published = await publish(tmp, target);
+      } on FileSystemException catch (e) {
+        final end = await _afterFailedPublish(e, target, name, exported);
+        if (end != null) return end;
+        rethrow;
+      }
       if (published) return _exported(name);
-      return await _replaceTaken(tmp, target, name, bytes, ContentIdentity.ofBytes(bytes), onPublished: () => published = true);
+      return await _replaceTaken(tmp, target, name, bytes, exported, onPublished: () => published = true);
     } finally {
       // Whenever the temp wasn't published it is removed, against the bytes
       // written, so a file that took its name meanwhile survives.
@@ -295,10 +308,13 @@ class ExportWriter {
     final ReplaceResult r;
     try {
       r = await (replace ?? _replaceChecked)(tmp, target, identity);
-    } on Object {
-      // The target may be moved aside: put it back at once.
+    } on Object catch (e) {
       _replacing.remove(target);
+      final end = e is FileSystemException ? await _afterFailedPublish(e, target, name, exported) : null;
+      if (end != null && end.exported) return end;
+      // The target may be moved aside: put it back at once.
       await putBack(target);
+      if (end != null) return end;
       rethrow;
     }
     _replacing.remove(target);
@@ -319,6 +335,10 @@ class ExportWriter {
           '$name changed since you chose it. Nothing was written.${kept == null ? '' : ' Your previous $name is kept as $kept.'}$also',
         );
       case ReplaceOutcome.supersededKept:
+        // The file there may be this export: a publish whose answer was lost.
+        final left = await _lookAgain(target, exported, identity, [?r.keptPath, ...r.alsoKept]);
+        if (left != null) return _exportedKeeping(name, left);
+        if (await _unreadable(target)) return _unconfirmed(name, '${kept == null ? '' : ' Your previous $name is kept as $kept.'}$also');
         return ExportWriteResult(
           ExportWriteKind.failed,
           '$name was replaced by another app meanwhile. Nothing was exported.${kept == null ? '' : ' Your previous $name is kept as $kept.'}$also',
@@ -327,18 +347,53 @@ class ExportWriter {
       case ReplaceOutcome.publishedUnconfirmed:
         onPublished();
         final left = await _lookAgain(target, exported, identity, [?r.keptPath, ...r.alsoKept]);
-        if (left != null) {
-          return ExportWriteResult(
-            ExportWriteKind.exported,
-            'Exported $name.${left.isEmpty ? '' : ' Your previous $name is kept as ${left.first}.'}'
-            '${[for (final p in left.skip(1)) ' Also kept as $p.'].join()}',
-          );
-        }
-        return ExportWriteResult(
-          ExportWriteKind.failed,
-          '$name may have been exported, but another app changed it or has it open. Check it before exporting again.${kept == null ? '' : ' Your previous $name is kept as $kept.'}$also',
-        );
+        if (left != null) return _exportedKeeping(name, left);
+        return _unconfirmed(name, '${kept == null ? '' : ' Your previous $name is kept as $kept.'}$also');
     }
+  }
+
+  ExportWriteResult _unconfirmed(String name, String kept) => ExportWriteResult(
+    ExportWriteKind.failed,
+    '$name may have been exported, but another app changed it or has it open. Check it before exporting again.$kept',
+  );
+
+  // Whether what is at [path] can't be read now, so nothing is known of it.
+  static Future<bool> _unreadable(String path) async {
+    try {
+      await ContentIdentity.ofFile(path);
+      return false;
+    } on Object {
+      return true;
+    }
+  }
+
+  ExportWriteResult _exportedKeeping(String name, List<String> left) => ExportWriteResult(
+    ExportWriteKind.exported,
+    'Exported $name.${left.isEmpty ? '' : ' Your previous $name is kept as ${left.first}.'}'
+    '${[for (final p in left.skip(1)) ' Also kept as $p.'].join()}',
+  );
+
+  // After a publish or a replace that failed with [e]: a failure can follow a
+  // file that landed (a network folder that lost the answer), so "Nothing was
+  // exported" is said only once [target] is seen not to hold [exported]. Null
+  // then, and where [e] itself says that nothing was written.
+  Future<ExportWriteResult?> _afterFailedPublish(
+    FileSystemException e,
+    String target,
+    String name,
+    ContentIdentity exported,
+  ) async {
+    if (e is StorageBusy || e is PublishNotInstalled || _heldElsewhere(e)) return null;
+    try {
+      if (_taken(target)) return await ContentIdentity.ofFile(target) == exported ? _exported(name) : null;
+      if (Directory(_folderOf(target)).existsSync()) return null;
+    } on Object {
+      // It can't be read: not known.
+    }
+    return ExportWriteResult(
+      ExportWriteKind.failed,
+      '$name may have been exported. Check it before exporting again.',
+    );
   }
 
   // After a replace that couldn't be confirmed: null unless [target] holds
@@ -491,9 +546,11 @@ class ExportWriter {
   String _busyMessage(String name, StorageBusy e) =>
       e.reason == StorageBusyReason.dataless ? "$name isn't downloaded yet." : 'The folder is busy. Try again.';
 
+  static bool _heldElsewhere(FileSystemException e) =>
+      Platform.isWindows && const {32, 33}.contains(e.osError?.errorCode);
+
   String _failureMessage(String name, FileSystemException e) {
-    final code = e.osError?.errorCode;
-    if (Platform.isWindows && (code == 32 || code == 33)) {
+    if (_heldElsewhere(e)) {
       return '$name is open in another app. Close it and try again.';
     }
     return 'Could not write $name. Nothing was exported.';
