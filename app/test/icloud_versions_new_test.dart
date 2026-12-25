@@ -17,7 +17,6 @@ import 'package:noted/src/icloud_folders.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/fake_cloud_folder_channel.dart';
-import 'support/icloud_landings.dart';
 import 'support/icloud_world.dart';
 
 // A folder's lock turns, counted.
@@ -43,10 +42,7 @@ void main() {
     clock = w.clock = FakeClock();
     w.scanAfter = const Duration(seconds: 10);
   });
-  tearDown(() async {
-    await endLandings(w);
-    await w.dispose();
-  });
+  tearDown(() => w.dispose());
 
   List<int> b(String s) => utf8.encode(s);
   String h8(String s) => contentHash(b(s)).substring(0, 8);

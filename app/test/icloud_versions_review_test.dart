@@ -14,7 +14,6 @@ import 'package:noted/src/attachment_copy.dart' show damagedCopyName;
 import 'package:noted/src/icloud_folders.dart';
 import 'package:noted_core/noted_core.dart';
 
-import 'support/icloud_landings.dart';
 import 'support/icloud_world.dart';
 
 void main() {
@@ -24,10 +23,7 @@ void main() {
     w = IcloudWorld();
     await w.init();
   });
-  tearDown(() async {
-    await endLandings(w);
-    await w.dispose();
-  });
+  tearDown(() => w.dispose());
 
   List<int> b(String s) => utf8.encode(s);
   const good = 'attachment bytes';
