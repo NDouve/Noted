@@ -94,7 +94,7 @@ void main() {
       var asked = false;
       expect(await looks.soon('/a', s, () async => asked = true), isNull);
       expect(looks.now('/a', () => asked = true), isNull);
-      expect((asked, looks.open('/a')), (false, false));
+      expect((asked, looks.mayAsk('/a')), (false, false));
       expect(await looks.soon('/b', s, () async => true), isTrue);
       expect(looks.now('/b', () => true), isTrue);
     });
@@ -116,17 +116,17 @@ void main() {
       now += s ~/ 2;
       timers.last.$2();
       expect(await b, isNull);
-      expect(looks.open('/c'), isFalse);
+      expect(looks.mayAsk('/c'), isFalse);
       expect(await looks.soon('/c', s, () async => true), isNull);
     });
 
     test('ending them ends the one that runs; one that throws is no answer', () async {
       expect(await looks.soon<bool>('/a', s, () => throw const FileSystemException('gone')), isNull);
-      expect(looks.open('/a'), isTrue);
+      expect(looks.mayAsk('/a'), isTrue);
       final a = looks.soon('/a', s, () => Completer<bool>().future);
       looks.end();
       expect(await a, isNull);
-      expect(looks.open('/a'), isFalse);
+      expect(looks.mayAsk('/a'), isFalse);
     });
   });
 
@@ -221,6 +221,33 @@ void main() {
       await s.transaction((tx) => tx.list(beforeEdits: true));
       expect(looks, isNotEmpty);
       expect(looks, everyElement(isNull));
+    });
+
+    test('the entries of the page in another folder are not counted for the guard', () async {
+      final a = await store().write(folder: '/A', page: _page('p1', 'old'), baseText: null, time: t);
+      final tmp = File('${a.file.path}.1-1.tmp');
+      await store().write(folder: '/A', page: _page('p1', 'newer'), baseText: null, time: later);
+      a.file.renameSync(tmp.path); // a newer write that did not finish, beside an older entry
+      await store().write(folder: '/A', page: _page('p1', 'old'), baseText: null, time: t);
+      await store().write(folder: '/A', page: _page('p1', 'a copy'), baseText: writePage(_page('p1', 'a copy')), time: t, freshSlot: true);
+      await store().write(folder: '/B', page: _page('p1', 'elsewhere'), baseText: null, time: t);
+      final seen = <String>[];
+      var asked = 0;
+      final s = store()
+        ..mayGo = (going, by, others, looks) async {
+          asked++;
+          expect(going.folder, '/A');
+          seen.addAll([for (final o in others()) readPage(o.page).meta.title]);
+          return () => false;
+        };
+      await s.list(); // settles the leftover, with no index yet
+      expect(asked, greaterThan(0), reason: 'set-up');
+      expect(seen, contains('a copy'));
+      expect(seen, isNot(contains('elsewhere')));
+      seen.clear();
+      await s.write(folder: '/A', page: _page('p1', 'typed'), baseText: null, time: later.add(const Duration(minutes: 1)));
+      expect(seen, contains('a copy'));
+      expect(seen, isNot(contains('elsewhere')));
     });
 
     test('a superseded leftover that only a look could let go waits for a listing that looks', () async {

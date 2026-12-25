@@ -106,6 +106,12 @@ const List<Site> deleteSites = [
   ),
   (
     'app/lib/src/notebook.dart',
+    'await tx.delete(x, guarded: true, byUser: true);',
+    1,
+    'a recovery-store transaction (app-private): a kept copy made just before, only while the entry it is of still holds it all',
+  ),
+  (
+    'app/lib/src/notebook.dart',
     'await rec.delete(e);',
     1,
     'the recovery store (app-private): a kept copy, with the check of its files at the unlink',

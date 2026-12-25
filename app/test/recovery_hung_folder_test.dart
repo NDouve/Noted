@@ -96,6 +96,12 @@ void main() {
     }
   }
 
+  void expectFilesKeptOf(String id, int count) {
+    for (var n = 0; n < count; n++) {
+      expect(holds(base64Encode(utf8.encode('the bytes of file $n of $id'))), isTrue, reason: 'file $n of $id has a holder');
+    }
+  }
+
   // The next transaction runs: none is left behind.
   Future<void> expectStoreWorks(Notebook nb) async {
     final rec = nb.recoveryStoreForTest!;
@@ -280,6 +286,80 @@ void main() {
       }
     }));
   }
+
+  // An entry of [page] with a file in each of its versions, none of them on the page.
+  Future<RecoveryEntry> twoVersions(Notebook nb, NotedPage page) => nb.recoveryStoreForTest!.write(
+    folder: w.pages.path,
+    page: withFile(page, 1),
+    baseText: writePage(withFile(page, 0)),
+    time: DateTime.utc(2026),
+    freshSlot: true,
+  );
+  // The open page takes back what [twoVersions] added, and has new words.
+  Future<Notebook> takenBack(NotedPage Function(Notebook nb) page) async {
+    final nb = await start();
+    final e = await twoVersions(nb, page(nb));
+    nb.recoveryStoreForTest!.markLanded(e.gen);
+    w.storeFor(w.pages).failWith = accessDenied();
+    nb.current!.insertBox(words('typed words'));
+    return nb;
+  }
+
+  for (final room in [0, 1, 2]) {
+    test('a recovery disk with room for ${1 + room} more: the new edits are kept', () => inHungWorld(() async {
+      final nb = await takenBack((nb) => nb.current!.page);
+      io
+        ..hung = true // nothing says that a file may go
+        ..disk = _Disk(w.rec, room: 2 + room);
+      final disk = io.disk!;
+      await nb.flush();
+      io.disk = null;
+      expect(holds('typed words'), isTrue);
+      for (final n in [0, 1]) {
+        expect(holds(base64Encode(utf8.encode('the bytes of file $n of ${nb.currentId}'))), isTrue, reason: 'file $n');
+      }
+      final files = [for (final f in w.rec.listSync()) f.path];
+      expect(files.where((f) => f.endsWith('.tmp')), isEmpty, reason: 'nothing half written');
+      if (room < 2) expect(files.where((f) => f.endsWith('.entry')), hasLength(2), reason: 'the older entry and the edits: no useless copy');
+      expect(disk.copies, 2, reason: 'none is tried again after one that failed');
+      await expectStoreWorks(nb);
+    }));
+  }
+
+  test('kept copies whose writes never return: the new edits are kept in time, and the late copy leaves nothing', () => inHungWorld(() async {
+    final nb = await takenBack((nb) => nb.current!.page);
+    io.hung = true; // nothing says that a file may go
+    final disk = io.disk = _Disk(w.rec, hangCopies: true);
+    await nb.flush();
+    expect(disk.hung, 1, reason: 'one copy is tried');
+    expect(holds('typed words'), isTrue);
+    expect(clock.now, lessThan(const Duration(seconds: 5)));
+    await expectStoreWorks(nb);
+    // Its slot is free again when the write goes on.
+    for (final f in w.rec.listSync().whereType<File>()) {
+      if (f.path.endsWith('.entry') && f.readAsStringSync().contains('typed words')) f.deleteSync();
+    }
+    disk.release.complete();
+    await realIoUntil(() => w.rec.listSync().every((f) => !f.path.endsWith('.tmp')), 'the late copy to go');
+    expect(kept(), hasLength(1), reason: 'the older entry');
+    expectFilesKeptOf(nb.currentId!, 2);
+  }));
+
+  test('an entry of the same page in another folder does not let the last holder go', () => inHungWorld(() async {
+    final nb = await start();
+    final disk = closed('disk');
+    final e = await twoVersions(nb, disk);
+    await nb.recoveryStoreForTest!.write(folder: w.other.path, page: e.page, baseText: e.baseText, time: e.time);
+    io.hung = true; // nothing says that a file may go
+    expect((await nb.keepClosedForTest(typed(disk, 'typed words'), disk, w.pages.path)).kind, KeepKind.kept);
+    final here = [
+      for (final t in kept())
+        if ((jsonDecode(t) as Map)['folder'] == w.pages.path) t,
+    ];
+    for (final n in [0, 1]) {
+      expect(here.any((t) => t.contains(base64Encode(utf8.encode('the bytes of file $n of disk')))), isTrue, reason: 'file $n');
+    }
+  }));
 
   // The page is read back before an entry it justifies goes, and again,
   // synchronously, at the unlink. The drive stops in between.
@@ -487,6 +567,9 @@ base class _HungFolder extends IOOverrides {
   /// Told of each async question.
   void Function()? onAsk;
 
+  /// The disk of the recovery folder, when it is not a good one.
+  _Disk? disk;
+
   static final IOOverrides _plain = _Plain();
   T _past<T>(T Function() f) => IOOverrides.runWithIOOverrides(f, _plain);
   bool _stuck(String p) => hung && p.replaceAll('\\', '/').startsWith(folder.replaceAll('\\', '/'));
@@ -508,6 +591,7 @@ base class _HungFolder extends IOOverrides {
   @override
   File createFile(String path) {
     final f = _past(() => File(path));
+    if (disk case final d? when path.startsWith(d.folder.path) && path.endsWith('.tmp')) return _DiskFile(f, d, this);
     return _stuck(path) ? _HungFile(f, this) : f;
   }
 
@@ -518,6 +602,42 @@ base class _HungFolder extends IOOverrides {
   @override
   FileSystemEntityType fseGetTypeSync(String path, bool followLinks) =>
       _stuck(path) ? block(path) : _past(() => FileSystemEntity.typeSync(path, followLinks: followLinks));
+}
+
+/// A disk with [room] files at most in [folder], or on which the writes of kept
+/// copies stop halfway until [release].
+class _Disk {
+  _Disk(this.folder, {this.room, this.hangCopies = false});
+  final Directory folder;
+  final int? room;
+  final bool hangCopies;
+  final Completer<void> release = Completer<void>();
+  int hung = 0, copies = 0;
+}
+
+class _DiskFile extends TracingFile {
+  _DiskFile(this._real, this._disk, this._io) : super(_real, IoTrace());
+  final File _real;
+  final _Disk _disk;
+  final _HungFolder _io;
+
+  @override
+  Future<File> writeAsString(String contents, {FileMode mode = FileMode.write, Encoding encoding = utf8, bool flush = false}) async {
+    final copy = contents.contains('"superseded":true');
+    if (copy) _disk.copies++;
+    if (_disk.room case final room? when _disk.folder.listSync().whereType<File>().length >= room) {
+      _real.writeAsStringSync(contents.substring(0, contents.length ~/ 2));
+      throw FileSystemException('No space left on device', path, const OSError('No space left on device', 28));
+    }
+    if (_disk.hangCopies && copy) {
+      _disk.hung++;
+      _real.writeAsStringSync(contents.substring(0, contents.length ~/ 2));
+      _io.clock.pass(const Duration(seconds: 3));
+      await _disk.release.future;
+    }
+    await _real.writeAsString(contents, mode: mode, encoding: encoding, flush: flush);
+    return this;
+  }
 }
 
 base class _Plain extends IOOverrides {}

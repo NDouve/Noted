@@ -533,17 +533,17 @@ class FolderLooks {
   final Completer<void> _ended = Completer<void>();
 
   /// Whether [folder] may be asked.
-  bool open(String folder) => !_ended.isCompleted && _spent < _budget && !_silent.contains(folder);
+  bool mayAsk(String folder) => !_ended.isCompleted && _spent < _budget && !_silent.contains(folder);
 
   /// Ends the look that is running, and every later one.
   void end() {
     if (!_ended.isCompleted) _ended.complete();
   }
 
-  /// What [look] finds in [folder], or null when it is not [open], [look]
+  /// What [look] finds in [folder], or null when it may not be asked, [look]
   /// throws, or it doesn't answer within [limit] and what is left of the budget.
   Future<T?> soon<T extends Object>(String folder, Duration limit, Future<T> Function() look) async {
-    if (!open(folder)) return null;
+    if (!mayAsk(folder)) return null;
     final start = _uptime();
     final left = _budget - _spent;
     final done = Completer<T?>();
@@ -568,7 +568,7 @@ class FolderLooks {
   /// As [soon], for a synchronous [look], which nothing can end: only at a
   /// folder that answered in this transaction.
   T? now<T extends Object>(String folder, T? Function() look) {
-    if (!open(folder)) return null;
+    if (!mayAsk(folder)) return null;
     final start = _uptime();
     try {
       return look();
@@ -663,11 +663,12 @@ class RecoveryStore {
     }
   }
 
-  // What the other entries of the page hold on the disk now.
+  // What the other entries of the page in the same folder hold on the disk now: one
+  // page id can be in two folders, and each lands in its own.
   List<HeldPage> _othersOf(HeldPage going, String path) {
     final out = <HeldPage>[];
-    for (final x in _index) {
-      if (x.pageId != going.pageId || x.file.path == path) continue;
+    for (final x in entriesFor(going.folder, going.pageId)) {
+      if (x.file.path == path) continue;
       try {
         final e = _parse(x.file.readAsStringSync());
         if (e.id == going.pageId) out.add((folder: e.folder, pageId: e.id, page: e.text, base: e.base));
@@ -1463,6 +1464,7 @@ class RecoveryStore {
     RecoveryAiOrigin? ai,
     RecoveryConsumed? consumed,
     RecoveryTx? tx,
+    bool Function()? stillWanted,
   }) async {
     await hook?.call('write');
     await directory.create(recursive: true);
@@ -1513,13 +1515,14 @@ class RecoveryStore {
         target = f;
       }
     }
+    if (!(stillWanted?.call() ?? true)) throw const RecoveryRefused('it is not wanted any more');
     await _atomic(
       target,
       _encode(stored, page.id, time.toUtc().toIso8601String(), baseText, text, landed, ai, consumed),
       checkSlot: true,
       selectedGen: selectedGen,
       tx: tx,
-      mayReplace: mayReplace,
+      mayReplace: () => (stillWanted?.call() ?? true) && (mayReplace?.call() ?? true),
     );
     final written = RecoveryEntry._(
       stored,
@@ -1995,7 +1998,7 @@ class RecoveryStore {
             if (e.rawKey == env.rawKey && e.timeOk && env.time.isAfter(e.time)) {
               // The copies its writer made of what [e] alone holds let it be replaced:
               // beside it, both would be merged. The first listing has no index yet.
-              final others = [for (final x in envs!) if (x.id == env.id && x.path != target.path) _heldBy(x)];
+              final others = [for (final x in envs!) if (x.id == env.id && x.key == env.key && x.path != target.path) _heldBy(x)];
               if (!(await _askMayGo(_heldBy(e), target.path, looks, _heldBy(env), others))()) continue;
               await f.rename(target.path);
               envs = null;
@@ -2991,6 +2994,32 @@ class RecoveryTx {
   /// The looks at page folders this transaction may take: a quarter of its time.
   late final FolderLooks looks = FolderLooks(_limit ~/ 4, _uptime, store.timerFactory);
 
+  /// The time this transaction may spend on kept copies, which new edits wait for:
+  /// after a write of one that failed or took too long, it writes no more of them.
+  late final FolderLooks _copying = FolderLooks(_limit ~/ 5, _uptime, store.timerFactory);
+
+  /// Ends [copying]: there is no room for kept copies.
+  void endCopying() => _copying.end();
+
+  /// Runs [write], which writes kept copies, each with the [stillWanted] it is
+  /// given. Throws when one fails, or they take too long: a write that is still
+  /// running then removes what it wrote.
+  Future<void> copying(Future<void> Function(bool Function() stillWanted) write) async {
+    Object? why;
+    final done = await _copying.soon('', _limit, () async {
+      try {
+        await write(() => _copying.mayAsk('') && !abandoned);
+      } on Object catch (e) {
+        why = e;
+        rethrow;
+      }
+      return true;
+    });
+    if (done != null) return;
+    _copying.end();
+    throw why ?? const FileSystemException('writing the kept copies took too long');
+  }
+
   /// [beforeEdits]: new edits are written after it, so no page folder is looked
   /// at; what needs a look waits for another listing.
   Future<RecoveryListing> list({bool beforeEdits = false}) => store._listNow(this, beforeEdits ? null : looks);
@@ -3003,6 +3032,8 @@ class RecoveryTx {
   /// Malformed files reserve nothing and are left as they are.
   Future<FolderReservations> folderReservations() => store._folderReservationsNow(this);
 
+  /// [stillWanted]: asked again right before the entry is published; false: it is
+  /// not, and leaves nothing.
   Future<RecoveryEntry> write({
     required String folder,
     required NotedPage page,
@@ -3014,6 +3045,7 @@ class RecoveryTx {
     RecoveryLanded? landed,
     RecoveryAiOrigin? ai,
     RecoveryConsumed? consumed,
+    bool Function()? stillWanted,
   }) => store._writeNow(
     folder: folder,
     page: page,
@@ -3026,6 +3058,7 @@ class RecoveryTx {
     ai: ai,
     consumed: consumed,
     tx: this,
+    stillWanted: stillWanted,
   );
 
   /// Whether a legacy `*.canvas` file in the folder holds exactly [text] (one

@@ -18340,7 +18340,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // crash both would be merged, and bring back what the newer took out. So what
   // only it holds goes into kept copies first, and the new entry takes its place;
   // the copies go once a look, or the new entry, shows that they may. A file that
-  // can't be put back stays with them.
+  // can't be put back stays with them. The edits come first, though: when the
+  // copies fail, take too long or leave no room, the entry is written beside.
   //
   // [canvasHeld]: entries that are passed over as well, but whose edits are in
   // [page]. [onGen] hears each generation before it is written; [older] deletes the
@@ -18358,30 +18359,34 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     void Function(String gen)? onGen,
     required Future<void> Function(RecoveryEntry written) older,
   }) async {
+    final copies = <RecoveryEntry, RecoveryEntry>{}; // each with the entry it is of
     Future<RecoveryEntry> write(NotedPage page) {
       final time = DateTime.now().toUtc();
       final gen = rec.generationFor(folder, time, baseText, writePage(page));
       onGen?.call(gen);
       replaceable.add(gen);
-      return tx.write(folder: folder, page: page, baseText: baseText, time: time, replaceable: replaceable, passOver: {...passOver, ...canvasHeld});
+      return tx.write(folder: folder, page: page, baseText: baseText, time: time, replaceable: replaceable, passOver: {...passOver, ...canvasHeld, for (final x in copies.keys) x.gen});
     }
 
-    final copies = <RecoveryEntry>[];
     final by = (folder: folder, pageId: page.id, page: writePage(page), base: baseText);
     for (final e in entries) {
       if (!replaceable.contains(e.gen) || passOver.contains(e.gen) || _isKeptCopy(e)) continue;
+      final made = <RecoveryEntry>[];
       try {
-        if (!await tx.mayGo(e, by: by)) copies.addAll(await _copyVersions(rec, tx, e, by: by));
+        if (!await tx.mayGo(e, by: by)) await _copyVersions(rec, tx, e, made, by: by);
       } on RecoveryTimeout {
         rethrow;
       } on Object catch (ex) {
         // Then the store passes it over: it holds a file, and the edits are kept.
         debugPrint('Keeping a copy of a kept entry before it is replaced failed: $ex');
       }
+      for (final x in made) {
+        copies[x] = e;
+      }
     }
     // Lets the copies go that nothing needs any more; the rest wait for a replay.
     Future<RecoveryEntry> end(RecoveryEntry last) async {
-      for (final x in copies) {
+      for (final x in copies.keys) {
         try {
           await tx.delete(x);
         } on Object catch (ex) {
@@ -18391,7 +18396,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return last;
     }
 
-    final first = await write(page);
+    RecoveryEntry first;
+    try {
+      first = await write(page);
+    } on RecoveryRefused {
+      rethrow;
+    } on FileSystemException {
+      if (copies.isEmpty) rethrow;
+      // They may have taken the room.
+      tx.endCopying();
+      await _dropCopies(rec, tx, copies);
+      copies.clear();
+      first = await write(page);
+    }
     await older(first);
     final base = baseText == null ? null : _tryRead(baseText);
     final risk = _attachmentRisk(
@@ -18548,9 +18565,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<bool> _keepAsCopy(RecoveryStore rec, RecoveryTx tx, RecoveryEntry e, {bool Function()? stillHeld}) async {
     if (_isKeptCopy(e)) return true;
     if (e.isDone) return false; // only ever deleted
+    final made = <RecoveryEntry>[];
     try {
       if (await tx.mayGo(e)) return false; // something else kept it
-      await _copyVersions(rec, tx, e);
+      await _copyVersions(rec, tx, e, made);
       if (stillHeld == null) {
         await tx.delete(e);
         return true;
@@ -18565,32 +18583,49 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return stillHeld();
     } on Object catch (ex) {
       debugPrint('Keeping a copy of a kept entry failed: $ex');
+      await _dropCopies(rec, tx, {for (final x in made) x: e});
       return false;
     }
   }
 
   // Writes kept copies of the versions [e] holds, of those that hold something no
-  // other place does. [by]: as in [RecoveryTx.mayGo]. The copies that are new.
-  Future<List<RecoveryEntry>> _copyVersions(RecoveryStore rec, RecoveryTx tx, RecoveryEntry e, {HeldPage? by}) async {
+  // other place does. [by]: as in [RecoveryTx.mayGo]. [made] takes in the copies
+  // that are new. Throws when they can't all be written soon ([RecoveryTx.copying]).
+  Future<void> _copyVersions(RecoveryStore rec, RecoveryTx tx, RecoveryEntry e, List<RecoveryEntry> made, {HeldPage? by}) async {
     final base = e.baseText == null ? null : _tryRead(e.baseText!);
     // Each version is judged under the headers of both, as [e] is: a type one of
     // them disallows is not decoded (0166). Only a copy, once it is there, is
     // judged without its own old header ([_attachmentRisk]).
     final off = _typesOffUnder(e.pageId, [e.page.meta, ?base?.meta]);
     final had = {for (final x in rec.indexEntries) x.gen};
-    final out = <RecoveryEntry>[];
     for (final p in [e.page, ?base]) {
       final asked = p.withMeta(off.fold(p.meta, (m, t) => m.withBoxType(t, false)));
       // Not what the page, its folder or another copy holds already.
       if (await tx.pageMayGo(e, writePage(asked), by: by)) continue;
-      final copy = await _writeCopy(rec, tx, e.folder, p, e.time);
-      if (had.add(copy.gen)) out.add(copy);
+      await tx.copying((stillWanted) async {
+        final copy = await _writeCopy(rec, tx, e.folder, p, e.time, stillWanted: stillWanted);
+        if (had.add(copy.gen)) made.add(copy);
+      });
     }
-    return out;
+  }
+
+  // Removes [copies], each while the entry it was made of still holds it all.
+  Future<void> _dropCopies(RecoveryStore rec, RecoveryTx tx, Map<RecoveryEntry, RecoveryEntry> copies) async {
+    for (final MapEntry(key: x, value: of) in copies.entries) {
+      rec.guardRetire(x.gen, () => rec.holdsNow(of));
+      try {
+        // That entry stands for it: no look.
+        await tx.delete(x, guarded: true, byUser: true);
+      } on Object catch (ex) {
+        debugPrint('A kept copy stays: $ex');
+      } finally {
+        rec.takeRetire(x.gen);
+      }
+    }
   }
 
   // A kept copy of [page] ([_isKeptCopy]), written unless there is one.
-  Future<RecoveryEntry> _writeCopy(RecoveryStore rec, RecoveryTx tx, String folder, NotedPage page, DateTime time) async {
+  Future<RecoveryEntry> _writeCopy(RecoveryStore rec, RecoveryTx tx, String folder, NotedPage page, DateTime time, {bool Function()? stillWanted}) async {
     final text = writePage(page);
     for (final x in rec.entriesFor(folder, page.id)) {
       if (_isKeptCopy(x) && x.pageText == text) return x;
@@ -18602,6 +18637,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       time: time,
       freshSlot: true,
       landed: RecoveryLanded.settle(out: text, superseded: true),
+      stillWanted: stillWanted,
     );
   }
 
