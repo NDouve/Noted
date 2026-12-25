@@ -117,12 +117,7 @@ final class ModelWork {
   }) async {
     bool isLeftOff() => !request.moving && (isDropped?.call() ?? false);
     if (isLeftOff()) return null;
-    final (width, height) = framePixels(
-      request.camera,
-      request.pixelRatio,
-      moving: request.moving,
-      isFullSize: request.isFullSize,
-    );
+    final (width, height) = framePixels(request.camera, request.pixelRatio, moving: request.moving);
     _raster.start(
       request.moving ? _lighter : _shape,
       request.camera,
@@ -139,6 +134,27 @@ final class ModelWork {
     if (_pixels.length < width * height) _pixels = Uint32List(width * height);
     _raster.writeRgba(_pixels);
     return send(width, height, Uint8List.sublistView(_pixels, 0, width * height), _raster.isComplete);
+  }
+
+  /// Draws a view with every pixel, apart from [draw]: with its own raster, and
+  /// in steps with a [turn] for the other jobs after each. Ends with a
+  /// [ModelStopped] when [isStopped] says so.
+  Future<T> image<T>(
+    ModelDrawRequest request,
+    T Function(int width, int height, Uint8List rgba, bool isComplete) send, {
+    Future<void> Function()? turn,
+    bool Function()? isStopped,
+  }) async {
+    final (width, height) = framePixels(request.camera, request.pixelRatio, moving: false, isFullSize: true);
+    final raster = ModelRaster()..start(_shape, request.camera, width, height, hidden: request.hidden);
+    while (!raster.step()) {
+      if (turn == null) continue;
+      await turn();
+      if (isStopped?.call() ?? false) throw const ModelStopped();
+    }
+    final pixels = Uint32List(width * height);
+    raster.writeRgba(pixels);
+    return send(width, height, Uint8List.sublistView(pixels), raster.isComplete);
   }
 
   ModelHit? pick(ModelPickRequest request) {

@@ -31,6 +31,8 @@ final class _Worker implements ModelWorker {
   @override
   void dropView() => drops++;
   @override
+  Future<ModelFrame?> image(ModelDrawRequest request) => _add(request);
+  @override
   Future<ModelHit?> pick(ModelPickRequest request) => _add(request);
   @override
   Future<ModelPicture> picture(ModelPictureRequest request) => _add(request);
@@ -74,6 +76,13 @@ final Matcher _wasDisposed = throwsA(isA<ModelStopped>().having((e) => e.hasFail
 final Matcher _hasFailed = throwsA(isA<ModelStopped>().having((e) => e.hasFailed, 'hasFailed', isTrue));
 
 void main() {
+  test('disposing ends an image whose worker says nothing', () async {
+    final worker = _Worker(), renderer = QueuedModelRenderer(worker);
+    final ended = expectLater(renderer.image(_view()), throwsA(isA<ModelStopped>()));
+    unawaited(renderer.dispose());
+    await ended;
+  });
+
   late _Worker worker;
   late QueuedModelRenderer renderer;
   setUp(() {

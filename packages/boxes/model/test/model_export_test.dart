@@ -4,6 +4,7 @@
 
 // Export: the view as a PNG of a chosen size, and the original file.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -283,6 +284,129 @@ void main() {
     expect((isDone, file, error), (true, null, null));
     expect(fake.made.last.isStopped, isTrue);
     expect(w.module.budget.heldBytes, 0);
+  });
+
+  /// Starts an export and lets it go as far as it can.
+  Future<Future<({ExportedFile? file, Object? error, bool isDone})> Function()> start(ModelWorld w) async {
+    ExportedFile? file;
+    Object? error;
+    var isDone = false;
+    unawaited(
+      w.module
+          .export(w.saved, ExportFormat.png, ExportContext(attachments: w.folder, size: const Size(480, 360)))
+          .then<void>(
+            (made) => file = made,
+            onError: (Object e) {
+              error = e;
+            },
+          )
+          .whenComplete(() => isDone = true),
+    );
+    await w.settle();
+    return () async {
+      await w.settle();
+      await w.settle();
+      return (file: file, error: error, isDone: isDone);
+    };
+  }
+
+  /// A selected box whose renderer waits with its image.
+  Future<(ModelWorld, FakeRenderers)> exporting(WidgetTester t) async {
+    final fake = FakeRenderers()..holdsImages = true;
+    final w = await _world(t, fake: fake);
+    await w.select();
+    w.module.exports.setSide(1024);
+    return (w, fake);
+  }
+
+  for (final (device, limits, held, side) in [
+    ('a desktop', ModelLimits.desktop, 240, 2048),
+    ('a phone', ModelLimits.phone, 60, 1024),
+  ]) {
+    testWidgets('a shown model of $held MiB on $device is exported at $side from its own renderer', (t) async {
+      final fake = FakeRenderers()..heldBytes = held * 1024 * 1024;
+      final w = await _world(t, fake: fake, limits: limits);
+      await w.select();
+      expect(w.module.budget.heldBytes, held * 1024 * 1024);
+      w.module.exports.setSide(side);
+      final made = await _export(w);
+      expect(made.error, isNull);
+      expect((await _decode(t, made.file!.bytes)).width, side);
+      expect(fake.made, hasLength(1), reason: 'the file is not held twice');
+      expect(fake.made.single.imaged, hasLength(1));
+      expect(w.module.budget.heldBytes, held * 1024 * 1024);
+      expect(w.control.isExporting, isFalse);
+    });
+  }
+
+  testWidgets('a drag during an export is drawn, and the view does not take the export\'s frame', (t) async {
+    final (w, fake) = await exporting(t);
+    final after = await start(w);
+    expect(fake.made.single.images, hasLength(1));
+    final turn = w.control.viewport.shown!.turn, width = w.control.viewport.image!.width;
+    await w.drag(const Offset(60, 0));
+    expect(w.control.viewport.shown!.turn, isNot(turn));
+    expect((await after()).isDone, isFalse);
+    fake.made.single.images.single.complete(fake.made.single.imageFor(fake.made.single.imaged.single));
+    final made = await after();
+    expect(made.file, isNotNull);
+    expect(w.control.viewport.image!.width, width);
+  });
+
+  testWidgets('a box deselected during its export keeps its model until the file is made', (t) async {
+    final (w, fake) = await exporting(t);
+    final after = await start(w);
+    await w.deselect();
+    expect(fake.made.single.isStopped, isFalse);
+    fake.made.single.images.single.complete(fake.made.single.imageFor(fake.made.single.imaged.single));
+    expect((await after()).file, isNotNull);
+    expect(fake.made.single.isStopped, isTrue, reason: 'let go afterwards');
+    expect(w.module.budget.heldBytes, 0);
+  });
+
+  testWidgets('a box deleted while its own renderer draws the export ends it with no file', (t) async {
+    final (w, fake) = await exporting(t);
+    final after = await start(w);
+    w.c.delete(w.id);
+    final made = await after();
+    expect((made.isDone, made.file, made.error), (true, null, null));
+    expect(w.module.budget.heldBytes, 0);
+  });
+
+  testWidgets('a file replaced while its export is drawn ends it in words', (t) async {
+    final (w, fake) = await exporting(t);
+    final after = await start(w);
+    w.c.editBox(w.id, modelData(w.folder, rackStl(), name: 'other.stl'));
+    final made = await after();
+    expect(made.file, isNull);
+    expect((made.error! as ExportRefused).message, 'The file was replaced. Nothing was exported.');
+    expect(fake.made.first.isStopped, isTrue);
+  });
+
+  testWidgets('a file replaced while the export reads it itself ends it in words', (t) async {
+    final fake = FakeRenderers();
+    final w = await _world(t, fake: fake);
+    fake.holdsReading = true;
+    final after = await start(w);
+    final own = fake.made.single;
+    fake.holdsReading = false;
+    w.c.editBox(w.id, modelData(w.folder, rackStl(), name: 'other.stl'));
+    await w.settle();
+    own.reading!.complete(own.description);
+    final made = await after();
+    expect(made.file, isNull);
+    expect((made.error! as ExportRefused).message, 'The file was replaced. Nothing was exported.');
+  });
+
+  testWidgets('an export of a model that is still being read waits for that one', (t) async {
+    final fake = FakeRenderers()..holdsReading = true;
+    final w = await _world(t, fake: fake);
+    await w.select();
+    w.module.exports.setSide(1024);
+    final after = await start(w);
+    fake.made.single.reading!.complete(fake.made.single.description);
+    expect((await after()).file, isNotNull);
+    expect(fake.made, hasLength(1));
   });
 
   testWidgets('the panel chooses the size and the background', (t) async {

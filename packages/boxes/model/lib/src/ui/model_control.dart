@@ -58,7 +58,7 @@ final class ModelControl extends ChangeNotifier {
       onToggled: _tell,
     );
     loader.addListener(measure.fileChanged);
-    loader.share.isWaiting = () => edits?.isWaiting ?? false;
+    loader.share.isWaiting = () => (edits?.isWaiting ?? false) || isExporting;
     if (canvas case final canvas?) {
       edits = ModelEdits(
         canvas: canvas,
@@ -95,6 +95,21 @@ final class ModelControl extends ChangeNotifier {
   String? notice;
 
   ModelData get data => _data();
+
+  int _exports = 0;
+
+  /// Whether an export draws with this box's model: it stays until then.
+  bool get isExporting => _exports > 0;
+
+  void beginExport() {
+    _exports++;
+    _tell();
+  }
+
+  void endExport() {
+    _exports--;
+    _tell();
+  }
 
   /// What the drawing was last shown with, for an export of it.
   ({Color back, ModelInk ink})? look;

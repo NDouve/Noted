@@ -20,6 +20,10 @@ abstract interface class ModelWorker {
   /// Leaves off the view that was asked for, unless it is one that moves: a
   /// newer one waits.
   void dropView();
+
+  /// A view with every pixel, done between the other jobs. [dropView] doesn't
+  /// touch it. Null when there is no memory for it.
+  Future<ModelFrame?> image(ModelDrawRequest request);
   Future<ModelHit?> pick(ModelPickRequest request);
   Future<ModelPicture> picture(ModelPictureRequest request);
 
@@ -79,6 +83,9 @@ final class QueuedModelRenderer implements ModelRenderer {
     _waiting = null;
     if (next != null) unawaited(_draw(next.request, next.frame));
   }
+
+  @override
+  Future<ModelFrame?> image(ModelDrawRequest request) => _until(() => _worker.image(request), _throwStopped);
 
   @override
   Future<ModelHit?> pick(ModelPickRequest request) => _until(() => _worker.pick(request), _throwStopped);

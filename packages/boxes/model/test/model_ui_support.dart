@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_model/model_model.dart';
 import 'package:noted_box_model/noted_box_model.dart';
+import 'package:noted_box_model/src/render/model_work.dart';
 import 'package:noted_box_model/src/render/inline_model_worker.dart';
 import 'package:noted_box_model/src/render/model_queue.dart';
 import 'package:noted_box_model/src/render/model_renderer.dart';
@@ -141,6 +142,10 @@ class FakeWorker implements ModelWorker {
   final List<ModelDrawRequest> drawn = [];
   final List<ModelPictureRequest> pictured = [];
   final List<ModelPickRequest> picked = [];
+  final List<ModelDrawRequest> imaged = [];
+
+  /// Images that wait.
+  final List<Completer<ModelFrame?>> images = [];
   bool isStopped = false;
   Uint8List? bytes;
 
@@ -204,6 +209,28 @@ class FakeWorker implements ModelWorker {
     return frame.future;
   }
 
+  ModelFrame imageFor(ModelDrawRequest request) {
+    final camera = request.camera;
+    final (width, height) = framePixels(camera, request.pixelRatio, moving: false, isFullSize: true);
+    return ModelFrame(
+      width: width,
+      height: height,
+      rgba: Uint8List(4 * width * height),
+      camera: camera,
+      moving: false,
+      isComplete: all.isComplete,
+    );
+  }
+
+  @override
+  Future<ModelFrame?> image(ModelDrawRequest request) {
+    imaged.add(request);
+    if (!all.holdsImages) return Future.value(imageFor(request));
+    final image = Completer<ModelFrame?>();
+    images.add(image);
+    return image.future;
+  }
+
   @override
   void dropView() {
     if (drawn.last.moving) return;
@@ -246,6 +273,7 @@ class FakeRenderers {
   final List<Completer<ModelHit?>> picks = [];
   bool holdsDrawing = false;
   bool holdsPictures = false;
+  bool holdsImages = false;
   bool failsDrawing = false;
   bool failsPicture = false;
   bool isComplete = true;
