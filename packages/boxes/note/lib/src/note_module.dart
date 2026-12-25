@@ -496,6 +496,13 @@ class _NoteEditorState extends State<_NoteEditor>
       options: widget.options,
     );
     _editor = editor;
+    final o = widget.options;
+    if (o.copyHandler == null && o.lockSignal == null && !o.privateInput) {
+      editor.drafts = () {
+        final canvas = mounted ? context.findAncestorStateOfType<PageCanvasState>()?.controller : null;
+        return canvas == null ? null : (canvas: canvas, boxId: widget.box.boxId);
+      };
+    }
     _lightDoc = null;
     _scroll = EditorScrollController(editorState: editor, shrinkWrap: true);
     _formulas = TableFormulas(editor);

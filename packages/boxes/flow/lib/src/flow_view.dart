@@ -523,6 +523,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       // The dialog outlives its box (a page switch): a commit then says why not.
       apply: (ops) => !mounted ? 'This box is gone.' : (ops.isEmpty ? null : _commit(ops)),
       offReason: trackerOffReason,
+      canvas: context.findAncestorStateOfType<PageCanvasState>()?.controller,
+      boxId: widget.box.boxId,
     );
   }
 
