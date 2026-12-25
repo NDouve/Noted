@@ -556,6 +556,25 @@ void main() {
       expect(entries(), isEmpty);
     });
 
+    test('a folder picked before the load ends keeps its access, until the next launch when it was used for nothing', () async {
+      final d = dir('Drive');
+      channel.ubiquitous.add(real(d));
+      final f = make();
+      final nb = open(f);
+      await pickInto(nb, d);
+      await nb.loadChecked();
+      await nb.cloudAccessIdle; // the prune
+      expect(entries(), hasLength(1));
+      expect((f.accessOf(d.path), f.checkOf(d.path)), (CloudAccess.live, CloudRootCheck.passed));
+      expect(underCoordination([d.path]), isTrue, reason: 'a binder added in it now is written under coordination');
+      final b = await nb.addBinder((Directory('${d.path}/Work')..createSync()).path);
+      expect(b.available, isTrue);
+      await nb.removeBinder(b.path);
+      await nb.cloudAccessIdle;
+      await relaunch(nb, f, (_) {});
+      expect(entries(), isEmpty);
+    });
+
     test('an unreadable settings.json prunes nothing', () async {
       final d = dir('Unused');
       final f = make();

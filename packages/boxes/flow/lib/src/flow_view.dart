@@ -81,21 +81,29 @@ const String flowArrangeFlowchartOnly = 'Open the Flowchart to arrange it';
 
 /// Commits [ops] to [box] as one undo step: through the page's controller
 /// with a [FlowEdit] when the box is on a page canvas, else through
-/// [BoxContext.commit]. Returns the new data, or the refusal.
+/// [BoxContext.commit]. Returns the new data, or the refusal. The new data is what
+/// the box holds: when it was changed elsewhere in this frame, both changes, and
+/// when it was sealed, the sealed content (what [ops] made is recorded in the box).
 FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) {
+  final c = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+  return _commitOps(c, box.boxId, data, ops, orElse: box.commit);
+}
+
+FlowOpsResult _commitOps(CanvasController? c, String id, FlowData data, List<FlowOp> ops, {void Function(FlowData data)? orElse}) {
   final r = applyFlowOps(data, ops);
   if (r is! FlowOpsApplied) return r;
   // Every user commit runs the tracker's rules first; undo and redo don't (0204
   // refuses a step over an outside change).
   final why = flowTrackerUserRefusal(data, r.data);
   if (why != null) return FlowOpError(why);
-  final c = context.findAncestorStateOfType<PageCanvasState>()?.controller;
-  if (c != null) {
-    if (c.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse)) == null) {
-      return const FlowOpError('This box can\'t be changed now.');
-    }
-  } else {
-    box.commit(r.data);
+  if (c == null) {
+    orElse?.call(r.data);
+    return r;
+  }
+  final record = c.editBox(id, r.data, undo: FlowEdit(r.inverse));
+  if (record == null) return const FlowOpError('This box can\'t be changed now.');
+  if (record.data != RawJson.encode(const FlowCodec().encode(r.data))) {
+    if (c.modules.codecs.resolve(record) case LiveBox(:final FlowData data)) return FlowOpsApplied(data, r.inverse);
   }
   return r;
 }
@@ -516,16 +524,38 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   /// Opens the item editor for [id].
   Future<void> editItem(String id) {
     if (!_data.isTracker || !_data.itemsById.containsKey(id)) return Future.value();
+    final page = context.findAncestorStateOfType<PageCanvasState>();
+    final canvas = page?.controller;
+    final boxId = widget.box.boxId;
+    // The dialog outlives this view: when the page was locked meanwhile, the page
+    // shows the box in another one.
+    FlowData? live() => page != null && page.mounted && identical(page.controller, canvas) ? _liveData(canvas!, boxId) : null;
     return showTrackerItemDialog(
       context,
       itemId: id,
-      data: () => _data,
-      // The dialog outlives its box (a page switch): a commit then says why not.
-      apply: (ops) => !mounted ? 'This box is gone.' : (ops.isEmpty ? null : _commit(ops)),
+      data: () => mounted ? _data : live() ?? _data,
+      apply: (ops) {
+        if (mounted) return ops.isEmpty ? null : _commit(ops);
+        final data = live();
+        if (data == null) return 'This box is gone.'; // or its page was left
+        final r = _commitOps(canvas, boxId, data, ops);
+        return r is FlowOpError ? r.message : null;
+      },
       offReason: trackerOffReason,
-      canvas: context.findAncestorStateOfType<PageCanvasState>()?.controller,
-      boxId: widget.box.boxId,
+      canvas: canvas,
+      boxId: boxId,
     );
+  }
+
+  // The data of box [id] as the page holds it.
+  static FlowData? _liveData(CanvasController canvas, String id) {
+    if (canvas.isDisposed || canvas.disallowedTypes.contains(FlowCodec.id)) return null;
+    final box = canvas.page.node(id);
+    if (box is! BoxRecord) return null;
+    return switch (canvas.modules.codecs.resolve(box)) {
+      LiveBox(:final FlowData data) => data,
+      _ => null,
+    };
   }
 
   void _openReview(bool open) {

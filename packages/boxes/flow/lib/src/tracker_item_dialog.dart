@@ -35,7 +35,7 @@ Future<void> showTrackerItemDialog(
 /// phase's state, the exit line met, a brief's decision) is one undo step of
 /// its own, committed at once. While the fields hold changes they are registered
 /// with [canvas]: a page that saves, closes or locks takes them first. Close drops
-/// them.
+/// them, and puts back what the page took; a notice says what it couldn't.
 class TrackerItemDialog extends StatefulWidget {
   const TrackerItemDialog({super.key, required this.itemId, required this.data, required this.apply, this.offReason, this.canvas, this.boxId});
 
@@ -214,6 +214,7 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
       _run(_opsOf(i.id, changed));
       if (_error != null || !mounted) return;
     }
+    _isSaved = true;
     Navigator.of(context).maybePop();
   }
 
@@ -253,6 +254,37 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
     if (left.isEmpty) _unregister();
   }
 
+  bool _isSaved = false;
+
+  // Closed other than by Save: each field [_commitDraft] stored gets the value it
+  // had when the dialog opened, if the item still holds what was stored.
+  void _takeBack() {
+    if (_isSaved || _saved.isEmpty) return;
+    final i = _item;
+    final back = <_Field>[];
+    final left = <String>[];
+    for (final f in _fields(_first)) {
+      if (!_saved.containsKey(f.label) || _saved[f.label] == f.of(_first)) continue;
+      if (i == null || f.of(i) != _saved[f.label]) {
+        left.add(f.label);
+      } else {
+        back.add((label: f.label, key: f.key, brief: f.brief, of: f.of, mine: f.of(_first)));
+      }
+    }
+    var why = i == null ? 'the item is gone' : 'it changed elsewhere';
+    if (back.isNotEmpty) {
+      final refused = widget.apply(_opsOf(widget.itemId, back));
+      if (refused != null) {
+        left.addAll([for (final f in back) f.label]);
+        why = refused;
+      }
+    }
+    if (left.isEmpty) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text('${left.join(', ')}: not put back as before you opened the item ($why).')),
+    );
+  }
+
   Widget _chips<T>(String keyPrefix, List<(T?, String, String)> entries, T? current, ValueChanged<T?> onPick) => Wrap(
     spacing: 6,
     runSpacing: 4,
@@ -279,7 +311,9 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
   @override
   Widget build(BuildContext context) => PopScope(
     onPopInvokedWithResult: (didPop, _) {
-      if (didPop) _unregister();
+      if (!didPop) return;
+      _unregister();
+      _takeBack();
     },
     child: _dialog(context),
   );

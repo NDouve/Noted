@@ -659,7 +659,12 @@ void main() {
     };
     for (final r in releases.entries) {
       test('${r.key}: the aside, its page and its unresolved version stay as they were; the next life lands the version', () async {
-        final f = await w.picked();
+        var f = await w.picked();
+        if (r.key == 'the folders are pruned') {
+          // A folder picked since the app started is never pruned.
+          f.dispose();
+          f = await w.relaunched();
+        }
         w.write('p1.canvas', 'A');
         final left = w.write('p1.canvas.2b061d.cas-old', 'A');
         final versionId = channel.addVersion(left.path, b('X'));

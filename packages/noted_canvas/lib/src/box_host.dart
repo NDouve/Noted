@@ -14,6 +14,7 @@ import 'package:noted_core/noted_core.dart';
 import 'attachment_store.dart';
 import 'box_module.dart';
 import 'canvas_controller.dart';
+import 'commit_over.dart';
 import 'geometry.dart';
 import 'issue_tap_target.dart';
 import 'noted_colors.dart';
@@ -940,74 +941,23 @@ class _BoxHostState extends State<BoxHost> {
       (!identical(now.data, shown.data) && now.data != shown.data);
 
   // The box was replaced (a sync, an AI write) and the module hasn't been
-  // rebuilt with it, so its [data] doesn't know the replacement. It is merged
-  // as another device's change is: both changes, or this one with the
-  // replacement recorded as a conflict (0051).
+  // rebuilt with it, so its [data] doesn't know the replacement ([commitOver]).
   void _commitOver(CanvasController c, BoxRecord base, BoxCodec<Object?> codec, Object? data) {
     // A sealed box is shown read-only and never written.
     if (base.isSealed) return;
     // Stamped as the controller stamps an edit.
     final now = DateTime.now().millisecondsSinceEpoch;
     final mine = commitBox(base, codec, data, device: c.deviceName, at: c.deviceName == null ? null : now);
-    var page = c.page;
-    final theirs = page.node(base.id)! as BoxRecord;
-    // A sealed box records the module's last commit, which this one holds too.
-    if (theirs.isSealed) {
-      final raw = base.toRaw();
-      final rest = [
-        for (final k in theirs.conflicts)
-          if (k.node != raw) k,
-      ];
-      if (rest.length != theirs.conflicts.length) page = page.replaceNode(theirs.withConflicts(rest));
-    }
-    final from = page.replaceNode(base);
-    final edited = page.replaceNode(mine);
-    final merged = mergePage(
-      from,
-      edited,
-      page,
-      c.modules.codecs,
-      theirsTime: theirs.editedAt ?? now,
-      markLanded: false,
-    ).page;
     _shown = mine;
-    if (mergeLosesRecord(base: from, mine: edited, theirs: page, merged: merged) != null) {
-      // The box holds a recorded version this build can't read, which the
-      // merge would drop (invariant 2): it stays as it is, with this version
-      // beside it as Place both puts it.
-      return _placeBeside(c, theirs, mine, codec, now);
+    final copy = commitOver(c, base, mine, codec, now: now, placed: _placed);
+    if (copy != null) {
+      _placed = copy;
+      return;
     }
-    c.commitMerged(merged);
     // This version stayed: the module goes on with it. Otherwise the next
     // build hands it the merged one.
     final after = c.page.node(base.id);
     if (after is BoxRecord && !_replaced(mine, after)) _took(after, codec, data);
-  }
-
-  // Puts [mine] beside [theirs]. The copy placed for the module's last commit
-  // is replaced (this one holds that edit too), but only as it was placed: one
-  // the user changed since stays, and another is placed.
-  void _placeBeside(CanvasController c, BoxRecord theirs, BoxRecord mine, BoxCodec<Object?> codec, int now) {
-    var page = c.page;
-    final last = _placed;
-    final again = last != null && identical(page.node(last.id), last);
-    if (again) page = page.removeNode(last.id);
-    final other = BoxConflict.other(node: mine.withoutConflicts().toRaw(), at: now);
-    page = placeBoth(
-      page.replaceNode(theirs.withoutConflicts().withConflict(other)),
-      theirs.id,
-      codec: codec,
-    ).replaceNode(theirs);
-    final at = page.indexOf(theirs.id) + 1;
-    var copy = page.nodes[at] as BoxRecord;
-    if (again) {
-      page = page.removeNode(copy.id);
-      copy = copy.withId(last.id);
-      page = page.insertNode(copy, at);
-    }
-    c.commitMerged(page);
-    final placed = c.page.node(copy.id);
-    _placed = placed is BoxRecord ? placed : null;
   }
 
   void _requestBounds(String id, Rect r) {

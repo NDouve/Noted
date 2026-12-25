@@ -340,4 +340,55 @@ void main() {
       expect(c.hasOpenEditorCommits, isFalse);
     });
   });
+
+  group('typed in the frame of a change made elsewhere:', () {
+    BoxRecord record(CanvasController c, String id) => c.page.node(id)! as BoxRecord;
+
+    // A title typed in item 'a', and [theirs] arriving before it is committed.
+    Future<(CanvasController, String)> typed(WidgetTester t, BoxRecord Function(BoxRecord box, FlowData data) theirs) async {
+      final (c, id) = await pump(t, sampleFlow());
+      await doubleTap(t, t.getCenter(find.byKey(const ValueKey('flow-cell-a-title'))));
+      await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'Typed');
+      c.applyExternal(c.page.replaceNode(theirs(record(c, id), saved(c, id))), save: false);
+      c.commitOpenEditors();
+      return (c, id);
+    }
+
+    FlowData renamed(FlowData d, String id) => (applyFlowOps(d, [FlowWireOp.updateItem(id, {'title': 'Theirs'})]) as FlowOpsApplied).data;
+
+    testWidgets('another item changed: both are kept, and shown', (t) async {
+      final (c, id) = await typed(t, (box, d) => commitBox(box, codec, renamed(d, 'b')));
+      void both() {
+        final items = saved(c, id).itemsById;
+        expect((items['a']!.title, items['b']!.title), ('Typed', 'Theirs'));
+      }
+
+      both();
+      // The next edit, still in the frame, is made from both.
+      final view = t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+      expect(view.commitDraftOps([FlowWireOp.updateItem('a', {'title': 'Typed'}), FlowWireOp.updateItem('c', {'title': 'Again'})]), isNull);
+      both();
+      await t.pumpAndSettle();
+      expect(find.text('Theirs'), findsWidgets);
+      expect(record(c, id).isConflicted, isFalse);
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('the same title changed: both versions are in the box', (t) async {
+      final (c, id) = await typed(t, (box, d) => commitBox(box, codec, renamed(d, 'a')));
+      expect(record(c, id).toRaw().text, allOf(contains('Typed'), contains('Theirs')));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('sealed: it stays as certified, with the typed version recorded', (t) async {
+      final (c, id) = await typed(t, (box, d) => box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward')));
+      expect(record(c, id).isCertifiedSeal, isTrue);
+      expect(saved(c, id).itemsById['a']!.title, 'Design');
+      expect(record(c, id).conflicts.single.node!.text, contains('Typed'));
+      await t.pumpAndSettle();
+      expect(find.text('Typed'), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  });
 }

@@ -113,8 +113,8 @@ const Map<String, (int, String)> _callers = {
   ),
   // --- noted_canvas --------------------------------------------------------
   'packages/noted_canvas/lib/src/canvas_controller.dart|commitBox': (
-    6,
-    'commit, editBox, replaceBoxData and commitBoxSettings return before it for a sealed record; so does _commitRemoved (two calls), for a box an outside change removed',
+    7,
+    'commit, editBox, replaceBoxData and commitBoxSettings return before it for a sealed record; so does _commitRemoved (two calls), for a box an outside change removed; _editOver makes the edit from the version before the seal, which commitOver only records in the sealed box',
   ),
   'packages/noted_canvas/lib/src/canvas_controller.dart|withLabel': (
     1,
@@ -131,6 +131,10 @@ const Map<String, (int, String)> _callers = {
   'packages/noted_canvas/lib/src/box_host.dart|commit': (
     1,
     'CanvasController.commit refuses a sealed record',
+  ),
+  'packages/boxes/note/lib/src/math_blocks.dart|replaceBoxData': (
+    1,
+    'cancelling the equation dialog puts the box back: replaceBoxData returns 0 for a sealed record, and a notice says it stays',
   ),
   'packages/noted_canvas/lib/src/attachment_convert.dart|replaceBoxData': (
     1,
@@ -183,7 +187,7 @@ const Map<String, (int, String)> _callers = {
     'BoxContext.commit: read-only binding; CanvasController.commit refuses',
   ),
   'packages/boxes/flow/lib/src/flow_view.dart|commit': (
-    5,
+    4,
     'BoxContext.commit: read-only binding; CanvasController.commit refuses. setLayoutMode (Auto to Manual) returns first unless widget.editable, which only the editable binding sets',
   ),
   'packages/boxes/flow/lib/src/flow_view.dart|editBox': (

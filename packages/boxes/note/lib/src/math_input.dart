@@ -104,29 +104,33 @@ Future<void> insertMathInline(
   // Where the formula was put, and which, once it was.
   int? placed;
   String? stored;
-  bool there() => !editor.isDisposed && node.parent != null && node.delta != null;
+  bool there() {
+    final delta = node.delta;
+    if (editor.isDisposed || node.parent == null || delta == null) return false;
+    final at = placed;
+    return at == null || at < delta.length && delta.slice(at, at + 1).firstOrNull?.attributes?[NoteFormat.formulaKey] == stored;
+  }
   Future<void> put(String formula) async {
     if (!there() || formula == stored) return;
     final delta = node.delta!;
     stored = formula;
     final tx = editor.transaction;
-    if (placed case final at?) {
-      if (at >= delta.length) return;
+    if (placed case final at? when formula.isEmpty) {
+      placed = null;
+      tx.deleteText(node, at, 1);
+    } else if (placed case final at?) {
       tx.formatText(node, at, 1, {NoteFormat.formulaKey: formula});
     } else {
       final at = placed = math.min(offset, delta.length);
-      tx
-        ..insertText(
-          node,
-          at,
-          NoteFormat.inlineMathChar,
-          attributes: {NoteFormat.formulaKey: formula},
-        )
-        ..afterSelection = Selection.collapsed(
-          Position(path: node.path, offset: at + 1),
-        );
+      tx.insertText(
+        node,
+        at,
+        NoteFormat.inlineMathChar,
+        attributes: {NoteFormat.formulaKey: formula},
+      );
     }
-    await editor.apply(tx);
+    // The selection moves once the dialog is closed: it takes the keyboard.
+    await editor.apply(tx, withUpdateSelection: false);
   }
 
   final formula = await showMathDialog(
@@ -140,7 +144,13 @@ Future<void> insertMathInline(
       return true;
     },
   );
-  if (formula != null && formula.isNotEmpty) await put(formula);
+  if (formula != null && (formula.isNotEmpty || placed != null)) await put(formula);
+  if (stored == null || !there()) return;
+  final caret = switch (placed) {
+    final at? => at + 1,
+    null => math.min(offset, node.delta!.length),
+  };
+  await editor.updateSelectionWithReason(Selection.collapsed(Position(path: node.path, offset: caret)));
 }
 
 /// Replaces [node] (when empty) or follows it with an equation block and a
