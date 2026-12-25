@@ -87,6 +87,7 @@ final class ConsentPages {
     if (_sessions.of(request.cookie(ownerCookie)) == null) return _signIn(pending, visit, problem: _expired, status: 403);
     // The owner allows what the page showed, not what was changed since.
     final now = _gets(_store.state, found);
+    if (!found.settled) return _consent(pending, session, problem: 'The binder folders were changing. This is what the AI gets now.', status: 409);
     if (form['revision'] != '${_store.state.revision}' || !now.canAllow || now.list != _shown[pending]) {
       return _consent(pending, session, problem: 'The settings changed. This is what the AI gets now.', status: 409);
     }
@@ -124,7 +125,8 @@ final class ConsentPages {
     final found = await _discover();
     // Read after the wait, with the revision the form carries.
     final state = _store.state;
-    final (:list, :canAllow) = _gets(state, found);
+    final (:list, canAllow: one) = _gets(state, found);
+    final canAllow = one && found.settled;
     _shown[p] = list;
     return ownerPage(
       'Connect an AI to Noted',
@@ -132,7 +134,8 @@ final class ConsentPages {
           '<h2>What it gets</h2>'
           '${list.isEmpty ? '<p>No binder yet. Choose binders in <a href="/setup">setup</a>.</p>' : '<ul>$list</ul>'}'
           '${state.defaults.keys.any(state.bindings.containsKey) ? '<p class="muted">$phraseText</p>' : ''}'
-          '${canAllow ? '' : notice('Nothing can be allowed while two folders hold one binder. Move one of them out of the storage folder, or remove the binder in setup.')}'
+          '${found.settled ? '' : notice('The binder folders are changing just now, so nothing can be allowed. Load this page again in a moment.')}'
+          '${one ? '' : notice('Nothing can be allowed while two folders hold one binder. Move one of them out of the storage folder, or remove the binder in setup.')}'
           '<p class="muted">You can change this or revoke the connection in <a href="/setup">setup</a> at any time.</p>'
           '<form method="post" action="/authorize" class="row">'
           '${hiddenFields({'transaction': p.id, 'csrf': session.newForm(), 'revision': '${state.revision}'})}'

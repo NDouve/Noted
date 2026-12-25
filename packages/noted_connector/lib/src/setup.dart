@@ -74,7 +74,9 @@ final class SetupPages {
         Permission.values.where((p) => p.name == form['permission']).firstOrNull ?? (throw const _Problem('Choose what is allowed.'));
     Future<FoundBinder> found() async {
       if (state.storage == null) throw const _Problem('Choose the storage first.');
-      final place = (await _storage.discover()).placeOf(binder, state.folders[binder]);
+      final all = await _storage.discover();
+      if (!all.settled) throw const _Problem('The binder folders are changing just now. Try again in a moment.');
+      final place = all.placeOf(binder, state.folders[binder]);
       if (place.at case final at?) return at;
       throw _Problem(place.isAmbiguous ? 'Two folders hold that binder.' : 'That binder can\'t be read now.');
     }

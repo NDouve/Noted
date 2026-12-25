@@ -288,6 +288,19 @@ void main() {
       expect((await owner.page()).body, isNot(contains('<h3>A copy</h3>')));
     });
 
+    test('takes no binder while the folders are changing, and changes nothing', () async {
+      bench.storage.settled = false;
+      for (final (action, fields) in [
+        ('default', {'permission': 'read'}),
+        ('bind', {'phrase': 'phrase', 'fallback': 'nothing'}),
+      ]) {
+        final a = await owner.act(action, {'binder': 'b2', ...fields});
+        expect(a.status, 400, reason: action);
+        expect(a.body, contains('The binder folders are changing just now.'));
+      }
+      expect({...bench.store.state.defaults.keys, ...bench.store.state.bindings.keys}, isNot(contains('b2')));
+    });
+
     test('shows two folders of one binder as a problem and offers neither; a binder that is gone can be removed', () async {
       await done('default', {'binder': 'b1', 'permission': 'read'});
       await done('default', {'binder': 'b2', 'permission': 'read'});

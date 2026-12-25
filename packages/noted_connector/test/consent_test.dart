@@ -114,6 +114,19 @@ void main() {
     });
   });
 
+  test('nothing is allowed while the binder folders are changing', () async {
+    bench.store.change('default', {'binder': 'b1', 'folder': 'b1/Trips', 'permission': 'read'});
+    final shown = await browser.post('/authorize', signIn(await browser.get(Client(bench).target())));
+    bench.storage.settled = false;
+    final again = await browser.post('/authorize', press(shown, 'allow'));
+    expect((again.status, connections()), (409, 0));
+    expect(again.body, contains('The binder folders are changing just now'));
+    expect(again.body, isNot(contains('value="allow"')));
+    bench.storage.settled = true;
+    final still = await browser.get(Client(bench).target());
+    expect((await browser.post('/authorize', press(still, 'allow'))).status, 303);
+  });
+
   test('settings changed since the page was shown: nothing is given, and the page is shown again', () async {
     final page = await browser.post('/authorize', signIn(await browser.get(Client(bench).target())));
     bench.store.change('default', {'binder': 'b2', 'folder': 'Taxes', 'permission': 'read'});

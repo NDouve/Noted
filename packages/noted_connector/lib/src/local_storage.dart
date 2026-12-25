@@ -41,7 +41,8 @@ final class LocalStorage implements ConnectorStorage {
   @override
   Future<FoundBinders> discover() async {
     final out = <FoundBinder>[];
-    final folders = await _readAll() ?? const <_Folder>[];
+    final (:all, :settled) = await _readAll();
+    final folders = all ?? const <_Folder>[];
     for (final f in folders) {
       final binder = f.binder;
       if (binder == null) continue;
@@ -55,7 +56,7 @@ final class LocalStorage implements ConnectorStorage {
       ));
     }
     out.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    return FoundBinders(out, unreadable: _unreadable(folders));
+    return FoundBinders(out, unreadable: _unreadable(folders), settled: settled);
   }
 
   static Set<String> _unreadable(List<_Folder> folders) => {
@@ -63,9 +64,12 @@ final class LocalStorage implements ConnectorStorage {
       if (f.binder == null) f.name,
   };
 
+  /// Throws a [FileSystemException] when the folders never hold still: then it
+  /// isn't known which pages have copies.
   @override
   Future<List<BinderFolder>> read(List<Grant> grants) async {
-    final all = await _readAll();
+    final (:all, :settled) = await _readAll();
+    if (!settled) throw const FileSystemException('The binder folders keep changing.');
     if (all == null) return [for (final g in grants) BinderFolder(g.binderId, g.folderId, FolderState.failed, const {})];
     final ids = [
       for (final f in all)
@@ -98,46 +102,50 @@ final class LocalStorage implements ConnectorStorage {
     return out;
   }
 
-  // Every folder in the root with a binder file or pages, or null when it can't be
-  // listed. One without a binder file that can be read serves nothing, and its
-  // pages still count as copies.
-  Future<List<_Folder>?> _readAll() async {
+  // Every folder in the root with a binder file or pages, or null when the root
+  // can't be listed. One without a binder file that can be read serves nothing, and
+  // its pages still count as copies.
+  //
+  // All of it is read whole twice: what two passes in a row agree on was all there
+  // at once, between them. A folder or a file at a time wouldn't say that: a copy
+  // could move from a folder still to be read to one already read, and an old binder
+  // file could come with a page saved under a new one. Not settled when no two
+  // agreed: then it is what the last pass saw.
+  Future<({List<_Folder>? all, bool settled})> _readAll() async {
     try {
-      final out = <_Folder>[];
-      await for (final e in Directory(root).list(followLinks: false)) {
-        // A link could lead anywhere, so it isn't a binder.
-        if (e is! Directory) continue;
-        final name = _nameOf(e.path);
-        final files = await _readFolder(e.path);
-        if (files != null && files.isEmpty) continue;
-        out.add(_Folder(name, files));
+      var now = await _passAll();
+      var settled = false;
+      for (var i = 0; i < _tries && !settled; i++) {
+        final before = now;
+        now = await _passAll();
+        settled = _same(before, now, (a, b) => a == null || b == null ? a == b : _same(a, b, _sameBytes));
       }
-      return out..sort((a, b) => a.name.compareTo(b.name));
+      final all = [for (final f in now.entries) _Folder(f.key, f.value)]..sort((a, b) => a.name.compareTo(b.name));
+      return (all: all, settled: settled);
     } on FileSystemException {
-      return null;
+      return (all: null, settled: true);
     }
   }
 
-  // The page and binder files of a folder at one moment, or null when it can't be
-  // listed or never holds still. Read whole twice: what two passes in a row agree
-  // on was all there at once, between them. A file at a time wouldn't say
-  // that: an old binder file could come with a page saved under a new one.
-  Future<Map<String, List<int>?>?> _readFolder(String path) async {
-    try {
-      var before = await _pass(path);
-      for (var i = 0; i < _tries; i++) {
-        final now = await _pass(path);
-        if (_same(before, now)) return now;
-        before = now;
+  // The folders that hold files that count, by name. Null for one that can't be
+  // listed.
+  Future<Map<String, Map<String, List<int>?>?>> _passAll() async {
+    final out = <String, Map<String, List<int>?>?>{};
+    // A link could lead anywhere, so it isn't a binder.
+    for (final e in await Directory(root).list(followLinks: false).where((e) => e is Directory).toList()) {
+      Map<String, List<int>?>? files;
+      try {
+        files = await _pass(e.path);
+      } on FileSystemException {
+        // Null.
       }
-    } on FileSystemException {
-      // Below.
+      if (files == null || files.isNotEmpty) out[_nameOf(e.path)] = files;
     }
-    return null;
+    return out;
   }
 
-  // The files that count, by name, each read once. Null for one that can't be read
-  // now or isn't here: that one isn't fetched.
+  // The files of a folder that count, by name, each read once. Null for one that
+  // can't be read now or isn't here: that one isn't fetched.
   Future<Map<String, List<int>?>> _pass(String path) async {
     final out = <String, List<int>?>{};
     for (final n in (await _namesIn(path)).entries) {
@@ -165,8 +173,8 @@ final class LocalStorage implements ConnectorStorage {
 
   static bool _counts(String name) => name.endsWith('.canvas') || name == binderFileName || isStewardCopyName(name);
 
-  static bool _same(Map<String, List<int>?> a, Map<String, List<int>?> b) =>
-      a.length == b.length && a.entries.every((f) => b.containsKey(f.key) && _sameBytes(f.value, b[f.key]));
+  static bool _same<T>(Map<String, T?> a, Map<String, T?> b, bool Function(T? a, T? b) same) =>
+      a.length == b.length && a.entries.every((f) => b.containsKey(f.key) && same(f.value, b[f.key]));
 
   static bool _sameBytes(List<int>? a, List<int>? b) {
     if (a == null || b == null) return a == b;

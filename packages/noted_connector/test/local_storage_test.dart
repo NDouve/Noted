@@ -238,16 +238,90 @@ void main() {
     expect(readPage(String.fromCharCodes(bytes)).meta.title, 'New title');
   });
 
-  test('files that never hold still fail the read instead of giving half of it', () async {
+  group('the folders are read as they all were at one moment:', () {
+    // Calls [then] after the [n]th read of the binder file in [folder].
+    void after(int n, String folder, void Function() then) {
+      var reads = 0;
+      storage = LocalStorage(
+        root,
+        afterRead: (path) {
+          if (path.replaceAll(r'\', '/').endsWith('/$folder/$binderFileName') && ++reads == n) then();
+        },
+      );
+    }
+
+    Future<bool> given() async {
+      final library = NotedLibrary.fromFolders(await storage.read([grant('One', 'b1')]));
+      return !NotedTools.remote(library, const {'b1': Permission.read}).readPage(page1).isError;
+    }
+
+    // Two more binders, in the order they are read in.
+    late String first, last;
+    setUp(() {
+      put('One', 'b1', pages: [page(page1, 'Page')]);
+      put('Two', 'b2');
+      put('Three', 'b3');
+      [first, last] = [
+        for (final e in Directory(root).listSync())
+          if (!e.path.endsWith('One')) e.path.replaceAll(r'\', '/').split('/').last,
+      ];
+    });
+    File copyIn(String folder) => File('$root/$folder/$page1.canvas');
+
+    for (final n in [1, 2]) {
+      test('a copy that moves from a folder still to be read to one already read is counted (pass $n)', () async {
+        copyIn(last).writeAsStringSync(writePage(page(page1, 'Page')));
+        var moved = false;
+        after(n, first, () {
+          copyIn(last).renameSync(copyIn(first).path);
+          moved = true;
+        });
+        expect(await given(), isFalse);
+        expect(moved, isTrue);
+      });
+
+      test('and one that moves the other way (pass $n)', () async {
+        copyIn(first).writeAsStringSync(writePage(page(page1, 'Page')));
+        after(n, last, () => copyIn(first).renameSync(copyIn(last).path));
+        expect(await given(), isFalse);
+      });
+    }
+
+    test('a folder with a copy that appears while they are read is counted', () async {
+      after(1, last, () => put('Another', 'b4', pages: [page(page1, 'Page')]));
+      expect(await given(), isFalse);
+    });
+
+    test('one that disappears before they are read again isn\'t', () async {
+      copyIn(first).writeAsStringSync(writePage(page(page1, 'Page')));
+      after(1, last, () => Directory('$root/$first').deleteSync(recursive: true));
+      expect(await given(), isTrue);
+    });
+
+    test('one that is renamed is read under its new name', () async {
+      after(1, first, () => Directory('$root/$last').renameSync('$root/Renamed'));
+      final id = last == 'Two' ? 'b2' : 'b3';
+      final f = (await storage.read([grant(last, id)])).where((f) => f.binderId == id).single;
+      expect((f.state, f.granted, f.files.keys.single), (FolderState.listed, true, binderFileName));
+      final names = (await storage.discover()).all.map((b) => b.folderId);
+      expect(names, unorderedEquals(['b1/One', '$id/Renamed', '${id == 'b2' ? 'b3' : 'b2'}/$first']));
+    });
+  });
+
+  test('folders that never hold still fail the read instead of giving half of it', () async {
     put('One', 'b1', pages: [page(page1, 'Page')]);
     var n = 0;
     storage = LocalStorage(root, afterRead: (path) => File('$root/One/a${n++}.canvas').writeAsStringSync('x'));
-    expect((await one('One', 'b1')).state, FolderState.failed);
+    await expectLater(one('One', 'b1'), throwsA(isA<FileSystemException>()));
+    expect((await storage.discover()).settled, isFalse);
 
     storage = LocalStorage(root, afterRead: (path) => File(path).writeAsStringSync('${n++}'));
     Directory('$root/One').deleteSync(recursive: true);
     put('One', 'b1');
-    expect((await one('One', 'b1')).state, FolderState.failed);
+    await expectLater(one('One', 'b1'), throwsA(isA<FileSystemException>()));
+
+    storage = LocalStorage(root);
+    expect((await storage.discover()).settled, isTrue);
   });
 
   test('a root that can\'t be listed fails every grant', () async {

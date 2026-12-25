@@ -28,11 +28,26 @@ final class TestStorage implements ConnectorStorage {
   @override
   String get kind => _local.kind;
 
-  @override
-  bool canFile = true;
+  /// Runs while a request is on its way from its authentication to the tools.
+  void Function()? beforeTools;
+
+  bool _canFile = true;
+  set canFile(bool value) => _canFile = value;
 
   @override
-  Future<FoundBinders> discover() => _local.discover();
+  bool get canFile {
+    beforeTools?.call();
+    return _canFile;
+  }
+
+  /// Whether the folders hold still for [discover].
+  bool settled = true;
+
+  @override
+  Future<FoundBinders> discover() async {
+    final found = await _local.discover();
+    return FoundBinders(found.all, unreadable: found.unreadable, settled: found.settled && settled);
+  }
 
   @override
   Future<List<BinderFolder>> read(List<Grant> grants) async {

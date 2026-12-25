@@ -9,7 +9,7 @@ typedef FoundBinder = ({String binderId, String folderId, String name, bool allG
 
 /// The binder folders the storage holds at one time.
 final class FoundBinders {
-  const FoundBinders(this.all, {this.unreadable = const {}});
+  const FoundBinders(this.all, {this.unreadable = const {}, this.settled = true});
 
   /// Those whose binder file can be read. One id can be there twice.
   final List<FoundBinder> all;
@@ -17,6 +17,10 @@ final class FoundBinders {
   /// The names of the folders that hold pages but no binder file that can be read
   /// now.
   final Set<String> unreadable;
+
+  /// Whether they held still while they were read. Nothing is allowed from what
+  /// didn't: a copy may have been missed.
+  final bool settled;
 
   static const FoundBinders none = FoundBinders([]);
 
