@@ -20,8 +20,9 @@ const _seeds = int.fromEnvironment('SEEDS', defaultValue: 5);
 const _first = int.fromEnvironment('FIRST', defaultValue: 3);
 
 // Seeds that found a fault once: 127 a phone's second composition, 3459 a caret
-// update that never ended, 11206 a composition over the same letter (Windows).
-const _found = [127, 3459, 11206];
+// update that never ended, 11206 a composition over the same letter (Windows),
+// 10452 the keyboard's caret after everything was selected.
+const _found = [127, 3459, 11206, 10452];
 const _steps = 40;
 const _selecting = bool.fromEnvironment('SELECTING', defaultValue: true);
 

@@ -385,6 +385,10 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     }
 
     int cost(_EngineLine line) {
+      // Only the caret moved, maybe out of a selection.
+      if (line.raw.text == value.text) {
+        return 0;
+      }
       final edit = engineEditBetween(line.raw, value);
       final selection = line.raw.selection;
       final typedOver = !selection.isCollapsed &&

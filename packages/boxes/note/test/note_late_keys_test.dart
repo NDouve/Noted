@@ -462,6 +462,28 @@ void main() {
     });
   }
 
+  testWidgets('a caret the keyboard moves after Backspace joined two lines and Ctrl+A changes no text (android)', (t) async {
+    NonDeltaTextInputService.debugPlatform = TargetPlatform.android;
+    final p = NotePage(t);
+    await p.pumpLines(['helelaa', 'bta']);
+    await p.edit([1], 0);
+    final engine = LateEngine(t, phone: true);
+    await engine.backspace(); // takes the space before the line
+    await t.pump(const Duration(milliseconds: 11));
+    engine.read();
+    expect(p.text, 'helelaabta');
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pump();
+    engine.read();
+    await engine.moveCaret(3);
+    await t.pump(const Duration(milliseconds: 11));
+    expect(p.text, 'helelaabta');
+    expect(p.editor.selection, Selection.collapsed(Position(path: [0], offset: 2)));
+    await p.frames(); // a phone scrolls to the caret 250 ms later
+  });
+
   testWidgets('Ctrl+A works right after a composition (android)', (t) async {
     NonDeltaTextInputService.debugPlatform = TargetPlatform.android;
     final p = NotePage(t);
