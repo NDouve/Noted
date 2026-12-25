@@ -76,14 +76,15 @@ MapData _saved(ShellWorld w) => const MapCodec().decode(_box(w).data!.decode(), 
 Finder _tab(ToolbarStyle style) =>
     find.byKey(style == ToolbarStyle.tabs ? CommandToolbar.tabKey('map') : CommandToolbar.sectionKey('map'));
 
-/// Pumps frames and real time until [done]. Each round lets the queued saves go
-/// on by about one file step, and Windows takes more of them, so the limit is a
-/// time, not a number of rounds.
+/// Pumps frames and real time until [done]. The test's clock goes no faster
+/// than the real one: leaving a page gives its queued saves 5 seconds
+/// (`leaveSaveLimit`) and then asks, and each round lets them go on by about
+/// one file step. Windows takes more of those.
 Future<void> _until(WidgetTester t, bool Function() done, String what) async {
   final clock = Stopwatch()..start();
   var rounds = 0;
   for (; clock.elapsed < const Duration(seconds: 45) && !done(); rounds++) {
-    await t.pump(const Duration(milliseconds: 50));
+    await t.pump(const Duration(milliseconds: 10));
     // no-fixed-wait: a bounded poll of the condition.
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
   }
