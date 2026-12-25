@@ -310,3 +310,5 @@ One line per entry of `decisions.md`: number, status, title. Generated from `dec
 - 0306 Active: A page is read exactly as written: byte order mark, repeated fields, unreadable recorded versions, mutual ancestry
 - 0307 Active: AI writes and recovery hold what they can't read
 - 0308 Active: A Writer code that may be in the file is settled from the file, not from the error
+- 0309 Active: The connector core and the remote server: grants, project phrases, OAuth, one private data folder
+- 0310 Active: The connector reads binders from OneDrive and appends to `Inbox.md` there
