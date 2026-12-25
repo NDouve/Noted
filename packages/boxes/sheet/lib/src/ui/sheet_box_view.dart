@@ -156,6 +156,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
       _calculator = SheetCalculator(clock: widget.module.clock, onChanged: _calculated)..load(_data);
     }
     _syncText();
+    _barField.addListener(_barFocused);
     if (widget.editable && widget.box.autofocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _grid.requestFocus();
@@ -560,6 +561,18 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     if (!bar) _cellField.requestFocus();
   }
 
+  // The bar has the keyboard, by a tap or without one: a screen reader and the
+  // focus order don't tap.
+  void _barFocused() {
+    if (_barField.hasFocus && !_inBar) _beginDraft(bar: true);
+  }
+
+  // The host wrote the draft and the bar kept the keyboard: what is typed on is
+  // a draft again.
+  void _barChanged() {
+    if (_draft == null) _beginDraft(bar: true);
+  }
+
   void _dropDraft() {
     if (_draft == null) return;
     _endDraft();
@@ -653,6 +666,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
           text: value.text.replaceRange(at.start, at.end, '\n'),
           selection: TextSelection.collapsed(offset: at.start + 1),
         );
+        _barChanged();
       } else {
         _commitAndMove(shift ? -1 : 1, 0);
       }
@@ -1265,6 +1279,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
               expands: true,
               label: 'Formula bar',
               onTap: () => _beginDraft(bar: true),
+              onChanged: (_) => _barChanged(),
             ),
           ),
         ],
@@ -1279,6 +1294,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     required bool expands,
     required String label,
     VoidCallback? onTap,
+    ValueChanged<String>? onChanged,
   }) {
     final style = GridLook.of(context);
     return Semantics(
@@ -1310,6 +1326,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
           contentPadding: EdgeInsets.symmetric(horizontal: sheetCellPadding, vertical: 3),
         ),
         onTap: onTap,
+        onChanged: onChanged,
         onTapOutside: (_) {},
         onEditingComplete: () => _commitAndMove(1, 0),
       ),
