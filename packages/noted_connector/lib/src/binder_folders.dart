@@ -2,13 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'package:noted_core/noted_core_read.dart' show AiAccess, Binder, binderFileName, isStewardCopyName;
+import 'package:noted_core/noted_core_read.dart' show AiAccess, Binder, binderFileName, isBinderFolderFile;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'storage.dart';
 
 /// A folder of the storage at one moment, with its files that count
-/// ([countsAsBinderFile]).
+/// ([isBinderFolderFile]).
 final class HeldFolder {
   HeldFolder(this.key, this.files, {String? label})
     : label = label ?? key,
@@ -32,9 +32,6 @@ final class HeldFolder {
   String get id => '${binder!.id}/$key';
 }
 
-/// Whether a binder's file [name] is read: its pages, the binder file and the
-/// conflict copies of it.
-bool countsAsBinderFile(String name) => name.endsWith('.canvas') || name == binderFileName || isStewardCopyName(name);
 
 /// The binders in [folders], which are all the storage holds.
 FoundBinders foundBinders(List<HeldFolder> folders, {required bool settled, String? note, bool areChosen = false}) {

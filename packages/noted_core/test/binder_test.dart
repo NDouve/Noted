@@ -10,6 +10,21 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugDatalessPaths, debugMarkDataless, debugResetDataless;
 
 void main() {
+  test('a binder is read from its pages, its binder file and their conflict '
+      'copies', () {
+    for (final (name, isRead) in [
+      ('a.canvas', true),
+      ('a-PC.canvas', true),
+      ('noted-binder.json', true),
+      ('noted-binder-PC.json', true),
+      ('noted-binder.json.tmp', false),
+      ('Inbox.md', false),
+      ('a.canvas.bak', false),
+    ]) {
+      expect(isBinderFolderFile(name), isRead, reason: name);
+    }
+  });
+
   late Directory dir;
   late BinderStore store;
 

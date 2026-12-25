@@ -4,6 +4,7 @@
 
 import 'dart:io';
 
+import 'package:noted_core/noted_core_read.dart' show isBinderFolderFile;
 // Not exported by noted_core_read.dart, as in noted_mcp's library.dart.
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/dataless.dart' show stubTargetName;
@@ -29,6 +30,9 @@ final class LocalStorage implements ConnectorStorage {
 
   static const int _tries = 4;
 
+  /// Why an AI's entry wasn't filed.
+  static const String noFiling = 'This server can\'t file to an inbox in a folder of its computer.';
+
   @override
   String get kind => 'local';
 
@@ -39,7 +43,7 @@ final class LocalStorage implements ConnectorStorage {
   bool get canFile => false;
 
   @override
-  InboxStore inbox(bool Function(InboxRequest request) stillGranted) => const NoInboxStore();
+  InboxStore inbox(bool Function(InboxRequest request) stillGranted) => const _NoFiling();
 
   @override
   Future<void> close() async {}
@@ -120,9 +124,9 @@ final class LocalStorage implements ConnectorStorage {
     final out = <String, bool>{};
     await for (final e in Directory(path).list(followLinks: false)) {
       final name = _nameOf(e.path);
-      if (countsAsBinderFile(name)) {
+      if (isBinderFolderFile(name)) {
         out[name] = e is File;
-      } else if (countsAsBinderFile(stubTargetName(name) ?? '')) {
+      } else if (isBinderFolderFile(stubTargetName(name) ?? '')) {
         out[name] = false;
       }
     }
@@ -142,4 +146,18 @@ final class LocalStorage implements ConnectorStorage {
   }
 
   static String _nameOf(String path) => path.substring(path.lastIndexOf(RegExp(r'[\\/]')) + 1);
+}
+
+// Files nothing, and tells the AI why.
+final class _NoFiling implements ExplainedInboxStore {
+  const _NoFiling();
+
+  @override
+  Future<({InboxOutcome outcome, String? why})> file(InboxRequest request) async => (outcome: await append(request), why: LocalStorage.noFiling);
+
+  @override
+  Future<InboxOutcome> append(InboxRequest request) async => InboxOutcome.notFiled;
+
+  @override
+  bool mayHold(String connectionId, String entryId) => false;
 }

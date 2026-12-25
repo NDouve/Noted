@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/derivations.dart';
+import 'package:noted_connector/src/local_storage.dart';
 import 'package:noted_connector/src/mcp_endpoint.dart';
 import 'package:noted_connector/src/state.dart';
 import 'package:noted_connector/src/store.dart';
@@ -127,7 +128,7 @@ void main() {
         expect(consent.body, contains('Filing to its inbox is allowed too, but this server can&#39;t do that now.'));
         expect(instructions, contains(says));
         expect(tools, contains(says));
-        expect((await c.call('file_to_inbox', {'text': 'x', 'entry_id': 'e'})).$1, 'not_filed');
+        expect(await c.call('file_to_inbox', {'text': 'x', 'entry_id': 'e'}), ('not_filed', LocalStorage.noFiling));
         expect(bench.store.state.connections[c.connectionId]!.grants, {'b1': Permission.readAndFile});
       }
     });

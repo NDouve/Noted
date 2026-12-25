@@ -233,7 +233,7 @@ RemoteView buildBinderView(
 }) {
   final byKey = <String, List<RemoteEntry>>{};
   for (final e in map.values) {
-    if (e.id == rootId || e.parent != rootId || !_isBinderFile(e.name)) continue;
+    if (e.id == rootId || e.parent != rootId || !isBinderFolderFile(e.name)) continue;
     (byKey[foldKey(e.name)] ??= []).add(e);
   }
   final desired = <String, DesiredFile>{};
@@ -262,8 +262,6 @@ RemoteView buildBinderView(
   );
 }
 
-bool _isBinderFile(String name) =>
-    name.endsWith('.canvas') || name == binderFileName || isStewardCopyName(name);
 
 enum _Kind { skip, mirrored, rootBinder }
 

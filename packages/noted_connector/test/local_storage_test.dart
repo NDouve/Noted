@@ -332,6 +332,10 @@ void main() {
 
   test('its inbox files nothing', () async {
     expect(storage.canFile, isFalse);
-    expect(storage.inbox((_) => true), isA<NoInboxStore>());
+    final inbox = storage.inbox((_) => true) as ExplainedInboxStore;
+    const request = InboxRequest(connectionId: 'c', entryId: 'e', binderId: 'b1', folderId: 'b1/One', revision: 'r', label: 'AI', text: 'x');
+    expect(await inbox.append(request), InboxOutcome.notFiled);
+    expect(await inbox.file(request), (outcome: InboxOutcome.notFiled, why: LocalStorage.noFiling));
+    expect(inbox.mayHold('c', 'e'), isFalse);
   });
 }

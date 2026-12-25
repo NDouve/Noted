@@ -68,6 +68,13 @@ bool isStewardCopyName(String name) =>
     name.endsWith('.json') &&
     name != binderFileName;
 
+/// Whether a binder is read from the file [name] in its folder: a page, the
+/// binder file, or a conflict copy of either.
+bool isBinderFolderFile(String name) =>
+    name.endsWith('.canvas') ||
+    name == binderFileName ||
+    isStewardCopyName(name);
+
 /// One page file of the binder, as read from disk.
 final class StewardPageFile {
   /// A file that parsed as [page]. [stewardTypeAllowed]: its page chain (its

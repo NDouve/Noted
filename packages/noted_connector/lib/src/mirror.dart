@@ -5,12 +5,11 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:noted_core/noted_core.dart' show ContentIdentity, FolderLocks;
+import 'package:noted_core/noted_core.dart' show ContentIdentity, FolderLocks, isBinderFolderFile;
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/stored_read.dart' show StoredBytes, readStored;
 import 'package:noted_sync/noted_sync.dart';
 
-import 'binder_folders.dart';
 import 'data_folder.dart';
 
 /// The copies on this computer's disk, by the key of what each copies. One of a key
@@ -232,7 +231,7 @@ final class FolderMirror {
         final (engine: next, :number) = _next ??= _makeBeside();
         engine = next;
         await _round(engine);
-        final isWhole = _listed && !(engine.binderCopy?.files.any((f) => f.isAwaited && countsAsBinderFile(f.name)) ?? true);
+        final isWhole = _listed && !(engine.binderCopy?.files.any((f) => f.isAwaited && isBinderFolderFile(f.name)) ?? true);
         if (isWhole && !_stopped) {
           _copies.settle(key, number);
           _engine?.dispose();
@@ -335,7 +334,7 @@ final class FolderMirror {
     final before = _rounds;
     final awaited = {
       for (final f in copy.files)
-        if (f.isAwaited && countsAsBinderFile(f.name)) (f.name, f.version): _awaited[(f.name, f.version)] ?? triedAt,
+        if (f.isAwaited && isBinderFolderFile(f.name)) (f.name, f.version): _awaited[(f.name, f.version)] ?? triedAt,
     };
     if (awaited.isNotEmpty && _isChanging) return null;
     _awaited = awaited;
@@ -347,7 +346,7 @@ final class FolderMirror {
     }
     final out = <String, List<int>?>{};
     for (final f in copy.files) {
-      if (!countsAsBinderFile(f.name)) continue;
+      if (!isBinderFolderFile(f.name)) continue;
       final path = f.path;
       final read = path == null ? null : await readStored(path);
       final bytes = read is StoredBytes ? read.bytes : null;
