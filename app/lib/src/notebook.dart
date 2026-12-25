@@ -16933,9 +16933,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (view.standing != AiEntryStanding.unfinished) return (no: _aiEntryAnswer(req, view), landed: null);
     final rec = _recovery;
     // Anything of the page in recovery that isn't in the file yet, a held back
-    // AI write included, may be this entry. Not a merged conflict copy that is
-    // just being kept there and has no mark yet, when its box is as the file
-    // has it and records no other version: it holds nothing of the entry.
+    // AI write included, may be this entry. A merged conflict copy too, until
+    // it is retired: when an older page is put back, the copy is merged again
+    // and brings the entry back. Not one whose box is as the file has it and
+    // records no other version: it holds nothing of the entry.
     bool nothingOfIt(RecoveryEntry e) {
       if (e.consumed == null || onFile == null || _contentRevision(e.page, req.box) != onFile) return false;
       final box = e.page.node(req.box);
@@ -16950,7 +16951,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
                   e.pageId == pageId &&
                   !rec.isLanded(e.gen) &&
                   !_superseded.containsKey(e.gen) &&
-                  !_consumedCopies.containsKey(e.gen) &&
                   !nothingOfIt(e),
             ));
     final settled = settleAiEntry(view.unfinished, onFile, held: held);
