@@ -1,0 +1,547 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart' show RawJson;
+
+import '../../collection_model.dart';
+import 'collection_module.dart';
+import 'live_record.dart';
+import 'table_selection.dart';
+
+/// Said when a write can't reach the page now.
+const String collectionBlockedNotice = "This collection can't be changed now.";
+
+/// Said when a text went to a new record, because its own cell is gone or was
+/// changed.
+const String collectionRecoveredNotice =
+    'That value was changed or deleted. Your text is in a new record, '
+    '"${CollectionCommands.recoveredName}".';
+
+/// What the strip below a box says.
+typedef CollectionNotice = ({String text, bool isProblem});
+
+/// How a draft ended.
+enum _Commit {
+  written,
+
+  /// Its text is in a "Recovered text" record.
+  recovered,
+
+  /// It is still open: the text was refused.
+  refused,
+}
+
+/// One Collection box as it is shown and edited: its data and the page's live
+/// record, the shown view with its records, the selection, the one draft, and
+/// every write. It has no widgets, so each kind of view can show it.
+final class CollectionEditor extends ChangeNotifier {
+  CollectionEditor({required this.module, required this.boxId, required CollectionData data}) : _data = data {
+    _viewId = module.shownView(data, boxId)?.id;
+    _query();
+  }
+
+  final CollectionModule module;
+  final String boxId;
+  late final LiveRecord _live = LiveRecord(module.codec);
+
+  /// The page the box is on; null in a picture.
+  CanvasController? canvas;
+
+  /// How often the shown records were worked out, all boxes together, for the
+  /// tests that count work.
+  @visibleForTesting
+  static int queries = 0;
+
+  CollectionData get data => _data;
+  CollectionData _data;
+
+  CollectionNotice? get notice => _notice;
+  CollectionNotice? _notice;
+
+  /// Shows [text] in the strip below the box, until the next write.
+  void say(String text, {bool isProblem = true}) {
+    _notice = (text: text, isProblem: isProblem);
+    notifyListeners();
+  }
+
+  void clearNotice() {
+    if (_notice == null) return;
+    _notice = null;
+    notifyListeners();
+  }
+
+  // Data and writes ------------------------------------------------------------
+
+  /// The page's own data [raw] is what the editor shows.
+  void knows(RawJson? raw) => _live.own = raw;
+
+  /// Whether [raw] is what the editor wrote or loaded last.
+  bool isOwn(RawJson? raw) => raw != null && identical(raw, _live.own);
+
+  /// Shows [data], which was changed elsewhere. A draft stays open.
+  void load(CollectionData data) {
+    _data = data;
+    _query();
+    notifyListeners();
+  }
+
+  CollectionCommands _commandsOn(CollectionData data) =>
+      CollectionCommands(data, limits: module.limits, clock: module.clock, pageTitle: (page) => _titles[page]);
+
+  /// The commands on the shown data, to ask what one would do.
+  CollectionCommands get commands => _commandsOn(_data);
+
+  bool _writing = false;
+
+  /// Runs [change] on the page's data and writes what comes of it. When the
+  /// page has other data than the box shows, that is shown first, and only a
+  /// change to [oneCell] goes on. [isNewOrder] for a change of what the view
+  /// shows: then no record stays where it was. Null when nothing could be
+  /// written.
+  CollectionOutcome? write(
+    CollectionOutcome Function(CollectionCommands commands) change, {
+    bool oneCell = false,
+    bool isNewOrder = false,
+  }) {
+    final canvas = this.canvas;
+    if (canvas == null || _writing) return null;
+    _writing = true;
+    try {
+      switch (_live.check(canvas, boxId, _data)) {
+        case LiveState.blocked:
+          _notice = (text: collectionBlockedNotice, isProblem: true);
+          return null;
+        case LiveState.changed:
+          _data = _live.outside!;
+          _query();
+          if (!oneCell) {
+            _notice = (text: _changedNotice, isProblem: true);
+            return null;
+          }
+        case LiveState.same:
+          break;
+      }
+      final outcome = change(commands);
+      switch (outcome) {
+        case CollectionRefused(:final message):
+          _notice = (text: message, isProblem: true);
+        case CollectionUnchanged():
+          _notice = null;
+        case CollectionChanged(:final data, :final undo, :final records, :final kept):
+          final record = canvas.editBox(boxId, data, undo: undo);
+          if (record == null) {
+            _notice = (text: collectionBlockedNotice, isProblem: true);
+            return null;
+          }
+          _live.own = record.data;
+          _data = data;
+          _notice = kept == 0
+              ? null
+              : (
+                  text: kept == 1
+                      ? "1 value doesn't fit its field. It is kept as text."
+                      : "$kept values don't fit their fields. They are kept as text.",
+                  isProblem: false,
+                );
+          if (isNewOrder) {
+            _staying = const {};
+          } else if (records.isNotEmpty) {
+            _staying = {if (_staying.contains(activeRecord) && records.contains(activeRecord)) ..._staying, ...records};
+          }
+          _query();
+      }
+      return outcome;
+    } finally {
+      _writing = false;
+      notifyListeners();
+    }
+  }
+
+  static final String _changedNotice = collectionRefusalMessage(CollectionRefusalReason.gone, const CollectionLimits());
+
+  // The titles of the pages that can be linked, by id.
+  Map<String, String> _titles = const {};
+
+  /// Reads the pages' titles, for a typed or pasted page address.
+  Future<void> loadTitles() async {
+    try {
+      final pages = await notedLinkHost?.pages();
+      if (pages != null) _titles = {for (final page in pages) page.id: page.title};
+    } on Object {
+      // Without titles a page shows its address.
+    }
+  }
+
+  // View, search and shown records ------------------------------------------------
+
+  String? _viewId;
+
+  /// The view that shows; null in a new box.
+  CollectionView? get view => switch (_viewId) {
+    null => null,
+    final id => _data.view(id),
+  };
+
+  String get search => _search;
+  String _search = '';
+
+  /// The ids of the shown records, in their order.
+  List<String> get records => _records;
+  List<String> _records = const [];
+
+  /// The shown fields, in the view's order.
+  List<(CollectionField, ViewField)> get fields => _fields;
+  List<(CollectionField, ViewField)> _fields = const [];
+
+  /// The fields the view hides.
+  List<CollectionField> get hiddenFields => switch (view) {
+    null => const [],
+    final view => [
+      for (final (field, place) in _data.fieldsIn(view, withHidden: true))
+        if (place.hidden) field,
+    ],
+  };
+
+  // The records that are worked on stay where they are, whatever the filter and
+  // the sort say, until the selection goes to another one or the view changes.
+  Set<String> _staying = const {};
+
+  Map<String, int>? _rows;
+
+  /// The place of a record among the shown ones, or -1.
+  int rowOf(String record) => (_rows ??= {for (final (i, id) in _records.indexed) id: i})[record] ?? -1;
+
+  int columnOf(String field) => _fields.indexWhere((at) => at.$1.id == field);
+
+  /// Whether the view's order isn't the saved one.
+  bool get isSorted => view?.sort.any((sort) => _data.field(sort.field)?.type != null) ?? false;
+
+  void _query() {
+    if (_viewId == null || this.view == null) _viewId = module.shownView(_data, boxId)?.id;
+    final view = this.view, before = _records, ids = _ids;
+    if (view == null) {
+      _records = const [];
+      _fields = const [];
+    } else {
+      queries++;
+      if (_staying.isNotEmpty) _staying = {..._staying.where((id) => _data.placeOf(id) >= 0)};
+      _fields = _data.fieldsIn(view);
+      _records = shownRecords(
+        _data,
+        view,
+        today: module.clock(),
+        search: _search,
+        staying: _staying,
+        // Unsorted, a record stays where it is saved.
+        previous: _staying.isEmpty
+            ? const []
+            : isSorted
+            ? before
+            : [for (final record in _data.records) record.id],
+      );
+    }
+    _rows = null;
+    _selection = _placed(ids, _selection, before);
+  }
+
+  void showView(String id) {
+    if (!commitDraft() || id == _viewId || _data.view(id) == null) return;
+    _leftAt[_viewId!] = _selection;
+    _viewId = id;
+    module.showsView(boxId, id);
+    _staying = const {};
+    _ids = null;
+    _selection = _leftAt[id] ?? TableSelection.start;
+    _query();
+    notifyListeners();
+  }
+
+  /// Which record and field were active in each view, this session.
+  final Map<String, TableSelection> _leftAt = {};
+
+  void setSearch(String text) {
+    if (text == _search) return;
+    _search = text;
+    _staying = const {};
+    _query();
+    notifyListeners();
+  }
+
+  // Selection --------------------------------------------------------------------
+
+  TableSelection get selection => _selection;
+  TableSelection _selection = TableSelection.start;
+
+  // The records and fields at the selection's corners, so it stays on them.
+  ({String? record, String? field, String? toRecord, String? toField})? _ids;
+
+  /// Counts the times the active end of the selection is to be scrolled to.
+  int get reveals => _reveals;
+  int _reveals = 0;
+
+  void reveal() {
+    _reveals++;
+    notifyListeners();
+  }
+
+  String? _recordAt(int row) => row >= 0 && row < _records.length ? _records[row] : null;
+  String? _fieldAt(int column) => column >= 0 && column < _fields.length ? _fields[column].$1.id : null;
+
+  String? get activeRecord => _recordAt(_selection.row);
+  CollectionField? get activeField => _selection.column < _fields.length ? _fields[_selection.column].$1 : null;
+
+  /// The value of the active cell; null without one.
+  CollectionCell? get activeCell {
+    final record = activeRecord, field = activeField;
+    return record == null || field == null ? null : cellOf(field, _data.record(record)!);
+  }
+
+  /// The selected records, in their shown order.
+  List<String> get selectedRecords => _records.isEmpty
+      ? const []
+      : _records.sublist(math.min(_selection.top, _records.length), math.min(_selection.bottom + 1, _records.length));
+
+  List<String> get selectedFields => [
+    for (var i = _selection.left; i <= _selection.right && i < _fields.length; i++) _fields[i].$1.id,
+  ];
+
+  // Where [ids] are now; a record or field that is gone leaves its place to the
+  // next one. A range whose records aren't the ones it had becomes one cell.
+  TableSelection _placed(
+    ({String? record, String? field, String? toRecord, String? toField})? ids,
+    TableSelection old,
+    List<String> before,
+  ) {
+    int row(String? id, int at) => switch (id == null ? -1 : rowOf(id)) {
+      -1 => at.clamp(0, math.max(0, _records.length - 1)),
+      final now => now,
+    };
+    int column(String? id, int at) => switch (id == null ? -1 : columnOf(id)) {
+      -1 => at.clamp(0, math.max(0, _fields.length - 1)),
+      final now => now,
+    };
+    var now = TableSelection.range(
+      row(ids?.record, old.row),
+      column(ids?.field, old.column),
+      row(ids?.toRecord, old.toRow),
+      column(ids?.toField, old.toColumn),
+    );
+    if (now.top != now.bottom) {
+      final count = now.bottom - now.top;
+      var same = count == old.bottom - old.top && old.bottom < before.length;
+      for (var i = 0; same && i <= count; i++) {
+        same = before[old.top + i] == _records[now.top + i];
+      }
+      if (!same) now = TableSelection(now.row, now.column);
+    }
+    _ids = _idsOf(now);
+    return now;
+  }
+
+  ({String? record, String? field, String? toRecord, String? toField}) _idsOf(TableSelection at) => (
+    record: _recordAt(at.row),
+    field: _fieldAt(at.column),
+    toRecord: _recordAt(at.toRow),
+    toField: _fieldAt(at.toColumn),
+  );
+
+  /// Selects [to], a place among the records shown now, after the draft is
+  /// written. False when the draft was refused, and stays.
+  bool select(TableSelection to, {bool show = true}) {
+    final ids = _idsOf(to), before = _records;
+    switch (_commit()) {
+      case _Commit.refused:
+        return false;
+      case _Commit.recovered:
+        return true;
+      case _Commit.written:
+        break;
+    }
+    // The write may have moved or taken what was meant.
+    _selection = _placed(ids, to, before);
+    if (_staying.isNotEmpty && !_staying.contains(activeRecord)) {
+      _staying = const {};
+      _query();
+    }
+    if (show) _reveals++;
+    notifyListeners();
+    return true;
+  }
+
+  // Selects the record with the id [record], in its first field.
+  void _goTo(String record) {
+    final row = rowOf(record);
+    if (row < 0) return;
+    _selection = TableSelection(row, 0);
+    _ids = _idsOf(_selection);
+    _reveals++;
+    notifyListeners();
+  }
+
+  /// Adds a blank record at the end and selects it.
+  void addRecord() {
+    if (!commitDraft()) return;
+    if (write((commands) => commands.addRecord()) case CollectionChanged(records: [final id])) _goTo(id);
+  }
+
+  // Draft --------------------------------------------------------------------------
+
+  CollectionDraft? get draft => _draft;
+  CollectionDraft? _draft;
+
+  /// What is typed in the draft. The editors of a cell show it; typing changes
+  /// nothing else.
+  final TextEditingController text = TextEditingController();
+
+  /// Whether the draft was begun by typing, so an arrow writes it and moves on.
+  bool isTyping = false;
+
+  /// Opens a draft over the active cell, with [typed] instead of its text.
+  bool beginDraft({String? typed}) {
+    final canvas = this.canvas, record = activeRecord, field = activeField;
+    if (canvas == null || canvas.readOnly || record == null || field == null || _draft != null) return false;
+    final draft = CollectionDraft.begin(_data, record, field.id);
+    if (draft == null) {
+      say(
+        collectionRefusalMessage(
+          field.type == null ? CollectionRefusalReason.unknownType : CollectionRefusalReason.unreadable,
+          module.limits,
+        ),
+      );
+      return false;
+    }
+    _draft = draft;
+    isTyping = typed != null;
+    final start = typed ?? draft.startText;
+    text.value = TextEditingValue(
+      text: start,
+      selection: TextSelection.collapsed(offset: start.length),
+    );
+    if (field.type == CollectionFieldType.page) unawaited(loadTitles());
+    _selection = TableSelection(_selection.row, _selection.column);
+    _ids = _idsOf(_selection);
+    _notice = null;
+    _reveals++;
+    canvas.addEditorCommit(_hostCommit, boxId: boxId);
+    notifyListeners();
+    return true;
+  }
+
+  /// Ends the draft without writing it.
+  void dropDraft() {
+    if (_draft == null) return;
+    _endDraft();
+    _notice = null;
+    notifyListeners();
+  }
+
+  void _endDraft() {
+    _draft = null;
+    isTyping = false;
+    canvas?.removeEditorCommit(_hostCommit);
+  }
+
+  // The host asks for it before a page switch, an exit or a delete: a text is
+  // kept whatever it is then.
+  void _hostCommit() => _commit(forced: true);
+
+  /// Writes the draft, if there is one. False when it stays open, because it
+  /// was refused. [makeChoices] makes the choice it names.
+  bool commitDraft({bool makeChoices = false}) => _commit(makeChoices: makeChoices) != _Commit.refused;
+
+  _Commit _commit({bool makeChoices = false, bool forced = false}) {
+    final draft = _draft;
+    if (draft == null) return _Commit.written;
+    if (_writing) return _Commit.refused;
+    final typed = text.text;
+    final outcome = write(
+      (commands) => draft.commit(commands, typed, makeChoices: makeChoices, forced: forced),
+      oneCell: true,
+    );
+    if (outcome == null || outcome is CollectionRefused) return _Commit.refused;
+    _endDraft();
+    if (outcome case CollectionChanged(records: [final id]) when id != draft.record) {
+      _notice = (text: collectionRecoveredNotice, isProblem: false);
+      _goTo(id);
+      return _Commit.recovered;
+    }
+    notifyListeners();
+    return _Commit.written;
+  }
+
+  /// Writes a value picked for the draft's cell: [cell] over the value the
+  /// draft started from, else [name] as a typed text would be. False when it
+  /// was refused.
+  bool commitPicked(CollectionCell cell, String name) {
+    final draft = _draft;
+    if (draft == null) return true;
+    final outcome = write(
+      (commands) => draft.isInPlace(commands.data)
+          ? commands.setCell(draft.record, draft.field, cell)
+          // Taking a choice away from a value that changed takes nothing.
+          : name.isEmpty
+          ? const CollectionUnchanged()
+          : commands.addRecovered(draft.field, name),
+      oneCell: true,
+    );
+    if (outcome == null || outcome is CollectionRefused) return false;
+    _endDraft();
+    if (outcome case CollectionChanged(records: [final id]) when id != draft.record) {
+      _notice = (text: collectionRecoveredNotice, isProblem: false);
+      _goTo(id);
+    } else {
+      notifyListeners();
+    }
+    return true;
+  }
+
+  /// The box goes from the screen: an open draft is written once the frame is
+  /// over. When the box can't be written any more, [messenger] offers its text.
+  void leave(ScaffoldMessengerState? messenger) {
+    final draft = _draft, canvas = this.canvas;
+    canvas?.removeEditorCommit(_hostCommit);
+    if (draft == null || canvas == null) return;
+    final typed = text.text, data = _data, live = _live, id = boxId, commandsOn = _commandsOn;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      final now = switch (live.check(canvas, id, data)) {
+        LiveState.blocked => null,
+        LiveState.changed => live.outside!,
+        LiveState.same => data,
+      };
+      if (now != null) {
+        final outcome = draft.commit(commandsOn(now), typed, forced: true);
+        if (outcome is! CollectionChanged || canvas.editBox(id, outcome.data, undo: outcome.undo) != null) return;
+      }
+      if (typed != draft.startText && typed.isNotEmpty) _offerText(messenger, typed);
+    });
+  }
+
+  @override
+  void dispose() {
+    text.dispose();
+    super.dispose();
+  }
+}
+
+/// Says that a typed [text] couldn't be written, and offers to copy it.
+void _offerText(ScaffoldMessengerState? messenger, String text) {
+  if (messenger == null || !messenger.mounted) return;
+  messenger.showSnackBar(
+    SnackBar(
+      content: const Text("The collection can't be changed any more, so your text wasn't saved."),
+      duration: const Duration(seconds: 20),
+      action: SnackBarAction(
+        label: 'Copy text',
+        onPressed: () => unawaited(Clipboard.setData(ClipboardData(text: text))),
+      ),
+    ),
+  );
+}

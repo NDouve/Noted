@@ -1,0 +1,348 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The draft over a cell (design §8): what writes it, what drops it, and that it
+// is never lost nor written over a value it wasn't typed over.
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_collection/noted_box_collection.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'collection_ui_support.dart';
+import 'model_test_support.dart';
+
+void main() {
+  Future<CollectionWorld> typing(
+    WidgetTester t, {
+    String text = 'typed',
+    String record = 'r2',
+    String field = 'text',
+    CollectionData? data,
+  }) async {
+    final w = CollectionWorld(t, data ?? small);
+    await w.pump();
+    await w.click(record, field);
+    await w.type(text);
+    expect(w.draft, isNotNull);
+    return w;
+  }
+
+  /// The texts of the last record, by field.
+  Map<String, String> last(CollectionWorld w) => {
+    for (final field in w.saved.fields)
+      if (w.cell(w.order.last, field.id) case final text when text.isNotEmpty) field.id: text,
+  };
+
+  group('ends', () {
+    testWidgets('with Enter, Tab and an arrow, which move on, a step each', (t) async {
+      final w = await typing(t);
+      expect(w.cell('r2', 'text'), 'Drill', reason: 'nothing is written while typing');
+      await w.enter();
+      expect((w.cell('r2', 'text'), w.active), ('typed', 'r3.text'));
+      await w.type('two');
+      await w.key(LogicalKeyboardKey.tab);
+      expect((w.cell('r3', 'text'), w.active), ('two', 'r3.number'));
+      await w.type('7');
+      await w.key(LogicalKeyboardKey.arrowUp);
+      expect((w.cell('r3', 'number'), w.active), ('7', 'r2.number'));
+      w.c.undo();
+      await t.pump();
+      expect((w.cell('r3', 'number'), w.cell('r3', 'text')), ('12', 'two'));
+    });
+
+    testWidgets('with an arrow only after typing: F2 and a double click keep it for the caret', (t) async {
+      final w = await typing(t);
+      await w.enter();
+      await w.key(LogicalKeyboardKey.f2);
+      expect(w.draftText, 'Lamp');
+      await w.key(LogicalKeyboardKey.arrowLeft);
+      expect((w.draft != null, w.active), (true, 'r3.text'));
+      await w.key(LogicalKeyboardKey.escape);
+      await w.doubleClick('r1', 'text');
+      expect(w.draftText, 'Jigsaw');
+    });
+
+    testWidgets('with Escape, which writes nothing', (t) async {
+      final w = await typing(t);
+      await w.key(LogicalKeyboardKey.escape);
+      expect((w.draft, w.cell('r2', 'text'), w.c.canUndo), (null, 'Drill', false));
+      await w.key(LogicalKeyboardKey.arrowDown);
+      expect(w.active, 'r3.text', reason: 'the records have the keyboard');
+    });
+
+    testWidgets('with a click elsewhere in the box and beside it', (t) async {
+      final w = await typing(t);
+      await w.click('r1', 'text');
+      expect((w.cell('r2', 'text'), w.active), ('typed', 'r1.text'));
+      await w.type('first');
+      await w.leaveBox();
+      expect((w.cell('r1', 'text'), w.draft), ('first', null));
+      expect(w.enabled(CollectionTool.addRecord), isFalse, reason: 'the box isn\'t worked in');
+    });
+
+    testWidgets('with the search, whose own text is not a draft', (t) async {
+      final w = await typing(t);
+      await t.tap(find.byKey(collectionSearchKey), kind: PointerDeviceKind.mouse);
+      await t.pump();
+      await t.enterText(find.byKey(collectionSearchKey), 'typ');
+      await t.pump(const Duration(milliseconds: 200));
+      expect(w.cell('r2', 'text'), 'typed');
+      expect(w.c.hasOpenEditorCommits, isFalse);
+      w.c.commitOpenEditors();
+      expect(w.saved.records, hasLength(3));
+    });
+
+    testWidgets('and writes nothing with the text it started with', (t) async {
+      final w = CollectionWorld(t, small);
+      await w.pump();
+      await w.click('r2', 'text');
+      await w.key(LogicalKeyboardKey.f2);
+      await w.retype('Drill');
+      w.outsideEdit((c) => c.commitText('r2', 'text', 'theirs'));
+      await t.pump();
+      await w.enter();
+      expect((w.cell('r2', 'text'), w.saved.records.length, w.c.canUndo), ('theirs', 3, false));
+    });
+  });
+
+  group('is written when', () {
+    testWidgets('the box is taken away', (t) async {
+      final w = await typing(t);
+      await t.pumpWidget(const SizedBox());
+      await t.pump();
+      expect(w.cell('r2', 'text'), 'typed');
+    });
+
+    testWidgets('the host asks (a page switch, an exit), and nothing is open after', (t) async {
+      final w = await typing(t);
+      w.c.commitOpenEditors();
+      expect((w.cell('r2', 'text'), w.c.hasOpenEditorCommits), ('typed', false));
+      await t.pump();
+      expect(w.draft, isNull);
+    });
+
+    testWidgets('the page turns read-only', (t) async {
+      final w = await typing(t);
+      w.c.readOnly = true;
+      await t.pump();
+      await t.pump();
+      expect(w.cell('r2', 'text'), 'typed');
+      await w.click('r1', 'text');
+      await w.key(LogicalKeyboardKey.keyA, character: 'a');
+      expect((w.draft, w.cell('r1', 'text')), (null, 'Jigsaw'));
+    });
+
+    testWidgets('the type is disallowed', (t) async {
+      final w = await typing(t);
+      w.c.disallowedTypes = {CollectionCodec.id};
+      await t.pump();
+      expect(find.byType(CollectionBoxView), findsNothing);
+      expect(w.cell('r2', 'text'), 'typed');
+    });
+
+    for (final focusView in [false, true]) {
+      testWidgets('sync deletes the box, ${focusView ? 'in Focus view' : 'on the page'}', (t) async {
+        final w = await typing(t);
+        if (focusView) {
+          w.c.enterFocusView(w.id);
+          await w.settle();
+        }
+        w.c.applyExternal(w.c.page.removeNode(w.id), save: false);
+        expect(w.c.page.node(w.id), isNotNull, reason: 'the edit wins over the delete');
+        expect(w.cell('r2', 'text'), 'typed');
+        await t.pump();
+      });
+    }
+
+    testWidgets('Undo comes, which then takes it back; Redo leaves it open', (t) async {
+      final w = await typing(t);
+      w.c.undo();
+      await t.pump();
+      expect((w.cell('r2', 'text'), w.draft), ('Drill', null));
+      await w.click('r1', 'text');
+      await w.type('other');
+      w.c.redo();
+      await t.pump();
+      expect((w.cell('r2', 'text'), w.draftText), ('typed', 'other'));
+      await w.enter();
+      expect((w.cell('r1', 'text'), w.cell('r2', 'text')), ('other', 'typed'));
+    });
+  });
+
+  testWidgets('Focus view keeps it, both ways', (t) async {
+    final w = await typing(t);
+    final state = w.state;
+    w.c.enterFocusView(w.id);
+    await w.settle();
+    expect(w.state, same(state));
+    expect((w.draftText, w.cell('r2', 'text')), ('typed', 'Drill'));
+    await t.tap(find.byKey(const ValueKey('leave-focus-view')), kind: PointerDeviceKind.mouse);
+    await w.settle();
+    expect(w.c.focusViewId, isNull);
+    expect((w.draftText, w.cell('r2', 'text')), ('typed', 'Drill'));
+    await w.enter();
+    expect(w.cell('r2', 'text'), 'typed');
+  });
+
+  group('and an outside change', () {
+    testWidgets('to another value: it shows, and the draft stays on its cell', (t) async {
+      final w = await typing(t);
+      w.outsideEdit((c) => c.commitText('r3', 'text', 'theirs'));
+      await t.pump();
+      expect((w.editor.data == w.saved, w.draftText), (true, 'typed'));
+      await w.enter();
+      expect((w.cell('r3', 'text'), w.cell('r2', 'text')), ('theirs', 'typed'));
+    });
+
+    testWidgets('that moves its record: it is written there', (t) async {
+      final w = await typing(t);
+      w.outsideEdit((c) => c.moveRecords({'r2'}));
+      await t.pump();
+      await w.enter();
+      expect((w.order, w.cell('r2', 'text')).toString(), (['r2', 'r1', 'r3'], 'typed').toString());
+    });
+
+    testWidgets('to its own value: it goes to "Recovered text", and the strip says so first', (t) async {
+      final w = await typing(t, field: 'number', text: '99');
+      w.outsideEdit((c) => c.commitText('r2', 'number', '5'));
+      await t.pump();
+      expect(find.textContaining('Your text will go to a new record'), findsOneWidget);
+      await w.enter();
+      expect((w.cell('r2', 'number'), w.order.length), ('5', 4));
+      expect(last(w), {'text': 'Recovered text', 'number': '99'});
+      expect(w.editor.activeRecord, w.order.last, reason: 'the new record is shown');
+      expect(w.notice, collectionRecoveredNotice);
+    });
+
+    testWidgets('that deletes its record; in the first field it is alone there', (t) async {
+      final w = await typing(t);
+      w.outsideEdit((c) => c.deleteRecords({'r2'}));
+      await t.pump();
+      expect(w.draftText, 'typed');
+      await w.enter();
+      expect((w.order.length, last(w)).toString(), (3, {'text': 'typed'}).toString());
+    });
+
+    testWidgets('that deletes its field', (t) async {
+      final w = await typing(t, field: 'number', text: '99');
+      w.outsideEdit((c) => c.deleteField('number'));
+      await t.pump();
+      expect(w.draftText, '99');
+      await w.enter();
+      expect(last(w), {'text': '99'});
+    });
+
+    testWidgets('and an emptied text writes nothing', (t) async {
+      final w = await typing(t);
+      await w.retype('');
+      w.outsideEdit((c) => c.commitText('r2', 'text', 'theirs'));
+      await t.pump();
+      await w.enter();
+      expect((w.cell('r2', 'text'), w.order.length), ('theirs', 3));
+    });
+
+    testWidgets('that isn\'t shown yet: the write is on the page\'s data; any other command stops', (t) async {
+      final w = await typing(t);
+      w.outsideEdit((c) => c.commitText('r3', 'text', 'theirs'));
+      w.c.commitOpenEditors();
+      expect((w.cell('r3', 'text'), w.cell('r2', 'text')), ('theirs', 'typed'));
+      await t.pump();
+      w.outsideEdit((c) => c.commitText('r3', 'text', 'again'));
+      w.state.run(CollectionTool.deleteRecords);
+      expect(w.saved.records, hasLength(3));
+      await t.pump();
+      expect(find.text('The collection changed. Try again.'), findsOneWidget);
+      expect(w.editor.data, w.saved);
+    });
+
+    testWidgets('a picked choice goes over nothing it wasn\'t picked for', (t) async {
+      final w = CollectionWorld(t, small);
+      await w.pump();
+      await w.click('r2', 'choice');
+      await w.key(LogicalKeyboardKey.f2);
+      w.outsideEdit((c) => c.commitText('r2', 'choice', 'Lamp'));
+      await t.pump();
+      await t.tap(find.byKey(const ValueKey('collection-choice-saw')), kind: PointerDeviceKind.mouse);
+      await w.settle();
+      expect(w.cell('r2', 'choice'), 'Lamp');
+      expect(last(w), {'text': 'Recovered text', 'choice': 'Saw'});
+    });
+  });
+
+  group('forced by the host', () {
+    testWidgets('a text that doesn\'t fit the type is kept', (t) async {
+      final w = await typing(t, field: 'number', text: 'about 12');
+      await w.enter();
+      expect(w.draft, isNotNull, reason: 'Enter refuses it');
+      w.c.commitOpenEditors();
+      expect(cellAt(w.saved, 'r2', 'number'), isA<KeptCell>().having((c) => c.text, 'text', 'about 12'));
+    });
+
+    testWidgets('a typed choice sets the one it names', (t) async {
+      final w = await typing(t, field: 'choice', text: 'LAMP');
+      w.c.commitOpenEditors();
+      expect(w.cell('r2', 'choice'), 'Lamp');
+    });
+
+    testWidgets('another text is kept in a blank cell, and makes no choice', (t) async {
+      final w = CollectionWorld(t, changed(on(small).clear(['r2'], ['choice'])).data);
+      await w.pump();
+      await w.click('r2', 'choice');
+      await w.type('Router');
+      w.c.commitOpenEditors();
+      expect(cellAt(w.saved, 'r2', 'choice'), isA<KeptCell>().having((c) => c.text, 'text', 'Router'));
+      expect(w.saved.field('choice')!.choices, hasLength(3));
+    });
+
+    testWidgets('another text beside a value goes to "Recovered text", and the value stays', (t) async {
+      final w = await typing(t, field: 'choice', text: 'Router');
+      w.c.commitOpenEditors();
+      expect(w.cell('r2', 'choice'), 'Drill');
+      expect(last(w), {'text': 'Recovered text', 'choice': 'Router'});
+    });
+
+    testWidgets('it is written over a cap that Enter stops at', (t) async {
+      final w = await typing(t);
+      final long = 'x' * 32768;
+      await w.retype(long);
+      await w.enter();
+      expect(find.text('A value holds 32,767 characters.'), findsOneWidget);
+      expect((w.cell('r2', 'text'), w.draftText), ('Drill', long));
+      await w.click('r1', 'text');
+      expect(w.active, 'r2.text', reason: 'the draft stays where it is');
+      w.c.commitOpenEditors();
+      expect(w.cell('r2', 'text'), long);
+    });
+  });
+
+  group('when the box can\'t be written any more, a snackbar offers the text:', () {
+    for (final (what, version, data) in [
+      ('a newer version', 2, RawJson.encode({'v': 2})),
+      ('unreadable data', 1, RawJson.encode({'v': 1, 'fields': 3})),
+    ]) {
+      testWidgets(what, (t) async {
+        final w = await typing(t);
+        final arrived = BoxRecord.create(
+          id: w.id,
+          typeId: CollectionCodec.id,
+          dataVersion: version,
+          bounds: w.record.bounds,
+          data: data,
+          snapshotText: 'theirs',
+          rev: 'later',
+        );
+        w.c.applyExternal(w.c.page.replaceNode(arrived), save: false);
+        await w.settle();
+        await t.pump(const Duration(seconds: 1));
+        expect(w.record.data!.text, data.text, reason: 'the box is left as it is');
+        await t.tap(find.text('Copy text'));
+        await t.pump();
+        expect(w.clipboard, 'typed');
+      });
+    }
+  });
+}

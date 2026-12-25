@@ -1,0 +1,1144 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart' show BoxRecord, RawJson, formatFlowDate, flowDayOf, notedPageLink;
+
+import '../../collection_model.dart';
+import 'cell_editor.dart';
+import 'collection_cell_view.dart';
+import 'collection_dialogs.dart';
+import 'collection_editor.dart';
+import 'collection_header.dart';
+import 'collection_module.dart';
+import 'collection_tools.dart';
+import 'record_table.dart';
+import 'starting_points.dart';
+import 'table_selection.dart';
+
+/// The key of the strip for limits, refusals and what a paste kept.
+const Key collectionNoticeKey = ValueKey('collection-notice');
+
+/// Why records don't move in a sorted view.
+const String sortedMoveNotice = "Records can't be moved while the view is sorted.";
+
+/// A Collection box: its editor, or its view when it isn't [editable].
+class CollectionBoxView extends StatefulWidget {
+  const CollectionBoxView({super.key, required this.module, required this.box, required this.editable});
+
+  final CollectionModule module;
+  final BoxContext<CollectionData> box;
+  final bool editable;
+
+  @override
+  State<CollectionBoxView> createState() => CollectionBoxViewState();
+}
+
+class CollectionBoxViewState extends State<CollectionBoxView> implements CollectionToolTarget, TableActions {
+  late final CollectionEditor _editor = CollectionEditor(
+    module: widget.module,
+    boxId: widget.box.boxId,
+    data: widget.box.data,
+  );
+  CanvasController? _canvas;
+  ScaffoldMessengerState? _messenger;
+
+  final FocusNode _root = FocusNode(debugLabel: 'Collection', canRequestFocus: false, skipTraversal: true);
+  final FocusNode _grid = FocusNode(debugLabel: 'Collection records');
+  final FocusNode _cellField = FocusNode(debugLabel: 'Collection cell');
+  final GlobalKey<RecordTableState> _table = GlobalKey();
+  final ValueNotifier<int> _highlight = ValueNotifier(-1);
+
+  bool _active = false;
+  String? _focusView;
+
+  // The records took the focus when Focus view began, so they give it back.
+  bool _tookFocus = false;
+  CollectionDraft? _shownDraft;
+  TableSelection? _said;
+
+  /// The box as it is shown, for tests.
+  @visibleForTesting
+  CollectionEditor get editor => _editor;
+  @visibleForTesting
+  RecordTableState get table => _table.currentState!;
+
+  String get _id => widget.box.boxId;
+  bool get _canEdit => widget.editable && _canvas != null && !_canvas!.readOnly;
+
+  // Life ---------------------------------------------------------------------------
+
+  @override
+  void initState() {
+    super.initState();
+    _editor.addListener(_edited);
+    _editor.text.addListener(_typed);
+    _cellField.addListener(_cellFieldChanged);
+    if (widget.editable && widget.box.autofocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _grid.requestFocus();
+      });
+    }
+  }
+
+  RawJson? get _raw => switch (_canvas?.page.node(_id)) {
+    BoxRecord(:final data) => data,
+    _ => null,
+  };
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.maybeOf(context);
+    final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    if (identical(canvas, _canvas)) return;
+    _leaveCanvas();
+    _canvas = _editor.canvas = canvas;
+    _editor.knows(_raw);
+    canvas?.addListener(_canvasChanged);
+    canvas?.editorFocusHeld.addListener(_focusHeld);
+    _focusView = canvas?.focusViewId;
+    _afterFrame(_syncActive);
+  }
+
+  void _leaveCanvas() {
+    _canvas?.removeListener(_canvasChanged);
+    _canvas?.editorFocusHeld.removeListener(_focusHeld);
+  }
+
+  @override
+  void didUpdateWidget(CollectionBoxView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.module, widget.module)) oldWidget.module.active.leave(this);
+    if (oldWidget.editable != widget.editable) _afterFrame(_syncActive);
+    if (identical(widget.box.data, _editor.data)) return;
+    final raw = _raw;
+    // The box host reads the box again after each write here.
+    if (_editor.isOwn(raw)) return;
+    _editor.knows(raw);
+    if (widget.box.data != _editor.data) _editor.load(widget.box.data);
+  }
+
+  @override
+  void dispose() {
+    _editor
+      ..removeListener(_edited)
+      ..leave(_messenger);
+    _leaveCanvas();
+    final active = widget.module.active;
+    SchedulerBinding.instance.addPostFrameCallback((_) => active.leave(this));
+    _editor.dispose();
+    _highlight.dispose();
+    _cellField.dispose();
+    _grid.dispose();
+    _root.dispose();
+    super.dispose();
+  }
+
+  void _afterFrame(VoidCallback run) {
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (mounted) run();
+    });
+    SchedulerBinding.instance.scheduleFrame();
+  }
+
+  // The editor's data, selection or draft changed.
+  void _edited() {
+    if (!mounted) return;
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      _afterFrame(_edited);
+      return;
+    }
+    final draft = _editor.draft;
+    if (!identical(draft, _shownDraft)) {
+      _shownDraft = draft;
+      if (draft != null) _typed();
+    }
+    setState(() {});
+    widget.module.active.changed(this);
+    _sayCell();
+  }
+
+  void _sayCell() {
+    final selection = _editor.selection;
+    if (!_active || selection == _said) return;
+    _said = selection;
+    if (!SemanticsBinding.instance.semanticsEnabled || !MediaQuery.supportsAnnounceOf(context)) return;
+    if ((_editor.activeField, _editor.activeCell) case (final field?, final cell?)) {
+      SemanticsService.sendAnnouncement(
+        View.of(context),
+        '${field.heading}, record ${selection.row + 1}, ${valueLabel(field, cell)}, selected',
+        TextDirection.ltr,
+      );
+    }
+  }
+
+  // Active -------------------------------------------------------------------------
+
+  void _canvasChanged() {
+    if (_canvas?.focusViewId != _focusView || (_active && !_root.hasFocus)) _afterFrame(_syncActive);
+  }
+
+  void _focusHeld() {
+    if (!mounted || (_canvas?.editorFocusHeld.value ?? false)) return;
+    if (!_root.hasFocus) _blurred();
+  }
+
+  void _focusChanged(bool focused) => focused ? _syncActive() : _blurred();
+
+  // The user went to another app: the focus comes back with them.
+  bool get _appAway => switch (WidgetsBinding.instance.lifecycleState) {
+    null || AppLifecycleState.resumed => false,
+    _ => true,
+  };
+
+  // The box lost the keyboard, so a draft is written.
+  void _blurred() {
+    final canvas = _canvas;
+    if (canvas == null || canvas.editorFocusHeld.value || _appAway) return;
+    _editor.commitDraft();
+    _afterFrame(_syncActive);
+  }
+
+  // Something else in the box has the keyboard now, such as the search.
+  void _cellFieldChanged() {
+    if (!_cellField.hasFocus && _root.hasFocus) _blurred();
+  }
+
+  void _syncActive() {
+    final canvas = _canvas, shown = canvas?.focusViewId;
+    if (shown != _focusView) {
+      final before = _focusView;
+      _focusView = shown;
+      _focusViewChanged(entered: shown == _id, left: before == _id);
+    }
+    final active =
+        widget.editable &&
+        canvas != null &&
+        (_root.hasFocus || canvas.focusViewId == _id || (_active && canvas.editorFocusHeld.value));
+    if (active == _active) return;
+    setState(() => _active = active);
+    if (active) {
+      widget.module.active.enter(this);
+      if (_editor.view case final view?) widget.module.showsView(_id, view.id);
+    } else {
+      widget.module.active.leave(this);
+    }
+  }
+
+  // A text field has the keyboard. One that Focus view hides (the page title)
+  // can't keep it.
+  static bool get _fieldHasFocus {
+    final focus = FocusManager.instance.primaryFocus, at = focus?.context;
+    return focus != null &&
+        focus.canRequestFocus &&
+        (at?.widget is EditableText || at?.findAncestorWidgetOfExactType<EditableText>() != null);
+  }
+
+  // Focus view gives the records the keyboard, unless something in the box (an
+  // open cell editor) or a text field beside it has it, and the canvas gets it
+  // back after.
+  void _focusViewChanged({required bool entered, required bool left}) {
+    if (entered && _canEdit && !_root.hasFocus && !_fieldHasFocus) {
+      _tookFocus = true;
+      _grid.requestFocus();
+    } else if (left && _tookFocus) {
+      _tookFocus = false;
+      // The host takes an empty box away when it loses the focus, so that one
+      // keeps it.
+      if (_grid.hasPrimaryFocus && !widget.module.codec.isEmpty(_editor.data)) {
+        context.findAncestorStateOfType<PageCanvasState>()?.focusCanvas();
+      }
+    }
+  }
+
+  // Shows a dialog or a menu. The box stays active meanwhile, and has the
+  // keyboard again after.
+  Future<T?> _ask<T>(Future<T?> Function(BuildContext context) open) async {
+    final canvas = _canvas;
+    canvas?.editorFocusHold.hold();
+    try {
+      return await open(context);
+    } finally {
+      if (mounted) (_editor.draft == null ? _grid : _cellField).requestFocus();
+      SchedulerBinding.instance
+        ..addPostFrameCallback((_) => canvas?.editorFocusHold.release())
+        ..scheduleFrame();
+    }
+  }
+
+  // Draft --------------------------------------------------------------------------
+
+  // The first choice that fits the typed text is the one Enter takes.
+  void _typed() {
+    final draft = _editor.draft;
+    final field = draft == null ? null : _editor.data.field(draft.field);
+    if (field == null || !(field.type?.hasChoices ?? false)) return;
+    final typed = _editor.text.text, options = ChoiceOptions(field, typed);
+    final named = field.choiceNamed(typed);
+    _highlight.value = typed.trim().isEmpty || options.length == 0
+        ? -1
+        : named == null
+        ? 0
+        : options.choices.indexWhere((choice) => choice.id == named.id);
+  }
+
+  void _beginDraft({String? typed}) {
+    if (_canEdit && _editor.beginDraft(typed: typed)) _cellField.requestFocus();
+  }
+
+  bool get _canPickPage => widget.module.pickPage != null && notedLinkHost != null;
+
+  @override
+  void edit() {
+    final field = _editor.activeField, cell = _editor.activeCell;
+    if (field == null || cell == null) return;
+    switch (field.type) {
+      case CollectionFieldType.checkbox when cell is BlankCell || cell is CheckboxCell:
+        toggle();
+      case CollectionFieldType.page when _canPickPage && cell is! KeptCell:
+        _beginDraft();
+        pickPage();
+      default:
+        _beginDraft();
+    }
+  }
+
+  @override
+  void toggle() {
+    final record = _editor.activeRecord, field = _editor.activeField, cell = _editor.activeCell;
+    if (!_canEdit || record == null || field == null) return;
+    // A text that doesn't fit isn't thrown away by a click.
+    if (cell is KeptCell || cell is UnreadableCell) return _beginDraft();
+    final isOn = cell is CheckboxCell && cell.isOn;
+    _editor.write((commands) => commands.setCell(record, field.id, CheckboxCell(!isOn)), oneCell: true);
+  }
+
+  // Writes the draft, and goes on from its cell.
+  void _commitAndMove(int rows, int columns) {
+    final s = _editor.selection;
+    if (!_editor.select(_placeAt(s.row + rows, s.column + columns))) return;
+    _grid.requestFocus();
+  }
+
+  @override
+  void draftDone() {
+    if (_isChoosing) {
+      _takeHighlighted(1, 0);
+    } else {
+      _commitAndMove(1, 0);
+    }
+  }
+
+  bool get _isChoosing {
+    final draft = _editor.draft;
+    return draft != null && (_editor.data.field(draft.field)?.type?.hasChoices ?? false);
+  }
+
+  // Enter or Tab in a list of choices: takes the one that is highlighted.
+  void _takeHighlighted(int rows, int columns) {
+    final draft = _editor.draft!, field = _editor.data.field(draft.field)!;
+    final options = ChoiceOptions(field, _editor.text.text), at = _highlight.value;
+    if (at < 0 || at >= options.length) return _commitAndMove(rows, columns);
+    final isMore = field.type == CollectionFieldType.choices && rows != 0;
+    final done = at < options.choices.length ? _pick(options.choices[at], isAdding: true) : _create();
+    if (!done) return;
+    if (isMore) return _again(draft);
+    if (_editor.activeRecord == draft.record) _commitAndMove(rows, columns);
+    _grid.requestFocus();
+  }
+
+  // Several choices stay open for the next one.
+  void _again(CollectionDraft draft) {
+    if (_editor.activeRecord == draft.record && _editor.activeField?.id == draft.field) {
+      _beginDraft();
+    } else {
+      _grid.requestFocus();
+    }
+  }
+
+  bool _create() => _editor.commitDraft(makeChoices: true);
+
+  // Takes [choice] for the draft's cell. One of several goes when it is there,
+  // unless it [isAdding].
+  bool _pick(CollectionChoice choice, {bool isAdding = false}) {
+    final draft = _editor.draft!, data = _editor.data;
+    final field = data.field(draft.field), record = data.record(draft.record);
+    if (field == null || field.type == CollectionFieldType.choice || record == null) {
+      return _editor.commitPicked(ChoicesCell.single(choice), choice.name);
+    }
+    final now = switch (cellOf(field, record)) {
+      ChoicesCell(:final choices) => choices,
+      _ => const <CollectionChoice>[],
+    };
+    final has = now.any((each) => each.id == choice.id);
+    return _editor.commitPicked(
+      ChoicesCell([...now.where((each) => each.id != choice.id), if (!has || isAdding) choice]),
+      has && !isAdding ? '' : choice.name,
+    );
+  }
+
+  @override
+  void pickChoice(CollectionChoice choice) {
+    final draft = _editor.draft;
+    if (draft == null) return;
+    final isMore = _editor.data.field(draft.field)?.type == CollectionFieldType.choices;
+    if (_pick(choice)) isMore ? _again(draft) : _grid.requestFocus();
+  }
+
+  @override
+  void createChoice() {
+    final draft = _editor.draft;
+    if (draft == null) return;
+    final isMore = _editor.data.field(draft.field)?.type == CollectionFieldType.choices;
+    if (_create()) isMore ? _again(draft) : _grid.requestFocus();
+  }
+
+  @override
+  void pickDate() => unawaited(_pickDate());
+
+  Future<void> _pickDate() async {
+    final draft = _editor.draft;
+    if (draft == null) return;
+    final first = DateTime(1900), last = DateTime(2200, 12, 31);
+    final typed = readDate(_editor.text.text);
+    final today = DateUtils.dateOnly(widget.module.clock());
+    var start = (typed == null ? null : DateTime.tryParse(typed)) ?? today;
+    if (start.isBefore(first) || start.isAfter(last)) start = today;
+    final date = await _ask(
+      (context) => showDatePicker(context: context, initialDate: start, firstDate: first, lastDate: last),
+    );
+    // The host may have written the draft while the calendar was open.
+    if (date == null || !mounted || !identical(_editor.draft, draft)) return;
+    _editor.text.text = formatFlowDate(flowDayOf(date));
+    if (_editor.commitDraft()) _grid.requestFocus();
+  }
+
+  @override
+  void pickPage() => unawaited(_pickPage());
+
+  Future<void> _pickPage() async {
+    final draft = _editor.draft, pick = widget.module.pickPage, host = notedLinkHost;
+    if (draft == null || pick == null || host == null) return;
+    final page = await _ask((context) => pick(context, host));
+    if (!mounted || !identical(_editor.draft, draft)) return;
+    if (page != null) {
+      if (_editor.commitPicked(PageCell(page.id, page.title), notedPageLink(page.id))) _grid.requestFocus();
+    } else if (_editor.text.text == draft.startText) {
+      _editor.dropDraft();
+      _grid.requestFocus();
+    }
+  }
+
+  // Keys ---------------------------------------------------------------------------
+
+  TableSelection _placeAt(int row, int column) => TableSelection(
+    row.clamp(0, math.max(0, _editor.records.length - 1)),
+    column.clamp(0, math.max(0, _editor.fields.length - 1)),
+  );
+
+  void _go(int row, int column, {required bool extend}) {
+    final to = _placeAt(row, column);
+    _editor.select(extend ? _editor.selection.to(to.row, to.column) : to);
+  }
+
+  static bool get _mac => defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;
+
+  static final Map<LogicalKeyboardKey, (int, int)> _arrows = {
+    LogicalKeyboardKey.arrowUp: (-1, 0),
+    LogicalKeyboardKey.arrowDown: (1, 0),
+    LogicalKeyboardKey.arrowLeft: (0, -1),
+    LogicalKeyboardKey.arrowRight: (0, 1),
+  };
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent || !widget.editable) return KeyEventResult.ignored;
+    final keys = HardwareKeyboard.instance;
+    if (_cellField.hasPrimaryFocus) return _draftKey(event, keys);
+    // A new box's starting points are ordinary buttons.
+    if (!_grid.hasPrimaryFocus || _editor.view == null) return KeyEventResult.ignored;
+    final command = _mac ? keys.isMetaPressed : keys.isControlPressed;
+    if (_gridKey(event.logicalKey, keys, command)) return KeyEventResult.handled;
+    final typed = event.character;
+    // AltGr is Ctrl and Alt on Windows.
+    final plain = keys.isControlPressed == keys.isAltPressed || (_mac && !keys.isControlPressed);
+    if (typed == null || typed.isEmpty || !plain || keys.isMetaPressed || typed.codeUnitAt(0) < 32 || typed == '\x7f') {
+      return KeyEventResult.ignored;
+    }
+    if (!_canEdit) return KeyEventResult.ignored;
+    if (typed == ' ' && _editor.activeField?.type == CollectionFieldType.checkbox) {
+      toggle();
+    } else {
+      _beginDraft(typed: typed);
+    }
+    return KeyEventResult.handled;
+  }
+
+  KeyEventResult _draftKey(KeyEvent event, HardwareKeyboard keys) {
+    final text = _editor.text;
+    // Enter and the arrows are the input method's while it composes.
+    if (text.value.composing.isValid) return KeyEventResult.ignored;
+    final key = event.logicalKey, shift = keys.isShiftPressed;
+    final isPlain = !shift && !keys.isControlPressed && !keys.isMetaPressed && !keys.isAltPressed;
+    switch (key) {
+      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter when keys.isAltPressed:
+        final value = text.value;
+        final at = value.selection.isValid ? value.selection : TextSelection.collapsed(offset: value.text.length);
+        text.value = TextEditingValue(
+          text: value.text.replaceRange(at.start, at.end, '\n'),
+          selection: TextSelection.collapsed(offset: at.start + 1),
+        );
+      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter:
+        _isChoosing ? _takeHighlighted(shift ? -1 : 1, 0) : _commitAndMove(shift ? -1 : 1, 0);
+      case LogicalKeyboardKey.tab:
+        _isChoosing ? _takeHighlighted(0, shift ? -1 : 1) : _commitAndMove(0, shift ? -1 : 1);
+      case LogicalKeyboardKey.escape:
+        _editor.dropDraft();
+        _grid.requestFocus();
+      case LogicalKeyboardKey.f2:
+        _editor.isTyping = false;
+      case LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.arrowDown when isPlain && _isChoosing:
+        final field = _editor.data.field(_editor.draft!.field)!;
+        final last = ChoiceOptions(field, text.text).length - 1;
+        _highlight.value = (_highlight.value + (key == LogicalKeyboardKey.arrowDown ? 1 : -1)).clamp(
+          math.min(0, last),
+          math.max(-1, last),
+        );
+      case _ when _editor.isTyping && isPlain && _arrows.containsKey(key):
+        final (rows, columns) = _arrows[key]!;
+        _commitAndMove(rows, columns);
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  // A key of the records themselves.
+  bool _gridKey(LogicalKeyboardKey key, HardwareKeyboard keys, bool command) {
+    final shift = keys.isShiftPressed, s = _editor.selection;
+    final records = _editor.records, fields = _editor.fields;
+    // Where an extended selection goes on from.
+    final row = shift ? s.toRow : s.row, column = shift ? s.toColumn : s.column;
+    if (_arrows[key] case (final rows, final columns)) {
+      if (keys.isAltPressed) {
+        if (rows == 0 || shift || command) return false;
+        final tool = rows < 0 ? CollectionTool.moveRecordUp : CollectionTool.moveRecordDown;
+        if (reasonAgainst(tool) case final problem?) _editor.say(problem);
+        run(tool);
+        return true;
+      }
+      if (!command) {
+        _go(row + rows, column + columns, extend: shift);
+      } else {
+        bool isFilled(int row, int column) =>
+            cellOf(fields[column].$1, _editor.data.record(records[row])!) is! BlankCell;
+        if (records.isEmpty || fields.isEmpty) return true;
+        rows != 0
+            ? _go(dataEdge(row, rows, records.length, (at) => isFilled(at, column)), column, extend: shift)
+            : _go(row, dataEdge(column, columns, fields.length, (at) => isFilled(row, at)), extend: shift);
+      }
+      return true;
+    }
+    final page = _table.currentState?.pageRows ?? 1;
+    switch (key) {
+      case LogicalKeyboardKey.home:
+        _go(command ? 0 : row, 0, extend: shift);
+      case LogicalKeyboardKey.end:
+        _go(command ? records.length : row, fields.length, extend: shift);
+      case LogicalKeyboardKey.pageUp:
+        command ? _showViewBeside(-1) : _go(row - page, column, extend: shift);
+      case LogicalKeyboardKey.pageDown:
+        command ? _showViewBeside(1) : _go(row + page, column, extend: shift);
+      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter when !command:
+        _go(s.row + (shift ? -1 : 1), s.column, extend: false);
+      case LogicalKeyboardKey.tab when !command:
+        _go(s.row, s.column + (shift ? -1 : 1), extend: false);
+      case LogicalKeyboardKey.f2:
+        edit();
+      case LogicalKeyboardKey.delete || LogicalKeyboardKey.backspace when !command:
+        run(CollectionTool.clearCells);
+      case LogicalKeyboardKey.keyA when command && !shift:
+        _editor.select(
+          TableSelection.range(0, 0, math.max(0, records.length - 1), math.max(0, fields.length - 1)),
+          show: false,
+        );
+      case LogicalKeyboardKey.keyC when command && !shift:
+        run(CollectionTool.copyCells);
+      case LogicalKeyboardKey.keyX when command && !shift:
+        run(CollectionTool.cut);
+      case LogicalKeyboardKey.keyV when command && !shift:
+        run(CollectionTool.paste);
+      // The canvas leaves these to the box that has the keyboard.
+      case LogicalKeyboardKey.keyZ when command:
+        shift ? _canvas?.redo() : _canvas?.undo();
+      case LogicalKeyboardKey.keyY when command && !shift:
+        _canvas?.redo();
+      default:
+        return false;
+    }
+    return true;
+  }
+
+  void _showViewBeside(int step) {
+    final views = _editor.data.shownViews;
+    final at = views.indexWhere((view) => view.id == _editor.view?.id) + step;
+    if (at >= 0 && at < views.length) _editor.showView(views[at].id);
+  }
+
+  // Tools --------------------------------------------------------------------------
+
+  @override
+  CanvasController? get canvas => _canvas;
+
+  int get _viewAt => _editor.data.shownViews.indexWhere((view) => view.id == _editor.view?.id);
+
+  @override
+  bool get canOpen => switch (_editor.activeCell) {
+    PageCell() => notedLinkHost != null,
+    TextCell(:final text) =>
+      _editor.activeField!.type == CollectionFieldType.url &&
+          widget.module.openAddress != null &&
+          webAddress(text) != null,
+    _ => false,
+  };
+
+  @override
+  String? get moveProblem => _editor.isSorted ? sortedMoveNotice : null;
+
+  @override
+  String? reasonAgainst(CollectionTool tool) =>
+      tool == CollectionTool.moveRecordUp || tool == CollectionTool.moveRecordDown ? moveProblem : null;
+
+  @override
+  bool canRun(CollectionTool tool) {
+    if (!_active || !_canEdit || _editor.view == null) return false;
+    final s = _editor.selection, records = _editor.records, fields = _editor.fields;
+    final field = _editor.activeField;
+    final hasCells = records.isNotEmpty && field != null;
+    return switch (tool) {
+      // While a text is typed the clipboard is its field's.
+      CollectionTool.cut || CollectionTool.copyCells => _editor.draft == null && hasCells,
+      CollectionTool.paste => _editor.draft == null && field != null,
+      CollectionTool.clearCells => _editor.draft == null && hasCells,
+      CollectionTool.duplicateRecords || CollectionTool.deleteRecords => records.isNotEmpty,
+      CollectionTool.moveRecordUp => _editor.draft == null && !_editor.isSorted && records.isNotEmpty && s.top > 0,
+      CollectionTool.moveRecordDown => _editor.draft == null && !_editor.isSorted && s.bottom < records.length - 1,
+      CollectionTool.renameField => field != null,
+      CollectionTool.deleteField => field != null && _editor.data.fields.length > 1,
+      CollectionTool.moveFieldLeft => field != null && s.column > 0,
+      CollectionTool.moveFieldRight => s.column < fields.length - 1,
+      CollectionTool.hideField => fields.length > 1,
+      CollectionTool.sortAscending || CollectionTool.sortDescending => field?.type != null,
+      CollectionTool.clearSort => _editor.view!.sort.isNotEmpty,
+      CollectionTool.openLink => canOpen,
+      CollectionTool.moveViewLeft => _viewAt > 0,
+      CollectionTool.moveViewRight => _viewAt < _editor.data.shownViews.length - 1,
+      CollectionTool.deleteView => _editor.data.shownViews.length > 1,
+      CollectionTool.addRecord ||
+      CollectionTool.addField ||
+      CollectionTool.addView ||
+      CollectionTool.renameView => true,
+    };
+  }
+
+  @override
+  bool isOn(CollectionTool tool) {
+    final field = _editor.activeField?.id;
+    final sort = _editor.view?.sort.where((sort) => sort.field == field).firstOrNull;
+    return switch (tool) {
+      CollectionTool.sortAscending => sort != null && !sort.descending,
+      CollectionTool.sortDescending => sort != null && sort.descending,
+      _ => false,
+    };
+  }
+
+  @override
+  void run(CollectionTool tool) {
+    if (!canRun(tool) || !_editor.commitDraft()) return;
+    // The write of the draft may have changed what there is.
+    if (!canRun(tool)) return;
+    final view = _editor.view!.id, field = _editor.activeField, s = _editor.selection;
+    final records = _editor.selectedRecords, fields = _editor.selectedFields;
+    void write(CollectionOutcome Function(CollectionCommands commands) change, {bool isNewOrder = false}) =>
+        _editor.write(change, isNewOrder: isNewOrder);
+    switch (tool) {
+      case CollectionTool.cut:
+        _copy(records, fields);
+        write((commands) => commands.cut(records, fields));
+      case CollectionTool.copyCells:
+        _copy(records, fields);
+      case CollectionTool.paste:
+        unawaited(_paste());
+      case CollectionTool.clearCells:
+        write((commands) => commands.clear(records, fields));
+      case CollectionTool.addRecord:
+        _editor.addRecord();
+      case CollectionTool.duplicateRecords:
+        final outcome = _editor.write((commands) => commands.duplicateRecords(records.toSet()));
+        if (outcome is CollectionChanged) _selectRecords(outcome.records);
+      case CollectionTool.deleteRecords:
+        write((commands) => commands.deleteRecords(records.toSet()));
+        _editor.select(TableSelection(_editor.selection.row, _editor.selection.column));
+      case CollectionTool.moveRecordUp:
+        moveRecordsTo(s.top - 1);
+      case CollectionTool.moveRecordDown:
+        moveRecordsTo(s.bottom + 2);
+      case CollectionTool.addField:
+        unawaited(_addField());
+      case CollectionTool.renameField:
+        unawaited(_renameField(field!));
+      case CollectionTool.deleteField:
+        unawaited(_deleteField(field!));
+      case CollectionTool.moveFieldLeft:
+        final before = _editor.fields[s.column - 1].$1.id;
+        write((commands) => commands.moveFieldInView(view, field!.id, before: before));
+        _editor.reveal();
+      case CollectionTool.moveFieldRight:
+        final after = _editor.fields[s.column + 1].$1.id;
+        write((commands) => commands.moveFieldInView(view, field!.id, after: after));
+        _editor.reveal();
+      case CollectionTool.hideField:
+        write((commands) => commands.setHidden(view, field!.id, hidden: true));
+      case CollectionTool.sortAscending || CollectionTool.sortDescending:
+        final sort = CollectionSort(field!.id, descending: tool == CollectionTool.sortDescending);
+        write((commands) => commands.setSort(view, [sort]), isNewOrder: true);
+        _editor.reveal();
+      case CollectionTool.clearSort:
+        write((commands) => commands.setSort(view, const []), isNewOrder: true);
+        _editor.reveal();
+      case CollectionTool.openLink:
+        openActive();
+      case CollectionTool.addView:
+        final name = freeName(CollectionViewKind.table.label, [for (final view in _editor.data.shownViews) view.name]);
+        final outcome = _editor.write((commands) => commands.addView(name, CollectionViewKind.table, after: view));
+        if (outcome case CollectionChanged(item: final id?)) _editor.showView(id);
+      case CollectionTool.renameView:
+        unawaited(_renameView(view));
+      case CollectionTool.moveViewLeft:
+        write((commands) => commands.moveView(view, before: commands.data.shownViews[_viewAt - 1].id));
+      case CollectionTool.moveViewRight:
+        write((commands) => commands.moveView(view, after: commands.data.shownViews[_viewAt + 1].id));
+      case CollectionTool.deleteView:
+        write((commands) => commands.deleteView(view));
+    }
+  }
+
+  void _selectRecords(List<String> ids, {int left = 0, int? right}) {
+    final top = _editor.rowOf(ids.first), bottom = _editor.rowOf(ids.last);
+    final to = right ?? math.max(0, _editor.fields.length - 1);
+    if (top < 0) return;
+    // Sorted, they may not be together.
+    _editor.select(
+      bottom - top == ids.length - 1 ? TableSelection.range(top, left, bottom, to) : TableSelection(top, left),
+    );
+  }
+
+  void _copy(List<String> records, List<String> fields) =>
+      unawaited(Clipboard.setData(ClipboardData(text: copyValues(_editor.data, records, fields))));
+
+  Future<void> _paste() async {
+    final s = _editor.selection, view = _editor.view!.id;
+    final record = s.top < _editor.records.length ? _editor.records[s.top] : null;
+    final field = _editor.fields[s.left].$1.id;
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    if (text == null || text.isEmpty) return;
+    if (text.contains('noted:')) await _editor.loadTitles();
+    if (!mounted || !_canEdit || _editor.draft != null || _editor.view?.id != view) return;
+    final rows = parseTabbedText(text);
+    // The rows and fields as they are when it is written.
+    (List<String>, List<String>)? at() {
+      final row = record == null ? 0 : _editor.rowOf(record), column = _editor.columnOf(field);
+      if (row < 0 || column < 0) return null;
+      final shown = _editor.records;
+      return (
+        shown.sublist(math.min(row, shown.length), math.min(row + rows.length, shown.length)),
+        [for (final (each, _) in _editor.fields.skip(column)) each.id],
+      );
+    }
+
+    var target = at();
+    if (target == null) return;
+    final extra = CollectionCommands.extraColumns(rows, target.$2);
+    PasteColumns? more;
+    if (extra > 0) {
+      more = await _ask((context) => askExtraColumns(context, extra));
+      if (more == null || !mounted || !_canEdit || _editor.draft != null || _editor.view?.id != view) return;
+      target = at();
+      if (target == null) {
+        return _editor.say(collectionRefusalMessage(CollectionRefusalReason.gone, widget.module.limits));
+      }
+    }
+    final (records, fields) = target;
+    final outcome = _editor.write((commands) => commands.paste(rows, records: records, fields: fields, more: more));
+    if (outcome case CollectionChanged(records: final ids) when ids.isNotEmpty) {
+      final notice = _editor.notice, left = _editor.columnOf(field);
+      final width = rows.fold(1, (most, row) => math.max(most, row.length));
+      _selectRecords(ids, left: left, right: math.min(left + width, _editor.fields.length) - 1);
+      if (notice != null) _editor.say(notice.text, isProblem: notice.isProblem);
+    }
+  }
+
+  @override
+  void addRecord() => run(CollectionTool.addRecord);
+
+  @override
+  void addField() => run(CollectionTool.addField);
+
+  static String? _problemOf(CollectionOutcome outcome) => outcome is CollectionRefused ? outcome.message : null;
+
+  Future<void> _addField() async {
+    final view = _editor.view!.id;
+    final answer = await _ask(
+      (context) => askNewField(context, problem: (name, type) => _problemOf(_editor.commands.addField(name, type))),
+    );
+    if (answer == null || !mounted) return;
+    final (name, type) = answer;
+    final outcome = _editor.write((commands) => commands.addField(name, type, inView: view));
+    if (outcome case CollectionChanged(item: final id?)) {
+      final column = _editor.columnOf(id);
+      if (column >= 0) _editor.select(TableSelection(_editor.selection.row, column));
+    }
+  }
+
+  Future<void> _renameField(CollectionField field) async {
+    final name = await _ask(
+      (context) => askCollectionName(
+        context,
+        title: 'Rename field',
+        action: 'Rename',
+        name: field.name,
+        problem: (name) => _problemOf(_editor.commands.renameField(field.id, name)),
+      ),
+    );
+    if (name != null && mounted) _editor.write((commands) => commands.renameField(field.id, name));
+  }
+
+  Future<void> _deleteField(CollectionField field) async {
+    final values = _editor.commands.valueCount(field.id);
+    if (values > 0 && !(await _ask((context) => confirmDeleteField(context, field, values)) ?? false)) return;
+    if (mounted) _editor.write((commands) => commands.deleteField(field.id));
+  }
+
+  Future<void> _renameView(String id) async {
+    final view = _editor.data.view(id);
+    if (view == null) return;
+    final name = await _ask(
+      (context) => askCollectionName(
+        context,
+        title: 'Rename view',
+        action: 'Rename',
+        name: view.name,
+        problem: (name) => _problemOf(_editor.commands.renameView(id, name)),
+      ),
+    );
+    if (name != null && mounted) _editor.write((commands) => commands.renameView(id, name));
+  }
+
+  void _moveView(String id, String to) {
+    if (!_editor.commitDraft()) return;
+    final views = _editor.data.shownViews;
+    final from = views.indexWhere((view) => view.id == id), place = views.indexWhere((view) => view.id == to);
+    _editor.write((commands) => from < place ? commands.moveView(id, after: to) : commands.moveView(id, before: to));
+  }
+
+  @override
+  void moveRecordsTo(int place) {
+    final s = _editor.selection, shown = _editor.records;
+    if (_editor.isSorted || shown.isEmpty || (place >= s.top && place <= s.bottom + 1)) return;
+    final ids = _editor.selectedRecords.toSet();
+    _editor.write(
+      (commands) => place < s.top
+          ? commands.moveRecords(ids, before: shown[place])
+          : commands.moveRecords(ids, after: shown[math.min(place, shown.length) - 1]),
+    );
+    _editor.reveal();
+  }
+
+  @override
+  void setWidth(String field, double width) {
+    final view = _editor.view?.id;
+    if (view != null) _editor.write((commands) => commands.setWidth(view, field, width));
+  }
+
+  @override
+  void openActive() {
+    switch (_editor.activeCell) {
+      case final PageCell page:
+        unawaited(openNotedLink(page.plainText, messenger: _messenger));
+      case TextCell(:final text) when _editor.activeField!.type == CollectionFieldType.url:
+        // Only an http or https address comes out of it.
+        final address = webAddress(text), open = widget.module.openAddress;
+        if (address != null && open != null) unawaited(open('$address'));
+      default:
+        break;
+    }
+  }
+
+  Future<void> _menu(Rect at, List<PopupMenuEntry<String>> Function() items, void Function(String id) chosen) async {
+    final overlay = Overlay.of(context, rootOverlay: true).context.findRenderObject()! as RenderBox;
+    final from = overlay.globalToLocal(at.bottomLeft), to = overlay.globalToLocal(at.bottomRight);
+    final id = await _ask(
+      (context) => showMenu<String>(
+        context: context,
+        useRootNavigator: true,
+        position: RelativeRect.fromLTRB(from.dx, from.dy, overlay.size.width - to.dx, 0),
+        items: items(),
+      ),
+    );
+    if (id != null && mounted) chosen(id);
+  }
+
+  PopupMenuEntry<String> _item(CollectionTool tool, {String? label, bool isDestructive = false}) => NotedMenuItem(
+    key: ValueKey('menu-${tool.id}'),
+    value: tool.name,
+    label: label ?? tool.label,
+    icon: tool.checks ? null : tool.icon,
+    leading: tool.checks ? MenuCheckMark(checked: isOn(tool)) : null,
+    destructive: isDestructive,
+    enabled: canRun(tool),
+  );
+
+  static const String _show = 'show ';
+
+  @override
+  void fieldMenu(Rect at) {
+    // The heading may have been used without the keyboard being here.
+    _grid.requestFocus();
+    _afterFrame(() {
+      _syncActive();
+      unawaited(
+        _menu(
+          at,
+          () => [
+            _item(CollectionTool.sortAscending),
+            _item(CollectionTool.sortDescending),
+            _item(CollectionTool.clearSort),
+            const NotedMenuDivider(),
+            _item(CollectionTool.renameField),
+            _item(CollectionTool.moveFieldLeft),
+            _item(CollectionTool.moveFieldRight),
+            _item(CollectionTool.hideField),
+            _item(CollectionTool.addField),
+            for (final field in _editor.hiddenFields)
+              NotedMenuItem(value: '$_show${field.id}', label: 'Show "${field.name}"', icon: Icons.visibility_outlined),
+            const NotedMenuDivider(),
+            _item(CollectionTool.deleteField, isDestructive: true),
+          ],
+          (id) => id.startsWith(_show) ? _showField(id.substring(_show.length)) : run(CollectionTool.values.byName(id)),
+        ),
+      );
+    });
+  }
+
+  void _showField(String field) {
+    final view = _editor.view?.id;
+    if (view != null) _editor.write((commands) => commands.setHidden(view, field, hidden: false));
+  }
+
+  void _viewMenu(Rect at) {
+    _grid.requestFocus();
+    _afterFrame(() {
+      _syncActive();
+      unawaited(
+        _menu(
+          at,
+          () => [
+            _item(CollectionTool.renameView),
+            _item(CollectionTool.moveViewLeft),
+            _item(CollectionTool.moveViewRight),
+            const NotedMenuDivider(),
+            _item(CollectionTool.deleteView, isDestructive: true),
+          ],
+          (id) => run(CollectionTool.values.byName(id)),
+        ),
+      );
+    });
+  }
+
+  // Start --------------------------------------------------------------------------
+
+  /// The ways to begin a new box, in their order.
+  List<StartingPoint> get _startingPoints => [
+    (
+      id: 'empty',
+      name: 'Empty',
+      about: 'Name and Notes',
+      icon: Icons.table_rows_outlined,
+      onStart: () => _start(emptyStart()),
+    ),
+    (
+      id: 'paste',
+      name: 'Paste rows',
+      about: 'The first copied row has the names',
+      icon: Icons.content_paste_rounded,
+      onStart: () => unawaited(_startFromClipboard()),
+    ),
+  ];
+
+  bool _start(CollectionData content) {
+    final outcome = _editor.write((commands) => commands.start(content));
+    _grid.requestFocus();
+    return outcome is CollectionChanged;
+  }
+
+  Future<void> _startFromClipboard() async {
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+    if (!mounted || !_canEdit) return;
+    if (text.trim().isEmpty) return _editor.say('Copy rows first, from a spreadsheet or a table.');
+    final builder = CollectionBuilder(limits: widget.module.limits, clock: widget.module.clock);
+    parseTabbedText(text).every(builder.addRow);
+    switch (builder.finish()) {
+      case CollectionBuilt(:final data, :final notes):
+        if (_start(data) && notes.isNotEmpty) _editor.say(notes.join(' '), isProblem: false);
+      case CollectionBuildRefused(:final message):
+        _editor.say('The copied text $message${message.endsWith('.') ? '' : '.'}');
+    }
+  }
+
+  // Build --------------------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    final view = _editor.view, isEditing = widget.editable && _canvas != null;
+    return Focus(
+      focusNode: _root,
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: _focusChanged,
+      onKeyEvent: _onKey,
+      child: Material(
+        color: Theme.of(context).colorScheme.surface,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (view != null) _header(view, isEditing),
+            Expanded(
+              child: Focus(
+                focusNode: _grid,
+                canRequestFocus: isEditing,
+                child: view == null ? _new(isEditing) : _bodyOf(view, isEditing),
+              ),
+            ),
+            if (_notice case (:final text, :final isProblem)) _strip(context, text, isProblem: isProblem),
+          ],
+        ),
+      ),
+    );
+  }
+
+  CollectionNotice? get _notice {
+    final draft = _editor.draft;
+    if (_editor.notice == null && draft != null && !draft.isInPlace(_editor.data)) {
+      return (text: 'This value was changed or deleted. Your text will go to a new record.', isProblem: false);
+    }
+    return _editor.notice;
+  }
+
+  Widget _header(CollectionView view, bool isEditing) {
+    final isWorking = isEditing && _active;
+    return CollectionHeader(
+      views: _editor.data.shownViews,
+      shown: view.id,
+      count: _editor.records.length,
+      total: _editor.data.records.length,
+      search: _editor.search,
+      onShow: (id) {
+        if (isEditing && !_root.hasFocus) _grid.requestFocus();
+        _editor.showView(id);
+      },
+      onSearch: widget.box.offscreen ? null : _editor.setSearch,
+      onSearchLeft: isEditing ? _grid.requestFocus : null,
+      onAdd: isWorking ? () => run(CollectionTool.addView) : null,
+      onRename: isWorking
+          ? (id) {
+              _editor.showView(id);
+              run(CollectionTool.renameView);
+            }
+          : null,
+      onMove: isWorking ? _moveView : null,
+      onMenu: isWorking ? _viewMenu : null,
+    );
+  }
+
+  Widget _new(bool isEditing) => isEditing
+      ? StartingPoints(points: _startingPoints)
+      : Center(
+          child: Text(
+            'Empty collection',
+            style: NotedTypography.of(context).small.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+          ),
+        );
+
+  // The records as the view shows them. Every kind is a table so far.
+  Widget _bodyOf(CollectionView view, bool isEditing) => _editor.fields.isEmpty
+      ? _allHidden(isEditing)
+      : RecordTable(
+          key: _table,
+          editor: _editor,
+          actions: this,
+          isEditing: isEditing,
+          isActive: _active,
+          isPicture: widget.box.offscreen,
+          grid: _grid,
+          cellField: _cellField,
+          highlight: _highlight,
+          canPickPage: _canPickPage,
+        );
+
+  Widget _allHidden(bool isEditing) {
+    final metrics = NotedMetrics.of(context);
+    return SingleChildScrollView(
+      padding: EdgeInsets.all(metrics.space4),
+      child: Wrap(
+        spacing: metrics.space2,
+        runSpacing: metrics.space2,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text('This view hides all fields.', style: NotedTypography.of(context).small),
+          if (isEditing)
+            for (final field in _editor.hiddenFields)
+              OutlinedButton(onPressed: () => _showField(field.id), child: Text('Show "${field.name}"')),
+        ],
+      ),
+    );
+  }
+
+  Widget _strip(BuildContext context, String text, {required bool isProblem}) {
+    final scheme = Theme.of(context).colorScheme, metrics = NotedMetrics.of(context);
+    final color = isProblem ? scheme.error : scheme.onSurfaceVariant;
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        key: collectionNoticeKey,
+        padding: EdgeInsets.symmetric(horizontal: metrics.space2, vertical: metrics.space1),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest,
+          border: Border(top: BorderSide(color: scheme.outlineVariant)),
+        ),
+        child: Row(
+          children: [
+            Icon(isProblem ? Icons.error_outline_rounded : Icons.info_outline_rounded, size: 14, color: color),
+            SizedBox(width: metrics.space1),
+            Expanded(
+              child: Text(
+                text,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: NotedTypography.of(context).small.copyWith(color: color),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
