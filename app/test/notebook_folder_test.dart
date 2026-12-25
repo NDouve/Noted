@@ -136,6 +136,38 @@ void main() {
     );
   });
 
+  test('a save left behind by a leave is not settled once the notebook is disposed, and is named', () async {
+    final hold = Completer<void>();
+    final other = Notebook(
+      PageStore(Directory('${root.path}/left')..createSync()),
+      buildModules(),
+      saveDelay: const Duration(hours: 1),
+      leaveSaveLimit: const Duration(milliseconds: 50),
+      recoveryDirectory: Directory('${root.path}/left-rec'),
+    );
+    addTearDown(() {
+      if (!hold.isCompleted) hold.complete();
+    });
+    await other.load();
+    final id = other.currentId!;
+    final next = await other.createPage();
+    await other.open(id);
+    await other.flush();
+    other.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    other.syncHook = (point, _) => point == 'check-start' ? hold.future : Future<void>.value();
+    await other.open(next); // gives up on the held save
+    other.dispose();
+
+    expect(notebooksIn(root), contains(other));
+    await expectLater(
+      settleNotebooks(notebooks: [other], limit: const Duration(milliseconds: 300)),
+      throwsA(isA<TestFailure>().having((e) => e.message, 'message', contains('save of page $id'))),
+    );
+
+    hold.complete();
+    await settleNotebooks(notebooks: [other]);
+  });
+
   test('a cloud sync round in flight is not settled, and is named', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
     final w = await OneDriveWorld.create(pageInFolder: true);

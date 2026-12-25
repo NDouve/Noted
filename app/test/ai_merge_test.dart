@@ -865,7 +865,10 @@ void main() {
       for (var i = 0; i < 30; i++) {
         unawaited(nb.aiMerge!.ask(pageId, 'x$i').then((_) {}, onError: (_) {}));
       }
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // Each ask reads the saved page before its request is listed.
+      final code = service.store.codes().single;
+      final merge = nb.aiMerge! as AiMergeService;
+      await until(() => merge.pendingFor(code).length >= 30, what: 'every ask to be listed');
       expect((await link(list(pageCode)) as AiLinkMerges).items, hasLength(30));
       for (var i = 0; i < 30; i++) {
         nb.aiMerge!.cancel(pageId, 'x$i');
