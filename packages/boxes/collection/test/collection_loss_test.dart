@@ -127,10 +127,7 @@ void main() {
 
     test('pasted into another cell is that number or a kept text with its digits', () {
       final done = changed(on(data).paste(copy, records: ['r2'], fields: ['number']));
-      expect(
-        done.data.record('r2')!.values['number'],
-        anyOf(long, {'text': '0.30000000000000004'}),
-      );
+      expect(done.data.record('r2')!.values['number'], anyOf(long, {'text': '0.30000000000000004'}));
       expect(textAt(done.data, 'r2', 'number'), '0.30000000000000004');
     });
   });
