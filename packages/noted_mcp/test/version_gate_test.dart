@@ -296,8 +296,7 @@ void main() {
         if (f.path.endsWith('.dart') && f.path.replaceAll('\\', '/').contains('/lib/')) f.path,
     ];
     // Box types with a codec that the server deliberately doesn't render.
-    // The sheet shows as [unsupported box] over MCP for now.
-    const unrendered = {'noted.template.sticky-label', 'noted.sheet'};
+    const unrendered = {'noted.template.sticky-label'};
 
     /// type id -> data version, for every codec class in [codecFiles].
     Map<String, int> moduleVersions() {
@@ -338,11 +337,12 @@ void main() {
       );
     });
 
-    test('new behaviour: the code block, text file box and plan are rendered, and the two tables are disjoint', () {
+    test('new behaviour: the code block, text file box, plan and sheet are rendered, and the two tables are disjoint', () {
       expect(unrendered, isNot(contains('noted.code')));
       expect(unrendered, isNot(contains('noted.textfile')));
       expect(unrendered, isNot(contains('noted.plan')));
-      expect(boxReadOnlyVersions.keys.toSet(), {'noted.code', 'noted.textfile', 'noted.plan'});
+      expect(unrendered, isNot(contains('noted.sheet')));
+      expect(boxReadOnlyVersions.keys.toSet(), {'noted.code', 'noted.textfile', 'noted.plan', 'noted.sheet'});
       expect(boxDataVersions.keys.toSet().intersection(boxReadOnlyVersions.keys.toSet()), isEmpty);
       for (final e in boxReadOnlyVersions.entries) {
         expect(e.value, {1}, reason: e.key);

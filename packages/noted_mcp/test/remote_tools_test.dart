@@ -67,6 +67,24 @@ Map<String, Object?> _links(List<(String, String)> links) => {
   },
 };
 
+// A sheet with a link to [_hiddenPage] and [link] in its cells.
+Map<String, Object?> _sheet(String link) => {
+  'v': 1,
+  'sheets': [
+    {
+      'id': 's',
+      'name': 'Costs',
+      'rows': [
+        ['Okapi [there](noted:page/$_hiddenPage) $link', 'noted:page/$_page'],
+        [
+          3,
+          {'f': '=A2*2&"$link"'},
+        ],
+      ],
+    },
+  ],
+};
+
 final class _Grants implements GrantStore {
   _Grants(this.world);
   final _World world;
@@ -578,6 +596,98 @@ void main() {
       expect(jsonEncode(hits), isNot(contains(_hiddenPage)));
       // With the binder's key the links are there.
       expect((await w.call('read_box', {'box_id': 'c1'}, key: _phrase)).$2, contains(text));
+    });
+
+    test('a sheet is read, a range of it too, and a link to it is gone from its cells, formulas and the search', () async {
+      const mine = 'noted:page/$_page';
+      final (w, _, _) = world(
+        [
+          page(
+            _page,
+            'Trip page',
+            nodes: [
+              box('s1', 'noted.sheet', _sheet('noted:box/$_hiddenBox'), _at),
+              box('n1', 'noted.note', simpleNote('a note'), _row(1)),
+            ],
+          ),
+        ],
+        [
+          page(_hiddenPage, 'Vault page', nodes: [box(_hiddenBox, 'noted.sheet', _sheet('x'), _at)]),
+        ],
+      );
+      const cells = 'Costs!A1:B2\n\tA\tB\n1\tOkapi there \t$mine\n2\t3\t6 ⟦=A2*2&""⟧\n';
+      for (final (tool, args) in [
+        ('read_page', {'page_id': _page}),
+        ('read_box', {'box_id': 's1'}),
+        ('read_box', {'box_id': 's1', 'range': 'A1:B2'}),
+        ('read_box', {'box_id': 's1', 'range': 'costs!B2:A1', 'page_id': _page}),
+      ]) {
+        final (status, data) = await w.call(tool, args);
+        expect(status, 'ok');
+        expect(data, contains(cells), reason: '$args');
+      }
+      for (final id in [_hiddenPage, _hiddenBox]) {
+        expect((await w.call('search', {'query': id})).$2, isEmpty);
+      }
+      final (_, hits) = await w.call('search', {'query': 'okapi'});
+      expect(jsonEncode(hits), allOf(contains('there'), isNot(contains(_hiddenPage)), isNot(contains(_hiddenBox))));
+      // The hidden sheet answers as no box, whatever the range.
+      for (final range in [null, 'A1', 'nonsense']) {
+        expect(await w.call('read_box', {'box_id': _hiddenBox, 'range': ?range}), ('no_such_box', null));
+      }
+      expect((await w.call('read_box', {'box_id': _hiddenBox, 'range': 'A1'}, key: _phrase)).$2, contains('Costs!A1\n'));
+    });
+
+    test('a range that can\'t be read is refused with the sentence, and the box is logged', () async {
+      final (w, _, _) = world(
+        [
+          page(
+            _page,
+            'Trip page',
+            nodes: [
+              box('s1', 'noted.sheet', _sheet('x'), _at),
+              box('n1', 'noted.note', simpleNote('a note'), _row(1)),
+            ],
+          ),
+        ],
+        [],
+      );
+      for (final (id, range, sentence) in [
+        ('s1', 'Vault!A1', "Give the range as 'Sheet name'!A1:F40 or 'Sheet name'!B2, with one of these sheets: ``` 'Costs' ```."),
+        ('n1', 'A1', 'This box has no ranges.'),
+      ]) {
+        w.log.clear();
+        expect(await w.call('read_box', {'box_id': id, 'range': range}), ('invalid_arguments', sentence));
+        expect((w.log.single.target.id, w.log.single.result), (id, 'invalid_arguments'));
+      }
+      // One that isn't text is refused as any argument is.
+      final wrong = await w.call('read_box', {'box_id': 's1', 'range': 7});
+      expect(wrong, ('invalid_arguments', 'The arguments don\'t fit the tool. See its schema.'));
+    });
+
+    test('every call has the whole work for its sheets\' formulas', () async {
+      final heavy = {
+        'v': 1,
+        'sheets': [
+          {
+            'id': 's',
+            'name': 'Costs',
+            'rows': [
+              for (var i = 0; i < 2000; i++)
+                [
+                  i,
+                  if (i < 12) {'f': '=${List.filled(60, 'COUNTIF(A1:A2000,$i)').join('+')}'},
+                ],
+            ],
+          },
+        ],
+      };
+      final (w, _, _) = world([
+        page(_page, 'Trip page', nodes: [box('s1', 'noted.sheet', heavy, _at)]),
+      ], []);
+      final first = await w.call('read_box', {'box_id': 's1'});
+      expect(first.$2, contains('formulas show …'));
+      expect(await w.call('read_box', {'box_id': 's1'}), first);
     });
 
     test('code that holds noted: stays as written, and only a hidden address in it is cut', () async {

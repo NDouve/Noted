@@ -64,7 +64,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
        ) {
     _tool(listPagesTool, (r, code) => _run(() => toolbox.listPages(code: code)));
     _tool(readPageTool, (r, code) => _run(() => toolbox.readPage(_arg(r, 'page_id'), code: code)));
-    _tool(readBoxTool, (r, code) => _run(() => toolbox.readBox(_arg(r, 'box_id'), code: code, pageId: _opt(r, 'page_id'))));
+    _tool(readBoxTool, (r, code) => _run(() => toolbox.readBox(_arg(r, 'box_id'), code: code, pageId: _opt(r, 'page_id'), range: _opt(r, 'range'))));
     _tool(searchTool, (r, code) => _run(() => toolbox.search(_arg(r, 'query'), code: code)));
     _tool(writeBoxTool, _writeBox);
     _tool(describeCodeTool, (r, code) => _run(() => toolbox.describeCode(code)));
@@ -216,6 +216,11 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     'page_id': Schema.string(description: 'The page id from list_pages or search.'),
   };
   static final Map<String, Schema> boxArguments = {'box_id': Schema.string(description: 'The box id.')};
+  static final Map<String, Schema> rangeArguments = {
+    'range': Schema.string(
+      description: 'Optional: a part of a sheet box, such as \'My sheet\'!A85:F400 or \'My sheet\'!B2 (no sheet name: the first sheet).',
+    ),
+  };
   static final Map<String, Schema> searchArguments = {'query': Schema.string(description: 'Words to find.')};
 
   static final readPageTool = Tool(
@@ -225,7 +230,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'left to right, each with its type and box id. Notes are markdown; '
         'drawings, images and files are [drawing], [image: alt text], [file: '
         'name]. A flow box is an outline of its items, statuses and links, '
-        'then its data as JSON. Code, text file and plan boxes are fenced text. '
+        'then its data as JSON. Code, text file, plan and sheet boxes are fenced text. '
         'AI boxes are markdown too, and what an AI wrote is marked '
         '<ai-written>. Pass the alias of the code the user saved for a Privileged page '
         'or its binder. You see boxes only by their id.',
@@ -242,7 +247,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
   static final readBoxTool = Tool(
     name: 'read_box',
     description:
-        'Reads one box by its id, as read_page shows it. With the alias of a box code the '
+        'Reads one box by its id, as read_page shows it. A long sheet is given in parts: the answer '
+        'lists the ranges it left out, and range reads one of them; a formula follows its value in ⟦ ⟧. With the alias of a box code the '
         'user saved (a Reader or Writer code) this reads that AI box and '
         'tells you nothing about its page. Without a code_alias it reads a box on '
         'an Open page.',
@@ -252,6 +258,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'page_id': Schema.string(
           description: 'The page the box is on (box ids are only unique per page). Optional; a box code ignores it.',
         ),
+        ...rangeArguments,
         'code_alias': _aliasProperty, 'code': _codeProperty,
       },
       required: ['box_id'],

@@ -55,7 +55,7 @@ final class SheetCodec extends BoxCodec<SheetData> {
         sheet.extra.isEmpty;
   }
 
-  /// No values: reading a sheet over MCP is a later step.
+  /// No values: the MCP server makes its own text for AI (`sheetAiText`).
   @override
   AiExposure aiExposure(SheetData data) => const AiPlaceholder('Sheet box');
 }

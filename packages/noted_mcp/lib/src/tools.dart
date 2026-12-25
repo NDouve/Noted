@@ -5,6 +5,7 @@
 import 'dart:convert';
 
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/sheet.dart' show SheetAiText, WorkBudget, sheetAiText, sheetTextTooLarge, sheetTextWork;
 
 import 'connection.dart' show Permission;
 import 'library.dart';
@@ -30,6 +31,13 @@ const String binderUnusableText =
 
 /// The text for a box that isn't there, or that the AI may not read.
 String noSuchBox(String id) => 'No box with id "$id".';
+
+/// The text for a range of a box that isn't a sheet the server can read.
+const String noRangesText = 'This box has no ranges.';
+
+/// The most UTF-16 units of a Sheet box's data that is decoded: twice the box's
+/// own cap.
+const int sheetReadMaxLength = 4 * 1024 * 1024;
 
 /// The box types the server can render, by type id. Any other box
 /// (unsupported, or from a newer module) is a placeholder.
@@ -64,8 +72,8 @@ bool isSupportedBox(BoxRecord b, [Set<String> off = const {}]) =>
     !off.contains(b.typeId) && (boxDataVersions[b.typeId]?.contains(b.dataVersion) ?? false);
 
 /// The box types the server shows but never writes, with the data versions it
-/// shows (0282, 0098): the code block, the text file box and the Plan box. They
-/// are not in [boxDataVersions], which stays the only gate for writes, revisions
+/// shows (0282, 0098): the code block, the text file box, the Plan box and the
+/// Sheet box. They are not in [boxDataVersions], which stays the only gate for writes, revisions
 /// and merge requests, so no write path can reach them. The two tables are
 /// disjoint; `version_gate_test.dart` checks that each top version here is the
 /// module's `dataVersion`.
@@ -73,6 +81,7 @@ const Map<String, Set<int>> boxReadOnlyVersions = {
   'noted.code': {1},
   'noted.textfile': {1},
   'noted.plan': {1},
+  'noted.sheet': {1},
 };
 
 /// The names [boxType] gives the types of [boxReadOnlyVersions].
@@ -80,6 +89,7 @@ const Map<String, String> boxReadOnlyNames = {
   'noted.code': 'code',
   'noted.textfile': 'text file',
   'noted.plan': 'plan',
+  'noted.sheet': 'sheet',
 };
 
 /// Whether the server can show box [b]: [isSupportedBox], or a type of
@@ -99,7 +109,8 @@ Object? decodeBoxData(RawJson data) => data.decode();
 /// How box data is decoded: [decodeBoxData], or a counting stand-in in tests.
 typedef BoxDecode = Object? Function(RawJson data);
 
-/// The page-reading tools of the MCP server, over [library].
+/// The page-reading tools of the MCP server, over [library]. One instance
+/// answers one tool call: the work its sheets' formulas may take is shared.
 ///
 /// Enforced on every call, from the page AI access (0100):
 /// - Without a code only Open pages exist. Privileged and Guarded pages are
@@ -150,6 +161,8 @@ final class NotedTools {
   /// How box data is decoded (a test counts the calls).
   final BoxDecode decode;
 
+  final WorkBudget _sheetWork = WorkBudget(sheetTextWork);
+
   bool _canRead(LibraryPage p) {
     if (p.locked) return false;
     if (_permissions case final permissions?) {
@@ -163,7 +176,7 @@ final class NotedTools {
   }
 
   /// The pages AI may know about, in a stable order.
-  List<LibraryPage> get visible => [
+  late final List<LibraryPage> visible = [
     for (final p in library.pages)
       if (_canRead(p)) p,
   ]..sort((a, b) => a.id.compareTo(b.id));
@@ -233,12 +246,16 @@ final class NotedTools {
   /// The box [boxId] on a visible page, as [readPage] shows it. A box id is
   /// only unique on its page: with [pageId] only that page is looked at;
   /// without it, if several visible pages have the id, the first page by id
-  /// answers.
-  ToolOutput readBox(String boxId, {String? pageId}) {
+  /// answers. [range] is a part of a Sheet box, as [sheetAiText] takes it; a
+  /// blank one is none.
+  ToolOutput readBox(String boxId, {String? pageId, String? range}) {
     final found = _findBox(boxId, pageId);
     if (found == null) return (text: noSuchBox(boxId), isError: true);
     final (p, n) = found;
-    return (text: _boxBlock(n, p.disallowed, p), isError: false);
+    if (range == null || range.trim().isEmpty) return (text: _boxBlock(n, p.disallowed, p), isError: false);
+    if (boxType(n) != 'sheet') return (text: noRangesText, isError: true);
+    final (:text, :isError) = _sheetText(n as BoxRecord, range: range);
+    return isError ? (text: text, isError: true) : (text: _boxBlock(n, p.disallowed, p, text), isError: false);
   }
 
   /// The id of the page [readBox] reads the box on, or null when it finds none.
@@ -257,8 +274,8 @@ final class NotedTools {
   /// The AI box a box code was granted, read from its saved page. Nothing of
   /// the page is given, not its title or id, and a link to a page keeps only
   /// its text. A grant for a box that isn't an AI box, or isn't on the
-  /// page, answers as a missing box.
-  ToolOutput readGrantedBox(AiLinkBoxGrant grant) {
+  /// page, answers as a missing box. An AI box has no [range].
+  ToolOutput readGrantedBox(AiLinkBoxGrant grant, {String? range}) {
     // The hint first: a page with more than one copy is not read at all.
     if (library.isAmbiguous(grant.page)) return (text: ambiguousPageText, isError: true);
     final p = library.page(grant.page);
@@ -271,6 +288,7 @@ final class NotedTools {
     if (node is! BoxRecord || node.typeId != aiBoxTypeId) {
       return (text: noSuchBox(grant.box), isError: true);
     }
+    if (range != null && range.trim().isNotEmpty) return (text: noRangesText, isError: true);
     return (text: _boxBlock(node, p!.disallowed), isError: false);
   }
 
@@ -315,9 +333,9 @@ final class NotedTools {
   }
 
   // [disallowed] is the page's disallowed box types: such a box is shown, as
-  // before (0111), but has no revision.
-  String _boxBlock(CanvasNode n, Set<String> disallowed, [LibraryPage? page]) =>
-      '**${boxType(n)}** · box `${n.id}`${_boxMeta(n, disallowed)}\n\n${boxText(n, const {}, page)}';
+  // before (0111), but has no revision. [text] is its content when it is known.
+  String _boxBlock(CanvasNode n, Set<String> disallowed, [LibraryPage? page, String? text]) =>
+      '**${boxType(n)}** · box `${n.id}`${_boxMeta(n, disallowed)}\n\n${text ?? boxText(n, const {}, page)}';
 
   /// The content revision of box [n] ([boxContentRevision]) as the saved file
   /// holds it, or null: only for a box this server decodes anyway (a supported
@@ -390,7 +408,7 @@ final class NotedTools {
   static String _idText(String id) => id.replaceAll(RegExp(r'[`\r\n]'), '');
 
   /// The kind of box [n] is: note, drawing, image, file, ai, flow, code, text
-  /// file, plan, encrypted or unsupported (a type in [off], passed by merge
+  /// file, plan, sheet, encrypted or unsupported (a type in [off], passed by merge
   /// requests only, is unsupported).
   String boxType(CanvasNode n, [Set<String> off = const {}]) {
     if (n is! BoxRecord) return 'unsupported';
@@ -403,12 +421,13 @@ final class NotedTools {
   /// as `[drawing]`, an image as `[image: alt]`, a file as `[file: name]`, a
   /// flow as its snapshot and canonical data (`flowAiText`), a code block as a
   /// fenced block (`codeBlockAiText`), a text file as its name and fenced text
-  /// (`textFileAiText`), a plan as its stored snapshot, fenced (`planAiText`),
+  /// (`textFileAiText`), a plan as its stored snapshot, fenced (`planAiText`), a
+  /// sheet as the first part of its cells, fenced (`sheetAiText`),
   /// and any other box as a placeholder that holds none of its data. Data is
-  /// decoded only for a type [boxType] named, and a plan's never; a code block or
-  /// text file whose data isn't exactly the v1 layout is a placeholder too, and so
-  /// is a plan without a snapshot. Code, text files and plans go through the link
-  /// filter ([_withoutHiddenAddresses]).
+  /// decoded only for a type [boxType] named, and a plan's never; a code block,
+  /// text file or sheet whose data isn't exactly the v1 layout is a placeholder too,
+  /// and so is a plan without a snapshot. Code, text files, plans and sheets go
+  /// through the link filter ([_withoutHiddenAddresses]).
   String boxText(CanvasNode n, [Set<String> off = const {}, LibraryPage? page]) {
     switch (boxType(n, off)) {
       case 'encrypted':
@@ -419,6 +438,8 @@ final class NotedTools {
         return '[drawing]';
       case 'plan':
         return planAiText((n as BoxRecord).snapshotText, filter: _withoutHiddenAddresses) ?? '[unsupported box]';
+      case 'sheet':
+        return _sheetText(n as BoxRecord).text;
     }
     final box = n as BoxRecord;
     final data = _decodeSafe(box);
@@ -443,6 +464,16 @@ final class NotedTools {
     }
     return '[unsupported box]';
   }
+
+  // A Sheet box's cells, or those of [range]. Data over [sheetReadMaxLength]
+  // isn't decoded. Only a refused range is an error.
+  SheetAiText _sheetText(BoxRecord box, {String? range}) {
+    if (_isLongSheet(box)) return (text: sheetTextTooLarge, isError: false);
+    return sheetAiText(_decodeSafe(box), range: range, budget: _sheetWork, filter: _withoutHiddenAddresses) ??
+        (text: '[unsupported box]', isError: false);
+  }
+
+  static bool _isLongSheet(BoxRecord box) => (box.data?.length ?? 0) > sheetReadMaxLength;
 
   // A flow box: for AI, the snapshot and the canonical data with links in
   // notes filtered; for search, the snapshot only. Data that isn't a flow is
@@ -498,8 +529,7 @@ final class NotedTools {
   // the length of [s].
   String _withoutHiddenAddresses(String s) {
     if (!_notedScheme.hasMatch(s)) return s;
-    final asked = <String, bool>{};
-    bool hidden(String href) => asked[href.toLowerCase()] ??= _linkTarget(href.toLowerCase()) == null;
+    bool hidden(String href) => _hidden[href.toLowerCase()] ??= _linkTarget(href.toLowerCase()) == null;
     final text = _keepLabels(s, (href) => switch (_address.matchAsPrefix(href)?[0]) {
       null => false,
       final address => hidden(address),
@@ -516,6 +546,9 @@ final class NotedTools {
     }
     return String.fromCharCodes(out);
   }
+
+  // The addresses asked about so far: a sheet asks for each of its cells.
+  final Map<String, bool> _hidden = {};
 
   static const int _idLength = 16;
   static const int _addressMaxLength = 'noted:page/'.length + _idLength;
