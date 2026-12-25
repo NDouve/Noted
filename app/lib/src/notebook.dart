@@ -20894,7 +20894,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // before each OS call of the sweep.
       final maySweep = sweep && _sweepOff == 0 && mayWrite && _mayTouch(st.directory.path) && (opening || !_heldAt(s?.path ?? ''));
       final expect = captureCoordinationCheck([st.directory.path]);
-      if (_mayTouch(st.directory.path)) await _findUnfinished(st, sweep: maySweep, expect: expect);
       final entries = await st.scan(
         createFolder: createFolder && !_pullOnly(st.directory.path),
         stamps: true,
@@ -20950,6 +20949,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             lookAt.add(c.originalPath);
           }
         }
+      }
+      // Last: nothing above may be parted from the scan it goes by.
+      if (_mayTouch(st.directory.path)) {
+        await _findUnfinished(st, sweep: maySweep && _sweepOff == 0 && (opening || !_heldAt(s?.path ?? '')), expect: expect);
+        entries.removeWhere(_tempWasPutBack);
       }
       return (entries: entries, verdict: verdict, other: other);
     }).then((r) {
