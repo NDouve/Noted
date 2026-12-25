@@ -210,6 +210,14 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     annotations: ToolAnnotations(readOnlyHint: true),
   );
 
+  /// The arguments of the read tools without a credential: a remote connection's
+  /// tools take the same ones.
+  static final Map<String, Schema> pageArguments = {
+    'page_id': Schema.string(description: 'The page id from list_pages or search.'),
+  };
+  static final Map<String, Schema> boxArguments = {'box_id': Schema.string(description: 'The box id.')};
+  static final Map<String, Schema> searchArguments = {'query': Schema.string(description: 'Words to find.')};
+
   static final readPageTool = Tool(
     name: 'read_page',
     description:
@@ -222,7 +230,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'or its binder. You see boxes only by their id.',
     inputSchema: Schema.object(
       properties: {
-        'page_id': Schema.string(description: 'The page id from list_pages or search.'),
+        ...pageArguments,
         'code_alias': _aliasProperty, 'code': _codeProperty,
       },
       required: ['page_id'],
@@ -239,7 +247,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'an Open page.',
     inputSchema: Schema.object(
       properties: {
-        'box_id': Schema.string(description: 'The box id.'),
+        ...boxArguments,
         'page_id': Schema.string(
           description: 'The page the box is on (box ids are only unique per page). Optional; a box code ignores it.',
         ),
@@ -258,7 +266,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'looks only at the pages you can read: the Open ones, and with a page '
         'or binder code the pages it covers.',
     inputSchema: Schema.object(
-      properties: {'query': Schema.string(description: 'Words to find.'), 'code_alias': _aliasProperty, 'code': _codeProperty},
+      properties: {...searchArguments, 'code_alias': _aliasProperty, 'code': _codeProperty},
       required: ['query'],
     ),
     annotations: ToolAnnotations(readOnlyHint: true),

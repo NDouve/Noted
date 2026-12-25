@@ -1,0 +1,374 @@
+{
+ "no code list_pages": [
+  "{\n  \"pages\": [\n    {\n      \"id\": \"c000000000000006\",\n      \"title\": \"Legacy page\",\n      \"parent\": null,\n      \"access\": \"open\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"f1c0000000000001\",\n      \"title\": \"Links\",\n      \"parent\": null,\n      \"access\": \"open\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"f1c0000000000002\",\n      \"title\": \"Links two\",\n      \"parent\": null,\n      \"access\": \"open\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"f000000000000001\",\n      \"title\": \"Open AI\",\n      \"parent\": null,\n      \"access\": \"open\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"a000000000000002\",\n      \"title\": \"Packing list\",\n      \"parent\": \"a000000000000001\",\n      \"access\": \"open\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"a000000000000001\",\n      \"title\": \"Public plans\",\n      \"parent\": null,\n      \"access\": \"open\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"d000000000000001\",\n      \"title\": \"Binder page\",\n      \"parent\": null,\n      \"access\": \"open\",\n      \"location\": \"Trips\"\n    }\n  ]\n}",
+  false
+ ],
+ "no code read_page a000000000000001": [
+  "# Public plans\n\n**note** · box `note` · revision: 689157869ac13b4c\n\n## Trip plan\n\nPack the **zebra** tent and _maps_.\n\n- Tickets\n  - Train\n1. Book\n2. Pay\n- [x] Passport\n\nSee hidden notes, [the child](noted:page/a000000000000002) and [the web](https://example.com).\n\n$$\nE = mc^2\n$$\n\n| Item | Cost |\n| --- | --- |\n| Tent | 120 |\n| Total | 120 |\n\n**image** · box `img` · revision: e58821e9d2155640\n\n[image: A cat on a map]\n\n**drawing** · box `drw`\n\n[drawing]\n\n**file** · box `file` · revision: 62a119971a745391\n\n[file: Itinerary.pdf]\n\n**encrypted** · box `enc`\n\n[encrypted box]\n\n**unsupported** · box `odd`\n\n[unsupported box]\n",
+  false
+ ],
+ "no code read_page a000000000000002": [
+  "# Packing list\n\n**note** · box `n2` · revision: 10d4b7369114ff3d\n\nzebra socks\n",
+  false
+ ],
+ "no code read_page c000000000000006": [
+  "# Legacy page\n\n**note** · box `n16` · revision: 475cd40527af438a\n\nzebra legacy page\n",
+  false
+ ],
+ "no code read_page d000000000000001": [
+  "# Binder page\n\n**note** · box `n10` · revision: 2761be66324879c6\n\nzebra binder\n",
+  false
+ ],
+ "no code read_page f000000000000001": [
+  "# Open AI\n\n**note** · box `note1` · revision: 0cbcb16645d53df8\n\nokapi note\n\n**ai** · box `aiA` · revision: 9a47319edb950473\n\n<ai-written>\n\nokapi from A\n\n</ai-written>\n\n**ai** · box `aiB` · revision: a5a87dade4047f5f\n\n<ai-written>\n\nokapi from B\n\n</ai-written>\n",
+  false
+ ],
+ "no code read_page c000000000000001": [
+  "No page with id \"c000000000000001\".",
+  true
+ ],
+ "no code read_page c000000000000002": [
+  "No page with id \"c000000000000002\".",
+  true
+ ],
+ "no code read_page c000000000000003": [
+  "No page with id \"c000000000000003\".",
+  true
+ ],
+ "no code read_page d000000000000002": [
+  "No page with id \"d000000000000002\".",
+  true
+ ],
+ "no code read_page d100000000000001": [
+  "No page with id \"d100000000000001\".",
+  true
+ ],
+ "no code read_page a000000000000003": [
+  "No page with id \"a000000000000003\".",
+  true
+ ],
+ "no code read_page a000000000000004": [
+  "No page with id \"a000000000000004\".",
+  true
+ ],
+ "no code read_page a000000000000005": [
+  "No page with id \"a000000000000005\".",
+  true
+ ],
+ "no code read_page b000000000000001": [
+  "No page with id \"b000000000000001\".",
+  true
+ ],
+ "no code read_page b000000000000002": [
+  "No page with id \"b000000000000002\".",
+  true
+ ],
+ "no code read_page c000000000000004": [
+  "No page with id \"c000000000000004\".",
+  true
+ ],
+ "no code read_page c000000000000005": [
+  "No page with id \"c000000000000005\".",
+  true
+ ],
+ "no code read_page c000000000000007": [
+  "No page with id \"c000000000000007\".",
+  true
+ ],
+ "no code read_page c000000000000008": [
+  "No page with id \"c000000000000008\".",
+  true
+ ],
+ "no code read_page d000000000000003": [
+  "No page with id \"d000000000000003\".",
+  true
+ ],
+ "no code read_page d200000000000001": [
+  "No page with id \"d200000000000001\".",
+  true
+ ],
+ "no code read_page f000000000000002": [
+  "No page with id \"f000000000000002\".",
+  true
+ ],
+ "no code read_page e000000000000001": [
+  "No page with id \"e000000000000001\".",
+  true
+ ],
+ "no code read_page f000000000000003": [
+  "No page with id \"f000000000000003\".",
+  true
+ ],
+ "no code read_page f1c0000000000001": [
+  "# Links\n\n**note** · box `b0c0000000000001` · sealed: true · revision: bd93147c8a00da7e\nfrom: 1970-01-01T00:00:00.000Z · to: 1970-01-02T00:00:00.000Z · reason: done · source: page `a000000000000003` box `n3`\n\nwalrus sealed\n\n**note** · box `b0c0000000000002` · revision: e57c57da740996b8\n\nwalrus one\n\n**note** · box `links` · revision: 5bd817b21fee1cda\n\n[to two](noted:box/b0c0000000000002)\n\nto hidden\n\n[to one](noted:box/b0c0000000000001)\n\npage\n\n**flow** · box `flow` · revision: c7f2c045792d73d8\n\n1 item: 1 not started\nStatuses: Not started\n- [Not started] walrus [diary](noted:page/a000000000000003)\n  [plans](noted:page/a000000000000001) \nLayout: manual · direction: auto\n\n```json\n{\n  \"view\": \"timeline\",\n  \"statuses\": [\n    {\n      \"id\": \"todo\",\n      \"label\": \"Not started\",\n      \"order\": \"a\"\n    }\n  ],\n  \"groups\": [],\n  \"items\": [\n    {\n      \"id\": \"i1\",\n      \"title\": \"walrus [diary](noted:page/a000000000000003)\",\n      \"notes\": \"[plans](noted:page/a000000000000001) \",\n      \"status\": \"todo\",\n      \"order\": \"a\"\n    }\n  ],\n  \"links\": []\n}\n```\n",
+  false
+ ],
+ "no code read_page f1c0000000000002": [
+  "# Links two\n\n**note** · box `b0c0000000000002` · revision: 30c9901d0a547bcc\n\nwalrus two\n",
+  false
+ ],
+ "no code read_page nowhere": [
+  "No page with id \"nowhere\".",
+  true
+ ],
+ "no code read_box note": [
+  "**note** · box `note` · revision: 689157869ac13b4c\n\n## Trip plan\n\nPack the **zebra** tent and _maps_.\n\n- Tickets\n  - Train\n1. Book\n2. Pay\n- [x] Passport\n\nSee hidden notes, [the child](noted:page/a000000000000002) and [the web](https://example.com).\n\n$$\nE = mc^2\n$$\n\n| Item | Cost |\n| --- | --- |\n| Tent | 120 |\n| Total | 120 |",
+  false
+ ],
+ "no code read_box b0c0000000000002": [
+  "**note** · box `b0c0000000000002` · revision: e57c57da740996b8\n\nwalrus one",
+  false
+ ],
+ "no code read_box links": [
+  "**note** · box `links` · revision: 5bd817b21fee1cda\n\n[to two](noted:box/b0c0000000000002)\n\nto hidden\n\n[to one](noted:box/b0c0000000000001)\n\npage",
+  false
+ ],
+ "no code read_box flow": [
+  "**flow** · box `flow` · revision: c7f2c045792d73d8\n\n1 item: 1 not started\nStatuses: Not started\n- [Not started] walrus [diary](noted:page/a000000000000003)\n  [plans](noted:page/a000000000000001) \nLayout: manual · direction: auto\n\n```json\n{\n  \"view\": \"timeline\",\n  \"statuses\": [\n    {\n      \"id\": \"todo\",\n      \"label\": \"Not started\",\n      \"order\": \"a\"\n    }\n  ],\n  \"groups\": [],\n  \"items\": [\n    {\n      \"id\": \"i1\",\n      \"title\": \"walrus [diary](noted:page/a000000000000003)\",\n      \"notes\": \"[plans](noted:page/a000000000000001) \",\n      \"status\": \"todo\",\n      \"order\": \"a\"\n    }\n  ],\n  \"links\": []\n}\n```",
+  false
+ ],
+ "no code read_box b0c0000000000001": [
+  "**note** · box `b0c0000000000001` · sealed: true · revision: bd93147c8a00da7e\nfrom: 1970-01-01T00:00:00.000Z · to: 1970-01-02T00:00:00.000Z · reason: done · source: page `a000000000000003` box `n3`\n\nwalrus sealed",
+  false
+ ],
+ "no code read_box b0c0000000000003": [
+  "No box with id \"b0c0000000000003\".",
+  true
+ ],
+ "no code read_box n3": [
+  "No box with id \"n3\".",
+  true
+ ],
+ "no code read_box n20": [
+  "No box with id \"n20\".",
+  true
+ ],
+ "no code read_box enc": [
+  "**encrypted** · box `enc`\n\n[encrypted box]",
+  false
+ ],
+ "no code read_box nowhere": [
+  "No box with id \"nowhere\".",
+  true
+ ],
+ "no code search zebra": [
+  "{\n  \"query\": \"zebra\",\n  \"results\": [\n    {\n      \"id\": \"a000000000000001\",\n      \"title\": \"Public plans\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box note: ## Trip plan  Pack the **zebra** tent and _maps_.  - Tickets   - Train…\"\n      ]\n    },\n    {\n      \"id\": \"a000000000000002\",\n      \"title\": \"Packing list\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box n2: zebra socks\"\n      ]\n    },\n    {\n      \"id\": \"c000000000000006\",\n      \"title\": \"Legacy page\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box n16: zebra legacy page\"\n      ]\n    },\n    {\n      \"id\": \"d000000000000001\",\n      \"title\": \"Binder page\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box n10: zebra binder\"\n      ]\n    }\n  ]\n}",
+  false
+ ],
+ "no code search walrus": [
+  "{\n  \"query\": \"walrus\",\n  \"results\": [\n    {\n      \"id\": \"f1c0000000000001\",\n      \"title\": \"Links\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box b0c0000000000001: walrus sealed\",\n        \"box b0c0000000000002: walrus one\",\n        \"box flow: …Statuses: Not started - [Not started] walrus [diary](noted:page/a000000000000003)  …\"\n      ]\n    },\n    {\n      \"id\": \"f1c0000000000002\",\n      \"title\": \"Links two\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box b0c0000000000002: walrus two\"\n      ]\n    }\n  ]\n}",
+  false
+ ],
+ "no code search diary": [
+  "{\n  \"query\": \"diary\",\n  \"results\": [\n    {\n      \"id\": \"f1c0000000000001\",\n      \"title\": \"Links\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box flow: …Not started - [Not started] walrus [diary](noted:page/a000000000000003)  …\"\n      ]\n    }\n  ]\n}",
+  false
+ ],
+ "no code search a000000000000003": [
+  "{\n  \"query\": \"a000000000000003\",\n  \"results\": [\n    {\n      \"id\": \"f1c0000000000001\",\n      \"title\": \"Links\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box flow: …started] walrus [diary](noted:page/a000000000000003)   [plans](noted:page/a000000000000001)…\"\n      ]\n    }\n  ]\n}",
+  false
+ ],
+ "no code search giraffe": [
+  "{\n  \"query\": \"giraffe\",\n  \"results\": []\n}",
+  false
+ ],
+ "no code search \"zebra socks\"": [
+  "{\n  \"query\": \"\\\"zebra socks\\\"\",\n  \"results\": [\n    {\n      \"id\": \"a000000000000002\",\n      \"title\": \"Packing list\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box n2: zebra socks\"\n      ]\n    }\n  ]\n}",
+  false
+ ],
+ "no code search ": [
+  "Give one or more words to search for.",
+  true
+ ],
+ "no code search nothingatall": [
+  "{\n  \"query\": \"nothingatall\",\n  \"results\": []\n}",
+  false
+ ],
+ "granted list_pages": [
+  "{\n  \"pages\": [\n    {\n      \"id\": \"c000000000000006\",\n      \"title\": \"Legacy page\",\n      \"parent\": null,\n      \"access\": \"open\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"f1c0000000000001\",\n      \"title\": \"Links\",\n      \"parent\": null,\n      \"access\": \"open\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"f1c0000000000002\",\n      \"title\": \"Links two\",\n      \"parent\": null,\n      \"access\": \"open\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"c000000000000003\",\n      \"title\": \"Loosened child\",\n      \"parent\": \"c000000000000001\",\n      \"access\": \"privileged\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"f000000000000001\",\n      \"title\": \"Open AI\",\n      \"parent\": null,\n      \"access\": \"open\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"a000000000000002\",\n      \"title\": \"Packing list\",\n      \"parent\": \"a000000000000001\",\n      \"access\": \"open\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"c000000000000002\",\n      \"title\": \"Privileged child\",\n      \"parent\": \"c000000000000001\",\n      \"access\": \"privileged\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"a000000000000001\",\n      \"title\": \"Public plans\",\n      \"parent\": null,\n      \"access\": \"open\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"c000000000000001\",\n      \"title\": \"Zebra privileged\",\n      \"parent\": null,\n      \"access\": \"privileged\",\n      \"location\": \"Pages\"\n    },\n    {\n      \"id\": \"d100000000000001\",\n      \"title\": \"Tax page\",\n      \"parent\": null,\n      \"access\": \"privileged\",\n      \"location\": \"Taxes\"\n    },\n    {\n      \"id\": \"d000000000000002\",\n      \"title\": \"Binder looser\",\n      \"parent\": null,\n      \"access\": \"privileged\",\n      \"location\": \"Trips\"\n    },\n    {\n      \"id\": \"d000000000000001\",\n      \"title\": \"Binder page\",\n      \"parent\": null,\n      \"access\": \"open\",\n      \"location\": \"Trips\"\n    }\n  ]\n}",
+  false
+ ],
+ "granted read_page a000000000000001": [
+  "# Public plans\n\n**note** · box `note` · revision: 689157869ac13b4c\n\n## Trip plan\n\nPack the **zebra** tent and _maps_.\n\n- Tickets\n  - Train\n1. Book\n2. Pay\n- [x] Passport\n\nSee hidden notes, [the child](noted:page/a000000000000002) and [the web](https://example.com).\n\n$$\nE = mc^2\n$$\n\n| Item | Cost |\n| --- | --- |\n| Tent | 120 |\n| Total | 120 |\n\n**image** · box `img` · revision: e58821e9d2155640\n\n[image: A cat on a map]\n\n**drawing** · box `drw`\n\n[drawing]\n\n**file** · box `file` · revision: 62a119971a745391\n\n[file: Itinerary.pdf]\n\n**encrypted** · box `enc`\n\n[encrypted box]\n\n**unsupported** · box `odd`\n\n[unsupported box]\n",
+  false
+ ],
+ "granted read_page a000000000000002": [
+  "# Packing list\n\n**note** · box `n2` · revision: 10d4b7369114ff3d\n\nzebra socks\n",
+  false
+ ],
+ "granted read_page c000000000000006": [
+  "# Legacy page\n\n**note** · box `n16` · revision: 475cd40527af438a\n\nzebra legacy page\n",
+  false
+ ],
+ "granted read_page d000000000000001": [
+  "# Binder page\n\n**note** · box `n10` · revision: 2761be66324879c6\n\nzebra binder\n",
+  false
+ ],
+ "granted read_page f000000000000001": [
+  "# Open AI\n\n**note** · box `note1` · revision: 0cbcb16645d53df8\n\nokapi note\n\n**ai** · box `aiA` · revision: 9a47319edb950473\n\n<ai-written>\n\nokapi from A\n\n</ai-written>\n\n**ai** · box `aiB` · revision: a5a87dade4047f5f\n\n<ai-written>\n\nokapi from B\n\n</ai-written>\n",
+  false
+ ],
+ "granted read_page c000000000000001": [
+  "# Zebra privileged\n\n**note** · box `n8` · revision: 31fabfddcf26a3f1\n\ngiraffe privileged text\n",
+  false
+ ],
+ "granted read_page c000000000000002": [
+  "# Privileged child\n\n**note** · box `n13` · revision: 0de756cadf1bb717\n\nzebra privileged child\n",
+  false
+ ],
+ "granted read_page c000000000000003": [
+  "# Loosened child\n\n**note** · box `n14` · revision: 534a61f4725564f0\n\nzebra loosened child\n",
+  false
+ ],
+ "granted read_page d000000000000002": [
+  "# Binder looser\n\n**note** · box `n11` · revision: a80ac21a2fded5a9\n\nzebra binder privileged\n",
+  false
+ ],
+ "granted read_page d100000000000001": [
+  "# Tax page\n\n**note** · box `n20` · revision: 4861f1e97fae4b09\n\nzebra taxes\n",
+  false
+ ],
+ "granted read_page a000000000000003": [
+  "No page with id \"a000000000000003\".",
+  true
+ ],
+ "granted read_page a000000000000004": [
+  "No page with id \"a000000000000004\".",
+  true
+ ],
+ "granted read_page a000000000000005": [
+  "No page with id \"a000000000000005\".",
+  true
+ ],
+ "granted read_page b000000000000001": [
+  "No page with id \"b000000000000001\".",
+  true
+ ],
+ "granted read_page b000000000000002": [
+  "No page with id \"b000000000000002\".",
+  true
+ ],
+ "granted read_page c000000000000004": [
+  "No page with id \"c000000000000004\".",
+  true
+ ],
+ "granted read_page c000000000000005": [
+  "No page with id \"c000000000000005\".",
+  true
+ ],
+ "granted read_page c000000000000007": [
+  "No page with id \"c000000000000007\".",
+  true
+ ],
+ "granted read_page c000000000000008": [
+  "No page with id \"c000000000000008\".",
+  true
+ ],
+ "granted read_page d000000000000003": [
+  "No page with id \"d000000000000003\".",
+  true
+ ],
+ "granted read_page d200000000000001": [
+  "No page with id \"d200000000000001\".",
+  true
+ ],
+ "granted read_page f000000000000002": [
+  "No page with id \"f000000000000002\".",
+  true
+ ],
+ "granted read_page e000000000000001": [
+  "No page with id \"e000000000000001\".",
+  true
+ ],
+ "granted read_page f000000000000003": [
+  "No page with id \"f000000000000003\".",
+  true
+ ],
+ "granted read_page f1c0000000000001": [
+  "# Links\n\n**note** · box `b0c0000000000001` · sealed: true · revision: bd93147c8a00da7e\nfrom: 1970-01-01T00:00:00.000Z · to: 1970-01-02T00:00:00.000Z · reason: done · source: page `a000000000000003` box `n3`\n\nwalrus sealed\n\n**note** · box `b0c0000000000002` · revision: e57c57da740996b8\n\nwalrus one\n\n**note** · box `links` · revision: 5bd817b21fee1cda\n\n[to two](noted:box/b0c0000000000002)\n\nto hidden\n\n[to one](noted:box/b0c0000000000001)\n\npage\n\n**flow** · box `flow` · revision: c7f2c045792d73d8\n\n1 item: 1 not started\nStatuses: Not started\n- [Not started] walrus [diary](noted:page/a000000000000003)\n  [plans](noted:page/a000000000000001) \nLayout: manual · direction: auto\n\n```json\n{\n  \"view\": \"timeline\",\n  \"statuses\": [\n    {\n      \"id\": \"todo\",\n      \"label\": \"Not started\",\n      \"order\": \"a\"\n    }\n  ],\n  \"groups\": [],\n  \"items\": [\n    {\n      \"id\": \"i1\",\n      \"title\": \"walrus [diary](noted:page/a000000000000003)\",\n      \"notes\": \"[plans](noted:page/a000000000000001) \",\n      \"status\": \"todo\",\n      \"order\": \"a\"\n    }\n  ],\n  \"links\": []\n}\n```\n",
+  false
+ ],
+ "granted read_page f1c0000000000002": [
+  "# Links two\n\n**note** · box `b0c0000000000002` · revision: 30c9901d0a547bcc\n\nwalrus two\n",
+  false
+ ],
+ "granted read_page nowhere": [
+  "No page with id \"nowhere\".",
+  true
+ ],
+ "granted read_box note": [
+  "**note** · box `note` · revision: 689157869ac13b4c\n\n## Trip plan\n\nPack the **zebra** tent and _maps_.\n\n- Tickets\n  - Train\n1. Book\n2. Pay\n- [x] Passport\n\nSee hidden notes, [the child](noted:page/a000000000000002) and [the web](https://example.com).\n\n$$\nE = mc^2\n$$\n\n| Item | Cost |\n| --- | --- |\n| Tent | 120 |\n| Total | 120 |",
+  false
+ ],
+ "granted read_box b0c0000000000002": [
+  "**note** · box `b0c0000000000002` · revision: e57c57da740996b8\n\nwalrus one",
+  false
+ ],
+ "granted read_box links": [
+  "**note** · box `links` · revision: 5bd817b21fee1cda\n\n[to two](noted:box/b0c0000000000002)\n\nto hidden\n\n[to one](noted:box/b0c0000000000001)\n\npage",
+  false
+ ],
+ "granted read_box flow": [
+  "**flow** · box `flow` · revision: c7f2c045792d73d8\n\n1 item: 1 not started\nStatuses: Not started\n- [Not started] walrus [diary](noted:page/a000000000000003)\n  [plans](noted:page/a000000000000001) \nLayout: manual · direction: auto\n\n```json\n{\n  \"view\": \"timeline\",\n  \"statuses\": [\n    {\n      \"id\": \"todo\",\n      \"label\": \"Not started\",\n      \"order\": \"a\"\n    }\n  ],\n  \"groups\": [],\n  \"items\": [\n    {\n      \"id\": \"i1\",\n      \"title\": \"walrus [diary](noted:page/a000000000000003)\",\n      \"notes\": \"[plans](noted:page/a000000000000001) \",\n      \"status\": \"todo\",\n      \"order\": \"a\"\n    }\n  ],\n  \"links\": []\n}\n```",
+  false
+ ],
+ "granted read_box b0c0000000000001": [
+  "**note** · box `b0c0000000000001` · sealed: true · revision: bd93147c8a00da7e\nfrom: 1970-01-01T00:00:00.000Z · to: 1970-01-02T00:00:00.000Z · reason: done · source: page `a000000000000003` box `n3`\n\nwalrus sealed",
+  false
+ ],
+ "granted read_box b0c0000000000003": [
+  "No box with id \"b0c0000000000003\".",
+  true
+ ],
+ "granted read_box n3": [
+  "No box with id \"n3\".",
+  true
+ ],
+ "granted read_box n20": [
+  "**note** · box `n20` · revision: 4861f1e97fae4b09\n\nzebra taxes",
+  false
+ ],
+ "granted read_box enc": [
+  "**encrypted** · box `enc`\n\n[encrypted box]",
+  false
+ ],
+ "granted read_box nowhere": [
+  "No box with id \"nowhere\".",
+  true
+ ],
+ "granted search zebra": [
+  "{\n  \"query\": \"zebra\",\n  \"results\": [\n    {\n      \"id\": \"a000000000000001\",\n      \"title\": \"Public plans\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box note: ## Trip plan  Pack the **zebra** tent and _maps_.  - Tickets   - Train…\"\n      ]\n    },\n    {\n      \"id\": \"a000000000000002\",\n      \"title\": \"Packing list\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box n2: zebra socks\"\n      ]\n    },\n    {\n      \"id\": \"c000000000000001\",\n      \"title\": \"Zebra privileged\",\n      \"access\": \"privileged\",\n      \"matches\": [\n        \"title: Zebra privileged\"\n      ]\n    },\n    {\n      \"id\": \"c000000000000002\",\n      \"title\": \"Privileged child\",\n      \"access\": \"privileged\",\n      \"matches\": [\n        \"box n13: zebra privileged child\"\n      ]\n    },\n    {\n      \"id\": \"c000000000000003\",\n      \"title\": \"Loosened child\",\n      \"access\": \"privileged\",\n      \"matches\": [\n        \"box n14: zebra loosened child\"\n      ]\n    },\n    {\n      \"id\": \"c000000000000006\",\n      \"title\": \"Legacy page\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box n16: zebra legacy page\"\n      ]\n    },\n    {\n      \"id\": \"d000000000000001\",\n      \"title\": \"Binder page\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box n10: zebra binder\"\n      ]\n    },\n    {\n      \"id\": \"d000000000000002\",\n      \"title\": \"Binder looser\",\n      \"access\": \"privileged\",\n      \"matches\": [\n        \"box n11: zebra binder privileged\"\n      ]\n    },\n    {\n      \"id\": \"d100000000000001\",\n      \"title\": \"Tax page\",\n      \"access\": \"privileged\",\n      \"matches\": [\n        \"box n20: zebra taxes\"\n      ]\n    }\n  ]\n}",
+  false
+ ],
+ "granted search walrus": [
+  "{\n  \"query\": \"walrus\",\n  \"results\": [\n    {\n      \"id\": \"f1c0000000000001\",\n      \"title\": \"Links\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box b0c0000000000001: walrus sealed\",\n        \"box b0c0000000000002: walrus one\",\n        \"box flow: …Statuses: Not started - [Not started] walrus [diary](noted:page/a000000000000003)  …\"\n      ]\n    },\n    {\n      \"id\": \"f1c0000000000002\",\n      \"title\": \"Links two\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box b0c0000000000002: walrus two\"\n      ]\n    }\n  ]\n}",
+  false
+ ],
+ "granted search diary": [
+  "{\n  \"query\": \"diary\",\n  \"results\": [\n    {\n      \"id\": \"f1c0000000000001\",\n      \"title\": \"Links\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box flow: …Not started - [Not started] walrus [diary](noted:page/a000000000000003)  …\"\n      ]\n    }\n  ]\n}",
+  false
+ ],
+ "granted search a000000000000003": [
+  "{\n  \"query\": \"a000000000000003\",\n  \"results\": [\n    {\n      \"id\": \"f1c0000000000001\",\n      \"title\": \"Links\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box flow: …started] walrus [diary](noted:page/a000000000000003)   [plans](noted:page/a000000000000001)…\"\n      ]\n    }\n  ]\n}",
+  false
+ ],
+ "granted search giraffe": [
+  "{\n  \"query\": \"giraffe\",\n  \"results\": [\n    {\n      \"id\": \"c000000000000001\",\n      \"title\": \"Zebra privileged\",\n      \"access\": \"privileged\",\n      \"matches\": [\n        \"box n8: giraffe privileged text\"\n      ]\n    }\n  ]\n}",
+  false
+ ],
+ "granted search \"zebra socks\"": [
+  "{\n  \"query\": \"\\\"zebra socks\\\"\",\n  \"results\": [\n    {\n      \"id\": \"a000000000000002\",\n      \"title\": \"Packing list\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box n2: zebra socks\"\n      ]\n    }\n  ]\n}",
+  false
+ ],
+ "granted search ": [
+  "Give one or more words to search for.",
+  true
+ ],
+ "granted search nothingatall": [
+  "{\n  \"query\": \"nothingatall\",\n  \"results\": []\n}",
+  false
+ ],
+ "tool list_pages": "{\"name\":\"list_pages\",\"description\":\"Lists the Noted pages you may see, as JSON: id, title, parent page id, access (open or privileged) and folder or binder. Without a code_alias that is the Open pages; with the alias of a page or binder code, also the pages it covers. A box code does not list pages.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"code_alias\":{\"type\":\"string\",\"description\":\"The name the user saved a code under in Noted. Pass it on every call you were given one for. Never ask the user for a code in the chat.\"},\"code\":{\"type\":\"string\",\"description\":\"A code the user pasted into this chat by hand (starts with noted_). Use code_alias instead whenever you have one. Never ask the user for a code.\"}}},\"annotations\":{\"readOnlyHint\":true}}",
+ "tool read_page": "{\"name\":\"read_page\",\"description\":\"Reads a page as markdown: its title, then each box top to bottom and left to right, each with its type and box id. Notes are markdown; drawings, images and files are [drawing], [image: alt text], [file: name]. A flow box is an outline of its items, statuses and links, then its data as JSON. AI boxes are markdown too, and what an AI wrote is marked <ai-written>. Pass the alias of the code the user saved for a Privileged page or its binder. You see boxes only by their id.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"page_id\":{\"type\":\"string\",\"description\":\"The page id from list_pages or search.\"},\"code_alias\":{\"type\":\"string\",\"description\":\"The name the user saved a code under in Noted. Pass it on every call you were given one for. Never ask the user for a code in the chat.\"},\"code\":{\"type\":\"string\",\"description\":\"A code the user pasted into this chat by hand (starts with noted_). Use code_alias instead whenever you have one. Never ask the user for a code.\"}},\"required\":[\"page_id\"]},\"annotations\":{\"readOnlyHint\":true}}",
+ "tool read_box": "{\"name\":\"read_box\",\"description\":\"Reads one box by its id, as read_page shows it. With the alias of a box code the user saved (a Reader or Writer code) this reads that AI box and tells you nothing about its page. Without a code_alias it reads a box on an Open page.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"box_id\":{\"type\":\"string\",\"description\":\"The box id.\"},\"page_id\":{\"type\":\"string\",\"description\":\"The page the box is on (box ids are only unique per page). Optional; a box code ignores it.\"},\"code_alias\":{\"type\":\"string\",\"description\":\"The name the user saved a code under in Noted. Pass it on every call you were given one for. Never ask the user for a code in the chat.\"},\"code\":{\"type\":\"string\",\"description\":\"A code the user pasted into this chat by hand (starts with noted_). Use code_alias instead whenever you have one. Never ask the user for a code.\"}},\"required\":[\"box_id\"]},\"annotations\":{\"readOnlyHint\":true}}",
+ "tool search": "{\"name\":\"search\",\"description\":\"Finds pages whose title or text holds every word (put a phrase in quotes). Returns JSON with page ids and a snippet of each match. It looks only at the pages you can read: the Open ones, and with a page or binder code the pages it covers.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Words to find.\"},\"code_alias\":{\"type\":\"string\",\"description\":\"The name the user saved a code under in Noted. Pass it on every call you were given one for. Never ask the user for a code in the chat.\"},\"code\":{\"type\":\"string\",\"description\":\"A code the user pasted into this chat by hand (starts with noted_). Use code_alias instead whenever you have one. Never ask the user for a code.\"}},\"required\":[\"query\"]},\"annotations\":{\"readOnlyHint\":true}}"
+}

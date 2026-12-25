@@ -125,6 +125,7 @@ void main() {
   const linkClient = 'package:noted_mcp/src/link_client.dart';
   const closedWriter = 'package:noted_mcp/src/closed_writer.dart';
   const runningProbe = 'package:noted_mcp/src/running_probe.dart';
+  const remoteTools = 'package:noted_mcp/src/remote_tools.dart';
   const exclusivePublish = 'package:noted_core/src/storage/exclusive_publish.dart';
   const dropVerifiedLib = 'package:noted_core/src/storage/drop_verified.dart';
 
@@ -152,7 +153,7 @@ void main() {
     // No write call (the write-API scan covers it too).
     expect(RegExp(r'\.(rename|delete|create|open|writeAs\w+)\w*\(').hasMatch(src), isFalse);
   });
-  test('crypto is SHA-256 and HMAC-SHA256 only: `show sha256` in the code format, `show Hmac, sha256` in the link, nothing else hashes', () {
+  test('crypto is SHA-256 and HMAC-SHA256 only: `show sha256` in the code format and the inbox, `show Hmac, sha256` in the link and the project binding, nothing else hashes', () {
     final sources = notedSources();
     final imports = RegExp(r'''^\s*(?:import|export)\s+['"]package:crypto/[^'"]*['"][^;]*;''', multiLine: true);
     final found = {
@@ -162,21 +163,27 @@ void main() {
     expect(found, {
       'package:noted_core/src/ai/ai_code_format.dart: import \'package:crypto/crypto.dart\' show sha256;',
       'package:noted_core/src/ai/ai_link.dart: import \'package:crypto/crypto.dart\' show Hmac, sha256;',
+      'package:noted_core/src/ai/project_binding.dart: import \'package:crypto/crypto.dart\' show Hmac, sha256;',
+      'package:noted_core/src/format/inbox_file.dart: import \'package:crypto/crypto.dart\' show sha256;',
     });
     // No other digest, MAC or crypto API is named by any Noted library in the graph. Hmac is named in
-    // the link helper only (a MAC key that unlocks no data; it verifies the app's proof).
+    // the link helper (a MAC key that unlocks no data; it verifies the app's proof) and in the project
+    // binding (a remote connection's project key, checked by its hash; it unlocks no data either).
     const linkLib = 'package:noted_core/src/ai/ai_link.dart';
+    const bindingLib = 'package:noted_core/src/ai/project_binding.dart';
     final other = RegExp(r'\b(md5|sha1|sha224|sha384|sha512|Digest|Hash|AccumulatorSink|ByteConversionSink)\b');
     final bad = [
       for (final e in sources.entries)
         if (other.hasMatch(e.value)) e.key,
     ];
     expect(bad, isEmpty);
-    expect([for (final e in sources.entries) if (RegExp(r'\bHmac\b').hasMatch(e.value)) e.key], [linkLib]);
-    // sha256 is used in those two libraries only.
+    expect([for (final e in sources.entries) if (RegExp(r'\bHmac\b').hasMatch(e.value)) e.key]..sort(), [linkLib, bindingLib]);
+    // sha256 is used in those four libraries only.
     expect([for (final e in sources.entries) if (RegExp(r'\bsha256\b').hasMatch(e.value)) e.key]..sort(), [
       'package:noted_core/src/ai/ai_code_format.dart',
       linkLib,
+      bindingLib,
+      'package:noted_core/src/format/inbox_file.dart',
     ]);
   });
 
@@ -206,6 +213,7 @@ void main() {
     expect(names, contains('package:noted_core/src/ai/ai_access.dart'));
     expect(names, contains('package:noted_core/src/ai/ai_link.dart'));
     expect(names, contains(dropVerifiedLib));
+    expect(names, containsAll([for (final n in ['connection', 'inbox_append', 'remote_tools']) 'package:noted_mcp/src/$n.dart']));
     expect(names.where((n) => n.startsWith('file:')), isNotEmpty, reason: 'the executable\'s entry');
   });
 
@@ -245,6 +253,8 @@ void main() {
                 !(e.key == exclusivePublish && w.key == 'open') &&
                 // The checked drop renames and deletes once each (checked below).
                 !(e.key == dropVerifiedLib && (w.key == 'rename' || w.key == 'delete')) &&
+                // The remote tools derive the project key in an isolate (checked below).
+                !(e.key == remoteTools && w.key == 'Isolate') &&
                 w.value.hasMatch(e.value))
               '${e.key}: ${w.key}',
     ];
@@ -260,6 +270,9 @@ void main() {
             if (!modelConstructors.contains(m.group(1))) '${e.key}: ${m.group(0)}',
     ];
     expect(badCreate, isEmpty);
+    final remote = sources[remoteTools]!;
+    expect(writes['Isolate']!.allMatches(remote).length, 1);
+    expect(remote, contains('Isolate.run(() => deriveProjectKey(phrase, salt))'));
     final probe = sources[runningProbe]!;
     expect(writes['open']!.allMatches(probe).length, 1);
     expect(probe, contains('FileMode.read'));

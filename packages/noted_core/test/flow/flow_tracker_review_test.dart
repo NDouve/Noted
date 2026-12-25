@@ -526,6 +526,15 @@ void main() {
       expect(text, contains('(confirmed)'));
       expect(text, isNot(contains('not confirmed')));
     });
+
+    test('a bare address whose scheme is not in lower case is filtered only when asked', () {
+      const line = 'Read NOTED:page/hidden';
+      final d = box.withRecords(FlowKind.item, [for (final i in box.items) i.id == 'p1' ? i.withFields({'exit': line}) as FlowItem : i]);
+      String? target(String h) => h.contains('hidden') ? null : h;
+      expect(flowAiText(d, linkTarget: target), contains(line));
+      expect(flowTrackerText(d, linkTarget: target), contains(line));
+      expect(flowAiText(d, linkTarget: target, anyCase: true), isNot(contains('hidden')));
+    });
   });
 
 }
