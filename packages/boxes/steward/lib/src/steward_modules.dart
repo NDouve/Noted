@@ -231,6 +231,7 @@ class _StewardBox extends StatefulWidget {
 
 class _StewardBoxState extends State<_StewardBox> {
   late final TextEditingController _rules;
+  late final BoxFieldHistory _history;
   late StewardBoxData _shown;
 
   /// The rules text last shown or committed: an update that carries it again
@@ -243,6 +244,7 @@ class _StewardBoxState extends State<_StewardBox> {
     _shown = widget.box.data;
     _arrived = stewardRulesText(_shown);
     _rules = TextEditingController(text: _arrived);
+    _history = BoxFieldHistory(_rules, boxId: widget.box.boxId, onEdit: _commitRules);
   }
 
   @override
@@ -266,11 +268,12 @@ class _StewardBoxState extends State<_StewardBox> {
     // joined a concurrent change to the rules with ours), so it is shown.
     _arrived = text;
     _shown = d;
-    if (_rules.text.trimRight() != text) _rules.text = text;
+    if (_rules.text.trimRight() != text) _history.restart(text);
   }
 
   @override
   void dispose() {
+    _history.dispose();
     _rules.dispose();
     super.dispose();
   }
@@ -285,6 +288,7 @@ class _StewardBoxState extends State<_StewardBox> {
     _shown = next;
     _arrived = stewardRulesText(next);
     widget.box.commit(next);
+    _history.committed(context);
   }
 
   @override
@@ -314,12 +318,15 @@ class _StewardBoxState extends State<_StewardBox> {
               onFocusChange: (has) {
                 if (!has) _commitRules();
               },
-              child: TextField(
-                key: const ValueKey('steward-rules'),
-                controller: _rules,
-                maxLines: null,
-                onChanged: (_) => _commitRules(),
-                decoration: const InputDecoration(hintText: 'Rules for the steward', isDense: true),
+              child: _history.wrap(
+                context,
+                TextField(
+                  key: const ValueKey('steward-rules'),
+                  controller: _rules,
+                  maxLines: null,
+                  onChanged: (_) => _commitRules(),
+                  decoration: const InputDecoration(hintText: 'Rules for the steward', isDense: true),
+                ),
               ),
             )
           else

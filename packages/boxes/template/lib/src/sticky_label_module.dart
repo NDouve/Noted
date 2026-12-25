@@ -107,6 +107,7 @@ class _StickyLabelEditor extends StatefulWidget {
 
 class _StickyLabelEditorState extends State<_StickyLabelEditor> {
   late final TextEditingController _controller;
+  late final BoxFieldHistory _history;
 
   /// What this editor last committed. The host hands the same object back as
   /// `box.data`, so a different object means the data changed elsewhere
@@ -118,6 +119,7 @@ class _StickyLabelEditorState extends State<_StickyLabelEditor> {
     super.initState();
     _current = widget.box.data;
     _controller = TextEditingController(text: _current.text);
+    _history = BoxFieldHistory(_controller, boxId: widget.box.boxId, onEdit: _commitText);
   }
 
   @override
@@ -126,12 +128,13 @@ class _StickyLabelEditorState extends State<_StickyLabelEditor> {
     final data = widget.box.data;
     if (!identical(data, _current)) {
       _current = data;
-      if (_controller.text != data.text) _controller.text = data.text;
+      if (_controller.text != data.text) _history.restart(data.text);
     }
   }
 
   @override
   void dispose() {
+    _history.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -140,7 +143,10 @@ class _StickyLabelEditorState extends State<_StickyLabelEditor> {
   void _commit(StickyLabelData next) {
     setState(() => _current = next);
     widget.box.commit(next);
+    _history.committed(context);
   }
+
+  void _commitText() => _commit(_current.copyWith(text: _controller.text));
 
   @override
   Widget build(BuildContext context) {
@@ -150,15 +156,18 @@ class _StickyLabelEditorState extends State<_StickyLabelEditor> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: TextField(
-              key: const ValueKey('sticky-label-field'),
-              controller: _controller,
-              autofocus: widget.box.autofocus,
-              maxLines: null,
-              expands: true,
-              decoration: const InputDecoration.collapsed(hintText: 'Label'),
-              style: Theme.of(context).textTheme.bodyLarge,
-              onChanged: (text) => _commit(_current.copyWith(text: text)),
+            child: _history.wrap(
+              context,
+              TextField(
+                key: const ValueKey('sticky-label-field'),
+                controller: _controller,
+                autofocus: widget.box.autofocus,
+                maxLines: null,
+                expands: true,
+                decoration: const InputDecoration.collapsed(hintText: 'Label'),
+                style: Theme.of(context).textTheme.bodyLarge,
+                onChanged: (_) => _commitText(),
+              ),
             ),
           ),
           const SizedBox(height: 6),
