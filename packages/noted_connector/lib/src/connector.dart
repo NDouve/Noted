@@ -13,9 +13,9 @@ import 'derivations.dart';
 import 'mcp_endpoint.dart';
 import 'owner_sessions.dart';
 import 'server.dart';
+import 'setup.dart';
 import 'storage.dart';
 import 'store.dart';
-import 'web.dart';
 
 /// The whole server over one open data folder. What only the owner or a client's
 /// sign-in may touch stays in [Authority] and [OwnerSessions]: the tools get the
@@ -54,12 +54,13 @@ final class Connector {
       derivations,
       (connection, tool, arguments) => log.during(() => tools.call(connection, tool, arguments)),
     );
+    final setup = SetupPages(store, sessions, storage, derivations);
     final server = await ConnectorServer.start(
       store: store,
       authority: authority,
       consent: ConsentPages(store, authority, sessions, () async => {for (final b in await storage.discover()) b.binderId: b.name}),
       mcp: endpoint.handle,
-      setup: (show: (_) => Reply.error(404, 'not_found'), answer: (_) => Reply.error(404, 'not_found')),
+      setup: (show: setup.show, answer: setup.answer),
       problem: problem,
       address: address,
       port: port,

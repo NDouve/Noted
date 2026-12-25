@@ -104,6 +104,8 @@ final class Bench {
   String get dataPath => '${temp.path}/data';
   String get root => '${temp.path}/binders';
 
+  Directory binderFolder(String name) => Directory('$root/$name');
+
   /// Writes a binder folder, with an inbox to file to.
   void putBinder(String id, String title, {String? folder, AiAccess access = AiAccess.open, List<NotedPage> pages = const []}) {
     final at = Directory('$root/${folder ?? title}')..createSync(recursive: true);
@@ -227,6 +229,28 @@ final class Browser {
 
   Future<Answer> post(String target, Map<String, String> fields, {Map<String, String?> headers = const {}}) async =>
       _keep(await bench.postForm(target, fields, headers: {..._cookie, 'origin': origin, ...headers}));
+}
+
+/// The owner at the setup page, signed in.
+final class Owner {
+  Owner(this.bench) : browser = Browser(bench);
+
+  final Bench bench;
+  final Browser browser;
+
+  Future<void> signIn() async {
+    final page = await browser.get('/setup');
+    final a = await browser.post('/setup', {'csrf': page.field('csrf'), 'action': 'login', 'owner_key': bench.ownerKey});
+    if (a.status != 303) throw StateError('${a.status}');
+  }
+
+  Future<Answer> page() => browser.get('/setup');
+
+  /// Sends the form of [action] as the page now has it, with [changes].
+  Future<Answer> act(String action, [Map<String, String> fields = const {}, Map<String, String> changes = const {}]) async {
+    final p = await page();
+    return browser.post('/setup', {'csrf': p.field('csrf'), 'revision': p.field('revision'), 'action': action, ...fields, ...changes});
+  }
 }
 
 /// An AI's side of the protocol.

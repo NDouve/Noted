@@ -29,7 +29,7 @@ final class TestStorage implements ConnectorStorage {
   String get kind => _local.kind;
 
   @override
-  bool get canFile => true;
+  bool canFile = true;
 
   @override
   Future<List<FoundBinder>> discover() => _local.discover();

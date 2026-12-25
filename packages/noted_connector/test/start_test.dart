@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -150,4 +151,78 @@ void main() {
     Process.runSync('chmod', ['750', data]);
     expect(() => DataFolder.open(data), throwsA(isA<DataFolderProblem>()));
   }, skip: Platform.isWindows ? 'dart:io has no ACLs' : null);
+
+  group('the server', () {
+    late String binders;
+    setUp(() => Directory(binders = '${temp.path}/binders').createSync());
+    List<String> start([Map<String, String?> changes = const {}]) => [
+      for (final e in {'data-dir': data, 'binder-root': binders, 'public-origin': 'https://noted.example.com', 'port': '0', ...changes}.entries)
+        if (e.value case final value?) ...['--${e.key}', value],
+    ];
+
+    test('starts without a key on any output, says which folders it uses, answers on this computer, and stops', () async {
+      final key = (await run(['init', '--data-dir', data])).$2.trim();
+      final out = StringBuffer(), err = StringBuffer();
+      final stop = Completer<void>();
+      final ended = runConnector(start(), out: out, err: err, stop: stop.future);
+      while (!'$err'.contains('Listening')) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect('$err', allOf(contains('Data folder: ${Directory(data).resolveSymbolicLinksSync()}'), contains('Binder folder: ')));
+      expect('$err', contains('Listening on 127.0.0.1 port '));
+      final port = RegExp(r'port (\d+)').firstMatch('$err')![1]!;
+      final http = HttpClient();
+      final request = await http.getUrl(Uri.parse('http://127.0.0.1:$port/.well-known/oauth-protected-resource/mcp'));
+      request.headers.set('host', 'noted.example.com');
+      expect((await request.close()).statusCode, 200);
+      http.close(force: true);
+      stop.complete();
+      expect(await ended, 0);
+      expect('$out', '');
+      expect('$err', isNot(contains(key)));
+      DataFolder.open(data).close();
+    });
+
+    test('without a store it says which command to run, prints no key and makes nothing', () async {
+      for (final made in [false, true]) {
+        if (made) Directory(data).createSync();
+        final (code, out, err) = await run(start());
+        expect((code, out), (1, ''));
+        expect(err, contains('Run "noted_connector init" first.'));
+        expect(made ? filesOf(data) : Directory(data).existsSync(), made ? isEmpty : isFalse);
+      }
+    });
+
+    test('refuses a public address that isn\'t a plain https origin, and other wrong options', () async {
+      await run(['init', '--data-dir', data]);
+      for (final changes in [
+        for (final origin in [
+          'http://noted.example.com', 'https://noted.example.com/mcp', 'https://u:p@noted.example.com', 'https://noted.example.com?x', //
+          'https://noted.example.com#x', 'noted.example.com', null,
+        ])
+          {'public-origin': origin},
+        {'listen': 'localhost'},
+        {'port': '70000'},
+        {'port': 'x'},
+        {'binder-root': null},
+        {'more': 'x'},
+      ]) {
+        final (code, out, err) = await run(start(changes));
+        expect((code, out), (64, ''), reason: '$changes');
+        expect(err, usage);
+      }
+    });
+
+    test('refuses a data folder among the binders, a binder folder that isn\'t there, and an address in use', () async {
+      await run(['init', '--data-dir', data]);
+      expect((await run(start({'binder-root': temp.path}))).$3, contains('The data folder is in the binder folder'));
+      expect((await run(start({'binder-root': '${temp.path}/none'}))).$3, contains('no binder folder'));
+      final taken = await ServerSocket.bind('127.0.0.1', 0);
+      final (code, _, err) = await run(start({'port': '${taken.port}'}));
+      expect(code, 1);
+      expect(err, contains('Can\'t listen there'));
+      await taken.close();
+      DataFolder.open(data).close();
+    });
+  });
 }
