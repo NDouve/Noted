@@ -737,7 +737,7 @@ const Set<Object?> _allowed = {
 /// Links keep their address only for these schemes, and for Noted's own page
 /// and box links (`noted:page/<id>`, `noted:box/<id>`, parsed strictly: every
 /// other `noted:` form is dropped).
-bool _safeHref(Object? href) {
+bool isImportLink(Object? href) {
   if (href is! String) return false;
   if (parseNotedLink(href) != null) return true;
   final m = RegExp(r'^\s*([a-zA-Z][a-zA-Z0-9+.-]*):').firstMatch(href);
@@ -771,7 +771,7 @@ Map<String, Object?> _fix(Map<String, Object?> node) {
         op['insert'] = _inlineMathChar;
       }
       if (op is Map && attrs is Map && attrs.containsKey('href')) {
-        if (!_safeHref(attrs['href'])) attrs.remove('href');
+        if (!isImportLink(attrs['href'])) attrs.remove('href');
         if (attrs.isEmpty) op.remove('attributes');
       }
     }

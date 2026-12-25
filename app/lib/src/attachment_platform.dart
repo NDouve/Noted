@@ -126,6 +126,19 @@ Future<List<IncomingFile>> readClipboardFiles({
   }
 }
 
+/// The clipboard's HTML, for a paste into a note; null if there is none or it
+/// can't be read. The plugin reads it on Windows and Android only; elsewhere it
+/// is always null and a note gets the plain text.
+Future<String?> readClipboardHtml({Future<String?> Function()? reader}) async {
+  try {
+    return await (reader ?? () => Pasteboard.html)();
+  } on Object catch (e) {
+    // The type only: a decoding error's message holds the clipboard's text.
+    debugPrint('Reading the clipboard as HTML failed: ${e.runtimeType}');
+    return null;
+  }
+}
+
 const MethodChannel _contentChannel = MethodChannel('noted/content');
 
 /// Reads a `content://` URI through the Android content resolver. Null when

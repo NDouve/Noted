@@ -245,5 +245,5 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 
 - File: `paste_command.dart`.
 - What: the extension with `pastePlainText` has a name, `EditorPasteText`.
-- Why: the note has its own paste (blocks copied in Noted) and
+- Why: the note has its own paste (blocks copied in Noted, HTML, cells) and
   falls back to this one for plain text, with one Undo for either.

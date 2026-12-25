@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart' show IncomingFile;
+import 'package:noted_core/noted_core.dart';
 
 import 'note_clipboard.dart';
 import 'note_codec.dart';
@@ -15,7 +16,8 @@ import 'note_commands.dart';
 import 'note_link.dart';
 
 /// Ctrl+V. In this order: an image becomes an image box beside the note, the
-/// blocks of a copy made in Noted, plain text.
+/// blocks of a copy made in Noted, the clipboard's HTML,
+/// plain text.
 final CommandShortcutEvent notePasteCommand = pasteCommand.copyWith(
   handler: (editor) {
     if (editor.selection == null) return KeyEventResult.ignored;
@@ -38,15 +40,25 @@ final CommandShortcutEvent notePastePlainCommand = pasteTextWithoutFormattingCom
 // that locks meanwhile is not kept alive by them (invariant 3).
 Future<void> _paste(WeakReference<EditorState> weak, WeakReference<NoteCommandTarget>? weakTarget) async {
   final images = await clipboardImages();
+  AppFlowyClipboardData? data;
+  String? html;
   if (images.isNotEmpty && weakTarget != null) {
-    _insertImages(images, weak.target, weakTarget.target);
-    return;
+    // Office programs put a picture of the copied text beside it.
+    html = await _html();
+    data = html == null ? null : await AppFlowyClipboard.getData();
+    if (html == null || (data?.text ?? '').trim().isEmpty) {
+      _insertImages(images, weak.target, weakTarget.target);
+      return;
+    }
   }
-  final text = (await AppFlowyClipboard.getData()).text;
-  final blocks = NoteClipboard.blocksFor(text);
+  data ??= await AppFlowyClipboard.getData();
+  final text = data.text;
+  final copied = NoteClipboard.blocksFor(text);
+  if (copied == null) html ??= data.html ?? await _html();
 
   final editor = weak.target;
   if (editor == null || editor.isDisposed || editor.selection == null) return;
+  final blocks = copied ?? _blocksOf(html, text);
   await _asOneStep(editor, () async {
     if (blocks != null && blocks.isNotEmpty) {
       await insertBlocks(editor, blocks);
@@ -61,6 +73,15 @@ Future<void> _pastePlain(WeakReference<EditorState> weak) async {
   final editor = weak.target;
   if (editor == null || editor.isDisposed || text == null || text.isEmpty) return;
   await _asOneStep(editor, () => editor.pastePlainText(text));
+}
+
+Future<String?> _html() async {
+  try {
+    final html = await NoteClipboard.readHtml();
+    return html == null || html.trim().isEmpty ? null : html;
+  } on Object {
+    return null;
+  }
 }
 
 void _insertImages(List<IncomingFile> images, EditorState? editor, NoteCommandTarget? target) {
@@ -84,6 +105,28 @@ Future<void> _asOneStep(EditorState editor, Future<void> Function() change) asyn
   seal();
   await change();
   if (!editor.isDisposed) seal();
+}
+
+/// The blocks for a clipboard with [html] and [text], or null to paste [text]
+/// as it is.
+List<Object?>? _blocksOf(String? html, String? text) {
+  final hasText = text != null && text.trim().isNotEmpty;
+  if (html != null) {
+    final blocks = htmlToNoteBlocks(html);
+    if (blocks != null && blocks.isNotEmpty) {
+      if (!hasText) return blocks;
+      // Without any formatting the text itself is the better copy: it has the
+      // empty lines too.
+      if (blocks.any(_formatted) && noteBlocksTextLength(blocks) >= plainCopyTextLength(text)) return blocks;
+    }
+  }
+  return null;
+}
+
+bool _formatted(Map<String, Object?> block) {
+  if (block['type'] != ParagraphBlockKeys.type) return true;
+  final delta = (block['data']! as Map)['delta'] as List;
+  return delta.any((op) => (op as Map)['attributes'] != null);
 }
 
 /// Puts [blocks] (as the note stores them) at [editor]'s caret, in place of

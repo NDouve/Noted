@@ -12,6 +12,10 @@ import 'note_editor_state.dart';
 
 /// Copying from a note, and what the clipboard holds besides its plain text.
 abstract final class NoteClipboard {
+  /// The clipboard's HTML, or null. The app sets it, as it does
+  /// `FileClipboard.read`; without it only plain text is pasted.
+  static Future<String?> Function() readHtml = () async => null;
+
   /// The blocks of the last copy from a note that is not encrypted, as JSON,
   /// and the plain text that went to the clipboard with them.
   static ({String text, String blocks})? _copied;

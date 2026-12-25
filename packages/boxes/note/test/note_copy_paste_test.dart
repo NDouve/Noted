@@ -2,16 +2,26 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Copy and paste of formatted text: inside Noted.
+// Copy and paste of formatted text: inside Noted, and from other programs.
+
+import 'dart:convert';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:flutter/material.dart' show Image, SizedBox;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 
+import '../../../noted_core/test/support/clipboard_html.dart';
 import 'note_editor_support.dart';
 
 void main() {
+  tearDown(() {
+    NoteClipboard.readHtml = () async => null;
+    FileClipboard.read = () async => const [];
+  });
+
   /// The system clipboard: only its text.
   String? clipboard;
   void useClipboard(WidgetTester t, [String? text]) {
@@ -189,6 +199,202 @@ void main() {
       expect(shape(p.blocks.sublist(6)), ['paragraph: Plan', 'paragraph: a bold link']);
       await undo(p);
       expect(shape(p.blocks), before);
+    }, variant: onWindows);
+  });
+
+  group('from another program', () {
+    Future<NotePage> pasted(
+      WidgetTester t, {
+      String? html,
+      String? text,
+      List<Object?>? into,
+      List<int> path = const [0],
+      int offset = 0,
+    }) async {
+      useClipboard(t, text);
+      NoteClipboard.readHtml = () async => html;
+      await t.pumpWidget(const SizedBox()); // the last page, if there was one
+      final p = NotePage(t);
+      await p.pump(into ?? [block('paragraph', text: '')]);
+      await p.edit(path, offset);
+      await paste(p);
+      return p;
+    }
+
+    for (final (name, html, want) in [
+      (
+        'a browser',
+        browserHtml,
+        [
+          'heading2',
+          'paragraph',
+          'bulleted_list',
+          'bulleted_list',
+          'numbered_list',
+          'numbered_list',
+          'quote',
+          'paragraph',
+          'divider',
+          'table',
+          'paragraph',
+        ],
+      ),
+      (
+        'Word',
+        wordHtml,
+        [
+          'heading1',
+          'heading2',
+          'paragraph',
+          'bulleted_list',
+          'bulleted_list',
+          'numbered_list',
+          'numbered_list',
+          'table',
+          'paragraph',
+        ],
+      ),
+      ('Excel', excelHtml, ['table', 'paragraph']),
+      ('Google Docs', googleDocsHtml, ['heading1', 'paragraph', 'bulleted_list', 'todo_list', 'todo_list']),
+    ]) {
+      testWidgets('$name: a clipboard with only HTML pastes its blocks, one Undo takes them back', (t) async {
+        final p = await pasted(t, html: html);
+        expect([for (final n in p.blocks) '${n.type}${n.attributes['level'] ?? ''}'], want);
+        expect(t.takeException(), isNull);
+        // It is stored as it is shown.
+        final again = const NoteCodec().decode(jsonDecode(p.stored), 1);
+        expect(const NoteCodec().snapshotText(again), p.text);
+        await undo(p);
+        expect(shape(p.blocks), ['paragraph: ']);
+      }, variant: onWindows);
+    }
+
+    testWidgets('HTML with less text than the plain text is not used', (t) async {
+      final p = await pasted(t, html: '<h1>Title</h1>', text: 'Title\nand more');
+      expect(shape(p.blocks), ['paragraph: Title', 'paragraph: and more']);
+    }, variant: onWindows);
+
+    testWidgets('HTML that adds nothing leaves the plain text, with its empty lines', (t) async {
+      final p = await pasted(t, html: '<p>one</p><p>two</p>', text: 'one\n\ntwo');
+      expect(shape(p.blocks), ['paragraph: one', 'paragraph: ', 'paragraph: two']);
+    }, variant: onWindows);
+
+    testWidgets('a reader that fails leaves the plain text', (t) async {
+      useClipboard(t, 'plain');
+      NoteClipboard.readHtml = () async => throw PlatformException(code: '0');
+      final p = NotePage(t);
+      await p.pumpLines(['']);
+      await p.edit();
+      await paste(p);
+      expect(shape(p.blocks), ['paragraph: plain']);
+    }, variant: onWindows);
+
+    testWidgets('pasted inside a line it loses none of the line', (t) async {
+      const html = '<h2>Title</h2><p>mid <b>dle</b></p>';
+      final into = [block('paragraph', text: 'before after'), block('paragraph', text: 'end')];
+      var p = await pasted(t, html: html, into: into, offset: 7);
+      expect(shape(p.blocks), [
+        'paragraph: before ',
+        'heading2: Title',
+        'paragraph: mid dle{bold}after',
+        'paragraph: end',
+      ]);
+      expect(p.editor.selection, Selection.collapsed(at([2], 7)));
+
+      p = await pasted(t, html: '<p>x <b>y</b></p><hr>', into: into, offset: 7);
+      expect(shape(p.blocks), ['paragraph: before x y{bold}', 'divider: ', 'paragraph: after', 'paragraph: end']);
+      expect(p.editor.selection, Selection.collapsed(at([2], 0)));
+
+      p = await pasted(t, html: html, into: into);
+      expect(shape(p.blocks), ['heading2: Title', 'paragraph: mid dle{bold}before after', 'paragraph: end']);
+
+      p = await pasted(t, html: '<table><tr><td>a</td><td>b</td></tr></table>', into: into, offset: 12);
+      expect(shape(p.blocks), ['paragraph: before after', 'table [a, b]', 'paragraph: end']);
+      expect(p.editor.selection, Selection.collapsed(at([2], 0)));
+
+      // One formatted line goes into the line.
+      p = await pasted(t, html: '<h1>big <i>one</i></h1>', into: into, offset: 7);
+      expect(shape(p.blocks), ['paragraph: before big one{italic}after', 'paragraph: end']);
+    }, variant: onWindows);
+
+    testWidgets('pasted into a nested list item, a table goes after the list', (t) async {
+      final p = await pasted(
+        t,
+        html: '<p>x</p><table><tr><td>a</td><td>b</td></tr></table>',
+        into: [
+          block(
+            'bulleted_list',
+            text: 'one',
+            children: [
+              block('bulleted_list', text: 'inner'),
+              block('bulleted_list', text: 'more'),
+            ],
+          ),
+          block('paragraph', text: 'end'),
+        ],
+        path: [0, 0],
+        offset: 5,
+      );
+      expect(shape(p.blocks), [
+        'bulleted_list: one',
+        '  bulleted_list: innerx',
+        '  bulleted_list: more',
+        'table [a, b]',
+        'paragraph: end',
+      ]);
+    }, variant: onWindows);
+
+    testWidgets('pasted into a table cell, text becomes lines of the cell', (t) async {
+      final p = await pasted(
+        t,
+        html: '<ul><li>one</li><li><b>two</b></li></ul>',
+        into: [
+          tableBlock([
+            ['Tap', 'Sink'],
+          ]),
+          block('paragraph', text: 'end'),
+        ],
+        path: [0, 0, 0],
+        offset: 3,
+      );
+      expect(shape(p.blocks), ['table [Tapone\ntwo, Sink]', 'paragraph: end']);
+    }, variant: onWindows);
+
+    testWidgets('pasted over a selection, one Undo brings the selected text back', (t) async {
+      useClipboard(t, 'x\ny');
+      final p = NotePage(t);
+      await p.pumpLines(['one', 'two', 'three']);
+      await p.edit();
+      final selected = Selection(start: at([0], 1), end: at([2], 2));
+      for (final html in [null, '<h1>x</h1><p>y</p>']) {
+        NoteClipboard.readHtml = () async => html;
+        p.editor.selection = selected;
+        await paste(p);
+        expect(
+          shape(p.blocks),
+          html == null ? ['paragraph: ox', 'paragraph: yree'] : ['paragraph: o', 'heading1: x', 'paragraph: yree'],
+        );
+        await undo(p);
+        expect(shape(p.blocks), ['paragraph: one', 'paragraph: two', 'paragraph: three']);
+      }
+    }, variant: onWindows);
+
+    testWidgets('a picture of copied cells beside them is not pasted instead of them', (t) async {
+      FileClipboard.read = () async => [
+        IncomingFile('Pasted image.png', Uint8List.fromList([1, 2, 3])),
+      ];
+      final p = await pasted(t, html: excelHtml, text: 'Item\tPrice\t\r\nTiles\t120.50\ttotal\r\nGrout\t\t\r\n');
+      expect(p.blocks.first.type, 'table');
+    }, variant: onWindows);
+
+    testWidgets('nothing in the HTML is fetched', (t) async {
+      final p = await pasted(
+        t,
+        html: '<p><b>x</b></p><img src="https://evil.example/a.png" alt="plan"><p style="background:url(https://evil.example/b)">y</p>',
+      );
+      expect(shape(p.blocks), ['paragraph: x{bold}', 'paragraph: plan', 'paragraph: y']);
+      expect(p.stored, isNot(contains('evil')));
+      expect(find.byType(Image), findsNothing);
     }, variant: onWindows);
   });
 }

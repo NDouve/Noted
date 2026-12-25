@@ -46,6 +46,7 @@ export 'src/format/inbox_state.dart';
 export 'src/format/noted_link.dart';
 export 'src/format/note_blocks_build.dart';
 export 'src/format/note_html.dart';
+export 'src/format/note_html_import.dart';
 export 'src/format/note_markdown.dart';
 export 'src/format/note_markdown_import.dart';
 export 'src/format/note_snapshot.dart';
