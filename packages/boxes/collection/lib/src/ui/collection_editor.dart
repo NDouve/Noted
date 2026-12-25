@@ -29,6 +29,12 @@ const String collectionRecoveredNotice =
     'That value was changed or deleted. Your text is in a new record, '
     '"${CollectionCommands.recoveredName}".';
 
+/// Said when what a dialog or a menu was opened for is gone.
+const String collectionViewGoneNotice = 'This view was deleted, so nothing was changed.';
+const String collectionFieldGoneNotice = 'This field was deleted, so nothing was changed.';
+const String collectionRecordGoneNotice = 'This record was deleted, so nothing was changed.';
+const String collectionSomeRecordGoneNotice = 'A selected record was deleted, so nothing was changed.';
+
 /// What the strip below a box says.
 typedef CollectionNotice = ({String text, bool isProblem});
 

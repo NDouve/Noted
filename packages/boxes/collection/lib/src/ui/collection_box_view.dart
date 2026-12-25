@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart';
@@ -35,6 +36,10 @@ const Key collectionNoticeKey = ValueKey('collection-notice');
 /// Why records don't move in a sorted view.
 const String sortedMoveNotice = "Records can't be moved while the view is sorted.";
 
+/// What was shown and selected when a menu was opened, by ids: the active
+/// [field], and the [fields] and [records] of the selected cells.
+typedef _Target = ({String? view, String? field, List<String> fields, List<String> records});
+
 /// A Collection box: its editor, or its view when it isn't [editable].
 class CollectionBoxView extends StatefulWidget {
   const CollectionBoxView({super.key, required this.module, required this.box, required this.editable});
@@ -54,8 +59,12 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     boxId: widget.box.boxId,
     data: widget.box.data,
   );
+  PageCanvasState? _host;
   CanvasController? _canvas;
   ScaffoldMessengerState? _messenger;
+
+  // What the canvas's context menu was last opened on.
+  _Target? _contextTarget;
 
   final FocusNode _root = FocusNode(debugLabel: 'Collection', canRequestFocus: false, skipTraversal: true);
   final FocusNode _grid = FocusNode(debugLabel: 'Collection records');
@@ -108,9 +117,10 @@ class CollectionBoxViewState extends State<CollectionBoxView>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _messenger = ScaffoldMessenger.maybeOf(context);
-    final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
-    if (identical(canvas, _canvas)) return;
+    final host = context.findAncestorStateOfType<PageCanvasState>(), canvas = host?.controller;
+    if (identical(canvas, _canvas) && identical(host, _host)) return;
     _leaveCanvas();
+    _host = host?..contextMenuOpen.addListener(_contextMenuChanged);
     _canvas = _editor.canvas = canvas;
     _editor.knows(_raw);
     canvas?.addListener(_canvasChanged);
@@ -122,6 +132,11 @@ class CollectionBoxViewState extends State<CollectionBoxView>
   void _leaveCanvas() {
     _canvas?.removeListener(_canvasChanged);
     _canvas?.editorFocusHeld.removeListener(_focusHeld);
+    _host?.contextMenuOpen.removeListener(_contextMenuChanged);
+  }
+
+  void _contextMenuChanged() {
+    if (_host!.contextMenuOpen.value) _contextTarget = _target;
   }
 
   @override
@@ -823,12 +838,88 @@ class CollectionBoxViewState extends State<CollectionBoxView>
     };
   }
 
+  _Target get _target => (
+    view: _editor.view?.id,
+    field: _editor.activeField?.id,
+    fields: _editor.isCards ? const [] : _editor.selectedFields,
+    records: _editor.selectedRecords,
+  );
+
+  // Why [tool] can't act on [target] any more, or null. One that is there but
+  // isn't what is shown or selected now, such as a field another device hid,
+  // isn't acted on either.
+  String? _problemWith(_Target target, CollectionTool tool) {
+    final data = _editor.data, now = _target;
+    final (ofView, ofField, ofRecords, ofCells) = switch (tool) {
+      CollectionTool.filter ||
+      CollectionTool.sort ||
+      CollectionTool.group ||
+      CollectionTool.fields ||
+      CollectionTool.clearSort ||
+      CollectionTool.renameView ||
+      CollectionTool.moveViewLeft ||
+      CollectionTool.moveViewRight ||
+      CollectionTool.deleteView => (true, false, false, false),
+      CollectionTool.hideField ||
+      CollectionTool.moveFieldLeft ||
+      CollectionTool.moveFieldRight ||
+      CollectionTool.sortAscending ||
+      CollectionTool.sortDescending => (true, true, false, false),
+      CollectionTool.renameField || CollectionTool.deleteField || CollectionTool.fieldSettings => (
+        false,
+        true,
+        false,
+        false,
+      ),
+      CollectionTool.moveRecordUp || CollectionTool.moveRecordDown => (true, false, true, false),
+      CollectionTool.duplicateRecords ||
+      CollectionTool.deleteRecords ||
+      CollectionTool.openRecord => (false, false, true, false),
+      CollectionTool.openLink => (false, true, true, false),
+      CollectionTool.cut ||
+      CollectionTool.copyCells ||
+      CollectionTool.paste ||
+      CollectionTool.clearCells => (false, false, true, true),
+      // These act on the whole box.
+      CollectionTool.addRecord ||
+      CollectionTool.addField ||
+      CollectionTool.search ||
+      CollectionTool.addView ||
+      CollectionTool.addCardsView ||
+      CollectionTool.addFormView => (false, false, false, false),
+    };
+    if (ofView && target.view != null && data.view(target.view!) == null) return collectionViewGoneNotice;
+    if ([if (ofField) ?target.field, if (ofCells) ...target.fields].any((id) => data.field(id) == null)) {
+      return collectionFieldGoneNotice;
+    }
+    if (ofRecords && target.records.any((id) => data.record(id) == null)) {
+      return target.records.length == 1 ? collectionRecordGoneNotice : collectionSomeRecordGoneNotice;
+    }
+    final isSame =
+        (!ofView || target.view == now.view) &&
+        (!ofField || target.field == now.field) &&
+        (!ofCells || listEquals(target.fields, now.fields)) &&
+        (!ofRecords || listEquals(target.records, now.records));
+    return isSame ? null : collectionRefusalMessage(CollectionRefusalReason.gone, widget.module.limits);
+  }
+
+  // Whether [tool] can act on [target]; says why not.
+  bool _isThere(_Target target, CollectionTool tool) {
+    final problem = _problemWith(target, tool);
+    if (problem != null) _editor.say(problem);
+    return problem == null;
+  }
+
   @override
-  void run(CollectionTool tool) {
+  void run(CollectionTool tool) => _run(tool, _host?.invocation == null ? null : _contextTarget);
+
+  // [target] is what [tool] was offered for, when that was before now.
+  void _run(CollectionTool tool, [_Target? target]) {
+    if (target != null && !_isThere(target, tool)) return;
     // It was meant for what was active before the draft was written.
     if (!canRun(tool) || !_editor.commitDraft()) return;
     // The write of the draft may have changed what there is.
-    if (!canRun(tool)) return;
+    if (!canRun(tool) || (target != null && !_isThere(target, tool))) return;
     final view = _editor.view!.id, field = _editor.activeField, s = _editor.selection;
     final records = _editor.selectedRecords;
     // A card is copied with all the fields its view shows.
@@ -1033,10 +1124,11 @@ class CollectionBoxViewState extends State<CollectionBoxView>
   // Runs [tool] from a button in the box, which may not be worked in yet.
   void _runHere(CollectionTool tool) {
     if (_active) return run(tool);
+    final target = _target;
     _grid.requestFocus();
     _afterFrame(() {
       _syncActive();
-      run(tool);
+      _run(tool, target);
     });
   }
 
@@ -1164,6 +1256,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
 
   @override
   void fieldMenu(Rect at) {
+    final target = _target;
     // The box may not be worked in yet.
     _grid.requestFocus();
     _afterFrame(() {
@@ -1187,19 +1280,26 @@ class CollectionBoxViewState extends State<CollectionBoxView>
             const NotedMenuDivider(),
             _item(CollectionTool.deleteField, isDestructive: true),
           ],
-          (id) => id.startsWith(_show) ? _showField(id.substring(_show.length)) : run(CollectionTool.values.byName(id)),
+          (id) => id.startsWith(_show)
+              ? _showField(target.view!, id.substring(_show.length))
+              : _run(CollectionTool.values.byName(id), target),
         ),
       );
     });
   }
 
-  void _showField(String field) {
-    final view = _editor.view?.id;
-    if (view != null) _editor.write((commands) => commands.setHidden(view, field, hidden: false));
+  void _showField(String view, String field) {
+    if (_editor.data.view(view) == null) return _editor.say(collectionViewGoneNotice);
+    if (_editor.data.field(field) == null) return _editor.say(collectionFieldGoneNotice);
+    _editor.write((commands) => commands.setHidden(view, field, hidden: false));
   }
+
+  void _showView(String view) =>
+      _editor.data.view(view) == null ? _editor.say(collectionViewGoneNotice) : _editor.showView(view);
 
   void _headerMenu(Rect at, List<PopupMenuEntry<String>> Function() items) {
     if (!_editor.commitDraft()) return;
+    final target = _target;
     _grid.requestFocus();
     _afterFrame(() {
       _syncActive();
@@ -1207,11 +1307,16 @@ class CollectionBoxViewState extends State<CollectionBoxView>
         _menu(
           at,
           items,
-          (id) => id == _field
-              ? fieldMenu(at)
-              : id.startsWith(_show)
-              ? _editor.showView(id.substring(_show.length))
-              : run(CollectionTool.values.byName(id)),
+          (id) {
+            if (id == _field) {
+              // What its menu has is for this field too.
+              if (_isThere(target, CollectionTool.fieldSettings)) fieldMenu(at);
+            } else if (id.startsWith(_show)) {
+              _showView(id.substring(_show.length));
+            } else {
+              _run(CollectionTool.values.byName(id), target);
+            }
+          },
         ),
       );
     });
@@ -1490,7 +1595,7 @@ class CollectionBoxViewState extends State<CollectionBoxView>
           Text('This view hides all fields.', style: NotedTypography.of(context).small),
           if (isEditing)
             for (final field in _editor.hiddenFields)
-              OutlinedButton(onPressed: () => _showField(field.id), child: Text('Show "${field.name}"')),
+              OutlinedButton(onPressed: () => _showField(_editor.view!.id, field.id), child: Text('Show "${field.name}"')),
         ],
       ),
     );

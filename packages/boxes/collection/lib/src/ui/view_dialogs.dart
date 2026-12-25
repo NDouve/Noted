@@ -17,7 +17,7 @@ import 'field_dialogs.dart';
 // Each of these dialogs stays open while the page changes. It writes to the
 // view it was opened for, by its id, or not at all, and says so.
 
-const String _viewGone = 'This view was deleted, so nothing was changed.';
+const String _viewGone = collectionViewGoneNotice;
 
 String _fieldDeleted(String? name) => name == null ? 'A field was deleted.' : 'The field "$name" was deleted.';
 

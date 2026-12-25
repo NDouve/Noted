@@ -12,7 +12,7 @@ import 'collection_dialogs.dart';
 import 'collection_editor.dart';
 import 'dialog_parts.dart';
 
-const String _fieldGone = 'This field was deleted, so nothing was changed.';
+const String _fieldGone = collectionFieldGoneNotice;
 
 /// Edits the field [field]: its name, type, unit and choices. The name and the
 /// unit are written together when the dialog is left, in any way, the others at
