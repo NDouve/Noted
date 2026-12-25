@@ -1,0 +1,208 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/home.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted/src/settings_panel.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
+import 'support/settle_saves.dart';
+
+// What is on screen while a binder's folder takes its title (0280): the cover, the
+// sidebar and Binder settings stay the binder's.
+void main() {
+  late Directory root;
+  late Notebook nb;
+  late AppSettings settings;
+  final sep = Platform.pathSeparator;
+
+  Future<void> start(WidgetTester t) async {
+    t.view.physicalSize = const Size(1200, 1600);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.runAsync(() async {
+      root = await Directory.systemTemp.createTemp('noted_folder_rename_ui');
+      settings = AppSettings(File('${root.path}/app/settings.json'));
+      nb = Notebook(
+        PageStore(Directory('${root.path}/pages')),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: File('${root.path}/app/binders.json'),
+        settings: settings,
+        folderCheckInterval: Duration.zero,
+      );
+      await nb.load();
+    });
+  }
+
+  // Lets what the frame started run, on both clocks, until [done].
+  Future<void> pumpUntil(WidgetTester t, bool Function() done, String what) async {
+    for (var i = 0; i < 200; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+      if (done()) return;
+      await t.runAsync(() => realIoPause(10));
+    }
+    fail('timed out waiting for $what');
+  }
+
+  Future<void> end(WidgetTester t) async {
+    await t.pumpWidget(const SizedBox());
+    await settleSaves(t, nb);
+    await t.runAsync(() async {
+      nb.binderHook = null;
+      nb.dispose();
+      settings.dispose();
+      await deleteTestFolder(root);
+    });
+    debugDefaultTargetPlatformOverride = null;
+  }
+
+  String at(String name) => '${nb.defaultBinderFolderPath}$sep$name';
+  TextField field(WidgetTester t, String key) => t.widget<TextField>(find.byKey(ValueKey(key)));
+
+  testWidgets('the cover keeps its fields and the caret, and what is typed during the rename lands in the binder', (t) async {
+    await start(t);
+    late String path;
+    final gate = Completer<void>(), moved = Completer<void>();
+    await t.runAsync(() async {
+      path = (await nb.createBinder()).path;
+      nb.showCover(path);
+      nb.binderHook = (point, p) async {
+        if (point != 'rename-moved' || moved.isCompleted) return;
+        moved.complete();
+        await gate.future;
+      };
+    });
+    await t.pumpWidget(MaterialApp(home: Home(notebook: nb)));
+    await t.pump();
+    final description = find.byKey(const ValueKey('cover-description'));
+    await t.enterText(find.byKey(const ValueKey('cover-title')), 'Work');
+    await t.showKeyboard(description); // leaves the title: it is sent
+    await pumpUntil(t, () => moved.isCompleted, 'the move');
+    final before = t.state(find.byType(EditableText).at(1));
+    await t.enterText(description, 'typed during the rename');
+    await t.pump();
+    gate.complete();
+    await pumpUntil(t, () => !nb.renamingForTest, 'the rename');
+    await t.pump();
+    expect(nb.coverPath, at('Work'));
+    expect(t.state(find.byType(EditableText).at(1)), same(before), reason: 'the same field, not a new cover');
+    expect(field(t, 'cover-description').controller!.text, 'typed during the rename');
+    expect(FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<TextField>()?.controller?.text, 'typed during the rename');
+    expect(find.text(at('Work')), findsOneWidget, reason: 'the folder line');
+    // Leaving the field sends it, to the folder the binder is in now.
+    await t.showKeyboard(find.byKey(const ValueKey('cover-owner')));
+    await pumpUntil(t, () => nb.binders.single.binder?.description == 'typed during the rename', 'the description');
+    await settleSaves(t, nb);
+    expect(Binder.parse(File('${at('Work')}$sep$binderFileName').readAsStringSync()).description, 'typed during the rename');
+    expect(Directory(path).existsSync(), isFalse);
+    await end(t);
+  });
+
+  testWidgets('text typed while the cover closes during the rename lands too', (t) async {
+    await start(t);
+    late String path;
+    final gate = Completer<void>(), moved = Completer<void>();
+    await t.runAsync(() async {
+      path = (await nb.createBinder()).path;
+      nb.showCover(path);
+      nb.binderHook = (point, p) async {
+        if (point != 'rename-moved' || moved.isCompleted) return;
+        moved.complete();
+        await gate.future;
+      };
+    });
+    await t.pumpWidget(MaterialApp(home: Home(notebook: nb)));
+    await t.pump();
+    await t.enterText(find.byKey(const ValueKey('cover-title')), 'Work');
+    await t.showKeyboard(find.byKey(const ValueKey('cover-description')));
+    await pumpUntil(t, () => moved.isCompleted, 'the move');
+    await t.enterText(find.byKey(const ValueKey('cover-description')), 'last words');
+    await t.pumpWidget(const SizedBox()); // the cover closes, still with the old path
+    await t.pump();
+    gate.complete();
+    await pumpUntil(t, () => !nb.renamingForTest && nb.binders.single.binder?.description == 'last words', 'the description');
+    await settleSaves(t, nb);
+    expect(Binder.parse(File('${at('Work')}$sep$binderFileName').readAsStringSync()).description, 'last words');
+    await end(t);
+  });
+
+  testWidgets('a collapsed binder stays collapsed when its folder is renamed', (t) async {
+    await start(t);
+    late String path, page;
+    await t.runAsync(() async {
+      path = (await nb.createBinder()).path;
+      page = await nb.createPage(binderPath: path);
+      await nb.rename(page, 'Inside');
+      await nb.open(nb.tree.roots.first.id);
+    });
+    await t.pumpWidget(MaterialApp(home: Home(notebook: nb)));
+    await t.pump();
+    expect(find.text('Inside'), findsWidgets);
+    await t.tap(find.descendant(of: find.byKey(ValueKey('binder-header-$path')), matching: find.byTooltip('Collapse')));
+    await t.pumpAndSettle();
+    final collapsed = find.text('Inside').evaluate().isEmpty;
+    await t.runAsync(() => nb.updateBinder(path, title: 'Work'));
+    await pumpUntil(t, () => nb.binders.single.path == at('Work') && !nb.renamingForTest, 'the rename');
+    await t.pumpAndSettle();
+    expect(collapsed, isTrue);
+    expect(find.text('Inside'), findsNothing);
+    await end(t);
+  });
+
+  testWidgets('Binder settings: the folder, why its name stays, and the command; the panel follows the binder', (t) async {
+    await start(t);
+    late String path;
+    await t.runAsync(() async {
+      path = (await nb.addBinder((Directory('${root.path}${sep}Shelf${sep}Mine')..createSync(recursive: true)).path)).path;
+      await nb.updateBinder(path, title: 'Mine');
+      await nb.flush();
+    });
+    final to = '${root.path}${sep}Shelf${sep}Work';
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: SettingsPanel.binder(notebook: nb, binderPath: path))));
+    await t.pump();
+    final command = find.byKey(const ValueKey('settings-rename-folder'));
+    Text reason() => t.widget<Text>(find.byKey(const ValueKey('settings-rename-folder-reason')));
+    expect(t.widget<SelectableText>(find.byKey(const ValueKey('settings-binder-folder'))).data, path);
+    expect(t.widget<ButtonStyleButton>(command).onPressed, isNull);
+    expect(reason().data, "The folder has the binder's title.");
+    await t.runAsync(() => nb.updateBinder(path, title: 'Work'));
+    await t.pump();
+    expect(find.byKey(const ValueKey('settings-rename-folder-reason')), findsNothing);
+    // Something came up between the last look and the tap: the reason is said.
+    final gate = Completer<void>();
+    late Future<void> work;
+    await t.runAsync(() async {
+      work = nb.holdingFolderNames(() => gate.future);
+    });
+    await t.tap(command);
+    await pumpUntil(t, () => find.byKey(const ValueKey('settings-error')).evaluate().isNotEmpty, 'the reason');
+    expect(find.text('The folder is in use. Try again.'), findsWidgets);
+    expect(nb.binders.single.path, path);
+    await t.runAsync(() async {
+      gate.complete();
+      await work;
+    });
+    await t.pump();
+    await t.tap(command);
+    await pumpUntil(t, () => nb.binders.single.path == to && nb.binders.single.available && !nb.renamingForTest, 'the rename');
+    await t.pump();
+    await t.pump();
+    expect(find.byKey(const ValueKey('settings-error')), findsNothing);
+    expect(t.widget<SelectableText>(find.byKey(const ValueKey('settings-binder-folder'))).data, to);
+    expect(find.text('This is no longer available.'), findsNothing);
+    expect(reason().data, "The folder has the binder's title.");
+    await end(t);
+  });
+}
