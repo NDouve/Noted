@@ -728,6 +728,22 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// committed to it).
   void _markBuilt() => _built = _liveRecord();
 
+  /// The box's data on the canvas now, or null when the box is gone or this
+  /// build doesn't read it.
+  EncryptedBoxData? _liveData() {
+    final node = _canvas?.page.node(widget.box.boxId);
+    return EncryptedModule._keptData(node is BoxRecord ? node : null);
+  }
+
+  /// Whether the live record holds the key id and body of [data], what the
+  /// editor holds. A commit can end elsewhere: merged with a version the editor
+  /// doesn't show yet, or refused. Without a canvas there is nothing to ask.
+  bool _liveHolds(EncryptedBoxData data) {
+    if (_canvas == null) return true;
+    final live = _liveData();
+    return live != null && live.kid == data.kid && live.body == data.body;
+  }
+
   /// A new editor generation begins: its copies carry a fresh origin.
   void _beginGeneration() {
     _origin = Object();
@@ -1001,8 +1017,9 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _lastJson = json;
     _current = _current.withBody(body);
     widget.box.commit(_current);
-    // The record now holds what the editor committed (a new `rev`).
-    _markBuilt();
+    // The record now holds what the editor committed (a new `rev`), unless the
+    // commit ended beside a version the editor doesn't show.
+    if (_liveHolds(_current)) _markBuilt();
   }
 
   /// Whether this build may derive or open this box: not on a build that
@@ -1108,7 +1125,9 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final wrap = wrapDataKey(kek, key.bytes, scope: ref.scope, kid: kid, kdf: ref.kdf);
     setState(() => _current = _current.withWrap(scope: ref.scope, kdf: ref.kdf, wrap: wrap));
     widget.box.commit(_current);
-    _markBuilt();
+    // Merged into a synced body: the editor shows the older one until the next
+    // frame, and a Cut is refused until then.
+    if (_liveHolds(_current)) _markBuilt();
     _m.references.replace(_current, pageId: _pageId);
   }
 

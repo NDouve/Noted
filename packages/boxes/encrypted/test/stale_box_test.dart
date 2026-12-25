@@ -198,6 +198,27 @@ void main() {
       expect(await textOf(again, _here), contains('mineTYPED'));
       expect(await textOf(recorded(again), _here), contains('theirs'));
     });
+
+    // The editor still shows the older document, so a Cut is refused (R1 of
+    // the Cut rules), as it is without the rewrap.
+    testWidgets('then a Cut before the frame is refused: the document on screen is the older one', (t) async {
+      final rewrap = await ready(t);
+      final editor = await edit(t);
+      editor.selection = Selection(start: Position(path: [0]), end: Position(path: [0], offset: 4));
+      await t.pump();
+      sync(c, encryptedRecord('e', moved.withBody(sealBodyFor(dataKey, moved, 'theirs')), y: 400, rev: 'r-2'));
+      rewrap();
+      final cut = t
+          .widget<AppFlowyEditor>(
+            find.descendant(of: find.byType(NoteEditorView).last, matching: find.byType(AppFlowyEditor)),
+          )
+          .commandShortcutEvents
+          .firstWhere((e) => e.key == cutCommand.key);
+      cut.handler(editor);
+      await t.idle();
+      expect(access.copies, isEmpty, reason: 'refused before it copies');
+      expect(live(c).conflicts, isEmpty);
+    });
   });
 
   group('typing over a synced version (discovery-3 R-10)', () {
@@ -237,6 +258,45 @@ void main() {
       final again = reread().node('e')! as BoxRecord;
       expect(await textOf(again, _work), contains('mineTYPED'));
       expect(again.conflicts, isEmpty);
+    });
+
+    // A record this build can't read can't be merged: the synced version stays
+    // in the box and the typed one goes beside it.
+    testWidgets('typed beside a synced version: both kept, and a Cut before the frame is refused', (t) async {
+      final (data, dataKey) = await sealedData(passphrase: _here, inner: noteInner('mine'));
+      BoxRecord unreadable(BoxRecord box) {
+        final json = (box.toRaw().decode()! as Map).cast<String, Object?>();
+        (json['noted']! as Map)['conflicts'] = [
+          {'newer': 'entry'},
+        ];
+        return readNode(RawJson.encode(json), fallbackId: 'e') as BoxRecord;
+      }
+
+      final c = await pump(t, pageOf([unreadable(encryptedRecord('e', data))]));
+      if (k('issues-silence').evaluate().isNotEmpty) {
+        await t.tap(k('issues-silence'));
+        await t.pumpAndSettle();
+      }
+      await unlock(t, _here);
+      final editor = await edit(t);
+      final theirs = unreadable(
+        encryptedRecord('e', data.withBody(sealBodyFor(dataKey, data, 'theirs')), rev: 'r-2'),
+      );
+      sync(c, theirs);
+      await editor.insertTextAtCurrentSelection('TYPED');
+      editor.selection = Selection(start: Position(path: [0]), end: Position(path: [0], offset: 4));
+      t
+          .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+          .commandShortcutEvents
+          .firstWhere((e) => e.key == cutCommand.key)
+          .handler(editor);
+      await t.idle();
+      expect(access.copies, isEmpty, reason: 'refused before it copies');
+      expect(live(c).data!.text, theirs.data!.text);
+      final copy = c.page.nodes.firstWhere((n) => n.id != 'e') as BoxRecord;
+      expect(await textOf(copy, _here), contains('mineTYPED'));
+      await frames(t);
+      expect(live(c).data!.text, theirs.data!.text);
     });
   });
 
