@@ -4513,6 +4513,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await _closeCurrent();
     if (!fallback) _leftPage = was;
     final turn = fallback ? _openTurn : ++_openTurn;
+    if (syncHook case final hook?) await hook('open-closed', id);
     // One that began while the other page was saved. A page opened meanwhile stays.
     if (_renameEnd(page: id) case final end?) {
       await end;
@@ -6929,6 +6930,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
 
+    // A newer open, a dispose or an exit ends the whole fallback.
+    bool over() => turn != _openTurn || _disposed || _exiting || _current != null || _openingId != null;
+    // Leaving it may have let its binder's folder be renamed: it is opened where
+    // the folder is then.
+    if (_renameEnd(page: was) case final end? when was != id) {
+      await end;
+      if (over()) return;
+    }
     if (_loc[was] case final l? when was != id && !_deleteHolds(was!) && usable(l)) {
       try {
         return await _openFresh(was);
@@ -6941,9 +6950,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final first = _loc[id] ?? _standalone;
     final places = <String>[first, _standalone, ..._folders.keys, ..._binders.keys];
     // Each candidate once, in order: one that fails to open (its file gone too)
-    // hands over to the next. A newer open, a dispose or an exit ends the chain.
+    // hands over to the next.
     final tried = <String>{id, ?was};
-    bool over() => turn != _openTurn || _disposed || _exiting || _current != null || _openingId != null;
     for (final l in places) {
       if (!usable(l)) continue;
       for (final r in _treeOf(l).roots) {
