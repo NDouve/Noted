@@ -128,6 +128,22 @@ void main() {
     });
   }
 
+  testWidgets('in a drawing of another shape the kept view is another one until it is followed', (t) async {
+    final w = await _selected(t);
+    await _keep(w);
+    final view = w.saved.view!;
+    w.c.requestBounds(w.id, const Bounds(40, 40, 300, 640));
+    await w.settle();
+    expect(w.control.viewport.isKept(w.saved), isFalse, reason: 'the ends are out of this drawing');
+    w.control.viewport.forget();
+    await w.settle();
+    expect(w.control.viewport.isKept(w.saved), isTrue);
+    // Kept again here, it is the view it was.
+    w.control.keepView();
+    await w.settle();
+    expect(w.saved.view, view);
+  });
+
   testWidgets('kept from Focus view', (t) async {
     final w = await _selected(t);
     await w.enter();
