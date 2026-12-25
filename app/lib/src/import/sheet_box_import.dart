@@ -9,31 +9,20 @@ import 'package:noted_box_sheet/sheet_model.dart';
 import 'package:noted_canvas/noted_canvas.dart' show IncomingFile;
 
 import 'convert.dart' show ImportRunner, runInIsolate;
+import 'converted_box.dart';
 import 'csv.dart';
 import 'csv_delimiter.dart';
 import 'import_format.dart';
 import 'import_limits.dart';
 import 'xlsx_to_sheet.dart';
 
-/// What [convertToSheetBox] made: the in-memory sheet file for the Sheet
-/// module, or why not. Plain data, so it crosses isolates.
-final class ConvertedSheetBox {
-  const ConvertedSheetBox({this.file, this.error, this.report = const []});
-
-  final IncomingFile? file;
-
-  /// Follows the file's name.
-  final String? error;
-
-  /// What didn't come over, a line for each kind.
-  final List<String> report;
-}
+export 'converted_box.dart';
 
 /// Converts the `.csv`, `.tsv` or `.xlsx` [bytes] of a file called [name] to a
 /// sheet box's `<stem>.noted-sheet.json` in an isolate. Nothing is written. A
 /// file over a cap of the box is refused, never cut. [delimiter] is the one
 /// the user chose for a CSV; without it the likeliest is taken.
-Future<ConvertedSheetBox> convertToSheetBox(
+Future<ConvertedBox> convertToSheetBox(
   ImportFormat format,
   String name,
   Uint8List bytes,
@@ -43,7 +32,7 @@ Future<ConvertedSheetBox> convertToSheetBox(
 }) => run(() => convertToSheetBoxNow(format, name, bytes, limits, delimiter: delimiter));
 
 /// [convertToSheetBox] in the calling isolate.
-ConvertedSheetBox convertToSheetBoxNow(
+ConvertedBox convertToSheetBoxNow(
   ImportFormat format,
   String name,
   Uint8List bytes,
@@ -60,20 +49,20 @@ ConvertedSheetBox convertToSheetBoxNow(
     switch (build) {
       case SheetBuildRefused(:final message):
         // The notice puts its own full stop.
-        return ConvertedSheetBox(error: message.replaceFirst(RegExp(r'\.$'), ''));
+        return ConvertedBox(error: message.replaceFirst(RegExp(r'\.$'), ''));
       case SheetBuilt(:final data, :final report):
         if (data.filled == 0) throw const ImportException('has nothing to import');
         final dot = name.lastIndexOf('.');
         final stem = dot > 0 ? name.substring(0, dot) : name;
-        return ConvertedSheetBox(
+        return ConvertedBox(
           file: IncomingFile('$stem$sheetFileSuffix', encodeSheetFile(data)),
           report: [for (final entry in report.entries) entry.text],
         );
     }
   } on ImportException catch (e) {
-    return ConvertedSheetBox(error: e.reason);
+    return ConvertedBox(error: e.reason);
   } on Object {
-    return const ConvertedSheetBox(error: 'can’t be read');
+    return const ConvertedBox(error: 'can’t be read');
   }
 }
 

@@ -16,7 +16,7 @@ import 'package:noted_box_sheet/sheet_model.dart';
 Uint8List sheetFixture(String name) => File('test/fixtures/sheet/$name').readAsBytesSync();
 
 /// The import of [bytes] as a sheet box.
-ConvertedSheetBox importSheet(
+ConvertedBox importSheet(
   String name,
   List<int> bytes, {
   CsvDelimiter? delimiter,
@@ -32,7 +32,7 @@ ConvertedSheetBox importSheet(
 );
 
 /// The box in [made]'s file, read as the module reads it.
-SheetData sheetDataOf(ConvertedSheetBox made) {
+SheetData sheetDataOf(ConvertedBox made) {
   expect(made.error, isNull);
   return switch (decodeSheetFile(made.file!.bytes)) {
     SheetFileOk(:final data) => data,
