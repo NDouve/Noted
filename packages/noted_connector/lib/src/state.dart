@@ -57,7 +57,8 @@ final class ConnectionRecord {
   final String scope;
   final int created;
 
-  /// The number of the last change to what the connection may do.
+  /// The number of the last change to what the connection may do, the end of its
+  /// tokens too.
   final int revision;
 
   /// What it may do in each binder, by binder id.
@@ -318,7 +319,10 @@ final class ConnectorState {
           ),
         );
       case 'end_tokens':
-        return put(connection()._with(codeUsed: true, tokens: (refresh: null, previous: null, spent: const [], access: const {})));
+        // A new revision: a filing that is under way isn't written.
+        return put(
+          connection()._with(revision: seq, codeUsed: true, tokens: (refresh: null, previous: null, spent: const [], access: const {})),
+        );
       default:
         throw const FormatException('An unknown change.');
     }

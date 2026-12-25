@@ -43,9 +43,9 @@ final class TestStorage implements ConnectorStorage {
 
   @override
   InboxStore inbox(bool Function(InboxRequest request) stillGranted) {
-    memory.beforeWrite = () {
+    memory.beforeWrite = (request) {
       beforeCommit?.call();
-      if (!stillGranted(memory.requests.last)) throw StateError('no longer granted');
+      if (!stillGranted(request)) throw StateError('no longer granted');
     };
     return memory;
   }

@@ -7,6 +7,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/command_line.dart';
+import 'package:noted_mcp/noted_mcp.dart';
 
 import 'support/bench.dart';
 import 'support/faulty_files.dart';
@@ -74,6 +75,44 @@ void main() {
       expect((await c.renew(token: stolen)).status, 400);
     };
     expect(await c.call('read_page', {'page_id': lisbon}), ('401', null));
+  });
+
+  for (final (name, end) in [
+    ('a refresh token used again', (Client c, String code, String spent) => c.renew(token: spent)),
+    ('a code used again', (Client c, String code, String spent) => c.exchange(code)),
+  ]) {
+    test('$name ends the tokens while a filing is under way: it isn\'t written', () async {
+      final c = Client(bench);
+      final code = (await c.consent(owner.browser)).queryParameters['code']!;
+      await c.exchange(code);
+      final spent = c.refresh!;
+      await c.renew();
+      await c.renew();
+      bench.storage.onRead = () async {
+        bench.storage.onRead = null;
+        expect((await end(c, code, spent)).status, 400);
+      };
+      expect(await c.call('file_to_inbox', {'text': 'x', 'entry_id': 'e'}), ('401', null));
+      expect(bench.inbox.writes, 0);
+    });
+  }
+
+  test('each filing\'s write is checked by its own grant, not by the last one queued', () async {
+    // Both are queued before the first is written.
+    InboxRequest from(String connection) => InboxRequest(
+      connectionId: connection,
+      binderId: 'b1',
+      folderId: 'b1/Trips',
+      revision: '1',
+      entryId: 'e',
+      label: connection,
+      text: connection,
+    );
+    final inbox = bench.storage.inbox((r) => r.connectionId == 'granted');
+    final (revoked, granted) = (inbox.append(from('revoked')), inbox.append(from('granted')));
+    await expectLater(revoked, throwsStateError);
+    expect(await granted, InboxOutcome.filed);
+    expect(bench.inbox.writes, 1);
   });
 
   test('no key, phrase, token, code or page text in a log, a page, an error or on an output', () async {
