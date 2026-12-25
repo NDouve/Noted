@@ -5095,19 +5095,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The names in [expected] whose file in the assets folder [folder] does not
   // hold its identity right now: checked without an await (a conversion
-  // commits in the same synchronous block). Every file is hashed afresh,
-  // whether or not it has a stamp; a stamp taken before the hash that differs
-  // afterwards (the file changed while it was read) fails it too, and a file
-  // with no stamp before and after (a platform or file system that gives none)
-  // is hashed once more at the sweep: a null stamp proves nothing (discovery
+  // commits, and an older version is unlinked, in the same synchronous block).
+  // Every file is read whole twice, the second time in a sweep after all were
+  // read once: an equal stamp says nothing of the content (run diff 2026-12-21
   // R-2). A folder that is not a downloaded plain folder, at the start or after
-  // the sweep, fails every name. An identity over [embedLimitBytes] fails (no
-  // embedded copy is that large). Bound: the names are distinct, each file is
-  // read at most twice, and each read stops at its expected length plus one
-  // byte ([_attachmentHeldSync]; a file replaced by a larger one after its
-  // length was checked fails without being read whole), so at most
-  // 2 x N x (5 MiB + 1) per call for N names. The race with another process
-  // after the last read stays open: no storage transaction closes it.
+  // the sweep, fails every name. An identity over [embedLimitBytes] fails.
+  // Bound: the names are distinct and each read stops at its expected length
+  // plus one byte ([_attachmentHeldSync]), so at most 2 x N x (5 MiB + 1) per
+  // call for N names. The race with another process after the last read stays
+  // open: no storage transaction closes it.
   static Set<String> _failedAttachmentDestinations(String folder, Map<String, ContentIdentity> expected) {
     bool folderHeld() {
       try {
@@ -5120,29 +5116,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
     if (!folderHeld()) return expected.keys.toSet();
     final failed = <String>{};
-    final stamps = <String, FileStamp?>{};
+    bool held(MapEntry<String, ContentIdentity> e) => _attachmentHeldSync('$folder${Platform.pathSeparator}${e.key}', e.value);
     for (final e in expected.entries) {
-      final name = e.key;
-      if (!isAttachmentFileName(name) || e.value.length > embedLimitBytes) {
-        failed.add(name);
-        continue;
-      }
-      final path = '$folder${Platform.pathSeparator}$name';
-      stamps[name] = fileStamp(path);
-      if (!_attachmentHeldSync(path, e.value)) failed.add(name);
+      if (!isAttachmentFileName(e.key) || e.value.length > embedLimitBytes || !held(e)) failed.add(e.key);
     }
     attachmentBeforeSweepForTest?.call();
-    // The final sweep: a file replaced while the others were read fails, and
-    // one without a stamp is read again.
-    for (final e in stamps.entries) {
-      if (failed.contains(e.key)) continue;
-      final path = '$folder${Platform.pathSeparator}${e.key}';
-      final now = fileStamp(path);
-      if (now != e.value) {
-        failed.add(e.key);
-      } else if (now == null && !_attachmentHeldSync(path, expected[e.key]!)) {
-        failed.add(e.key);
-      }
+    // The final sweep: a file changed while the others were read fails.
+    for (final e in expected.entries) {
+      if (!failed.contains(e.key) && !held(e)) failed.add(e.key);
     }
     if (!folderHeld()) return expected.keys.toSet();
     return failed;
@@ -5151,13 +5132,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Whether the file at [path] holds [identity] right now, as copyHeldSync
   // checks it (no placeholder, a plain file, the length), but read at most to
   // the expected length plus one byte: a larger file fails without being read
-  // whole on this isolate (verification R-6). Only for identities within
-  // [embedLimitBytes], whose bytes fit in memory. Never throws.
+  // whole on this isolate (verification R-6). After the read the path must still
+  // name such a file, with the same stamp where there are stamps: an open
+  // handle reads a file that was unlinked meanwhile (POSIX, run diff 2026-12-21
+  // R-1). Only for identities within [embedLimitBytes], whose bytes fit in
+  // memory. Never throws.
   static bool _attachmentHeldSync(String path, ContentIdentity identity) {
     try {
-      if (_isPlaceholder(path)) return false;
-      if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return false;
-      if (File(path).lengthSync() != identity.length) return false;
+      bool there() =>
+          !_isPlaceholder(path) &&
+          FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.file &&
+          File(path).lengthSync() == identity.length;
+      final stamp = fileStamp(path);
+      if (!there()) return false;
       final file = switch (openStoredFileSync(path)) {
         StoredOpened(:final value) => value,
         StoredRefused() => null,
@@ -5176,7 +5163,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         file.closeSync();
       }
       if (got != identity.length) return false;
-      return ContentIdentity.ofBytes(Uint8List.sublistView(read, 0, got)) == identity;
+      if (ContentIdentity.ofBytes(Uint8List.sublistView(read, 0, got)) != identity) return false;
+      return there() && fileStamp(path) == stamp;
     } on Object {
       return false;
     }
