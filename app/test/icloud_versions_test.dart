@@ -17,6 +17,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 
 import 'support/fake_cloud_folder_channel.dart';
+import 'support/icloud_landings.dart';
 import 'support/icloud_world.dart';
 import 'support/scripted_coordinator.dart';
 
@@ -29,7 +30,10 @@ void main() {
     await w.init();
     channel = w.channel;
   });
-  tearDown(() => w.dispose());
+  tearDown(() async {
+    await endLandings(w);
+    await w.dispose();
+  });
 
   List<int> b(String s) => utf8.encode(s);
   String slashes(String s) => s.replaceAll(r'\', '/');
@@ -37,6 +41,29 @@ void main() {
   String h16(String s) => contentHash(b(s)).substring(0, 16);
   List<String> temps() => [for (final n in w.names()) if (n.contains('.noted-version-')) n];
   String text(String relative) => File(w.path(relative)).readAsStringSync();
+
+  // The flake it is for: a teardown deleted the folder a landing still wrote to.
+  test('the end of a test waits for the landing under way', () async {
+    final f = await w.picked();
+    final file = w.write('p1.canvas', 'current');
+    channel.addVersion(file.path, b('theirs'));
+    final copied = Completer<void>();
+    final go = Completer<void>();
+    f.landingStep = (step, path) async {
+      if (step != 'copied') return;
+      copied.complete();
+      await go.future;
+    };
+    var landed = false;
+    final landing = f.landVersions([file.path]).whenComplete(() => landed = true);
+    await copied.future;
+    expect(temps(), hasLength(1), reason: 'the landing writes in the folder');
+    final ending = endLandings(w).then((_) => landed);
+    // Every other step of the end is done within this.
+    Future<void>.delayed(const Duration(milliseconds: 200), go.complete).ignore();
+    expect(await ending, isTrue, reason: 'it ended before the landing did');
+    await landing;
+  });
 
   group('landing a version (R5.8)', () {
     test('it is copied to a temp in the target\'s folder, published by its hash, verified, then resolved', () async {

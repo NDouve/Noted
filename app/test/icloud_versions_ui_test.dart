@@ -13,6 +13,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/page_tree_view.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/icloud_landings.dart';
 import 'support/icloud_world.dart';
 
 void main() {
@@ -34,7 +35,12 @@ void main() {
       w.channel.addVersion(path, utf8.encode('some other bytes'));
       await f.landVersions([path]);
     });
-    addTearDown(() => t.runAsync(w.dispose));
+    addTearDown(
+      () => t.runAsync(() async {
+        await endLandings(w);
+        await w.dispose();
+      }),
+    );
     await t.pumpWidget(MaterialApp(home: Scaffold(body: ListenableBuilder(listenable: nbAny, builder: (context, _) => PageTreeView(notebook: nbAny)))));
     await t.pump();
     final row = find.text('iCloud holds another version of $name');
@@ -61,7 +67,10 @@ void main() {
   test('the idle open page gets another device\'s version by its event alone and merges it', () async {
     final w = IcloudWorld();
     await w.init();
-    addTearDown(w.dispose);
+    addTearDown(() async {
+      await endLandings(w);
+      await w.dispose();
+    });
     final f = await w.picked();
     final nb = w.notebook(f);
     await nb.load();
