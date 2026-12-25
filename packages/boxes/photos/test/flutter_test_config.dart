@@ -3,16 +3,17 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/widgets.dart' show FlutterError;
 import 'package:flutter_test/flutter_test.dart';
 
-/// Goldens here are made on Linux and checked on Windows and Linux CI, where
-/// anti-aliasing differs by a few pixels: up to this share of pixels may
-/// differ.
-const double goldenTolerance = 0.005;
+/// Goldens here are made on Linux, where up to this share of pixels may differ.
+/// Windows draws text differently, up to 4.5 % of a small picture: there they
+/// catch only what is broken, not what is a little off.
+final double goldenTolerance = Platform.isWindows ? 0.05 : 0.005;
 
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   final base = goldenFileComparator as LocalFileComparator;
@@ -23,7 +24,7 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
 /// A [LocalFileComparator] that passes images differing in at most
 /// [tolerance] (0.005 is 0.5 %) of their pixels.
 final class TolerantGoldenComparator extends LocalFileComparator {
-  TolerantGoldenComparator(super.testFile, {this.tolerance = goldenTolerance});
+  TolerantGoldenComparator(super.testFile, {double? tolerance}) : tolerance = tolerance ?? goldenTolerance;
 
   final double tolerance;
 

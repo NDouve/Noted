@@ -17,7 +17,8 @@ import 'photos_test_support.dart';
 import 'photos_ui_support.dart';
 
 // The goldens are made on Linux with `flutter test --update-goldens`; the
-// package's flutter_test_config.dart lets 0.5 % of the pixels differ.
+// package's flutter_test_config.dart lets 0.5 % of the pixels differ, and 5 % on
+// Windows, which draws text differently.
 
 /// A plastered wall with a crack down it that is [open] pixels wide, and a dark
 /// door at the right.
@@ -283,7 +284,8 @@ void main() {
         }
         // The second is dragged to the first.
         await w.drag([
-          for (final (x, y) in const [(420.0, 300.0), (300.0, 200.0), (154.0, 150.0)]) w.placeOn(PhotoSide.before, x, y),
+          for (final (x, y) in const [(420.0, 300.0), (300.0, 200.0), (154.0, 150.0)])
+            w.placeOn(PhotoSide.before, x, y),
         ], kind: kind);
         await t.pumpAndSettle();
         expect(w.active.lineUpRefusal, isNotNull);
