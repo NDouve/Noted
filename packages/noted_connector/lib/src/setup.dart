@@ -52,13 +52,13 @@ final class SetupPages {
     try {
       change = await _changeOf(form);
     } on _Problem catch (e) {
-      return _settings(session, problem: e.text, status: 400);
+      return _settings(session, problem: e.text, status: 400, callback: e.callback);
     }
     // From here to the change nothing else runs.
     if (_sessions.of(cookie) == null) return _again(request, _expired);
     if (form['revision'] != '${_store.state.revision}') return _settings(session, problem: _changed, status: 409);
-    _store.change(change.event, change.data);
-    session.tell((place: change.place, text: 'Saved. ${change.now}'));
+    if (change.event case final event?) _store.change(event, change.data);
+    session.tell((place: change.place, text: change.event == null ? change.now : 'Saved. ${change.now}'));
     return Reply.seeOther('/setup#saved');
   }
 
@@ -87,7 +87,9 @@ final class SetupPages {
         return (event: 'storage', data: {'kind': _storage.kind}, place: 'storage', now: 'Now choose what AIs may do in each binder.');
       case 'default':
         if (form['permission'] == 'none') {
-          if (!state.defaults.containsKey(binder)) throw const _Problem('New connections get nothing from that binder already.');
+          if (!state.defaults.containsKey(binder)) {
+            return (event: null, data: const <String, Object?>{}, place: atBinder, now: 'Nothing was changed: new connections get nothing from this binder.');
+          }
           return (
             event: 'default',
             data: {'binder': binder, 'permission': null},
@@ -100,7 +102,7 @@ final class SetupPages {
           event: 'default',
           data: {'binder': binder, 'permission': allowed.name, 'folder': at.folderId, 'name': cleanName(at.name)},
           place: atBinder,
-          now: 'New connections may ${permissionText(allowed)}.',
+          now: 'New connections may ${_canDo(allowed)}',
         );
       case 'remove':
         final known = state.defaults.containsKey(binder) || state.connections.values.any((c) => c.grants.containsKey(binder));
@@ -151,7 +153,7 @@ final class SetupPages {
           event: 'grant',
           data: {'connection': c.id, 'binder': binder, 'permission': allowed.name, 'folder': at.folderId, 'name': name},
           place: 'connection:${c.id}',
-          now: 'In ${binderName(state, binder, at.name)} it may ${permissionText(allowed)}.',
+          now: 'In ${binderName(state, binder, at.name)} it may ${_canDo(allowed)}',
         );
       case 'revoke':
         final c = connection();
@@ -159,7 +161,7 @@ final class SetupPages {
       case 'callback':
         final uri = (form['uri'] ?? '').trim();
         final problem = callbackProblem(uri);
-        if (problem != null) throw _Problem(problem);
+        if (problem != null) throw _Problem(problem, callback: uri);
         return (event: 'callback', data: {'uri': uri}, place: 'callbacks', now: 'Apps may use $uri.');
       case 'callback_removed':
         if (!state.callbacks.contains(form['uri'])) throw const _Problem('That address isn\'t in the list.');
@@ -168,6 +170,11 @@ final class SetupPages {
         throw const _Problem('Nothing was changed.');
     }
   }
+
+  // What [allowed] comes to in this version, as the end of a sentence.
+  String _canDo(Permission allowed) => allowed == Permission.readAndFile && !_storage.canFile
+      ? '${permissionText(Permission.read)}. Filing to its inbox is allowed too, but this version can\'t do that yet.'
+      : '${permissionText(allowed)}.';
 
   Reply _again(WebRequest request, String problem) {
     final (:visit, :headers) = visitOf(request);
@@ -184,28 +191,33 @@ final class SetupPages {
     headers: headers,
   );
 
-  Future<Reply> _settings(OwnerSession session, {String? problem, int status = 200}) async {
+  // [callback] is an address that was refused for [problem], said at its field.
+  Future<Reply> _settings(OwnerSession session, {String? problem, int status = 200, String? callback}) async {
     final found = _store.state.storage == null ? FoundBinders.none : await _storage.discover();
     // Read after the wait, with the revision the forms carry.
     final saved = session.takeSaved();
-    final page = _Page(_store.state, session.newForm(), found, _storage, problem == null ? saved : null);
-    return ownerPage('Set up AI access', '${problem == null ? '' : notice(problem)}${page.body}', status: status);
+    final refused = callback == null ? null : (uri: callback, problem: problem!);
+    final page = _Page(_store.state, session.newForm(), found, _storage, problem == null ? saved : null, refused);
+    return ownerPage('Set up AI access', '${problem == null || refused != null ? '' : notice(problem)}${page.body}', status: status);
   }
 }
 
 /// A change a form asks for, where the page then says that it was saved, and what
-/// holds from now on.
-typedef _Change = ({String event, Map<String, Object?> data, String place, String now});
+/// holds from now on. With no event nothing is to be changed.
+typedef _Change = ({String? event, Map<String, Object?> data, String place, String now});
 
 final class _Problem implements Exception {
-  const _Problem(this.text);
+  const _Problem(this.text, {this.callback});
 
   final String text;
+
+  /// The callback address that is refused: the page says so at its field.
+  final String? callback;
 }
 
 /// The settings as one page shows them.
 final class _Page {
-  _Page(this.state, this.csrf, FoundBinders all, this.storage, Saved? saved) {
+  _Page(this.state, this.csrf, FoundBinders all, this.storage, Saved? saved, this.refused) {
     for (final id in {for (final b in all.all) b.binderId}) {
       final place = all.placeOf(id, state.folders[id]);
       if (place.at case final at?) {
@@ -247,6 +259,9 @@ final class _Page {
   late final Set<String> gone;
   final ConnectorStorage storage;
   Saved? saved;
+
+  // A callback address that was typed and refused.
+  final ({String uri, String problem})? refused;
   int _ids = 0;
 
   String get body => '$_storageSection${state.storage == null ? '' : _binders}$_connections$_callbacks';
@@ -285,7 +300,8 @@ final class _Page {
   static final Map<String, String> _permissions = {for (final p in Permission.values) p.name: permissionText(p)};
 
   // For a label, which is escaped there.
-  String _plain(String binderId) => binderName(state, binderId, found[binderId]?.name ?? doubled[binderId]?.holding.first.name);
+  String _plain(String binderId, {bool status = true}) =>
+      binderName(state, binderId, found[binderId]?.name ?? doubled[binderId]?.holding.first.name, status: status);
 
   String _nameOf(String binderId) => escaped(_plain(binderId));
 
@@ -327,13 +343,19 @@ final class _Page {
         '<p class="muted">$phraseText${state.bindings.containsKey(id) ? ' Another phrase takes the place of the one that is set, which then stops working.' : ''}</p></section>';
   }
 
-  // Taking back what a binder has.
+  // Taking back what a binder has. With no connection that has it there is only what
+  // new ones get, which a binder that can be read has a choice for.
   String _taken(String id) {
     final name = _nameOf(id);
     final count = state.connections.values.where((c) => c.grants.containsKey(id)).length;
+    final taking = switch (state.defaults.containsKey(id)) {
+      _ when count > 0 => _taking('Remove from all', 'remove', {'binder': id}, about: name, stops: 'Every connection stops reading and filing here at once, and new ones get nothing from this binder.', yes: 'Remove the binder from all'),
+      true when !found.containsKey(id) => _taking('Remove', 'remove', {'binder': id}, about: name, stops: 'New connections get nothing from this binder.', yes: 'Remove the binder'),
+      _ => '',
+    };
     final have = '$count ${count == 1 ? 'connection has' : 'connections have'} this binder.';
     return '${!state.bindings.containsKey(id) ? '' : '<p>A project phrase is set.</p>${_taking('Remove phrase', 'unbind', {'binder': id}, about: name, stops: 'The phrase stops working, and every chat of a connection with this binder gets the full access of that connection.', yes: 'Remove the phrase')}'}'
-        '${!state.defaults.containsKey(id) && count == 0 ? '' : '<p>$have</p>${_taking('Remove from all', 'remove', {'binder': id}, about: name, stops: 'Every connection stops reading and filing here at once, and new ones get nothing from this binder.', yes: 'Remove the binder from all')}'}';
+        '${count == 0 ? '' : '<p>$have</p>'}$taking';
   }
 
   String get _connections {
@@ -358,7 +380,7 @@ final class _Page {
         '${[
           for (final g in c.grants.entries) ...[
             _form('grant', {'connection': c.id, 'binder': g.key}, '${_choice(_plain(g.key), 'permission', _permissions, chosen: g.value.name)}${_button('Change', about: '${_nameOf(g.key)}, $name')}'),
-            _taking('Take ${_plain(g.key)} away', 'grant', {'connection': c.id, 'binder': g.key, 'permission': 'none'}, about: name, stops: 'This connection stops reading and filing in ${_nameOf(g.key)} at once.', yes: 'Take it away'),
+            _taking('Take ${_plain(g.key, status: false)} away', 'grant', {'connection': c.id, 'binder': g.key, 'permission': 'none'}, about: name, stops: 'This connection stops reading and filing in ${_nameOf(g.key)} at once.', yes: 'Take it away'),
           ],
         ].join()}'
         '${more.isEmpty ? '' : _form('grant', {'connection': c.id}, '${_choice('Another binder', 'binder', more)}${_choice('It may', 'permission', _permissions)}${_button('Add', about: name)}')}'
@@ -368,9 +390,17 @@ final class _Page {
 
   String get _callbacks =>
       '<h2>Other apps</h2>${_savedAt('callbacks')}'
-      '<p class="muted">Claude can connect already. Another app can when its callback address is in this list: the address the app goes back to after you press Allow. The app or its help gives it.</p>'
+      '<p class="muted">Claude can connect already. Another app can when its callback address is in this list. That is the address the app gets its answer at; the app or its help gives it.</p>'
       '${[
         for (final u in state.callbacks) '<section class="card"><div>${escaped(u)}</div>${_taking('Remove', 'callback_removed', {'uri': u}, about: escaped(u), stops: 'No app can connect with this address any more. The connections you have stay.', yes: 'Remove the address')}</section>',
       ].join()}'
-      '${_form('callback', const {}, '${_field('Callback address', (id) => '<input id="$id" name="uri" type="url" autocomplete="off" required>')}${_button('Allow')}')}';
+      '${_form('callback', const {}, '${_field('Callback address', _callbackField)}${_button('Add address')}')}';
+
+  // The field, with what is wrong with the address it has. The browser goes to it.
+  String _callbackField(String id) => switch (refused) {
+    null => '<input id="$id" name="uri" type="url" autocomplete="off" required>',
+    (:final uri, :final problem) =>
+      '<input id="$id" name="uri" type="url" autocomplete="off" required value="${escaped(uri)}" aria-invalid="true" aria-describedby="$id-problem" autofocus>'
+          '<p class="notice" id="$id-problem" role="alert">${escaped(problem)}</p>',
+  };
 }

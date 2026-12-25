@@ -308,7 +308,13 @@ void main() {
       bench.putBinder('b1', 'Trips', folder: 'Trips copy');
       bench.binderFolder('Taxes').deleteSync(recursive: true);
       final body = (await owner.page()).body;
-      expect(body, contains('Two folders hold this binder, so it can&#39;t be given: Trips copy, Trips old.'));
+      expect(
+        body,
+        contains(
+          'Two folders hold this binder, so it can&#39;t be given: Trips copy, Trips old. '
+          'Keep one of them in the storage folder, move the other out of it, and load this page again.',
+        ),
+      );
       expect(body, contains('<h3>Taxes (can&#39;t be read now)</h3>'));
       expect(body, isNot(anyOf(contains('value="default"'), contains('value="bind"'))));
       expect((await owner.act('default', {'binder': 'b1', 'permission': 'readAndFile'})).status, 400);
@@ -345,7 +351,6 @@ void main() {
       expect(chosen((await owner.page()).body, 'b1'), 'none');
       expect(await trips(c), 'ok', reason: 'a connection keeps what it has');
       expect(await trips(await connected()), 'no_such_page');
-      expect((await owner.act('default', {'binder': 'b1', 'permission': 'none'})).status, 400);
       await bench.restart();
       expect(bench.store.state.defaults, isEmpty);
     });
@@ -380,6 +385,58 @@ void main() {
       expect((await owner.act('unbind', {'binder': 'b1'})).body, isNot(contains('id="saved"')));
     });
 
+    test('choosing nothing where nothing was given says so at the binder, and changes nothing', () async {
+      final before = bench.store.state.revision;
+      await done('default', {'binder': 'b1', 'permission': 'none'});
+      final body = (await owner.page()).body;
+      expect(body, contains('<h3>Trips</h3><p class="saved" id="saved" role="status">Nothing was changed: new connections get nothing from this binder.</p>'));
+      expect(bench.store.state.revision, before);
+    });
+
+    test('says at its field what is wrong with a callback address, and keeps it', () async {
+      final a = await owner.act('callback', {'uri': 'http://app.example.com/callback'});
+      expect(a.status, 400);
+      final problem = RegExp('<p class="notice"[^>]*>').allMatches(a.body).toList();
+      expect(problem, hasLength(1), reason: 'not at the top too');
+      expect(
+        a.body,
+        matches(RegExp('<input id="(f[0-9]+)" name="uri"[^>]* value="http:&#47;&#47;app.example.com&#47;callback" aria-invalid="true" aria-describedby="\\1-problem" autofocus><p class="notice" id="\\1-problem"')),
+      );
+    });
+
+    test('says that filing waits when it was allowed where this version can\'t', () async {
+      bench.storage.canFile = false;
+      const says = 'may read. Filing to its inbox is allowed too, but this version can&#39;t do that yet.';
+      await done('default', {'binder': 'b1', 'permission': 'readAndFile'});
+      expect((await owner.page()).body, contains('New connections $says'));
+      final id = (await connected()).connectionId;
+      await done('grant', {'connection': id, 'binder': 'b2', 'permission': 'readAndFile'});
+      expect((await owner.page()).body, contains('In Taxes it $says'));
+    });
+
+    test('offers to take a binder from all only when a connection has it, and names it plainly', () async {
+      await done('default', {'binder': 'b1', 'permission': 'read'});
+      expect((await owner.page()).body, isNot(anyOf(contains('Remove from all'), contains('0 connections'))));
+      await connected();
+      expect((await owner.page()).body, allOf(contains('Remove from all'), contains('1 connection has this binder.')));
+      bench.binderFolder('Trips').deleteSync(recursive: true);
+      final body = (await owner.page()).body;
+      expect(body, contains('>Take Trips away</summary>'));
+      expect(body, isNot(contains('be read now) away')));
+    });
+
+    test('a binder that is gone and that only new connections would get can be removed', () async {
+      await done('default', {'binder': 'b1', 'permission': 'read'});
+      bench.binderFolder('Trips').deleteSync(recursive: true);
+      final body = (await owner.page()).body;
+      expect(body, allOf(contains('>Remove</summary>'), isNot(contains('Remove from all'))));
+      await done('remove', {'binder': 'b1'});
+    });
+
+    test('puts the text of a step level with its button', () async {
+      expect((await owner.page()).body, contains('details .row{align-items:center}'));
+    });
+
     test('takes access away only in a second step that says what stops', () async {
       await done('default', {'binder': 'b1', 'permission': 'read'});
       await done('bind', {'binder': 'b1', 'phrase': 'p', 'fallback': 'readOnly'});
@@ -411,7 +468,7 @@ void main() {
       final c = await connected();
       final body = (await owner.page()).body;
       expect(body, contains('A project phrase is a text you make up'));
-      expect(body, contains('the address the app goes back to after you press Allow'));
+      expect(body, contains('That is the address the app gets its answer at'));
       expect(body, contains('2026-12-24 10:00 UTC (world time, not your local time)'), reason: c.connectionId);
       expect(body, contains('.row>div{flex:1 1 12rem;min-width:0;overflow-wrap:anywhere}'));
       expect(body, matches(RegExp(r'main\{[^}]*overflow-wrap:anywhere')), reason: 'names, notices and lists too');

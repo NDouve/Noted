@@ -91,5 +91,6 @@ form{margin:.75rem 0}
 .row{display:flex;flex-wrap:wrap;gap:.5rem;align-items:end}
 .row>div{flex:1 1 12rem;min-width:0;overflow-wrap:anywhere}
 .row label{margin-top:0}
+details .row{align-items:center}
 @media (max-width:30rem){dl{grid-template-columns:minmax(0,1fr);gap:0}dd{margin-bottom:.5rem}}
 ''';

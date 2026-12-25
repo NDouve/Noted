@@ -135,7 +135,7 @@ final class ConsentPages {
           '${list.isEmpty ? '<p>No binder yet. Choose binders in <a href="/setup">setup</a>.</p>' : '<ul>$list</ul>'}'
           '${state.defaults.keys.any(state.bindings.containsKey) ? '<p class="muted">$phraseText</p>' : ''}'
           '${found.settled ? '' : notice('Nothing can be allowed now. ${found.unsettledText}')}'
-          '${one ? '' : notice('Nothing can be allowed while two folders hold one binder. Move one of them out of the storage folder, or remove the binder in setup.')}'
+          '${one ? '' : notice('Nothing can be allowed until then. Or remove the binder in setup.')}'
           '<p class="muted">You can change this or revoke the connection in <a href="/setup">setup</a> at any time.</p>'
           '<form method="post" action="/authorize" class="row">'
           '${hiddenFields({'transaction': p.id, 'csrf': session.newForm(), 'revision': '${state.revision}'})}'
@@ -199,19 +199,23 @@ const String phraseText =
     'Then only the chats of that project get the binder\'s full access.';
 
 /// The name of the binder [id]: [found] where it is read now, else the last one
-/// the store has, or the start of its id.
-String binderName(ConnectorState state, String id, String? found) {
+/// the store has, or the start of its id, and with [status] that it can't be read.
+String binderName(ConnectorState state, String id, String? found, {bool status = true}) {
   if (found != null) {
     final name = cleanName(found);
     return name.isEmpty ? 'Without a name' : name;
   }
-  return '${state.names[id] ?? 'Binder ${cleanName(id.length > 8 ? id.substring(0, 8) : id)}'} (can\'t be read now)';
+  final name = state.names[id] ?? 'Binder ${cleanName(id.length > 8 ? id.substring(0, 8) : id)}';
+  return status ? '$name (can\'t be read now)' : name;
 }
 
-/// That [place]'s binder can't be given, and which folders hold it. As HTML.
-String twoFolders(BinderPlace place) =>
-    '${place.holding.length == 2 ? 'Two' : '${place.holding.length}'} folders hold this binder, so it can&#39;t be given: '
-    '${foldersOf(place.holding)}. Keep one of them in the storage folder and move the others out of it.';
+/// That [place]'s binder can't be given, which folders hold it, and what to do. As
+/// HTML.
+String twoFolders(BinderPlace place) {
+  final two = place.holding.length == 2;
+  return '${two ? 'Two' : '${place.holding.length}'} folders hold this binder, so it can&#39;t be given: ${foldersOf(place.holding)}. '
+      'Keep one of them in the storage folder, move the other${two ? '' : 's'} out of it, and load this page again.';
+}
 
 /// The names of the folders of [binders], as HTML.
 String foldersOf(Iterable<FoundBinder> binders) => (binders.map((b) => shownName(b.folder)).toList()..sort()).join(', ');
