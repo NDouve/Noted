@@ -43,18 +43,14 @@ final class ModelNavigation {
   double _scale = 1;
   (Duration, Offset)? _lastClick;
 
-  /// The pen that is down, and the fingers that are a resting hand: down with
-  /// it, so that they do nothing until they are lifted.
+  /// The pen that is down. The fingers down with it are a resting hand: they
+  /// aren't among [_fingers], so they do nothing until they are lifted.
   int? _pen;
-  final Set<int> _palms = {};
 
   void down(PointerDownEvent event) {
     if (event.kind == PointerDeviceKind.stylus || event.kind == PointerDeviceKind.invertedStylus) _takeOver(event);
     if (event.kind == PointerDeviceKind.touch) {
-      if (_pen != null) {
-        _palms.add(event.pointer);
-        return;
-      }
+      if (_pen != null) return;
       _fingers[event.pointer] = event.localPosition;
       if (_fingers.length > 1) {
         _twoFingers = true;
@@ -77,7 +73,6 @@ final class ModelNavigation {
     _pen = event.pointer;
     if (_fingers.isEmpty) return;
     if (_fingers.containsKey(_pressed)) _pressed = null;
-    _palms.addAll(_fingers.keys);
     _fingers.clear();
     _twoFingers = false;
     view.settle();
@@ -116,7 +111,6 @@ final class ModelNavigation {
 
   /// The end of a press: a [PointerUpEvent] or a [PointerCancelEvent].
   void up(PointerEvent event) {
-    if (_palms.remove(event.pointer)) return;
     if (event.pointer == _pen) _pen = null;
     final hadTwo = _twoFingers;
     _fingers.remove(event.pointer);
@@ -189,7 +183,6 @@ final class ModelNavigation {
     _fingers.clear();
     _twoFingers = false;
     _pen = null;
-    _palms.clear();
     view.settle();
   }
 }

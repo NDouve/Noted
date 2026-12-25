@@ -275,9 +275,11 @@ void main() {
     w.fake.hit = _corner;
     final stylus = await t.startGesture(w.middle + const Offset(40, 0), kind: PointerDeviceKind.stylus);
     final palm = await finger(w, const Offset(-100, 80));
+    final other = await finger(w, const Offset(100, 80));
     await palm.up();
     await w.settle();
     expect(w.control.measure.first, isNull);
+    await other.up();
     await stylus.up();
     await w.settle();
     expect(w.control.measure.first, _corner.point);
@@ -302,10 +304,11 @@ void main() {
     await stylus.up();
     await first.moveBy(const Offset(0, -60));
     expect(w.control.viewport.camera, turned);
-    await first.up();
-    await second.up();
+    // Also while the hand still rests.
     await w.drag(const Offset(0, 60), kind: PointerDeviceKind.touch);
     expect(w.control.viewport.camera!.turn, isNot(turned.turn), reason: 'a finger, afterwards');
+    await first.up();
+    await second.up();
   });
 
   testWidgets('Escape drops the first point, then the tool', (t) async {
