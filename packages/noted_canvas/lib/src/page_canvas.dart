@@ -361,6 +361,48 @@ class PageCanvasState extends State<PageCanvas>
     return free;
   }
 
+  // A new note in the middle of the view, or the nearest free place, open for
+  // typing.
+  void _insertNote() {
+    final centre = _viewCentre;
+    if (centre == null || _readOnly) return;
+    final at = Bounds(centre.dx - newBoxWidth / 2, centre.dy - newBoxHeight / 2, newBoxWidth, newBoxHeight);
+    final free = _placesFreely ? freePlaceFor(_c.page, at, view: _seenSize) : at;
+    final box = _c.createBoxAt(free);
+    if (free != at) _panTo(box.id);
+  }
+
+  final Map<String, VoidCallback> _openers = {};
+
+  /// Does with box [id], just added, what Enter on its strip does: its editor
+  /// takes the focus, or a box without one is selected. Waits until the box is
+  /// built and has taken the focus itself, if it does. Nothing happens if by then
+  /// it is no longer the selected box, or a dialog is open.
+  void openBox(String id) {
+    final c = _c;
+    final binding = SchedulerBinding.instance;
+    binding.addPostFrameCallback((_) {
+      binding.addPostFrameCallback((_) {
+        if (!mounted || !identical(c, _c) || _readOnly || c.selectedId != id) return;
+        if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+        _openers[id]?.call();
+      });
+      binding.scheduleFrame();
+    });
+    binding.scheduleFrame();
+  }
+
+  // A box the keyboard opened comes into view; one already in view, or that
+  // covers it, leaves the view alone.
+  void _showOpened(String id) {
+    final (g, v, rect) = (_geometry, _view, _c.page.node(id)?.bounds?.rect);
+    if (g == null || v == null || rect == null) return;
+    final screen = Rect.fromPoints(v.toScreen(rect.topLeft), v.toScreen(rect.bottomRight));
+    final view = Offset.zero & g.viewport;
+    final fits = screen.width <= view.width && screen.height <= view.height;
+    if (fits || !screen.overlaps(view)) _panTo(id);
+  }
+
   // How much of the page the view shows, in page units.
   Size get _seenSize {
     final v = _view, g = _geometry;
@@ -789,6 +831,14 @@ class PageCanvasState extends State<PageCanvas>
           whileEditing: true,
           enabled: () => !_readOnly && _issues.isNotEmpty,
           invoke: () => unawaited(openIssues()),
+        ),
+        Command(
+          id: CanvasCommands.insertNote,
+          label: 'Note',
+          icon: Icons.notes_rounded,
+          enabled: () => !_readOnly,
+          listenable: _c,
+          invoke: _insertNote,
         ),
       ])
       ..registerAll(_moduleCommands())
@@ -2485,6 +2535,8 @@ class PageCanvasState extends State<PageCanvas>
               typeName: widget.boxTypeName,
               toolActive: () => _tools.active != null,
               onGripTap: _focus.requestFocus,
+              onKeyboardOpen: () => _showOpened(node.id),
+              openers: _openers,
               readOnly: readOnly,
               find: _find,
               attachments: widget.attachments,

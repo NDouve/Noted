@@ -24,6 +24,9 @@ import 'shortcuts_dialog.dart';
 /// The height of the menu bar row (`menu-bar-height`, its bottom rule included).
 const double menuBarHeight = DesignMetrics.menuBarHeight;
 
+// The room above and below the bar's buttons.
+const double _barInset = 4;
+
 /// Below this window width only the brand mark shows, without "Noted".
 const double wordmarkMinWidth = 600;
 
@@ -196,6 +199,7 @@ class AppMenuBar extends StatefulWidget {
     required this.onTogglePanel,
     this.overlayShown,
     required this.focusCanvas,
+    required this.openBox,
     this.contextMenuOpen,
     this.settings,
     this.microsoft,
@@ -232,6 +236,9 @@ class AppMenuBar extends StatefulWidget {
 
   /// Puts the focus on the open page's canvas, if there is one.
   final VoidCallback focusCanvas;
+
+  /// Opens a box just added to the open page, as Enter on it does.
+  final void Function(String id) openBox;
 
   /// True while a canvas context menu is open: the bar's keyboard entry (F10, a
   /// lone Alt, Alt+letter) then does nothing, so the bar never takes a second
@@ -331,7 +338,7 @@ class AppMenuBarState extends State<AppMenuBar> {
           id: AppCommands.helpShortcuts,
           label: 'Keyboard shortcuts',
           icon: Icons.keyboard_rounded,
-          invoke: () => showShortcutsDialog(context, _shortcutRegistries()),
+          invoke: () => showShortcutsDialog(context, _shortcutRegistries(), widget.canvas.value),
         ),
       );
     final ms = widget.microsoft;
@@ -372,7 +379,7 @@ class AppMenuBarState extends State<AppMenuBar> {
   List<CommandRegistry?> _shortcutRegistries() {
     final header = _headerRegistry();
     // The header registry is read now and not kept.
-    final rows = [widget.canvas.value, header, ..._appRegistries];
+    final rows = [header, ..._appRegistries];
     Future<void>.microtask(header.dispose);
     return rows;
   }
@@ -925,7 +932,22 @@ class AppMenuBarState extends State<AppMenuBar> {
       CanvasCommands.sendBackward,
       CanvasCommands.sendToBack,
     ]),
+    ..._insert(),
   ];
+
+  // Edit › Insert: the boxes that can be added to the open page. The toolbar's
+  // commands, which the keyboard can't reach there (0097), and Note.
+  List<_Entry> _insert() {
+    final live = _liveRegistry;
+    if (live == null) return const [];
+    return [
+      const _Divider(),
+      _Sub('Insert', [
+        for (final id in insertBoxTools)
+          if (live[id] case final c? when !isPlaceholderCommand(c)) _fromCommand(_Kind.canvas, c),
+      ]),
+    ];
+  }
 
   List<_Entry> _view() => [
     ..._canvas([
@@ -1001,7 +1023,13 @@ class AppMenuBarState extends State<AppMenuBar> {
     try {
       final command = _resolve(item, temp, registry);
       if (command == null || command.id != item.id) return;
+      // An item of Insert opens the box it adds; the toolbar's button, the same
+      // command, leaves some closed.
+      final page = item.kind == _Kind.canvas && insertBoxTools.contains(item.id) ? nb.current : null;
+      final before = {...?page?.page.nodes.map((n) => n.id)};
       await command.run();
+      final added = page?.selectedId;
+      if (added != null && mounted && identical(page, nb.current) && !before.contains(added)) widget.openBox(added);
     } finally {
       for (final r in temp) {
         r.dispose();
@@ -1059,7 +1087,7 @@ class AppMenuBarState extends State<AppMenuBar> {
     final m = NotedMetrics.of(context);
     final type = NotedTypography.of(context);
     return ButtonStyle(
-      minimumSize: WidgetStatePropertyAll(Size(0, bar ? menuBarHeight - 8 : m.rowSize)),
+      minimumSize: WidgetStatePropertyAll(Size(0, bar ? menuBarHeight - 2 * _barInset : m.rowSize)),
       maximumSize: const WidgetStatePropertyAll(Size.infinite),
       padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: bar ? m.space2 : 10)),
       shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: m.borderMd)),
@@ -1279,8 +1307,9 @@ class AppMenuBarState extends State<AppMenuBar> {
     final menus = [_file(), _edit(), _view(), _help()];
     // The toggle is gone (a narrow window): nothing is left to hold.
     if (!wide && _toggleHeld) SchedulerBinding.instance.addPostFrameCallback((_) => _releaseToggle());
-    return SizedBox(
-      height: menuBarHeight,
+    // At least its height: larger text makes the bar taller, never cuts a word.
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: menuBarHeight),
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: theme.colorScheme.surface,
@@ -1291,20 +1320,29 @@ class AppMenuBarState extends State<AppMenuBar> {
           onTapOutside: (_) => _outsidePress(),
           child: FocusScope(
             node: _bar,
+            // Shut out of focus itself while its buttons are: a scope with nothing
+            // focusable in it would be a Tab stop nobody can see.
+            canRequestFocus: !_excluding || _toggleHeld,
+            // Said outright: left out, the widget reads it back from the scope,
+            // which answers false while it is shut out, and keeps it false.
+            descendantsAreFocusable: true,
             child: ExcludeFocus(
               excluding: _excluding && !_toggleHeld,
-              child: Row(
-                children: [
-                  if (widget.showBrand) ...[
-                    SizedBox(width: m.space3),
-                    BrandMark(showWordmark: wide),
-                    SizedBox(width: m.space3),
-                  ] else
-                    SizedBox(width: m.space4),
-                  for (var i = 0; i < 4; i++) _topMenu(context, i, menus[i]),
-                  const Spacer(),
-                  if (wide) _detailsToggle(context),
-                ],
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: _barInset),
+                child: Row(
+                  children: [
+                    if (widget.showBrand) ...[
+                      SizedBox(width: m.space3),
+                      BrandMark(showWordmark: wide),
+                      SizedBox(width: m.space3),
+                    ] else
+                      SizedBox(width: m.space4),
+                    for (var i = 0; i < 4; i++) _topMenu(context, i, menus[i]),
+                    const Spacer(),
+                    if (wide) _detailsToggle(context),
+                  ],
+                ),
               ),
             ),
           ),

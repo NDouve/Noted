@@ -608,6 +608,7 @@ class _HomeState extends State<Home> {
     overlayShown: _overlayShown,
     onTogglePanel: _togglePanel,
     focusCanvas: () => _canvasKey?.currentState?.focusCanvas(),
+    openBox: (id) => _canvasKey?.currentState?.openBox(id),
   );
 
   bool _wideWindow(BuildContext context) => MediaQuery.sizeOf(context).width >= _panelInlineWidth;

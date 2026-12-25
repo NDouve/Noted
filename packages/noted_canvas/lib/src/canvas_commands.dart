@@ -51,6 +51,10 @@ abstract final class CanvasCommands {
     LayoutArea.side => layoutSide,
   };
 
+  /// Adds an empty note in the middle of the view and opens it, as a click on
+  /// empty canvas does at the point clicked.
+  static const String insertNote = 'canvas.insertNote';
+
   /// Shows the selected box over the whole canvas area, or leaves Focus view.
   static const String focusView = 'canvas.focusView';
 

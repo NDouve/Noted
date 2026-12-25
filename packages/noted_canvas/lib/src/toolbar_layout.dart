@@ -305,6 +305,25 @@ const ToolbarLayout _insertTools = [
   ],
 ];
 
+/// The commands that add a box, for the menu bar (the toolbar takes no keyboard
+/// focus, 0097): a note, which the toolbar has no button for, then the
+/// toolbar's own.
+const List<String> insertBoxTools = [
+  'canvas.insertNote',
+  'noted.image.insert',
+  'noted.file.insert',
+  'noted.code.insert',
+  'noted.textfile.insert',
+  'noted.textfile.new',
+  'app.import',
+  'noted.ai.insert',
+  'noted.flow.insert',
+  'noted.sheet.insert',
+  'noted.plan.insert',
+  'noted.ai.insertDecisionLog',
+  'noted.encrypted.insert',
+];
+
 /// The commands that act on the active Sheet box: in the toolbar while there is
 /// one, and in its context menu.
 const ToolbarLayout sheetTools = [
