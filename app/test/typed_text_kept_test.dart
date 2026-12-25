@@ -104,9 +104,11 @@ void main() {
     Future<void> start({bool draft = true}) async {
       w = IcloudWorld();
       await w.init();
-      final f = await w.picked();
+      final f = w.make();
       nb = w.notebook(f, pages: Directory('${w.root.path}/pages')..createSync());
       await nb.load();
+      await nb.cloudAccessIdle; // it drops the access to a folder no binder is in yet
+      await f.pick(pickDirectory: () async => w.drive.path);
       final s = await nb.addBinder((Directory('${w.drive.path}/Work')..createSync()).path);
       page = await nb.createPage(binderPath: s.path);
       await nb.flush();
