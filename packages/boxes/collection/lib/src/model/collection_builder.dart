@@ -53,8 +53,11 @@ final class CollectionBuilder {
   final List<List<String>> _rows = [];
   bool _hasNames = false;
 
-  /// The headings too long for a name, in full.
+  /// The headings too long for a name, as far as the notes show them.
   final List<String> _cutNames = [];
+
+  /// The most characters of a cut heading in the notes.
+  static const int _shownName = 200;
   int _blankRows = 0;
 
   /// No more than the bytes of the encoded records.
@@ -82,7 +85,10 @@ final class CollectionBuilder {
       _hasNames = true;
       for (final field in fields) {
         final name = flowCsvUnguard(field);
-        if (oneLine(name).length > CollectionLimits.nameLength) _cutNames.add(oneLine(name));
+        final whole = oneLine(name);
+        if (whole.length > CollectionLimits.nameLength) {
+          _cutNames.add(whole.length > _shownName ? '${cutText(whole, _shownName)}…' : whole);
+        }
         _addColumn(name);
       }
       return true;

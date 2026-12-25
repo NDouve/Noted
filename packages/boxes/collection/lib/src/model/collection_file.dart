@@ -54,9 +54,9 @@ final class CollectionFileRefused extends CollectionFileRead {
 }
 
 /// Reads a collection file as saved data is read. Refused: not a collection file, a
-/// newer version, data that can't be read, data over a cap, and names that
-/// aren't unique, hold a line break or, for a choice, a `;`. The size is
-/// checked before anything is read.
+/// newer version, data that can't be read, data over a cap, and names that a
+/// box wouldn't take ([isCollectionName], [isChoiceName]) or that aren't
+/// unique. The size is checked before anything is read.
 CollectionFileRead decodeCollectionFile(List<int> bytes, {CollectionLimits limits = const CollectionLimits()}) {
   CollectionFileRefused over(CollectionRefusalReason reason) =>
       CollectionFileRefused('is over a limit. ${collectionRefusalMessage(reason, limits)}');
@@ -93,6 +93,8 @@ String? _namesProblem(CollectionData data) {
     final seen = <String>{};
     for (final name in names) {
       if (hasLineBreak(name)) return 'has a line break in the name of a $kind';
+      if (name.trim().isEmpty) return 'has a $kind without a name';
+      if (!isCollectionName(name)) return 'has a space at an end of the name of a $kind, "$name"';
       if (!seen.add(foldCase(name))) return 'has two ${kind}s called "$name"$where';
     }
     return null;

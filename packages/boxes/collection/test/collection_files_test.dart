@@ -322,6 +322,12 @@ void main() {
         ]),
         ['2 column names were cut to 100 characters: "${long}c", "=${long}d".', '2 blank rows were left out.'],
       );
+      expect(
+        notes([
+          ['x' * 200, 'y' * 201],
+        ]),
+        ['2 column names were cut to 100 characters: "${'x' * 200}", "${'y' * 200}…".'],
+      );
     });
 
     test('it stops at the first record over a cap, and there is no box', () {
@@ -473,7 +479,12 @@ void main() {
         (json(field: 'x\ny'), 'has a line break in the name of a field'),
         (json(view: 'x\u2028y'), 'has a line break in the name of a view'),
         (json(choice: 'x\ry'), 'has a line break in the name of a choice'),
-        (json(choice: 'x;y'), 'has a choice with a semicolon, "x;y". A semicolon separates choices'),
+        (json(field: ''), 'has a field without a name'),
+        (json(view: '  '), 'has a view without a name'),
+        (json(choice: ''), 'has a choice without a name'),
+        (json(field: ' x'), 'has a space at an end of the name of a field, " x"'),
+        (json(choice: 'x '), 'has a space at an end of the name of a choice, "x "'),
+        (json(choice: 'x;y'),'has a choice with a semicolon, "x;y". A semicolon separates choices'),
       ]) {
         expect(refusal(_file(bad)), reason);
         final onPage = decoded(bad);
