@@ -13,6 +13,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/coordination_support.dart';
 
 void main() {
+  group('a folder that vanishes', vanishing);
   late Directory root;
   late RecordingCoordinator c;
 
@@ -91,5 +92,86 @@ void main() {
     );
     expect(store.file.existsSync(), isFalse);
     expect(folder.listSync(), isEmpty);
+  });
+}
+
+// A folder that is there at the first look and gone at the second.
+class _VanishingDir implements Directory {
+  _VanishingDir(this.real);
+  final Directory real;
+  int looks = 0;
+  @override
+  String get path => real.path;
+  @override
+  Future<bool> exists() async => ++looks == 1;
+  @override
+  Future<Directory> create({bool recursive = false}) => real.create(recursive: recursive);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError('${invocation.memberName}');
+}
+
+void vanishing() {
+  late Directory root;
+  setUp(() async => root = await Directory.systemTemp.createTemp('noted_bcreate_gone'));
+  tearDown(() async => root.delete(recursive: true));
+
+  test('createFolder: false never makes a folder that vanishes between its two looks (R-4)', () async {
+    final real = Directory('${root.path}/Gone');
+    final store = BinderStore(_VanishingDir(real));
+    await expectLater(
+      store.create(Binder.create(title: 'x', color: binderPalette.first), createFolder: false),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(real.existsSync(), isFalse);
+  });
+
+  test('stillAllowed is asked with the temporary file right before the publish: a no publishes nothing and deletes the temporary', () async {
+    final dir = Directory('${root.path}/B')..createSync();
+    final store = BinderStore(dir);
+    final asked = <String>[];
+    await expectLater(
+      store.create(
+        Binder.create(title: 'x', color: binderPalette.first),
+        createFolder: false,
+        stillAllowed: (tmp) {
+          asked.add(tmp.path);
+          expect(tmp.existsSync(), isTrue, reason: 'the temporary is written before the question');
+          return false;
+        },
+      ),
+      throwsA(isA<FileSystemException>().having((e) => e.message, 'message', 'The folder changed')),
+    );
+    expect(asked, hasLength(1));
+    expect(dir.listSync(), isEmpty, reason: 'no binder file, and the temporary is gone');
+  });
+
+  test('beforeOsCall runs before stillAllowed, and its own error stays its own: the question is not asked', () async {
+    final dir = Directory('${root.path}/B')..createSync();
+    final store = BinderStore(dir);
+    final order = <String>[];
+    final binder = Binder.create(title: 'x', color: binderPalette.first);
+    const mine = FileSystemException('mine');
+    await expectLater(
+      store.create(binder, beforeOsCall: () => throw mine, stillAllowed: (_) {
+        order.add('asked');
+        return false;
+      }),
+      throwsA(same(mine)),
+    );
+    expect(order, isEmpty);
+    expect(dir.listSync(), isEmpty);
+    await store.create(binder, beforeOsCall: () => order.add('hook'), stillAllowed: (_) {
+      order.add('asked');
+      return true;
+    });
+    expect(order, ['hook', 'asked']);
+  });
+
+  test('stillAllowed saying yes publishes the binder file', () async {
+    final dir = Directory('${root.path}/B')..createSync();
+    final store = BinderStore(dir);
+    final made = await store.create(Binder.create(title: 'x', color: binderPalette.first), createFolder: false, stillAllowed: (_) => true);
+    expect(made, BinderCreated.created);
+    expect([for (final e in dir.listSync()) e.path.split(RegExp(r'[\\/]')).last], [binderFileName]);
   });
 }
