@@ -36,7 +36,7 @@ final Map<String, Object?> _stored = {
       'id': 'kind',
       'name': 'Kind',
       'type': 'choice',
-      'choices': [
+      'options': [
         {'id': 'saw', 'name': 'Saw', 'color': 'red'},
       ],
     },
