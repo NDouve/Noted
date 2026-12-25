@@ -77,8 +77,8 @@ bool isSupportedBox(BoxRecord b, [Set<String> off = const {}]) =>
     !off.contains(b.typeId) && (boxDataVersions[b.typeId]?.contains(b.dataVersion) ?? false);
 
 /// The box types the server shows but never writes, with the data versions it
-/// shows (0282, 0098): the code block, the text file box, the Plan box and the
-/// Sheet box. They are not in [boxDataVersions], which stays the only gate for writes, revisions
+/// shows (0282, 0098): the code block, the text file box, the Plan box, the Map
+/// box and the Sheet box. They are not in [boxDataVersions], which stays the only gate for writes, revisions
 /// and merge requests, so no write path can reach them. The two tables are
 /// disjoint; `version_gate_test.dart` checks that each top version here is the
 /// module's `dataVersion`.
@@ -86,6 +86,7 @@ const Map<String, Set<int>> boxReadOnlyVersions = {
   'noted.code': {1},
   'noted.textfile': {1},
   'noted.plan': {1},
+  'noted.map': {1},
   'noted.sheet': {1},
 };
 
@@ -94,6 +95,7 @@ const Map<String, String> boxReadOnlyNames = {
   'noted.code': 'code',
   'noted.textfile': 'text file',
   'noted.plan': 'plan',
+  'noted.map': 'map',
   'noted.sheet': 'sheet',
 };
 
@@ -128,7 +130,7 @@ typedef BoxDecode = Object? Function(RawJson data);
 ///   one; this is a second check).
 /// - On a visible page every box can be read, AI boxes included (what an AI
 ///   wrote carries its marker). Encrypted and unsupported boxes are always a
-///   placeholder, never their data. A Plan box is its stored snapshot; its data
+///   placeholder, never their data. A Plan or a Map box is its stored snapshot; its data
 ///   is never decoded.
 /// - Pages in locked binders are never visible.
 ///
@@ -431,7 +433,7 @@ final class NotedTools {
   static String _idText(String id) => id.replaceAll(RegExp(r'[`\r\n]'), '');
 
   /// The kind of box [n] is: note, drawing, image, file, ai, flow, code, text
-  /// file, plan, sheet, encrypted or unsupported (a type in [off], passed by merge
+  /// file, plan, map, sheet, encrypted or unsupported (a type in [off], passed by merge
   /// requests only, is unsupported).
   String boxType(CanvasNode n, [Set<String> off = const {}]) {
     if (n is! BoxRecord) return 'unsupported';
@@ -444,12 +446,12 @@ final class NotedTools {
   /// as `[drawing]`, an image as `[image: alt]`, a file as `[file: name]`, a
   /// flow as its snapshot and canonical data (`flowAiText`), a code block as a
   /// fenced block (`codeBlockAiText`), a text file as its name and fenced text
-  /// (`textFileAiText`), a plan as its stored snapshot, fenced (`planAiText`), a
+  /// (`textFileAiText`), a plan or a map as its stored snapshot, fenced (`snapshotAiText`), a
   /// sheet as the first part of its cells, fenced (`sheetAiText`),
   /// and any other box as a placeholder that holds none of its data. Data is
-  /// decoded only for a type [boxType] named, and a plan's never; a code block,
+  /// decoded only for a type [boxType] named, and a plan's or a map's never; a code block,
   /// text file or sheet whose data isn't exactly the v1 layout is a placeholder too,
-  /// and so is a plan without a snapshot. Code, text files, plans and sheets go
+  /// and so is a plan or a map without a snapshot. Code, text files, plans, maps and sheets go
   /// through the link filter ([_withoutHiddenAddresses]).
   String boxText(CanvasNode n, [Set<String> off = const {}, LibraryPage? page]) {
     switch (boxType(n, off)) {
@@ -459,8 +461,8 @@ final class NotedTools {
         return '[unsupported box]';
       case 'drawing':
         return '[drawing]';
-      case 'plan':
-        return planAiText((n as BoxRecord).snapshotText, filter: _withoutHiddenAddresses) ?? '[unsupported box]';
+      case 'plan' || 'map':
+        return snapshotAiText((n as BoxRecord).snapshotText, filter: _withoutHiddenAddresses) ?? '[unsupported box]';
       case 'sheet':
         return _sheetText(n as BoxRecord).text;
     }
@@ -639,7 +641,7 @@ final class NotedTools {
     final parts = switch (type) {
       'code' => codeLines(text),
       'text file' => textFileLines(text),
-      'plan' => planLines(text),
+      'plan' || 'map' => snapshotLines(text),
       _ => null,
     };
     if (parts == null) return ['box ${n.id}: ${snippetOf(text, ranges).text}'];
@@ -660,7 +662,7 @@ final class NotedTools {
     }
     if (texts == null || texts.tooLarge) {
       // Cleaned, filtered and cut as a plan's snapshot is.
-      final text = fencedText(planAiText(box.snapshotText, filter: _withoutHiddenAddresses) ?? '') ?? '';
+      final text = fencedText(snapshotAiText(box.snapshotText, filter: _withoutHiddenAddresses) ?? '') ?? '';
       final ranges = q.rangesIn(text);
       return ranges == null ? const [] : ['box ${box.id} (sheet): ${snippetOf(text, ranges).text}'];
     }
@@ -714,7 +716,7 @@ final class NotedTools {
 
   /// Pages whose title or text holds every word of [query], as JSON with a
   /// snippet of each match, and where in the box it is for a code block, a text
-  /// file, a sheet and a plan. Only visible pages are looked at.
+  /// file, a sheet, a plan and a map. Only visible pages are looked at.
   ToolOutput search(String query) {
     final results = searchEntries(query);
     if (results == null) return (text: noSearchWords, isError: true);

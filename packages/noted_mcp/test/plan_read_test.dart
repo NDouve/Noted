@@ -12,7 +12,8 @@ import 'fixture.dart';
 
 // Lane ai-reads, task 1: the server shows a Plan box's stored snapshot and
 // never decodes its data, and a link to a page the caller can't see is left out
-// of plans, code blocks and text files. The closed-write pins of the plan are in
+// of plans, code blocks and text files. A Map box is shown by the same rule. The
+// closed-write pins of both are in
 // code_read_test.dart. "Pin" tests pass without the change, by design.
 
 const _open = 'f0000000000000d1';
@@ -33,9 +34,9 @@ final Map<String, Object?> _data = {
 };
 const _snapshot = 'Floor plan\nUnits: metric. Scaled.\nRooms (centerline area, perimeter):\n- Okapi room: 12 m², 14 m\nPins: 1';
 
-BoxRecord _plan(String id, {String snapshot = _snapshot, int v = 1}) => BoxRecord.create(
+BoxRecord _plan(String id, {String type = 'noted.plan', String snapshot = _snapshot, int v = 1}) => BoxRecord.create(
   id: id,
-  typeId: 'noted.plan',
+  typeId: type,
   dataVersion: v,
   bounds: const Bounds(0, 0, 100, 40),
   data: RawJson.encode(_data),
@@ -143,6 +144,81 @@ void main() {
   test('a Privileged page is read with a code', () async {
     put(_priv, [_plan('plan2')], ai: 'privileged');
     expect((await tools(granted: {_priv})).readPage(_priv).text, contains('Okapi room'));
+  });
+
+  group('a Map box', () {
+    // The text the map module's own test pins for its snapshot (packages/boxes/map).
+    const snapshot = '''
+Map: Site
+Units: imperial. Imagery: on.
+Bounds of what is shown: west -10.000000, south 0.000000, east 0.000000, north 20.500000
+Layers:
+- Parcels; shapefile; shown; 3 features (2 polygons, 1 without a shape); system NAD83 / Test; west -10.000000, south 20.000000, east -9.500000, north 20.250000; fields: LABEL
+- KML k; KML; hidden; 1,200 features (1 point, 1,199 lines); system WGS84; west -50.000000, south -50.000000, east 50.000000, north 50.000000; fields: Folder, … and 69 more
+- KML z; KMZ; shown; 0 features; system WGS84
+Pins:
+- Gate: longitude -9.123457, latitude 20.500000
+- Pin without a name: longitude 0.000000, latitude 0.000000
+Entries that need repair: 1''';
+    BoxRecord map(String id, {String text = snapshot, int v = 1}) => _plan(id, type: 'noted.map', snapshot: text, v: v);
+
+    Future<List<Object?>> find(String query) async =>
+        [for (final r in (await tools()).searchEntries(query)!) if (r['id'] == _open) ...r['matches']! as List<Object?>];
+
+    test('is shown as its stored snapshot, fenced, with no revision and no decode', () async {
+      put(_open, [map('map1')]);
+      final t = await tools();
+      const shown = '**map** · box `map1`\n\n```\n$snapshot\n```';
+      expect(t.readBox('map1').text, shown);
+      expect(t.readPage(_open).text, '# Plan page\n\n$shown\n');
+      final all = [t.readPage(_open), t.search('gate'), t.search('LEAK')].map((o) => o.text).join();
+      for (final s in ['LEAK-', 'noted:', Ids.public]) {
+        expect(all, isNot(contains(s)), reason: s);
+      }
+      expect(decoded, isEmpty);
+    });
+
+    test('is found under its headings, or without a place', () async {
+      put(_open, [map('map1')]);
+      expect((await find('parcels')).single, startsWith('box map1 (map, Layers): - Parcels; shapefile'));
+      expect(await find('gate'), ['box map1 (map, Pins): - Gate: longitude -9.123457, latitude…']);
+      expect(await find('imagery'), ['box map1 (map): Units: imperial. Imagery: on.']);
+      expect(await find('repair'), ['box map1 (map): Entries that need repair: 1']);
+      put(_open, [map('map1', text: 'Map: Pins:\nUnits: metric. Imagery: off.')]);
+      expect(await find('metric'), ['box map1 (map): Units: metric. Imagery: off.'], reason: 'a title is no heading');
+    });
+
+    test('without a snapshot is [unsupported box] under its type line', () async {
+      put(_open, [map('none', text: ''), map('blank', text: ' \n\t')]);
+      final t = await tools();
+      for (final id in ['none', 'blank']) {
+        expect(t.readBox(id).text, '**map** · box `$id`\n\n[unsupported box]');
+      }
+      expect(decoded, isEmpty);
+    });
+
+    test('loses a link to a page the AI can\'t see, in the text and in search', () async {
+      const gone = 'noted:page/${Ids.hidden}', kept = 'noted:page/${Ids.public}';
+      put(_open, [map('map1', text: 'Map\nPins:\n- Okapi [diary]($gone) $gone; $kept: longitude 1.000000, latitude 2.000000')]);
+      final t = await tools();
+      const line = '- Okapi diary ; $kept: longitude 1.000000, latitude 2.000000';
+      expect(t.readBox('map1').text, endsWith('\n```\nMap\nPins:\n$line\n```'));
+      expect((await find('okapi')).single, startsWith('box map1 (map, Pins): - Okapi diary ; '));
+      expect(t.searchEntries(Ids.hidden), isEmpty);
+    });
+
+    test('pin: at another data version, encrypted or on a Guarded page is not shown, decoded nor searched', () async {
+      final raw = map('enc').toRaw().text.replaceFirst('"noted":{', '"noted":{"encrypted":true,');
+      put(_open, [map('v2', v: 2), readNode(RawJson.trusted(raw), fallbackId: 'enc')]);
+      put(_guarded, [map('map3')], ai: 'guarded');
+      final t = await tools(granted: {_guarded});
+      expect(t.readBox('v2').text, '**unsupported** · box `v2`\n\n[unsupported box]');
+      expect(t.readBox('enc').text, '**encrypted** · box `enc`\n\n[encrypted box]');
+      expect(t.readPage(_guarded).text, noSuchPage(_guarded));
+      expect(t.readBox('map3').text, noSuchBox('map3'));
+      expect(t.searchEntries('parcels'), isEmpty);
+      expect(decoded, isEmpty);
+    });
   });
 
   group('links in a plan, a code block and a text file', () {

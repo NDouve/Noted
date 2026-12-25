@@ -56,7 +56,7 @@ export 'src/format/note_markdown_import.dart';
 export 'src/format/note_snapshot.dart';
 export 'src/format/page_format.dart';
 export 'src/format/page_splice.dart';
-export 'src/format/plan_box_text.dart';
+export 'src/format/snapshot_box_text.dart';
 export 'src/json/raw_json.dart';
 export 'src/model/bounds.dart';
 export 'src/model/box_layout.dart';

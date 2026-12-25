@@ -14,9 +14,10 @@ import 'fixture.dart';
 
 // Lane mcp-code-read: the server reads the code block (`noted.code`) and the
 // text file box (`noted.textfile`) through a separate read table, and writes
-// neither. The closed-write pins cover the Plan box (`noted.plan`) and the
-// Sheet box (`noted.sheet`) too. Groups are named "new behaviour" (fails
-// without the change) or "regression pin" (passes without it, by design).
+// neither. The closed-write pins cover the Plan box (`noted.plan`), the
+// Map box (`noted.map`) and the Sheet box (`noted.sheet`) too. Groups are named
+// "new behaviour" (fails without the change) or "regression pin" (passes
+// without it, by design).
 
 const _open = 'f0000000000000c1';
 const _priv = 'f0000000000000c2';
@@ -28,6 +29,7 @@ const _tfMark = 'TF-DATA-MARK';
 const _noteMark = 'NOTE-DATA-MARK';
 const _draftMark = 'DRAFTWORD';
 const _planMark = 'PLAN-DATA-MARK';
+const _mapMark = 'MAP-DATA-MARK';
 const _sheetMark = 'SHEET-DATA-MARK';
 
 const _at = Bounds(0, 0, 100, 40);
@@ -297,9 +299,9 @@ void main() {
 
     Future<ToolOutput> call(String op, [Map<String, Object?> args = const {}]) => toolbox().steward(op, code: token(_stewardId), args: args);
 
-    const ids = ['code1', 'tf1', 'plan1', 'sheet1'];
+    const ids = ['code1', 'tf1', 'plan1', 'map1', 'sheet1'];
     void noneDecoded(String why) {
-      for (final mark in [_codeMark, _tfMark, 'LEAK-HASH', _planMark, _sheetMark]) {
+      for (final mark in [_codeMark, _tfMark, 'LEAK-HASH', _planMark, _mapMark, _sheetMark]) {
         expect(decodedAny(mark), isFalse, reason: '$why $mark');
       }
     }
@@ -308,6 +310,7 @@ void main() {
       boxV('code1', 'noted.code', codeData(), at: const Bounds(0, 300, 200, 100)),
       boxV('tf1', 'noted.textfile', tfData(draft: 'd', draftBy: 'DEV'), at: const Bounds(0, 420, 200, 100)),
       boxV('plan1', 'noted.plan', {'v': 1, 'x': _planMark}, at: const Bounds(0, 720, 200, 100)),
+      boxV('map1', 'noted.map', {'units': 'metric', 'x': _mapMark}, at: const Bounds(0, 960, 200, 100)),
       boxV('sheet1', 'noted.sheet', {'sheets': <Object?>[], 'x': _sheetMark}, at: const Bounds(0, 840, 200, 100)),
     ];
 
@@ -428,7 +431,7 @@ void main() {
 
     test('create_box with a read-only type writes nothing', () async {
       final before = File(tripsPath(live)).readAsBytesSync();
-      for (final type in ['code', 'textfile', 'plan', 'sheet']) {
+      for (final type in ['code', 'textfile', 'plan', 'map', 'sheet']) {
         final out = await call('create_box', {'page_id': live, 'type': type, 'content': 'x'});
         expect(out.isError, isTrue, reason: type);
         expect(out.text, contains('type must be'));
@@ -477,7 +480,7 @@ void main() {
       final out = await call('set_page_layout', {'page_id': id, 'layout': 'managed'});
       expect(out.isError, isFalse, reason: out.text);
       final answer = jsonDecode(out.text) as Map;
-      expect(answer['held'], greaterThanOrEqualTo(4));
+      expect(answer['held'], greaterThanOrEqualTo(ids.length));
       for (final b in raw.keys) {
         expect(load(id).node(b)!.toRaw().text, raw[b], reason: b);
         expect((load(id).node(b)! as BoxRecord).layout, isNull, reason: b);

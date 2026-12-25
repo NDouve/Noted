@@ -564,9 +564,9 @@ void main() {
       expect((await w.call('search', {'query': 'label'})).$2, hasLength(1));
     });
 
-    test('a plan, a code block and a text file keep only the text of a link to it, in reads and in the search', () async {
+    test('a plan, a map, a code block and a text file keep only the text of a link to it, in reads and in the search', () async {
       const text = 'Okapi [there](noted:page/$_hiddenPage) [box](noted:box/$_hiddenBox) NOTED:page/$_hiddenPage [mine](noted:page/$_page)';
-      const ids = ['p1', 'c1', 't1'];
+      const ids = ['p1', 'm1', 'c1', 't1'];
       final (w, _, _) = world(
         [
           page(
@@ -574,6 +574,7 @@ void main() {
             'Trip page',
             nodes: [
               box('p1', 'noted.plan', {'v': 1}, _at, snapshot: text),
+              box('m1', 'noted.map', {'units': 'metric'}, _row(3), snapshot: text),
               box('c1', 'noted.code', {'language': 'plain', 'text': text}, _row(1)),
               box('t1', 'noted.textfile', {
                 'file': {'name': 'a.txt', 'size': text.length, 'hash': 'h', 'data': ''},
@@ -653,7 +654,8 @@ void main() {
                 'preview': line,
               }, _row(2)),
               box('p1', 'noted.plan', {'v': 1}, _row(3), snapshot: 'Rooms (centerline area, perimeter):\n- $line'),
-              box('s1', 'noted.sheet', _sheet('x'), _row(4)),
+              box('m1', 'noted.map', {'units': 'metric'}, _row(4), snapshot: 'Map\nPins:\n- $line'),
+              box('s1', 'noted.sheet', _sheet('x'), _row(5)),
             ],
           ),
         ],
@@ -666,6 +668,7 @@ void main() {
         'box t1 (text file, name): okapi.txt',
         'box t1 (text file, line 1): okapi there',
         'box p1 (plan, Rooms): - okapi there',
+        'box m1 (map, Pins): - okapi there',
         'box s1 (sheet, Costs!A1): Okapi there x',
       ]);
     });

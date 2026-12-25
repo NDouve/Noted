@@ -297,6 +297,9 @@ void main() {
     ];
     // Box types with a codec that the server deliberately doesn't render.
     const unrendered = {'noted.template.sticky-label'};
+    // Box types the server shows whose module isn't in this tree yet: the Map
+    // box, on lane/map. The test below fails once it is.
+    const modulesNotHereYet = {'noted.map'};
 
     /// type id -> data version, for every codec class in [codecFiles].
     Map<String, int> moduleVersions() {
@@ -317,6 +320,14 @@ void main() {
       return out;
     }
 
+    test('a box type of modulesNotHereYet has no module here', () {
+      expect(
+        moduleVersions().keys.toSet().intersection(modulesNotHereYet),
+        isEmpty,
+        reason: 'the module is here now: delete its type from modulesNotHereYet, so its version is compared',
+      );
+    });
+
     test('the read table\'s highest version is each module\'s dataVersion', () {
       final modules = moduleVersions();
       for (final e in boxDataVersions.entries) {
@@ -326,23 +337,24 @@ void main() {
         expect(top, v, reason: '${e.key}: update the MCP renderer for v$v, then add $v');
       }
       for (final e in boxReadOnlyVersions.entries) {
+        if (modulesNotHereYet.contains(e.key)) continue;
         final v = modules[e.key];
         expect(v, isNotNull, reason: 'no codec found for ${e.key}');
         expect(e.value.reduce((a, b) => a > b ? a : b), v, reason: '${e.key}: update the MCP reader for v$v, then add $v');
       }
       expect(
         modules.keys.toSet().difference(unrendered),
-        {...boxDataVersions.keys, ...boxReadOnlyVersions.keys},
+        {...boxDataVersions.keys, ...boxReadOnlyVersions.keys}.difference(modulesNotHereYet),
         reason: 'a box module the server neither lists nor deliberately leaves unrendered',
       );
     });
 
-    test('new behaviour: the code block, text file box, plan and sheet are rendered, and the two tables are disjoint', () {
+    test('new behaviour: the code block, text file box, plan, map and sheet are rendered, and the two tables are disjoint', () {
       expect(unrendered, isNot(contains('noted.code')));
       expect(unrendered, isNot(contains('noted.textfile')));
       expect(unrendered, isNot(contains('noted.plan')));
       expect(unrendered, isNot(contains('noted.sheet')));
-      expect(boxReadOnlyVersions.keys.toSet(), {'noted.code', 'noted.textfile', 'noted.plan', 'noted.sheet'});
+      expect(boxReadOnlyVersions.keys.toSet(), {'noted.code', 'noted.textfile', 'noted.plan', 'noted.map', 'noted.sheet'});
       expect(boxDataVersions.keys.toSet().intersection(boxReadOnlyVersions.keys.toSet()), isEmpty);
       for (final e in boxReadOnlyVersions.entries) {
         expect(e.value, {1}, reason: e.key);

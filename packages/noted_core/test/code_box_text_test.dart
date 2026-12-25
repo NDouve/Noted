@@ -240,7 +240,7 @@ void main() {
       String filter(String s) => s.replaceAll('SECRET', '');
       final long = '${'a' * (textFileReadMaxBytes - 3)}SECRETb';
       expect(textFileAiText(tf(preview: 'x', more: {'draft': long}), filter: filter), isNot(contains('SEC')));
-      expect(planAiText(long, filter: filter), isNot(contains('SEC')));
+      expect(snapshotAiText(long, filter: filter), isNot(contains('SEC')));
       expect(
         codeBlockAiText({'language': 'plain', 'text': '${'a' * (codeBlockReadMaxBytes - 3)}SECRETb'}, filter: filter),
         isNot(contains('SEC')),

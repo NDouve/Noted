@@ -86,19 +86,19 @@ Iterable<PlacedText>? textFileLines(String text) {
   return <PlacedText>[(place: 'name', text: name)].followedBy(lines);
 }
 
-/// The lines of a Plan box's text for AI ([planAiText]), each with the heading
+/// The lines of a Plan or a Map box's text for AI ([snapshotAiText]), each with the heading
 /// it is under, or null when [text] isn't one.
-Iterable<PlacedText>? planLines(String text) => switch (fencedText(text)) {
+Iterable<PlacedText>? snapshotLines(String text) => switch (fencedText(text)) {
   null => null,
-  final plan => _underHeadings(plan),
+  final snapshot => _underHeadings(snapshot),
 };
 
-// `Rooms (centerline area, perimeter):`, then a line for each room.
+// `Rooms (centerline area, perimeter):` or `Layers:`, then a line for each.
 final RegExp _heading = RegExp(r'^([^\s:()-][^:()]{0,39}?)(?: \([^()]*\))?:$');
 
-Iterable<PlacedText> _underHeadings(String plan) sync* {
+Iterable<PlacedText> _underHeadings(String snapshot) sync* {
   String? heading;
-  for (final line in LineSplitter.split(plan)) {
+  for (final line in LineSplitter.split(snapshot)) {
     if (!line.startsWith('- ') && !line.startsWith('… ')) heading = _heading.firstMatch(line)?[1];
     yield (place: heading, text: line);
   }

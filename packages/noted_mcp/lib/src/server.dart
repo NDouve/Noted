@@ -230,7 +230,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'left to right, each with its type and box id. Notes are markdown; '
         'drawings, images and files are [drawing], [image: alt text], [file: '
         'name]. A flow box is an outline of its items, statuses and links, '
-        'then its data as JSON. Code, text file, plan and sheet boxes are fenced text. '
+        'then its data as JSON. Code, text file, plan, map and sheet boxes are fenced text. '
         'AI boxes are markdown too, and what an AI wrote is marked '
         '<ai-written>. Pass the alias of the code the user saved for a Privileged page '
         'or its binder. You see boxes only by their id.',
@@ -271,7 +271,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     description:
         'Finds pages whose title or text holds every word (put a phrase in '
         'quotes). Returns JSON with page ids and a snippet of each match, and '
-        'in a code, text file, sheet or plan box where it is (a sheet\'s cell or '
+        'in a code, text file, sheet, plan or map box where it is (a sheet\'s cell or '
         'row can be given to read_box as range). It looks only at the pages you can read: the Open ones, and with a page '
         'or binder code the pages it covers.',
     inputSchema: Schema.object(

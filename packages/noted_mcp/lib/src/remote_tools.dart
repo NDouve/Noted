@@ -97,7 +97,7 @@ final class RemoteTools {
       'read_page',
       'Reads a page as markdown: its title, then each box top to bottom and left to right, each with its type and box id. '
           'Drawings, images and files are [drawing], [image: alt text], [file: name]. A flow box is an outline of its items, '
-          'then its data as JSON. Code, text file, plan and sheet boxes are fenced text. What an AI wrote in an AI box is marked <ai-written>.',
+          'then its data as JSON. Code, text file, plan, map and sheet boxes are fenced text. What an AI wrote in an AI box is marked <ai-written>.',
       NotedMcpServer.pageArguments,
       const ['page_id'],
     ),
@@ -115,7 +115,7 @@ final class RemoteTools {
     _tool(
       'search',
       'Finds pages whose title or text holds every word (put a phrase in quotes): page ids and a snippet of each match, '
-          'and in a code, text file, sheet or plan box where it is (a sheet\'s cell or row can be given to read_box as range).',
+          'and in a code, text file, sheet, plan or map box where it is (a sheet\'s cell or row can be given to read_box as range).',
       NotedMcpServer.searchArguments,
       const ['query'],
     ),

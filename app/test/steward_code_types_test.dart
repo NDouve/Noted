@@ -15,8 +15,8 @@ import 'support/notebook_folder.dart';
 // Regression pins (lane mcp-code-read, design rev. 3, section 4, the "running"
 // rows): with Noted running, every steward and AI write op over the link
 // refuses the code block (`noted.code`), the text file box
-// (`noted.textfile`), the Plan box (`noted.plan`) and the Sheet box
-// (`noted.sheet`), on the open page and on a closed one, and leaves the
+// (`noted.textfile`), the Plan box (`noted.plan`), the Map box (`noted.map`,
+// whose module this app may not have) and the Sheet box (`noted.sheet`), on the open page and on a closed one, and leaves the
 // box's record as it was. They pass on unchanged code by design: reading over
 // MCP is a table of its own and must not make a type writable.
 
@@ -77,9 +77,9 @@ void main() {
     return e.message;
   }
 
-  // One box of each type, as the app's own codecs create them,
-  // on [page] (the open page, or a closed one).
-  const types = {'cb': 'noted.code', 'tf': 'noted.textfile', 'pl': 'noted.plan', 'sh': 'noted.sheet'};
+  // One box of each type, as the app's own codecs create them (for a type
+  // without a module, as a page file may hold it), on [page] (the open page, or a closed one).
+  const types = {'cb': 'noted.code', 'tf': 'noted.textfile', 'pl': 'noted.plan', 'mp': 'noted.map', 'sh': 'noted.sheet'};
 
   for (final placed in ['open', 'closed']) {
     group('the box on the $placed page', () {
@@ -91,7 +91,13 @@ void main() {
         final third = await nb.createPage(binderPath: binderPath);
         await nb.open(placed == 'open' ? home : other);
         for (final e in types.entries) {
-          nb.current!.insertBox(createBox(nb.modules.codecs.codecFor(e.value)!, const Bounds(40, 700, 300, 80)).withId(e.key));
+          const at = Bounds(40, 700, 300, 80);
+          final codec = nb.modules.codecs.codecFor(e.value);
+          nb.current!.insertBox(
+            codec == null
+                ? BoxRecord.create(id: e.key, typeId: e.value, dataVersion: 1, bounds: at, data: RawJson.encode({}), snapshotText: 'Map', rev: 'r')
+                : createBox(codec, at).withId(e.key),
+          );
         }
         await nb.flush();
         page = nb.currentId!;
@@ -106,6 +112,9 @@ void main() {
       for (final e in types.entries) {
         final id = e.key;
         final type = e.value;
+
+        // A box without a module here is refused before its level is asked for.
+        bool hasModule() => nb.modules.codecs.codecFor(type) != null;
 
         // Runs [call], then checks the answer and that the box's record, its
         // page's file and the archive page's file are as they were.
@@ -162,12 +171,20 @@ void main() {
           expect(binderBytes(), binderBefore);
         });
 
-        test('$type: move_box is not_permitted', () async {
-          await pinned(AiLinkCode.notPermitted, () => tool('move_box', {'page_id': page, 'box_id': id, 'x': 5.0, 'y': 5.0}), message: contains('Moving this box'));
+        test('$type: move_box is not_permitted; without a module busy on the open page, else not_writable', () async {
+          await pinned(
+            hasModule() ? AiLinkCode.notPermitted : (placed == 'open' ? AiLinkCode.busy : AiLinkCode.notWritable),
+            () => tool('move_box', {'page_id': page, 'box_id': id, 'x': 5.0, 'y': 5.0}),
+            message: hasModule() ? contains('Moving this box') : null,
+          );
         });
 
-        test('$type: set_box_label is not_permitted', () async {
-          await pinned(AiLinkCode.notPermitted, () => tool('set_box_label', {'page_id': page, 'box_id': id, 'label': 'snapshot'}), message: contains('Labelling this box'));
+        test('$type: set_box_label is not_permitted; without a module not_writable', () async {
+          await pinned(
+            hasModule() ? AiLinkCode.notPermitted : AiLinkCode.notWritable,
+            () => tool('set_box_label', {'page_id': page, 'box_id': id, 'label': 'snapshot'}),
+            message: hasModule() ? contains('Labelling this box') : null,
+          );
         });
 
         test('$type: rollover_box is not_writable, only note and AI boxes', () async {
