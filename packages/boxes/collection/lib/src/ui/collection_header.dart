@@ -145,6 +145,10 @@ class CollectionHeaderState extends State<CollectionHeader> {
   final FocusNode _searchFocus = FocusNode(debugLabel: 'Collection search');
   Timer? _wait;
 
+  final ScrollController _tabScroll = ScrollController();
+  final Map<String, GlobalKey> _tabKeys = {};
+  Object? _tabShownFor;
+
   // The search has the line of a narrow header.
   bool _isOpen = false;
 
@@ -154,6 +158,7 @@ class CollectionHeaderState extends State<CollectionHeader> {
   @override
   void didUpdateWidget(CollectionHeader oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _tabKeys.removeWhere((id, _) => widget.views.every((view) => view.id != id));
     if (oldWidget.search != widget.search && !(_wait?.isActive ?? false) && _search.text != widget.search) {
       _search.text = widget.search;
     }
@@ -164,6 +169,7 @@ class CollectionHeaderState extends State<CollectionHeader> {
     _wait?.cancel();
     _search.dispose();
     _searchFocus.dispose();
+    _tabScroll.dispose();
     super.dispose();
   }
 
@@ -400,20 +406,53 @@ class CollectionHeaderState extends State<CollectionHeader> {
 
   Widget _tabs(BuildContext context, {required bool narrow}) {
     final add = widget.onAdd;
-    return ListView(
-      scrollDirection: Axis.horizontal,
-      children: [
-        for (final view in widget.views) _tab(context, view, narrow: narrow),
-        if (add != null && !narrow)
-          _menuButton('Add view', Icons.add_rounded, const ValueKey('collection-add-view'), add),
-      ],
+    return LayoutBuilder(
+      builder: (context, box) {
+        final shown = widget.views.where((view) => view.id == widget.shown).firstOrNull;
+        _showTab((widget.shown, shown?.name, widget.onMenu != null && !narrow, box.maxWidth));
+        return SingleChildScrollView(
+          controller: _tabScroll,
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final view in widget.views)
+                KeyedSubtree(
+                  key: _tabKeys.putIfAbsent(view.id, GlobalKey.new),
+                  child: _tab(context, view, narrow: narrow, room: box.maxWidth),
+                ),
+              if (add != null && !narrow)
+                _menuButton('Add view', Icons.add_rounded, const ValueKey('collection-add-view'), add),
+            ],
+          ),
+        );
+      },
     );
   }
 
-  Widget _tab(BuildContext context, CollectionView view, {required bool narrow}) {
+  // Brings the shown view's tab and its menu into view when one of [now]
+  // changes; the user scrolls the tabs otherwise.
+  void _showTab(Object now) {
+    if (now == _tabShownFor) return;
+    _tabShownFor = now;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final tab = _tabKeys[widget.shown]?.currentContext?.findRenderObject();
+      if (!mounted || tab == null || !_tabScroll.hasClients) return;
+      for (final policy in const [
+        ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+      ]) {
+        unawaited(_tabScroll.position.ensureVisible(tab, alignmentPolicy: policy));
+      }
+    });
+  }
+
+  // [room] is the width of all tabs together: a wider one is cut with an ellipsis.
+  Widget _tab(BuildContext context, CollectionView view, {required bool narrow, required double room}) {
     final scheme = Theme.of(context).colorScheme;
     final type = NotedTypography.of(context), metrics = NotedMetrics.of(context);
     final shown = view.id == widget.shown, menu = widget.onMenu, move = widget.onMove;
+    final hasMenu = shown && menu != null && !narrow;
+    final most = math.max(48.0, room - (hasMenu ? (metrics.touch ? metrics.touchTarget : 28) : 0));
     final plain = GestureDetector(
       onTapDown: (_) => widget.onShow(view.id),
       onDoubleTap: widget.onRename == null ? null : () => widget.onRename!(view.id),
@@ -427,7 +466,7 @@ class CollectionHeaderState extends State<CollectionHeader> {
           onTap: () => widget.onShow(view.id),
           child: Container(
             key: ValueKey('collection-view-${view.id}'),
-            constraints: const BoxConstraints(minWidth: 48, maxWidth: 180),
+            constraints: BoxConstraints(minWidth: 48, maxWidth: math.min(180, most)),
             padding: EdgeInsets.symmetric(horizontal: metrics.space3),
             decoration: BoxDecoration(
               color: shown ? scheme.surface : null,
@@ -474,12 +513,12 @@ class CollectionHeaderState extends State<CollectionHeader> {
         ),
       );
     }
-    if (!shown || menu == null || narrow) return tab;
+    // A row in any case, so a tab keeps the keyboard when it is chosen.
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         tab,
-        _menuButton('View menu', Icons.expand_more_rounded, const ValueKey('collection-view-menu'), menu),
+        if (hasMenu) _menuButton('View menu', Icons.expand_more_rounded, const ValueKey('collection-view-menu'), menu),
       ],
     );
   }
