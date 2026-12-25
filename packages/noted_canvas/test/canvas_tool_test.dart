@@ -263,7 +263,7 @@ void main() {
   });
 
   testWidgets(
-    'holding the pointer near an edge pans into new space and keeps every sample',
+    'holding the pointer at an edge pans into new space and keeps every sample',
     (t) async {
       await pump(t);
       selection.select(tool);
@@ -281,11 +281,11 @@ void main() {
         kind: PointerDeviceKind.mouse,
       );
       expected.add(canvas(t).view!.toWorld(const Offset(600, 400) - bar));
-      for (final x in [800.0, 1000.0, 1185.0]) {
+      for (final x in [800.0, 1000.0, 1200.0]) {
         await g.moveTo(Offset(x, 400));
         expected.add(canvas(t).view!.toWorld(Offset(x, 400) - bar));
       }
-      // Hold 15 px from the right edge for three seconds.
+      // Hold at the right edge for three seconds.
       for (var i = 0; i < 60; i++) {
         await t.pump(const Duration(milliseconds: 50));
       }
@@ -340,11 +340,58 @@ void main() {
         expect(xs[i], greaterThanOrEqualTo(xs[i - 1]));
       }
       expect(tool.samples.length, greaterThan(expected.length + 50));
-      // Further past the edge pans faster than near it (450 px/s at 15 px in).
-      expect(fastStep, greaterThan(450 * 0.1 * 1.5));
+      // Further past the edge pans faster than at it (600 px/s).
+      expect(fastStep, greaterThan(600 * 0.1 * 1.5));
       expect(tool.ended, 1);
     },
   );
+
+  // M-1: ink that ended just under the title was bent by the page scrolling.
+  testWidgets('near an edge with nothing further the canvas stays, and so does the ink', (t) async {
+    await pump(t);
+    selection.select(tool);
+    await t.pump();
+    final v0 = canvas(t).view!;
+    for (final (side, at) in [
+      ('top', const Offset(600, 15) + bar),
+      ('left', const Offset(15, 400)),
+      ('right', const Offset(1185, 400)),
+      ('bottom', const Offset(600, 785)),
+    ]) {
+      final g = await t.startGesture(const Offset(600, 400), kind: PointerDeviceKind.mouse);
+      await g.moveTo(at);
+      for (var i = 0; i < 10; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(canvas(t).view, v0, reason: side);
+      expect(tool.samples.last.position, v0.toWorld(at - bar), reason: side);
+      await g.up();
+      await t.pump();
+    }
+  });
+
+  testWidgets('near an edge with a box further on the canvas pans toward it, and stops past it', (t) async {
+    await pump(t);
+    c.insertBox(createBox(const _Codec(), const Bounds(1300, 0, 200, 100)));
+    selection.select(tool);
+    await t.pump();
+    final v0 = canvas(t).view!;
+    final g = await t.startGesture(const Offset(600, 400), kind: PointerDeviceKind.mouse);
+    await g.moveTo(const Offset(1185, 400));
+    for (var i = 0; i < 60; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    // The box's right edge is in view, with at most a frame's step more.
+    final right = canvas(t).view!.visible(const Size(1200, 800)).right;
+    expect(right, inInclusiveRange(1500 - 0.5, 1500 + 450 * 0.05));
+    // Back at the left, over what the view showed before.
+    await g.moveTo(const Offset(15, 400));
+    for (var i = 0; i < 60; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(canvas(t).view!.offset.dx, inInclusiveRange(v0.offset.dx - 0.5, v0.offset.dx + 450 * 0.05));
+    await g.up();
+  });
 
   testWidgets(
     'a stroke over the sidebar pans left; its ink is clipped to the canvas',

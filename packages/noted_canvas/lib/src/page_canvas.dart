@@ -1336,16 +1336,20 @@ class PageCanvasState extends State<PageCanvas>
   /// Auto-scroll while a tool is in use, like a text selection in a document:
   /// with the pointer within [autoPanEdge] of the canvas edge, or past it,
   /// the canvas pans toward that edge, faster the further out the pointer
-  /// is. Each tick also gives the session a sample at the pointer's screen
-  /// position, so a stroke keeps following the pointer while it scrolls.
+  /// is. Toward a side where the page has nothing further it pans only once
+  /// the pointer is at the edge or past it, so a line that ends near the edge
+  /// stays as drawn. Each tick also gives the session a sample at the pointer's
+  /// screen position, so a stroke keeps following the pointer while it scrolls.
   void _updateAutoPan() {
     final e = _lastToolEvent;
     final g = _geometry;
+    final view = _view;
     final moving =
         e != null &&
         g != null &&
+        view != null &&
         !_filled &&
-        _autoPanVelocity(e.localPosition, g.viewport) != Offset.zero;
+        _autoPanVelocity(e.localPosition, g.viewport, view) != Offset.zero;
     final ticker = _autoPan ??= createTicker(_autoPanTick);
     if (moving && !ticker.isActive) {
       _lastTick = Duration.zero;
@@ -1357,19 +1361,43 @@ class PageCanvasState extends State<PageCanvas>
 
   /// Screen pixels per second to pan, per axis, toward the edges [local]
   /// is near or past.
-  static Offset _autoPanVelocity(Offset local, Size viewport) {
-    double axis(double p, double extent) {
-      if (p < autoPanEdge) return -_autoPanSpeed(autoPanEdge - p);
+  Offset _autoPanVelocity(Offset local, Size viewport, CanvasView view) {
+    // [before] and [after]: the page goes on past that end of the view. The
+    // last pixel counts as the edge: a pointer can't pass the screen's.
+    double axis(double p, double extent, bool before, bool after) {
+      if (p < autoPanEdge) return before || p < 1 ? -_autoPanSpeed(autoPanEdge - p) : 0;
       if (p > extent - autoPanEdge) {
-        return _autoPanSpeed(p - (extent - autoPanEdge));
+        return after || p >= extent - 1 ? _autoPanSpeed(p - (extent - autoPanEdge)) : 0;
       }
       return 0;
     }
 
+    final seen = view.visible(viewport);
+    final page = _toolExtent;
+    // Half a unit: a box that ends at the edge isn't further.
     return Offset(
-      axis(local.dx, viewport.width),
-      axis(local.dy, viewport.height),
+      axis(
+        local.dx,
+        viewport.width,
+        page != null && page.left < seen.left - 0.5,
+        page != null && page.right > seen.right + 0.5,
+      ),
+      axis(
+        local.dy,
+        viewport.height,
+        page != null && page.top < seen.top - 0.5,
+        page != null && page.bottom > seen.bottom + 0.5,
+      ),
     );
+  }
+
+  // What the page holds for a running session: its boxes (in Focus view the one
+  // shown) and everything the view has shown since the session began.
+  Rect? get _toolExtent {
+    final focus = _c.focusViewId;
+    final boxes = focus == null ? _content : _c.page.node(focus)?.bounds?.rect;
+    final area = _sessionArea;
+    return area == null ? boxes : boxes?.expandToInclude(area) ?? area;
   }
 
   /// Speed for a pointer [depth] pixels into the edge zone (more than
@@ -1390,7 +1418,7 @@ class PageCanvasState extends State<PageCanvas>
     }
     final dt = elapsed - _lastTick;
     _lastTick = elapsed;
-    final v = _autoPanVelocity(e.localPosition, g.viewport);
+    final v = _autoPanVelocity(e.localPosition, g.viewport, view);
     if (v == Offset.zero) {
       _autoPan?.stop();
       return;
