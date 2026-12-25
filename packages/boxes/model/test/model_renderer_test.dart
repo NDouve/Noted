@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -15,6 +16,7 @@ import 'package:noted_box_model/src/render/isolate_model_worker.dart';
 import 'package:noted_box_model/src/render/model_queue.dart';
 import 'package:noted_box_model/src/render/model_renderer.dart';
 import 'package:noted_box_model/src/render/model_work.dart';
+import 'package:noted_core/foreign_files.dart' show ImportException;
 
 import 'model_files.dart';
 import 'raster_support.dart';
@@ -179,7 +181,6 @@ void main() {
     final view = _slowView(model);
     final all = Future.wait([
       expectLater(renderer.draw(view), _hasFailed),
-      expectLater(renderer.draw(view), _hasFailed),
       expectLater(renderer.pick(ModelPickRequest(camera: view.camera, x: 5, y: 5)), _hasFailed),
     ]);
     await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -204,15 +205,20 @@ void main() {
 
   test('an error in the isolate ends it, and doesn’t leave anyone waiting', () async {
     await load(renderer);
-    // A picture of nothing by nothing can't be made.
-    final camera = ModelCamera(turn: ModelTurn.front, center: (x: 0, y: 0, z: 0), span: 1, width: 0, height: 0);
-    await expectLater(renderer.picture(ModelPictureRequest(camera: camera)), _hasFailed);
+    await expectLater(renderer.picture(ModelPictureRequest(camera: _anyCamera, hidden: _Broken())), _hasFailed);
     await expectLater(renderer.draw(ModelDrawRequest(camera: _anyCamera, pixelRatio: 1)), _hasFailed);
   });
 
   test('on the page’s thread, jobs asked for before it was disposed of end too', () async {
     final worker = InlineModelWorker(pauses: true), one = QueuedModelRenderer(worker);
     final model = await one.load(_rackStl, ModelFormat.stl, ModelLimits.desktop);
+    // The page shows that a file is being read before that begins.
+    final other = QueuedModelRenderer(InlineModelWorker(pauses: true));
+    var hasShown = false;
+    Timer(const Duration(milliseconds: 10), () => hasShown = true);
+    await other.load(_rackStl, ModelFormat.stl, ModelLimits.desktop);
+    expect(hasShown, isTrue);
+    await other.dispose();
     var others = 0;
     Timer.run(() => others++);
     expect(await one.draw(_view(model)), isNotNull);
@@ -257,7 +263,105 @@ void main() {
     }
   });
 
-  test('what it holds stays within what it says, and that within the cap of a phone', () {
+  test('a view at rest is left off for a newer one; picks and pictures before that keep their order', () async {
+    final model = await renderer.load(_slowStl(), ModelFormat.stl, ModelLimits.desktop);
+    final view = _slowView(model), ended = <String>[];
+    final moving = ModelDrawRequest(camera: view.camera, pixelRatio: 0.1, moving: true);
+    Future<T> say<T>(String name, Future<T> what) => what.whenComplete(() => ended.add(name));
+    // Alone it is drawn to its cap; nothing else is left off for its sake.
+    final alone = (await renderer.draw(view))!;
+    expect((alone.width, alone.isComplete), (1500, false));
+    final all = [
+      say('rest', renderer.draw(view)),
+      say('pick', renderer.pick(ModelPickRequest(camera: view.camera, x: 750, y: 750))),
+      say('picture', renderer.picture(ModelPictureRequest(camera: _anyCamera))),
+      say('moving', renderer.draw(moving)),
+    ];
+    final [rest, hit, picture, frame] = await Future.wait<Object?>(all);
+    expect((rest, hit is ModelHit, picture is ModelPicture, (frame! as ModelFrame).moving), (null, true, true, true));
+    expect(ended, ['rest', 'pick', 'picture', 'moving']);
+    // The next view isn't taken for a dropped one.
+    expect(await renderer.draw(_view(model)), isNotNull);
+    // One that moves is drawn, whatever waits.
+    final frames = [renderer.draw(moving), renderer.draw(moving)];
+    expect((await Future.wait(frames)).map((frame) => frame == null), [false, false]);
+  });
+
+  test('a view has a turn for others after each step, and ends at the first that drops it', () async {
+    final mesh = readStl(_slowStl(), ModelLimits.desktop), work = ModelWork(mesh);
+    final view = _slowView(work.description);
+    var turns = 0;
+    Future<bool?> draw({required bool moving, int? dropAt}) {
+      turns = 0;
+      return work.draw(
+        ModelDrawRequest(camera: view.camera, pixelRatio: 0.5, moving: moving),
+        (width, height, rgba, isComplete) => isComplete,
+        turn: () async => turns++,
+        isDropped: () => dropAt == turns,
+      );
+    }
+
+    expect(await draw(moving: false), isNotNull);
+    expect(turns, greaterThan(20));
+    expect(await draw(moving: false, dropAt: 2), isNull);
+    expect(turns, 2);
+    // Dropped while it waited.
+    expect(await draw(moving: false, dropAt: 0), isNull);
+    expect(turns, 0);
+    // One that moves has none, and stops sooner.
+    expect(await draw(moving: true, dropAt: 0), isNotNull);
+    expect(turns, 0);
+  });
+
+  test('a moving view does a tenth of the work at most', () async {
+    final sheets = [
+      for (var i = 0; i < 1000; i++) ...[0.0, i / 10, 0.0, 1000.0, i / 10, 0.0, 500.0, i / 10, 1000.0],
+    ];
+    final work = ModelWork(readStl(binaryStl(sheets), ModelLimits.desktop));
+    final camera = ModelCamera(
+      turn: ModelTurn.front,
+      center: work.description.bounds.center,
+      span: 100,
+      width: 800,
+      height: 600,
+    );
+    Future<bool?> draw(double ratio, {required bool moving}) => work.draw(
+      ModelDrawRequest(camera: camera, pixelRatio: ratio, moving: moving),
+      (width, height, rgba, isComplete) => isComplete,
+    );
+    // The same 800 by 600 pixels.
+    expect(await draw(1, moving: false), isTrue);
+    expect(await draw(2, moving: true), isFalse);
+  });
+
+  test('whatever goes wrong while reading is a refusal', () {
+    ModelWork read(Object error) =>
+        ModelWork.read(_rackStl, ModelFormat.stl, ModelLimits.desktop, reader: (bytes, format, limits) => throw error);
+    expect(() => read(const OutOfMemoryError()), refuses('the memory this device has'));
+    expect(() => read(StateError('a mistake')), refuses('can’t be read'));
+    expect(() => read(const ImportException('is empty')), refuses('is empty'));
+  });
+
+  test('the lighter mesh is there when a file has been read, before any view', () {
+    final bytes = binaryStl(ellipsoid(400, 200, 10, 10, 10));
+    final mesh = readStl(bytes, ModelLimits.desktop);
+    expect(mesh.triangleCount, greaterThan(mostMovingTriangles));
+    expect(ModelWork(mesh).isPrepared, isFalse);
+    expect(ModelWork.read(bytes, ModelFormat.stl, ModelLimits.desktop).isPrepared, isTrue);
+  });
+
+  test('a mesh whose parts share corners is held to what it says too', () async {
+    final work = ModelWork(sharedMesh(ellipsoid(400, 200, 10, 10, 10), 41));
+    expect(work.description.triangles, greaterThan(mostMovingTriangles));
+    final camera = ModelCamera.fit(work.description.bounds, width: 1900, height: 1300);
+    for (final moving in [true, false]) {
+      final request = ModelDrawRequest(camera: camera, pixelRatio: 1, moving: moving);
+      expect(await work.draw(request, (width, height, rgba, isComplete) => isComplete), isTrue);
+    }
+    expect(work.heldBytes, inInclusiveRange(work.description.heldBytes * 0.5, work.description.heldBytes));
+  });
+
+  test('what it holds stays within what it says, and that within the cap of a phone', () async {
     // As many triangles and corners as a phone takes, all with sharp edges.
     const limits = ModelLimits.phone;
     final random = math.Random(10);
@@ -277,7 +381,10 @@ void main() {
     final says = work.description.heldBytes;
     expect(says, lessThan(limits.heldBytes));
     for (final moving in [false, true, false]) {
-      work.draw(ModelDrawRequest(camera: camera, pixelRatio: 1, moving: moving), (width, height, rgba, isComplete) {});
+      await work.draw(
+        ModelDrawRequest(camera: camera, pixelRatio: 1, moving: moving),
+        (width, height, rgba, isComplete) => true,
+      );
     }
     work.picture(ModelPictureRequest(camera: camera));
     expect(work.heldBytes, inInclusiveRange(says * 0.8, says));
@@ -291,6 +398,24 @@ void main() {
     expect(pageHadItsTurn, isTrue);
     await one.dispose();
   });
+}
+
+/// Hidden parts that can't be asked for: a mistake in the isolate.
+final class _Broken extends SetBase<String> {
+  @override
+  bool contains(Object? element) => throw StateError('broken');
+  @override
+  bool add(String value) => false;
+  @override
+  bool remove(Object? value) => false;
+  @override
+  String? lookup(Object? element) => null;
+  @override
+  Iterator<String> get iterator => const <String>[].iterator;
+  @override
+  int get length => 1;
+  @override
+  Set<String> toSet() => this;
 }
 
 final ModelCamera _anyCamera = ModelCamera(

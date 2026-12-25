@@ -82,7 +82,8 @@ ModelPoint pointOfVertex(ModelMesh mesh, int vertex) =>
     (x: mesh.positions[3 * vertex], y: mesh.positions[3 * vertex + 1], z: mesh.positions[3 * vertex + 2]);
 
 /// The edges of a mesh that are drawn as lines: those with one triangle, with
-/// more than two, or with two whose planes meet at 30 degrees or more.
+/// more than two, or with two whose planes meet at 30 degrees or more. Only the
+/// triangles of one part count together.
 final class SharpEdges {
   const SharpEdges({required this.ends, required this.parts});
 
@@ -113,13 +114,16 @@ SharpEdges sharpEdgesOf(ModelMesh mesh) {
   final byHigh = _sorted(corners.length, mesh.vertexCount, high, (i) => i);
   final sorted = _sorted(corners.length, mesh.vertexCount, low, (i) => byHigh[i]);
 
-  final partOf = _partsOfVertices(mesh);
+  final partOf = _partsOfTriangles(mesh);
   final ends = Uint32List(2 * sorted.length), parts = Uint32List(sorted.length);
   final a = Float64List(3), b = Float64List(3);
   var count = 0;
+  var inOrder = true;
   for (var from = 0, to = 0; from < sorted.length; from = to) {
-    final first = sorted[from], from1 = low(first), from2 = high(first);
-    for (to = from + 1; to < sorted.length && low(sorted[to]) == from1 && high(sorted[to]) == from2; to++) {}
+    final first = sorted[from], from1 = low(first), from2 = high(first), part = partOf[first ~/ 3];
+    // Those of one edge are still in the order of their parts.
+    bool isSame(int corner) => low(corner) == from1 && high(corner) == from2 && partOf[corner ~/ 3] == part;
+    for (to = from + 1; to < sorted.length && isSame(sorted[to]); to++) {}
     if (to - from == 2) {
       final second = sorted[from + 1];
       _normal(mesh, first ~/ 3, a);
@@ -131,9 +135,18 @@ SharpEdges sharpEdgesOf(ModelMesh mesh) {
     }
     ends[2 * count] = from1;
     ends[2 * count + 1] = from2;
-    parts[count++] = partOf[from1];
+    if (count > 0 && part < parts[count - 1]) inOrder = false;
+    parts[count++] = part;
   }
-  return SharpEdges(ends: ends.sublist(0, 2 * count), parts: parts.sublist(0, count));
+  if (inOrder) return SharpEdges(ends: ends.sublist(0, 2 * count), parts: parts.sublist(0, count));
+  // Only parts that share corners are mixed.
+  final byPart = _sorted(count, mesh.parts.length, (i) => parts[i], (i) => i);
+  return SharpEdges(
+    ends: Uint32List.fromList([
+      for (final i in byPart) ...[ends[2 * i], ends[2 * i + 1]],
+    ]),
+    parts: Uint32List.fromList([for (final i in byPart) parts[i]]),
+  );
 }
 
 /// The items `itemAt(0)` to `itemAt(length - 1)` by their [key], which is below
@@ -154,14 +167,11 @@ Uint32List _sorted(int length, int keys, int Function(int item) key, int Functio
   return out;
 }
 
-/// The index of the part of each vertex.
-Uint32List _partsOfVertices(ModelMesh mesh) {
-  final out = Uint32List(mesh.vertexCount);
+/// The index of the part of each triangle.
+Uint32List _partsOfTriangles(ModelMesh mesh) {
+  final out = Uint32List(mesh.triangleCount);
   for (final (i, part) in mesh.parts.indexed) {
-    final end = 3 * (part.firstTriangle + part.triangles);
-    for (var corner = 3 * part.firstTriangle; corner < end; corner++) {
-      out[mesh.corners[corner]] = i;
-    }
+    out.fillRange(part.firstTriangle, part.firstTriangle + part.triangles, i);
   }
   return out;
 }
@@ -184,7 +194,8 @@ void _normal(ModelMesh mesh, int triangle, Float64List out) {
 /// more than the rounding in a file, less than the finest round shape.
 const double _inLine = 0.002;
 
-/// The vertices a measurement snaps to.
+/// The vertices a measurement snaps to. One that parts share is there for each
+/// part it is a corner of.
 final class SnapCorners {
   const SnapCorners({required this.vertices, required this.parts});
 
@@ -196,8 +207,9 @@ final class SnapCorners {
   int get length => vertices.length;
 }
 
-/// The corners of [mesh], in their order: the vertices where three or more of
-/// its sharp [edges] meet, or two that aren't in line.
+/// The corners of [mesh], in the order of its parts and then their own: the
+/// vertices where three or more of a part's sharp [edges] meet, or two that
+/// aren't in line.
 SnapCorners snapCornersOf(ModelMesh mesh, SharpEdges edges) {
   final count = Uint32List(mesh.vertexCount);
   // The other ends of the first two edges at each vertex.
@@ -207,19 +219,27 @@ SnapCorners snapCornersOf(ModelMesh mesh, SharpEdges edges) {
     count[vertex]++;
   }
 
-  for (var i = 0; i < edges.ends.length; i += 2) {
-    meet(edges.ends[i], edges.ends[i + 1]);
-    meet(edges.ends[i + 1], edges.ends[i]);
-  }
   bool isCorner(int vertex) =>
       count[vertex] > 2 ||
       (count[vertex] == 2 && !_areInLine(mesh, vertex, others[2 * vertex], others[2 * vertex + 1]));
-  final vertices = Uint32List.fromList([
-    for (var vertex = 0; vertex < mesh.vertexCount; vertex++)
-      if (isCorner(vertex)) vertex,
-  ]);
-  final partOf = _partsOfVertices(mesh);
-  return SnapCorners(vertices: vertices, parts: Uint32List.fromList([for (final vertex in vertices) partOf[vertex]]));
+  final vertices = <int>[], parts = <int>[];
+  for (var from = 0, to = 0; from < edges.length; from = to) {
+    final part = edges.parts[from];
+    for (; to < edges.length && edges.parts[to] == part; to++) {
+      meet(edges.ends[2 * to], edges.ends[2 * to + 1]);
+      meet(edges.ends[2 * to + 1], edges.ends[2 * to]);
+    }
+    final found = <int>[];
+    for (var i = 2 * from; i < 2 * to; i++) {
+      final vertex = edges.ends[i];
+      if (isCorner(vertex)) found.add(vertex);
+      // Looked at, and free for the next part.
+      count[vertex] = 0;
+    }
+    vertices.addAll(found..sort());
+    parts.addAll(Iterable.generate(found.length, (_) => part));
+  }
+  return SnapCorners(vertices: Uint32List.fromList(vertices), parts: Uint32List.fromList(parts));
 }
 
 /// Whether the way from [a] over [vertex] to [b] is straight.

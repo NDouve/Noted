@@ -19,7 +19,7 @@ final class ThreeMfPackage {
     final zip = ZipReader(
       bytes,
       ZipLimits(entryBytes: limits.partBytes, archiveBytes: limits.unpackedBytes, entries: ModelLimits.zipParts),
-      // Slicers write their files with miniz, some in this form.
+      // A zip writer may write a small file in this form, too.
       zip64: true,
     );
     final package = ThreeMfPackage._(zip);

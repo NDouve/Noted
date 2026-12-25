@@ -24,8 +24,11 @@ final class ModelShape {
         if (vertex >= high) high = vertex + 1;
       }
       final firstEdge = edge;
-      while (edge < edges.length && edges.parts[edge] == i) {
-        edge++;
+      for (; edge < edges.length && edges.parts[edge] == i; edge++) {
+        for (var end = 2 * edge; end < 2 * edge + 2; end++) {
+          low = math.min(low, edges.ends[end]);
+          high = math.max(high, edges.ends[end] + 1);
+        }
       }
       ranges.add((part: part, firstVertex: low, endVertex: high, firstEdge: firstEdge, endEdge: edge));
     }
@@ -40,10 +43,38 @@ final class ModelShape {
   final ModelBounds? _bounds;
   final List<_PartRange> _parts;
 
+  /// Whether the vertices of each part come after those of the part before. They
+  /// don't where parts are volumes of one mesh.
+  bool get hasVerticesByPart {
+    var end = 0;
+    for (final part in _parts) {
+      if (part.firstVertex < end) return false;
+      end = part.endVertex;
+    }
+    return true;
+  }
+
+  /// The vertices of [parts], each once.
+  static List<(int, int)> _verticesOf(List<_PartRange> parts) {
+    final out = <(int, int)>[];
+    final sorted = parts.toList()..sort((a, b) => a.firstVertex.compareTo(b.firstVertex));
+    for (final part in sorted) {
+      if (out.isNotEmpty && part.firstVertex <= out.last.$2) {
+        final (first, end) = out.removeLast();
+        out.add((first, math.max(end, part.endVertex)));
+      } else {
+        out.add((part.firstVertex, part.endVertex));
+      }
+    }
+    return out;
+  }
+
   int get bytes => mesh.bytes + edges.ends.lengthInBytes + edges.parts.lengthInBytes;
 }
 
 typedef _PartRange = ({ModelPart part, int firstVertex, int endVertex, int firstEdge, int endEdge});
+
+enum _Step { vertices, triangles, edges }
 
 /// Draws models without perspective, on the processor: each pixel has the
 /// nearest surface at its middle, in one shade for each triangle, and sharp
@@ -122,6 +153,11 @@ final class ModelRaster {
   /// How far a line may be behind a surface and still be seen, in pixels.
   static const double _lineBias = 1;
 
+  /// What one [step] does at most: so much work, and so many vertices,
+  /// triangles and edges. Together a few hundredths of a second.
+  static const int stepWork = 8000000;
+  static const int stepItems = 65536;
+
   /// Draws [shape] without the parts whose keys are in [hidden], in a picture
   /// of [width] by [height] pixels that covers the camera's view.
   void draw(
@@ -133,9 +169,26 @@ final class ModelRaster {
     bool edges = true,
     int mostWork = ModelRaster.mostWork,
   }) {
+    start(shape, camera, width, height, hidden: hidden, edges: edges, mostWork: mostWork);
+    while (!step()) {}
+  }
+
+  /// Begins what [draw] does. [step] does the rest, and may be left off at any
+  /// time for another drawing.
+  void start(
+    ModelShape shape,
+    ModelCamera camera,
+    int width,
+    int height, {
+    Set<String> hidden = const {},
+    bool edges = true,
+    int mostWork = ModelRaster.mostWork,
+  }) {
     RangeError.checkValueInInterval(width, 1, mostSide, 'width');
     RangeError.checkValueInInterval(height, 1, mostSide, 'height');
-    _start(width, height);
+    _clearPicture(width, height);
+    _spans.clear();
+    _span = 0;
     final bounds = shape._bounds;
     // Also false for what isn't a number.
     if (bounds == null || !(camera.width > 0 && camera.height > 0)) return;
@@ -151,15 +204,47 @@ final class ModelRaster {
       for (final part in shape._parts)
         if (!hidden.contains(part.part.key)) part,
     ];
-    for (final part in shown) {
-      _placeVertices(part.firstVertex, part.endVertex);
-      _drawTriangles(part.part.firstTriangle, part.part.firstTriangle + part.part.triangles);
+    _edges = shape.edges;
+    // Parts can share vertices, so these come before all triangles.
+    for (final (from, end) in ModelShape._verticesOf(shown)) {
+      _spans.add((_Step.vertices, from, end));
+    }
+    for (final (part: ModelPart(:firstTriangle, :triangles), firstVertex: _, endVertex: _, firstEdge: _, endEdge: _)
+        in shown) {
+      _spans.add((_Step.triangles, firstTriangle, firstTriangle + triangles));
     }
     if (edges) {
       for (final part in shown) {
-        _drawEdges(shape.edges, part.firstEdge, part.endEdge);
+        _spans.add((_Step.edges, part.firstEdge, part.endEdge));
       }
     }
+    if (_spans.isNotEmpty) _at = _spans.first.$2;
+  }
+
+  /// Draws on, and says whether that was the last of it.
+  bool step() {
+    _pauseAt = _workLeft - stepWork;
+    var items = stepItems;
+    while (_span < _spans.length) {
+      final (what, _, end) = _spans[_span];
+      final to = math.min(end, _at + items), before = _at;
+      _at = switch (what) {
+        _Step.vertices => _placeVertices(_at, to),
+        _Step.triangles => _drawTriangles(_at, to),
+        _Step.edges => _drawEdges(_edges, _at, to),
+      };
+      items -= _at - before;
+      if (_at == end) {
+        _span++;
+        if (_span < _spans.length) _at = _spans[_span].$2;
+      } else if (!isComplete) {
+        // Stopped at its cap.
+        _span = _spans.length;
+      } else {
+        break;
+      }
+    }
+    return _span == _spans.length;
   }
 
   /// Lets go of all buffers.
@@ -182,9 +267,18 @@ final class ModelRaster {
 
   late ModelMesh _mesh;
   late _View _view;
+  late SharpEdges _edges;
   int _workLeft = 0;
 
-  void _start(int width, int height) {
+  /// Where [step] ends, as [_workLeft].
+  int _pauseAt = 0;
+
+  /// What there is to do, in order; [_at] is the next of the span at [_span].
+  final List<(_Step, int, int)> _spans = [];
+  int _span = 0;
+  int _at = 0;
+
+  void _clearPicture(int width, int height) {
     _width = width;
     _height = height;
     final count = width * height;
@@ -199,7 +293,9 @@ final class ModelRaster {
     isComplete = true;
   }
 
-  void _placeVertices(int from, int end) {
+  // Each of these gives the item it got to.
+
+  int _placeVertices(int from, int end) {
     final p = _mesh.positions, places = _places, depths = _depths, v = _view;
     final centerX = v.centerX, centerY = v.centerY, centerZ = v.centerZ;
     final rightX = v.rightX, rightY = v.rightY, rightZ = v.rightZ;
@@ -219,15 +315,17 @@ final class ModelRaster {
         places[2 * i] = _beyond;
       }
     }
+    return end;
   }
 
-  void _drawTriangles(int from, int end) {
+  int _drawTriangles(int from, int end) {
     final corners = _mesh.corners, places = _places, depths = _depths;
     final lastX = _steps * _width - _middle, lastY = _steps * _height - _middle;
     for (var triangle = from; triangle < end; triangle++) {
       final a = corners[3 * triangle], b = corners[3 * triangle + 1], c = corners[3 * triangle + 2];
       final ax = places[2 * a], bx = places[2 * b], cx = places[2 * c];
       if (ax == _beyond || bx == _beyond || cx == _beyond) {
+        if (_workLeft <= _pauseAt) return triangle;
         _drawCut(triangle);
         continue;
       }
@@ -244,10 +342,12 @@ final class ModelRaster {
       if (low > lastY || high < _middle || _firstPixel(low) > _lastPixel(high)) continue;
       if (_workLeft <= 0) {
         isComplete = false;
-        return;
+        return triangle;
       }
+      if (_workLeft <= _pauseAt) return triangle;
       _fill(triangle, ax, ay, depths[a], bx, by, depths[b], cx, cy, depths[c]);
     }
+    return end;
   }
 
   /// Fills the pixels whose middle is in a triangle, which has its corners in
@@ -470,13 +570,14 @@ final class ModelRaster {
 
   final Float64List _ends = Float64List(6);
 
-  void _drawEdges(SharpEdges edges, int from, int end) {
+  int _drawEdges(SharpEdges edges, int from, int end) {
     final ends = edges.ends, places = _places, depths = _depths, line = _ends;
     for (var i = from; i < end; i++) {
       if (_workLeft <= 0) {
         isComplete = false;
-        return;
+        return i;
       }
+      if (_workLeft <= _pauseAt) return i;
       for (var side = 0; side < 2; side++) {
         final vertex = ends[2 * i + side];
         if (places[2 * vertex] == _beyond) {
@@ -489,6 +590,7 @@ final class ModelRaster {
       }
       _drawLine(line[0], line[1], line[2], line[3], line[4], line[5]);
     }
+    return end;
   }
 
   /// Draws a line, a pixel wide, where no surface is in front of it. Where a

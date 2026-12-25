@@ -125,8 +125,8 @@ ModelHit? snapToCorner(
   for (var from = 0; from < near.length && sidesLeft > 0; from += _together) {
     final batch = near.sublist(from, math.min(from + _together, near.length));
     final vertices = [for (final corner in batch) corners.vertices[corner.index]];
-    final batchParts = {for (final corner in batch) corners.parts[corner.index]};
-    final (sides, :all) = _sidesOf(mesh, view, vertices, batchParts, sidesLeft);
+    final parts = [for (final corner in batch) corners.parts[corner.index]];
+    final (sides, :all) = _sidesOf(mesh, view, vertices, parts, sidesLeft);
     sidesLeft = all ? sidesLeft - sides.length : 0;
     final first = _firstSeen(mesh, view, sides, behind, partIsShown);
     if (first == null) continue;
@@ -140,14 +140,19 @@ ModelHit? snapToCorner(
 }
 
 /// The sides at [vertices] that aren't looked at from their edge, each by a
-/// place on it, from left to right. When there are more than [most], those of
-/// the last corners are left out, and `all` is false. The corners are of [parts].
-(List<_Side>, {bool all}) _sidesOf(ModelMesh mesh, _Projection view, List<int> vertices, Set<int> parts, int most) {
-  final cornerOf = {for (final (i, vertex) in vertices.indexed) vertex: i};
+/// place on it, from left to right: of each vertex those in its part of [parts].
+/// When there are more than [most], those of the last corners are left out, and
+/// `all` is false.
+(List<_Side>, {bool all}) _sidesOf(ModelMesh mesh, _Projection view, List<int> vertices, List<int> parts, int most) {
+  final cornersOf = <int, Map<int, int>>{};
+  for (final (i, vertex) in vertices.indexed) {
+    (cornersOf[parts[i]] ??= {})[vertex] = i;
+  }
   final counts = List.filled(vertices.length, 0);
   final lowest = vertices.reduce(math.min), highest = vertices.reduce(math.max);
   final sides = <_Side>[], out = view.out;
-  for (final part in parts.map((i) => mesh.parts[i])) {
+  for (final MapEntry(key: index, value: cornerOf) in cornersOf.entries) {
+    final part = mesh.parts[index];
     final end = 3 * (part.firstTriangle + part.triangles);
     for (var at = 3 * part.firstTriangle; at < end; at++) {
       final vertex = mesh.corners[at];
