@@ -8,6 +8,7 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_report/noted_box_report.dart';
@@ -180,7 +181,9 @@ void main() {
       ]);
       expect(world.text('Filter the charts that read'), findsOneWidget);
       expect(world.within(find.byType(TextButton)), findsNWidgets(2));
-      await world.tap(world.within(find.byType(TextButton)).last);
+      // The two sheets have one name.
+      expect(world.text('Main · 1st Sheet on the page'), findsOneWidget);
+      await world.pick('Main · 2nd Sheet on the page');
       await world.pick('Done');
       expect((world.slicerData().source! as SheetRef).box, 'other');
       expect(world.slicerData().field!.type, FieldType.boolean);
@@ -220,6 +223,19 @@ void main() {
       await world.tap(world.within(find.byType(TextButton)).first);
       expect(world.text('The source is encrypted.'), findsOneWidget);
       expect(world.shownText(), isNot(contains('secret')));
+    });
+
+    testWidgets('a new one covers no chart, and is in view', (t) async {
+      final world = await open(t, [_sheet, _visual]);
+      final chart = placed(_visual, 300, 200, 700, 400);
+      world.c.applyExternal(world.c.page.replaceNode(chart), save: false);
+      await world.settle();
+      await world.canvas.currentState!.commands[SlicerCommandIds.insert]!.run();
+      await world.settle();
+      final id = world.c.selectedId!, at = world.c.page.node(id)!.bounds!.rect;
+      expect(at.topLeft, const Offset(1024, 200));
+      final window = Offset.zero & const Size(1400, 900);
+      expect(window.expandToInclude(t.getRect(world.view(id))), window);
     });
 
     testWidgets('keeps the box while a source and a field are picked by keyboard', (t) async {
@@ -289,7 +305,7 @@ void main() {
       expect(_isChecked(world, 'South'), isFalse);
       await world.pick('South');
       expect(world.chart(), 'sum 6');
-      expect(world.snapshot(), 'Chart filter (slicer)\nRegion: North, South');
+      expect(world.snapshot(), 'Chart filter\nRegion: North, South');
       await world.undo();
       expect(world.chart(), 'sum 4');
       expect(_isChecked(world, 'South'), isFalse);
@@ -910,6 +926,116 @@ void main() {
       expect(world.text('v39').hitTestable(), findsOneWidget);
       await world.press(LogicalKeyboardKey.home);
       expect(world.text('v00').hitTestable(), findsOneWidget);
+    });
+
+    group('long values', () {
+      Future<SlicerWorld> listOf(WidgetTester t, List<String> labels, {double textScale = 1}) async {
+        final rows = _records(labels);
+        final world = SlicerWorld(t, [_fileVisual(rows), _slicer(_fileSlicer(rows))]);
+        await world.pump(textScale: textScale);
+        return world;
+      }
+
+      List<String> shown(SlicerWorld world) => [
+        for (final text in world.t.widgetList<Text>(
+          find.descendant(of: find.byType(SlicerList), matching: find.byType(Text)),
+        ))
+          // A tooltip has a span.
+          ?text.data,
+      ];
+      final alike = [for (var i = 1; i < 6; i++) 'Extremely long category name that goes on and on, number $i'];
+
+      testWidgets('take two lines, and short ones one', (t) async {
+        const long = 'Some category';
+        final world = await listOf(t, ['Fish', 'Meat', 'Rice', long]);
+        expect(t.getSize(world.text(long)).height, greaterThan(t.getSize(world.text('Fish')).height * 1.5));
+        double top(String label) => t.getTopLeft(world.text(label)).dy;
+        expect(top('Rice') - top('Meat'), top('Meat') - top('Fish'));
+        expect(t.renderObject<RenderParagraph>(world.text(long)).didExceedMaxLines, isFalse);
+        // One that shows whole has no tooltip.
+        expect(find.descendant(of: find.byType(SlicerList), matching: find.byType(Tooltip)), findsNothing);
+      });
+
+      for (final scale in [1.0, 2.0]) {
+        testWidgets('that differ after the cut are cut in the middle, text at $scale', (t) async {
+          final world = await listOf(t, alike, textScale: scale);
+          final texts = shown(world);
+          expect(texts, isNotEmpty);
+          for (final (i, text) in texts.indexed) {
+            expect(text, allOf(startsWith('Ext'), contains('…'), endsWith('${i + 1}')));
+            expect(t.renderObject<RenderParagraph>(world.text(text)).didExceedMaxLines, isFalse, reason: text);
+          }
+        });
+      }
+
+      testWidgets('that are cut for a long word are told apart too', (t) async {
+        // Of 14 px a character the word has a line for itself.
+        final world = await listOf(t, ['A category12 11', 'A category12 22']);
+        expect(shown(world), [endsWith('11'), endsWith('22')]);
+        expect(shown(world), everyElement(contains('…')));
+      });
+
+      testWidgets('that differ before the cut keep their start', (t) async {
+        final labels = [for (final name in ['Apples', 'Pears']) '$name are a category with a very long name indeed, really'];
+        final world = await listOf(t, labels);
+        expect(shown(world), labels);
+      });
+
+      testWidgets('say all of it to a pointer, to a finger, to the keyboard and read aloud', (t) async {
+        final semantics = t.ensureSemantics();
+        final world = await listOf(t, alike);
+        final first = shown(world).first, whole = find.text(alike.first);
+        expect(world.within(find.bySemanticsLabel(alike.first)), findsOneWidget);
+        final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: Offset.zero);
+        await mouse.moveTo(t.getCenter(world.text(first)));
+        await t.pump(const Duration(seconds: 1));
+        expect(whole, findsOneWidget);
+        await mouse.moveTo(Offset.zero);
+        await mouse.removePointer();
+        await t.pumpAndSettle(const Duration(seconds: 1));
+        expect(whole, findsNothing);
+
+        await t.longPress(world.text(first));
+        await t.pump();
+        expect(whole, findsOneWidget);
+        await t.pumpAndSettle(const Duration(seconds: 2));
+        expect(whole, findsNothing);
+
+        await world.pick(shown(world)[1]);
+        await world.press(LogicalKeyboardKey.home);
+        expect(whole, findsOneWidget);
+        await world.press(LogicalKeyboardKey.arrowDown);
+        expect(whole, findsNothing);
+        expect(find.text(alike[1]), findsOneWidget);
+        // Gone with the keyboard.
+        await world.press(LogicalKeyboardKey.tab);
+        expect(find.text(alike[1]), findsNothing);
+        semantics.dispose();
+      });
+
+      testWidgets('are scrolled to by keyboard, among short ones', (t) async {
+        final labels = [for (var i = 10; i < 50; i++) i.isEven ? '$i' : '$i is an extremely long category name'];
+        final world = await listOf(t, labels);
+        await world.pick('10');
+        await world.press(LogicalKeyboardKey.end);
+        // The tooltip says it too.
+        final row = world.text(shown(world).last).first;
+        expect(shown(world).last, endsWith(labels.last.substring(labels.last.length - 3)));
+        expect(t.getRect(row).bottom, lessThanOrEqualTo(t.getRect(world.view()).bottom));
+        await world.press(LogicalKeyboardKey.home);
+        expect(world.text('10').hitTestable(), findsOneWidget);
+      });
+    });
+
+    testWidgets('says that nothing is picked, until something is', (t) async {
+      const line = 'Nothing picked: all rows are shown.';
+      final world = await open(t, [_sheet, _visual, _slicer()]);
+      expect(t.getTopLeft(world.text(line)).dy, lessThan(t.getTopLeft(world.text('North')).dy));
+      await world.pick('North');
+      expect(world.text(line), findsNothing);
+      await world.pick('North');
+      expect(world.text(line), findsOneWidget);
     });
 
     testWidgets('a value has its checked state in semantics', (t) async {

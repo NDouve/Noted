@@ -47,9 +47,89 @@ class SlicerList extends StatefulWidget {
   State<SlicerList> createState() => _SlicerListState();
 }
 
+/// How the values of a list are written in a width: on one line or on two, and
+/// where a cut one is cut.
+final class _Labels {
+  _Labels(this.rows, this.width, this.style, this.scaler, this.direction, _Labels? before)
+    : _widths = before != null && before.style == style && before.scaler == scaler ? before._widths : {} {
+    final keys = <String, Set<String>>{};
+    for (final row in rows) {
+      final (:isLong, :start) = _measure(row.label);
+      longs.add(isLong);
+      if (start != null) (keys[start] ??= {}).add(row.label);
+    }
+    for (final labels in keys.values) {
+      if (labels.length > 1) _alike.addAll(labels);
+    }
+  }
+
+  final List<SlicerRow> rows;
+  final double width;
+  final TextStyle style;
+  final TextScaler scaler;
+  final TextDirection direction;
+
+  /// Whether each row takes two lines.
+  final List<bool> longs = [];
+
+  /// The values that would read the same if their ends were cut.
+  final Set<String> _alike = {};
+
+  // Added up from the widths of characters: laying out every value of a long
+  // list takes too long. It is a little more than what a text takes.
+  final Map<int, double> _widths;
+
+  // What surely shows of a text that may be cut: a line breaks between words.
+  late final double _sure = width * 1.6;
+
+  ({bool isLong, String? start}) _measure(String label) {
+    var sum = 0.0, at = 0;
+    for (final rune in label.runes) {
+      sum += _widths[rune] ??= _layOut(String.fromCharCode(rune), null).width;
+      if (sum > _sure) return (isLong: true, start: label.substring(0, at));
+      at += rune > 0xffff ? 2 : 1;
+    }
+    return (isLong: sum > width || label.contains('\n'), start: null);
+  }
+
+  ({double width, bool isCut}) _layOut(String text, double? width) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: direction,
+      textScaler: scaler,
+      maxLines: 2,
+    )..layout(maxWidth: width ?? double.infinity);
+    final result = (width: painter.width, isCut: painter.didExceedMaxLines);
+    painter.dispose();
+    return result;
+  }
+
+  /// What a row shows of [label], and whether that isn't all of it.
+  ({String text, bool isCut}) shown(String label) {
+    if (!_layOut(label, width).isCut) return (text: label, isCut: false);
+    // One that is cut for a long word was compared with none: it loses its middle,
+    // which is little.
+    if (_measure(label).start != null && !_alike.contains(label)) return (text: label, isCut: true);
+    // The most of the start and the end that two lines have room for.
+    final parts = label.characters;
+    String cut(int kept) => '${parts.take(kept - kept ~/ 2)}…${parts.takeLast(kept ~/ 2)}';
+    var low = 0, high = math.min(parts.length - 1, 400);
+    while (low < high) {
+      final middle = (low + high + 1) ~/ 2;
+      _layOut(cut(middle), width).isCut ? high = middle - 1 : low = middle;
+    }
+    return (text: cut(low), isCut: true);
+  }
+
+  bool isFor(List<SlicerRow> rows, double width, TextStyle style, TextScaler scaler) =>
+      identical(rows, this.rows) && width == this.width && style == this.style && scaler == this.scaler;
+}
+
 class _SlicerListState extends State<SlicerList> {
   int _cursor = 0;
   RenderSliver? _sliver;
+  _Labels? _labels;
+  final Map<int, GlobalKey<TooltipState>> _tips = {};
 
   int get _at => _cursor.clamp(0, math.max(0, widget.rows.length - 1));
 
@@ -57,19 +137,37 @@ class _SlicerListState extends State<SlicerList> {
     if (widget.rows.isEmpty) return;
     setState(() => _cursor = to.clamp(0, widget.rows.length - 1));
     _reveal();
+    _showTip();
+  }
+
+  // The keyboard has no pointer to rest on a value that is cut.
+  void _showTip() {
+    Tooltip.dismissAllToolTips();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.focusNode.hasFocus) _tips[_at]?.currentState?.ensureTooltipVisible();
+    });
+  }
+
+  double _extent(int index) {
+    final isLong = _labels?.longs.elementAtOrNull(index) ?? false;
+    return slicerRowHeight(context) +
+        (isLong ? _lineHeight(context, NotedTypography.of(context).body) : 0) +
+        (widget.rows[index].isMissing ? _lineHeight(context, NotedTypography.of(context).small) : 0);
   }
 
   // Scrolls so that the row of the cursor is seen.
   void _reveal() {
     final sliver = _sliver, scroll = widget.scroll;
     if (sliver == null || !sliver.attached || !scroll.hasClients) return;
-    final height = slicerRowHeight(context), mark = _markHeight(context);
-    double extent(SlicerRow row) => height + (row.isMissing ? mark : 0);
-    final top = widget.rows.take(_cursor).fold(sliver.constraints.precedingScrollExtent, (at, row) => at + extent(row));
+    var top = sliver.constraints.precedingScrollExtent;
+    for (var i = 0; i < _cursor; i++) {
+      top += _extent(i);
+    }
     final position = scroll.position;
-    final bottom = top + extent(widget.rows[_cursor]);
+    final bottom = top + _extent(_cursor);
     final to = position.pixels.clamp(math.min(top, bottom - position.viewportDimension), top).toDouble();
-    if (to != position.pixels) scroll.jumpTo(to.clamp(0, position.maxScrollExtent).toDouble());
+    // The most it scrolls is an estimate while rows differ, and can be too little.
+    if (to != position.pixels) scroll.jumpTo(math.max(0, to));
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
@@ -93,30 +191,51 @@ class _SlicerListState extends State<SlicerList> {
 
   @override
   Widget build(BuildContext context) {
-    final height = slicerRowHeight(context);
+    final metrics = NotedMetrics.of(context), scaler = MediaQuery.textScalerOf(context);
+    final style = DefaultTextStyle.of(context).style.merge(NotedTypography.of(context).body);
+    final direction = Directionality.of(context), beside = 2 * metrics.space1 + metrics.icon + metrics.space2;
     return Focus(
       focusNode: widget.focusNode,
       onKeyEvent: _onKey,
-      onFocusChange: (_) => setState(() {}),
+      onFocusChange: (hasFocus) {
+        setState(() {});
+        // A press shows it as any other tooltip.
+        if (!hasFocus) {
+          Tooltip.dismissAllToolTips();
+        } else if (FocusManager.instance.highlightMode == FocusHighlightMode.traditional) {
+          _showTip();
+        }
+      },
       // A sliver can't hold a semantics node of its own.
       includeSemantics: false,
-      child: SliverVariedExtentList.builder(
-        itemExtentBuilder: (index, _) =>
-            index < widget.rows.length ? height + (widget.rows[index].isMissing ? _markHeight(context) : 0) : null,
-        itemCount: widget.rows.length,
-        itemBuilder: (context, index) {
-          _sliver = context.findAncestorRenderObjectOfType<RenderSliver>();
-          return _row(context, index);
+      child: SliverLayoutBuilder(
+        builder: (context, constraints) {
+          final rows = widget.rows, width = math.max(1.0, constraints.crossAxisExtent - beside);
+          var labels = _labels;
+          if (labels == null || !labels.isFor(rows, width, style, scaler)) {
+            labels = _labels = _Labels(rows, width, style, scaler, direction, labels);
+          }
+          return SliverVariedExtentList.builder(
+            itemExtentBuilder: (index, _) => index < rows.length ? _extent(index) : null,
+            itemCount: rows.length,
+            itemBuilder: (context, index) {
+              _sliver = context.findAncestorRenderObjectOfType<RenderSliver>();
+              return _row(context, index);
+            },
+          );
         },
       ),
     );
   }
 
-  // What the line under a value that isn't in the data adds to its row.
-  static double _markHeight(BuildContext context) {
-    final small = NotedTypography.of(context).small;
-    return (MediaQuery.textScalerOf(context).scale(small.fontSize!) * (small.height ?? 1.4)).ceilToDouble();
-  }
+  // What another line of [style] adds to a row.
+  static double _lineHeight(BuildContext context, TextStyle style) =>
+      (MediaQuery.textScalerOf(context).scale(style.fontSize!) * (style.height ?? 1.4)).ceilToDouble();
+
+  // The whole of a value that is cut; the row says it in its semantics.
+  Widget _tip(int index, String? full, {required Widget child}) => full == null
+      ? child
+      : Tooltip(key: _tips[index] ??= GlobalKey(), message: full, excludeFromSemantics: true, child: child);
 
   Widget _row(BuildContext context, int index) {
     final row = widget.rows[index];
@@ -126,6 +245,7 @@ class _SlicerListState extends State<SlicerList> {
     final type = NotedTypography.of(context);
     final isCursor = widget.focusNode.hasFocus && index == _at;
     final text = widget.enabled ? scheme.onSurface : scheme.onSurfaceVariant;
+    final label = _labels!.shown(row.label);
     void toggle() {
       widget.focusNode.requestFocus();
       setState(() => _cursor = index);
@@ -169,11 +289,15 @@ class _SlicerListState extends State<SlicerList> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        row.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: type.body.copyWith(color: text),
+                      _tip(
+                        index,
+                        label.isCut ? row.label : null,
+                        child: Text(
+                          label.text,
+                          maxLines: _labels!.longs[index] ? 2 : 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: type.body.copyWith(color: text),
+                        ),
                       ),
                       // Under the value, so that neither cuts the other short.
                       if (row.isMissing)

@@ -672,6 +672,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
         (value: value, label: _label(value), isPicked: picked.contains(value), isMissing: false),
     ];
     if (data.pick is PickNone) say('Nothing passes.');
+    if (!data.isFiltering && all.isNotEmpty) say('Nothing picked: all rows are shown.');
     if (choices == null) {
       say('More than ${shownNumber(_reader!.report.limits.groups.toDouble())} different values, too many to list.');
     } else if (choices.length > 1000) {

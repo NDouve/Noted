@@ -124,8 +124,7 @@ bool pickFits(FieldType type, FilterPick pick) {
 String slicerSnapshot(SlicerData data) {
   final text = StringBuffer();
   if (data.title.trim().isNotEmpty) text.writeln(oneLine(data.title, snapshotCellLength));
-  // Search finds it by "filter" and by "slicer".
-  text.write('Chart filter (slicer)');
+  text.write('Chart filter');
   final field = data.field;
   if (field == null) return '$text';
   text.write('\n${oneLine(field.name, snapshotCellLength)}: ');

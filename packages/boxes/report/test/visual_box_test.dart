@@ -11,6 +11,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_report/noted_box_report.dart';
+import 'package:noted_box_report/src/visual/box_place.dart';
+import 'package:noted_box_report/src/visual/visual_box_view.dart' show VisualBoxView;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -21,6 +23,24 @@ const List<List<Object?>> _odd = [
   ['North', 4711],
   ['South', 815],
 ];
+
+/// A host whose command was chosen from a menu that was opened at [point].
+class _PointedAt implements CommandHost {
+  _PointedAt(this.controller, this.point);
+
+  @override
+  final CanvasController controller;
+  final Offset point;
+
+  @override
+  Offset? get viewCentre => const Offset(500, 300);
+
+  @override
+  CommandInvocation? get invocation => CommandInvocation(point, () => true);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   /// Everywhere a value of the source could be left.
@@ -110,16 +130,125 @@ void main() {
       placed(two, const Bounds(600, 40, 300, 200)),
     ]);
     await w.pump();
-    expect(find.text('Main · Sheet · cells'), findsOneWidget);
-    expect(find.text('Main · Sheet · cells (2)'), findsOneWidget);
-    expect(find.text('Income · Sheet · x 1'), findsOneWidget);
-    expect(find.text('Costs · Sheet · x 1'), findsOneWidget);
-    expect(find.text('1 row, 2 columns'), findsOneWidget);
+    List<String> offer(String box, String sheet) => [
+      for (final text in t.widgetList<Text>(
+        find.descendant(of: find.byKey(sheetOfferKey(box, sheet)), matching: find.byType(Text)),
+      ))
+        text.data!,
+    ];
+    // Two that read the same are told apart, and only those.
+    expect(offer('s', 'id-Main'), ['Main', '1st Sheet on the page · 3 rows · Region, Amount']);
+    expect(offer('t', 'id-Main'), ['Main', '2nd Sheet on the page · 3 rows · Region, Amount']);
+    expect(offer('two', 'a'), ['Income', '1 row, 2 columns']);
+    expect(offer('two', 'b'), ['Costs', 'Empty']);
     await w.press(find.byKey(sheetOfferKey('two', 'b')));
     expect(find.text('There is nothing in it yet.'), findsOneWidget);
     expect(w.saved, VisualData.empty());
     await w.press(find.byKey(sheetOfferKey('two', 'a')));
     expect((w.saved.source! as SheetRef).sheet, 'a');
+  });
+
+  testWidgets('a long line of an offer stays one line', (t) async {
+    final w = VisualWorld(t, [
+      placed(visual('v', {'v': 1})),
+      sheetAt([
+        [for (var i = 1; i < 13; i++) 'A long column name $i'],
+        [for (var i = 1; i < 13; i++) i],
+      ]),
+    ]);
+    await w.pump();
+    final details = find.textContaining('2 rows · A long column name 1, A long column name 2');
+    expect(t.widget<Text>(details).data, endsWith('A long column name 8, …'));
+    expect(t.getSize(details).height, lessThan(24));
+  });
+
+  /// Puts a box in with [command], and gives its id.
+  Future<String> insert(VisualWorld w, String command) async {
+    final before = {for (final node in w.c.page.nodes) node.id};
+    w.canvas.currentState!.commands[command]!.run();
+    await w.settle();
+    return w.c.page.nodes.map((node) => node.id).singleWhere((id) => !before.contains(id));
+  }
+
+  Rect rectOf(VisualWorld w, String id) => w.c.page.node(id)!.bounds!.rect;
+
+  testWidgets('a new one takes the keyboard on its first offer; Tab goes through them, Enter picks', (t) async {
+    final w = VisualWorld(t, [sheetAt(_odd, y: 40), sheetAt(_odd, id: 't', y: 280)], files: PageFiles());
+    await w.pump();
+    final id = await insert(w, VisualCommandIds.insert);
+    bool isOn(Key key) {
+      final at = FocusManager.instance.primaryFocus!.context!;
+      return find.descendant(of: find.byKey(key), matching: find.byElementPredicate((e) => e == at)).evaluate().isNotEmpty;
+    }
+
+    final keys = [sheetOfferKey('s', 'id-Main'), sheetOfferKey('t', 'id-Main'), chooseFileKey];
+    expect(isOn(keys[0]), isTrue);
+    await w.key(LogicalKeyboardKey.tab);
+    expect(isOn(keys[1]), isTrue);
+    await w.key(LogicalKeyboardKey.tab);
+    expect(isOn(keys[2]), isTrue);
+    await w.key(LogicalKeyboardKey.tab, isShift: true);
+    expect(isOn(keys[1]), isTrue);
+    await w.key(LogicalKeyboardKey.enter);
+    final data = const VisualCodec().decode(w.record(id)!.data!.decode(), 1);
+    expect((data.source! as SheetRef).box, 't');
+    // The canvas has the keyboard again.
+    expect(w.c.selectedId, id);
+    expect(FocusManager.instance.primaryFocus!.debugLabel, 'PageCanvas');
+  });
+
+  testWidgets('a new one goes beside what it would cover, in view: right, then below, then further right', (t) async {
+    final w = VisualWorld(t, [placed(sheet(_odd), const Bounds(200, 150, 600, 300))]);
+    await w.pump();
+    final view = t.getRect(find.byType(PageCanvas));
+    final placedAt = <Rect>[const Rect.fromLTWH(200, 150, 600, 300)];
+    for (final expected in const [Offset(824, 150), null, null]) {
+      final id = await insert(w, VisualCommandIds.insert), at = rectOf(w, id);
+      if (expected != null) expect(at.topLeft, expected);
+      expect(placedAt.where((other) => other.overlaps(at)), isEmpty);
+      placedAt.add(at);
+      final shown = t.getRect(find.byWidgetPredicate((widget) => widget is VisualBoxView && widget.box.boxId == id));
+      expect(view.expandToInclude(shown), view, reason: 'in view');
+    }
+    expect(w.c.selectedId, isNot('s'));
+  });
+
+  testWidgets('a new one goes where the user points, over what is there too', (t) async {
+    final w = VisualWorld(t, [placed(sheet(_odd), const Bounds(200, 150, 600, 300))]);
+    await w.pump();
+    insertInFreePlace(_PointedAt(w.c, const Offset(700, 400)), const VisualCodec(), const Size(100, 80));
+    expect(rectOf(w, w.c.selectedId!), const Rect.fromLTWH(650, 360, 100, 80));
+    await w.settle();
+  });
+
+  test('a free place is right of all that is covered, else below, else further right', () {
+    const wanted = Rect.fromLTWH(50, 50, 100, 100);
+    expect(freePlace(wanted, const [Rect.fromLTWH(200, 0, 50, 50)]), wanted);
+    const covered = [Rect.fromLTWH(0, 0, 100, 100), Rect.fromLTWH(120, 20, 100, 60)];
+    expect(freePlace(wanted, covered).topLeft, const Offset(244, 0));
+    const atRight = Rect.fromLTWH(300, 50, 50, 50), below = Rect.fromLTWH(20, 180, 10, 10);
+    expect(freePlace(wanted, [...covered, atRight]).topLeft, const Offset(0, 124));
+    expect(freePlace(wanted, [...covered, atRight, below]).topLeft, const Offset(374, 0));
+  });
+
+  testWidgets('a new one on a phone is as wide as the view, with its button for the setup in it', (t) async {
+    final w = VisualWorld(t, [placed(sheet(_odd), const Bounds(20, 40, 300, 200))]);
+    await w.pump(window: const Size(390, 800), touch: true);
+    final id = await insert(w, VisualCommandIds.insert);
+    expect(rectOf(w, id).width, 390 - 48);
+    await w.press(find.byKey(sheetOfferKey('s', 'id-Main')), kind: PointerDeviceKind.touch);
+    final button = t.getRect(find.byKey(visualSetupButtonKey));
+    expect(const Rect.fromLTWH(0, 0, 390, 800).expandToInclude(button), const Rect.fromLTWH(0, 0, 390, 800));
+    expect(w.canvas.currentState!.scale, 1);
+  });
+
+  testWidgets('a scatter chart of one number says that it needs a second one', (t) async {
+    final w = VisualWorld(t, [
+      placed(visual('v', sumJson(chart: {'kind': 'scatter', 'x': 'a'}))),
+      sheetAt(regions),
+    ]);
+    await w.pump();
+    expect(find.text('Pick a second number field, for “Up”.'), findsOneWidget);
   });
 
   testWidgets('a header is found where the Sheet doesn\'t mark one', (t) async {

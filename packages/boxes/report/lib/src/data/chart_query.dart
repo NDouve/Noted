@@ -72,7 +72,7 @@ final class ChartQuery {
           fields: fields,
           filters: filters,
           x: _picked(x, 'Pick a number field for each axis.'),
-          y: _picked(y, 'Pick a number field for each axis.'),
+          y: _picked(y, 'Pick a second number field, for “Up”.'),
           series: series,
         );
       case ChartKind.histogram:

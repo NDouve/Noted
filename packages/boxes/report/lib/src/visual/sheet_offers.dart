@@ -6,31 +6,55 @@ import 'package:noted_box_sheet/sheet_model.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 
 import '../data/refusal.dart' show ReportRefusal;
+import '../model/json_value.dart' show oneLine;
 import '../model/report_source.dart';
 import '../source/source_label.dart';
 
-/// A sheet of the page that a Visual can read: [name] tells it from the others,
-/// and [size] says how much is in it.
-typedef SheetOffer = ({SheetRef source, String name, String size});
+/// A sheet of the page that a Visual can read: its [name], and in [details] how
+/// much is in it and of what.
+typedef SheetOffer = ({SheetRef source, String name, String details});
 
 /// The sheets of the Sheet boxes in [boxes] that can be read here, in the
-/// page's order. They are for the screen only: [SheetOffer.name] can have text of
-/// the cells.
+/// page's order. They are for the screen only: [SheetOffer.details] can have text
+/// of the cells.
 List<SheetOffer> sheetOffers(PageBoxes boxes) {
-  final offers = <SheetOffer>[], taken = <String, int>{};
+  final offers = <SheetOffer>[], taken = <(String, String), int>{};
   for (final box in boxes.ofType(SheetCodec.id)) {
     final data = box.data;
     if (data is! SheetData) continue;
     for (final sheet in data.sheets) {
-      final label = sheetPickerLabel(box, sheet), nth = taken[label] = (taken[label] ?? 0) + 1;
-      offers.add((
-        source: SheetRef(box: box.id, sheet: sheet.id, header: hasHeaderRow(sheet)),
-        name: nth == 1 ? label : '$label ($nth)',
-        size: sheet.filled == 0 ? 'Empty' : '${_count(sheet.usedRows, 'row')}, ${_count(sheet.usedColumns, 'column')}',
-      ));
+      final ref = SheetRef(box: box.id, sheet: sheet.id, header: hasHeaderRow(sheet));
+      final details = _details(sheet, hasHeader: ref.header);
+      taken.update((sheet.name, details), (count) => count + 1, ifAbsent: () => 1);
+      offers.add((source: ref, name: sheet.name, details: details));
     }
   }
-  return offers;
+  return [
+    for (final offer in offers)
+      if (taken[(offer.name, offer.details)] == 1)
+        offer
+      else
+        (
+          source: offer.source,
+          name: offer.name,
+          details: '${sheetBoxPlace(boxes, offer.source.box)} · ${offer.details}',
+        ),
+  ];
+}
+
+/// As many names as a line can have room for.
+const int _mostNames = 8;
+
+String _details(Worksheet sheet, {required bool hasHeader}) {
+  if (sheet.filled == 0) return 'Empty';
+  final rows = _count(sheet.usedRows, 'row'), columns = sheet.usedColumns;
+  final names = [
+    if (hasHeader)
+      for (var column = 0; column < columns && column < _mostNames; column++)
+        if (sheet.cellAt(0, column)?.content case TextValue(:final text) when text.trim().isNotEmpty) oneLine(text, 40),
+  ];
+  if (names.isEmpty) return '$rows, ${_count(columns, 'column')}';
+  return '$rows · ${names.join(', ')}${columns > _mostNames ? ', …' : ''}';
 }
 
 /// Whether [boxes] has a Sheet box that can't be read here.

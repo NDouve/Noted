@@ -100,5 +100,20 @@ void main() {
     skip: skip,
   );
 
-  testWidgets('at 200% text', (t) => picture(t, 'large_text', [cells, chart, picked], textScale: 2), skip: skip);
+  testWidgets(
+    'long values, and nothing picked',
+    (t) => picture(t, 'long_values', [
+      sheet([
+        ['Region', 'Amount'],
+        for (final end in ['North', 'South']) ['Extremely long category name that goes on and on, $end', 1],
+        ['A name that takes two lines', 1],
+        ['East', 1],
+      ]),
+      chart,
+      _slicer('Region'),
+    ]),
+    skip: skip,
+  );
+
+  testWidgets('at 200% text',(t) => picture(t, 'large_text', [cells, chart, picked], textScale: 2), skip: skip);
 }

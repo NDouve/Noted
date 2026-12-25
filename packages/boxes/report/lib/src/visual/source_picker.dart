@@ -17,9 +17,12 @@ const Key chooseFileKey = ValueKey('visual-choose-file');
 
 /// Offers the sheets of the page and a file. Picking one makes it the source.
 class SourcePicker extends StatelessWidget {
-  const SourcePicker({super.key, required this.edits, this.onPicked, this.onCancel});
+  const SourcePicker({super.key, required this.edits, this.first, this.onPicked, this.onCancel});
 
   final VisualEdits edits;
+
+  /// The focus of the first offer.
+  final FocusNode? first;
 
   /// Something was picked, and is the source now.
   final VoidCallback? onPicked;
@@ -54,13 +57,14 @@ class SourcePicker extends StatelessWidget {
           ),
           if (edits.problem case final problem?)
             Semantics(liveRegion: true, child: SetupText(problem, isProblem: true)),
-          for (final offer in offers) _offer(context, offer),
+          for (final (i, offer) in offers.indexed) _offer(context, offer, i == 0 ? first : null),
           Wrap(
             spacing: metrics.space2,
             children: [
               if (hasFiles)
                 SetupButton(
                   key: chooseFileKey,
+                  focusNode: offers.isEmpty ? first : null,
                   text: edits.isReading ? 'Reading the file…' : 'Choose a file',
                   icon: Icons.upload_file_rounded,
                   onPressed: edits.isReading ? null : () => _pick(edits.pickFile()),
@@ -73,16 +77,17 @@ class SourcePicker extends StatelessWidget {
     },
   );
 
-  Widget _offer(BuildContext context, SheetOffer offer) {
+  Widget _offer(BuildContext context, SheetOffer offer, FocusNode? focusNode) {
     final metrics = NotedMetrics.of(context), type = NotedTypography.of(context);
     final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: EdgeInsets.symmetric(vertical: metrics.space1),
       child: Tooltip(
-        message: offer.name,
+        message: '${offer.name}\n${offer.details}',
         excludeFromSemantics: true,
         child: OutlinedButton(
           key: sheetOfferKey(offer.source.box, offer.source.sheet),
+          focusNode: focusNode,
           onPressed: () => _pick(edits.pick(offer.source)),
           style: OutlinedButton.styleFrom(
             minimumSize: Size(0, metrics.controlSize),
@@ -107,7 +112,12 @@ class SourcePicker extends StatelessWidget {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    Text(offer.size, style: type.small.copyWith(color: scheme.onSurfaceVariant)),
+                    Text(
+                      offer.details,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: type.small.copyWith(color: scheme.onSurfaceVariant),
+                    ),
                   ],
                 ),
               ),

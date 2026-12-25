@@ -221,7 +221,16 @@ void main() {
       final empty = VisualCommands.setKind(VisualCommands.setDimension(bare, null), ChartKind.table);
       expect(empty.chart.columns, [for (final field in data.fields) field.id]);
       final picks = VisualCommands.setKind(VisualCommands.setX(data, idOf(data, 'B')), ChartKind.scatter);
-      expect(nameOf(picks, picks.chart.x), 'B');
+      expect((nameOf(picks, picks.chart.x), nameOf(picks, picks.chart.y)), ('B', 'A'));
+    });
+
+    test('a scatter chart of one number asks for a second one', () {
+      final data = VisualCommands.setKind(picked({'A': _number, 'Region': _text}), ChartKind.scatter);
+      expect((nameOf(data, data.chart.x), data.chart.y), ('A', null));
+      expect(
+        () => chartQuery(data).toQuery(),
+        throwsA(isA<ReportRefusal>().having((e) => e.sentence, 'text', 'Pick a second number field, for “Up”.')),
+      );
     });
   });
 

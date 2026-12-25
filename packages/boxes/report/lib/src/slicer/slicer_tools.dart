@@ -4,9 +4,9 @@
 
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart';
 
 import '../model/slicer_codec.dart';
+import '../visual/box_place.dart';
 import 'slicer_module.dart';
 
 /// The ids of the module's commands.
@@ -68,7 +68,7 @@ List<Command> slicerCommands(SlicerModule module, CommandHost host) {
       text: () => 'Chart filter',
       enabled: () => !canvas.readOnly,
       listenable: canvas,
-      invoke: () => insertSlicerBox(canvas, host.viewCentre),
+      invoke: () => insertInFreePlace(host, const SlicerCodec(), newSlicerBoxSize),
     ),
     Command(
       id: SlicerCommandIds.clear,
@@ -80,26 +80,4 @@ List<Command> slicerCommands(SlicerModule module, CommandHost host) {
       invoke: () => target()?.clear(),
     ),
   ];
-}
-
-/// Adds an empty Slicer box in the middle of the view, or else below the
-/// selected box or the page's content, and selects it.
-void insertSlicerBox(CanvasController c, Offset? centre) {
-  if (c.readOnly) return;
-  const size = newSlicerBoxSize;
-  var x = 40.0, y = 40.0;
-  if (centre != null) {
-    x = centre.dx - size.width / 2;
-    y = centre.dy - size.height / 2;
-  } else {
-    final selected = c.selectedId == null ? null : c.page.node(c.selectedId!)?.bounds;
-    final all = c.page.nodes.map((node) => node.bounds).nonNulls.toList();
-    final beside = selected ?? (all.isEmpty ? null : all.reduce((a, b) => a.union(b)));
-    if (beside != null) {
-      x = beside.x;
-      y = beside.bottom + 16;
-    }
-  }
-  final box = createBox(const SlicerCodec(), Bounds(x, y, size.width, size.height), device: c.deviceName);
-  c.insertBox(box, autofocus: true);
 }
