@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:math' show max;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -1120,6 +1121,16 @@ class AppMenuBarState extends State<AppMenuBar> {
     );
   }
 
+  // Large text in a narrow window: a shortcut goes under its label.
+  static bool _stacks(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(1) * notedMenuMinWidth * 1.5 > MediaQuery.sizeOf(context).width;
+
+  // Wraps where it would run out of the window, beside the row's icons.
+  static Widget _label(BuildContext context, String label) => ConstrainedBox(
+    constraints: BoxConstraints(maxWidth: max(120, MediaQuery.sizeOf(context).width - 120)),
+    child: Text(label),
+  );
+
   MenuStyle _panelStyle(BuildContext context) {
     final theme = Theme.of(context);
     final m = NotedMetrics.of(context);
@@ -1172,10 +1183,20 @@ class AppMenuBarState extends State<AppMenuBar> {
             menuStyle: _panelStyle(context),
             leadingIcon: reserve ? const MenuCheckMark(checked: false) : null,
             menuChildren: [for (final c in e.children) _buildEntry(context, c, reserve: inner)],
-            child: Text(e.label),
+            child: _label(context, e.label),
           ),
         );
       case _Item():
+        final stacked = _stacks(context);
+        final keys = e.shortcut == null
+            ? null
+            : Text(
+                e.shortcut!,
+                key: const ValueKey('menu-shortcut'),
+                style: type.small.copyWith(
+                  color: e.enabled ? scheme.onSurfaceVariant : NotedColors.of(context).textDisabled,
+                ),
+              );
         return TapRegion(
           groupId: _group,
           child: _FocusRing(
@@ -1189,21 +1210,12 @@ class AppMenuBarState extends State<AppMenuBar> {
             leadingIcon: e.checked != null
                 ? MenuCheckMark(checked: e.checked!)
                 : (reserve ? const MenuCheckMark(checked: false) : null),
-            trailingIcon: e.shortcut == null
+            trailingIcon: keys == null || stacked
                 ? null
-                : Padding(
-                    padding: EdgeInsets.only(left: m.space4),
-                    child: Text(
-                      e.shortcut!,
-                      key: const ValueKey('menu-shortcut'),
-                      style: type.small.copyWith(
-                        color: e.enabled
-                            ? scheme.onSurfaceVariant
-                            : NotedColors.of(context).textDisabled,
-                      ),
-                    ),
-                  ),
-            child: Text(e.label),
+                : Padding(padding: EdgeInsets.only(left: m.space4), child: keys),
+            child: keys != null && stacked
+                ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [_label(context, e.label), keys])
+                : _label(context, e.label),
             ),
           ),
         );

@@ -59,12 +59,18 @@ Future<void> showShortcutsDialog(BuildContext context, Iterable<CommandRegistry?
               for (final (label, keys) in rows)
                 Padding(
                   padding: EdgeInsets.symmetric(vertical: m.space1),
-                  child: Row(
-                    children: [
-                      Expanded(child: Text(label, style: type.body)),
-                      SizedBox(width: m.space4),
-                      Text(keys, style: type.small.copyWith(color: scheme.onSurfaceVariant)),
-                    ],
+                  // The keys go under a label they don't fit beside.
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: m.space4,
+                      children: [
+                        Text(label, style: type.body),
+                        Text(keys, style: type.small.copyWith(color: scheme.onSurfaceVariant)),
+                      ],
+                    ),
                   ),
                 ),
             ],

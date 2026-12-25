@@ -284,7 +284,8 @@ Future<bool> showTroubleQuestion(
     ),
     UserQuestion.deleteUnfinishedSave => (
       'Delete this unfinished save?',
-      'It may hold changes to "$title" that are nowhere else. Deleting it can\'t be undone.',
+      'Noted stopped while it was saving $title. The save may hold changes that are nowhere else. '
+          'Deleting it can\'t be undone.',
       'Delete the unfinished save',
     ),
   };

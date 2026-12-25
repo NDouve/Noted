@@ -45,17 +45,18 @@ class UnfinishedSave {
   /// Whether the page's file is there and can't be read as a page.
   final bool pageDamaged;
 
-  String get _when {
+  /// The date and time the save began, as the row and the question show it.
+  String get when => _whenOf(time);
+
+  static String _whenOf(DateTime time) {
     final l = time.toLocal();
     String two(int n) => n.toString().padLeft(2, '0');
     return '${l.year}-${two(l.month)}-${two(l.day)} ${two(l.hour)}:${two(l.minute)}';
   }
 
-  String get label => 'Unfinished save of "$title", $_when';
-
   /// The sidebar's explanation, ending with what can be done.
   String get tooltip => [
-    'Noted stopped while it was saving "$title" on $_when.',
+    'Noted stopped while it was saving "$title" on $when.',
     pageGone
         ? 'The page is not here any more.'
         : pageDamaged
@@ -66,9 +67,10 @@ class UnfinishedSave {
     else if (pageGone)
       'Keep both makes the page again. Delete removes this save.'
     else if (pageDamaged)
-      'Keep both makes a page of this save, beside the damaged file. Delete removes it.'
+      'Keep both makes a page of this save, beside the damaged file. Delete removes this save.'
     else
-      'Keep both adds what was in this save to the page. Delete removes it.',
+      'Keep both adds what was in this save to the page. Where both changed the same box, you choose which to keep. '
+          'Delete removes this save.',
   ].join(' ');
 }
 
@@ -730,7 +732,8 @@ extension NotebookUnfinishedSaves on Notebook {
     final u = await _unfinishedNow(path);
     if (!await _ask(
       UserQuestion.deleteUnfinishedSave,
-      Notebook._titleOrUntitled(_metas[u.pageId]?.title ?? u.title),
+      '"${Notebook._titleOrUntitled(_metas[u.pageId]?.title ?? u.title)}" on '
+      '${UnfinishedSave._whenOf(DateTime.fromMicrosecondsSinceEpoch(u.micros))}',
     )) {
       return false;
     }

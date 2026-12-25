@@ -9,6 +9,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
@@ -680,7 +682,9 @@ void main() {
       return answer;
     };
     expect(await nb.deleteUnfinishedSave(temp().path), isFalse);
-    expect(asked, [(UserQuestion.deleteUnfinishedSave, 'Plan')]);
+    final when = nb.unfinishedSaves.single.when;
+    expect(when, matches(RegExp(r'^2023-11-1[45] \d\d:\d\d$')));
+    expect(asked, [(UserQuestion.deleteUnfinishedSave, '"Plan" on $when')]);
     expect(temp().existsSync(), isTrue);
     answer = true;
     expect(await nb.deleteUnfinishedSave(temp().path), isTrue);
@@ -784,7 +788,7 @@ void main() {
     );
     final nb = await start();
     final u = nb.unfinishedSaves.single;
-    for (final said in [u.label, u.tooltip]) {
+    for (final said in [u.title, u.when, u.tooltip]) {
       expect(
         said,
         isNot(
@@ -840,10 +844,12 @@ void main() {
       }
 
       await settle();
-      expect(
-        find.textContaining('Unfinished save of "Plan", 2023-11-1'),
-        findsNWidgets(2),
-      );
+      expect(find.text('Unfinished save of'), findsNWidgets(2));
+      expect(find.text('"Plan"'), findsNWidgets(2));
+      expect(find.textContaining('2023-11-1'), findsNWidgets(2));
+      final when = nb.unfinishedSaves
+          .firstWhere((u) => u.path == file.path)
+          .when;
       expect(find.textContaining('only in the save'), findsNothing);
       expect(
         find.byKey(ValueKey('unfinished-save-keep-${file.path}')),
@@ -855,6 +861,7 @@ void main() {
         find.byKey(const ValueKey('trouble-question-deleteUnfinishedSave')),
         findsOneWidget,
       );
+      expect(find.textContaining('"Plan" on $when'), findsOneWidget);
       await t.tap(find.byKey(const ValueKey('trouble-question-cancel')));
       await settle();
       expect(file.existsSync(), isTrue);
@@ -887,4 +894,107 @@ void main() {
       });
     },
   );
+
+  // The app's own font: the test font's letters are twice as wide.
+  Future<void> loadInter() async {
+    final inter = FontLoader('Inter');
+    for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+      inter.addFont(rootBundle.load('assets/fonts/Inter/Inter-$weight.ttf'));
+    }
+    await inter.load();
+  }
+
+  for (final (width, scale) in [
+    (1280.0, 1.0),
+    (1280.0, 2.0),
+    (390.0, 1.0),
+    (390.0, 2.0),
+  ]) {
+    testWidgets(
+      'two saves of a page with a long title are told apart by their times, $width wide, text $scale',
+      (t) async {
+        await loadInter();
+        t.view.physicalSize = Size(width, 900);
+        t.view.devicePixelRatio = 1;
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.view.reset);
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        const title = 'A long title that never fits on one line of the sidebar';
+        late Directory root;
+        late Notebook nb;
+        await t.runAsync(() async {
+          root = await Directory.systemTemp.createTemp('noted_unfinished');
+          final pages = await Directory('${root.path}/pages').create();
+          final file = '${pages.path}/$_id.canvas';
+          final first = _note(
+            '00000000000000a1',
+            'first',
+          ).replaceFirst('"height":60', '"height":300');
+          File(file).writeAsStringSync(_page([first], title: title));
+          for (final minutes in [0, 1]) {
+            File('$file.${_begun + minutes * 60000000}-0.tmp')
+                .writeAsStringSync(
+                  _page([
+                    first,
+                    _note('00000000000000b1', 'later $minutes'),
+                  ], title: title),
+                );
+          }
+          nb = Notebook(
+            PageStore(pages),
+            buildModules(),
+            saveDelay: Duration.zero,
+            bindersFile: File('${root.path}/binders.json'),
+            recoveryDirectory: Directory('${root.path}/recovery'),
+            folderCheckInterval: Duration.zero,
+          );
+          await nb.load();
+          await nb.unfinishedIdleForTest;
+        });
+        await t.pumpWidget(NotedApp(notebook: nb));
+        await t.pumpAndSettle();
+        if (width < 700) {
+          await t.tap(find.byKey(const ValueKey('sidebar-menu')));
+          await t.pumpAndSettle();
+        }
+        final muted = Theme.of(t.element(find.byType(Scaffold).first))
+            .colorScheme
+            .onSurfaceVariant;
+        final wrong = <String>[], times = <String>{};
+        for (final u in nb.unfinishedSaves) {
+          final row = find.byKey(ValueKey('unfinished-save-${u.path}'));
+          final time = RegExp(r'\d{4}-\d\d-\d\d \d\d:\d\d$');
+          var whole = false;
+          for (final p in t.renderObjectList<RenderParagraph>(
+            find.descendant(of: row, matching: find.byType(RichText)),
+          )) {
+            final text = p.text.toPlainText();
+            final color = p.text.style?.color;
+            if (text.contains('save') || text.contains('title')) {
+              if (color != muted) wrong.add('$text is $color');
+            }
+            final at = time.firstMatch(text);
+            if (at == null) continue;
+            times.add(at[0]!);
+            whole =
+                !p.didExceedMaxLines &&
+                p
+                    .getBoxesForSelection(
+                      TextSelection(baseOffset: at.start, extentOffset: at.end),
+                    )
+                    .isNotEmpty;
+          }
+          if (!whole) wrong.add('${u.path}: the time is cut');
+        }
+        await t.pumpWidget(const SizedBox());
+        await settleSaves(t, nb);
+        await t.runAsync(() async {
+          nb.dispose();
+          await deleteTestFolder(root);
+        });
+        expect(wrong, isEmpty);
+        expect(times, hasLength(2));
+      },
+    );
+  }
 }

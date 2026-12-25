@@ -966,13 +966,18 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
         children: [
           SidebarRow(
             key: ValueKey('unfinished-save-${u.path}'),
+            title: 'Unfinished save of',
             titleLines: 2,
-            title: u.label,
-            disabled: true,
+            subtitle: '"${u.title}"',
+            status: u.when,
+            muted: u.canAct,
+            disabled: !u.canAct,
             leading: Icon(
               Icons.block_rounded,
               size: NotedMetrics.of(context).icon,
-              color: NotedColors.of(context).textDisabled,
+              color: u.canAct
+                  ? Theme.of(context).colorScheme.onSurfaceVariant
+                  : NotedColors.of(context).textDisabled,
             ),
           ),
           if (u.canAct)
