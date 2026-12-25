@@ -8,6 +8,7 @@
 // commands (`enabled` and `run`), as the toolbar does.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_code/noted_box_code.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -164,6 +165,69 @@ void main() {
       await t.pump();
       expect(t.takeException(), isNull);
       expect(h.c.hasOpenEditorCommits, isFalse);
+    });
+  });
+
+  group('a key in the frame of an Undo or Redo', () {
+    BoxRecord live(CodeHarness h) => h.c.page.node(h.id)! as BoxRecord;
+
+    // [n] recorded steps, each of one key.
+    Future<CodeHarness> typed(WidgetTester t, int n) async {
+      final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
+      await h.focusEditor(t);
+      for (var i = 0; i < n; i++) {
+        await h.type(t, '$i');
+        h.c.commitOpenEditors();
+        await t.pump();
+      }
+      return h;
+    }
+
+    for (final redo in [false, true]) {
+      codeTest('${redo ? 'Redo' : 'Undo'}: the key and what it gave back are both kept', (t) async {
+        final h = await typed(t, 2);
+        h.c.undo();
+        if (redo) {
+          await t.pumpAndSettle();
+          h.c.redo();
+        }
+        final given = live(h);
+        final shown = h.controllerIn(t).text;
+        h.controllerIn(t).replaceSelection('K');
+        final mine = h.controllerIn(t).text;
+        await t.pumpAndSettle();
+        expect(mine.replaceFirst('K', ''), shown);
+        expect(h.saved.text, mine);
+        expect(live(h).conflicts.single.node, given.toRaw());
+      });
+
+      codeTest('${redo ? 'Redo' : 'Undo'}: a key one frame later is no conflict', (t) async {
+        final h = await typed(t, 2);
+        h.c.undo();
+        await t.pump();
+        if (redo) {
+          h.c.redo();
+          await t.pump();
+        }
+        await h.type(t, 'K');
+        h.c.commitOpenEditors();
+        await t.pumpAndSettle();
+        expect(h.saved.text.replaceFirst('K', ''), redo ? 'start01' : 'start0');
+        expect(live(h).isConflicted, isFalse);
+      });
+    }
+
+    codeTest('Undo while typing, and Ctrl+Z held down, are no conflict', (t) async {
+      final h = await typed(t, 4);
+      await h.type(t, 'x');
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.keyZ);
+      await t.sendKeyRepeatEvent(LogicalKeyboardKey.keyZ);
+      await t.sendKeyRepeatEvent(LogicalKeyboardKey.keyZ);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.keyZ);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pumpAndSettle();
+      expect((h.saved.text, live(h).isConflicted), ('start01', false));
     });
   });
 }

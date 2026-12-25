@@ -1019,6 +1019,8 @@ class CanvasController extends ChangeNotifier {
           ? before.single
           : PageChange.group(before, independent: true),
     );
+    // The writer is seldom the box's module, which may not be built with it yet.
+    _noteReplaced(_page, page);
     _set(page);
     return before.length;
   }
@@ -1047,7 +1049,9 @@ class CanvasController extends ChangeNotifier {
   /// Puts [boxes], as the page file holds them after a save embedded their
   /// files again, in place of the boxes with their ids. Host only. Not an undo
   /// step, and no step goes stale: it is this window's own unrecorded change, as
-  /// [commit] is (0204). Nothing is left to save, so [onChanged] is not called.
+  /// [commit] is (0204). An [editBox] of the same frame, made from the box
+  /// before, is written over it with no conflict: the next save embeds the file
+  /// again. Nothing is left to save, so [onChanged] is not called.
   /// False when nothing was applied: a read-only page, or no such box.
   bool putRepairedBoxes(Iterable<BoxRecord> boxes) {
     if (_readOnly || _disposed) return false;
@@ -1212,6 +1216,8 @@ class CanvasController extends ChangeNotifier {
       // change is seen.
       final shown = _focusViewId;
       if (shown != null && identical(_page.node(shown), next.node(shown))) _focusViewId = null;
+      // A key typed before the next build is made from the box as it was.
+      _noteReplaced(_page, next);
       _set(next);
     } else if (step.isChangedElsewhere) {
       // The stacks changed (Undo or Redo may now be off): listeners, no save.
@@ -1431,7 +1437,8 @@ class CanvasController extends ChangeNotifier {
 
   // Each resolution below is one undo step and uses the core helper of the
   // same name; [conflict] picks the recorded other version it is about
-  // ([nextBoxConflict] if null).
+  // ([nextBoxConflict] if null). An edit made in the same frame from the box as it
+  // was is merged into what was chosen, not written over it ([_noteReplaced]).
 
   BoxRecord? _boxFor(String id) {
     final box = _page.node(id);
@@ -1458,6 +1465,7 @@ class CanvasController extends ChangeNotifier {
     );
     if (identical(next, _page)) return;
     _history.record(PageChange.replaced(box));
+    _noteReplaced(_page, next);
     _set(next);
   }
 
@@ -1475,6 +1483,7 @@ class CanvasController extends ChangeNotifier {
     );
     if (identical(next, _page)) return;
     _history.record(PageChange.replaced(box));
+    _noteReplaced(_page, next);
     _set(next);
   }
 
@@ -1493,6 +1502,7 @@ class CanvasController extends ChangeNotifier {
           if (!known.contains(n.id)) PageChange.added(n.id),
       ]),
     );
+    _noteReplaced(_page, next);
     _set(next);
   }
 
@@ -1523,6 +1533,7 @@ class CanvasController extends ChangeNotifier {
     );
     if (identical(next, _page)) return false;
     _history.record(PageChange.replaced(box));
+    _noteReplaced(_page, next);
     _set(next);
     return true;
   }
