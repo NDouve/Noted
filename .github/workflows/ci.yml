@@ -364,6 +364,35 @@ jobs:
       - name: Build the image and run the client
         run: bash .github/scripts/connector_container.sh
 
+  connector-deploy:
+    name: deploy/noted of the remote connector
+    # Every command of packages/noted_connector/deploy/noted: each state and a stop at
+    # every step with a fake docker, then one installation's life with the real one.
+    # Microsoft and Cloudflare are stand-ins. Nothing is published or deployed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Get dependencies (workspace root)
+        run: flutter pub get
+
+      - name: Shell check
+        working-directory: packages/noted_connector
+        run: shellcheck -x deploy/noted deploy/options.sh test/deploy/docker test/deploy/deploy_test.sh test/deploy/deploy_container.sh
+
+      - name: States and stops, with a fake docker
+        run: SHELL_USED=dash dash packages/noted_connector/test/deploy/deploy_test.sh
+
+      - name: One installation's life, with Docker
+        run: bash packages/noted_connector/test/deploy/deploy_container.sh
+
   macos-build:
     name: macOS release build
     # Apple Silicon. When GitHub has no machine free it gives up after about

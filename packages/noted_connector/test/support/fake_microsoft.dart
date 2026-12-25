@@ -44,6 +44,13 @@ final class FakeMicrosoft {
   Future<void> Function(Map<String, String> form)? beforeToken;
   int expiresIn = 3600;
 
+  /// The only app it knows, or null for any.
+  String? clientId;
+
+  /// Whether every refresh token it gave is still good, for several programs that are
+  /// signed in at once.
+  bool keepsOldTokens = false;
+
   final List<Map<String, String>> forms = [];
   int _made = 0;
 
@@ -67,6 +74,11 @@ final class FakeMicrosoft {
     await beforeToken?.call(form);
     if (isDown) {
       send(503, {});
+    } else if (clientId != null && form['client_id'] != clientId) {
+      send(400, {
+        'error': 'unauthorized_client',
+        'error_description': 'AADSTS700016: Application with identifier \'${form['client_id']}\' was not found in the directory \'Microsoft Accounts\'.',
+      });
     } else if (path.endsWith('/devicecode')) {
       pollError ??= 'authorization_pending';
       send(200, {
@@ -78,7 +90,7 @@ final class FakeMicrosoft {
       });
     } else {
       final isRenewal = form['grant_type'] == 'refresh_token';
-      final error = isRenewal ? renewError ?? (form['refresh_token'] == refresh ? null : 'invalid_grant') : pollError;
+      final error = isRenewal ? renewError ?? (form['refresh_token'] == refresh || keepsOldTokens ? null : 'invalid_grant') : pollError;
       if (error != null) {
         send(400, {'error': error, 'error_description': 'no'});
       } else {
