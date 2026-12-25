@@ -85,7 +85,7 @@ final class VisualReader extends SourceReader<VisualData, VisualState> {
     for (final id in usedFields(data.chart)) {
       final field = data.field(id);
       if (field == null) return const CannotDraw('The chart shows a field that it doesn\'t have.');
-      if (field.columnIn(table) == null) return FieldMissing(field.name);
+      if (field.columnIn(table) == null) return FieldMissing.of(field, table);
     }
     List<double> bins = const [];
     if (data.chart.kind == ChartKind.histogram && data.chart.bins.isEmpty) {

@@ -91,6 +91,7 @@ abstract class SourceReader<D extends ReportData, S extends Object> extends Chan
     final source = _candidate = report.use(ref, this);
     _drop(old);
     while (source.table == null && source.problem == null) {
+      if (source.isDisposed) return null;
       await source.next;
       if (run.isCancelled) return null;
     }
@@ -210,7 +211,7 @@ abstract class SourceReader<D extends ReportData, S extends Object> extends Chan
       state = blocked(stateOfRefusal(refusal));
     } on Object catch (e) {
       debugPrint('Noted: a chart failed: ${e.runtimeType}');
-      state = blocked(const CannotDraw('This chart can\'t be worked out.'));
+      state = blocked(const ReadingFailed());
     }
     if (run.isCancelled || state == null) return;
     _run = null;

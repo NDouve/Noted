@@ -265,8 +265,14 @@ final class PageSource {
         : await JsonTable.parse(bytes, token: run, limits: report.limits);
   }
 
+  /// Whether nobody uses the source any more: it will never have a [table].
+  bool get isDisposed => _isDisposed;
+  bool _isDisposed = false;
+
   void dispose() {
+    _isDisposed = true;
     _run?.cancel();
     _next?.complete();
+    _next = null;
   }
 }

@@ -4,7 +4,6 @@
 
 import '../data/query.dart' show PickAll;
 import '../model/report_box.dart';
-import '../model/report_source.dart';
 import '../model/slicer_commands.dart';
 import '../model/slicer_data.dart';
 import '../model/visual_data.dart';
@@ -65,7 +64,7 @@ final class SnapshotKeeper {
     required void Function(SlicerData data) commit,
   }) {
     if (settled is! SlicerBlocked || settled.why is! SourceEncrypted || !_isOnPage) return false;
-    if (isReadOnly || isSealed || !data.holdsValues || data.source is! SheetRef) return false;
+    if (isReadOnly || isSealed || !data.holdsValues) return false;
     final next = SlicerCommands.pickAll(data);
     if (next.pick is! PickAll) return false;
     report.commitSnapshot(() => commit(next));
@@ -85,6 +84,7 @@ final class SnapshotKeeper {
     BadFile() ||
     NoSource() ||
     Calculating() ||
+    ReadingFailed() ||
     CannotDraw(isNewer: true) => SnapshotRows.keep,
     SourceGone() ||
     SourceEncrypted() ||
@@ -101,7 +101,7 @@ final class SnapshotKeeper {
 enum SnapshotRows { shown, none, keep }
 
 /// Whether the snapshot [stored] in the page is replaced by [next]: when they
-/// differ, and the user edited the page since, or [stored] has rows that every
+/// differ, and the user changed what the Visual shows since, or [stored] has rows that every
 /// device agrees are gone. Of an encrypted source its name goes too (0275).
 bool isSnapshotDue({
   required String next,

@@ -110,8 +110,22 @@ void main() {
   });
 
   test('a column is found by its header, wherever it stands', () {
-    final value = field('f', number, name: 'kwh', nth: 1);
+    final value = field('f', number, name: 'kwh', nth: 1, of: 2);
     expect(value.columnIn(MemoryTable(['kwh', 'new', 'kwh'], [])), 2);
     expect(value.columnIn(MemoryTable(['new', 'kwh'], [])), isNull);
+  });
+
+  test('with another number of columns of its name than when it was picked a field has none', () {
+    final first = field('f', number, name: 'kwh', of: 2), only = field('f', number, name: 'kwh');
+    expect(first.columnIn(MemoryTable(['kwh', 'kwh'], [])), 0);
+    expect(first.columnIn(MemoryTable(['kwh'], [])), isNull);
+    expect(first.columnIn(MemoryTable(['kwh', 'kwh', 'kwh'], [])), isNull);
+    expect(only.columnIn(MemoryTable(['kwh', 'kwh'], [])), isNull);
+    expect(
+      [
+        for (final column in columnsNamed(['a', '', 'a', 'b'])) column.of,
+      ],
+      [2, 1, 2, 1],
+    );
   });
 }

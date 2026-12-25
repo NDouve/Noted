@@ -80,7 +80,7 @@ void main() {
     });
 
     test('with the fields it shows keeps the chart, by name and not by place', () {
-      final next = picked({'New': _number, 'Amount': FieldType.integer, 'Region': _text}, data);
+      final next = picked({'New': _number, 'Amount': FieldType.integer, 'Region': _text}, data, 'other');
       expect(next.chart.kind, ChartKind.pie);
       expect(next.json['chart'], data.json['chart']);
       expect(idOf(next, 'Region'), idOf(data, 'Region'));
@@ -90,7 +90,7 @@ void main() {
     });
 
     test('without one of them gets a default chart', () {
-      final next = picked({'Area': _text, 'Amount': _number}, data);
+      final next = picked({'Area': _text, 'Amount': _number}, data, 'other');
       expect((next.chart.kind, _chart(next).$2), (ChartKind.column, 'Area'));
       expect(next.title, 'T');
     });
@@ -101,7 +101,7 @@ void main() {
       final second = data.chart.measures.last.id;
       data = VisualCommands.setSort(data, by: second, descending: true);
       data = VisualCommands.setTop(data, 3, second);
-      final next = picked({'Region': _text, 'Amount': _number}, data);
+      final next = picked({'Region': _text, 'Amount': _number}, data, 'other');
       expect(next.chart.kind, ChartKind.pie);
       expect((next.chart.series, next.chart.sort, next.chart.top), (null, null, null));
       expect(next.chart.measures, hasLength(1));
@@ -113,6 +113,61 @@ void main() {
       final next = picked({'Region': _text, 'Amount': FieldType.integer, 'Day': FieldType.integer}, data);
       expect({for (final f in next.fields) f.name: f.type}, {'Region': _text, 'Amount': _number, 'Day': _text});
     });
+  });
+
+  group('the same source picked again keeps the chart', () {
+    test('also one that reads no field', () {
+      var data = picked({'Region': _text, 'Amount': _number});
+      final id = data.chart.measures.single.id;
+      data = VisualCommands.setKind(data, ChartKind.kpi);
+      data = VisualCommands.setAggregation(VisualCommands.setMeasureField(data, id, null), id, Aggregation.count);
+      expect(usedFields(data.chart), isEmpty);
+      expect(picked({'Region': _text, 'Amount': _number, 'New': _text}, data).json['chart'], data.json['chart']);
+      expect(picked({'Region': _text, 'Amount': _number}, data, 'other').json['chart'], isNot(data.json['chart']));
+    });
+
+    test('also when a column it shows is gone, and its field stays to say so', () {
+      final data = picked({'Region': _text, 'Amount': _number});
+      final next = picked({'Area': _text, 'Amount': _number, 'New': _text}, data);
+      expect(next.json['chart'], data.json['chart']);
+      expect([for (final f in next.fields) f.name], ['Area', 'Amount', 'New', 'Region']);
+      final moved = VisualCommands.setDimension(next, idOf(next, 'Area'));
+      expect(
+        [
+          for (final f in picked({'Area': _text, 'Amount': _number}, moved).fields) f.name,
+        ],
+        ['Area', 'Amount'],
+      );
+    });
+
+    test('but a file read with other headers is another source', () {
+      FileRef file({required bool header, String? delimiter}) =>
+          FileRef(file: const {'hash': 'h', 'data': ''}, isCsv: true, header: header, delimiter: delimiter);
+      VisualData pick(VisualData from, FileRef source, String name) =>
+          VisualCommands.pickSource(from, source, columnsNamed([name]), const [_text]);
+      final data = pick(VisualData.empty(), file(header: true, delimiter: ';'), 'Region');
+      expect(pick(data, file(header: true), 'Area').json['chart'], data.json['chart']);
+      expect(pick(data, file(header: false, delimiter: ';'), 'A').json['chart'], isNot(data.json['chart']));
+    });
+  });
+
+  test('a field remembers how many columns had its name', () {
+    VisualData pick(List<String> names, [VisualData? from]) => VisualCommands.pickSource(
+      from ?? VisualData.empty(),
+      SheetRef(box: 's', sheet: 'x'),
+      columnsNamed(names),
+      [for (final _ in names) _number],
+    );
+    final data = pick(['Region', 'Amount', 'Amount']);
+    final fields = (data.json['fields']! as List<Object?>).cast<Map<String, Object?>>();
+    expect([for (final f in fields) (f['nth'], f['of'])], [(null, null), (null, 2), (1, 2)]);
+    expect([for (final f in visualOf(data.json).fields) f.of], [1, 2, 2]);
+    final amounts = [for (final f in data.fields.skip(1)) f.id];
+    expect(amounts, isNot(contains(idOf(pick(['Region', 'Amount'], data), 'Amount'))));
+
+    final slicer = SlicerCommands.pickField(slicerOf({'v': 1}), const TableColumn('Amount', 0, 2), _number);
+    expect(slicer.json['field'], {'name': 'Amount', 'of': 2, 'type': 'number'});
+    expect((slicerOf(slicer.json).field!.of, slicerOf(slicerJson()).field!.of), (2, 1));
   });
 
   group('the kind', () {

@@ -2,9 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import '../data/data_field.dart' show DataField;
 import '../data/data_value.dart' show DataFault;
 import '../data/query_result.dart';
 import '../data/refusal.dart';
+import '../data/source_table.dart' show SourceTable;
 import '../model/slicer_data.dart';
 import '../model/visual_data.dart';
 
@@ -103,14 +105,35 @@ final class BadFile extends SourceProblem {
   final String text;
 }
 
-/// The source has no column [name] any more.
+/// The source has no column [name] any more, or it [hasSeveral]: another number
+/// of columns with that name than when the field was picked, so which one it was
+/// can't be told.
 final class FieldMissing extends VisualState {
-  const FieldMissing(this.name);
+  const FieldMissing(this.name, {this.hasSeveral = false});
+
+  /// For [field], which has no column in [table].
+  factory FieldMissing.of(DataField field, SourceTable table) =>
+      FieldMissing(field.name, hasSeveral: table.columns.any((column) => column.name == field.name));
 
   final String name;
+  final bool hasSeveral;
 
   @override
-  String get text => 'The source has no column “$name” any more.';
+  String get text {
+    final column = name.isEmpty ? 'without a name' : '“$name”';
+    return hasSeveral
+        ? 'The source has or had several columns $column. Pick the column again.'
+        : 'The source has no column $column any more.';
+  }
+}
+
+/// Something went wrong in Noted itself. It says nothing of the chart, so its
+/// stored rows stay.
+final class ReadingFailed extends VisualState {
+  const ReadingFailed();
+
+  @override
+  String get text => 'Something went wrong, so there is nothing to show here.';
 }
 
 /// The chart can't be drawn, or [isNewer]: a newer version made it.
@@ -210,7 +233,7 @@ String? filterNotice(VisualReady ready) {
   String names(List<SlicerName> slicers) => slicers.map((slicer) => '“${slicer.name}”').join(', ');
   final parts = [
     if (active.isNotEmpty) 'Filtered by ${names(active)}.',
-    if (skipped.isNotEmpty) 'Not filtered by ${names(skipped)}: the source has no such column.',
+    if (skipped.isNotEmpty) 'Not filtered by ${names(skipped)}: its column can\'t be found in the source.',
     if (unreadable.isNotEmpty) 'Not filtered by ${names(unreadable)}: this version of Noted can\'t read it.',
     ?ready.sourceNote,
   ];
