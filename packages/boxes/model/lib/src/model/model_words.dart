@@ -34,7 +34,7 @@ String shownName(String name) {
 /// Where a path begins: a drive, a share, a `file:` address, a home or relative
 /// folder, or a folder from the root. "1/4 inch" and "A/B plate" have none.
 final RegExp _pathStart = RegExp(
-  r'''(?:^|[\s"'=(])(?:[a-z]:[\\/]|\\\\|file:|~[\\/]|\.\.?[\\/])|^\s*[\\/]|\s/[^\s/]+/''',
+  r'''(?:^|[^a-z])(?:[a-z]:[\\/]|\\\\[^\\]+\\|/(?:Users|home)/)|(?:^|[\s"'=(])(?:\\\\|file:|~[\\/]|\.\.?[\\/])|^\s*[\\/]|\s/[^\s/]+/''',
   caseSensitive: false,
 );
 

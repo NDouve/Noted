@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io' show FileSystemException, Platform;
 
 import 'package:file_selector/file_selector.dart';
@@ -265,6 +266,11 @@ Future<void> runImportCommand(BuildContext context, PageCanvasState canvas) asyn
   await runImport(context, canvas, target, sources);
 }
 
+const Duration _readingTick = Duration(milliseconds: 100);
+// The first after half a second, then before the last is gone.
+const int _ticksBeforeNotice = 5;
+const int _ticksPerNotice = 35;
+
 /// Reads one model and adds its box. One that can't be read as a model is
 /// offered as a file, with the reason. True if the import stopped.
 Future<bool> _importModel(
@@ -283,19 +289,31 @@ Future<bool> _importModel(
   }
 
   final IncomingFile file;
+  // Reading a model can take long: the notice bar says so after a moment, and a
+  // page that is left ends it at once.
+  final left = Completer<void>();
+  var ticks = 0;
+  final watch = Timer.periodic(_readingTick, (_) {
+    if (!target.holds) {
+      if (!left.isCompleted) left.complete();
+    } else if (++ticks % _ticksPerNotice == _ticksBeforeNotice) {
+      target.store.notify('Reading "${s.name}"…');
+    }
+  });
   try {
     // The length again, before any byte.
     final refusal = models.importRefusal(s.name, await s.length());
     if (refusal != null) throw ModelImportRefused(refusal);
     final bytes = await s.read();
     if (!target.holds) return stop();
-    file = await models.prepareImport(s.name, bytes, unit);
+    file = await models.prepareImport(s.name, bytes, unit, left: left.future);
   } on FileSystemException catch (e) {
     debugPrint('Reading ${s.name} failed: $e');
     notices.add('"${s.name}" could not be read.');
     return false;
   } on ModelImportRefused catch (e) {
     if (!context.mounted || !target.holds) return stop();
+    watch.cancel();
     final instead = await showImportDialog(
       context,
       fileName: s.name,
@@ -312,6 +330,8 @@ Future<bool> _importModel(
     if (instead == null) return false;
     if (!target.holds) return stop();
     return _importFile(canvas, target, s, ImportChoice.asFile.typeId, notices, stopText);
+  } finally {
+    watch.cancel();
   }
   if (!target.holds) return stop();
   final r = await canvas.insertImportInto(target, [file], module: ImportChoice.asModel.typeId, stopNotice: stopText());

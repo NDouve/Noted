@@ -198,9 +198,10 @@ final class ModelModule extends BoxModule<ModelData> {
 
   /// Reads a file for [createFromFile], which takes only what this gives: the
   /// page isn't changed until both have. [unit] is the user's answer for an
-  /// STL. Throws a [ModelImportRefused].
-  Future<IncomingFile> prepareImport(String name, Uint8List bytes, ModelFileUnit? unit) async {
-    final read = await readModelImport(this, name, bytes, unit);
+  /// STL. When [left] completes, the reading is given up at once. Throws a
+  /// [ModelImportRefused].
+  Future<IncomingFile> prepareImport(String name, Uint8List bytes, ModelFileUnit? unit, {Future<void>? left}) async {
+    final read = await readModelImport(this, name, bytes, unit, left: left);
     final file = IncomingFile(name, bytes);
     _imports[file] = read;
     return file;

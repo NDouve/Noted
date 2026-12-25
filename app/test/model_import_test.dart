@@ -415,4 +415,21 @@ void main() {
       await w.close(t);
     });
   }
+
+  testWidgets('a long reading says so, and a page that is left ends it at once', (t) async {
+    final w = await _open(t);
+    // Far past the picture's most work: one large triangle over and over.
+    final dense = binaryStl([for (var i = 0; i < 150000; i++) ...[0, 0, 0, 100, 0, 0, 0, 75, 10]]);
+    await _drop(t, w, {'dense.stl': dense});
+    await _asked(t, 'dense.stl');
+    await _press(t, w, 'import-ok');
+    await _until(t, () => find.text('Reading "dense.stl"…').evaluate().isNotEmpty, 'the notice');
+    expect(importsRunning.value, 1);
+    await w.run(t, () => w.nb.open(w.second));
+    // Sooner than the picture could be given up over its work.
+    final since = Stopwatch()..start();
+    await _until(t, () => importsRunning.value == 0, 'the import');
+    expect(since.elapsed, lessThan(const Duration(milliseconds: 1500)));
+    await w.close(t);
+  });
 }

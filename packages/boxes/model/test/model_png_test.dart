@@ -28,10 +28,10 @@ void main() {
     final mesh = meshOf([for (final (_, solid) in rack) solid]);
     final camera = ModelCamera.fit(boundsOf(mesh)!, width: 400, height: 300);
     final raster = ModelRaster();
-    final picture = makeModelPicture(400, 300, (width, height) {
+    final picture = (await makeModelPicture(400, 300, (width, height) {
       raster.draw(shapeOf(mesh), camera, width, height);
       return raster.shades;
-    });
+    }))!;
     expect((picture.width, picture.height), (480, 360));
     expect(picture.bytes.length, lessThan(8 * 1024));
     final (width, height, rgba) = await _decode(picture.bytes);
@@ -56,10 +56,10 @@ void main() {
     final random = math.Random(6);
     for (final (width, height) in [(4.0, 3.0), (300.0, 300.0), (10.0, 1000.0), (1.0, 1.0)]) {
       final sizes = <(int, int)>[];
-      final picture = makeModelPicture(width, height, (across, down) {
+      final picture = (await makeModelPicture(width, height, (across, down) {
         sizes.add((across, down));
         return Uint8List.fromList([for (var i = 0; i < across * down; i++) random.nextInt(ModelRaster.edge + 1)]);
-      });
+      }))!;
       expect(picture.bytes.length, lessThanOrEqualTo(mostPictureBytes));
       expect(sizes.first.$1 > sizes.first.$2 ? sizes.first.$1 : sizes.first.$2, mostPictureSide);
       expect(sizes.last, (picture.width, picture.height));
@@ -71,17 +71,17 @@ void main() {
     }
   });
 
-  test('a view without a size gives one pixel', () {
+  test('a view without a size gives one pixel', () async {
     for (final (width, height) in [
       (0.0, 0.0), (0.0, 5.0), (5.0, 0.0), (-3.0, 4.0), (double.nan, 4.0), (4.0, double.infinity), //
     ]) {
-      final picture = makeModelPicture(width, height, (across, down) => Uint8List(across * down));
+      final picture = (await makeModelPicture(width, height, (across, down) => Uint8List(across * down)))!;
       expect((picture.width, picture.height), (1, 1), reason: '$width x $height');
     }
   });
 
-  test('a cap that nothing fits ends with one pixel', () {
-    final picture = makeModelPicture(9, 1, (width, height) => Uint8List(width * height), mostBytes: 10);
+  test('a cap that nothing fits ends with one pixel', () async {
+    final picture = (await makeModelPicture(9, 1, (width, height) => Uint8List(width * height), mostBytes: 10))!;
     expect((picture.width, picture.height), (1, 1));
   });
 }

@@ -116,11 +116,11 @@ void main() {
       expect(await pick(-30, 0), isNull);
       expect(await pick(3, 1, within: null, hidden: {'5'}), isNull);
 
-      final picture = await one.picture(ModelPictureRequest(camera: camera));
+      final picture = (await one.picture(ModelPictureRequest(camera: camera)))!;
       expect((picture.width, picture.height), (480, 360));
       final raster = drawn(shape, camera, width: 480, height: 360);
       expect(picture.bytes, encodeShades(raster.shades, 480, 360));
-      final without = await one.picture(ModelPictureRequest(camera: camera, hidden: {'0'}));
+      final without = (await one.picture(ModelPictureRequest(camera: camera, hidden: {'0'})))!;
       expect(without.bytes, isNot(picture.bytes));
     }
     await inline.dispose();
@@ -263,7 +263,7 @@ void main() {
     }
   });
 
-  test('a view at rest is left off for a newer one; picks and pictures before that keep their order', () async {
+  test('a view at rest is left off for a newer one; a pick before that keeps its order', () async {
     final model = await renderer.load(_slowStl(), ModelFormat.stl, ModelLimits.desktop);
     final view = _slowView(model), ended = <String>[];
     final moving = ModelDrawRequest(camera: view.camera, pixelRatio: 0.1, moving: true);
@@ -279,7 +279,8 @@ void main() {
     ];
     final [rest, hit, picture, frame] = await Future.wait<Object?>(all);
     expect((rest, hit is ModelHit, picture is ModelPicture, (frame! as ModelFrame).moving), (null, true, true, true));
-    expect(ended, ['rest', 'pick', 'picture', 'moving']);
+    // A picture isn't in the line: see model_dense_test.
+    expect(ended.where((name) => name != 'picture'), ['rest', 'pick', 'moving']);
     // The next view isn't taken for a dropped one.
     expect(await renderer.draw(_view(model)), isNotNull);
     // One that moves is drawn, whatever waits.

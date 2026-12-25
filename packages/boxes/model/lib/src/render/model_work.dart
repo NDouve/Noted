@@ -146,7 +146,7 @@ final class ModelWork {
     bool Function()? isStopped,
   }) async {
     final (width, height) = framePixels(request.camera, request.pixelRatio, moving: false, isFullSize: true);
-    final raster = ModelRaster()..start(_shape, request.camera, width, height, hidden: request.hidden, mostWork: ModelRaster.allWork);
+    final raster = ModelRaster()..start(_shape, request.camera, width, height, hidden: request.hidden, mostWork: request.mostWork);
     while (!raster.step()) {
       if (turn == null) continue;
       await turn();
@@ -172,12 +172,26 @@ final class ModelWork {
     return pickPoint(_mesh, camera, x, y, shown: shown);
   }
 
-  ModelPicture picture(ModelPictureRequest request) {
+  /// The saved picture, drawn apart from the views and in steps as [image] is.
+  /// Null when a size takes more than the request's work.
+  Future<ModelPicture?> picture(
+    ModelPictureRequest request, {
+    Future<void> Function()? turn,
+    bool Function()? isStopped,
+  }) {
     final camera = request.camera;
-    return makeModelPicture(camera.width, camera.height, (width, height) {
-      _raster.draw(_shape, camera, width, height, hidden: request.hidden, mostWork: ModelRaster.allWork);
-      return _raster.shades;
-    });
+    final raster = ModelRaster();
+    Future<Uint8List?> shades(int width, int height) async {
+      raster.start(_shape, camera, width, height, hidden: request.hidden, mostWork: request.mostWork);
+      while (!raster.step()) {
+        if (turn == null) continue;
+        await turn();
+        if (isStopped?.call() ?? false) throw const ModelStopped();
+      }
+      return raster.isComplete ? raster.shades : null;
+    }
+
+    return makeModelPicture(camera.width, camera.height, shades);
   }
 }
 

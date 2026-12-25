@@ -145,7 +145,8 @@ Future<ExportedFile?> _picture(ModelModule module, ModelData data, ExportContext
     if (isStopped()) return null;
     if (isReplaced()) throw const ExportRefused(ModelText.replacedWhileExporting);
     // A file has all of the model or isn't written.
-    if (frame == null || !frame.isComplete) throw const ExportRefused(ModelText.notDrawn);
+    if (frame == null) throw const ExportRefused(ModelText.notDrawn);
+    if (!frame.isComplete) throw const ExportRefused(ModelText.tooDense);
     final png = await _compose(
       frame,
       camera,

@@ -101,7 +101,7 @@ void main() {
     testWidgets('$kind picture for the box has the whole of such a model', (t) async {
       final renderer = inlineRenderer();
       addTearDown(renderer.dispose);
-      final folder = ModelFolder(), bytes = _stack(15000);
+      final folder = ModelFolder(), bytes = _stack(5000);
       final picture = await t.runAsync(() async {
         final model = await renderer.load(bytes, ModelFormat.stl, ModelLimits.desktop);
         final data = modelData(folder, bytes, more: _fromAbove);
@@ -159,7 +159,8 @@ void main() {
       end(fake.made.single);
       await _until(w, () => state().isDone);
       expect(state().file, isNull);
-      expect((state().error! as ExportRefused).message, _notDrawn);
+      final dense = how == 'leaves some of the model out';
+      expect((state().error! as ExportRefused).message, dense ? ModelText.tooDense : _notDrawn);
       expect(w.module.budget.heldBytes, 0);
     });
   }

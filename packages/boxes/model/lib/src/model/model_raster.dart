@@ -110,9 +110,12 @@ final class ModelRaster {
   /// triangles cover each other this often is drawn as far as that goes.
   static const int mostWork = 1000000000;
 
-  /// No end to the work, for a drawing that is kept: it has all of the model.
-  /// Exact in JavaScript's numbers.
-  static const int allWork = 4503599627370496;
+  /// The most work for the saved picture and for a picture made for a file,
+  /// which have all of the model or aren't made: about 5 and 60 seconds on a
+  /// desktop. Seen from above, a stack of 100 plates at 4,096 pixels takes
+  /// under a tenth of [exportWork].
+  static const int pictureWork = 1500000000;
+  static const int exportWork = 20000000000;
 
   int _width = 0;
   int _height = 0;

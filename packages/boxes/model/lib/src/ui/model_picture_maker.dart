@@ -13,7 +13,7 @@ import '../render/model_renderer.dart';
 import 'model_viewport.dart';
 
 /// The saved picture of [data] in a box of [size], or null when none can be
-/// made. Where the renderer makes none (the browser) or fails at it, an image is
+/// made or the model is too dense to draw whole. Where the renderer makes none (the browser) or fails at it, an image is
 /// drawn and made a PNG, smaller until the box takes it.
 Future<ModelPicture?> makeBoxPicture(
   ModelRenderer renderer,
@@ -46,7 +46,12 @@ Future<ModelPicture?> _fromFrames(ModelRenderer renderer, ModelDrawRequest view)
   for (var side = 480.0; side >= 16; side *= 0.7) {
     // Not `draw`, whose frames can leave surfaces out.
     final frame = await renderer.image(
-      ModelDrawRequest(camera: view.camera, pixelRatio: side / longer, hidden: view.hidden),
+      ModelDrawRequest(
+        camera: view.camera,
+        pixelRatio: side / longer,
+        hidden: view.hidden,
+        mostWork: ModelRaster.pictureWork,
+      ),
     );
     if (frame == null || !frame.isComplete) return null;
     final done = Completer<ui.Image>();
