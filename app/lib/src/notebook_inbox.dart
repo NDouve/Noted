@@ -10,7 +10,8 @@ part of 'notebook.dart';
 //
 // `Inbox.md` is made once, by the user's Create, and changed only by [_inboxTidy]
 // (design lane-binder-files-inbox): it merges the file's conflict copies at a
-// quiet moment, and later removes a copy it has merged. The binder file's `inboxState` is written only on the user's
+// quiet moment, removes a copy it has merged a day later, and removes an entry
+// 30 days after the user handled it. The binder file's `inboxState` is written only on the user's
 // click, through [_binderMemberUpdate] (0165); a filed entry's box goes through
 // the page's normal publish, never an undo step. No `inboxState` record is the
 // only copy of anything: losing one can only reopen an entry.
@@ -37,6 +38,11 @@ const Duration inboxTidyRemerge = Duration(hours: 1);
 /// must have seen the same bytes in it, before a merged copy is removed.
 const Duration inboxTidyCopyAge = Duration(hours: 24);
 const Duration inboxTidyReread = Duration(minutes: 10);
+
+/// The most entries one pass removes, and the most target pages it reads again
+/// right before a delete.
+const int inboxTidyRemovals = 20;
+const int inboxTidyPages = 8;
 
 /// When tidy looks again with nothing to wait for.
 const Duration inboxTidyIdle = Duration(hours: 1);
@@ -1189,14 +1195,135 @@ extension NotebookInbox on Notebook {
     );
   }
 
-  // Handled as long ago as a due entry, whatever is known of its box now: not
-  // offered again from a copy.
-  Set<String> _inboxAged(InboxFile file, InboxState state) => inboxDue(
-    destroyed: file,
+  // Entries of a copy, handled as long ago as a due entry, that aren't added to
+  // `Inbox.md`: all but those whose filed box is known to be gone. Withheld is
+  // no proof: a delete asks [_inboxDueNow].
+  Set<String> _inboxWithheld(
+    String binderPath,
+    InboxFile copy,
+    InboxState state,
+    Map<String, _TargetPage> pages, {
+    int limit = inboxTidyPages,
+  }) => inboxDue(
+    destroyed: copy,
     state: state,
     now: now(),
-    filedBoxAt: (_, r) => inboxHandledTime(r.filedAt),
+    filedBoxAt: (h, r) {
+      final box = _inboxFiledBox(binderPath, h, r, pages, limit: limit);
+      return box.known && box.at == null ? null : inboxHandledTime(r.filedAt);
+    },
   );
+
+  // The entries of [destroyed] that may go now (section 1 of the design), of
+  // those in [only]. Synchronous; every page not in [pages] is read now.
+  Set<String> _inboxDueNow(
+    String binderPath,
+    InboxFile destroyed,
+    InboxState state,
+    Map<String, _TargetPage> pages, {
+    Set<String>? only,
+    int limit = inboxTidyPages,
+  }) {
+    final due = inboxDue(
+      destroyed: destroyed,
+      state: state,
+      now: now(),
+      filedBoxAt: (h, r) => only != null && !only.contains(h)
+          ? null
+          : _inboxFiledBox(binderPath, h, r, pages, limit: limit).at,
+    );
+    return only == null ? due : due.intersection(only);
+  }
+
+  // When the note box an entry was filed into was last edited, from the target
+  // pages' files as they are now. Not known: a page isn't settled, can't be read
+  // or judged now, or is one more than [limit] pages. Known with no time: every
+  // target page was read, and the box is on none.
+  ({bool known, DateTime? at}) _inboxFiledBox(
+    String binderPath,
+    String hash,
+    InboxRecord record,
+    Map<String, _TargetPage> pages, {
+    required int limit,
+  }) {
+    const unknown = (known: false, at: null);
+    if (record.filed.isEmpty) return unknown;
+    DateTime? latest;
+    for (final t in record.filed) {
+      if (!_inboxPageSettled(t.page)) return unknown;
+      if (!pages.containsKey(t.page) && pages.length >= limit) return unknown;
+      final target = pages[t.page] ??= _inboxTargetNow(binderPath, t.page);
+      if (!target.known) return unknown;
+      final page = target.page;
+      if (page == null) continue;
+      BoxRecord? marked;
+      for (final n in page.nodes.whereType<BoxRecord>()) {
+        if (_inboxMarked(n, hash)) {
+          marked = n;
+          break;
+        }
+      }
+      if (marked == null) {
+        // The box is there in a form that says nothing (encrypted, another type).
+        final ids = {inboxFileBoxId(hash, t.page), if (t.box != null) t.box!};
+        if (ids.any((id) => page.node(id) != null)) return unknown;
+        continue;
+      }
+      final ms = marked.editedAt;
+      if (ms == null) return unknown;
+      final at = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+      if (latest == null || at.isAfter(latest)) latest = at;
+    }
+    return (known: true, at: latest);
+  }
+
+  // Target page [id] from its file. A page whose note boxes may not be decoded
+  // (0166) isn't known.
+  _TargetPage _inboxTargetNow(String binderPath, String id) {
+    const unknown = (known: false, page: null);
+    if (!RegExp(r'^[0-9a-f]{16}$').hasMatch(id)) return unknown;
+    try {
+      final path = _storeOf(binderPath).pathFor(id);
+      if (isDataless(path) || hasStub(path)) return unknown;
+      final loc = _loc[id];
+      if (loc != null && loc != binderPath) return unknown;
+      final r = _readSync(path);
+      if (r is StoredMissing) return loc == null ? (known: true, page: null) : unknown;
+      if (r is! StoredBytes || loc == null) return unknown;
+      final page = readPage(r.pageText);
+      if (page.id != id) return unknown;
+      final fresh = _inboxFreshChain(binderPath, page);
+      if (fresh.refusal != null ||
+          !effectiveBoxTypeAllowed('noted.note', fresh.chain, binder: fresh.binder).allowed ||
+          modules.codecs.codecFor('noted.note') == null) {
+        return unknown;
+      }
+      return (known: true, page: page);
+    } on Object {
+      return unknown;
+    }
+  }
+
+  // Whether page [id]'s file is all there is of it: not open, no save waiting or
+  // running, no trouble, and nothing in recovery, whose edits may still land on
+  // the file (a deleted box, most of all). Any doubt is a no.
+  bool _inboxPageSettled(String id) {
+    if (id == currentId || id == _preview?.id || id == _pendingSave?.id || id == _diskBlockId) return false;
+    if (_isBusy(id) || _detached.containsKey(id) || _refusedOpen.containsKey(id)) return false;
+    if (_trouble.kind != TroubleKind.saved && _trouble.pageId == id) return false;
+    if (!_chain.isIdle || _pageTickets.isNotEmpty) return false;
+    final rec = _recovery;
+    if (rec == null) return true;
+    if (rec.indexEntries.any((e) => e.pageId == id)) return false;
+    try {
+      return !rec.directory.existsSync() ||
+          !rec.directory.listSync(followLinks: false).any(
+            (e) => e.path.split(RegExp(r'[\\/]')).last.contains(id),
+          );
+    } on FileSystemException {
+      return false;
+    }
+  }
 
   // What the page says about the copies in the folder (0279).
   ({List<String> lines, bool retry}) _inboxCopyLines(
@@ -1243,14 +1370,22 @@ extension NotebookInbox on Notebook {
           "$name may belong to another binder, so it isn't merged.",
         InboxCopyVerdict.other => null,
         InboxCopyVerdict.mergeable => () {
-          final aged = _inboxAged(copy, state);
+          final pages = <String, _TargetPage>{};
+          final aged = _inboxWithheld(binderPath, copy, state, pages);
           final missing = inboxMissingCount(
             main: main,
             copy: copy,
             withheld: aged,
           );
           if (missing == 0) {
-            return kind == InboxCopyKind.likely && main != null
+            // Said only with the proof a delete would need: the user may act on it.
+            return kind == InboxCopyKind.likely &&
+                    main != null &&
+                    inboxHolds(
+                      now: main,
+                      destroyed: copy,
+                      due: _inboxDueNow(binderPath, copy, state, pages),
+                    )
                 ? 'Everything in $name is in Inbox.md or handled. You can delete $name.'
                 : null;
           }
@@ -1977,11 +2112,18 @@ extension NotebookInbox on Notebook {
     }
   }
 
-  // Whether the folder gives tidy nothing to do: no copy and nothing set aside.
+  // Whether the folder gives tidy nothing to do: no copy, nothing set aside, and
+  // no entry handled long enough ago.
   bool _inboxTidyIdleNow(String binderPath) {
     final files = _inboxFolderFiles(binderPath);
-    return !_inboxAsides(files).isNotEmpty &&
-        !_inboxCopyNames(files).any((n) => inboxCopyKindOf(n) != InboxCopyKind.other);
+    if (_inboxAsides(files).isNotEmpty) return false;
+    if (_inboxCopyNames(files).any((n) => inboxCopyKindOf(n) != InboxCopyKind.other)) return false;
+    final state = _inboxStateNow(binderPath, _inboxBinderId(binderPath) ?? '');
+    if (state == null) return true;
+    final limit = now().subtract(inboxHandledAge);
+    return !state.entries.values.any(
+      (r) => [r.filedAt, r.dismissedAt].any((t) => !(inboxHandledTime(t)?.isAfter(limit) ?? true)),
+    );
   }
 
   static List<String> _inboxAsides(Iterable<FileSystemEntity> files) => [
@@ -2090,7 +2232,34 @@ extension NotebookInbox on Notebook {
     if (left > Duration.zero) return wait;
 
     // 3. The one new text.
-    final withheld = {for (final c in copies) ..._inboxAged(c.file, state)};
+    // The target pages first, one at a time, so that no turn of the event loop
+    // reads many of them.
+    final pages = <String, _TargetPage>{};
+    for (final f in [main.file, for (final c in copies) c.file]) {
+      final aged = inboxDue(
+        destroyed: f,
+        state: state,
+        now: now(),
+        filedBoxAt: (_, r) => inboxHandledTime(r.filedAt),
+      );
+      for (final t in [for (final h in aged) ...state.record(h)!.filed]) {
+        if (pages.containsKey(t.page)) continue;
+        pages[t.page] = _inboxTargetNow(binderPath, t.page);
+        await Future<void>(() {});
+      }
+    }
+    final due = <String>{};
+    final duePages = <String>{};
+    final mayGo = _inboxDueNow(binderPath, main.file, state, pages, limit: pages.length);
+    for (final h in [for (final e in main.file.entries) if (mayGo.contains(e.hash)) e.hash]) {
+      final with_ = {...duePages, for (final t in state.record(h)!.filed) t.page};
+      if (due.length >= inboxTidyRemovals || with_.length > inboxTidyPages) continue;
+      due.add(h);
+      duePages.addAll(with_);
+    }
+    final withheld = {
+      for (final c in copies) ..._inboxWithheld(binderPath, c.file, state, pages, limit: pages.length),
+    };
     final adding = <_InboxCopy>[];
     for (final c in copies) {
       if (inboxMissingCount(main: main.file, copy: c.file, withheld: withheld) == 0) continue;
@@ -2105,7 +2274,7 @@ extension NotebookInbox on Notebook {
     InboxTidyPlan? planOf(List<_InboxCopy> with_) => planInboxTidy(
       main: main.bytes,
       copies: [for (final c in with_) c.bytes],
-      due: const {},
+      due: due,
       withheld: withheld,
       adopted: state.adopted,
     );
@@ -2114,6 +2283,7 @@ extension NotebookInbox on Notebook {
     if (plan == null) {
       // Too large with all of them: as many as fit, in order.
       used = [];
+      plan = planOf(used);
       for (final c in adding) {
         final p = planOf([...used, c]);
         if (p == null) continue;
@@ -2215,11 +2385,16 @@ extension NotebookInbox on Notebook {
         beforeAsideDelete: (_) => _inboxSeam('tidy-published'),
         beforeFinalCheck: (_) => _inboxSeam('tidy-before-drop'),
         afterFinalRead: (_) => _inboxSeam('tidy-drop-read'),
-        // Right before the OS publish: this binder, still ours to write.
-        stillAllowed: () =>
-            allowed() && _inboxStateNow(binderPath, id) != null,
-        // Right before the old bytes go: everything in them is in the file now.
-        // Otherwise they stay as a `-recovered-` copy, merged later.
+        // Right before the OS publish: this binder, still ours to write, and every
+        // entry that leaves may still go.
+        stillAllowed: () {
+          if (!allowed()) return false;
+          final state = _inboxStateNow(binderPath, id);
+          return state != null &&
+              _inboxDueNow(binderPath, main.file, state, {}, only: plan.removed).length == plan.removed.length;
+        },
+        // Right before the old bytes go: everything in them is in the file now, or
+        // may go. Otherwise they stay as a `-recovered-` copy, merged later.
         stillRedundant: () => _inboxAccounted(binderPath, id, main.file),
       );
       return r.outcome == ReplaceOutcome.replaced;
@@ -2265,18 +2440,35 @@ extension NotebookInbox on Notebook {
   }
 
   // Whether every entry of [destroyed], the file whose bytes are about to go, is
-  // accounted for by `Inbox.md` as it is now ([inboxHolds]). Any doubt is a no.
+  // in `Inbox.md` as it is now or may go now ([inboxHolds]). Any doubt is a no.
   // Synchronous: the caller deletes with nothing awaited after it.
   bool _inboxAccounted(String binderPath, String id, InboxFile destroyed) {
     try {
       final state = _inboxStateNow(binderPath, id);
       final main = state == null ? null : _inboxMainNow(binderPath, state);
-      return main != null && inboxHolds(now: main.file, destroyed: destroyed, due: const {});
+      if (main == null || main.file.newerVersion) return false;
+      final have = main.file.counts;
+      return inboxHolds(
+        now: main.file,
+        destroyed: destroyed,
+        due: _inboxDueNow(
+          binderPath,
+          destroyed,
+          state!,
+          {},
+          only: {
+            for (final e in destroyed.counts.entries)
+              if ((have[e.key] ?? 0) < e.value) e.key,
+          },
+        ),
+      );
     } on Object {
       return false;
     }
   }
 }
 
+// A target page as its file is now; known with no page: there is no such page.
+typedef _TargetPage = ({bool known, NotedPage? page});
 typedef _InboxMain = ({Uint8List bytes, InboxFile file});
 typedef _InboxCopy = ({String name, Uint8List bytes, InboxFile file, String hash});

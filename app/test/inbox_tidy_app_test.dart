@@ -74,7 +74,7 @@ void main() {
       if (e.uri.pathSegments.last.startsWith('Inbox')) e.uri.pathSegments.last,
   };
 
-  final a = entry('2026-01-01T00:00:00Z', 'a'), b = entry('2026-01-02T00:00:00Z', 'b'), c = entry('2026-01-03T00:00:00Z', 'c');
+  final a = entry('2025-01-01T00:00:00Z', 'a'), b = entry('2025-01-02T00:00:00Z', 'b'), c = entry('2025-01-03T00:00:00Z', 'c');
 
   group('the lines about copies', () {
     Future<List<String>> lines() async => (await nb.refreshInbox(binderPath)).copyLines;
@@ -203,7 +203,7 @@ void main() {
 
   group('the merge', () {
     const explicit = 'Inbox-conflict-00000001.md';
-    final e = entry('2026-01-05T00:00:00Z', 'e');
+    final e = entry('2025-01-05T00:00:00Z', 'e');
 
     test('T1 T12 an untouched folder: the copy is merged at the second look, main first, and stays; nothing follows', () async {
       main().writeAsStringSync(inboxText([a, b]));
@@ -242,14 +242,15 @@ void main() {
       at(explicit).writeAsStringSync(inboxText([a, b]));
       Future<void> untouched(String why) async {
         final before = {for (final n in names()) n: sha256Of(at(n))};
-        await settle(rounds: 4);
+        await settle(rounds: 9);
         expect({for (final n in names()) n: sha256Of(at(n))}, before, reason: why);
       }
 
       await untouched('missing');
       main().writeAsStringSync('mine\n');
       await untouched('headerless');
-      main().writeAsStringSync('<!-- noted-inbox 2: x -->\n\n$a');
+      main().writeAsStringSync('<!-- noted-inbox 2: x -->\n\n$a\n$b');
+      main().setLastModifiedSync(clock.subtract(const Duration(days: 2)));
       await untouched('newer');
       main().writeAsBytesSync(Uint8List(inboxFileMaxBytes + 1));
       await untouched('oversized');
@@ -402,9 +403,9 @@ void main() {
     });
 
     test('a union over 16 MB: the copy that does not fit waits, the others are merged', () async {
-      final big = entry('2026-01-06T00:00:00Z', 'x' * (inboxFileMaxBytes - 2000));
+      final big = entry('2025-01-06T00:00:00Z', 'x' * (inboxFileMaxBytes - 2000));
       main().writeAsStringSync(inboxText([big]));
-      at(explicit).writeAsStringSync(inboxText([entry('2026-01-07T00:00:00Z', 'y' * 3000)]));
+      at(explicit).writeAsStringSync(inboxText([entry('2025-01-07T00:00:00Z', 'y' * 3000)]));
       at('Inbox-conflict-00000002.md').writeAsStringSync(inboxText([c]));
       await settle();
       expect(counts(main()), {hashOf(big): 1, hashOf(c): 1});
@@ -549,6 +550,240 @@ void main() {
       expect(names(), {inboxFileName, explicit});
       await settle(rounds: 12);
       expect(names(), {inboxFileName});
+    });
+  });
+  group('handled entries', () {
+    const explicit = 'Inbox-conflict-00000001.md';
+    late String target, elsewhere;
+    File pageFile(String id) => at('$id.canvas');
+    NotedPage pageNow(String id) => readPage(pageFile(id).readAsStringSync());
+    NotedPage withoutBox() {
+      var p = pageNow(target);
+      for (final n in p.nodes.whereType<BoxRecord>().toList()) {
+        p = p.removeNode(n.id);
+      }
+      return p;
+    }
+
+    // [a] filed into the target page and [b] dismissed, the page closed; [c] new.
+    setUp(() async {
+      main().writeAsStringSync(inboxText([a, b, c]));
+      target = await nb.createPage(binderPath: binderPath);
+      expect(await nb.inboxFileToPage(binderPath, hashOf(a), target), isNull);
+      await nb.inboxDismiss(binderPath, hashOf(b));
+      elsewhere = await nb.createPage(binderPath: binderPath);
+      await nb.flush();
+      expect(nb.currentId, elsewhere);
+    });
+
+    void later([int days = 31]) => clock = clock.add(Duration(days: days));
+    final all = {hashOf(a): 1, hashOf(b): 1, hashOf(c): 1};
+    final filedKept = {hashOf(a): 1, hashOf(c): 1};
+
+    test('T12 filed and dismissed entries leave after 30 days, the open one stays, and the records are kept', () async {
+      final state = sha256Of(at(binderFileName));
+      await settle();
+      later(29);
+      await settle();
+      expect(counts(main()), all, reason: '29 days');
+      later(2);
+      await settle();
+      expect(counts(main()), {hashOf(c): 1});
+      expect(main().readAsStringSync(), inboxText([c]));
+      expect(sha256Of(at(binderFileName)), state);
+      expect(names(), {inboxFileName});
+      final d = await nb.refreshInbox(binderPath);
+      expect(d.items.map((i) => i.hash), [hashOf(c)]);
+    });
+
+    test('T6 a copy that still has the removed entries never brings them back, and goes', () async {
+      later();
+      await settle();
+      at(explicit).writeAsStringSync(inboxText([a, b, c]));
+      at('Inbox-PC.md').writeAsStringSync(inboxText([a, b, c]));
+      await settle(rounds: 4);
+      expect(counts(main()), {hashOf(c): 1});
+      expect((await nb.refreshInbox(binderPath)).copyLines, ['Everything in Inbox-PC.md is in Inbox.md or handled. You can delete Inbox-PC.md.']);
+      later(2);
+      await settle(rounds: 12);
+      expect(names(), {inboxFileName, 'Inbox-PC.md'});
+      expect(counts(main()), {hashOf(c): 1});
+    });
+
+    test('T5 a removed entry whose box is gone comes back from a copy, and no line says the copy can go before', () async {
+      later();
+      await settle();
+      expect(counts(main()), {hashOf(c): 1});
+      pageFile(target).writeAsStringSync(writePage(withoutBox()));
+      at('Inbox-PC.md').writeAsStringSync(inboxText([a, b, c]));
+      expect((await nb.refreshInbox(binderPath)).copyLines, ["Inbox-PC.md has 1 entry that isn't in Inbox.md yet."]);
+      await settle();
+      expect(counts(main()), filedKept);
+    });
+
+    test('T5 a handled entry of a copy whose page is open: not added, the copy stays, and it is not called done', () async {
+      later();
+      await settle();
+      await nb.open(target);
+      at(explicit).writeAsStringSync(inboxText([a, c]));
+      at('Inbox-PC.md').writeAsStringSync(inboxText([a, c]));
+      later(2);
+      await settle(rounds: 12);
+      expect(counts(main()), {hashOf(c): 1});
+      expect(names(), {inboxFileName, explicit, 'Inbox-PC.md'});
+      expect((await nb.refreshInbox(binderPath)).copyLines, isEmpty);
+    });
+
+    test('T5 the box deleted: open and unsaved, then held in recovery, then landed: the entry stays all along', () async {
+      await nb.open(target);
+      later();
+      await settle();
+      expect(counts(main()), filedKept, reason: 'the page is open');
+      await nb.open(elsewhere);
+      await nb.flush();
+      final store = nb.recoveryStoreForTest!;
+      final edited = withoutBox();
+      await store.write(folder: binderPath, page: edited, baseText: pageFile(target).readAsStringSync(), time: clock);
+      await settle();
+      clock = clock.add(inboxTidyIdle);
+      await settle();
+      expect(pageNow(target).nodes.whereType<BoxRecord>(), isNotEmpty, reason: 'only recovery has the deletion');
+      expect(counts(main()), filedKept, reason: 'held in recovery');
+      pageFile(target).writeAsStringSync(writePage(edited));
+      for (final f in store.directory.listSync()) {
+        f.deleteSync(recursive: true);
+      }
+      await settle(rounds: 40);
+      expect(counts(main()), filedKept, reason: 'the box is gone');
+    });
+
+    test('T5 a recovery file the index has not listed holds the entry too', () async {
+      later();
+      final f = File('${nb.recoveryStoreForTest!.directory.path}$sep$target-x.entry.old')..writeAsStringSync('?');
+      await settle();
+      expect(counts(main()), filedKept);
+      f.deleteSync();
+      clock = clock.add(inboxTidyIdle);
+      await settle();
+      expect(counts(main()), {hashOf(c): 1});
+    });
+
+    for (final step in ['tidy-before-publish', 'tidy-drop-read']) {
+      void Function() change(String what) => switch (what) {
+        'the page reverted' => () => pageFile(target).writeAsStringSync(writePage(withoutBox())),
+        'the deletion now in recovery' => () => File('${nb.recoveryStoreForTest!.directory.path}$sep$target-x.entry').writeAsStringSync('?'),
+        _ => () {
+          final b = Binder.parse(at(binderFileName).readAsStringSync());
+          at(binderFileName).writeAsStringSync(Binder.tryRead(b.fields.set(inboxStateKey, RawJson.trusted('{"format":1,"entries":{}}')))!.write());
+        },
+      };
+      for (final what in ['the page reverted', 'the deletion now in recovery', 'the records gone']) {
+        test('T5 $step: $what: the entry is still in Inbox.md or a copy of it', () async {
+          later();
+          await nb.inboxTickForTest();
+          clock = clock.add(inboxTidyQuiet);
+          var ran = false;
+          atStep(step, () {
+            ran = true;
+            change(what)();
+          });
+          await nb.inboxTickForTest();
+          expect(ran, isTrue);
+          final held = {for (final n in names()) ...counts(at(n)).keys};
+          expect(held, contains(hashOf(a)));
+          if (step == 'tidy-before-publish') expect(counts(main()), all);
+        });
+      }
+    }
+
+    test('T4 while the entries leave: an append is kept, and V0 is not put back over it', () async {
+      later();
+      final e = entry('2025-01-05T00:00:00Z', 'e');
+      atStep('tidy-published', () => outsideAppend(e));
+      await settle();
+      expect(counts(main()), {hashOf(c): 1, hashOf(e): 1});
+    });
+
+    test('T5 repeated entries, one handled twice and one handled later than its heading stay', () async {
+      main().writeAsStringSync(inboxText([a, a, b, b, c]));
+      later();
+      await settle();
+      expect(counts(main()), {hashOf(a): 2, hashOf(b): 2, hashOf(c): 1});
+    });
+
+    test('T10 a filed box that is encrypted, or a page not downloaded, keeps the entry', () async {
+      later();
+      final page = pageFile(target).readAsStringSync();
+      final box = pageNow(target).nodes.whereType<BoxRecord>().single;
+      pageFile(target).writeAsStringSync(page.replaceFirst('"type":"noted.note"', '"type":"noted.encrypted"'));
+      expect(pageNow(target).node(box.id), isNotNull);
+      await settle();
+      expect(counts(main()), filedKept, reason: 'encrypted');
+      pageFile(target).writeAsStringSync(page);
+      debugMarkDataless(pageFile(target).path);
+      try {
+        await settle(rounds: 40);
+        expect(counts(main()), filedKept, reason: 'not downloaded');
+      } finally {
+        debugUnmarkDataless(pageFile(target).path);
+      }
+      await settle(rounds: 40);
+      expect(counts(main()), {hashOf(c): 1});
+    });
+
+    test('T5 a box edited within 30 days keeps its entry', () async {
+      final p = pageNow(target);
+      final n = p.nodes.whereType<BoxRecord>().single;
+      later();
+      final text = pageFile(target).readAsStringSync();
+      pageFile(target).writeAsStringSync(text.replaceFirst('"at":${n.editedAt}', '"at":${clock.subtract(const Duration(days: 3)).millisecondsSinceEpoch}'));
+      expect(pageNow(target).nodes.whereType<BoxRecord>().single.editedAt, isNot(n.editedAt));
+      await settle();
+      expect(counts(main()), filedKept);
+    });
+
+    test('at most 20 entries leave in one pass; the rest follow', () async {
+      final many = [for (var i = 0; i < 25; i++) entry('2025-02-01T00:00:${i.toString().padLeft(2, '0')}Z', 'm$i')];
+      main().writeAsStringSync(inboxText([...many, c]));
+      final entries = {
+        for (final m in many) hashOf(m): {'dismissedN': 1, 'dismissedAt': clock.toUtc().toIso8601String()},
+      };
+      final b = Binder.parse(at(binderFileName).readAsStringSync());
+      at(binderFileName).writeAsStringSync(
+        Binder.tryRead(b.fields.set(inboxStateKey, RawJson.trusted(jsonEncode({'format': 1, 'entries': entries}))))!.write(),
+      );
+      later();
+      await settle(rounds: 2);
+      expect(counts(main()), hasLength(6));
+      await settle(rounds: 3);
+      expect(counts(main()), {hashOf(c): 1});
+    });
+
+    test('T9 Dismiss before tidy and File behind it: both read the file afresh', () async {
+      later();
+      await nb.inboxTickForTest();
+      clock = clock.add(inboxTidyQuiet);
+      Future<String?>? filed;
+      nb.inboxSeamForTest = (s) {
+        if (s == 'tidy-temp-written') filed = nb.inboxFileToPage(binderPath, hashOf(c), elsewhere);
+        return null;
+      };
+      await nb.inboxTickForTest();
+      expect(await filed!, isNull);
+      nb.inboxSeamForTest = null;
+      expect(counts(main()), {hashOf(c): 1});
+      expect((await nb.refreshInbox(binderPath)).items, isEmpty);
+    });
+
+    testWidgets('T13 the page says where handled entries go', (t) async {
+      await t.runAsync(() async {
+        await nb.refreshInbox(binderPath);
+        await nb.stewardView(binderPath);
+      });
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: InboxPage(notebook: nb, binderPath: binderPath))));
+      await t.pump();
+      expect(find.text(inboxCleanupText), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
     });
   });
 }
