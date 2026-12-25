@@ -13,7 +13,7 @@ final class ImportDecision {
 
   final ImportChoice choice;
 
-  /// The delimiter of a CSV imported as a sheet, if the user was asked.
+  /// The delimiter of a CSV imported as a sheet or a collection, if the user was asked.
   final CsvDelimiter? delimiter;
 
   /// The same choice for the rest of the files of this format.
@@ -23,8 +23,8 @@ final class ImportDecision {
 /// Asks how to import the file [fileName] of [format]: its [options], the
 /// first enabled one chosen. [more] is how many other files of the same
 /// format follow; with any, *Use for all* is offered. With more than one
-/// of [delimiters], "As a sheet" asks which it is, the first one set. Null if
-/// cancelled.
+/// of [delimiters], "As a sheet" and "As a collection" ask which it is, the
+/// first one set. Null if cancelled.
 Future<ImportDecision?> showImportDialog(
   BuildContext context, {
   required String fileName,
@@ -53,7 +53,8 @@ class _ImportDialogState extends State<ImportDialog> {
   bool _all = false;
   late CsvDelimiter? _delimiter = widget.delimiters.firstOrNull;
 
-  bool get _asksDelimiter => _choice == ImportChoice.asSheet && widget.delimiters.length > 1;
+  bool get _asksDelimiter =>
+      (_choice == ImportChoice.asSheet || _choice == ImportChoice.asCollection) && widget.delimiters.length > 1;
 
   Widget _delimiterChoice(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),

@@ -11,6 +11,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' show AttachmentStorage, FlowFileRefused, decodeFlowFile, embedLimitBytes;
 
 import '../device_storage.dart' show isMobilePlatform;
+import 'collection_import.dart';
 import 'convert.dart';
 import 'csv_delimiter.dart';
 import 'csv_to_flow.dart';
@@ -78,7 +79,7 @@ Future<List<ImportSource>> pickImportSources() async {
 /// each file that has a choice, converts, and adds the boxes through [canvas].
 /// The target is checked after each dialog, after each conversion and before
 /// each file and box; if it no longer holds, nothing more is stored or added
-/// and the user is told once. What a sheet box doesn't have
+/// and the user is told once. What a sheet box or a collection doesn't have
 /// of its file is listed in a dialog once every file is done.
 Future<void> runImport(
   BuildContext context,
@@ -116,13 +117,15 @@ Future<void> _runImport(
       ImportChoice.asText.typeId,
       ImportChoice.asFlow.typeId,
       ImportChoice.asSheet.typeId,
+      ImportChoice.asCollection.typeId,
     ])
       if (canvas.controller.modules.moduleFor(t) == null) t,
   };
 
   // The choice for each file that asks; the others take the usual path. A
   // CSV is read first: "As a flow" is offered only when its header fits, and
-  // "As a sheet" asks for the delimiter when more than one fits.
+  // "As a sheet" and "As a collection" ask for the delimiter when more than one
+  // fits.
   final formats = [for (final s in sources) ImportFormat.of(s.name)];
   final early = <int, Uint8List>{};
   final fits = <int, bool>{};
@@ -141,13 +144,14 @@ Future<void> _runImport(
   for (var i = 0; i < sources.length; i++) {
     final f = formats[i];
     final flowHeader = fits[i] ?? false;
-    if (f == null || !importAsks(f, caps, off, switchedOff, flowHeader, true)) continue;
+    if (f == null || !importAsks(f, caps, off, switchedOff, flowHeader, true, true)) continue;
     final fitting = delimiters[i] ?? const <CsvDelimiter>[];
     final decided = sticky[f];
     // A sticky "As a flow" meeting a CSV without the columns asks again, and so
-    // does "As a sheet" when more than one delimiter fits.
+    // do "As a sheet" and "As a collection" when more than one delimiter fits.
     final asksAgain = f == ImportFormat.csv &&
-        ((decided == ImportChoice.asFlow && !flowHeader) || (decided == ImportChoice.asSheet && fitting.length > 1));
+        ((decided == ImportChoice.asFlow && !flowHeader) ||
+            ((decided == ImportChoice.asSheet || decided == ImportChoice.asCollection) && fitting.length > 1));
     if (decided != null && !asksAgain) {
       choice[i] = decided;
       continue;
@@ -164,6 +168,7 @@ Future<void> _runImport(
         switchedOff: switchedOff,
         flowHeader: flowHeader,
         sheetBox: true,
+        collectionBox: true,
       ),
       more: more,
       delimiters: fitting,
@@ -203,9 +208,9 @@ Future<void> _runImport(
         stopped = await _importFlowFile(canvas, target, s, limits, notices, stopText);
       case ImportChoice.asFlow:
         stopped = await _importCsvFlow(canvas, target, s, early[i], limits, notices, stopText);
-      case ImportChoice.asSheet:
-        stopped = await _importSheet(
-          canvas, target, s, formats[i]!, early[i], delimiter[i], limits, notices, reports, stopText, //
+      case ImportChoice.asSheet || ImportChoice.asCollection:
+        stopped = await _importTable(
+          canvas, target, s, formats[i]!, choice[i]!, early[i], delimiter[i], limits, notices, reports, stopText, //
         );
       case ImportChoice.asImage || ImportChoice.slidesAsImages:
         // Word pages and slides as images stay off: no layout engine (design §4).
@@ -415,14 +420,15 @@ Future<bool> _importCsvFlow(
   return _insertFlow(canvas, target, file, name, notices, stopText);
 }
 
-/// Converts a CSV or an `.xlsx` to a sheet box and adds it; what the box doesn't
-/// have goes in [reports]. [early] holds the bytes read before the dialog, if
+/// Converts a CSV or an `.xlsx` to a sheet box, or a CSV to a collection, as
+/// [choice] says, and adds it; what the box doesn't have goes in [reports]. [early] holds the bytes read before the dialog, if
 /// any. True if the import stopped.
-Future<bool> _importSheet(
+Future<bool> _importTable(
   PageCanvasState canvas,
   ImportTarget target,
   ImportSource s,
   ImportFormat format,
+  ImportChoice choice,
   Uint8List? early,
   CsvDelimiter? delimiter,
   ImportLimits limits,
@@ -440,7 +446,9 @@ Future<bool> _importSheet(
     target.store.notify(stopText());
     return true;
   }
-  final made = await convertToSheetBox(format, name, bytes, limits, delimiter: delimiter, run: importRunner);
+  final made = choice == ImportChoice.asCollection
+      ? await convertToCollection(name, bytes, delimiter: delimiter, run: importRunner)
+      : await convertToSheetBox(format, name, bytes, limits, delimiter: delimiter, run: importRunner);
   if (!target.holds) {
     target.store.notify(stopText());
     return true;
@@ -450,7 +458,7 @@ Future<bool> _importSheet(
     notices.add('"$name" ${made.error}.');
     return false;
   }
-  final r = await canvas.insertImportInto(target, [file], module: ImportChoice.asSheet.typeId, stopNotice: stopText());
+  final r = await canvas.insertImportInto(target, [file], module: choice.typeId, stopNotice: stopText());
   if (r.added > 0 && made.report.isNotEmpty) reports.add((fileName: name, lines: made.report));
   if (r.stopped) return true;
   _noteFailures(r, name, notices);

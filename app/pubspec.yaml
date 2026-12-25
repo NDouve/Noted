@@ -28,6 +28,8 @@ dependencies:
     path: ../packages/boxes/map
   noted_box_report:
     path: ../packages/boxes/report
+  noted_box_collection:
+    path: ../packages/boxes/collection
   noted_box_template:
     path: ../packages/boxes/template
   noted_box_note:

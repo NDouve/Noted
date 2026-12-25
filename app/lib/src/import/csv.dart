@@ -20,7 +20,10 @@ BlocksResult csvToBlocks(Uint8List bytes, ImportLimits limits, String fileName, 
 /// Reads the fields of [text] (RFC 4180): [field] gets each with its line
 /// breaks as `\n`, and whether it was quoted; [endRow] ends a line, an empty
 /// one too. Reading stops when either gives false.
-void scanCsv(
+///
+/// Gives the line, from 1, of a quote that is never closed, whose field has all
+/// that comes after it; null when there is none.
+int? scanCsv(
   String text,
   String delimiter, {
   required bool Function(String value, bool quoted) field,
@@ -31,6 +34,7 @@ void scanCsv(
   var quoted = false; // inside quotes
   var wasQuoted = false; // the cell began with a quote
   var fields = false; // the line has a field already
+  var line = 1, quoteLine = 1; // of the file, and of the last opening quote
 
   bool endCell() {
     final more = field(cell.toString(), wasQuoted);
@@ -50,6 +54,8 @@ void scanCsv(
   final n = text.length;
   while (i < n) {
     final c = text.codeUnitAt(i);
+    // The \n of a \r\n is skipped below.
+    if (c == 0x0A || c == 0x0D) line++;
     if (quoted) {
       if (c == 0x22) {
         if (i + 1 < n && text.codeUnitAt(i + 1) == 0x22) {
@@ -67,17 +73,19 @@ void scanCsv(
     } else if (c == 0x22 && cell.isEmpty && !wasQuoted) {
       quoted = true;
       wasQuoted = true;
+      quoteLine = line;
     } else if (c == d) {
-      if (!endCell()) return;
+      if (!endCell()) return null;
     } else if (c == 0x0A || c == 0x0D) {
       if (c == 0x0D && i + 1 < n && text.codeUnitAt(i + 1) == 0x0A) i++;
-      if (!endLine()) return;
+      if (!endLine()) return null;
     } else {
       cell.writeCharCode(c);
     }
     i++;
   }
   if (cell.isNotEmpty || wasQuoted || fields) endLine();
+  return quoted ? quoteLine : null;
 }
 
 /// The cells of [text] as one [SheetData] with no name.

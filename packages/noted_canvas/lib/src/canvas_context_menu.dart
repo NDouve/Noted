@@ -794,7 +794,9 @@ class _Row extends StatelessWidget {
       excludeSemantics: true,
       onTap: on ? onRun : null,
       child: MouseRegion(
-        onEnter: (_) => onHover(),
+        // Not onEnter: a list the keyboard scrolls under a resting pointer
+        // would take the highlight from the keyboard.
+        onHover: (_) => onHover(),
         child: GestureDetector(
           key: ValueKey('context-${entry.command.id}'),
           behavior: HitTestBehavior.opaque,

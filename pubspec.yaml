@@ -17,6 +17,7 @@ workspace:
   - packages/boxes/attachments
   - packages/boxes/code
   - packages/boxes/map
+  - packages/boxes/collection
   - packages/boxes/plan
   - packages/boxes/report
   - packages/boxes/sheet

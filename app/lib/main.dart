@@ -14,6 +14,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_box_code/noted_box_code.dart';
+import 'package:noted_box_collection/noted_box_collection.dart' show CollectionModule;
 import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
@@ -117,6 +118,7 @@ ModuleRegistry buildModules({
       )
       ..register(VisualModule())
       ..register(SlicerModule())
+      ..register(CollectionModule(pickPage: pickPage, openAddress: (address) => linkOpener(address)))
       ..register(EncryptedModule(access: encryptedAccess, derive: encryptedDerive))
       // The steward's box and inbox (0239); its rules merge as a note does.
       ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson), actions: steward))

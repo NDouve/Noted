@@ -282,10 +282,10 @@ void main() {
   });
 
   group('toolbar layout data', () {
-    test('Tabs: Home, Insert, Draw, View, and Sheet, Plan and Map for their boxes; Undo/Redo and Search outside them', () {
+    test('Tabs: Home, Insert, Draw, View, and one for a Sheet, Plan, Map or Collection box; Undo/Redo and Search outside', () {
       const l = tabbedToolbarLayout;
-      expect(l.tabs.map((t) => t.label), ['Home', 'Insert', 'Draw', 'View', 'Sheet', 'Plan', 'Map']);
-      expect(l.tabs.map((t) => t.whileEnabled), [false, false, false, false, true, true, true]);
+      expect(l.tabs.map((t) => t.label), ['Home', 'Insert', 'Draw', 'View', 'Sheet', 'Plan', 'Map', 'Collection']);
+      expect(l.tabs.map((t) => t.whileEnabled), [false, false, false, false, true, true, true, true]);
       expect(l.leading, [
         ['canvas.undo', 'canvas.redo'],
       ]);
@@ -334,6 +334,7 @@ void main() {
         'noted.visual.setup',
         'noted.slicer.insert',
         'noted.slicer.clear',
+        'noted.collection.insert',
         'noted.ai.insertDecisionLog',
         'noted.steward.insert',
         'noted.encrypted.insert',
@@ -384,7 +385,7 @@ void main() {
       expect(l.trailing, [
         ['app.search', 'canvas.fitAll', 'canvas.zoomReset', 'canvas.pageBackground'],
       ]);
-      expect(l.sections.map((s) => s.id), ['pen', 'text', 'sheet', 'plan', 'map', 'insert']);
+      expect(l.sections.map((s) => s.id), ['pen', 'text', 'sheet', 'plan', 'map', 'collection', 'insert']);
       expect(l.sections[0].whileChecked, 'noted.drawing.pen');
       expect(l.sections[1].whileEnabled, isTrue);
       expect(l.sections[2].whileEnabled, isTrue);
