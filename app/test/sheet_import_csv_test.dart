@@ -51,6 +51,50 @@ void main() {
       expect(found('a,b;c\n1,2;3\n4,5\n6,7\n8,9;1\n'), [CsvDelimiter.comma, CsvDelimiter.semicolon]);
       expect(found('City, State\tPop\nA, B\t1\n', 'a.tsv'), [CsvDelimiter.tab, CsvDelimiter.comma]);
       expect(found('Prices\n1,5;2,5\n3,5;4,5\n'), [CsvDelimiter.semicolon, CsvDelimiter.comma], reason: 'a title line');
+      expect(found('a;b\tc\n1;2\t3\n'), [CsvDelimiter.tab, CsvDelimiter.semicolon], reason: 'neither is its own');
+    });
+
+    test('the one that gives the most lines the same columns', () {
+      const comma = CsvDelimiter.comma, semicolon = CsvDelimiter.semicolon;
+      for (final (text, first, why) in [
+        ('Prijslijst\nName;Prijs\nKaas;1,50\n', semicolon, 'a title above'),
+        ('Prijzen, 2024\nName;Prijs\nKaas;1,50\nBrood;2,25\n', semicolon, 'a title with a comma'),
+        ('Product;Prijs (EUR, incl. btw)\nKaas;1,50\nBrood;2,25\n', semicolon, 'a comma in the header'),
+        ('Kaas;1,50\nBrood;2,25\n', semicolon, 'no header'),
+        ('Jaar;1,5;2,5\n2024;3,5;4,5\n', semicolon, 'decimal commas in the header'),
+        ('Naam;Adres\n${'Jan;Dam 1, Edam\n' * 30}', semicolon, 'a comma in every line but the header'),
+        ('a;b\n1;2\n3;4\n5;6\nTotal\n', semicolon, 'a line without'),
+        ('Name,Tags (a; b)\nx,1; 2\ny,3; 4\n', comma, 'a tie is the file\'s own'),
+        ('a,b\n${'x,1; 2\n' * 20}', comma, 'semicolons in every line but the header'),
+        ('Comment\nyes; but later\nfine\n', comma, 'one line of three'),
+        ('Comment\nyes; but later\n', comma, 'one line is no table under a title'),
+        ('Good; bad\nyes\nno; never\nfine\n', comma, 'half of the lines'),
+        ('a,b,c\n1,2,3\n2024,5,7\n', comma, 'numbers'),
+        ('1,2,3\n2024,5,7\n', comma, 'numbers alone'),
+        ('Id,Qty,Tags\n1,2,a; b\n3,4,c; d\n', comma, 'more lines have its columns'),
+        ('Id,Qty,Tags (a; b)\n1,2,a; b\n3,4,c; d\n', comma, 'numbers side by side'),
+        ('a;b\n1;2\n\n\n', semicolon, 'blank lines at the end'),
+        ('\ufeffName;Prijs\nKaas;1,50\n', semicolon, 'a BOM, two lines'),
+        ('"a;b",c\n"1;2",3\n', comma, 'quoted'),
+      ]) {
+        expect(found(text).first, first, reason: why);
+      }
+      expect(found('a,b\nc,d\n', 'a.tsv').first, comma);
+      expect(found('Note\none, two\nthree\n', 'a.tsv').first, CsvDelimiter.tab);
+    });
+
+    test('the one used is named when another is likely, or its name says another', () {
+      String? named(String text, [String name = 'a.csv']) => delimiterNotice(name, utf8.encode(text));
+      expect(named('Name,Tags (a; b)\nx,1; 2\ny,3; 4\n'), '"a.csv": columns split at commas.');
+      expect(named('Name;Prijs\nKaas;1,50\n'), '"a.csv": columns split at semicolons.');
+      expect(named('a\tb\n1\t2\n'), '"a.csv": columns split at tabs.');
+      expect(named('a\tb\n1\t2\n', 'a.tsv'), isNull);
+      expect(named('a,b\n1,2\n'), isNull);
+      expect(named('Comment\nyes; but later\nfine\n'), isNull);
+    });
+
+    test('a tsv without tabs is one column first', () {
+      expect(found('Prijs\n1,50\n2,25\n', 'a.tsv'), [CsvDelimiter.tab, CsvDelimiter.comma]);
     });
 
     test('only the start of a file is read, and its cut line left out', () {
@@ -107,7 +151,7 @@ void main() {
 
     test('the chosen delimiter is the one used', () {
       expect(_row('1,5;2,5', delimiter: CsvDelimiter.comma), const [NumberValue(1), TextValue('5;2'), NumberValue(5)]);
-      expect(_row('1,5;2,5'), const [TextValue('1,5'), TextValue('2,5')]);
+      expect(_row('1,5;2,5', delimiter: CsvDelimiter.semicolon), const [TextValue('1,5'), TextValue('2,5')]);
     });
   });
 

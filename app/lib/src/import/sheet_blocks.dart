@@ -11,7 +11,7 @@ import 'import_result.dart';
 
 /// One sheet's cells, as text.
 final class SheetData {
-  SheetData(this.name, this.rows, {this.rowsCut = false, this.columnsCut = false});
+  SheetData(this.name, this.rows, {this.rowsCut = false, this.columnsCut = false, this.plainFormats = const {}});
 
   /// The sheet's name, or null for a file that is one table (csv).
   final String? name;
@@ -22,11 +22,21 @@ final class SheetData {
   /// Rows or columns past the limits were left out.
   final bool rowsCut;
   final bool columnsCut;
+
+  /// The codes of the number formats that aren't applied: their numbers are plain.
+  /// Empty for a format the file doesn't have.
+  final Set<String> plainFormats;
 }
 
 /// Sparse cells to a dense, trimmed grid of at most [rows] by [columns].
 /// [cells] maps row to column to text; empty text is not stored.
-SheetData gridOf(String? name, Map<int, Map<int, String>> cells, {bool rowsCut = false, bool columnsCut = false}) {
+SheetData gridOf(
+  String? name,
+  Map<int, Map<int, String>> cells, {
+  bool rowsCut = false,
+  bool columnsCut = false,
+  Set<String> plainFormats = const {},
+}) {
   var maxRow = -1, maxCol = -1;
   for (final r in cells.entries) {
     for (final c in r.value.entries) {
@@ -42,7 +52,22 @@ SheetData gridOf(String? name, Map<int, Map<int, String>> cells, {bool rowsCut =
     ],
     rowsCut: rowsCut,
     columnsCut: columnsCut,
+    plainFormats: plainFormats,
   );
+}
+
+/// Names the number formats of [sheets] that aren't applied; null if there are
+/// none.
+String? plainFormatsNotice(String fileName, List<SheetData> sheets) {
+  final codes = {for (final s in sheets) ...s.plainFormats};
+  if (codes.isEmpty) return null;
+  const most = 4, longest = 40;
+  final named = [
+    for (final code in codes.take(most))
+      if (code.isEmpty) 'one that can’t be read' else code.length > longest ? '${cutUtf8(code, longest)}…' : code,
+    if (codes.length > most) 'and ${codes.length - most} more',
+  ];
+  return '"$fileName": number formats not applied (${named.join('; ')}).';
 }
 
 /// What the readers keep of one cell: twice what a table cell shows, so that
@@ -79,5 +104,6 @@ BlocksResult sheetsToBlocks(List<SheetData> sheets, ImportLimits limits, String 
   return BlocksResult(blocks, [
     if (parts.isNotEmpty) '"$fileName": left out ${parts.join('; ')}.',
     if (longCells) '"$fileName": long cells were shortened.',
+    ?plainFormatsNotice(fileName, sheets),
   ]);
 }

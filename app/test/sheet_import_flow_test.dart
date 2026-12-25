@@ -319,6 +319,7 @@ void main() {
       await choose(t, 'c.csv', delimiter: CsvDelimiter.comma);
       await until(t, done);
       expect([for (final box in boxes(w)) dataIn(box).filled], [2, 2, 3]);
+      expect(notices.join(' '), '"a.csv": columns split at semicolons. "b.csv": columns split at semicolons.', reason: 'c.csv was asked');
       await w.close(t);
     });
 

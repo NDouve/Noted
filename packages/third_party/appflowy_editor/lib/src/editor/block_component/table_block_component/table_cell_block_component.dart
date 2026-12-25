@@ -142,7 +142,8 @@ class _TableCeBlockWidgetState extends State<TableCelBlockWidget> {
           node: widget.node.parent!,
           editorState: editorState,
           position: widget.node.attributes[TableCellBlockKeys.rowPosition],
-          transform: context.select((Node n) {
+          transform: () {
+            final n = widget.node;
             final int col = n.attributes[TableCellBlockKeys.colPosition];
             double left = -12;
             for (var i = 0; i < col; i++) {
@@ -153,7 +154,7 @@ class _TableCeBlockWidgetState extends State<TableCelBlockWidget> {
             }
 
             return Matrix4.translationValues(left, 0.0, 0.0);
-          }),
+          },
           alignment: Alignment.centerLeft,
           height: context.select((Node n) => n.cellHeight),
           menuBuilder: widget.menuBuilder,
