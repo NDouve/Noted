@@ -514,6 +514,7 @@ class PageCanvasState extends State<PageCanvas>
       store,
       at ?? centre ?? Offset.zero,
       _off,
+      Zone.current[_startKey] as _Keyboard? ?? _keyboardNow(),
       inView: at == null && centre != null && _placesFreely,
     );
   }
@@ -602,6 +603,7 @@ class PageCanvasState extends State<PageCanvas>
           device: _c.deviceName,
         ).withFixedHeight(true),
       );
+      _known.add(box.id);
       _c.insertBox(box);
       last = box.id;
       point = Offset(box.bounds.x, box.bounds.y + size.height + newBoxGap);
@@ -611,7 +613,11 @@ class PageCanvasState extends State<PageCanvas>
         'The paste stopped; nothing was added to another page.',
       );
     }
-    if (last != null && _pasteHolds(target)) _c.select(last);
+    // Here, not as the selection changes: the last file may have made no box.
+    if (last != null && _pasteHolds(target)) {
+      _c.select(last);
+      _keyboardToInserted(target.start);
+    }
   }
 
   /// Host only. Captures where an import goes, before anything is asked or
@@ -729,6 +735,7 @@ class PageCanvasState extends State<PageCanvas>
       );
       if (!grows) box = box.withFixedHeight(true);
       box = _placeFile(paste, point, box);
+      _known.add(box.id);
       _c.insertBox(box);
       added++;
       last = box.id;
@@ -737,7 +744,10 @@ class PageCanvasState extends State<PageCanvas>
     }
     target.point = point;
     if (stopped) store.notify(stopNotice);
-    if (last != null && target.holds) _c.select(last);
+    if (last != null && target.holds) {
+      _c.select(last);
+      _keyboardToInserted(paste.start);
+    }
     return ImportInsert(added: added, failed: failed, unwritable: unwritable, stopped: stopped);
   }
 
@@ -906,8 +916,8 @@ class PageCanvasState extends State<PageCanvas>
           invoke: _insertNote,
         ),
       ])
-      ..registerAll(_moduleCommands())
-      ..registerAll(widget.extraCommands?.call() ?? const []);
+      ..registerAll(_moduleCommands().map(_tracked))
+      ..registerAll((widget.extraCommands?.call() ?? const <Command>[]).map(_tracked));
     // Last, so a real command with a placeholder's id wins.
     final placeholders = placeholderCommands(_commands);
     _placeholderIds = {for (final p in placeholders) p.id};
@@ -1028,6 +1038,7 @@ class PageCanvasState extends State<PageCanvas>
   void initState() {
     super.initState();
     _rememberNodes();
+    FocusManager.instance.addListener(_trackKeyboard);
     _c.addListener(_changed);
     _c.placeInserted = _placeInserted;
     _c.areaShower = _showArea;
@@ -1189,6 +1200,7 @@ class PageCanvasState extends State<PageCanvas>
     _c.removeListener(_changed);
     if (_c.placeInserted == _placeInserted) _c.placeInserted = null;
     if (_c.areaShower == _showArea) _c.areaShower = null;
+    FocusManager.instance.removeListener(_trackKeyboard);
     _tools.removeListener(_toolChanged);
     FocusManager.instance.removeListener(_focusMoved);
     _cancelSession();
@@ -1613,7 +1625,7 @@ class PageCanvasState extends State<PageCanvas>
     final id = _c.selectedId;
     if (id != null && !_known.contains(id) && _c.page.node(id) != null) {
       _known.add(id);
-      _keyboardToInserted();
+      _keyboardToInserted(Zone.current[_startKey] as _Keyboard?);
     }
     if (_knownDue) return;
     _knownDue = true;
@@ -1624,12 +1636,69 @@ class PageCanvasState extends State<PageCanvas>
     });
   }
 
+  // Where the keyboard last was on the page's own route: a box (its id) or
+  // another node. A menu's or a dialog's focus is lent, so it doesn't count.
+  Object? _place;
+  FocusNode? _placeNode;
+
+  static final Object _startKey = Object();
+
+  void _trackKeyboard() {
+    if (!mounted) return;
+    final node = FocusManager.instance.primaryFocus;
+    final at = node?.context;
+    if (node == null || node is FocusScopeNode || at == null || !at.mounted) return;
+    if (_c.editorFocusHeld.value || ModalRoute.of(at) != ModalRoute.of(context)) return;
+    _placeNode = node;
+    _place = at.findAncestorWidgetOfExactType<BoxHost>()?.node.id ?? node;
+  }
+
+  // The text of the field that has the keyboard, null if none does.
+  String? get _fieldText {
+    final at = _placeNode?.context;
+    if (at == null || !at.mounted) return null;
+    return at.findAncestorStateOfType<EditableTextState>()?.textEditingValue.text;
+  }
+
+  String? _savedText(Object? place) {
+    final node = place is String ? _c.page.node(place) : null;
+    return node is BoxRecord ? node.snapshotText : null;
+  }
+
+  _Keyboard _keyboardNow() {
+    _trackKeyboard();
+    return _Keyboard(_place, _savedText(_place), _fieldText);
+  }
+
+  // A command's insert may end long after it started (a dialog, a file to
+  // store): it runs in a zone that keeps where the keyboard was then.
+  Command _tracked(Command command) => _TrackedCommand(
+    command,
+    () => runZoned(command.run, zoneValues: {_startKey: _keyboardNow()}),
+  );
+
   // The box edited before ends its editing (its editor writes its draft as it
   // loses the focus). The new box's editor, if it opens one, takes the
-  // keyboard; else the canvas has it, with the box selected.
-  void _keyboardToInserted() {
+  // keyboard; else the canvas has it, with the box selected. [start] is where
+  // the keyboard was when an insert that may have waited began: a user who has
+  // moved or typed since keeps it.
+  void _keyboardToInserted(_Keyboard? start) {
     // Under a menu or dialog the focus is not the page's to move.
     if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    _trackKeyboard();
+    final field = _fieldText;
+    // The page title, the find bar and other fields outside the boxes keep it.
+    if (_place is FocusNode && field != null) return;
+    if (start != null) {
+      if (_place != start.place || field != start.field || _savedText(_place) != start.saved) return;
+      // The next box of the same insert finds it where this one leaves it.
+      start
+        ..place = _focus
+        ..saved = null
+        ..field = null;
+    }
+    _place = _focus;
+    _placeNode = _focus;
     // To the scope, not to the canvas: an editor's autofocus is ignored while
     // another node of the scope has the focus.
     _focus.requestFocus();
@@ -3237,7 +3306,7 @@ class _PickClaim extends OneSequenceGestureRecognizer {
 /// What a paste or drop keeps from its start: the controller object, its
 /// page, the store and the point (the context menus' paste target).
 class _PasteTarget {
-  _PasteTarget(this.controller, this.pageId, this.store, this.point, this.off, {required this.inView});
+  _PasteTarget(this.controller, this.pageId, this.store, this.point, this.off, this.start, {required this.inView});
 
   final CanvasController controller;
   final String pageId;
@@ -3250,6 +3319,9 @@ class _PasteTarget {
   /// [point] is the middle of the view, not a point the user chose: the boxes
   /// go to free places around it.
   final bool inView;
+
+  /// Where the keyboard was when the paste started.
+  final _Keyboard start;
 
   /// A box was placed for this target already.
   bool placed = false;
@@ -3668,5 +3740,62 @@ class _InputReadout extends StatelessWidget {
               ),
             ),
     );
+  }
+}
+
+// Where the keyboard was: [place], the saved text of the box there and the
+// text of the field.
+class _Keyboard {
+  _Keyboard(this.place, this.saved, this.field);
+
+  Object? place;
+  String? saved;
+  String? field;
+}
+
+// A command as its module gave it, run through the canvas. Everything a
+// module's own kind of command may answer differently is asked of it.
+class _TrackedCommand extends Command {
+  _TrackedCommand(Command command, this._run)
+    : _command = command,
+      super(
+        id: command.id,
+        label: command.label,
+        icon: command.icon,
+        invoke: command.run,
+        iconBuilder: command.iconBuilder,
+        text: command.text,
+        showLabel: command.showLabel,
+        readout: command.readout,
+        shortcut: command.shortcut,
+        alternateShortcuts: command.alternateShortcuts,
+        whileEditing: command.whileEditing,
+        whileReadOnly: command.whileReadOnly,
+        menu: command.menu,
+        listenable: command,
+      );
+
+  final Command _command;
+  final Future<bool> Function() _run;
+
+  @override
+  Future<bool> run() => _run();
+
+  @override
+  bool get enabled => _command.enabled;
+
+  @override
+  bool? get checked => _command.checked;
+
+  @override
+  String get tooltip => _command.tooltip;
+
+  @override
+  bool matches(KeyEvent event) => _command.matches(event);
+
+  @override
+  void dispose() {
+    super.dispose();
+    _command.dispose();
   }
 }
