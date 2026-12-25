@@ -781,26 +781,35 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     );
   }
 
+  Widget _label(PhotoSide side, VoidCallback? onTap) => PhotosSideLabel(
+    side: side,
+    photo: _sight.pair![side],
+    isChosen: side == _sight.side && onTap != null,
+    onTap: onTap,
+  );
+
+  // In the corner of its photo, side by side.
+  Widget _nameOf(PhotoSide side) => Padding(
+    padding: EdgeInsets.all(NotedMetrics.of(context).space2),
+    child: Align(
+      alignment: Alignment.topLeft,
+      child: _label(side, _active?.input.lineUp != null ? null : () => _choose(_sight.pair![side].id)),
+    ),
+  );
+
   // The names of the photos that are compared, and the divider.
   List<Widget> _overTheSurface(PhotosLook look) {
-    final pair = _inFocusView ? _sight.pair : null, isLiningUp = _active?.input.lineUp != null;
-    if (pair == null) return const [];
-    Widget label(PhotoSide side) => PhotosSideLabel(
-      side: side,
-      photo: pair[side],
-      isChosen: side == _sight.side && !isLiningUp,
-      onTap: isLiningUp ? null : () => _choose(pair[side].id),
-    );
-    final space = NotedMetrics.of(context).space2;
+    final pair = _inFocusView ? _sight.pair : null;
+    // The points of a line-up are over the names.
+    if (pair == null || _active?.input.lineUp != null) return const [];
     if (_areas.isNotEmpty) {
       return [
         for (final MapEntry(key: side, value: area) in _areas.entries)
-          Positioned.fromRect(
-            rect: area.deflate(math.min(space, area.shortestSide / 2)),
-            child: Align(alignment: Alignment.topLeft, child: label(side)),
-          ),
+          Positioned.fromRect(rect: area, child: _nameOf(side)),
       ];
     }
+    Widget label(PhotoSide side) => _label(side, () => _choose(pair[side].id));
+    final space = NotedMetrics.of(context).space2;
     return [
       if (_sight.mode == CompareMode.slider) PhotosDivider(divider: _sight.session.divider),
       Positioned(
@@ -955,6 +964,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
         if (active != null && isChosen && input!.lineUp == null)
           _drawnOver(PhotosOverlayPainter(active, pane, _previewTexts)),
         if (active != null && input!.lineUp != null) ...[
+          _nameOf(side),
           _drawnOver(PhotosLineUpPainter(active, pane, side, (photo) => _pictures.of(photo).image)),
           // On the photo the next point is asked on.
           ListenableBuilder(listenable: input, builder: (context, _) => ring(shows: input.lineUp?.next == side)),
