@@ -247,7 +247,7 @@ dart compile exe packages\noted_mcp\bin\noted_mcp.dart -o noted_mcp.exe
 
 ## Steward tools (server 0.9.0)
 
-A binder's steward (0239) uses its Organize code, issued from the binder's steward box. Every tool needs it as `code`.
+A binder's steward (0239) uses its Organize code, issued from the binder's steward box. Every tool needs it as `code`. A steward box marked encrypted, or one with a recorded version so marked, is never decoded: while Noted is closed its own codes answer `bad_code`, and a code in the binder file it was moved to answers `busy` (`steward_info` says why).
 
 Each box gives each steward a level, set in the box's menu ("Steward: Read / Write / Organize"): Read by default, Organize in a box the steward made. Write adds and changes content; Organize also reorders and restructures inside the box and moves or resizes the box. No level deletes anything. A level loosened on another computer is asked about on this one before it is used (`pending_approval` while Noted is closed).
 

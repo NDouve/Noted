@@ -1281,7 +1281,8 @@ final class ClosedAccess {
 
   // A steward box found in the library, with its decoded data when this build
   // reads its version and the page and binder allow its type: a box of a type
-  // that isn't allowed is never decoded (0111, 0166), so its data is null.
+  // that isn't allowed is never decoded (0111, 0166), nor one marked encrypted
+  // (stewardBoxIsEncrypted), so its data is null.
   List<({LibraryPage page, BoxRecord box, StewardBoxData? data})> _stewardBoxes(NotedLibrary library) {
     final out = <({LibraryPage page, BoxRecord box, StewardBoxData? data})>[];
     for (final p in library.pages) {
@@ -1290,7 +1291,7 @@ final class ClosedAccess {
       for (final n in p.page.nodes) {
         if (n is! BoxRecord || n.typeId != stewardBoxTypeId) continue;
         StewardBoxData? data;
-        final json = (allowed ??= _typeAllowed(library, p, stewardBoxTypeId)) ? _boxJson(n, stewardBoxTypeId, stewardBoxVersion) : null;
+        final json = (allowed ??= _typeAllowed(library, p, stewardBoxTypeId)) && !stewardBoxIsEncrypted(n) ? _boxJson(n, stewardBoxTypeId, stewardBoxVersion) : null;
         if (json != null) {
           try {
             data = StewardBoxData.decode(json);

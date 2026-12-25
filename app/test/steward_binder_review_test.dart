@@ -685,6 +685,80 @@ void main() {
     }
   });
 
+  // Invariants 2026-12-23, R-2.
+  for (final recorded in [false, true]) {
+    group('${recorded ? 'a recorded version of the steward box' : 'the steward box'} marked encrypted, its data readable-looking', () {
+      NotedPage marked(NotedPage page, String box, String code) {
+        final b = page.node(box)! as BoxRecord;
+        BoxRecord mark(BoxRecord r) {
+          final fields = r.fields.set('noted', r.noted.set('encrypted', const RawJson.trusted('true')).toRaw());
+          return BoxRecord.tryRead(fields, fields.toRaw())!;
+        }
+
+        if (!recorded) return page.replaceNode(mark(b));
+        final d = StewardBoxData.decode(b.data!.decode()).withRevoked([code]);
+        final other = b.withContent(data: RawJson.encode(d.json), dataVersion: stewardBoxVersion, snapshotText: '', newRev: 'r2');
+        return page.replaceNode(withRawRecords(b, '[{"node":${mark(other).toRaw().text},"at":1}]'));
+      }
+
+      // Closed, then written, as sync would leave it.
+      Future<void> leave() async {
+        await nb.open(await nb.createPage(binderPath: binderPath));
+        await nb.flush();
+      }
+
+      test('a code of the box, and one in the binder file, are refused', () async {
+        final (box, token) = await olderBox();
+        final id = parseAiToken(token)!.id;
+        await leave();
+        final plain = disk(home);
+        expect((await tool(token, 'steward_info')).ok, isTrue, reason: 'the control');
+        pageFile(home).writeAsStringSync(writePage(marked(plain, box, id)));
+        expect((await tool(token, 'list_binder')).ok, isFalse, reason: 'in the box');
+        pageFile(home).writeAsStringSync(writePage(plain));
+        await nb.reopenForTest(binderPath);
+        expect(await nb.migrateSteward(binderPath), isNull);
+        expect((await tool(token, 'steward_info')).ok, isTrue, reason: 'the control');
+        pageFile(home).writeAsStringSync(writePage(marked(plain, box, id)));
+        final r = await tool(token, 'list_binder');
+        expect((r as AiLinkError).code, AiLinkCode.busy, reason: 'in the binder file');
+      });
+
+      test('the box is not migrated: its data isn\'t read', () async {
+        final (box, token) = await olderBox();
+        final before = binderFile().readAsStringSync();
+        await leave();
+        // Whatever migrated on its own is undone.
+        binderFile().writeAsStringSync(before);
+        pageFile(home).writeAsStringSync(writePage(marked(disk(home), box, parseAiToken(token)!.id)));
+        await nb.reopenForTest(binderPath);
+        expect(await nb.migrateSteward(binderPath), isNotNull);
+        expect(savedBinder().hasStewardMember, isFalse);
+      });
+
+      test('the box is neither mirrored to nor retired by a page delete', () async {
+        final (box, token) = await olderBox();
+        await nb.prepareStewardSettings(binderPath);
+        await leave();
+        final id = parseAiToken(token)!.id;
+        pageFile(home).writeAsStringSync(writePage(marked(disk(home), box, id)));
+        final before = (disk(home).node(box)! as BoxRecord).toRaw().text;
+        // The settings refuse the code; the box, not read, isn't told.
+        final b = savedBinder();
+        binderFile().writeAsStringSync(b.withSteward(b.steward!.withRevoked([id]).json).write());
+        await nb.reopenForTest(binderPath);
+        await settleNotebooks(notebooks: [nb]);
+        expect((disk(home).node(box)! as BoxRecord).toRaw().text, before);
+        await expectLater(
+          nb.delete(home),
+          throwsA(isA<NotebookException>().having((e) => e.message, 'message', stewardRemoveRefusedText)),
+        );
+        expect(savedBinder().steward!.migratedFrom!.retired, isFalse);
+        expect(pageFile(home).existsSync(), isTrue);
+      });
+    });
+  }
+
   group('two byte order marks: not a page to any reader', () {
     test('on the steward\'s page: blocked; one mark reads', () async {
       final (_, token) = await olderBox();
