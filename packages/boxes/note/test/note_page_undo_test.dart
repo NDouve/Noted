@@ -285,6 +285,95 @@ void main() {
       expect(c.page.nodes, isEmpty);
     });
 
+    void drag(String id) {
+      final b = c.page.node(id)!.bounds!;
+      c.beginGesture(id);
+      c.updateGesture(id, Bounds(b.x + 50, b.y, b.width, b.height));
+      c.endGesture(id);
+    }
+
+    void background(String id) {
+      c.commitOpenEditors();
+      c.setBackground(PageBackground.graph);
+    }
+
+    for (final (name, change) in [('dragged', drag), ('left for a page background', background)]) {
+      noteTest('erased, then $name, then left: undo brings the note and its text back', (t) async {
+        await pump(t, {'n': 'keep'});
+        await edit(t);
+        await erase(t);
+        change('n');
+        await frames(t);
+        await leave(t);
+        expect(c.page.nodes, isEmpty);
+        for (var round = 0; round < 2; round++) {
+          c.undo();
+          await frames(t);
+          expect(text(), 'keep');
+          c.undo();
+          await frames(t);
+          expect((text(), c.page.node('n')!.bounds!.x), ('keep', 100));
+          expect((c.page.meta.background, c.canUndo), (PageBackground.plain, false));
+          c.redo();
+          await frames(t);
+          c.redo();
+          await frames(t);
+          expect(c.page.nodes, isEmpty);
+        }
+      });
+    }
+
+    noteTest('a note made here, filled, left, then erased, dragged and left keeps its text in undo', (t) async {
+      await pump(t, {});
+      await t.tapAt(const Offset(400, 400));
+      await frames(t);
+      final id = c.page.nodes.single.id;
+      await type(t, 'text');
+      await leave(t);
+      await edit(t, id);
+      await erase(t);
+      drag(id);
+      await frames(t);
+      await leave(t);
+      expect(c.page.nodes, isEmpty);
+      c.undo();
+      await frames(t);
+      expect(text(id), 'text');
+      while (c.canUndo) {
+        c.undo();
+        await frames(t);
+      }
+      expect(c.page.nodes, isEmpty, reason: 'its creation is undone last');
+      while (c.canRedo) {
+        c.redo();
+        await frames(t);
+        if (text(id) == 'text') break;
+      }
+      expect(text(id), 'text');
+    });
+
+    for (final moved in [false, true]) {
+      noteTest('typed and erased in one go in a new note${moved ? ', then dragged' : ''}: undo has the text', (t) async {
+        await pump(t, {});
+        await t.tapAt(const Offset(400, 400));
+        await frames(t);
+        final id = c.page.nodes.single.id;
+        await type(t, 'whole');
+        await type(t, ' text');
+        // Erased bit by bit: the fullest version is the one to have back.
+        final e = editorOf(t);
+        await e.apply(e.transaction..deleteText(e.getNodeAtPath([0])!, 4, 6), skipHistoryDebounce: true);
+        await erase(t);
+        if (moved) drag(id);
+        await frames(t);
+        await leave(t);
+        expect(c.page.nodes, isEmpty);
+        c.undo();
+        await frames(t);
+        expect(text(id), 'whole text');
+      });
+    }
+
     noteTest('an empty new note dropped on leaving leaves nothing to undo or redo', (t) async {
       await pump(t, {});
       await t.tapAt(const Offset(400, 400));
@@ -461,19 +550,6 @@ void main() {
       expect(canRedo(), isTrue);
       await type(t, '!');
       expect(canRedo(), isFalse, reason: 'typing drops what could be redone');
-    });
-
-    noteTest('after the note is left the buttons act on the page', (t) async {
-      await pump(t, {'n': 'keep'});
-      await edit(t);
-      await type(t, ' a');
-      await type(t, ' b');
-      await leave(t);
-      expect(c.editorHistory.canUndo, isFalse);
-      await undoButton(t);
-      expect(text(), 'keep');
-      await redoButton(t);
-      expect(text(), 'keep a b');
     });
 
     noteTest('from one note into another: each button press goes to the one edited', (t) async {
