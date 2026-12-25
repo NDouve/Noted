@@ -247,9 +247,11 @@ void main() {
     final box = await addBox(nb, pages.path);
     nb.current!.delete(box.id);
     await nb.flush();
-    expect(readPage(File('${pages.path}/$page.canvas').readAsStringSync()).node(box.id), isNull);
+    bool isSaved() => readPage(File('${pages.path}/$page.canvas').readAsStringSync()).node(box.id) != null;
+    expect(isSaved(), isFalse);
     nb.current!.undo();
     await nb.flush();
+    expect(isSaved(), isTrue, reason: 'Undo brings the box back');
     expect(onDisk(pages.path, page, box.id).data!.text, jsonEncode(_stored));
     hasFiles(pages.path, page);
   });
