@@ -94,15 +94,14 @@ void main() {
       BoxRecord box(String id) => now.node(id)! as BoxRecord;
       expect(box(a.id).snapshotText, 'one THERE', reason: name);
       expect(box(a.id).conflicts, isEmpty, reason: '$name: only one computer changed it');
-      // Box two as the other computer's file has it, with what was typed here
-      // recorded. A conflict is what 0053 gives: a copy has no common base, and a
-      // box names only the version just before it, so two saves here break the
-      // link to the file's version and neither is known to be newer.
-      expect(box(b.id).snapshotText, 'two', reason: name);
+      // The other computer's file has box two as it was before two saves here:
+      // an older version, so what was typed since stays in the box and the older
+      // one is recorded.
+      expect(box(b.id).snapshotText, 'two HERE more', reason: '$name: text typed here left the box');
       expect(
         [for (final c in box(b.id).conflicts) (readNode(c.node!, fallbackId: '') as BoxRecord).snapshotText],
-        ['two HERE more'],
-        reason: '$name: text typed here left the page',
+        ['two'],
+        reason: name,
       );
     }
     expect(copy.existsSync(), isFalse, reason: 'merged');
