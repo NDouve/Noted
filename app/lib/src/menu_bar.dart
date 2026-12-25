@@ -199,6 +199,7 @@ class AppMenuBar extends StatefulWidget {
     required this.onTogglePanel,
     this.overlayShown,
     required this.focusCanvas,
+    required this.openBox,
     this.contextMenuOpen,
     this.settings,
     this.microsoft,
@@ -235,6 +236,9 @@ class AppMenuBar extends StatefulWidget {
 
   /// Puts the focus on the open page's canvas, if there is one.
   final VoidCallback focusCanvas;
+
+  /// Opens a box just added to the open page, as Enter on it does.
+  final void Function(String id) openBox;
 
   /// True while a canvas context menu is open: the bar's keyboard entry (F10, a
   /// lone Alt, Alt+letter) then does nothing, so the bar never takes a second
@@ -1019,7 +1023,13 @@ class AppMenuBarState extends State<AppMenuBar> {
     try {
       final command = _resolve(item, temp, registry);
       if (command == null || command.id != item.id) return;
+      // An item of Insert opens the box it adds; the toolbar's button, the same
+      // command, leaves some closed.
+      final page = item.kind == _Kind.canvas && insertBoxTools.contains(item.id) ? nb.current : null;
+      final before = {...?page?.page.nodes.map((n) => n.id)};
       await command.run();
+      final added = page?.selectedId;
+      if (added != null && mounted && identical(page, nb.current) && !before.contains(added)) widget.openBox(added);
     } finally {
       for (final r in temp) {
         r.dispose();

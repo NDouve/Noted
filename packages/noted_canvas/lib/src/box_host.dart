@@ -53,6 +53,7 @@ class BoxHost extends StatefulWidget {
     required this.scaleOf,
     required this.onGripTap,
     this.onKeyboardOpen,
+    this.openers,
     this.readOnly = false,
     this.find,
     this.attachments,
@@ -119,6 +120,9 @@ class BoxHost extends StatefulWidget {
   /// Called when Enter on the strip opened the box, so the canvas can show it.
   final VoidCallback? onKeyboardOpen;
 
+  /// Where the box puts what Enter on its strip does, by id, while it is built.
+  final Map<String, VoidCallback>? openers;
+
   /// The page's images and files, handed to the module (Box API 0.7).
   final AttachmentStore? attachments;
 
@@ -132,6 +136,7 @@ class BoxHost extends StatefulWidget {
 class _BoxHostState extends State<BoxHost> {
   bool _hover = false;
   bool _autofocus = false;
+  bool _focusWhenReady = false;
 
   // Decoded data, cached by the identity of the raw data it came from. After
   // a commit the module's own object is cached, so it gets it back unchanged.
@@ -146,6 +151,7 @@ class _BoxHostState extends State<BoxHost> {
   void initState() {
     super.initState();
     _autofocus = widget.controller.takeAutofocus(widget.node.id);
+    widget.openers?[widget.node.id] = _openAsked;
     widget.multiTouch?.addListener(_multiTouchChanged);
     widget.controller.editorFocusHeld.addListener(_holdChanged);
   }
@@ -165,6 +171,7 @@ class _BoxHostState extends State<BoxHost> {
 
   @override
   void dispose() {
+    if (widget.openers?[widget.node.id] == _openAsked) widget.openers?.remove(widget.node.id);
     widget.multiTouch?.removeListener(_multiTouchChanged);
     widget.controller.editorFocusHeld.removeListener(_holdChanged);
     _contentFocus.dispose();
@@ -277,7 +284,7 @@ class _BoxHostState extends State<BoxHost> {
           // While the host holds the editor focus (a menu has it for a
           // moment), losing it is not the end of editing.
           if (!focused && c.editorFocusHeld.value) return;
-          if (focused) _autofocus = false;
+          if (focused) _autofocus = _focusWhenReady = false;
           c.setEditing(node.id, focused);
         },
         child: module.hostBuild(
@@ -289,7 +296,7 @@ class _BoxHostState extends State<BoxHost> {
             readOnly: readOnly || sealed,
             focusView: focused,
             autoHeight: fill == null && c.isAutoHeight(node as BoxRecord),
-            autofocus: _autofocus,
+            autofocus: _autofocus || (_focusWhenReady && selected),
             commit: (data) => _commit(node.id, liveBox.codec, data),
             // A box that fills the area keeps its bounds in the page.
             requestBounds: fill != null ? (_) {} : (r) => _requestBounds(node.id, r),
@@ -788,7 +795,7 @@ class _BoxHostState extends State<BoxHost> {
   }
 
   // Opens the box from the keyboard: its editor takes the focus. A box with
-  // nothing to type in (a picture, a locked encrypted box) is only selected, as
+  // nothing to type in (a file, a locked encrypted box) is only selected, as
   // a click on it does.
   void _open() {
     final editor = _editorNode();
@@ -799,6 +806,15 @@ class _BoxHostState extends State<BoxHost> {
       editor.requestFocus();
     }
     widget.onKeyboardOpen?.call();
+  }
+
+  // An editor that has the focus already keeps it, and its caret.
+  // Content still loading (a text file) has no editor yet: it takes the focus
+  // when it comes, if the box is still the selected one.
+  void _openAsked() {
+    if (_contentFocus.hasFocus) return;
+    if (_editorNode() == null) setState(() => _focusWhenReady = true);
+    _open();
   }
 
   // The outermost node in the content that takes the focus and is no button:

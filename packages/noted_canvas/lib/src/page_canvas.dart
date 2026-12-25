@@ -372,6 +372,26 @@ class PageCanvasState extends State<PageCanvas>
     if (free != at) _panTo(box.id);
   }
 
+  final Map<String, VoidCallback> _openers = {};
+
+  /// Does with box [id], just added, what Enter on its strip does: its editor
+  /// takes the focus, or a box without one is selected. Waits until the box is
+  /// built and has taken the focus itself, if it does. Nothing happens if by then
+  /// it is no longer the selected box, or a dialog is open.
+  void openBox(String id) {
+    final c = _c;
+    final binding = SchedulerBinding.instance;
+    binding.addPostFrameCallback((_) {
+      binding.addPostFrameCallback((_) {
+        if (!mounted || !identical(c, _c) || _readOnly || c.selectedId != id) return;
+        if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+        _openers[id]?.call();
+      });
+      binding.scheduleFrame();
+    });
+    binding.scheduleFrame();
+  }
+
   // A box the keyboard opened comes into view; one already in view, or that
   // covers it, leaves the view alone.
   void _showOpened(String id) {
@@ -2516,6 +2536,7 @@ class PageCanvasState extends State<PageCanvas>
               toolActive: () => _tools.active != null,
               onGripTap: _focus.requestFocus,
               onKeyboardOpen: () => _showOpened(node.id),
+              openers: _openers,
               readOnly: readOnly,
               find: _find,
               attachments: widget.attachments,

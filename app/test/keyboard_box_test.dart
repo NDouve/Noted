@@ -5,9 +5,18 @@
 // Writing on a page without a pointer: adding a box from the menu bar, opening
 // one with Enter, and Focus view.
 
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/encrypted_access_service.dart';
+import 'package:noted/src/import/import_flow.dart';
+import 'package:noted/src/import/import_source.dart';
+import 'package:noted/src/secure_clipboard.dart';
+import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -53,6 +62,16 @@ Future<void> _insertByKeys(WidgetTester t, ShellWorld w, String id) async {
   expect(on('menu-$id'), isTrue, reason: 'the arrows reach $id');
   await t.sendKeyEvent(LogicalKeyboardKey.enter);
   await w.settle(t);
+}
+
+// A fast stand-in for Argon2id.
+Future<List<int>> _derive(DeriveRequest r) async {
+  final out = List<int>.filled(32, 0);
+  final bytes = [...r.passphrase, ...r.salt];
+  for (var i = 0; i < bytes.length; i++) {
+    out[i % 32] = (out[i % 32] * 31 + bytes[i] + i) & 0xff;
+  }
+  return out;
 }
 
 String _textOf(ShellWorld w, String id) => (w.nb.current!.page.node(id)! as BoxRecord).snapshotText;
@@ -201,6 +220,111 @@ void main() {
     await w.close(t);
     expect(editing, second.id);
     expect(overlap, isFalse);
+  });
+
+  testWidgets('every box added from Insert is open, as Enter on it opens it', (t) async {
+    late IncomingFile file;
+    late ShellWorld w;
+    final md = utf8.encode('# One\n\ntwo\n');
+    importPicker = () async => [ImportSource('a.md', length: () async => md.length, read: () async => md)];
+    final runner = importRunner;
+    importRunner = <R>(R Function() work) async => work();
+    FlutterSecureStorage.setMockInitialValues({});
+    final access = appEncryptedAccess = EncryptedAccessService(
+      currentPageId: () => w.nb.currentId,
+      binderIdOfPage: (_) => null,
+      binderTitle: (_) => null,
+      searchScope: () => w.nb.searchScope(),
+      disallowedBoxTypes: (id) => w.nb.disallowedBoxTypesFor(id),
+      setCaptureExcluded: (_) async {},
+      clipboard: SecureClipboard(platform: ClipboardPlatform.linux),
+      platform: TargetPlatform.windows,
+      web: false,
+    );
+    addTearDown(() {
+      importPicker = pickImportSources;
+      importRunner = runner;
+      appEncryptedAccess = null;
+    });
+    w = await ShellWorld.open(
+      t,
+      picker: ({required imagesOnly}) async => [file],
+      modules: () => buildModules(encryptedAccess: access, encryptedDerive: _derive),
+    );
+    final c = w.nb.current!;
+    final png = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+    );
+    // What has no editor on the page (a plan has it in Focus view) is selected.
+    const selectedOnly = {'noted.file.insert', 'noted.plan.insert'};
+    final wrong = <String>[];
+    // Where the focus is, by the labels from the focused node up to the box.
+    String at() {
+      final labels = <String>[];
+      for (var n = FocusManager.instance.primaryFocus; n != null; n = n.parent) {
+        labels.add(n.debugLabel ?? '-');
+        if (n.debugLabel == 'BoxHost content') return labels.join(' < ');
+      }
+      return labels.firstOrNull ?? 'none';
+    }
+
+    for (final id in insertBoxTools) {
+      file = switch (id) {
+        'noted.image.insert' => IncomingFile('a.png', png),
+        _ => IncomingFile('a.txt', utf8.encode('alpha')),
+      };
+      w.canvas(t).focusCanvas();
+      await w.settle(t);
+      final before = {for (final n in c.page.nodes) n.id};
+      await _insertByKeys(t, w, id);
+      final ok = find.byKey(const ValueKey('import-ok'));
+      final passphrase = find.byKey(const ValueKey('enc-passphrase'));
+      for (var i = 0; i < 30 && c.page.nodes.every((n) => before.contains(n.id)); i++) {
+        if (ok.evaluate().isNotEmpty) await t.tap(ok);
+        if (passphrase.evaluate().isNotEmpty) {
+          await t.enterText(passphrase, 'correct horse battery');
+          await t.enterText(find.byKey(const ValueKey('enc-passphrase-confirm')), 'correct horse battery');
+          await t.tap(find.byKey(const ValueKey('enc-ok')));
+        }
+        await w.settle(t);
+      }
+      await w.settle(t);
+      final box = c.page.nodes.lastWhere((n) => !before.contains(n.id), orElse: () => fail('$id added nothing')).id;
+      // A text file is read first.
+      for (var i = 0; i < 20 && c.editingId != box && !selectedOnly.contains(id); i++) {
+        await w.settle(t);
+      }
+      final added = at();
+      if (c.selectedId != box) wrong.add('$id: not selected');
+      final opens = c.editingId == box && added.endsWith('BoxHost content');
+      if (opens == selectedOnly.contains(id)) wrong.add('$id: editing ${c.editingId == box}, focus $added');
+
+      // The same after leaving it and Enter (an empty box goes when it is left).
+      c.select(null);
+      w.canvas(t).focusCanvas();
+      await w.settle(t);
+      if (c.page.node(box) == null) continue;
+      for (var i = 0; i < 20 && c.selectedId != box; i++) {
+        c.select(null);
+        w.canvas(t).focusCanvas();
+        for (var j = 0; j <= i; j++) {
+          await _tabToStrip(t);
+        }
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await w.settle(t);
+      }
+      if (c.selectedId != box) wrong.add('$id: Enter never reached it');
+      if (at() != added) wrong.add('$id: $added, with Enter ${at()}');
+      w.canvas(t).focusCanvas();
+      await w.settle(t);
+      if (c.page.node(box) != null) c.delete(box);
+      await w.settle(t);
+    }
+    access.lockAllNow();
+    await w.settle(t);
+    await w.close(t);
+    await t.pump(const Duration(seconds: 1));
+    expect(wrong, isEmpty);
   });
 
   testWidgets('a code block added with keys only is open for typing', (t) async {
