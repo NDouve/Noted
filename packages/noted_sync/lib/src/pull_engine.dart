@@ -26,11 +26,15 @@ class _Download {
 }
 
 /// Who has a binder's top-level folder this round, with a host's claims. The
-/// one answer is given by [PullEngine._enter], before any row touches the
-/// folder; the only change after it is from [made] to [held].
+/// one answer is given by [PullEngine._answerTops] or [PullEngine._enter],
+/// before any row touches the folder; the only change after it is to [held].
 enum _Top {
   /// The journal had it when the round began.
   owned,
+
+  /// The journal didn't have it, but it holds this binder's own file, the same
+  /// as the remote's (the state folder was lost, or a first pull was killed).
+  recognised,
 
   /// This round made it, under a claim it still holds.
   made,
@@ -60,6 +64,24 @@ class _Made {
 
   /// The journal has the binder folder: its first verified file was saved.
   bool get recorded => files.isNotEmpty;
+}
+
+/// A folder found to be a binder's by its binder file: the folder, and that
+/// file's path and bytes. As with [_Made], its folder records reach the journal
+/// only with its first verified file.
+class _Recognised {
+  _Recognised(String name, this.folder, this.file, this.identity) : pending = {foldKey(name): name};
+  final MadeFolder folder;
+  final String file;
+  final ContentIdentity identity;
+
+  /// Folder records (as in [Journal.folders]) with no verified file yet, the
+  /// binder's own first.
+  final Map<String, String> pending;
+
+  /// The files a re-path brought in, by key: the old key, the record as it was
+  /// there, and the bytes that moved.
+  final Map<String, (String, FileRecord, ContentIdentity)> movedIn = {};
 }
 
 enum _Local { absent, aside, same, differs, notFile }
@@ -128,10 +150,12 @@ class PullEngine {
   /// When given (by a host), a pull writes only into a binder folder that the
   /// journal had when the round began, or that the round made itself with
   /// [createFolderExclusive] under the claim this returns for its absolute
-  /// path. Anything else at that name is refused with an issue (move or rename
-  /// it to sync this binder) and nothing in it is touched, except that a plain,
-  /// empty folder (an interrupted first pull leaves one) is removed and made
-  /// again. A null claim (the host holds the name) waits for a later round. A
+  /// path, or that holds the binder's own file with the remote's bytes (the
+  /// journal was lost): the files in that one follow the usual rules for files
+  /// with no record. Anything else at that name is refused with an issue (move
+  /// or rename it to sync this binder) and nothing in it is touched, except that
+  /// a plain, empty folder (an interrupted first pull leaves one) is removed and
+  /// made again. A null claim (the host holds the name) waits for a later round. A
   /// claim is held until the round ends, and is asked with the made folder's
   /// identity right before each change in it. When null, an existing folder is
   /// adopted.
@@ -162,9 +186,14 @@ class PullEngine {
   Set<String> _binderKeys = {};
 
   /// With a host's claims: this round's answers by folded folder name, and the
-  /// folders it made.
+  /// folders it made or recognised.
   final Map<String, _Top> _tops = {};
   final Map<String, _Made> _made = {};
+  final Map<String, _Recognised> _recognised = {};
+
+  /// Folders the last round recognised, or made and then held, by folded name:
+  /// what a replace left set aside there is put back when the next one begins.
+  final Map<String, MadeFolder> _sweepNext = {};
   int _tmpCounter = 0;
 
   /// Kept copies whose set-aside file was reported (once per run).
@@ -351,6 +380,7 @@ class PullEngine {
     await _save();
     _step('mapSaved');
     try {
+      await _sweepLeft();
       await _completeMoving();
       await _apply(view);
     } finally {
@@ -407,10 +437,32 @@ class PullEngine {
 
   /// G15: puts back what a killed replace or delete left set aside, in every
   /// mirrored folder, under the folder's lock.
-  Future<void> _sweepAll() async {
+  Future<void> _sweepAll() => _sweepWhere(
+    // With a host's claims, a folder the journal doesn't own is left as it
+    // is, whatever its name: a remote binder may have that name too.
+    (name) => claimBinderFolder == null || _ownsTopFolder(name),
+    [workingCopy],
+  );
+
+  /// [_sweepAll] for the folders in [_sweepNext] that the journal owns and that
+  /// are still the same folders.
+  Future<void> _sweepLeft() async {
+    if (_sweepNext.isEmpty) return;
+    final left = {..._sweepNext};
+    _sweepNext.clear();
+    try {
+      await _sweepWhere((name) {
+        final f = left[foldKey(name)];
+        return f != null && _sameFolder(f) && _ownsTopFolder(name);
+      }, []);
+    } on FileSystemException {
+      _sweepNext.addAll(left);
+    }
+  }
+
+  Future<void> _sweepWhere(bool Function(String name) wanted, List<Directory> dirs) async {
     // Taken in the step that decides to sweep, before any listing (t2c).
     final check = captureCoordinationCheck([workingCopy.path]);
-    final dirs = <Directory>[workingCopy];
     Future<void> below(Directory d) async {
       await for (final e in d.list(followLinks: false)) {
         if (e is Directory) {
@@ -423,9 +475,7 @@ class PullEngine {
     await for (final e in workingCopy.list(followLinks: false)) {
       if (e is! Directory) continue;
       final name = _basename(e.path);
-      // With a host's claims, a folder the journal doesn't own is left as it
-      // is, whatever its name: a remote binder may have that name too.
-      if (claimBinderFolder != null && !_ownsTopFolder(name)) continue;
+      if (!wanted(name)) continue;
       dirs.add(e);
       if (_isAssetsOrTemplates(name)) {
         await below(e);
@@ -450,7 +500,7 @@ class PullEngine {
     var check = captureCoordinationCheck([d.path]);
     if (taken != null && !taken.holds()) return;
     final rel = _relOf(d.path);
-    if (_madeOver(rel) != null) check = check.also(() => _stillMade(rel));
+    if (_guarded(rel)) check = check.also(() => _stillMade(rel));
     try {
       await locks.run(
         Directory(_lockDirForAbsDir(d.path)),
@@ -526,9 +576,10 @@ class PullEngine {
       'move or rename it to sync this binder';
 
   /// Answers for every binder folder whose answer is known before the round
-  /// plans anything: owned, or refused because something that isn't an empty
-  /// folder is there. The others are answered by [_enter].
-  void _answerTops(RemoteView view) {
+  /// plans anything: owned, recognised by its binder file, or refused because
+  /// something else that isn't an empty folder is there. The others are answered
+  /// by [_enter]. May download a binder file to compare; holds no folder lock.
+  Future<void> _answerTops(RemoteView view) async {
     if (claimBinderFolder == null) return;
     for (final k in _binderKeys) {
       if (_ownsTopFolder(k)) _tops[k] = _Top.owned;
@@ -540,7 +591,42 @@ class PullEngine {
       final path = _abs(name);
       if (!_exists(path) || madeFolderIntact(madeFolder(path))) continue;
       _tops[k] = _Top.held;
-      _issue(name, _takenText(name));
+      final own = view.desired['$k/$binderFileName'];
+      switch (own == null ? false : await _recognise(name, own)) {
+        case true:
+          _tops[k] = _Top.recognised;
+        case false:
+          _issue(name, _takenText(name));
+        case null:
+          _issue(name, 'Can\'t tell yet whether the folder here is this binder; waiting');
+      }
+    }
+  }
+
+  /// Whether the folder [name] is the binder whose own file is [own]: a plain
+  /// folder whose binder file is a plain file on this device with the remote's
+  /// bytes (they carry the binder's id). Null when the remote's bytes aren't
+  /// known this round.
+  Future<bool?> _recognise(String name, DesiredFile own) async {
+    final folder = madeFolder(_abs(name));
+    final rel = '$name$_sep${own.segs.last}';
+    final abs = _abs(rel);
+    try {
+      if (!plainFolder(folder.path) ||
+          FileSystemEntity.typeSync(abs, followLinks: false) != FileSystemEntityType.file ||
+          notDownloaded(abs) ||
+          own.item.size == 0 ||
+          !_hasHash(own.item)) {
+        return false;
+      }
+      final identity = await ContentIdentity.ofFile(abs);
+      final same = await _equalsRemote(abs, identity, own, rel);
+      if (same ?? false) {
+        _recognised[foldKey(name)] = _Recognised(name, folder, abs, identity);
+      }
+      return same;
+    } on FileSystemException {
+      return false;
     }
   }
 
@@ -560,6 +646,29 @@ class PullEngine {
     _made[k] = made;
     _tops[k] = _Top.made;
     return true;
+  }
+
+  /// [_enter] for the row or re-path of [d]. In a folder this round made or
+  /// recognised, the binder's own file is recorded before anything else (after
+  /// it is published, in a made one, so an interruption later leaves a folder
+  /// that [_recognise] knows); without it nothing is published there. A binder
+  /// file that is itself moving here still comes last, after the pages of its
+  /// old folder (0154).
+  Future<bool> _ready(DesiredFile d, RemoteView view) async {
+    if (d.segs.length < 2) return true;
+    if (!await _enter(d.segs.first)) return false;
+    final k = foldKey(d.segs.first);
+    bool unrecorded() => _guarded(k) && !_ownsTopFolder(k);
+    if (!unrecorded()) return true;
+    final own = view.desired['$k/$binderFileName'];
+    final j = _journal!;
+    if (own == null) return true;
+    if (j.files.values.any((r) => r.itemId == own.item.id && !r.retained)) return true;
+    _changedThisRow = false;
+    await _rowNew(own, null);
+    if (!_changedThisRow) _changedMeanwhile.remove(own.key);
+    if (unrecorded()) _hold(d.segs.first);
+    return _tops[k] != _Top.held;
   }
 
   /// Makes the binder folder [name] under the host's claim, in place of an
@@ -634,21 +743,33 @@ class PullEngine {
   /// Holds the folder [rel] lies in for the rest of the round.
   void _hold(String rel) => _tops[foldKey(rel.split(_sep).first)] = _Top.held;
 
+  /// Whether [_stillMade] has anything to check for [rel]: it is or lies in a
+  /// folder this round made or recognised.
+  bool _guarded(String rel) =>
+      _madeOver(rel) != null || _recognised.containsKey(foldKey(rel.split(_sep).first));
+
+  /// The same folder by identity, or a plain one where the volume gives none.
+  bool _sameFolder(MadeFolder f) => f.hasIdentity ? madeFolderSame(f) : plainFolder(f.path);
+
+  /// Whether the folders down to [rel] are the ones [m] made.
+  bool _sameFolders(_Made m, String rel) => m.folders.entries.every(
+    (f) => (rel != f.key && !rel.startsWith('${f.key}$_sep')) || _sameFolder(f.value),
+  );
+
   /// Whether the folders down to [rel] are the ones this round made, under a
-  /// claim still held: the same folders by identity, or plain ones where the
-  /// volume gives none. A no holds the binder folder for the round. Synchronous,
-  /// for the moment before an OS call. Yes for a folder this round didn't make.
+  /// claim still held; or, in a folder it recognised, whether that folder still
+  /// holds the binder file it was recognised by. A no holds the binder folder
+  /// for the round. Synchronous, for the moment before an OS call. Yes for any
+  /// other folder.
   bool _stillMade(String rel) {
-    final m = _madeOver(rel);
-    if (m == null) return true;
-    if (_tops[foldKey(rel.split(_sep).first)] == _Top.held) return false;
-    final ok =
-        _claimHolds(m.claim) &&
-        m.folders.entries.every(
-          (f) =>
-              (rel != f.key && !rel.startsWith('${f.key}$_sep')) ||
-              (f.value.hasIdentity ? madeFolderSame(f.value) : plainFolder(f.value.path)),
-        );
+    if (!_guarded(rel)) return true;
+    final k = foldKey(rel.split(_sep).first);
+    if (_tops[k] == _Top.held) return false;
+    final m = _made[k];
+    final r = _recognised[k];
+    final ok = m != null
+        ? _claimHolds(m.claim) && _sameFolders(m, rel)
+        : _sameFolder(r!.folder) && !notDownloaded(r.file) && _holdsSync(r.file, r.identity);
     if (!ok) _hold(rel);
     return ok;
   }
@@ -688,28 +809,43 @@ class PullEngine {
   void _checkMade(String rel) {
     if (!_mayAdd(rel)) {
       throw FileSystemException(
-        'the folder made for this binder was changed or is no longer reserved',
+        'this binder\'s folder was changed or is no longer reserved',
         _abs(rel),
       );
     }
   }
 
+  /// The folder records that wait for a verified file, in the binder folder of
+  /// key [k] that this round made or recognised. Null for any other folder.
+  Map<String, String>? _pendingOf(String k) => _made[k]?.pending ?? _recognised[k]?.pending;
+
+  /// Records the folder [local] under [key]: the only place that does, besides
+  /// [_record]. In a folder this round made or recognised the record waits for
+  /// [_record], so no journal, in memory or on disk, has a folder there before a
+  /// verified file under it. True when the journal changed.
+  bool _trackFolder(String key, String local) {
+    final pending = _pendingOf(key.split(_sep).first);
+    (pending ?? _journal!.folders)[key] = local;
+    return pending == null;
+  }
+
   /// Applies [put] (what a row records for the verified file at [rel]) and
-  /// saves the journal. In a folder this round made, the records of the folders
-  /// above the file are saved with it, never sooner. False, with nothing
-  /// recorded, when that folder isn't the one made any more. When the save
+  /// saves the journal. In a folder this round made or recognised, the records of
+  /// the folders above the file are saved with it, never sooner. False, with
+  /// nothing recorded, when that folder isn't the same any more. When the save
   /// fails, what it would have recorded is taken out of memory too ([takeBack]).
   Future<bool> _record(String rel, void Function() put, void Function() takeBack) async {
+    if (!_stillMade(rel)) return false;
     final m = _madeOver(rel);
-    if (m == null) {
+    final pending = _pendingOf(foldKey(rel.split(_sep).first));
+    if (pending == null) {
       put();
       await _save();
       return true;
     }
-    if (!_stillMade(rel)) return false;
     final folders = _journal!.folders;
     final added = {
-      for (final p in m.pending.entries)
+      for (final p in pending.entries)
         if (rel.startsWith('${p.value}$_sep')) p.key: p.value,
     };
     folders.addAll(added);
@@ -719,16 +855,59 @@ class PullEngine {
     } on Object {
       added.keys.forEach(folders.remove);
       takeBack();
+      if (m == null) _hold(rel);
       rethrow;
     }
-    added.keys.forEach(m.pending.remove);
-    m.files.add(rel);
+    added.keys.forEach(pending.remove);
+    m?.files.add(rel);
     return true;
+  }
+
+  /// Takes the records of the folders this round recognised and then held (one
+  /// changed or was exchanged meanwhile, or a save failed) out of the journal
+  /// again, so the next one looks at the folder afresh. All of them are this
+  /// round's, but for a file a re-path brought in: its record goes back to what
+  /// it was while its old file is still there, and else stays while the folder is
+  /// the same one (the page's only copy is in it).
+  Future<void> _disown() async {
+    final j = _journal!;
+    var changed = false;
+    for (final MapEntry(key: k, value: r) in _recognised.entries) {
+      if (_tops[k] != _Top.held) continue;
+      final stay = <String>{};
+      for (final MapEntry(key: key, value: (oldKey, before, identity)) in r.movedIn.entries) {
+        if (!j.files.containsKey(key)) continue;
+        final now = j.files[oldKey];
+        if ((now == null || now.itemId == before.itemId) && _holdsSync(_abs(before.path), identity)) {
+          j.files[oldKey] = before;
+        } else if (_sameFolder(r.folder)) {
+          stay.add(key);
+        }
+      }
+      bool under(String key, Object _) {
+        final mine =
+            (key == k || key.startsWith('$k$_sep')) &&
+            !stay.any((s) => s == key || s.startsWith('$key$_sep'));
+        changed = changed || mine;
+        return mine;
+      }
+
+      j.folders.removeWhere(under);
+      j.files.removeWhere(under);
+    }
+    if (!changed) return;
+    try {
+      await _save();
+    } on FileSystemException {
+      // Gone from memory; the next save that works writes it.
+    }
   }
 
   /// Deletes the file this round just published at [rel] (holding [identity])
   /// in a made folder that has no recorded file, so the folder is empty again
-  /// and a later round can make it; then holds the folder for the round.
+  /// and a later round can make it; then holds the folder for the round. Asks
+  /// for the folder's and the file's identity only: a claim that lapsed doesn't
+  /// make the file anyone else's.
   Future<void> _unpublish(String rel, ContentIdentity identity) async {
     final m = _madeOver(rel);
     if (m == null || m.recorded) return;
@@ -739,7 +918,7 @@ class PullEngine {
         () => deleteFileIfMatches(
           abs,
           identity: identity,
-          expect: captureCoordinationCheck([abs]).also(() => _stillMade(rel)),
+          expect: captureCoordinationCheck([abs]).also(() => _sameFolders(m, rel)),
         ),
       );
     } on FileSystemException {
@@ -755,6 +934,7 @@ class PullEngine {
   Future<void> _leaveMade() async {
     final all = _made.values.toList();
     try {
+      await _disown();
       for (final m in all) {
         final below = m.pending.values.where((p) => p.contains(_sep)).toList()
           ..sort((a, b) => b.length.compareTo(a.length));
@@ -779,7 +959,14 @@ class PullEngine {
       for (final m in all) {
         _release(m.claim);
       }
+      for (final e in _made.entries) {
+        if (_tops[e.key] == _Top.held) _sweepNext[e.key] = e.value.folders.values.first;
+      }
+      for (final e in _recognised.entries) {
+        _sweepNext[e.key] = e.value.folder;
+      }
       _made.clear();
+      _recognised.clear();
       _tops.clear();
     }
   }
@@ -793,7 +980,7 @@ class PullEngine {
       final key = segs.take(i + 1).map(foldKey).join('/');
       local =
           j.folders[key] ??
-          _made[foldKey(segs.first)]?.pending[key] ??
+          _pendingOf(foldKey(segs.first))?[key] ??
           (local.isEmpty ? segs[i] : '$local$_sep${segs[i]}');
     }
     return local.isEmpty ? segs.last : '$local$_sep${segs.last}';
@@ -1106,7 +1293,7 @@ class PullEngine {
       return deleteFileIfMatches(
         oldAbs,
         identity: identity,
-        stillRedundant: _madeOver(newRel) == null ? null : () => _stillMade(newRel) && _exists(newAbs),
+        stillRedundant: !_guarded(newRel) ? null : () => _stillMade(newRel) && _exists(newAbs),
       );
     }
 
@@ -1135,7 +1322,7 @@ class PullEngine {
             e.key.endsWith('/$binderFileName'))
           e.key.split('/').first,
     };
-    _answerTops(view);
+    await _answerTops(view);
     j.kept.removeWhere(
       (k) => view.desired.containsKey(k) || !j.files.containsKey(k),
     );
@@ -1354,7 +1541,7 @@ class PullEngine {
       });
     for (final (src, d) in ordered) {
       if (inHeldGroup.contains(src) || held.contains(src)) continue;
-      if (d.segs.length >= 2 && !await _enter(d.segs.first)) continue;
+      if (!await _ready(d, view)) continue;
       await _repath(src, d);
     }
     holdRenamed();
@@ -1376,7 +1563,7 @@ class PullEngine {
       final first = d.segs.first.toLowerCase();
       if (heldPrefixes.contains(first) && d.segs.length >= 2) continue;
       if (heldKeys.contains(k)) continue;
-      if (d.segs.length >= 2 && !await _enter(d.segs.first)) continue;
+      if (!await _ready(d, view)) continue;
       final rec = j.files[k];
       // "3 in a row": a row that doesn't meet RemoteChanged starts over.
       _changedThisRow = false;
@@ -1761,7 +1948,7 @@ class PullEngine {
     var changed = false;
     for (var i = 0; i < segs.length - 1; i++) {
       final key = segs.take(i + 1).map(foldKey).join('/');
-      final tracked = j.folders[key] ?? made?.pending[key];
+      final tracked = j.folders[key] ?? _pendingOf(foldKey(segs.first))?[key];
       if (tracked != null) {
         local = tracked;
         if (!Directory(_abs(local)).existsSync()) {
@@ -1780,6 +1967,11 @@ class PullEngine {
         if (!await _makeBelow(made, key, local, issuePath)) return false;
         continue;
       }
+      if (!_stillMade(local)) {
+        _issue(issuePath, 'This binder\'s folder was changed here meanwhile; waiting');
+        if (changed) await _save();
+        return false;
+      }
       if (!dir.existsSync()) {
         if (_tops[key] == _Top.owned) {
           // Owned by its file records only: gone, as a tracked folder is.
@@ -1797,8 +1989,7 @@ class PullEngine {
           return false;
         }
       }
-      j.folders[key] = local;
-      changed = true;
+      if (_trackFolder(key, local)) changed = true;
     }
     if (changed) await _save();
     return true;
@@ -1816,7 +2007,7 @@ class PullEngine {
       switch (r.outcome) {
         case CreateOutcome.created:
           made.folders[local] = r.folder!;
-          made.pending[key] = local;
+          _trackFolder(key, local);
           return true;
         case CreateOutcome.exists:
           _foreign(local);
@@ -1835,6 +2026,7 @@ class PullEngine {
     FileRecord? retained,
   ) async {
     final made = _madeOver(rel);
+    final guarded = _guarded(rel);
     // The folder first: nothing is fetched for a folder that was removed. In a
     // binder folder this round made, the folders below it wait for the
     // download, so an interruption there leaves an empty binder folder.
@@ -1869,12 +2061,12 @@ class PullEngine {
             rel,
             dl.identity,
             existing: retained,
-            verify: made != null,
+            verify: guarded,
           );
         } finally {
           if (!saved) await _unpublish(rel, dl.identity);
         }
-        if (!saved && made != null) {
+        if (!saved && guarded) {
           _issue(rel, 'Changed while it was written here; trying again next time');
           return;
         }
@@ -1998,7 +2190,7 @@ class PullEngine {
             abs,
             null,
             identity: rec.base,
-            expect: _madeOver(rel) == null
+            expect: !_guarded(rel)
                 ? null
                 : captureCoordinationCheck([abs]).also(() => _stillMade(rel)),
             beforePublish: () => _step('replaceBeforePublish'),
@@ -2116,6 +2308,7 @@ class PullEngine {
       return;
     }
     final rec = j.files[srcKey]!;
+    final before = rec.copy();
     final oldRel = rec.path;
     final oldAbs = _abs(oldRel);
     final newRel = _localPathFor(d.segs);
@@ -2138,7 +2331,8 @@ class PullEngine {
       _foreign(newRel);
       return;
     }
-    if (_exists(newAbs) &&
+    if (!_guarded(newRel) &&
+        _exists(newAbs) &&
         FileSystemEntity.typeSync(newAbs, followLinks: false) ==
             FileSystemEntityType.file &&
         await FileSystemEntity.identical(oldAbs, newAbs)) {
@@ -2235,17 +2429,17 @@ class PullEngine {
           ..path = newRel
           ..itemId = d.item.id
           ..retained = false;
-        final before = rec.retained;
-        await record(
+        final saved = await record(
           () {
             rec.retained = true;
             j.files[d.key] = moved;
           },
           () {
-            rec.retained = before;
+            rec.retained = before.retained;
             j.files.remove(d.key);
           },
         );
+        if (saved) _movedIn(d.key, srcKey, before, identity);
         return;
       }
       _changed(newAbs);
@@ -2278,6 +2472,7 @@ class PullEngine {
         rec.path = newRel;
         rec.itemId = d.item.id;
         j.files[d.key] = rec;
+        _movedIn(d.key, srcKey, before, identity);
         await _save();
       } else {
         _issue(oldRel, 'Changed after it was copied; both copies stay');
@@ -2287,6 +2482,9 @@ class PullEngine {
       _dropTemp(copy);
     }
   }
+
+  void _movedIn(String key, String oldKey, FileRecord before, ContentIdentity identity) =>
+      _recognised[key.split(_sep).first]?.movedIn[key] = (oldKey, before, identity);
 
   // --- Folders and strays --------------------------------------------------
 
