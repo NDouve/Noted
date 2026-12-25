@@ -18,6 +18,10 @@ import 'tools.dart';
 /// Derives a project phrase with a grant store's salt ([deriveProjectKey]).
 typedef DeriveProjectKey = Future<Uint8List> Function(String phrase, String salt);
 
+/// As [DeriveProjectKey], for a server that gives connections turns: [connectionId] is
+/// whose call waits for it.
+typedef DeriveForConnection = Future<Uint8List> Function(String connectionId, String phrase, String salt);
+
 /// Compares a derived key with one binding ([projectKeyMatches]).
 typedef MatchProjectKey = bool Function(Uint8List key, {required String salt, required String hash});
 
@@ -43,9 +47,10 @@ final class RemoteTools {
     this.inbox,
     this.audit, {
     DeriveProjectKey? deriveKey,
+    DeriveForConnection? deriveFor,
     MatchProjectKey? matchKey,
     DateTime Function()? clock,
-  }) : _derive = deriveKey ?? _deriveInIsolate,
+  }) : _derive = deriveFor ?? ((_, phrase, salt) => (deriveKey ?? _deriveInIsolate)(phrase, salt)),
        _match = matchKey ?? projectKeyMatches,
        _clock = clock ?? DateTime.now;
 
@@ -53,7 +58,7 @@ final class RemoteTools {
   final FolderSource folders;
   final InboxStore inbox;
   final AuditSink audit;
-  final DeriveProjectKey _derive;
+  final DeriveForConnection _derive;
   final MatchProjectKey _match;
   final DateTime Function() _clock;
 
@@ -205,7 +210,7 @@ final class RemoteTools {
     final id = projectCacheId(_secret, connectionId: connectionId, phrase: phrase, salt: salt);
     final kept = _keys.remove(id);
     if (kept != null) return _keys[id] = kept; // now the last used
-    final made = _keys[id] = Future.sync(() => _derive(phrase, salt));
+    final made = _keys[id] = Future.sync(() => _derive(connectionId, phrase, salt));
     if (_keys.length > keptKeys) _keys.remove(_keys.keys.first);
     made.then<void>(
       (_) {},

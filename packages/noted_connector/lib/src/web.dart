@@ -128,3 +128,20 @@ final class WebRequest {
     }
   }
 }
+
+/// [reply] as an HTTP/1.1 answer in one piece, for a socket that was taken from the
+/// HTTP server and is closed after it.
+List<int> httpBytes(Reply reply) {
+  final body = utf8.encode(reply.body);
+  final head = {...commonHeaders, ...reply.headers, 'content-type': ?reply.type, 'content-length': '${body.length}', 'connection': 'close'};
+  final reason = switch (reply.status) {
+    200 => 'OK',
+    401 => 'Unauthorized',
+    503 => 'Service Unavailable',
+    _ => 'Error',
+  };
+  return [
+    ...ascii.encode(['HTTP/1.1 ${reply.status} $reason', for (final h in head.entries) '${h.key}: ${h.value}', '', ''].join('\r\n')),
+    ...body,
+  ];
+}

@@ -1,0 +1,256 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dart_mcp/server.dart';
+import 'package:dart_mcp/stdio.dart';
+import 'package:noted_mcp/noted_mcp.dart' show RemoteTools, ToolOutput;
+
+import 'authority.dart';
+import 'cut.dart';
+import 'derivations.dart';
+import 'store.dart';
+import 'web.dart';
+
+/// Runs a tool for a connection ([RemoteTools.call]).
+typedef RunTool = Future<ToolOutput> Function(String connectionId, String tool, Map<String, Object?> arguments);
+
+/// `/mcp`: MCP's Streamable HTTP, one message in a `POST` and one JSON answer.
+/// It keeps no session, so a restart loses nothing.
+///
+/// The messages are answered by `dart_mcp` over a channel in memory, made for the
+/// one request. Only what is listed here reaches it, and no text of it or of a
+/// request comes back in an error.
+final class McpEndpoint {
+  McpEndpoint(this._authority, this._grants, this._derivations, this._run);
+
+  final Authority _authority;
+  final ConnectionGrants _grants;
+  final Derivations _derivations;
+  final RunTool _run;
+
+  // The sockets of the tool calls that run.
+  final Set<Socket> _open = {};
+
+  static const String latest = '2025-11-25';
+  static const Set<String> versions = {'2025-03-26', '2025-06-18', latest};
+
+  /// The outcomes of a filing: given out even when the grants changed since, so
+  /// what was filed is never told as something else.
+  static const Set<String> _outcomes = {'filed', 'already_filed', 'not_filed', 'unknown'};
+
+  void close() {
+    for (final s in [..._open]) {
+      s.destroy();
+    }
+  }
+
+  Reply get _unauthorized => Reply.error(
+    401,
+    'invalid_token',
+    headers: {'www-authenticate': 'Bearer resource_metadata="${_authority.origin}/.well-known/oauth-protected-resource/mcp"'},
+  );
+
+  Future<Reply?> handle(WebRequest r) async {
+    final bearer = RegExp(r'^[Bb]earer ([A-Za-z0-9_-]+)$').firstMatch(r.header('authorization') ?? '');
+    final caller = bearer == null ? null : _authority.callerOf(bearer[1]!);
+    if (caller == null) return _unauthorized;
+    // No stream is offered, and there is no session to end.
+    if (r.method != 'POST') return Reply.error(405, 'method_not_allowed', headers: const {'allow': 'POST'});
+    if (!_takesJson(r.header('accept'))) return Reply.error(406, 'not_acceptable');
+    final version = r.header('mcp-protocol-version') ?? '2025-03-26';
+    if (!versions.contains(version)) return Reply.error(400, 'unsupported_protocol_version');
+    final revision = _grants.revisionOf(caller.connectionId);
+
+    final message = await r.json();
+    if (message is! Map<String, Object?> || message['jsonrpc'] != '2.0') return _invalid;
+    final id = message['id'], method = message['method'];
+    if (method == null) {
+      return message.containsKey('result') || message.containsKey('error') ? Reply(202) : _invalid;
+    }
+    if (method is! String) return _invalid;
+    if (!message.containsKey('id')) return Reply(202);
+    if (id is! String && id is! int) return _invalid;
+    final params = message['params'] ?? const <String, Object?>{};
+    if (params is! Map<String, Object?>) return _error(id, -32602, 'Invalid params');
+    switch (method) {
+      case 'initialize':
+        final asked = params['protocolVersion'];
+        if (asked is! String) return _error(id, -32602, 'Invalid params');
+        return Reply.json(await _dispatch(id, method, const {}, versions.contains(asked) ? asked : latest));
+      case 'ping' || 'tools/list':
+        return Reply.json(await _dispatch(id, method, const {}, version));
+      case 'tools/call':
+        final tool = params['name'], arguments = params['arguments'] ?? const <String, Object?>{};
+        if (arguments is! Map<String, Object?> || !RemoteTools.tools.any((t) => t.name == tool)) {
+          return _error(id, -32602, 'Unknown tool or invalid arguments');
+        }
+        await _call(r, id, caller, revision, tool! as String, arguments, version);
+        return null;
+      default:
+        return _error(id, -32601, 'Method not found');
+    }
+  }
+
+  static bool _takesJson(String? accept) =>
+      accept == null ||
+      accept.split(',').any((a) => const {'application/json', 'application/*', '*/*'}.contains(a.split(';').first.trim().toLowerCase()));
+
+  static final Reply _invalid = Reply.json({
+    'jsonrpc': '2.0',
+    'id': null,
+    'error': {'code': -32600, 'message': 'Invalid request'},
+  }, status: 400);
+
+  static Reply _error(Object? id, int code, String message) => Reply.json(_problem(id, code, message));
+
+  static Map<String, Object?> _problem(Object? id, int code, String message) => {
+    'jsonrpc': '2.0',
+    'id': id,
+    'error': {'code': code, 'message': message},
+  };
+
+  // Runs a tool on the request's own socket, taken from the HTTP server to
+  // see its client go.
+  Future<void> _call(
+    WebRequest r,
+    Object? id,
+    Caller caller,
+    String? revision,
+    String tool,
+    Map<String, Object?> arguments,
+    String version,
+  ) async {
+    final key = arguments['project_key'];
+    final release = key is String && key.isNotEmpty ? _derivations.want(caller.connectionId, key) : () {};
+    final Socket socket;
+    try {
+      socket = await r.raw.response.detachSocket(writeHeaders: false);
+    } on Object {
+      release();
+      rethrow;
+    }
+    _open.add(socket);
+    socket.listen((_) {}, onDone: release, onError: (_) => release(), cancelOnError: true);
+    unawaited(socket.done.then<void>((_) {}, onError: (_) {}));
+    try {
+      String? status;
+      final json = await _dispatch(id, 'tools/call', {'name': tool, 'arguments': arguments}, version, (name, args) async {
+        final out = await _run(caller.connectionId, name, args);
+        status = (jsonDecode(out.text) as Map<String, Object?>)['status']! as String;
+        return (text: cutAnswer(name, out.text), isError: out.isError);
+      });
+      final changed = Reply.json(
+        _result(id, {
+          'content': [
+            {
+              'type': 'text',
+              'text': jsonEncode({'status': 'try_again'}),
+            },
+          ],
+          'isError': true,
+        }),
+      );
+      final answer = Reply.json(json);
+      // One uninterrupted step: what the owner has taken back meanwhile isn't
+      // given out.
+      final Reply reply;
+      if (_outcomes.contains(status)) {
+        reply = answer;
+      } else if (!_authority.stands(caller)) {
+        reply = _unauthorized;
+      } else {
+        reply = _grants.revisionOf(caller.connectionId) == revision ? answer : changed;
+      }
+      socket.add(httpBytes(reply));
+    } on Object {
+      // The store can't be read: nothing is given out.
+      socket.add(httpBytes(Reply.error(503, 'unavailable')));
+    } finally {
+      release();
+      try {
+        await socket.flush();
+        await socket.close();
+      } on Object {
+        // The client has gone.
+      }
+      socket.destroy();
+      _open.remove(socket);
+    }
+  }
+
+  static Map<String, Object?> _result(Object? id, Object? result) => {'jsonrpc': '2.0', 'id': id, 'result': result};
+
+  // Has a server made for this request answer it.
+  static Future<Map<String, Object?>> _dispatch(
+    Object? id,
+    String method,
+    Map<String, Object?> params,
+    String version, [
+    Future<ToolOutput> Function(String tool, Map<String, Object?> arguments)? run,
+  ]) async {
+    final input = StreamController<List<int>>(), output = StreamController<List<int>>();
+    final server = _Server(stdioChannel(input: input.stream, output: output.sink), run);
+    final answers = StreamIterator(output.stream.transform(utf8.decoder).transform(const LineSplitter()));
+    Future<Object?> ask(String method, Map<String, Object?> params) async {
+      input.add(utf8.encode('${jsonEncode({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params})}\n'));
+      while (await answers.moveNext()) {
+        final a = jsonDecode(answers.current) as Map<String, Object?>;
+        if (a['id'] == 1) return a['result'];
+      }
+      return null;
+    }
+
+    try {
+      final first = await ask('initialize', {
+        'protocolVersion': version,
+        'capabilities': const <String, Object?>{},
+        'clientInfo': const {'name': 'client', 'version': '0'},
+      });
+      Object? result = first;
+      if (method == 'initialize') {
+        // The library also offers changes of the list, which this transport can't tell.
+        result = {
+          ...first! as Map<String, Object?>,
+          'capabilities': {'tools': const <String, Object?>{}},
+        };
+      } else {
+        input.add(utf8.encode('${jsonEncode({'jsonrpc': '2.0', 'method': 'notifications/initialized'})}\n'));
+        result = await ask(method, params);
+      }
+      return result == null ? _problem(id, -32603, 'Internal error') : _result(id, result);
+    } finally {
+      await server.shutdown();
+      await answers.cancel();
+      await input.close();
+    }
+  }
+}
+
+base class _Server extends MCPServer with ToolsSupport {
+  _Server(super.channel, this._run)
+    : super.fromStreamChannel(
+        implementation: Implementation(name: 'noted', version: '1.0.0'),
+        instructions: RemoteTools.instructions,
+      );
+
+  final Future<ToolOutput> Function(String tool, Map<String, Object?> arguments)? _run;
+
+  @override
+  FutureOr<InitializeResult> initialize(InitializeRequest request) {
+    for (final tool in RemoteTools.tools) {
+      registerTool(tool, (r) async {
+        final out = await _run!(tool.name, r.arguments ?? const {});
+        return CallToolResult(
+          content: [TextContent(text: out.text)],
+          isError: out.isError,
+        );
+      }, validateArguments: false);
+    }
+    return super.initialize(request);
+  }
+}

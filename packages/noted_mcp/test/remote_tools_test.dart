@@ -985,6 +985,25 @@ void main() {
       expect((await tools.call('c1', 'read_page', {'page_id': _page, 'project_key': _wrong})).text, '{"status":"no_such_page"}');
     }, timeout: const Timeout(Duration(minutes: 3)));
 
+    test('a deployment that works keys out itself is told which connection asks', () async {
+      final a = _Served(_binder('A'), [_note(_page, 'Pa', _box, _word)]);
+      final w = _World([a]);
+      w.grants = [w.grant(a, Permission.read, w.bound(Fallback.nothing))];
+      final asked = <String>[];
+      final tools = RemoteTools(
+        _Grants(w),
+        _Folders(w),
+        w.inbox,
+        _Audit(w),
+        deriveFor: (connection, phrase, salt) async {
+          asked.add(connection);
+          return deriveProjectKey(phrase, salt, iterations: 1);
+        },
+      );
+      expect((await tools.call('c1', 'read_page', {'page_id': _page, 'project_key': _phrase})).text, startsWith('{"status":"ok"'));
+      expect(asked, ['c1']);
+    });
+
     test('is in no answer, error, log line or filed entry', () async {
       final a = _Served(_binder('A'), [_note(_page, 'Pa', _box, _word)]);
       final w = _World([a]);

@@ -5,19 +5,23 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:noted_connector/src/authority.dart';
 import 'package:noted_connector/src/client_metadata.dart';
 import 'package:noted_connector/src/clients.dart';
-import 'package:noted_connector/src/consent.dart';
+import 'package:noted_connector/src/connector.dart';
 import 'package:noted_connector/src/data_folder.dart';
 import 'package:noted_connector/src/owner_sessions.dart';
-import 'package:noted_connector/src/server.dart';
+import 'package:noted_connector/src/local_storage.dart';
 import 'package:noted_connector/src/store.dart';
 import 'package:noted_connector/src/tokens.dart';
-import 'package:noted_connector/src/web.dart';
+import 'package:noted_core/noted_core_read.dart';
 
+import '../../../noted_mcp/test/fixture.dart';
+import '../../../noted_mcp/test/support/memory_inbox_store.dart';
 import 'faulty_files.dart';
+import 'test_storage.dart';
 
 /// The public address the servers under test have.
 const String origin = 'https://noted.example.com';
@@ -25,6 +29,14 @@ const String resource = '$origin/mcp';
 
 /// A client metadata address, as Claude Code's is.
 const String clientId = 'https://client.example.com/oauth/metadata';
+
+/// The pages of the binders a [Bench] starts with: `b1` Trips and `b2` Taxes.
+const String lisbon = 'a000000000000001';
+const String form = 'a000000000000002';
+
+/// A page with one note box.
+NotedPage note(String id, String title, String text, {String? ai}) =>
+    page(id, title, ai: ai, nodes: [box('b${id.substring(1)}', 'noted.note', simpleNote(text), const Bounds(0, 0, 100, 40))]);
 
 /// A connector on loopback over a folder of its own, with a clock, a name
 /// service and metadata documents the test sets.
@@ -42,6 +54,8 @@ final class Bench {
       bench.fetched.add('${r.headers.host}${r.uri}');
       await bench.serveDocument(r);
     });
+    bench.putBinder('b1', 'Trips', pages: [note(lisbon, 'Lisbon', 'The tram is yellow.')]);
+    bench.putBinder('b2', 'Taxes', pages: [note(form, 'Form 12', 'Due in March.')]);
     await bench.restart();
     return bench;
   }
@@ -77,11 +91,30 @@ final class Bench {
   late ConnectorStore store;
   late Authority authority;
   late OwnerSessions sessions;
-  late ConnectorServer server;
+  late Connector server;
   final List<String> problems = [];
-  Map<String, String> binderNames = {'b1': 'Trips', 'b2': 'Taxes'};
+  final MemoryInboxStore inbox = MemoryInboxStore();
+  late TestStorage storage;
+
+  /// Works out project keys: quickly, where production takes a second.
+  Future<Uint8List> Function(String phrase, String salt) derive = quickKey;
+
+  static Future<Uint8List> quickKey(String phrase, String salt) async => deriveProjectKey(phrase, salt, iterations: 1);
 
   String get dataPath => '${temp.path}/data';
+  String get root => '${temp.path}/binders';
+
+  /// Writes a binder folder, with an inbox to file to.
+  void putBinder(String id, String title, {String? folder, AiAccess access = AiAccess.open, List<NotedPage> pages = const []}) {
+    final at = Directory('$root/${folder ?? title}')..createSync(recursive: true);
+    final binder = Binder.create(id: id, title: title, color: binderPalette.first).withAiAccess(access);
+    File('${at.path}/$binderFileName').writeAsStringSync(binder.write());
+    for (final p in pages) {
+      File('${at.path}/${p.id}.canvas').writeAsStringSync(writePage(p));
+    }
+    final folderId = '$id/${folder ?? title}';
+    if (!inbox.files.containsKey(folderId)) inbox.put(folderId, inboxNewFileBytes());
+  }
 
   /// Stops the server and starts another on the same folder.
   Future<void> restart() async {
@@ -93,17 +126,19 @@ final class Bench {
       lookUp: (host) async => addresses,
       dial: (address, port, host) => Socket.connect('127.0.0.1', _documents.port),
     );
-    authority = Authority(store, metadata, () => now, origin: origin);
-    sessions = OwnerSessions(store, () => now);
-    server = await ConnectorServer.start(
+    storage = TestStorage(LocalStorage(root), inbox);
+    server = await Connector.start(
+      files: files,
       store: store,
-      authority: authority,
-      consent: ConsentPages(store, authority, sessions, () async => binderNames),
-      mcp: (r) =>
-          Reply.error(authority.callerOf((r.header('authorization') ?? '').replaceFirst('Bearer ', '')) == null ? 401 : 200, 'none'),
-      setup: (show: (_) => Reply.error(200, 'setup'), answer: (_) => Reply.error(200, 'changed')),
+      storage: storage,
+      origin: origin,
       problem: problems.add,
+      metadata: metadata,
+      derive: (phrase, salt) => derive(phrase, salt),
+      clock: () => now,
     );
+    authority = server.authority;
+    sessions = server.sessions;
     _running = true;
   }
 
@@ -283,6 +318,36 @@ final class Client {
     if (got.status != 200) throw StateError('${got.status} ${got.body}');
   }
 
+  /// One JSON-RPC message with this client's token, as Claude sends it.
+  Future<Answer> send(Map<String, Object?> message, {Map<String, String?> headers = const {}}) => bench.postJson(
+    '/mcp',
+    {'jsonrpc': '2.0', ...message},
+    headers: {
+      'authorization': 'Bearer $access',
+      'accept': 'application/json, text/event-stream',
+      'mcp-protocol-version': '2025-11-25',
+      ...headers,
+    },
+  );
+
+  /// Calls a tool: its status and data.
+  Future<(String, Object?)> call(String tool, [Map<String, Object?> arguments = const {}]) async {
+    final a = await send({
+      'id': 7,
+      'method': 'tools/call',
+      'params': {'name': tool, 'arguments': arguments},
+    });
+    if (a.status != 200) return ('${a.status}', null);
+    return toolAnswer(a);
+  }
+
   /// The id of this client's connection.
   String get connectionId => bench.store.state.connections.values.singleWhere((c) => c.access.containsKey(hashOf(access!))).id;
+}
+
+/// The status and data in the answer of a tool call.
+(String, Object?) toolAnswer(Answer a) {
+  final content = (a.json['result']! as Map<String, Object?>)['content']! as List<Object?>;
+  final text = jsonDecode((content.single! as Map<String, Object?>)['text']! as String) as Map<String, Object?>;
+  return (text['status']! as String, text['data']);
 }

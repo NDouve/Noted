@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +13,7 @@ import 'package:noted_connector/src/journal.dart';
 import 'package:noted_connector/src/tokens.dart';
 
 import 'support/bench.dart';
+import 'support/faulty_files.dart';
 
 void main() {
   late Bench bench;
@@ -19,7 +21,7 @@ void main() {
   tearDown(() => bench.dispose());
 
   Future<int> mcp(String? token) async =>
-      (await bench.send('POST', '/mcp', headers: {if (token != null) 'authorization': 'Bearer $token'})).status;
+      (await bench.postJson('/mcp', const {'jsonrpc': '2.0', 'id': 1, 'method': 'ping'}, headers: {if (token != null) 'authorization': 'Bearer $token'})).status;
 
   group('discovery', () {
     test('both documents say what Claude looks for', () async {
@@ -369,11 +371,7 @@ void main() {
       await client.renew(token: firstRefresh),
       await bench.send('GET', client.target({'redirect_uri': 'https://evil.example.com/$code'})),
     ];
-    final kept = [
-      for (final f in bench.temp.listSync(recursive: true))
-        if (f.statSync().type.toString() == 'file' && !f.path.endsWith('.lock'))
-          utf8.decode(bench.files.read(f.uri.pathSegments.last), allowMalformed: true),
-    ];
+    final kept = filesOf(bench.dataPath).values;
     expect(kept.join(), contains('connect'));
     for (final secret in secrets) {
       expect([...kept, ...answers.map((a) => a.body), ...bench.problems].any((t) => t.contains(secret)), isFalse);

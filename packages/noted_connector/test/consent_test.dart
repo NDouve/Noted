@@ -162,7 +162,7 @@ void main() {
       'client_name': '<script>x</script>" \u202eevil\u0000\n<b>',
       'redirect_uris': [claudeCallback],
     };
-    bench.binderNames = {'b1': '<img src=x>'};
+    bench.putBinder('b1', '<img src=x>', folder: 'Trips');
     bench.store.change('default', {'binder': 'b1', 'folder': 'Trips', 'permission': 'read'});
     final page = await browser.post('/authorize', signIn(await browser.get(Client(bench).target())));
     expect(page.body, isNot(anyOf(contains('<script'), contains('<b>'), contains('<img'), contains('\u202e'), contains('\u0000'))));
