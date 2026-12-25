@@ -31,6 +31,23 @@ String shownName(String name) {
   return text.substring(0, half ? most - 1 : most).trimRight();
 }
 
+/// Where a path begins: a drive, a share, a `file:` address, a home or relative
+/// folder, or a folder from the root. "1/4 inch" and "A/B plate" have none.
+final RegExp _pathStart = RegExp(
+  r'''(?:^|[\s"'=(])(?:[a-z]:[\\/]|\\\\|file:|~[\\/]|\.\.?[\\/])|^\s*[\\/]|\s/[^\s/]+/''',
+  caseSensitive: false,
+);
+
+/// [shownName] of a part called [name] in its file. Of a path only the last
+/// segment is kept, so that no folder of anyone's device goes into a page.
+String shownPartName(String name) {
+  if (!_pathStart.hasMatch(name)) return shownName(name);
+  // A path that ends in a separator names a folder.
+  return shownName(name.trimRight().split(_separator).last);
+}
+
+final RegExp _separator = RegExp(r'[\\/]');
+
 /// 5200000 as "5,200,000".
 String grouped(int number) => '$number'.replaceAllMapped(RegExp(r'(\d)(?=(\d{3})+$)'), (match) => '${match[1]},');
 

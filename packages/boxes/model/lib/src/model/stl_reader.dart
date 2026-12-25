@@ -207,7 +207,7 @@ final class _Tokens {
       start++;
     }
     const most = 4 * 20 * ModelLimits.nameLength;
-    return shownName(
+    return shownPartName(
       utf8.decode(Uint8List.sublistView(_bytes, start, to - start > most ? start + most : to), allowMalformed: true),
     );
   }

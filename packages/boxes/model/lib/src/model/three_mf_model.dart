@@ -228,7 +228,7 @@ final class _PartReader implements XmlHandler {
     final type = attributes['type'];
     part.objects[id] = _object = ThreeMfObject(
       id,
-      shownName(attributes['name'] ?? ''),
+      shownPartName(attributes['name'] ?? ''),
       type == 'support' || type == 'solidsupport' ? ModelNote.support : null,
     );
     _hasComponents = false;

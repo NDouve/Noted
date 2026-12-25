@@ -174,6 +174,7 @@ class ModelBoxViewState extends State<ModelBoxView> {
       _letGoOfCanvas();
       // After the frame: the commands listen to it.
       _afterFrame(control.measure.stop);
+      _afterFrame(control.commitTitle);
       _afterFrame(control.commitLink);
       final hadFocus = _root.hasFocus, canvas = _focusAround;
       _afterFrame(() {

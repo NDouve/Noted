@@ -181,6 +181,34 @@ final class ModelControl extends ChangeNotifier {
     _tell();
   }
 
+  /// The title that is typed and not yet written: kept here, as [linkDraft] is.
+  String? titleDraft;
+  String? _titleWas;
+  CanvasController? _titling;
+
+  /// [was] is what the field held before anything was typed.
+  void draftTitle(String text, {required String was}) {
+    if (titleDraft == null) _titleWas = was;
+    titleDraft = text;
+    if (_titling != null) return;
+    _titling = canvas;
+    _titling?.addEditorCommit(commitTitle, boxId: boxId);
+  }
+
+  void dropTitle() {
+    titleDraft = null;
+    _titling?.removeEditorCommit(commitTitle);
+    _titling = null;
+  }
+
+  /// Writes the typed title, behind a picture that waits, if one does.
+  void commitTitle() {
+    final typed = titleDraft;
+    if (_isDisposed) return;
+    dropTitle();
+    if (typed != null && typed != _titleWas) setTitle(typed);
+  }
+
   /// Links the box to a web address or a page; empty for none.
   void setLink(String link) => _edit((c, _) => c.setLink(link));
 
@@ -327,6 +355,7 @@ final class ModelControl extends ChangeNotifier {
     _isDisposed = true;
     module.removeLive(this);
     _drafting?.removeEditorCommit(commitLink);
+    _titling?.removeEditorCommit(commitTitle);
     edits?.dispose();
     loader.dispose();
     measure.dispose();

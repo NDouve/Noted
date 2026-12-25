@@ -115,7 +115,7 @@ final class ThreeMfSettings implements XmlHandler {
         final volume = _volume!, value = attributes['value'] ?? '';
         switch (attributes['key']) {
           case 'name':
-            volume.name = shownName(value);
+            volume.name = shownPartName(value);
           case 'volume_type':
             volume._type = value;
           case 'modifier':
@@ -143,7 +143,7 @@ final class ThreeMfSettings implements XmlHandler {
   }
 
   void _name(int? part, Map<String, String> attributes) {
-    final name = shownName(attributes['value'] ?? '');
+    final name = shownPartName(attributes['value'] ?? '');
     if (name.isNotEmpty) _names[(_object!, part)] ??= name;
   }
 

@@ -1,0 +1,76 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// A part whose file calls it by a path keeps only the path's last segment.
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_model/model_model.dart';
+
+import 'model_files.dart';
+
+const List<(String, String)> _cases = [
+  (r'C:\Users\someone\part.stl', 'part.stl'),
+  ('c:/work/things/part.stl', 'part.stl'),
+  ('/home/someone/cad/part.stl', 'part.stl'),
+  ('/part.stl', 'part.stl'),
+  (r'\\server\share\jobs\part.stl', 'part.stl'),
+  ('file:///home/someone/part.stl', 'part.stl'),
+  ('FILE:C:/Users/someone/part.stl', 'part.stl'),
+  (r'~/cad/part.stl', 'part.stl'),
+  (r'..\someone\part.stl', 'part.stl'),
+  ('exported from C:\\Users\\someone\\part.stl', 'part.stl'),
+  ('mesh of /home/someone/part.stl', 'part.stl'),
+  (r'C:\Users\John Smith\my part.stl', 'my part.stl'),
+  // A folder has nothing to show.
+  ('C:\\Users\\someone\\', ''),
+  // No paths.
+  ('1/4 inch', '1/4 inch'),
+  ('A/B plate', 'A/B plate'),
+  ('left / right', 'left / right'),
+  ('profile: 20/20', 'profile: 20/20'),
+  ('rev. 2/3', 'rev. 2/3'),
+  ('Part 1', 'Part 1'),
+];
+
+/// A part whose name leaves nothing is numbered.
+String _part(String shown) => shown.isEmpty ? 'Part 1' : shown;
+
+void main() {
+  const limits = ModelLimits.desktop;
+
+  test('a text STL\'s solid', () {
+    for (final (name, shown) in _cases) {
+      final mesh = readStl(bytesOf(textStl([(name, box(1, 1, 1))])), limits);
+      expect(namesOf(mesh), [_part(shown)], reason: name);
+    }
+  });
+
+  test('a path longer than a name may be still gives its last segment', () {
+    final long = '/home/${'folder/' * 100}part.stl';
+    expect(namesOf(readStl(bytesOf(textStl([(long, box(1, 1, 1))])), limits)), ['part.stl']);
+  });
+
+  test('a 3MF object\'s name', () {
+    for (final (name, shown) in _cases) {
+      final mesh = readThreeMf(plainThreeMf([(name, box(1, 1, 1))]), limits);
+      expect(namesOf(mesh), [_part(shown)], reason: name);
+    }
+  });
+
+  test('a name in a slicer\'s settings, of an object and of a volume', () {
+    final model = modelXml(resources: objectXml(1, meshXml(box(1, 1, 1))), build: item(1));
+    for (final (name, shown) in _cases.where((c) => c.$2.isNotEmpty)) {
+      final bambu = threeMf(model, more: {'Metadata/model_settings.config': bambuSettings(1, name, [])});
+      expect(namesOf(readThreeMf(bambu, limits)), [shown], reason: 'object $name');
+      final prusa = threeMf(
+        model,
+        more: {
+          'Metadata/Slic3r_PE_model.config': prusaSettings(1, 'whole', [(0, 11, name, 'ModelPart')]),
+        },
+      );
+      expect(namesOf(readThreeMf(prusa, limits)).single, endsWith(shown), reason: 'volume $name');
+      expect(namesOf(readThreeMf(prusa, limits)).single, isNot(contains('someone')), reason: 'volume $name');
+    }
+  });
+}
