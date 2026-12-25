@@ -241,14 +241,15 @@ class CollectionHeaderState extends State<CollectionHeader> {
 
   Widget _count(BuildContext context) {
     final metrics = NotedMetrics.of(context);
-    final text = widget.count == widget.total ? '${widget.total}' : '${widget.count} of ${widget.total}';
+    final all = widget.total == 1 ? '1 record' : '${widget.total} records';
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: metrics.space2),
       child: Semantics(
-        label: widget.total == 1 && widget.count == 1 ? '1 record' : '$text records',
+        container: true,
+        label: widget.count == widget.total ? all : '${widget.count} of $all',
         excludeSemantics: true,
         child: Text(
-          text,
+          widget.count == widget.total ? all : '${widget.count} of ${widget.total}',
           key: const ValueKey('collection-count'),
           style: NotedTypography.of(context).small.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),

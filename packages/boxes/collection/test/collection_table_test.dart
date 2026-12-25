@@ -659,7 +659,7 @@ void main() {
   testWidgets('the search is without case, in all fields, and the count says how many', (t) async {
     final w = await open(t, small);
     final count = find.byKey(const ValueKey('collection-count'));
-    expect(t.widget<Text>(count).data, '3');
+    expect(t.widget<Text>(count).data, '3 records');
     await t.enterText(find.byKey(collectionSearchKey), 'DRI');
     await t.pump(const Duration(milliseconds: 200));
     expect(w.editor.records, ['r2']);
