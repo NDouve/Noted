@@ -538,12 +538,18 @@ BoxRecord? _mergeContent(BoxRecord? b, BoxRecord m, BoxRecord t, _Versions versi
   try {
     // A snapshot its data doesn't give, whatever the revision: written outside
     // Noted. The merge would replace that text by the codec's, so nothing is
-    // merged; both sides with the same content need no merge.
+    // merged; both sides with the same content need no merge. A derived text says
+    // nothing of the kind: its data alone never gives it (0.35).
     for (final (x, data) in [(m, rm.data), (t, rt.data)]) {
+      if (codec.savedTextIsDerived) break;
       if (x.snapshotText != codec.snapshotText(data)) return sameBoxContent(m, t) ? m : null;
     }
     final result = codec.merge(rb.data, rm.data, rt.data);
-    if (result is Merged<Object?>) return _committed(m, t, codec, result.data);
+    if (result is Merged<Object?>) {
+      return codec.savedTextIsDerived
+          ? _committed(m, t, codec, result.data)
+          : commitBox(m, codec, result.data, device: m.device, at: m.editedAt);
+    }
   } on Object {
     return null;
   }

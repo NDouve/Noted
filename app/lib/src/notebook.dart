@@ -19359,15 +19359,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // checked the same way. Over an empty base every box np lacks would
         // count as the entry's own and every box of np's own as deleted.
         final top = _topOfChain(_locOfFolder(folder) ?? folder, np);
+        final codecs = _mergeCodecs(page.id, [np, e.page]);
         final merged = mergeConflictCopy(
           np,
           e.page,
-          _mergeCodecs(page.id, [np, e.page]),
+          codecs,
           copyTime: e.time.millisecondsSinceEpoch,
           topOfChain: top,
           forRecovery: true,
         ).page;
-        final why = _copyMergeProblem(merged, writePage(merged), np, e.page, topOfChain: top, forRecovery: true);
+        final why = _copyMergeProblem(merged, writePage(merged), np, e.page, codecs, topOfChain: top, forRecovery: true);
         if (why != null) {
           return KeepOutcome(
             KeepKind.refused,
@@ -20486,8 +20487,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       return redo;
     }
-
-    final missing = consumedCopyHeld(disk, required(disk), ownEnds: m.ownEnds, topOfChain: _topOfChain(at, disk));
+    final needed = required(disk);
+    final missing = consumedCopyHeld(
+      disk,
+      needed,
+      ownEnds: m.ownEnds,
+      topOfChain: _topOfChain(at, disk),
+      codecs: _mergeCodecs(id, [disk, needed]),
+    );
     if (missing == null) {
       // The page must still hold what this read accepted at the unlink.
       if (!await _deleteEntry(rec, e, _pageHolds(path, text))) {
@@ -21046,13 +21053,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // is taken as it is, so a repeat replay over it changes nothing.
       final noBase = e.baseText == null;
       final settled = theirs == null || noBase ? null : settledInFile(base, mine, theirs);
+      // The merge of a copy and its checks read the same codecs.
+      final copyCodecs = theirs != null && noBase ? _mergeCodecs(id, [theirs, mine]) : null;
       final merged = theirs == null
           ? mine
           : noBase
           ? mergeConflictCopy(
               theirs,
               mine,
-              _mergeCodecs(id, [theirs, mine]),
+              copyCodecs!,
               copyTime: e.time.millisecondsSinceEpoch,
               topOfChain: _topOfChain(loc, theirs),
               forRecovery: true,
@@ -21071,7 +21080,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final dropped = theirs == null
           ? null
           : noBase
-          ? _copyMergeProblem(merged, out, theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
+          ? _copyMergeProblem(merged, out, theirs, mine, copyCodecs!, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
           : mergeLosesRecord(base: base, mine: mine, theirs: theirs, merged: merged);
       if (dropped != null) throw _ReplayFailure(_notAllKept(label), detail: dropped);
       // The target part again, on the merged page; allowed here, a refusal
@@ -21125,7 +21134,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       final result = _readForReplay(back, 'the saved file of $label');
       final why = theirs != null && noBase
-          ? verifyConflictCopyMerge(result, theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
+          ? verifyConflictCopyMerge(result, theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true, codecs: copyCodecs)
           : verifyRecoveredPage(base: base, mine: mine, theirs: theirs, result: result);
       if (why != null) throw _ReplayFailure(_notAllKept(label), detail: why);
       if (_deleteHolds(id)) return false;
@@ -21291,7 +21300,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // The page reads back as written: it must pass the check too. If not,
         // the entry is merged again (0124's "landed and verified").
         final why = theirs != null && noBase
-            ? verifyConflictCopyMerge(now, theirs, mine, topOfChain: _topOfChain(loc, theirs), forRecovery: true)
+            ? verifyConflictCopyMerge(
+                now,
+                theirs,
+                mine,
+                topOfChain: _topOfChain(loc, theirs),
+                forRecovery: true,
+                codecs: _mergeCodecs(id, [theirs, mine]),
+              )
             : verifyRecoveredPage(base: base, mine: mine, theirs: theirs, result: now);
         if (why != null) {
           _landedText.remove(e.key);
@@ -24988,12 +25004,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     NotedPage merged,
     String out,
     NotedPage original,
-    NotedPage copy, {
+    NotedPage copy,
+    CodecRegistry codecs, {
     required bool topOfChain,
     bool forRecovery = false,
   }) =>
       pageReadProblem(merged) ??
-      verifyConflictCopyMerge(readPage(out), original, copy, topOfChain: topOfChain, forRecovery: forRecovery);
+      verifyConflictCopyMerge(
+        readPage(out),
+        original,
+        copy,
+        topOfChain: topOfChain,
+        forRecovery: forRecovery,
+        codecs: codecs,
+      );
 
   // [consumed] is the text of the copy that [copy] was read from. Once the
   // merge is verified, the copy is kept in recovery (_keepConsumedCopy) and only
@@ -25017,11 +25041,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return c != null && c.page.id == id && _loc[id] == loc;
     }
 
-    ({NotedPage copy, NotedPage merged, bool top}) mergeInto(NotedPage original) {
+    ({NotedPage copy, NotedPage merged, CodecRegistry codecs, bool top}) mergeInto(NotedPage original) {
       final copy = required?.call(original) ?? source;
       final top = _topOfChain(loc, original);
-      final merged = mergeConflictCopy(original, copy, _mergeCodecs(id, [original, copy]), copyTime: time, topOfChain: top).page;
-      return (copy: copy, merged: conflictMergeHook?.call(merged) ?? merged, top: top);
+      final codecs = _mergeCodecs(id, [original, copy]);
+      final merged = mergeConflictCopy(original, copy, codecs, copyTime: time, topOfChain: top).page;
+      return (copy: copy, merged: conflictMergeHook?.call(merged) ?? merged, codecs: codecs, top: top);
     }
 
     // The page on screen: merge into it, keeping unsaved edits, and save it.
@@ -25032,10 +25057,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // A draft that collides with the merge goes in the page first, and is
       // merged and checked with it.
       if (c.commitEditorsBefore(m.merged)) m = mergeInto(original = c.page);
-      final (:copy, :merged, :top) = m;
+      final (:copy, :merged, :codecs, :top) = m;
       // A merge that drops a node of the page or the copy is refused before it
       // is applied to the screen or saved: that failure is permanent.
-      final dropped = _copyMergeProblem(merged, writePage(merged), original, copy, topOfChain: top);
+      final dropped = _copyMergeProblem(merged, writePage(merged), original, copy, codecs, topOfChain: top);
       if (dropped != null) return (failure: dropped, passing: false);
       if (writePage(merged) != writePage(original)) _applyMerged(c, merged);
       await _flushSaves();
@@ -25049,7 +25074,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         throw _OriginalBad(e.message);
       }
       if (backPage.id != id) throw _OriginalBad('the page file holds another page');
-      return (failure: verifyConflictCopyMerge(backPage, original, copy, topOfChain: top), passing: true);
+      return (failure: verifyConflictCopyMerge(backPage, original, copy, topOfChain: top, codecs: codecs), passing: true);
     }
 
     // The page is closed: one chain job from the read of the original to
@@ -25082,15 +25107,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // A file replaced by another page's bytes is not this page's original:
       // nothing is merged or written (the copy is kept and listed).
       if (original.id != id) throw _OriginalBad('the page file holds another page');
-      final (:copy, :merged, :top) = mergeInto(original);
+      final (:copy, :merged, :codecs, :top) = mergeInto(original);
       final out = pageFileText(merged, text);
       if (out == text) {
-        return (open: false, failure: verifyConflictCopyMerge(readPage(text), original, copy, topOfChain: top));
+        return (open: false, failure: verifyConflictCopyMerge(readPage(text), original, copy, topOfChain: top, codecs: codecs));
       }
       // A merge that drops a node of the original or the copy is refused before
       // anything is written: the original is never replaced by a page that lost
       // something (a failure here is not a passing one).
-      final dropped = _copyMergeProblem(merged, out, original, copy, topOfChain: top);
+      final dropped = _copyMergeProblem(merged, out, original, copy, codecs, topOfChain: top);
       if (dropped != null) return (open: false, failure: dropped);
       // Replace the original only if it still holds exactly what the merge
       // read, checked at the moment of replacing (0128); if not, merge again.
@@ -25115,7 +25140,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           throw error;
       }
       if (back != out) throw _readBackDiffers(back, id);
-      final failure = verifyConflictCopyMerge(readPage(back), original, copy, topOfChain: top);
+      final failure = verifyConflictCopyMerge(readPage(back), original, copy, topOfChain: top, codecs: codecs);
       if (failure == null) {
         final ok = _key(originalPath);
         if (_loc[id] != loc) {
@@ -25396,17 +25421,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final snapshot = c.page;
       final snapSeq = s.seq;
       final top = _topOfChain(loc, snapshot);
+      final codecs = _mergeCodecs(id, [snapshot, original]);
       final merged = (conflictMergeHook ?? (p) => p)(
         mergeConflictCopy(
           snapshot,
           original,
-          _mergeCodecs(id, [snapshot, original]),
+          codecs,
           copyTime: originalTime,
           topOfChain: top,
         ).page,
       );
       final out = pageFileText(merged, originalText);
-      final dropped = _copyMergeProblem(merged, out, snapshot, original, topOfChain: top);
+      final dropped = _copyMergeProblem(merged, out, snapshot, original, codecs, topOfChain: top);
       if (dropped != null) {
         debugPrint('Merging $originalPath into the open page was refused ($dropped): not merged');
         _ownCopyRefused[copyKey] = (ofCopy: copyText.hashCode, ofOriginal: originalText.hashCode);
@@ -25443,7 +25469,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       } on PageFormatException {
         return false;
       }
-      if (backPage.id != id || verifyConflictCopyMerge(backPage, snapshot, original, topOfChain: top) != null) return false;
+      if (backPage.id != id || verifyConflictCopyMerge(backPage, snapshot, original, topOfChain: top, codecs: codecs) != null) return false;
       await syncHook?.call('own-copy-published', originalPath);
       // 7. Revalidate: the original holds the snapshot's content and the copy
       // is intact, so stopping here loses nothing.
@@ -26067,11 +26093,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       final loc = _loc[c.page.id] ?? _orphanLoc ?? _standalone;
       final top = _topOfChain(loc, theirs);
+      final copyCodecs = base == null ? _mergeCodecs(c.page.id, [theirs, c.page]) : null;
       NotedPage merge() => base == null
           ? mergeConflictCopy(
               theirs,
               c.page,
-              _mergeCodecs(c.page.id, [theirs, c.page]),
+              copyCodecs!,
               copyTime: time,
               topOfChain: top,
               forRecovery: true,
@@ -26080,7 +26107,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       merged = merge();
       if (c.commitEditorsBefore(merged)) merged = merge();
       final why = base == null
-          ? verifyConflictCopyMerge(merged, theirs, c.page, topOfChain: top, forRecovery: true)
+          ? verifyConflictCopyMerge(merged, theirs, c.page, topOfChain: top, forRecovery: true, codecs: copyCodecs)
           : mergeLosesRecord(base: base, mine: c.page, theirs: theirs, merged: merged);
       if (why != null) throw StateError(why);
     } on Object catch (e) {
@@ -28260,15 +28287,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // copy (0053); the preview shows what replay would land.
         if (page != null) {
           final top = _topOfChain(loc, merged);
+          final codecs = _mergeCodecs(id, [merged, e.page]);
           final next = mergeConflictCopy(
             merged,
             e.page,
-            _mergeCodecs(id, [merged, e.page]),
+            codecs,
             copyTime: e.time.millisecondsSinceEpoch,
             topOfChain: top,
             forRecovery: true,
           ).page;
-          if (verifyConflictCopyMerge(next, merged, e.page, topOfChain: top, forRecovery: true) == null) {
+          if (verifyConflictCopyMerge(next, merged, e.page, topOfChain: top, forRecovery: true, codecs: codecs) == null) {
             merged = next;
           } else {
             unlandable = "the kept changes can't be combined safely with the page file";
