@@ -346,7 +346,7 @@ void main() {
       final rings = [_rect(0, 0, 12, 12), _rect(2, 2, 10, 10)];
       expect(_sorted(rings, most: 0), isNull);
       final done = _write(_area(rings), ringSteps: 0);
-      expect(done.areasWithoutHoles, 1);
+      expect(done.areasUnlikeMap, 1);
       expect(_polygonsOf(done.bytes).map((polygon) => polygon.$2.length), [0, 0]);
       final (coordinates, partStarts) = _laid(rings);
       final measured = measurePolygon(coordinates, partStarts, 0, 2, most: 0);
@@ -512,6 +512,19 @@ void main() {
       }
     });
 
+    test('has its feature counted by the KML file, which can\'t fill by even and odd', () {
+      for (final (rings, count) in [
+        // Beside an outline that overlaps another.
+        ([bowtie(10), _rect(20, 0, 28, 8), _rect(24, 4, 32, 12)], 1),
+        ([bowtie(9)], 1),
+        ([bowtie(10), square], 1),
+        ([_rect(0, 0, 8, 8), _rect(4, 4, 12, 12)], 0),
+        ([square], 0),
+      ]) {
+        expect(_write(_area(rings)).areasUnlikeMap, count, reason: '$rings');
+      }
+    });
+
     test('keeps its area where it only touches itself or runs back along an edge', () {
       for (final corners in <List<(num, num)>>[
         // A hole cut into the outline by a slit.
@@ -558,6 +571,48 @@ void main() {
       expect(crossing, greaterThan(1000));
       expect(plain, greaterThan(1000));
       expect(met, greaterThan(50));
+    });
+
+    test('keeps its area with a long slit in it, out and back along a river', () {
+      for (final vertices in [1000, 10000, 100000]) {
+        for (final (name, at) in <(String, (double, double) Function(double))>[
+          ('south', (t) => (_lon + 0.5, _lat + 1 - 0.5 * t)),
+          ('winding', (t) => (_lon + 0.5 + 0.1 * math.sin(40 * t), _lat + 1 - 0.5 * t)),
+          // Every edge of it level with every other.
+          ('east', (t) => (_lon + 0.1 + 0.8 * t, _lat + 0.5)),
+        ]) {
+          final path = [for (var i = 0; i < vertices ~/ 2; i++) at(i / (vertices / 2))];
+          // In from the outline where the path starts, and out the same way.
+          final (x, y) = path.first;
+          final mouth = name == 'east' ? (_lon, _lat + 0.5) : (x, _lat + 1);
+          final corners = [(_lon + 1, _lat + 1), (_lon + 1, _lat), (_lon, _lat), (_lon, _lat + 1)];
+          final ring = [
+            mouth,
+            ...path,
+            ...path.reversed.skip(1),
+            mouth,
+            if (name == 'east') corners.last,
+            ...name == 'east' ? corners.take(3) : corners,
+            mouth,
+          ];
+          final (coordinates, partStarts) = _laid([ring]);
+          final meter = MapReadMeter();
+          expect(ringCrossesItself(coordinates, partStarts, 0, meter), isFalse, reason: '$name $vertices');
+          expect(meter.steps, lessThan(200 * ring.length), reason: '$name $vertices');
+          expect(_measure([ring]).area, isNotNull, reason: '$name $vertices');
+        }
+      }
+    });
+
+    test('is given up on in time where thousands of edges run along one line', () {
+      final ring = [
+        for (var i = 0; i <= 20000; i++) (_lon + (i.isEven ? 0.0 : 1.0) + i * 1e-12, _lat),
+        (_lon, _lat),
+      ];
+      final (coordinates, partStarts) = _laid([ring]);
+      final meter = MapReadMeter();
+      expect(ringCrossesItself(coordinates, partStarts, 0, meter), isNull);
+      expect(meter.steps, lessThan(ringStepsFor(ring.length) + 100000));
     });
 
     test('of a million vertices is told in a few steps for each', () {

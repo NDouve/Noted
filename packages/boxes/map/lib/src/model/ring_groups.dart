@@ -374,6 +374,9 @@ final class _Ring {
 
     /// Where on each edge that meets another it does.
     final met = <int, List<double>>{};
+    // Where along each edge another starts and stops running: how much more or
+    // less of it the ring goes from there, one way less the other.
+    final runs = <int, List<(double, int)>>{};
     // Each strip swept from west to east, so only edges near one another meet.
     for (final (at, strip) in _strips.indexed) {
       final here = [
@@ -388,7 +391,7 @@ final class _Ring {
           final w = here[j];
           // Once: in the first strip that holds both.
           if (_stripOf(math.max(south(v), south(w)) - ringTolerance) != at) continue;
-          if (_meet(from, edgeAt[v], edgeAt[w], met, meter)) return true;
+          if (_meet(from, edgeAt[v], edgeAt[w], met, runs, meter)) return true;
         }
         if (meter.steps > limit) return null;
       }
@@ -404,9 +407,18 @@ final class _Ring {
         ..add(0)
         ..add(1)
         ..sort();
+      final along = (runs[e] ?? [])..sort((a, b) => a.$1.compareTo(b.$1));
+      meter.steps += cuts.length;
+      var times = 1, passed = 0;
       for (var i = 0; i + 1 < cuts.length; i++) {
         if ((cuts[i + 1] - cuts[i]) * length <= 2 * ringTolerance) continue;
         final t = (cuts[i] + cuts[i + 1]) / 2;
+        while (passed < along.length && along[passed].$1 < t) {
+          times += along[passed++].$2;
+        }
+        // Run as often back as out: the same ground on both sides of it, which
+        // the edges round that ground tell.
+        if (times == 0) continue;
         // Just beside the middle of the piece, on each side.
         for (final side in const [-4.0, 4.0]) {
           final turns = _turnsAround(
@@ -426,13 +438,21 @@ final class _Ring {
     return false;
   }
 
-  /// What a place where edges meet counts as, so that no more are noted than
-  /// fit in memory.
+  /// What two edges that meet count as, so that no more are noted than fit in
+  /// memory.
   static const int _meetingSteps = 100;
 
-  /// Notes in [met], under each, where edges [e] and [f] of [from] meet. Whether
-  /// that settles it: two that cross, in a ring whose turns can't be counted.
-  bool _meet(List<int> from, int e, int f, Map<int, List<double>> met, MapReadMeter meter) {
+  /// Notes in [met], under each, where edges [e] and [f] of [from] meet, and in
+  /// [runs] where one runs along the other. Whether that settles it: two that
+  /// cross, in a ring whose turns can't be counted.
+  bool _meet(
+    List<int> from,
+    int e,
+    int f,
+    Map<int, List<double>> met,
+    Map<int, List<(double, int)>> runs,
+    MapReadMeter meter,
+  ) {
     final a = from[e], b = _after(a), c = from[f], d = _after(c);
     final ax = xy[2 * a], ay = xy[2 * a + 1], bx = xy[2 * b], by = xy[2 * b + 1];
     final cx = xy[2 * c], cy = xy[2 * c + 1], dx = xy[2 * d], dy = xy[2 * d + 1];
@@ -452,22 +472,44 @@ final class _Ring {
         final rx = bx - ax, ry = by - ay, sx = dx - cx, sy = dy - cy, turn = rx * sy - ry * sx;
         met.putIfAbsent(e, () => []).add(((cx - ax) * sy - (cy - ay) * sx) / turn);
         met.putIfAbsent(f, () => []).add(((cx - ax) * ry - (cy - ay) * rx) / turn);
-        meter.steps += 2 * _meetingSteps;
+        meter.steps += _meetingSteps;
         return false;
       }
     }
+    var isMet = false;
     void note(double x, double y, int on, int of, double px, double py, double qx, double qy) {
       if (!_isOn(x, y, px, py, qx, qy)) return;
       final rx = qx - px, ry = qy - py;
       met.putIfAbsent(on, () => []).add(((x - px) * rx + (y - py) * ry) / (rx * rx + ry * ry));
       met.putIfAbsent(of, () => []);
-      meter.steps += _meetingSteps;
+      isMet = true;
     }
 
     if (!isLast) note(dx, dy, e, f, ax, ay, bx, by);
     if (!isNext) note(cx, cy, e, f, ax, ay, bx, by);
     if (!isLast) note(ax, ay, f, e, cx, cy, dx, dy);
     if (!isNext) note(bx, by, f, e, cx, cy, dx, dy);
+
+    // The part of the edge from p to q that the one from r to s runs along.
+    void along(int on, double px, double py, double qx, double qy, double rx, double ry, double sx, double sy) {
+      if (_sideOf(rx, ry, px, py, qx, qy) != 0 || _sideOf(sx, sy, px, py, qx, qy) != 0) return;
+      final ux = qx - px, uy = qy - py, length = ux * ux + uy * uy;
+      final r = ((rx - px) * ux + (ry - py) * uy) / length, s = ((sx - px) * ux + (sy - py) * uy) / length;
+      final start = math.max(0.0, math.min(r, s)), stop = math.min(1.0, math.max(r, s));
+      if ((stop - start) * math.sqrt(length) <= 2 * ringTolerance) return;
+      final way = s > r ? 1 : -1;
+      runs.putIfAbsent(on, () => [])
+        ..add((start, way))
+        ..add((stop, -way));
+      met.putIfAbsent(on, () => [])
+        ..add(start)
+        ..add(stop);
+      isMet = true;
+    }
+
+    along(e, ax, ay, bx, by, cx, cy, dx, dy);
+    along(f, cx, cy, dx, dy, ax, ay, bx, by);
+    if (isMet) meter.steps += _meetingSteps;
     return false;
   }
 

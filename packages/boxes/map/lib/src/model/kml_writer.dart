@@ -35,12 +35,13 @@ sealed class KmlWritten {
 }
 
 final class KmlDone extends KmlWritten {
-  const KmlDone(this.bytes, {this.areasWithoutHoles = 0});
+  const KmlDone(this.bytes, {this.areasUnlikeMap = 0});
   final Uint8List bytes;
 
-  /// Areas whose rings were too many to sort into outlines and holes: each ring
-  /// is written as an area of its own.
-  final int areasWithoutHoles;
+  /// Areas that may not look as on the map: a ring of theirs crosses itself, or
+  /// they were too complex to work out. Of the latter with several rings, each
+  /// ring is written as an area of its own.
+  final int areasUnlikeMap;
 }
 
 /// The file would be over the cap. Nothing of it is kept.
@@ -54,7 +55,7 @@ const int _decimals = 9;
 
 /// Writes the layers, the first first, and after them the [pins]. Stops as soon
 /// as the file is over [maxBytes] in UTF-8. Past [ringSteps] the holes of areas
-/// aren't worked out, and [KmlDone.areasWithoutHoles] counts them.
+/// aren't worked out, and [KmlDone.areasUnlikeMap] counts them.
 KmlWritten writeKml({
   required String title,
   required List<KmlLayer> layers,
@@ -171,7 +172,7 @@ final class _Writer {
   final int ringSteps;
   final Map<_Style, int> styles = {};
   final MapReadMeter meter = MapReadMeter();
-  int areasWithoutHoles = 0;
+  int areasUnlikeMap = 0;
 
   KmlWritten write(String title, List<KmlLayer> layers, List<KmlPin> pins) {
     // The shared styles come before the folders that use them.
@@ -213,7 +214,7 @@ final class _Writer {
       out.add('</Folder>\n');
     }
     out.add('</Document>\n</kml>\n');
-    return KmlDone(out.take(), areasWithoutHoles: areasWithoutHoles);
+    return KmlDone(out.take(), areasUnlikeMap: areasUnlikeMap);
   }
 
   void _style(_Style style, int id) {
@@ -346,8 +347,25 @@ final class _Writer {
 
   /// Each outline of an area with the holes in it: see [ringGroups]. [groups]
   /// has a place for every part of the layer.
+  ///
+  /// Counts in [areasUnlikeMap] an area the file may not show as the map does:
+  /// one with a ring that crosses itself, which the map fills by even and odd and
+  /// KML can't say so, or one too complex to tell.
   Map<int, List<int>> _rings(MapFeatures features, int f, List<int> parts, Int32List groups) {
     final first = features.featureParts[f], end = features.featureParts[f + 1];
+    if (parts.length == 1) {
+      // There is nothing to sort it with. Its own limit: a layer of many such
+      // areas costs what its vertices do.
+      final crosses = ringCrossesItself(
+        features.coordinates,
+        features.partStarts,
+        parts.single,
+        MapReadMeter(),
+        most: ringSteps,
+      );
+      if (crosses != false) areasUnlikeMap++;
+      return {parts.single: const []};
+    }
     final sorting = ringGroups(
       features.coordinates,
       features.partStarts,
@@ -357,10 +375,9 @@ final class _Writer {
       meter,
       most: ringSteps,
     );
-    if (sorting == null) {
-      areasWithoutHoles++;
-      return {for (final p in parts) p: const []};
-    }
+    if (sorting == null || sorting.isCrossing) areasUnlikeMap++;
+    // Each ring is written as an area of its own.
+    if (sorting == null) return {for (final p in parts) p: const []};
     final outlines = <int, List<int>>{
       for (final p in parts)
         if (groups[p] == p) p: [],

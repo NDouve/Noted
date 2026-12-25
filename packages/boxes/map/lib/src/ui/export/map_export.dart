@@ -93,7 +93,7 @@ Future<ExportedFile?> _kml(MapModule module, MapExportHold hold) async {
         'This map is too large for a KML file: over ${most ~/ (1024 * 1024)} MB. '
         'Hide some layers and export again. Nothing was exported.',
       );
-    case KmlDone(:final bytes, :final areasWithoutHoles):
+    case KmlDone(:final bytes, :final areasUnlikeMap):
       return ExportedFile(
         '',
         bytes,
@@ -101,9 +101,9 @@ Future<ExportedFile?> _kml(MapModule module, MapExportHold hold) async {
           if (data.shownPins.any((pin) => pin.href != null))
             'page links of pins left out',
           ...mapLeftOut(data, hold.unread),
-          if (areasWithoutHoles > 0)
-            '${mapCount(areasWithoutHoles, 'feature was', 'features were')} too complex to sort, '
-                'and ${areasWithoutHoles == 1 ? 'its' : 'their'} holes are filled',
+          if (areasUnlikeMap > 0)
+            '${mapCount(areasUnlikeMap, 'feature with a', 'features with')} crossing or very complex '
+                '${areasUnlikeMap == 1 ? 'outline' : 'outlines'} may look different',
         ]),
       );
   }

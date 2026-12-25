@@ -156,10 +156,10 @@ void main() {
     },
   );
 
-  testWidgets('features too complex to sort are named, as their holes are filled', (t) async {
+  testWidgets('features that may look different are counted in the notice', (t) async {
     for (final (count, words) in [
-      (1, '1 feature was too complex to sort, and its holes are filled.'),
-      (3, '3 features were too complex to sort, and their holes are filled.'),
+      (1, '1 feature with a crossing or very complex outline may look different.'),
+      (3, '3 features with crossing or very complex outlines may look different.'),
     ]) {
       final data = MapData.read({
         'pins': [
@@ -167,7 +167,7 @@ void main() {
         ],
       });
       final module = _module(
-        runner: (work) async => KmlDone((work() as KmlDone).bytes, areasWithoutHoles: count),
+        runner: (work) async => KmlDone((work() as KmlDone).bytes, areasUnlikeMap: count),
       );
       final file = (await _kml(t, module, data, MapFolder()))! as ExportedFile;
       expect(file.notice, words);
