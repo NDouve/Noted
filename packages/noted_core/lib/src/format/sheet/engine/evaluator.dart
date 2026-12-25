@@ -140,6 +140,12 @@ final class Evaluator {
     return value;
   }
 
+  /// Forgets the progress of a formula that won't go on.
+  void drop() {
+    _chains.clear();
+    _calls.clear();
+  }
+
   /// The single value of [node]; an error value is thrown.
   ///
   /// Work is counted after an operand has its value, so a pause inside it

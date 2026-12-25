@@ -185,6 +185,78 @@ CalculationResult? evaluateWindow(
   }
 }
 
+/// Works out single formulas and what they read, as they are asked for, within
+/// a [WorkBudget].
+///
+/// A formula that needs more than its share is given up, and so is one that
+/// reads it; the others go on, and what is worked out is kept for them.
+final class CellEvaluator {
+  CellEvaluator(SheetSource source, {required DateTime Function() clock, required this.budget})
+    : _graph = _Graph(source, WorkMeter(0), clock, null, const {});
+
+  final WorkBudget budget;
+  final _Graph _graph;
+
+  /// The result of the formula in [cell]; null when it was given up, and for a
+  /// cell without a formula.
+  CellValue? valueOf(CellAddress cell) {
+    final node = _graph.formulaAt(cell.sheet, cell.row, cell.column);
+    if (node == null) return null;
+    if (node.value case final value?) return value;
+    final meter = _graph._meter;
+    final before = meter.work, share = budget.share;
+    meter.limit = before + share;
+    try {
+      meter.charge();
+      // Nothing pauses without a slice, so this runs to the end.
+      _graph.settle(node).forEach((_) {});
+      return node.value;
+    } on WorkLimitExceeded {
+      // What took most of the share by itself is heavy for the next one too.
+      _graph.giveUp(node, (part) => meter.work - part.startWork > share ~/ 2);
+      budget.givenUp++;
+      return null;
+    } on _ReadsGivenUp {
+      _graph.giveUp(node, (_) => true);
+      return null;
+    } finally {
+      budget.used += meter.work - before;
+    }
+  }
+}
+
+/// Calculates only the formulas in [cells] and what they read, within what
+/// [budget] has left, and takes the work from it.
+///
+/// Unlike [evaluateWindow] it gives the results it has: [unfinished] names the
+/// formulas that were given up (see [CellEvaluator]). A cell without a formula
+/// is in neither.
+({CalculationResult results, List<CellAddress> unfinished}) evaluateCells(
+  SheetSource source,
+  Iterable<CellAddress> cells, {
+  required DateTime Function() clock,
+  required WorkBudget budget,
+}) {
+  final evaluator = CellEvaluator(source, clock: clock, budget: budget);
+  final values = <int, CellValue>{};
+  final unfinished = <CellAddress>[];
+  for (final cell in cells) {
+    if (source.cellAt(cell.sheet, cell.row, cell.column) is! FormulaContent) continue;
+    final value = evaluator.valueOf(cell);
+    if (value == null) {
+      unfinished.add(cell);
+    } else {
+      values[cell.key] = value;
+    }
+  }
+  return (results: CalculationResult._(values), unfinished: unfinished);
+}
+
+/// Thrown where a formula reads one that was given up.
+final class _ReadsGivenUp implements Exception {
+  const _ReadsGivenUp();
+}
+
 /// A formula, or a rectangle formulas read.
 sealed class _Node {
   /// The order of discovery, and the earliest node of its cycle; -1 before.
@@ -212,6 +284,9 @@ final class _FormulaNode extends _Node {
   final int key;
   final FormulaContent content;
   late final Formula formula;
+
+  /// The work done before it.
+  int startWork = 0;
   final List<_Node> dependencies = [];
   int next = 0;
   CellValue? value;
@@ -338,6 +413,9 @@ final class _Graph {
   int _discovered = 0;
   int evaluated = 0;
 
+  /// The formulas [giveUp] left without a value, by key.
+  final Set<int> _givenUp = {};
+
   Iterable<_FormulaNode> get formulas => _nodes.values;
 
   /// The values so far. Each goes in as its formula is finished, so the last
@@ -436,7 +514,32 @@ final class _Graph {
     }
   }
 
+  /// Leaves the formula being settled, [root], without a value, and with it
+  /// those on the way to where it stopped that [heavy] names. What has no value
+  /// yet is taken back, so a later formula can start it again.
+  void giveUp(_FormulaNode root, bool Function(_FormulaNode node) heavy) {
+    _givenUp.add(root.key);
+    for (final node in _path) {
+      if (node is _FormulaNode && heavy(node)) _givenUp.add(node.key);
+    }
+    for (final node in _waiting) {
+      switch (node) {
+        case _FormulaNode():
+          _nodes.remove(node.key);
+        case _RangeNode():
+          _ranges.remove(node.range);
+      }
+    }
+    _path.clear();
+    _waiting.clear();
+    _evaluator.drop();
+  }
+
   void _discover(_Node node) {
+    if (node is _FormulaNode) {
+      if (_givenUp.contains(node.key)) throw const _ReadsGivenUp();
+      node.startWork = _meter.work;
+    }
     node
       ..order = _discovered
       ..low = _discovered

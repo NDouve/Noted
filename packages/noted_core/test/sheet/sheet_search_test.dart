@@ -1,0 +1,112 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core_read.dart' show SearchQuery, foldString;
+import 'package:noted_core/sheet.dart';
+
+import 'sheet_support.dart';
+
+/// The places of the cells, else the rows, that hold every word, as the server
+/// looks for them.
+List<String> find(SheetSearchTexts texts, String words) {
+  final query = SearchQuery.parse(words);
+  final places = <String>[];
+  for (final row in texts.rows) {
+    final cells = row.cells.where((cell) => query.matchesFolded(foldString(cell.text)));
+    if (cells.isNotEmpty) {
+      places.addAll(cells.map((cell) => cell.place));
+    } else if (query.matchesFolded(foldString(row.text))) {
+      places.add(row.place);
+    }
+  }
+  return places;
+}
+
+void main() {
+  SheetSearchTexts texts(Object? json, {WorkBudget? budget, String Function(String)? filter}) =>
+      sheetSearchPlaces(json, budget: budget, clock: testClock, filter: filter)!;
+
+  final json = boxOf([
+    sheetOf('Budget', [
+      ['Item', 'Cost'],
+      200,
+      [
+        null,
+        'Rent',
+        {'gap': 60},
+        'Übertrag Miete',
+        null,
+        formula('=B202&" due"'),
+      ],
+      [
+        'one',
+        {'later': 1},
+        'three',
+        {'s': 9},
+      ],
+    ]),
+    sheetOf('Empty one', []),
+    sheetOf('My\nsheet', [
+      [formula('=SUM(Budget!A1:A9)+1')],
+    ]),
+  ]);
+
+  test('places: a cell, a row, a formula, a result and a sheet name', () {
+    final all = texts(json);
+    expect(find(all, 'miete ubertrag'), ['Budget!BK202'], reason: 'below row 60 and past column 20');
+    expect(find(all, 'rent miete'), ['Budget!B202:BM202']);
+    expect(find(all, 'one three'), ['Budget!A203:C203']);
+    expect(find(all, 'rent due'), ['Budget!BM202']);
+    expect(find(all, 'sum'), ["'My sheet'!A1"]);
+    expect(find(all, '"sum budget"'), isEmpty);
+    expect(find(all, 'budget'), ['Budget!A1:BM203', "'My sheet'!A1"]);
+    expect(find(all, 'empty'), ["'Empty one'!A1"]);
+    expect(find(all, 'item rent'), isEmpty, reason: 'two rows');
+    expect(all.unfinished, 0);
+  });
+
+  test('every place is a range that shows its cells', () {
+    for (final row in texts(json).rows) {
+      for (final (place, text) in [(row.place, row.cells.first.value), for (final c in row.cells) (c.place, c.value)]) {
+        expect(textOf(json, range: place), contains(text), reason: place);
+      }
+    }
+  });
+
+  test('the filter is applied to values, results and formulas', () {
+    final linked = mainOf([
+      ['a noted:page/p1', formula('="noted:page/"&"p2"')],
+    ]);
+    String filter(String text) => text.replaceAll(RegExp(r'noted:\S+'), '');
+    final cells = texts(linked, filter: filter).rows.last.cells;
+    expect([for (final cell in cells) cell.text], ['a ', '\n="']);
+  });
+
+  test('results left out are counted, and their formulas still found', () {
+    final heavy = mainOf([
+      for (var row = 0; row < 1000; row++)
+        [
+          row,
+          if (row == 0) formula('=${List.filled(30, 'COUNTIF(A1:A1000,1)').join('+')}'),
+          if (row == 1) formula('=A2&"x"'),
+        ],
+    ]);
+    final all = texts(heavy, budget: WorkBudget(40000));
+    expect(find(all, 'countif'), ['Main!B1']);
+    expect(all.unfinished, 1);
+    expect(find(all, '1x'), ['Main!B2'], reason: 'the rest go on');
+    expect(all.unfinished, 1, reason: 'counted once');
+    expect(all.rows.elementAt(1).cells.last.value, '');
+  });
+
+  test('a search that stops early reads no further', () {
+    final long = mainOf([
+      for (var row = 0; row < 500; row++) [formula('=$row+1')],
+    ]);
+    final budget = WorkBudget(sheetTextWork);
+    texts(long, budget: budget).rows.take(4).toList();
+    expect(budget.used, lessThan(200));
+  });
+}
