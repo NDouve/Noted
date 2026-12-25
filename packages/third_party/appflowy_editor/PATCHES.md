@@ -344,3 +344,12 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Test: "released after lock all: slash menu open" in
   `packages/boxes/encrypted/test/editor_released_test.dart`, now that an unlocked
   box has its caret.
+
+## 26. Ctrl+Shift+Left selects the word, not the space before the caret
+
+- File: `lib/src/editor/editor_component/service/shortcuts/command/arrow_left_command.dart`.
+- What: it passes the spaces before the caret and goes to the start of the word,
+  as Ctrl+Left and Ctrl+Backspace do.
+- Why: the text's word boundaries make a space a word of its own, so every second
+  press took only the space.
+- Test: `packages/boxes/note/test/note_word_keys_test.dart`.
