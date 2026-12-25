@@ -103,6 +103,15 @@ void main() {
     expect(attachmentsAtRisk(older: [page([box('a', embedded)])], remaining: [back], codecs: codecs()).isEmpty, isFalse);
   });
 
+  test('a sealed box counts, and is never written', () {
+    BoxRecord sealed(BoxRecord b) => b.withSeal(BoxSeal(rev: b.rev, at: 1, by: 'steward'));
+    final now = page([sealed(box('a', folder, rev: 'r2'))]);
+    final r = attachmentsAtRisk(older: [page([box('a', embedded)])], remaining: [now], codecs: codecs());
+    expect(r.names, {name: identity});
+    expect(identical(repairAttachments(now, r, {name}, codecs()), now), isTrue);
+    expect(risk([box('a', embedded)], [box('a', folder, rev: 'r2'), sealed(box('b', embedded))]).isEmpty, isTrue);
+  });
+
   group('a box that can\'t be decoded', () {
     final off = codecs(file: false);
     final was = box('a', embedded), now = box('a', folder, rev: 'r2');
