@@ -37,6 +37,7 @@ import 'working_copies.dart';
 part 'notebook_inbox.dart';
 part 'notebook_steward.dart';
 part 'notebook_tracker.dart';
+part 'notebook_unfinished.dart';
 
 /// Where page files live in Prototype 1: one local folder (0007).
 ///
@@ -18326,7 +18327,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // result has been read back and checked. An entry that can't be applied
   // stays. A busy page, and a page being edited, are skipped (R-1 v5): its
   // own session holds its edits.
-  Future<void> _recoverPending({String? onlyLoc}) => _inFlight('recoverPending', () => _recoverPendingInner(onlyLoc: onlyLoc));
+  Future<void> _recoverPending({String? onlyLoc}) => _inFlight('recoverPending', () async {
+    await _recoverPendingInner(onlyLoc: onlyLoc);
+    await _refreshUnfinished();
+  });
+
+  // Page temps found by the scans, and those listed (notebook_unfinished.dart).
+  final Set<String> _pageTemps = {};
+  List<_Unfinished> _unfinishedSaves = const [];
+  int _unfinishedSavesRun = 0;
+  bool _keepingUnfinished = false;
 
   Future<void> _recoverPendingInner({String? onlyLoc}) async {
     final rec = _recovery;
@@ -18461,6 +18471,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final key = _entryKey(e);
     final path = _entryPath(e);
     try {
+      if (!await _tempGoneFor(rec, e)) return false;
       if (await _recoverEntry(rec, e, loc)) {
         _replayProblems.remove(key);
         _replayHardFailure.remove(e.pageId);
@@ -20828,10 +20839,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // The coordination check is taken in the step that decides to sweep (t2c):
       // the arguments below are evaluated with no await between. The scan asks
       // the check again after each await and before each OS call of the sweep.
+      bool maySweep() => sweep && _sweepOff == 0 && mayWrite && _mayTouch(st.directory.path) && (opening || !_heldAt(s?.path ?? ''));
+      if (_mayTouch(st.directory.path)) await _findUnfinished(st, sweep: maySweep());
       final entries = await st.scan(
         createFolder: createFolder && !_pullOnly(st.directory.path),
         stamps: true,
-        sweep: sweep && _sweepOff == 0 && mayWrite && _mayTouch(st.directory.path) && (opening || !_heldAt(s?.path ?? '')),
+        sweep: maySweep(),
         registered: registered,
         expect: captureCoordinationCheck([st.directory.path]),
         stillAllowed: () => !_disposed,

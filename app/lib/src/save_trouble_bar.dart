@@ -282,6 +282,11 @@ Future<bool> showTroubleQuestion(
       'The AI write held back for "$title" will be deleted. This can\'t be undone.',
       'Delete the AI write',
     ),
+    UserQuestion.deleteUnfinishedSave => (
+      'Delete this unfinished save?',
+      'It may hold changes to "$title" that are nowhere else. The page stays as it is. Deleting it can\'t be undone.',
+      'Delete the unfinished save',
+    ),
   };
   final answer = await showDialog<bool>(
     context: context,

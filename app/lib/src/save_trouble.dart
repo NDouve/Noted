@@ -401,6 +401,10 @@ enum UserQuestion {
   /// Deleting an AI write held back, from its row under "Can't open". True:
   /// delete.
   discardHeldAiWrite,
+
+  /// Deleting a page save that was never finished, from its row under "Can't
+  /// open". True: delete.
+  deleteUnfinishedSave,
 }
 
 /// A page whose edits were put in recovery on leaving it: the window shows a
