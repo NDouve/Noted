@@ -27,7 +27,7 @@ import 'test_watchdog.dart';
 /// binders file is inside [dir].
 List<Notebook> notebooksIn(Directory dir) {
   // A disposed notebook with nothing running needs no more watching.
-  Notebook.liveForTest.removeWhere((n) => n.disposedForTest && n.inFlightForTest == null);
+  Notebook.liveForTest.removeWhere((n) => n.disposedForTest && _workOf(n) == null);
   final top = _norm(dir.absolute.path);
   bool inside(String path) => _within(top, File(path).absolute.path);
 
@@ -59,12 +59,25 @@ List<CloudSync> syncsIn(Directory dir) {
   ];
 }
 
+/// What [n] has in flight (null: nothing). A save outlives the notebook's
+/// disposal: one that a leave gave up waiting for still writes in the folder,
+/// and `inFlightForTest` leaves it out once the notebook is disposed.
+String? _workOf(Notebook n) {
+  final parts = <String>[
+    ?n.inFlightForTest,
+    if (n.disposedForTest)
+      for (final part in n.unsavedDescription?.split('; ') ?? const <String>[])
+        if (part.endsWith('started and not finished')) part,
+  ];
+  return parts.isEmpty ? null : parts.join('; ');
+}
+
 /// What [notebooks] (and the [syncs] beside them) have in flight (null:
 /// nothing).
 String? inFlightOf(Iterable<Notebook> notebooks, [Iterable<CloudSync> syncs = const []]) {
   final parts = <String>[
     for (final n in notebooks)
-      ?n.inFlightForTest,
+      ?_workOf(n),
     for (final c in syncs)
       ?c.inFlightForTest,
   ];
