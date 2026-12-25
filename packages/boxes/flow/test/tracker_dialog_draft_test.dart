@@ -123,7 +123,33 @@ void main() {
     await t.pump();
     expect(copied, 'Typed goal');
     expect(t.widget<SelectableText>(k('flow-item-typed')).data, 'Typed goal');
+    await t.tap(k('flow-item-close'));
+    await t.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing, reason: 'it was copied');
   });
+
+  for (final how in ['Close', 'Escape', 'a tap outside', 'a page change']) {
+    testWidgets('the item is deleted elsewhere: closed by $how, the text not copied is in a notice', (t) async {
+      final p = await typeGoal(t);
+      await outside(t, p, [FlowWireOp.removeItem('b1')]);
+      p.c.commitOpenEditors();
+      await t.pumpAndSettle();
+      expect(k('flow-item-gone'), findsOneWidget);
+      switch (how) {
+        case 'Close':
+          await t.tap(k('flow-item-close'));
+        case 'Escape':
+          await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        case 'a tap outside':
+          await t.tapAt(const Offset(5, 5));
+        case _:
+          Navigator.of(t.element(k('flow-item-gone'))).popUntil((r) => r.isFirst);
+      }
+      await t.pumpAndSettle();
+      expect(k('flow-item-dialog'), findsNothing);
+      await expectNotice(t, "The item is gone, so what you typed isn't saved. Copy it if you need it:", 'Typed goal');
+    });
+  }
 
   testWidgets('Close drops the text: nothing is registered or stored after it', (t) async {
     final p = await typeGoal(t);

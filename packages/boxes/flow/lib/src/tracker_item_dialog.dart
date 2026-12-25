@@ -295,13 +295,14 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
   // Closed other than by Save: each field [_commitDraft] stored gets the value it
   // had when the dialog opened, if the item still holds what was stored.
   void _takeBack() {
-    if (_isSaved || _saved.isEmpty) return;
+    if (_isSaved) return;
     final i = _item;
     if (i == null) {
-      // Already said, with the text, by the dialog itself.
-      if (!_isGoneShown) showTypedTextNotice(ScaffoldMessenger.maybeOf(context), message: _goneText, text: _typed);
+      // The dialog has the only copy, however it is closed.
+      if (!_isCopied && _typed.isNotEmpty) showTypedTextNotice(ScaffoldMessenger.maybeOf(context), message: _goneText, text: _typed);
       return;
     }
+    if (_saved.isEmpty) return;
     final back = <_Field>[];
     final elsewhere = <_Field>[];
     for (final f in _fields(_first)) {
@@ -332,7 +333,6 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
     );
   }
 
-  bool _isGoneShown = false;
   bool _isCopied = false;
 
   String get _goneText => _typed.isEmpty ? 'The item is gone.' : "The item is gone, so what you typed isn't saved. Copy it if you need it:";
@@ -379,7 +379,6 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
     final d = widget.data();
     final i = _item;
     if (i == null) {
-      _isGoneShown = true;
       return AlertDialog(
         key: const ValueKey('flow-item-dialog'),
         content: Column(
