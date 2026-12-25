@@ -627,6 +627,12 @@ void main() {
     expect(drive().leftFiles, isEmpty);
   });
 
+  test('setup says that copies in folders that aren\'t chosen don\'t count', () async {
+    await done('storage', {'kind': 'onedrive'});
+    await signInToMicrosoft();
+    expect((await owner.page()).body, contains('A copy of a page in a folder you don\'t choose isn\'t seen, so a restriction set only there doesn\'t hold here.'));
+  });
+
   test('looking for a folder: only one with a binder can be chosen', () async {
     await done('storage', {'kind': 'onedrive'});
     await signInToMicrosoft();

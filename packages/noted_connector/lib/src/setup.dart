@@ -401,7 +401,7 @@ final class _Page {
     return '${signIn.problem == null ? '' : notice(signIn.problem!)}$account$out'
         '<p class="muted">The server keeps a copy of the folders you choose. Anyone who can open its data folder can read them, and can read your OneDrive as the server does. Keep it private, and its backups too.</p>'
         '${left.isEmpty ? '' : '<p class="notice">These files of old copies in the data folder could not be deleted, or aren&#39;t the server&#39;s: ${left.map(escaped).join(', ')}</p>'}'
-        '${choice == null || !choice.isSignedIn ? '' : '<h3>Chosen folders</h3>${folders.isEmpty ? '<p>None yet.</p>' : '<ul>$folders</ul>'}${signIn.isSignedIn ? _picker(chosen) : ''}'}';
+        '${choice == null || !choice.isSignedIn ? '' : '<h3>Chosen folders</h3><p class="muted">A copy of a page in a folder you don\'t choose isn\'t seen, so a restriction set only there doesn\'t hold here.</p>${folders.isEmpty ? '<p>None yet.</p>' : '<ul>$folders</ul>'}${signIn.isSignedIn ? _picker(chosen) : ''}'}';
   }
 
   // Looking for a binder's folder: links go into folders, a button chooses one.
