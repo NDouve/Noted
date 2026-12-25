@@ -3,8 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:io' show FileSystemEntity, FileSystemException;
 
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/services.dart';
@@ -16,6 +18,7 @@ import 'package:noted_sync/noted_sync.dart' show GuardQuestion;
 import 'ai_access_note.dart';
 import 'app_commands.dart';
 import 'app_settings.dart';
+import 'attachment_platform.dart' show offeredFile;
 import 'binder_cover.dart';
 import 'context_panel.dart';
 import 'device_storage.dart';
@@ -275,15 +278,46 @@ class _HomeState extends State<Home> {
   // No drag and drop on a phone or tablet (0129).
   Widget _droppable(Widget canvas) => isMobilePlatform ? canvas : DropTarget(onDragDone: _dropped, child: canvas);
 
-  // Files dropped on the canvas become boxes where they were dropped. The
-  // target (page, store, point) is taken first; a document asks how to import.
+  // Files dropped on the canvas go to the box in Focus view if it takes files,
+  // and otherwise become boxes where they were dropped. The target (page, store,
+  // point) is taken first; a document asks how to import.
   Future<void> _dropped(DropDoneDetails d) async {
     final canvas = _canvasKey?.currentState;
     // Only the viewport takes drops, not the toolbar, the header, the strip or Details.
     if (canvas == null || !canvas.viewportContains(d.globalPosition)) return;
+    final take = canvas.controller.fileTaker;
+    if (take != null) return _giveDropped(canvas, take, d.files);
     final target = canvas.captureImportTarget(canvas.pageAtGlobal(d.globalPosition));
     if (target == null) return;
     await runImport(context, canvas, target, [for (final f in d.files) ImportSource.fromFile(f)]);
+  }
+
+  // Hands dropped files to the box in Focus view, unread. All or none: files
+  // can belong together (a shapefile's parts), so one that can't be used (a
+  // folder, or no size to be had) keeps the rest out too, and is named.
+  Future<void> _giveDropped(PageCanvasState canvas, FileTaker take, List<XFile> dropped) async {
+    if (dropped.isEmpty) return;
+    final c = canvas.controller;
+    final files = <OfferedFile>[];
+    for (final f in dropped) {
+      try {
+        files.add(await offeredFile(f));
+      } on FileSystemException catch (e) {
+        debugPrint('Reading the size of a dropped file failed: ${e.osError ?? e.message}');
+        final name = f.name.split(RegExp(r'[\\/]')).last;
+        final folder = FileSystemEntity.isDirectorySync(f.path);
+        _showNotice('${folder ? '"$name" is a folder' : '"$name" could not be read'}. Nothing was added.');
+        return;
+      }
+    }
+    // The box may have left Focus view, or the page changed, meanwhile.
+    if (!canvas.mounted || c.fileTaker != take) return _showNotice(importStoppedNotice);
+    try {
+      await take(files);
+    } on Object catch (e) {
+      debugPrint('A box failed to take dropped files: ${e.runtimeType}');
+      _showNotice('The files could not be added.');
+    }
   }
 
   // Import…: the target is taken first, then the open dialog.

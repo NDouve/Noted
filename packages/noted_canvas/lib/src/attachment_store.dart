@@ -20,6 +20,26 @@ final class IncomingFile {
   String get extension => normalizedExtension(name);
 }
 
+/// A file the user picked or dropped that hasn't been read (Box API 0.31), so
+/// its size can be checked before it takes memory.
+@immutable
+final class OfferedFile {
+  const OfferedFile(this.name, {required this.length, required this.read});
+
+  /// The file name the user sees, with its extension.
+  final String name;
+
+  /// Its size in bytes when it was offered; what [read] gives may differ if
+  /// the file changed since.
+  final int length;
+
+  /// Reads the file. Throws a `FileSystemException` when it can't be read.
+  final Future<Uint8List> Function() read;
+}
+
+/// Takes files the user dropped (Box API 0.31).
+typedef FileTaker = Future<void> Function(List<OfferedFile> files);
+
 /// What [AttachmentStore.put] did with a file.
 @immutable
 final class StoredAttachment {
@@ -170,6 +190,17 @@ abstract interface class PageFolderAttachmentStore implements VerifyingAttachmen
   /// [VerifyingAttachmentStore.verify] on the page's own assets folder only:
   /// a copy in a recovery folder is never looked at.
   Future<VerifiedAttachment> verifyInPageFolder(String fileName, {required int size});
+}
+
+/// An [AttachmentStore] that knows a folder file's size without reading it (Box
+/// API 0.31). Optional: a module that must check a size before it reads treats
+/// the files of a store without it as unavailable.
+abstract interface class SizedAttachmentStore implements AttachmentStore {
+  /// The size in bytes of the folder file [AttachmentStore.read] would return
+  /// (the page's folder, then the recovery folder), or null if it isn't there
+  /// or [fileName] is no attachment name. The content is never read, so a file
+  /// that turns out to be locked has a size all the same.
+  Future<int?> length(String fileName);
 }
 
 /// Whether a folder file that is not here yet has been asked for (Box API 0.17).

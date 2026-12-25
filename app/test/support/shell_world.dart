@@ -35,6 +35,8 @@ class ShellWorld {
   /// Opens the window at [size]. With [checked] the notebook is loaded through
   /// `loadChecked`, which sets `firstLoadSucceeded` (File items need it). With a
   /// [picker], templates and cached images are in the temp folder too.
+  /// [modules] builds the box modules from the settings, for one that keeps
+  /// something in them.
   static Future<ShellWorld> open(
     WidgetTester t, {
     Size size = const Size(1280, 800),
@@ -44,6 +46,7 @@ class ShellWorld {
     WindowChannel? window,
     MicrosoftAccount? microsoft,
     FilePicker? picker,
+    ModuleRegistry Function(AppSettings settings)? modules,
   }) async {
     t.view.physicalSize = size * dpr;
     t.view.devicePixelRatio = dpr;
@@ -52,11 +55,20 @@ class ShellWorld {
     late Notebook nb;
     late String first;
     late String second;
+    late AppSettings settings;
     await t.runAsync(() async {
       dir = await Directory.systemTemp.createTemp('noted_shell');
+      AppSettings read() => AppSettings(
+        File('${dir.path}/settings.json'),
+        profileMarker: File('${dir.path}/binders.json'),
+      )
+        // Someone with pages: no first-start offer over the canvas.
+        ..answerGettingStartedOffer()
+        ..toolbar = toolbar;
+      if (modules != null) settings = read();
       nb = Notebook(
         PageStore(Directory('${dir.path}/pages')..createSync()),
-        buildModules(),
+        modules == null ? buildModules() : modules(settings),
         saveDelay: Duration.zero,
         bindersFile: picker == null ? null : File('${dir.path}/app/binders.json'),
         attachmentPicker: picker,
@@ -71,14 +83,9 @@ class ShellWorld {
       await nb.rename(first, 'Alpha');
       await nb.rename(second, 'Beta');
       await nb.open(first);
+      // Read after the notebook, as before, unless a module needed it.
+      if (modules == null) settings = read();
     });
-    final settings = AppSettings(
-      File('${dir.path}/settings.json'),
-      profileMarker: File('${dir.path}/binders.json'),
-    )
-      // Someone with pages: no first-start offer over the canvas.
-      ..answerGettingStartedOffer()
-      ..toolbar = toolbar;
     final world = ShellWorld._(dir, nb, settings, first, second);
     await t.pumpWidget(NotedApp(notebook: nb, settings: settings, window: window, microsoft: microsoft));
     await world.settle(t);
