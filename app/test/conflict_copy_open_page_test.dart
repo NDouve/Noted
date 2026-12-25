@@ -90,9 +90,20 @@ void main() {
       await nb.filesChanged(copyFirst ? [copy.path, page.path] : [page.path, copy.path]);
     }
     await nb.flush();
-    for (final (name, text) in [('screen', writePage(nb.current!.page)), ('file', page.readAsStringSync())]) {
-      expect(text, contains('one THERE'), reason: name);
-      expect(text, contains('two HERE more'), reason: '$name: text typed here left the page');
+    for (final (name, now) in [('screen', nb.current!.page), ('file', readPage(page.readAsStringSync()))]) {
+      BoxRecord box(String id) => now.node(id)! as BoxRecord;
+      expect(box(a.id).snapshotText, 'one THERE', reason: name);
+      expect(box(a.id).conflicts, isEmpty, reason: '$name: only one computer changed it');
+      // Box two as the other computer's file has it, with what was typed here
+      // recorded. A conflict is what 0053 gives: a copy has no common base, and a
+      // box names only the version just before it, so two saves here break the
+      // link to the file's version and neither is known to be newer.
+      expect(box(b.id).snapshotText, 'two', reason: name);
+      expect(
+        [for (final c in box(b.id).conflicts) (readNode(c.node!, fallbackId: '') as BoxRecord).snapshotText],
+        ['two HERE more'],
+        reason: '$name: text typed here left the page',
+      );
     }
     expect(copy.existsSync(), isFalse, reason: 'merged');
   }
