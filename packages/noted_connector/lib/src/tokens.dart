@@ -7,7 +7,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show Hmac, sha256;
 // ignore: implementation_imports
-import 'package:noted_core/src/model/ids.dart' show randomBytesBase64Url;
+import 'package:noted_core/src/model/ids.dart' show newId, randomBytesBase64Url;
 
 // The random values this server gives out, and what it keeps of them: a hash,
 // never the value.
@@ -44,3 +44,6 @@ bool sameText(String a, String b) {
 }
 
 String _b64(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
+
+/// A new connection's id. It is no secret: the access log holds it.
+String newConnectionId() => newId();
