@@ -758,12 +758,20 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
   void _copy(List<String> records, List<String> fields) =>
       unawaited(Clipboard.setData(ClipboardData(text: copyValues(_editor.data, records, fields))));
 
+  // A copied text that no box holds is refused before it is parsed.
+  bool _isTooLong(String text) {
+    final limits = widget.module.limits;
+    if (text.length <= limits.encodedBytes) return false;
+    if (mounted) _editor.say(collectionRefusalMessage(CollectionRefusalReason.tooLarge, limits));
+    return true;
+  }
+
   Future<void> _paste() async {
     final s = _editor.selection, view = _editor.view!.id;
     final record = s.top < _editor.records.length ? _editor.records[s.top] : null;
     final field = _editor.fields[s.left].$1.id;
     final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-    if (text == null || text.isEmpty) return;
+    if (text == null || text.isEmpty || _isTooLong(text)) return;
     if (text.contains('noted:')) await _editor.loadTitles();
     if (!mounted || !_canEdit || _editor.draft != null || _editor.view?.id != view) return;
     final rows = parseTabbedText(text);
@@ -1014,7 +1022,7 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
 
   Future<void> _startFromClipboard() async {
     final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
-    if (!mounted || !_canEdit) return;
+    if (!mounted || !_canEdit || _isTooLong(text)) return;
     if (text.trim().isEmpty) return _editor.say('Copy rows first, from a spreadsheet or a table.');
     final builder = CollectionBuilder(limits: widget.module.limits, clock: widget.module.clock);
     parseTabbedText(text).every(builder.addRow);

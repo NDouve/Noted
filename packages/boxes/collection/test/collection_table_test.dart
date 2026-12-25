@@ -681,6 +681,25 @@ void main() {
       expect(w.cell('r1', 'number'), '');
     });
 
+    testWidgets('refuses a text no box holds before it parses it, in a new box too', (t) async {
+      for (final data in [small, codec.create()]) {
+        final w = CollectionWorld(t, data, limits: const CollectionLimits(encodedBytes: 1024 * 1024));
+        await w.pump();
+        // Blanks only: parsed, they are no data and pass every cap.
+        w.clipboard = 'Name${'\t' * 1024 * 1024}';
+        if (data.fields.isEmpty) {
+          await t.tap(find.byKey(const ValueKey('collection-start-paste')), kind: PointerDeviceKind.mouse);
+        } else {
+          await w.click('r1', 'text');
+          await w.key(LogicalKeyboardKey.keyV, ctrl: true);
+        }
+        await w.settle();
+        expect(w.notice, 'A Collection box holds 1 MB of data.');
+        expect((w.saved, w.c.canUndo), (data, false));
+        await t.pumpWidget(const SizedBox());
+      }
+    });
+
     testWidgets('gives a pasted page address its title', (t) async {
       final w = await open(t, one(CollectionFieldType.page));
       notedLinkHost = FakeLinkHost();
