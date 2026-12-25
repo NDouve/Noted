@@ -59,19 +59,37 @@ final class SheetDeleted extends ReferenceEdit {
   const SheetDeleted(super.sheet);
 }
 
+/// The cells of [from] are now at [row] and [column] of the sheet [to], as a cut
+/// and a paste move them.
+///
+/// A reference follows when all its cells moved. One with only a part of them
+/// stays, as in Excel.
+final class CellsMoved extends ReferenceEdit {
+  const CellsMoved(super.sheet, this.from, this.to, this.row, this.column);
+
+  /// The cells on [sheet]; the sheet's position in it isn't read.
+  final CellRange from;
+
+  /// The display name of the sheet they are on now.
+  final String to;
+  final int row;
+  final int column;
+}
+
 /// [source] with its references following [edit]. [home] is the name of the
-/// sheet that holds the formula.
+/// sheet that holds the formula, and [newHome] of the one it moves to with the
+/// edit.
 ///
 /// Only the references change; every other character stays. A reference whose
 /// cells are all gone becomes `#REF!`, a range that loses a part shrinks, and
 /// a broken formula stays as it is.
-String rewriteFormula(String source, ReferenceEdit edit, {required String home}) =>
-    _splice(source, _changes(source, edit, home));
+String rewriteFormula(String source, ReferenceEdit edit, {required String home, String? newHome}) =>
+    _splice(source, _changes(source, edit, home, newHome ?? home));
 
 /// Whether [rewriteFormula] changes [source]. A formula it leaves alone can
 /// still get another value, such as a sum over a column that lost a row.
 bool editTouchesFormula(String source, ReferenceEdit edit, {required String home}) =>
-    _changes(source, edit, home).isNotEmpty;
+    _changes(source, edit, home, home).isNotEmpty;
 
 /// [source] as a copy [rows] down and [columns] to the right has it: parts
 /// without `$` move, and a reference that leaves the sheet becomes `#REF!`.
@@ -127,7 +145,7 @@ String _splice(String source, List<_Change> changes) {
   return result.toString();
 }
 
-List<_Change> _changes(String source, ReferenceEdit edit, String home) {
+List<_Change> _changes(String source, ReferenceEdit edit, String home, String newHome) {
   final changes = <_Change>[];
   for (final reference in Formula.parse(source).references) {
     if (!_sameName(reference.sheet ?? home, edit.sheet)) continue;
@@ -148,9 +166,38 @@ List<_Change> _changes(String source, ReferenceEdit edit, String home) {
         _shift(changes, source, reference, rows: false, (low, high) => _inserted(low, high, at, count, maxColumns));
       case ColumnsDeleted(:final at, :final count):
         _shift(changes, source, reference, rows: false, (low, high) => _deleted(low, high, at, count));
+      case CellsMoved():
+        _move(changes, source, reference, edit, newHome);
     }
   }
   return changes;
+}
+
+/// Moves a reference to [edit]'s sheet with its cells, and names its sheet where
+/// the formula, which is on [home] now, needs it.
+void _move(List<_Change> changes, String source, FormulaReference reference, CellsMoved edit, String home) {
+  final from = edit.from, cells = reference.range(from.sheet);
+  final moves =
+      cells.top >= from.top && cells.bottom <= from.bottom && cells.left >= from.left && cells.right <= from.right;
+  final sheet = moves ? edit.to : edit.sheet;
+  if (reference.sheet == null) {
+    if (!_sameName(sheet, home)) {
+      changes.add((start: reference.start, end: reference.start, text: '${quoteSheetName(sheet)}!'));
+    }
+  } else if (!_sameName(sheet, edit.sheet)) {
+    changes.add((start: reference.sheetStart, end: reference.sheetEnd, text: quoteSheetName(sheet)));
+  }
+  if (!moves) return;
+  for (final point in [reference.first, ?reference.last]) {
+    final row = point.row;
+    _movePoint(
+      changes,
+      source,
+      point,
+      point.column + edit.column - from.left,
+      row == null ? null : row + edit.row - from.top,
+    );
+  }
 }
 
 typedef _Span = ({int low, int high});

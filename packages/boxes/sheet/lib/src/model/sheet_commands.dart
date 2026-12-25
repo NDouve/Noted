@@ -365,11 +365,13 @@ final class SheetCommands {
     return _put(range.sheet, cells);
   }
 
-  /// Puts copied cells at [at]: values, styles, and formulas offset.
+  /// Puts copied cells at [at]: values, styles, and formulas offset. Cut cells
+  /// are moved instead ([SheetClip.movesIn]).
   SheetOutcome pasteClip(SheetClip clip, CellAddress at) {
     if (at.row + clip.rows > maxRows || at.column + clip.columns > maxColumns) {
       return _refused(SheetRefusalReason.outsideSheet);
     }
+    if (clip.movesIn(data)) return _moveClip(clip, at);
     final target = CellRange(at.sheet, at.row, at.column, at.row + clip.rows - 1, at.column + clip.columns - 1);
     final cells = <int, SheetCell?>{};
     _visit(target, (row, column, cell) {
@@ -384,6 +386,60 @@ final class SheetCommands {
       if (copy != old) cells[placeOf(row, column)] = copy;
     }
     return _put(at.sheet, cells);
+  }
+
+  /// Puts cut cells at [at]. Their formulas stay as they are, and every formula
+  /// follows the references to them. Those to the cells they replace stay.
+  SheetOutcome _moveClip(SheetClip clip, CellAddress at) {
+    // Whole columns and rows move whole, unless they go to another start.
+    final cut = clip.range;
+    final from = CellRange(
+      data.indexOf(clip.sheet),
+      cut.top,
+      cut.left,
+      at.row == cut.top ? cut.bottom : cut.top + clip.rows - 1,
+      at.column == cut.left ? cut.right : cut.left + clip.columns - 1,
+    );
+    final target = CellRange(at.sheet, at.row, at.column, at.row + from.rows - 1, at.column + from.columns - 1);
+    final home = data.sheets[from.sheet].name, to = data.sheets[at.sheet].name;
+    final edit = CellsMoved(home, from, to, at.row, at.column);
+    var tooLong = false;
+    SheetCell follow(SheetCell cell, String home, [String? newHome]) {
+      if (cell.content case FormulaContent(:final source)) {
+        final rewritten = rewriteFormula(source, edit, home: home, newHome: newHome);
+        if (rewritten == source) return cell;
+        tooLong |= rewritten.length > FormulaLimits.formulaLength && rewritten.length > source.length;
+        return cell.withRewritten(rewritten);
+      }
+      return cell;
+    }
+
+    final steps = <SheetStep>[];
+    for (final (i, sheet) in data.sheets.indexed) {
+      final cells = <int, SheetCell?>{};
+      sheet.visitStored((row, column, cell) {
+        final replaced =
+            i == target.sheet &&
+            row >= target.top &&
+            row <= target.bottom &&
+            column >= target.left &&
+            column <= target.right;
+        final followed = replaced ? null : follow(cell, sheet.name);
+        if (!identical(followed, cell)) cells[placeOf(row, column)] = followed;
+      });
+      if (i == target.sheet) {
+        clip.cells.forEach((place, cell) {
+          final row = at.row + rowOf(place), column = at.column + columnOf(place);
+          final moved = follow(cell, home, to);
+          moved == sheet.cellAt(row, column)
+              ? cells.remove(placeOf(row, column))
+              : cells[placeOf(row, column)] = moved;
+        });
+      }
+      if (cells.isNotEmpty) steps.add(PutCells(sheet.id, cells));
+    }
+    if (tooLong) return _refused(SheetRefusalReason.formulaTooLong);
+    return steps.isEmpty ? const SheetUnchanged() : _apply(steps);
   }
 
   /// Pastes tab-separated [text] at [at], each field as [readPasted] takes it.

@@ -439,6 +439,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
             return null;
           }
           _live.own = record.data;
+          widget.module.clip = widget.module.clip?.after(_data, data, undo);
           _data = data;
           _notice = null;
           if (mounted) _afterData();
@@ -957,7 +958,9 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     void align(SheetAlignment to) => set((commands) => commands.setAlignment(range, on ? null : to));
     switch (tool) {
       case SheetTool.cut:
-        if (_copy()) set((commands) => commands.clear(range));
+        if (!_copy()) return;
+        final outcome = _write((commands) => commands.clear(range));
+        if (outcome is SheetChanged) widget.module.clip = widget.module.clip?.cutFrom(outcome.data);
       case SheetTool.copyCells:
         _copy();
       case SheetTool.paste:
@@ -1046,9 +1049,14 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     final sheet = _data.indexOf(id);
     if (sheet < 0) return;
     final at = CellAddress(sheet, row, column), clip = widget.module.clip;
-    _write(
-      (commands) => clip != null && clip.matches(text) ? commands.pasteClip(clip, at) : commands.pasteText(text, at),
-    );
+    if (clip == null || !clip.matches(text)) {
+      _write((commands) => commands.pasteText(text, at));
+      return;
+    }
+    _write((commands) => commands.pasteClip(clip, at));
+    // The cells are moved now, so another paste copies them, until undo takes
+    // this one back.
+    widget.module.clip = clip;
   }
 
   // Scrolling -------------------------------------------------------------------
