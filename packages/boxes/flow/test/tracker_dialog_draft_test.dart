@@ -119,4 +119,59 @@ void main() {
     await t.pump();
     expect(p.c.hasOpenEditorCommits, isFalse);
   });
+
+  for (final how in ['minimised', 'locked and unlocked']) {
+    testWidgets('Close after the page was $how puts the fields back as they were', (t) async {
+      final p = await typeGoal(t);
+      final before = p.saved;
+      await t.enterText(k('flow-brief-outcome'), 'Typed outcome');
+      await t.tap(k('flow-priority-p0'));
+      if (how == 'minimised') {
+        p.c.commitOpenEditors();
+      } else {
+        p.c.readOnly = true;
+        await t.pumpAndSettle();
+        p.c.readOnly = false;
+      }
+      await t.pumpAndSettle();
+      expect((goal(p.saved), p.saved.itemsById['b1']!.priority), ('Typed goal', 'p0'));
+      await t.enterText(k('flow-brief-goal'), 'Typed goal and more');
+      await t.tap(k('flow-item-close'));
+      await t.pumpAndSettle();
+      expect(codec.encode(p.saved), codec.encode(before));
+      expect(find.byType(SnackBar), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Close: a field changed elsewhere since is left, and it is said', (t) async {
+    final p = await typeGoal(t);
+    await t.enterText(k('flow-brief-outcome'), 'Typed outcome');
+    p.c.commitOpenEditors();
+    await t.pumpAndSettle();
+    await outside(t, p, [FlowWireOp.setBrief('b1', {'goal': 'Theirs'})]);
+    await t.tap(k('flow-item-close'));
+    await t.pumpAndSettle();
+    expect((goal(p.saved), p.saved.itemsById['b1']!.brief!.containsKey('outcome')), ('Theirs', false));
+    expect(find.textContaining('Goal: not put back as before'), findsOneWidget);
+  });
+
+  testWidgets('Close while the page is locked says what stays', (t) async {
+    final p = await typeGoal(t);
+    p.c.readOnly = true;
+    await t.pumpAndSettle();
+    await t.tap(k('flow-item-close'));
+    await t.pumpAndSettle();
+    expect(goal(p.saved), 'Typed goal');
+    expect(find.textContaining('Goal: not put back as before'), findsOneWidget);
+  });
+
+  testWidgets('Save after a draft was stored keeps it', (t) async {
+    final p = await typeGoal(t);
+    p.c.commitOpenEditors();
+    await t.pumpAndSettle();
+    await t.tap(k('flow-item-save'));
+    await t.pumpAndSettle();
+    expect((goal(p.saved), k('flow-item-dialog').evaluate().isEmpty), ('Typed goal', true));
+  });
 }

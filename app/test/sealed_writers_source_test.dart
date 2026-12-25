@@ -132,6 +132,10 @@ const Map<String, (int, String)> _callers = {
     1,
     'CanvasController.commit refuses a sealed record',
   ),
+  'packages/boxes/note/lib/src/math_blocks.dart|replaceBoxData': (
+    1,
+    'cancelling the equation dialog puts the box back: replaceBoxData returns 0 for a sealed record, and a notice says it stays',
+  ),
   'packages/noted_canvas/lib/src/attachment_convert.dart|replaceBoxData': (
     1,
     'sealed boxes are skipped; replaceBoxData refuses them too',
