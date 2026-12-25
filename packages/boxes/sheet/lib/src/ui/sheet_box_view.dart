@@ -13,7 +13,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart' show BoxRecord;
+import 'package:noted_core/noted_core.dart' show BoxRecord, Bounds, RawJson, newId;
 
 import '../../sheet_model.dart';
 import 'live_record.dart';
@@ -217,6 +217,8 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
       // Taken away with a draft or a name open: it is written once the frame is
       // over.
       final text = _text.text, name = _name.text, data = _data, id = _id;
+      final old = draft != null ? draft.startText : data.sheets[math.max(0, data.indexOf(renaming!))].name;
+      final typed = draft != null ? text : name;
       SchedulerBinding.instance.addPostFrameCallback(
         (_) => _writeLeft(
           canvas,
@@ -225,6 +227,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
           (commands) => draft != null
               ? draft.commitDraft(commands, text, forced: true)
               : _renameIn(commands, renaming!, name),
+          typed: typed == old ? '' : typed,
         ),
       );
     }
@@ -247,17 +250,44 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     CanvasController canvas,
     String id,
     SheetData data,
-    SheetOutcome Function(SheetCommands commands) change,
-  ) {
+    SheetOutcome Function(SheetCommands commands) change, {
+    required String typed,
+  }) {
     final now = switch (_live.check(canvas, id, data)) {
       LiveState.blocked => null,
       LiveState.changed => _live.outside!,
       LiveState.same => data,
     };
-    if (now == null) return;
+    if (now == null) {
+      if (typed.isNotEmpty) _keepBeside(canvas, id, typed);
+      return;
+    }
     if (change(SheetCommands(now)) case SheetChanged(:final data, :final undo)) {
       canvas.editBox(id, data, undo: undo);
     }
+  }
+
+  // Sync brought a box this version can't read, or not write, over the one with
+  // the open text: that box stays as it is, and the text goes to a new one below
+  // it.
+  void _keepBeside(CanvasController canvas, String id, String typed) {
+    final codec = widget.module.codec, box = canvas.page.node(id);
+    if (box is! BoxRecord || box.isSealed || box.typeId != codec.typeId) return;
+    if (!canvas.modules.codecs.isEnabled(codec.typeId)) return;
+    final place = Bounds(box.bounds.x, box.bounds.bottom + 16, newSheetBoxSize.width, newSheetBoxSize.height);
+    final data = SheetDraft.recovered(codec.create(), typed);
+    canvas.insertBox(
+      BoxRecord.create(
+        id: newId(),
+        typeId: codec.typeId,
+        dataVersion: codec.dataVersion,
+        bounds: place,
+        data: RawJson.encode(codec.encode(data)),
+        snapshotText: codec.snapshotText(data),
+        rev: newId(),
+        device: canvas.deviceName,
+      ),
+    );
   }
 
   void _afterFrame(VoidCallback run) {
