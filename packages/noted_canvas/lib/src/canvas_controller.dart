@@ -434,9 +434,13 @@ class CanvasController extends ChangeNotifier {
   /// Saves new content for box [id] through its codec. Returns the updated
   /// record, or null if the box is gone, sealed or saved at a newer data
   /// version than its codec reads (nothing changes).
+  ///
+  /// A box that an outside change took off the page in this frame is put back
+  /// with [data], flagged as an edit against a deletion ([applyExternal]).
   BoxRecord? commit(String id, Object? data) {
     if (_readOnly) return null;
     final box = _page.node(id);
+    if (box == null) return _commitRemoved(id, data);
     if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null || box.dataVersion > codec.dataVersion) return null;
@@ -445,6 +449,69 @@ class CanvasController extends ChangeNotifier {
     _page = _page.replaceNode(next);
     _tellChanged();
     return next;
+  }
+
+  // The boxes [applyExternal] took off the page, each with the page that had it,
+  // until the frame that stops showing them ends. A module still on screen until
+  // then can commit what was typed. A box deleted here is never among them.
+  final Map<String, NotedPage> _removedOutside = {};
+
+  void _noteRemoved(NotedPage before, NotedPage after) {
+    if (!hasListeners) return; // no canvas shows the page
+    final gone = [
+      for (final n in before.nodes)
+        if (n is BoxRecord && after.node(n.id) == null) n.id,
+    ];
+    if (gone.isEmpty) return;
+    for (final id in gone) {
+      _removedOutside[id] = before;
+    }
+    void forget(Duration _) {
+      for (final id in gone) {
+        if (identical(_removedOutside[id], before)) _removedOutside.remove(id);
+      }
+    }
+
+    final binding = SchedulerBinding.instance;
+    // Called during a build, the canvas may drop the box only in the next frame.
+    if (binding.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      binding.addPostFrameCallback((_) => binding.addPostFrameCallback(forget));
+    } else {
+      binding.addPostFrameCallback(forget);
+    }
+  }
+
+  // Puts box [id], which an outside change removed, back with the edit [data]:
+  // merged as an edit here against a deletion there (0020, 0051). Null, with
+  // nothing changed, when it wasn't removed so, can't be written here, or [data]
+  // is what it held.
+  BoxRecord? _commitRemoved(String id, Object? data, {Bounds? bounds, BoxEdit? undo}) {
+    final before = _removedOutside[id];
+    final box = before?.node(id);
+    if (before == null || box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
+    final codec = modules.codecs.codecFor(box.typeId);
+    final live = modules.codecs.resolve(box);
+    if (codec == null || live is! LiveBox) return null;
+    var next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
+    // The stored text may be written another way than the codec writes it.
+    if (next.data == box.data || next.data == commitBox(box, codec, live.data).data) return null;
+    if (bounds != null) next = next.withBounds(bounds);
+    final merged = mergePage(
+      before,
+      before.replaceNode(next),
+      _page,
+      modules.codecs,
+      theirsTime: _clock(),
+      markLanded: false,
+    ).page;
+    _removedOutside.remove(id);
+    commitMerged(merged);
+    if (undo != null) {
+      _history.record(PageChange.content(id, undo, boundsBefore: bounds == null ? null : box.bounds));
+      _notify();
+    }
+    final back = _page.node(id);
+    return back is BoxRecord ? back : null;
   }
 
   /// A module asks for new bounds, for example to grow with its content.
@@ -764,9 +831,11 @@ class CanvasController extends ChangeNotifier {
   /// content. Returns the updated record, or null if the box is gone, sealed
   /// or saved at a newer data version than its codec reads (nothing changes,
   /// no undo step).
+  /// A box an outside change removed in this frame is put back, as in [commit].
   BoxRecord? editBox(String id, Object? data, {Bounds? bounds, BoxEdit? undo}) {
     if (_readOnly) return null;
     final box = _page.node(id);
+    if (box == null) return _commitRemoved(id, data, bounds: bounds, undo: undo);
     if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null || box.dataVersion > codec.dataVersion) return null;
@@ -941,6 +1010,7 @@ class CanvasController extends ChangeNotifier {
     );
     if (_selectedId == id) _selectedId = null;
     if (_editingId == id) _editingId = null;
+    _removedOutside.remove(id);
     _set(_page.removeNode(id));
   }
 
@@ -1020,7 +1090,8 @@ class CanvasController extends ChangeNotifier {
   /// When [page] no longer has a box in which an editor holds a draft
   /// ([addEditorCommit] with its id, or the box in Focus view), the draft is
   /// committed first and merged with [page], so the box is kept with what was
-  /// typed and flagged (0020).
+  /// typed and flagged (0020). What a module commits to a box that is gone from
+  /// [page] before the next frame ends is kept the same way ([commit]).
   void applyExternal(NotedPage page, {bool save = true}) {
     if (_disposed) return;
     final kept = _withDrafts(page);
@@ -1035,6 +1106,7 @@ class CanvasController extends ChangeNotifier {
     }
     _history.changedElsewhere(_page, page);
     _noteTakenIn(_page, page);
+    _noteRemoved(_page, page);
     final shown = _reflowed(page);
     // The reflow moved something the file doesn't have: it is saved too.
     save = save || !identical(shown, page);

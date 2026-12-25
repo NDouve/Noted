@@ -496,6 +496,13 @@ class _NoteEditorState extends State<_NoteEditor>
       options: widget.options,
     );
     _editor = editor;
+    final o = widget.options;
+    if (o.copyHandler == null && o.lockSignal == null && !o.privateInput) {
+      editor.drafts = () {
+        final canvas = mounted ? context.findAncestorStateOfType<PageCanvasState>()?.controller : null;
+        return canvas == null ? null : (canvas: canvas, boxId: widget.box.boxId);
+      };
+    }
     _lightDoc = null;
     _scroll = EditorScrollController(editorState: editor, shrinkWrap: true);
     _formulas = TableFormulas(editor);
@@ -697,14 +704,11 @@ class _NoteEditorState extends State<_NoteEditor>
       // committed: it only hears of a commit when something else changes the
       // page, so a rebuild for another reason (the pointer entering or
       // leaving the box, which a table's menu causes) hands over the node it
-      // was last given. That is the data it gave last time, not a change
-      // from outside; starting over from it would drop the editor's undo
-      // history and its latest edits.
-      if (identical(widget.box.data, oldWidget.box.data) ||
-          jsonEncode(widget.box.data.document) ==
-              jsonEncode(oldWidget.box.data.document)) {
-        return;
-      }
+      // was last given. That is the data it gave last time (the same object),
+      // not a change from outside; starting over from it would drop the
+      // editor's undo history and its latest edits. Another object with that
+      // content is a change back to it, made elsewhere.
+      if (identical(widget.box.data, oldWidget.box.data)) return;
       // The same content in another object (the host decoded it again): the
       // editor already shows it.
       // A change to the other keys only (the box's settings) leaves the

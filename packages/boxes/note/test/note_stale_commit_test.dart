@@ -5,10 +5,14 @@
 // A change from outside reaches the page at once and the editor a frame later.
 // What is typed in between is merged with it (0051): neither is lost.
 
+import 'dart:async';
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_note/src/math_blocks.dart';
+import 'package:noted_box_note/src/math_input.dart' show insertMathInline;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -217,12 +221,135 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('a box deleted from the page is not brought back by typing', (t) async {
+  testWidgets('a box deleted here is not brought back by typing', (t) async {
     final editor = await open(t, ['one']);
-    c.applyExternal(c.page.removeNode('n'), save: false);
+    c.delete('n');
     await type(editor, 0, 3, 'x');
     expect(c.page.node('n'), isNull);
     await frames(t);
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('an outside change back to what the box was built with is shown, not typed over', (t) async {
+    final editor = await open(t, ['one']);
+    await type(editor, 0, 3, 'x');
+    expect(_lines(live()), ['onex']);
+    outside(['one']); // no build in between
+    await frames(t);
+    await type(ed(t), 0, 0, 'y');
+    expect(_lines(live()), ['yone']);
+  });
+
+  testWidgets('typed in the frame after another device deleted the box: it is kept', (t) async {
+    final editor = await open(t, ['one']);
+    c.applyExternal(c.page.removeNode('n'), save: false);
+    await type(editor, 0, 3, 'x');
+    await frames(t);
+    expect([for (final n in c.page.nodes) ..._lines(n as BoxRecord)], ['onex']);
+    expect(live().conflicts.single.deleted, isTrue);
+    expect(_lines(saved.last.node('n')! as BoxRecord), ['onex']);
+  });
+
+  group('a formula typed in the equation dialog:', () {
+    final source = find.byKey(const ValueKey('math-source'));
+
+    // The dialog on an equation block 'a' after the line 'one'.
+    Future<EditorState> block(WidgetTester t, String text) async {
+      final editor = await open(t, ['one']);
+      await editor.apply(editor.transaction..insertNode([1], Node(type: 'math_equation', attributes: {'formula': 'a'})));
+      unawaited(editMathBlock(t.element(find.byType(AppFlowyEditor)), editor, editor.getNodeAtPath([1])!));
+      await t.pumpAndSettle();
+      await t.enterText(source, text);
+      await t.pump();
+      return editor;
+    }
+
+    Future<void> press(WidgetTester t, String button) async {
+      await t.tap(find.text(button));
+      await t.pumpAndSettle();
+    }
+
+    String? formula() => ((live().data!.decode()! as Map)['document'] as Map)['children'][1]['data']['formula'] as String?;
+
+    testWidgets('the page turns read-only: it is in the note', (t) async {
+      await block(t, 'x^2');
+      c.readOnly = true;
+      await t.pumpAndSettle();
+      expect(formula(), 'x^2');
+      expect((saved.last.node('n')! as BoxRecord).data!.text, contains('x^2'));
+    });
+
+    testWidgets('another device deletes the box: it is kept with it', (t) async {
+      await block(t, 'x^2');
+      c.applyExternal(c.page.removeNode('n'), save: false);
+      await t.pumpAndSettle();
+      expect(formula(), 'x^2');
+      expect(live().conflicts.single.deleted, isTrue);
+    });
+
+    testWidgets('committed with the dialog open: it stays open, Done stores what follows, Cancel drops it', (t) async {
+      final editor = await block(t, 'x^2');
+      c.commitOpenEditors(); // the app went off the screen and came back
+      await t.pumpAndSettle();
+      expect((formula(), c.hasOpenEditorCommits), ('x^2', false));
+      await t.enterText(source, 'x^3');
+      await press(t, 'Done');
+      expect((formula(), c.hasOpenEditorCommits), ('x^3', false));
+      unawaited(editMathBlock(t.element(find.byType(AppFlowyEditor)), editor, editor.getNodeAtPath([1])!));
+      await t.pumpAndSettle();
+      await t.enterText(source, 'x^4');
+      await t.pump();
+      expect(c.hasOpenEditorCommits, isTrue);
+      await press(t, 'Cancel');
+      c.commitOpenEditors();
+      expect((formula(), c.hasOpenEditorCommits), ('x^3', false));
+    });
+
+    testWidgets('the note is changed elsewhere meanwhile: Done says it can not go in, and keeps the text', (t) async {
+      await block(t, 'x^2');
+      outside(['theirs']);
+      await t.pumpAndSettle();
+      await press(t, 'Done');
+      expect(find.byKey(const ValueKey('math-refused')), findsOneWidget);
+      expect(t.widget<TextField>(source).controller!.text, 'x^2');
+      await press(t, 'Cancel');
+      expect(source, findsNothing);
+      expect(_lines(live()), ['theirs']);
+    });
+
+    String? inline() {
+      final delta = ((live().data!.decode()! as Map)['document'] as Map)['children'][0]['data']['delta'] as List;
+      // Two of one formula side by side are one run of two characters.
+      return [
+        for (final op in delta)
+          if (((op as Map)['attributes'] as Map?)?['formula'] case final f?) ...List.filled((op['insert'] as String).length, f),
+      ].join(',');
+    }
+
+    testWidgets('inline: committed once, then changed by Done', (t) async {
+      final editor = await open(t, ['one']);
+      final node = editor.getNodeAtPath([0])!;
+      await editor.apply(editor.transaction..insertText(node, 3, NoteFormat.inlineMathChar, attributes: {'formula': 'a'}));
+      unawaited(editMathInline(t.element(find.byType(AppFlowyEditor)), editor, node, 3));
+      await t.pumpAndSettle();
+      await t.enterText(source, 'y^2');
+      c.commitOpenEditors();
+      expect(inline(), 'y^2');
+      await t.enterText(source, 'y^3');
+      await press(t, 'Done');
+      expect(inline(), 'y^3');
+    });
+
+    testWidgets('a new inline equation: committed once, then changed by Done, never put in twice', (t) async {
+      final editor = await open(t, ['one']);
+      editor.selection = Selection.collapsed(Position(path: [0], offset: 3));
+      unawaited(insertMathInline(editor, editor.getNodeAtPath([0])!, 3, t.element(find.byType(AppFlowyEditor))));
+      await t.pumpAndSettle();
+      await t.enterText(source, 'y^2');
+      c.commitOpenEditors();
+      expect(inline(), 'y^2');
+      await press(t, 'Done');
+      expect(inline(), 'y^2');
+    });
   });
 }

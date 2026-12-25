@@ -55,21 +55,22 @@ void main() {
   const codec = StewardBoxCodec();
   final field = find.byKey(const ValueKey('steward-rules'));
 
-  testWidgets('a draft survives a settings-only update and is committed', (t) async {
+  testWidgets('what is typed survives a settings-only update, and is committed with it', (t) async {
     final saved = codec.create();
     final box = _FakeBox(saved);
     await _show(t, box);
     await t.tap(field);
     await t.enterText(field, 'Keep notes short');
     await t.pump();
-    // Focus stays in the field; another device flips closed writes and the
-    // record syncs in with the old saved rules.
-    box.data = saved.withClosedWrites(true);
+    // Focus stays in the field; another device flips closed writes, and the
+    // record comes in with the rules committed as they were typed.
+    box.data = box.commits.single.withClosedWrites(true);
     await _show(t, box);
     expect(t.widget<TextField>(field).controller!.text, 'Keep notes short');
-    expect(box.commits, isNotEmpty);
-    expect(stewardRulesText(box.commits.last), 'Keep notes short');
-    expect(box.commits.last.closedWrites, isTrue, reason: 'the last commit is the settings-only branch post-frame one');
+    expect(box.commits, hasLength(1));
+    await t.enterText(field, 'Keep notes shorter');
+    expect(stewardRulesText(box.commits.last), 'Keep notes shorter');
+    expect(box.commits.last.closedWrites, isTrue);
   });
 
   testWidgets('an incoming rules change while a draft exists takes the incoming data, which holds the draft', (t) async {
@@ -83,5 +84,19 @@ void main() {
     box.data = merged;
     await _show(t, box);
     expect(t.widget<TextField>(field).controller!.text, 'Mine and theirs');
+  });
+
+  testWidgets('another device puts back the rules the box opened with: they are not typed over', (t) async {
+    final saved = codec.create().withRules(stewardRulesFromText('Old rules'));
+    final box = _FakeBox(saved);
+    await _show(t, box);
+    await t.enterText(field, 'New rules');
+    await t.pump();
+    expect(stewardRulesText(box.commits.single), 'New rules');
+    // The record held the new rules, and was changed back elsewhere.
+    box.data = box.commits.single.withRules(stewardRulesFromText('Old rules'));
+    await _show(t, box);
+    expect(box.commits, hasLength(1), reason: 'nothing is written over the change');
+    expect(t.widget<TextField>(field).controller!.text, 'Old rules');
   });
 }

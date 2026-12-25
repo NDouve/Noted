@@ -931,9 +931,13 @@ class _BoxHostState extends State<BoxHost> {
   }
 
   // Whether the page's box holds other content than the module was given or
-  // last committed.
+  // last committed, or the same content sealed or at a newer data version since,
+  // which a plain commit would refuse.
   static bool _replaced(BoxRecord shown, BoxRecord now) =>
-      now.typeId != shown.typeId || (!identical(now.data, shown.data) && now.data != shown.data);
+      now.typeId != shown.typeId ||
+      now.isSealed != shown.isSealed ||
+      now.dataVersion > shown.dataVersion ||
+      (!identical(now.data, shown.data) && now.data != shown.data);
 
   // The box was replaced (a sync, an AI write) and the module hasn't been
   // rebuilt with it, so its [data] doesn't know the replacement. It is merged
@@ -945,8 +949,17 @@ class _BoxHostState extends State<BoxHost> {
     // Stamped as the controller stamps an edit.
     final now = DateTime.now().millisecondsSinceEpoch;
     final mine = commitBox(base, codec, data, device: c.deviceName, at: c.deviceName == null ? null : now);
-    final page = c.page;
+    var page = c.page;
     final theirs = page.node(base.id)! as BoxRecord;
+    // A sealed box records the module's last commit, which this one holds too.
+    if (theirs.isSealed) {
+      final raw = base.toRaw();
+      final rest = [
+        for (final k in theirs.conflicts)
+          if (k.node != raw) k,
+      ];
+      if (rest.length != theirs.conflicts.length) page = page.replaceNode(theirs.withConflicts(rest));
+    }
     final from = page.replaceNode(base);
     final edited = page.replaceNode(mine);
     final merged = mergePage(

@@ -54,6 +54,13 @@ class _Module extends BoxModule<String> {
   Widget buildView(BuildContext context, BoxContext<String> box) => Text(box.data);
 }
 
+class _SetText implements BoxEdit {
+  const _SetText(this.before);
+  final String before;
+  @override
+  (Object?, BoxEdit) apply(Object? data) => (before, _SetText(data! as String));
+}
+
 final Map<String, void Function(String)> _commits = {};
 
 void _commit(String data, [String id = _id]) => _commits[id]!(data);
@@ -135,10 +142,13 @@ void main() {
   for (final (name, theirs) in [
     ('of another type', _box('theirs', 'r2', type: 'test.other')),
     ('at a newer data version', _box('theirs', 'r2', version: 2)),
+    // A plain commit refuses this one, so it is merged as a replacement.
+    ('at a newer data version with the same data', _box('one', 'r2', version: 2)),
   ]) {
     testWidgets('a replacement $name is recorded as it is, never decoded', (t) async {
       await open(t);
       replace(theirs);
+      _commit('one t');
       _commit('one typed');
       holdsBoth(c.page, 'one typed', theirs);
       expect(live().typeId, 'test.note');
@@ -149,6 +159,115 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  for (final data in ['certified', 'one']) {
+    testWidgets('a replacement that is sealed stays as certified, with the edit recorded once ($data)', (t) async {
+      await open(t);
+      final box = _box(data, 'r2');
+      final theirs = box.withSeal(BoxSeal(rev: box.rev, at: 5, by: 'steward'));
+      replace(theirs);
+      _commit('one t');
+      _commit('one typed');
+      await t.pumpAndSettle();
+      expect((live().isCertifiedSeal, text(live())), (true, data));
+      expect([for (final k in live().conflicts) text(readNode(k.node!, fallbackId: _id) as BoxRecord)], ['one typed']);
+      expect(saved.last.node(_id)!.toRaw(), live().toRaw());
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  group('a box an outside change removed, in the frame that still shows it:', () {
+    void deleted(String mine) {
+      expect(text(live()), mine);
+      expect(live().conflicts.single.deleted, isTrue);
+      expect(saved.last.node(_id)!.toRaw(), live().toRaw());
+    }
+
+    void remove() => c.applyExternal(c.page.removeNode(_id), save: false);
+
+    testWidgets('an edit puts it back, flagged, and the next edit goes on in it', (t) async {
+      await open(t);
+      remove();
+      _commit('one t');
+      deleted('one t');
+      _commit('one typed');
+      deleted('one typed');
+      await t.pumpAndSettle();
+      deleted('one typed');
+      expect(find.text('one typed'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('an edit in the build that drops it puts it back', (t) async {
+      await open(t);
+      remove();
+      await buildWith(t, () => _commit('one typed'));
+      deleted('one typed');
+      await t.pumpAndSettle();
+      expect(find.text('one typed'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('removed during a build: an edit before the next frame puts it back', (t) async {
+      await open(t);
+      await buildWith(t, remove);
+      _commit('one typed');
+      deleted('one typed');
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('editBox puts it back, with one undo step', (t) async {
+      await open(t);
+      remove();
+      expect(c.editBox(_id, 'one typed', undo: const _SetText('one')), isNotNull);
+      deleted('one typed');
+      c.undo();
+      expect(text(live()), 'one');
+    });
+
+    testWidgets('an unchanged commit leaves it deleted', (t) async {
+      await open(t);
+      remove();
+      _commit('one');
+      expect(c.page.node(_id), isNull);
+      expect(saved, isEmpty);
+    });
+
+    testWidgets('a commit after the frame leaves it deleted', (t) async {
+      await open(t);
+      remove();
+      await t.pump();
+      _commit('one typed');
+      expect(c.page.node(_id), isNull);
+    });
+
+    testWidgets('what was added and moved meanwhile stays, unmarked', (t) async {
+      await open(t, boxes: [_box('one', 'r1'), _box('two', 'q1', id: _id2)]);
+      remove();
+      c.requestBounds(_id2, const Bounds(300, 400, 200, 60));
+      c.insertBox(_box('new', 'n1', id: 'a000000000000003'));
+      _commit('one typed');
+      deleted('one typed');
+      final two = c.page.node(_id2)! as BoxRecord;
+      expect((two.bounds.x, two.bounds.y), (300, 400));
+      expect((c.page.node('a000000000000003')! as BoxRecord).landed, isNull);
+    });
+  });
+
+  testWidgets('a box deleted here is not brought back by an edit of the same frame', (t) async {
+    await open(t);
+    c.delete(_id);
+    _commit('one typed');
+    expect(c.page.node(_id), isNull);
+    // Nor when an outside change removed it before, and undo or a sync put it back.
+    c.applyExternal(c.page.insertNode(_box('one', 'r1')), save: false);
+    c.applyExternal(c.page.removeNode(_id), save: false);
+    c.applyExternal(c.page.insertNode(_box('one', 'r1')), save: false);
+    c.delete(_id);
+    _commit('one typed');
+    expect(c.page.node(_id), isNull);
+  });
 
   testWidgets('commits while a frame is building are in the page and the save at once', (t) async {
     await open(t);

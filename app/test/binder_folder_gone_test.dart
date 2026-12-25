@@ -383,6 +383,37 @@ void main() {
       opened.clear();
     });
   });
+
+  // Another program's save moves a file aside between the listing of the folder
+  // and what is read of each file after it.
+  for (final binderFile in [false, true]) {
+    test('a binder opened while ${binderFile ? 'its binder file' : 'a page file'} is set aside is available', () async {
+      final made = make(watch: false);
+      await made.load();
+      await made.addBinder(folder.path);
+      final id = await made.createPage(binderPath: made.binders.single.path);
+      await made.flush();
+      File? aside;
+      final nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: File('${root.path}/app/binders.json'),
+        folderCheckInterval: Duration.zero,
+        storeFactory: (d) => _AfterScan(d, () {
+          final f = binderFile ? File('${d.path}/$binderFileName') : pageFile(id);
+          if (d.path.endsWith('Work') && f.existsSync()) aside = f.renameSync('${f.path}.0123456789abcdef$asideSuffix');
+        }),
+      );
+      opened.add(nb);
+      await nb.load();
+      expect(aside, isNotNull);
+      final b = nb.binders.single;
+      expect((b.status, b.reason), (BinderStatus.available, null));
+      expect(b.tree[id], isNotNull);
+      expect(b.lastEdited, isNotNull, reason: 'from the file that can be read');
+    });
+  }
 }
 
 /// File system overrides under which the folder [path]'s first `watch` runs
@@ -414,5 +445,35 @@ class _WatchHook extends TracingDirectory {
   Stream<FileSystemEvent> watch({int events = FileSystemEvent.all, bool recursive = false}) {
     beforeWatch();
     return super.watch(events: events, recursive: recursive);
+  }
+}
+
+/// A store that runs [after] once each listing is made.
+class _AfterScan extends PageStore {
+  _AfterScan(super.directory, this.after);
+
+  final void Function() after;
+
+  @override
+  Future<List<PageEntry>> scan({
+    bool createFolder = true,
+    bool sweep = true,
+    bool stamps = false,
+    void Function(String path)? afterFileRead,
+    Map<String, String> registered = const {},
+    CoordinationCheck? expect,
+    bool Function()? stillAllowed,
+  }) async {
+    final out = await super.scan(
+      createFolder: createFolder,
+      sweep: sweep,
+      stamps: stamps,
+      afterFileRead: afterFileRead,
+      registered: registered,
+      expect: expect,
+      stillAllowed: stillAllowed,
+    );
+    after();
+    return out;
   }
 }

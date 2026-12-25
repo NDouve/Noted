@@ -27,6 +27,7 @@ import 'support/notebook_folder.dart';
 enum _Swap { other, damaged, missing }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized(); // an editor's commit asks the scheduler
   final sep = Platform.pathSeparator;
   late Directory root;
   late Directory pages;
@@ -191,6 +192,30 @@ void main() {
           await stop();
         },
       );
+    }
+
+    for (final pending in [false, true]) {
+      test('an open draft${pending ? ' and a pending edit' : ''} is kept in one entry, with one notice', () async {
+        await start();
+        final boxes = [if (pending) addBox()];
+        final c = nb.current!;
+        late final VoidCallback draft;
+        draft = () {
+          c.removeEditorCommit(draft);
+          boxes.add(addBox());
+        };
+        c.addEditorCommit(draft);
+        swap(_Swap.other);
+        await check();
+        expect(boxes, hasLength(pending ? 2 : 1));
+        final page = kept().single.page;
+        expect([for (final b in boxes) page.node(b) != null], everyElement(isTrue));
+        expect(keptNotices.where((n) => n.pageId == pageId), hasLength(1));
+        await nb.useThisBinder(folder.path);
+        await nb.flush();
+        await realIoUntil(() => boxes.every((b) => fileHas(pageId, b)) && kept().isEmpty, 'the edits to land');
+        await stop();
+      });
     }
 
     test('nothing is captured when nothing was pending', () async {

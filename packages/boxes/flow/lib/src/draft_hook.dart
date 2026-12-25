@@ -2,8 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
 
 /// A view with an inline editor whose draft is committed on submit, tap
 /// outside or blur. While a draft is open it is registered with the page's
@@ -18,12 +19,23 @@ mixin DraftCommitHook<T extends StatefulWidget> on State<T> {
   /// another edit.
   void commitDraft();
 
+  /// The box the draft is in: a deletion of it made elsewhere commits the draft
+  /// first, so the box is kept with it.
+  String get draftBoxId;
+
+  /// Whether an editor is open, so the draft stays registered.
+  bool get draftOpen;
+
+  /// Commits one of the lists of ops as one undo step: null when done, else why
+  /// it was refused.
+  String? commitDraftOps(List<FlowOp> ops);
+
   /// Call when a draft opens.
   void hookDraft() {
     if (_hooked != null) return;
     final c = context.findAncestorStateOfType<PageCanvasState>()?.controller;
     if (c == null) return;
-    c.addEditorCommit(_commitIfMounted);
+    c.addEditorCommit(_commitIfMounted, boxId: draftBoxId);
     _hooked = c;
   }
 
@@ -35,5 +47,94 @@ mixin DraftCommitHook<T extends StatefulWidget> on State<T> {
 
   void _commitIfMounted() {
     if (mounted) commitDraft();
+  }
+
+  FlowPutBack? _lost;
+
+  /// Call from a build that hands over data without the item an open editor is
+  /// of, with [edit], what was typed in it (null: nothing was). The editor closes,
+  /// and [edit] is committed after the frame, or by [commitLost] before that.
+  void loseDraft(FlowPutBack? edit) {
+    _lost = edit;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) commitLost();
+    });
+  }
+
+  /// Commits what [loseDraft] was given: the edit wins over the deletion made
+  /// elsewhere (0051). [commitDraft] calls it first.
+  void commitLost() {
+    final lost = _lost;
+    _lost = null;
+    if (!draftOpen) unhookDraft();
+    if (lost == null) return;
+    String? why;
+    for (final ops in lost.tries) {
+      why = commitDraftOps(ops);
+      if (why == null) return;
+    }
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text("${why ?? lost.refusal} It was deleted elsewhere, and what you typed isn't saved: ${lost.text}")),
+    );
+  }
+}
+
+/// What was typed in an item that a change made elsewhere removed.
+class FlowPutBack {
+  FlowPutBack._(this.text, this.tries, [this.refusal]);
+
+  /// Item [id] of [before] with [edit] applied, put back in [now]. If it can't
+  /// come back as it was (its status is gone, or the tracker's rules refuse it), a
+  /// new item with its title goes beside where it was. [text] is what was typed.
+  factory FlowPutBack.item(FlowData before, FlowData now, String id, FlowOp edit, String text) {
+    final r = applyFlowOps(before, [edit]);
+    if (r is! FlowOpsApplied) return FlowPutBack._(text, const [], (r as FlowOpError).message);
+    final item = r.data.itemsById[id]!;
+    return FlowPutBack._(text, [
+      ?_restore(item, now),
+      [FlowWireOp.addItem({'id': newId(), 'title': item.title, ..._place(before, now, id)})],
+    ]);
+  }
+
+  /// A step titled [title] that was typed in phase [phase] of [before]: in the
+  /// phase, put back, or beside where the phase was.
+  factory FlowPutBack.step(FlowData before, FlowData now, String phase, String title) {
+    final restored = _restore(before.itemsById[phase]!, now);
+    return FlowPutBack._(title, [
+      if (restored != null) [...restored, FlowWireOp.addItem({'id': newId(), 'title': title, 'parent': phase})],
+      [FlowWireOp.addItem({'id': newId(), 'title': title, ..._place(before, now, phase)})],
+    ]);
+  }
+
+  /// What was typed can't be stored, because of [why].
+  FlowPutBack.refused(String text, String why) : this._(text, const [], why);
+
+  final String text;
+
+  /// The ops to try, in order; empty when [refusal] says why there are none.
+  final List<List<FlowOp>> tries;
+  final String? refusal;
+
+  // [item] as it was, in [now]: without a parent or group that is gone too.
+  static List<FlowOp>? _restore(FlowItem item, FlowData now) {
+    if (!now.statusesById.containsKey(item.fields['status'])) return null;
+    final raw = {...item.fields};
+    if (!now.itemsById.containsKey(raw['parent'])) raw.remove('parent');
+    if (!now.groupsById.containsKey(raw['group'])) raw.remove('group');
+    return [FlowRestoreOp(FlowKind.item, item.id, raw)];
+  }
+
+  // The parent and `after` that put a new item where [id] was in [before].
+  static Map<String, Object?> _place(FlowData before, FlowData now, String id) {
+    String? parentOf(FlowData d, FlowItem i) => d.itemsById.containsKey(i.parent) ? i.parent : null;
+    final item = before.itemsById[id]!;
+    final parent = now.itemsById.containsKey(item.parent) ? item.parent : null;
+    String? after;
+    for (final i in before.items) {
+      if (i.id == id) break;
+      final still = now.itemsById[i.id];
+      if (still != null && parentOf(now, still) == parent) after = i.id;
+    }
+    return {'parent': ?parent, 'after': after};
   }
 }
