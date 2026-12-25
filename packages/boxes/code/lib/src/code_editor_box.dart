@@ -295,7 +295,9 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   }
 
   void _onFocus() {
-    if (!_focus.hasFocus) _endSession();
+    if (_focus.hasFocus) return;
+    _pageUndoes = false;
+    _endSession();
   }
 
   void _onController() {
@@ -376,9 +378,25 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     _ownRaw = null;
     _ownJson = widget.codec.encode(next);
     if (!_liveMatches()) return false;
+    // That step is the page's, and the editor's own go back behind the change.
+    _ctl.clearHistory();
+    _pageUndoes = true;
     _data = next;
     widget.onData?.call(next);
     return true;
+  }
+
+  // Whether Ctrl+Z and Ctrl+Y are the page's once the editor has no step of its
+  // own: since [_writeOver], until the editor is left.
+  bool _pageUndoes = false;
+
+  void _history({required bool redo}) {
+    if (_ctl.isComposing) return;
+    final canvas = _canvas;
+    if (canvas == null || !_pageUndoes || (redo ? _ctl.canRedo : _ctl.canUndo)) return redo ? _ctl.redo() : _ctl.undo();
+    if (!redo) return canvas.undo();
+    // An open session's step would clear the redo history.
+    if (canvas.canRedo && !canvas.hasOpenEditorCommits) canvas.redo();
   }
 
   // Whether the page's record is still the one this editor wrote or loaded; run
@@ -534,6 +552,14 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
             readOnly: _readOnly,
             codeTheme: widget.highlighting.themeFor(widget.language),
             shortcutOverrideActions: {
+              CodeShortcutUndoIntent: _EditorAction<CodeShortcutUndoIntent>(
+                enabledWhen: () => !_readOnly,
+                onInvoke: () => _history(redo: false),
+              ),
+              CodeShortcutRedoIntent: _EditorAction<CodeShortcutRedoIntent>(
+                enabledWhen: () => !_readOnly,
+                onInvoke: () => _history(redo: true),
+              ),
               CodeShortcutIndentIntent: _EditorAction<CodeShortcutIndentIntent>(
                 enabledWhen: () => !_readOnly && !_ctl.isComposing,
                 onInvoke: () => indentSelection(_ctl),

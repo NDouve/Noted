@@ -455,6 +455,28 @@ class CanvasController extends ChangeNotifier {
     return next;
   }
 
+  /// For a module with an undo history of its own (the note), after each of its
+  /// commits: whether that commit was made before the module was built with an
+  /// outside change of box [id]. Then one undo step gives the other version back
+  /// exactly, as after an [editBox], and the module drops its own steps, which were
+  /// made before that change. The step isn't undone over anything typed since: a
+  /// later commit that is no edit (a measurement) is told with [isEdit] false.
+  bool recordEditOver(String id, {bool isEdit = true}) {
+    final over = editsOverOf(this)[id];
+    final now = _page.node(id);
+    if (over == null || now is! BoxRecord || now.isSealed) return false;
+    if (!over.isOpen) {
+      if (!isEdit && over.before?.data == over.result.data) over.result = now;
+      return false;
+    }
+    over.result = now;
+    final step = over.step;
+    if (step != null) _history.forget(step);
+    bool isAsLeft(CanvasNode n) => n is BoxRecord && jsonSame(n.data?.decode(), over.result.data?.decode());
+    _history.record(over.step = PageChange.replaced(over.theirs, when: isAsLeft));
+    return true;
+  }
+
   // The boxes [applyExternal] took off the page, each with the page that had it,
   // until the frame that stops showing them ends, or the app is hidden. A module
   // still on screen until then can commit what was typed. A box deleted here is

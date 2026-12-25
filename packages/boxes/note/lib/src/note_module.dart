@@ -675,6 +675,17 @@ class _NoteEditorState extends State<_NoteEditor>
     final next = NoteData({..._shown.document, ...doc});
     _shown = next;
     widget.box.commit(next);
+    final isEdit = options.resolvedSource != TransactionSource.none;
+    final page = _editor!.drafts?.call();
+    if (page != null && page.canvas.recordEditOver(page.boxId, isEdit: isEdit)) {
+      // The page undoes this one. The editor records it after telling of it.
+      final editor = _editor!;
+      scheduleMicrotask(() {
+        if (editor.isDisposed) return;
+        editor.undoManager.undoStack.clear();
+        editor.undoManager.redoStack.clear();
+      });
+    }
     // Find on page: the highlights follow what was typed.
     if (widget.box.find.value != null) _findChanged();
     // The light view shows the editor's document.

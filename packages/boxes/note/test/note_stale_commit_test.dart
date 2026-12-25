@@ -129,11 +129,196 @@ void main() {
     both();
     // The editor shows its own version still: it is not restarted.
     expect(identical(ed(t), editor), isTrue);
-    editor.undoManager.undo();
-    await frames(t);
-    expect(_lines(live()), ['one']);
-    expect(live().conflicts, hasLength(1));
+    expect(editor.undoManager.undoStack.isEmpty, isTrue, reason: 'the page undoes it');
     expect(t.takeException(), isNull);
+  });
+
+  group('Ctrl+Z after an edit made before the frame that shows an outside change', () {
+    Future<void> press(WidgetTester t, {bool redo = false}) async {
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(redo ? LogicalKeyboardKey.keyY : LogicalKeyboardKey.keyZ);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await frames(t);
+    }
+
+    List<List<String>> others() => [
+      for (final k in live().conflicts) _lines(readNode(k.node!, fallbackId: 'n') as BoxRecord),
+    ];
+
+    // The edit is undone to exactly [theirs], and redone to exactly what it was.
+    Future<void> undoneAndRedone(WidgetTester t, BoxRecord theirs) async {
+      final mine = live();
+      final both = '${_lines(mine)} ${others()}';
+      expect(mine.data, isNot(theirs.data));
+      await press(t);
+      expect(live().withBounds(theirs.bounds).toRaw(), theirs.toRaw());
+      expect(ed(t).document.root.children.first.delta!.toPlainText(), _lines(theirs).first);
+      await press(t, redo: true);
+      expect('${_lines(live())} ${others()}', both);
+      expect(live().data, mine.data);
+      await press(t);
+      expect(live().data, theirs.data);
+      expect(live().isConflicted, theirs.isConflicted);
+      expect(t.takeException(), isNull);
+    }
+
+    final edits = <String, Future<void> Function(EditorState)>{
+      'a key': (e) => type(e, 0, 3, 'x'),
+      'several keys': (e) async {
+        await type(e, 0, 3, 'x');
+        await type(e, 0, 4, 'y');
+        await type(e, 0, 5, 'z');
+      },
+      'an IME composition': (e) async {
+        for (final (length, text) in [(0, 'k'), (1, 'か'), (1, 'かn'), (2, '缶')]) {
+          await e.apply(e.transaction..replaceText(e.getNodeAtPath([0])!, 3, length, text));
+        }
+      },
+      'formatting': (e) => e.apply(e.transaction..formatText(e.getNodeAtPath([0])!, 0, 3, {'bold': true})),
+    };
+    edits.forEach((name, edit) {
+      // Text added at the end merges with a paragraph added above; formatting doesn't.
+      for (final merges in [false, if (name != 'formatting') true]) {
+        testWidgets('$name, ${merges ? 'merged with the other version' : 'in conflict with it'}', (t) async {
+          final editor = await open(t, ['on']);
+          await type(editor, 0, 2, 'e'); // a step from before the change
+          await frames(t);
+          outside(merges ? ['theirs', 'one'] : ['THEIRS']);
+          final theirs = live();
+          await edit(editor);
+          await frames(t);
+          // Composing replaces what it typed before, so the last step may not merge.
+          if (name != 'an IME composition') expect(live().isConflicted, !merges);
+          await undoneAndRedone(t, theirs);
+        });
+      }
+    });
+
+    testWidgets('typing on in later frames is undone first', (t) async {
+      final editor = await open(t, ['one']);
+      outside(['THEIRS']);
+      final theirs = live();
+      await type(editor, 0, 3, 'x');
+      await frames(t);
+      await type(editor, 0, 4, ' later');
+      await frames(t);
+      await press(t);
+      expect(_lines(live()), ['onex']);
+      await undoneAndRedone(t, theirs);
+    });
+
+    testWidgets('the page\'s own Undo takes nothing typed since with it', (t) async {
+      final editor = await open(t, ['one']);
+      outside(['THEIRS']);
+      await type(editor, 0, 3, 'x');
+      await frames(t);
+      await type(editor, 0, 4, ' later');
+      await frames(t);
+      c.undo();
+      await frames(t);
+      expect(_lines(live()), ['onex later']);
+      expect(others(), [
+        ['THEIRS'],
+      ]);
+    });
+
+    for (final sameFrame in [true, false]) {
+      testWidgets('a second outside change ${sameFrame ? 'in the same frame' : 'in a later frame'}: Undo is refused, nothing is lost', (t) async {
+        final refused = <bool>[];
+        final editor = await open(t, ['one']);
+        c.onHistoryRefused = refused.add;
+        outside(['THEIRS']);
+        await type(editor, 0, 3, 'x');
+        if (!sameFrame) await frames(t);
+        outside(['THEIRS2']);
+        final second = live();
+        await press(t);
+        expect(refused, [false]);
+        expect(live().withBounds(second.bounds).toRaw(), second.toRaw());
+        expect(t.takeException(), isNull);
+      });
+    }
+
+    testWidgets('a key, a second outside change and a key in one frame: Undo gives that change back', (t) async {
+      final editor = await open(t, ['one']);
+      outside(['THEIRS']);
+      await type(editor, 0, 3, 'x');
+      outside(['THEIRS2']);
+      final second = live();
+      await type(editor, 0, 4, 'y');
+      await frames(t);
+      await undoneAndRedone(t, second);
+    });
+
+    testWidgets('a note with a table, measured after the frame', (t) async {
+      Map<String, Object?> cell(int col, int row, String text) => {
+        'type': 'table/cell',
+        'data': {'colPosition': col, 'rowPosition': row},
+        'children': [_para(text)],
+      };
+      NoteData table(String first, String inCell) => NoteData({
+        'document': {
+          'type': 'page',
+          'children': [
+            _para(first),
+            {
+              'type': 'table',
+              'data': {
+                'colsLen': 1,
+                'rowsLen': 1,
+                'colDefaultWidth': 80.0,
+                'rowDefaultHeight': 40.0,
+                'colMinimumWidth': 40.0,
+                'borderWidth': 2.0,
+              },
+              'children': [cell(0, 0, inCell)],
+            },
+          ],
+        },
+      });
+      void put(NoteData d) =>
+          c.applyExternal(c.page.replaceNode(commitBox(live(), const NoteCodec(), d, device: 'Other')), save: false);
+      await open(t, ['one']);
+      put(table('one', 'a'));
+      await frames(t);
+      final editor = ed(t);
+      put(table('THEIRS', 'a much longer text that takes several lines'));
+      final theirs = live();
+      await type(editor, 0, 3, 'x');
+      await frames(t);
+      expect(live().conflicts, hasLength(1));
+      await press(t);
+      expect((live().data!.decode()! as Map)['document'].toString(), contains('THEIRS'));
+      expect(live().isConflicted, theirs.isConflicted);
+      await press(t, redo: true);
+      expect((live().data!.decode()! as Map)['document'].toString(), contains('onex'));
+    });
+
+    testWidgets('a change of the editor\'s own after the frame (a measurement) doesn\'t stand in its way', (t) async {
+      final editor = await open(t, ['one']);
+      outside(['THEIRS']);
+      final theirs = live();
+      await type(editor, 0, 3, 'x');
+      await frames(t);
+      final typed = live().data;
+      await editor.apply(
+        editor.transaction..updateNode(editor.getNodeAtPath([0])!, {'measured': 1}),
+        options: const ApplyOptions(source: TransactionSource.none),
+      );
+      expect(live().data, isNot(typed));
+      await undoneAndRedone(t, theirs);
+    });
+
+    testWidgets('ordinary typing records no page step', (t) async {
+      final editor = await open(t, ['one']);
+      await type(editor, 0, 3, 'x');
+      await frames(t);
+      expect(c.canUndo, isFalse);
+      await press(t);
+      expect(_lines(live()), ['one']);
+      await press(t, redo: true);
+      expect(_lines(live()), ['onex']);
+    });
   });
 
   testWidgets('an outside change of only the settings survives typing', (t) async {
@@ -284,6 +469,27 @@ void main() {
       await t.pumpAndSettle();
       expect((copied, find.byType(SnackBar).evaluate().length), (text, 0));
     }
+
+    testWidgets('stored before the frame that shows an outside change: Ctrl+Z gives that change back', (t) async {
+      await block(t, 'typed');
+      outside(['THEIRS']);
+      final theirs = live();
+      c.commitOpenEditors();
+      await press(t, 'Done');
+      final mine = live().data;
+      expect((mine!.text.contains('typed'), live().conflicts.single.node), (true, theirs.toRaw()));
+      Future<void> ctrl(LogicalKeyboardKey key) async {
+        await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await t.sendKeyEvent(key);
+        await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await frames(t);
+      }
+
+      await ctrl(LogicalKeyboardKey.keyZ);
+      expect((live().data, live().isConflicted), (theirs.data, false));
+      await ctrl(LogicalKeyboardKey.keyY);
+      expect((live().data, live().conflicts.single.node), (mine, theirs.toRaw()));
+    });
 
     testWidgets('a long equation is shortened in the notice, never in the copy', (t) async {
       final long = [for (var i = 0; i < 120; i++) 'x_{$i}'].join(' + ');

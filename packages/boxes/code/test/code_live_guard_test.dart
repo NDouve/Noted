@@ -174,6 +174,42 @@ void main() {
       expect(h.c.canUndo, isFalse);
     });
 
+    for (final keys in [1, 3]) {
+      codeTest('$keys keys: Ctrl+Z in the editor gives the change back, Ctrl+Shift+Z the keys', (t) async {
+        final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
+        await h.focusEditor(t);
+        await h.type(t, 'a'); // a step of the editor from before the change
+        h.c.applyExternal(_withData(h.c, h.id, const CodeData(text: 'other')), save: false);
+        final theirs = h.c.page.node(h.id)! as BoxRecord;
+        for (var i = 0; i < keys; i++) {
+          h.controllerIn(t).replaceSelection('$i');
+        }
+        await t.pump();
+        // The keys after the first are the editor's own steps.
+        for (var i = 0; i < 3 && h.saved.text != 'other'; i++) {
+          expect('${h.saved.text} ${_recorded(h.c, h.id)}', matches('^starta01?2? other\$'));
+          await sendCtrl(t, LogicalKeyboardKey.keyZ);
+        }
+        expect(h.c.page.node(h.id)!.toRaw().text, theirs.toRaw().text);
+        expect(h.controllerIn(t).text, 'other');
+        await sendRedo(t);
+        expect('${h.saved.text} ${_recorded(h.c, h.id)}', matches('^starta01?2? other\$'));
+        expect(h.controllerIn(t).text, h.saved.text);
+      });
+    }
+
+    codeTest('ordinary typing: Ctrl+Z in the editor leaves the page alone', (t) async {
+      final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
+      h.c.requestBounds(h.id, const Bounds(40, 40, 480, 260));
+      h.c.setBackground(PageBackground.values.last);
+      await h.focusEditor(t);
+      await h.type(t, 'a');
+      for (var i = 0; i < 3; i++) {
+        await sendCtrl(t, LogicalKeyboardKey.keyZ);
+      }
+      expect((h.saved.text, h.c.canUndo), ('start', true));
+    });
+
     codeTest('two keystrokes and a second change, all in one frame', (t) async {
       final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
       await h.focusEditor(t);

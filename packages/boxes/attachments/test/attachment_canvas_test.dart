@@ -1474,6 +1474,35 @@ void main() {
       expect(field(t), shown(box).alt);
     });
 
+    for (final keys in [1, 3]) {
+      testWidgets('$keys keys before the rebuild: Ctrl+Z in the field gives the change back, Ctrl+Shift+Z the first key', (t) async {
+        Future<void> press({bool redo = false}) async {
+          await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          if (redo) await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+          await t.sendKeyEvent(LogicalKeyboardKey.keyZ);
+          if (redo) await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+          await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+          await t.pump(const Duration(seconds: 1));
+        }
+
+        await focusAlt(t);
+        await t.pump(const Duration(seconds: 1)); // the field's own history has the text shown
+        final theirs = image('B', rev: 'r-2');
+        c.applyExternal(c.page.replaceNode(theirs), save: false);
+        for (var i = 1; i <= keys; i++) {
+          t.testTextInput.enterText('A${'123'.substring(0, i)}');
+        }
+        await t.pump(const Duration(seconds: 1));
+        for (var i = 0; i < 2 && shown(now()).alt != 'B'; i++) {
+          expect(now().conflicts.single.node, theirs.toRaw());
+          await press();
+        }
+        expect((shown(now()).alt, now().isConflicted, field(t)), ('B', false, 'B'));
+        await press(redo: true);
+        expect((shown(now()).alt, now().conflicts.single.node, field(t)), ('A1', theirs.toRaw(), 'A1'));
+      });
+    }
+
     testWidgets('typing on in the frame of a merged change records nothing of its own', (t) async {
       await focusAlt(t);
       c.applyExternal(c.page.replaceNode(image('B', rev: 'r-2')), save: false);

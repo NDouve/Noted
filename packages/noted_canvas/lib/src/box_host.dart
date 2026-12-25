@@ -238,6 +238,7 @@ class _BoxHostState extends State<BoxHost> {
         live = r;
         _shown = node;
         moduleEditsOf(c).remove(node.id);
+        editsOverOf(c)[node.id]?.isOpen = false;
         _placed = null;
         module = c.modules.moduleFor(node.typeId);
       }
@@ -920,6 +921,7 @@ class _BoxHostState extends State<BoxHost> {
     if (base != null && now is BoxRecord && _replaced(base, now) && !c.readOnly && !c.disallowedTypes.contains(base.typeId)) {
       return _commitOver(c, base, codec, data);
     }
+    if (now is BoxRecord) editsOverOf(c)[id]?.before = now;
     final next = c.commit(id, data);
     if (next == null) return;
     _took(next, codec, data);
@@ -950,6 +952,7 @@ class _BoxHostState extends State<BoxHost> {
     final now = DateTime.now().millisecondsSinceEpoch;
     final mine = commitBox(base, codec, data, device: c.deviceName, at: c.deviceName == null ? null : now);
     _shown = mine;
+    final theirs = c.page.node(base.id)! as BoxRecord;
     final copy = commitOver(c, base, mine, codec, now: now, placed: _placed);
     if (copy != null) {
       _placed = copy;
@@ -958,6 +961,15 @@ class _BoxHostState extends State<BoxHost> {
     // This version stayed: the module goes on with it. Otherwise the next
     // build hands it the merged one.
     final after = c.page.node(base.id);
+    if (after is BoxRecord && !after.isSealed && !identical(after, theirs)) {
+      // A further edit before the module is built goes over the same change.
+      final last = editsOverOf(c)[base.id];
+      if (last != null && last.isOpen && identical(last.result, theirs)) {
+        last.result = after;
+      } else {
+        editsOverOf(c)[base.id] = EditOver(theirs, after);
+      }
+    }
     if (after is BoxRecord && !_replaced(mine, after)) _took(after, codec, data);
   }
 

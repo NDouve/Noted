@@ -117,6 +117,25 @@ void main() {
       both();
     });
 
+    codeTest('Ctrl+Z in the editor after a keystroke gives the change back, and Redo the key', (t) async {
+      final (h, store) = await _typedIn(t);
+      final other = await textData(store, 'other', name: 'b.txt');
+      h.c.applyExternal(_withData(h, other), save: false);
+      final theirs = h.c.page.node(h.id)! as BoxRecord;
+      h.controllerIn(t).replaceSelection('K');
+      final typed = h.controllerIn(t).text;
+      await t.pump();
+      await sendCtrl(t, LogicalKeyboardKey.keyZ);
+      expect(h.c.page.node(h.id)!.toRaw(), theirs.toRaw());
+      await h.settle(t);
+      expect(h.controllerIn(t).text, 'other');
+      // Loading the other file took the editor, and the focus, away: the page redoes.
+      h.c.redo();
+      await h.settle(t);
+      expect(h.controllerIn(t).text, typed);
+      expect((h.c.page.node(h.id)! as BoxRecord).conflicts.single.node, theirs.toRaw());
+    });
+
     codeTest('a keystroke in a box that was sealed: it is recorded, and the sealed box stays', (t) async {
       final (h, _) = await _typedIn(t);
       final old = h.c.page.node(h.id)! as BoxRecord;

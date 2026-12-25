@@ -56,8 +56,9 @@ sealed class PageChange {
 
   /// Records that [before] was replaced, in place, by another version of the
   /// same node (for example when a conflict is resolved). Reverting puts
-  /// [before] back.
-  const factory PageChange.replaced(CanvasNode before) = _Replaced;
+  /// [before] back. With [when], that is done only while it holds for the node as
+  /// it is; otherwise the step is dropped.
+  const factory PageChange.replaced(CanvasNode before, {bool Function(CanvasNode now)? when}) = _Replaced;
 
   /// Records that a box's `landed` marker changed from [before] (null: it had
   /// none), for example when the box was placed. Reverting restores only the
@@ -286,9 +287,13 @@ final class _LabelChanged extends PageChange {
 }
 
 final class _Replaced extends PageChange {
-  const _Replaced(this.before);
+  const _Replaced(this.before, {this.when, this._whenBack});
 
   final CanvasNode before;
+  final bool Function(CanvasNode now)? when;
+
+  // The [when] of the step this one takes back.
+  final bool Function(CanvasNode now)? _whenBack;
 
   @override
   Set<String> get expects => {_nodeKey(before.id)};
@@ -296,8 +301,8 @@ final class _Replaced extends PageChange {
   @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
     final current = page.node(before.id);
-    if (current == null) return null;
-    return (page.replaceNode(before), PageChange.replaced(current));
+    if (current == null || !(when?.call(current) ?? true)) return null;
+    return (page.replaceNode(before), _Replaced(current, when: _whenBack, whenBack: when));
   }
 }
 
@@ -655,6 +660,9 @@ final class PageHistory {
       }
     }
   }
+
+  /// Forgets [change], recorded with [record] and not undone since.
+  void forget(PageChange change) => _undo.removeWhere((e) => identical(e.single, change));
 
   /// Forgets the record of adding [id], and any later changes to it. Used
   /// when an empty box is discarded, so undo doesn't stop on a no-op. Safe
