@@ -767,11 +767,21 @@ class _NoteEditorState extends State<_NoteEditor>
     });
   }
 
-  // The caret at the end of the note: opened from the keyboard, no point was
-  // chosen.
+  // The last block with text in [node], itself included: a list item's children
+  // come after its own text.
+  static Node? _lastText(Node node) {
+    for (final child in node.children.reversed) {
+      if (_lastText(child) case final found?) return found;
+    }
+    return node.delta == null ? null : node;
+  }
+
+  // The caret at the end of the note's text: opened from the keyboard, no point
+  // was chosen. A picture or divider after it is passed over; the caret is on the
+  // last one only if the note has no text at all.
   void _openAtEnd() {
     if (!mounted || !widget.editable) return;
-    final last = _document.root.children.lastOrNull;
+    final last = _lastText(_document.root) ?? _document.root.children.lastOrNull;
     _activate(
       selection: Selection.collapsed(
         last == null ? Position(path: [0]) : Position(path: last.path, offset: last.delta?.length ?? 0),
