@@ -601,8 +601,10 @@ void main() {
       await settle();
       at(explicit).writeAsStringSync(inboxText([a, b, c]));
       at('Inbox-PC.md').writeAsStringSync(inboxText([a, b, c]));
-      await settle(rounds: 4);
-      expect(counts(main()), {hashOf(c): 1});
+      for (var i = 0; i < 4; i++) {
+        await settle(rounds: 1);
+        expect(counts(main()), {hashOf(c): 1}, reason: 'not even for one pass');
+      }
       expect((await nb.refreshInbox(binderPath)).copyLines, ['Everything in Inbox-PC.md is in Inbox.md or handled. You can delete Inbox-PC.md.']);
       later(2);
       await settle(rounds: 12);
