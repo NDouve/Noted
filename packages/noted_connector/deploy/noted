@@ -1018,12 +1018,16 @@ remove() {
   if [ "$WHOSE" = ours ]; then
     try docker network rm "$NETWORK" || fail "$(explain 'The network can'\''t be removed.')"
   fi
-  for _name in "$IMAGE" "$TOOLS"; do
-    [ -z "$_name" ] || docker image rm "$_name" > /dev/null 2>&1
-  done
-  # Without an image, a later install builds the connector.
+  # Without an image, a later install builds the connector. Saved first: a stop below
+  # must not leave the name of an image that is gone.
+  _images="$IMAGE $TOOLS"
   IMAGE='' TOOLS='' TOKEN='' PENDING=''
   save
+  # By their tags too, for what a stop left.
+  # shellcheck disable=SC2086
+  for _name in $_images "noted_connector:$ID" "noted_connector_tools:$ID"; do
+    docker image rm "$_name" > /dev/null 2>&1
+  done
   if [ -n "$_there" ]; then say 'Removed.'; else say 'Already removed.'; fi
   list_what_stays
 }

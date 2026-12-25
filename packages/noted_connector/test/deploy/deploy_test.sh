@@ -366,6 +366,10 @@ changes_a_value() {
   is_whole
   must 'the connection is there' has_connection
   must 'the server has the address' asked '--public-origin https://other.example.com'
+  noted install --change --port 9000
+  must 'the server has the port' asked '127.0.0.1:9000:8787'
+  noted install --change --app-id 99999999-2222-3333-4444-555555555555
+  must 'the server has the app id' asked NOTED_MS_CLIENT_ID=99999999-2222-3333-4444-555555555555
   noted install --change --proxy own
   ends 0
   must 'the tunnel went' is_gone "$FAKE/containers/noted-tunnel"
@@ -969,6 +973,8 @@ stopped_at_every_step() {
     rm "$FAKE/kill"
     [ "$last" -ge $at ] || break
     [ -z "$ON_LINUX" ] || /bin/sleep 0.05
+    # Two backups in one second would have one name; between real ones is a build.
+    [ "$AFTER" != update ] || /bin/sleep 1.1
     IN="$TOKEN
 "
     # shellcheck disable=SC2086
