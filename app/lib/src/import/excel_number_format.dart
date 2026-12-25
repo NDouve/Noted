@@ -45,10 +45,16 @@ const Map<int, String> _builtIn = {
 
 /// The format with the id [id], whose code is [code] if the file has one.
 ExcelNumberFormat excelNumberFormat(int id, String? code) {
-  final known = code ?? _builtIn[id];
+  final known = excelFormatCode(id, code);
   if (known != null) return readExcelFormat(known);
   return ExcelNumberFormat(null, isShown: id == 0);
 }
+
+/// The code of the format [id]; null if neither the file ([code]) nor Excel has one.
+String? excelFormatCode(int id, String? code) => code ?? _builtIn[id];
+
+/// How far 1904-01-01, day 0 of the other date system, is in the 1900 one.
+const int days1904 = 1462;
 
 /// The longest code Excel has.
 const int _longest = 255;
@@ -162,4 +168,44 @@ SheetNumberFormat? _number(List<String> sections) {
   }
   if (isPercent || open || symbol.length > SheetNumberFormat.maxCurrency) return null;
   return SheetNumberFormat(SheetFormatKind.currency, decimals: decimals, grouping: grouping, currency: '$symbol');
+}
+
+/// [days] as the time format [code] shows it, always with 24 hours: `15:30`,
+/// and `30:00` where it counts on past a day (`[h]:mm`). Null if [code] isn't a
+/// format of times alone, or shows less than a second or a time before 0.
+String? excelTimeText(double days, String code) {
+  if (code.length > _longest) return null;
+  final section = _sections(code).first;
+  if (!isExcelDateFormat(section) || !(days >= 0 && days < 1e6)) return null;
+  final plain = section.replaceAll(_dateNoise, ' ').toLowerCase().replaceAll(RegExp('am/pm|a/p'), ' ');
+  if (plain.contains(RegExp(r'[^hms\s:.,\[\]]')) || RegExp(r's\]?\s*[.,]\s*0').hasMatch(plain)) return null;
+  // Months, not minutes.
+  if (!plain.contains(RegExp('[hs]')) && !plain.contains('[')) return null;
+  String two(int n) => '$n'.padLeft(2, '0');
+  final counts = plain.contains('[');
+  final total = (days * 86400).round();
+  final seconds = counts ? total : total % 86400;
+  final hour = seconds ~/ 3600, minute = seconds ~/ 60 % 60, second = seconds % 60;
+  if (plain.contains('h')) return '${two(hour)}:${two(minute)}${plain.contains('s') ? ':${two(second)}' : ''}';
+  if (plain.contains('[s')) return '$seconds';
+  if (plain.contains('[m')) return '${two(seconds ~/ 60)}${plain.contains('s') ? ':${two(second)}' : ''}';
+  return '${hour > 0 ? '${two(hour)}:' : ''}${two(minute)}:${two(second)}';
+}
+
+/// [number] with the digits a code like `00000` or `000-0000` asks for, as
+/// for a postal code. Null for another code, or a number that isn't whole.
+String? excelDigitsText(double number, String code) {
+  if (code.length > _longest) return null;
+  final places = code.replaceAll(RegExp(r'[\\"]'), '');
+  final zeros = '0'.allMatches(places).length;
+  if (zeros < 2 || !RegExp(r'^[0 \-]+$').hasMatch(places)) return null;
+  if (number != number.truncateToDouble() || number < 0 || number >= 1e15) return null;
+  final digits = '${number.toInt()}'.padLeft(zeros, '0');
+  // More digits than places stand before the first one.
+  var at = digits.length - zeros;
+  final text = StringBuffer(digits.substring(0, at));
+  for (var i = 0; i < places.length; i++) {
+    text.write(places[i] == '0' ? digits[at++] : places[i]);
+  }
+  return '$text';
 }

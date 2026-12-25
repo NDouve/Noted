@@ -5,24 +5,30 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:noted_box_sheet/sheet_model.dart'
+    show DateValue, NumberValue, SheetBuilder, SheetFormatKind, SheetNumberFormat, formatValue;
 import 'package:noted_core/noted_core.dart';
 
+import 'excel_number_format.dart';
 import 'import_limits.dart';
 import 'import_result.dart';
 import 'mini_xml.dart';
 import 'sheet_blocks.dart';
+import 'xlsx_styles.dart';
 import 'zip_reader.dart';
 
 /// The sheets of an `.xlsx` as tables: shared, inline and plain strings,
-/// booleans, numbers as written, formulas as their cached value, dates as the
-/// stored number (cell formats aren't applied). A cell is placed by its
-/// reference; one past the row or column limit is skipped before anything is
-/// allocated, and `<dimension>` is ignored.
+/// booleans, numbers as written, formulas as their cached value. Dates, times,
+/// percentages and leading zeros are as the workbook shows them; the other
+/// number formats are only named, so that a table's formulas can count the
+/// numbers. A cell is placed by its reference; one past the row or column limit
+/// is skipped before anything is allocated, and `<dimension>` is ignored.
 BlocksResult xlsxToBlocks(Uint8List bytes, ImportLimits limits, String fileName) =>
     sheetsToBlocks(xlsxSheets(bytes, limits), limits, fileName);
 
-/// The sheets of an `.xlsx`, in workbook order.
-List<SheetData> xlsxSheets(Uint8List bytes, ImportLimits limits) {
+/// The sheets of an `.xlsx`, in workbook order. [allFormats] applies every
+/// number format a Sheet box can show, for numbers that are only looked at.
+List<SheetData> xlsxSheets(Uint8List bytes, ImportLimits limits, {bool allFormats = false}) {
   final zip = ZipReader(bytes, limits);
   final workbook = zip.read('xl/workbook.xml');
   if (workbook == null) throw const ImportException('is not an Excel workbook');
@@ -40,6 +46,8 @@ List<SheetData> xlsxSheets(Uint8List bytes, ImportLimits limits) {
   if (sharedBytes != null) {
     parseXml(_decode(sharedBytes), _SharedStrings(shared), maxDepth: limits.xmlDepth);
   }
+  final styles = _stylesOf(zip, limits);
+  final date1904 = xmlFlag(wb.child('workbookPr')?.attributes['date1904']);
   final sheets = <SheetData>[];
   var n = 0;
   for (final s in wb.child('sheets')?.elements ?? const <XmlElement>[]) {
@@ -49,12 +57,27 @@ List<SheetData> xlsxSheets(Uint8List bytes, ImportLimits limits) {
     final path = rels[s.attributes['id'] ?? ''] ?? 'xl/worksheets/sheet$n.xml';
     final data = zip.read(path);
     if (data == null) continue;
-    final h = _SheetReader(shared, limits);
+    final h = _SheetReader(shared, limits, styles, date1904: date1904, allFormats: allFormats);
     parseXml(_decode(data), h, maxDepth: limits.xmlDepth);
-    sheets.add(gridOf(name, h.cells, rowsCut: h.rowsCut, columnsCut: h.columnsCut));
+    sheets.add(
+      gridOf(name, h.cells, rowsCut: h.rowsCut, columnsCut: h.columnsCut, plainFormats: h.plainFormats),
+    );
   }
   if (sheets.isEmpty) throw const ImportException('has no sheets to import');
   return sheets;
+}
+
+/// The cell formats. A part that can't be read doesn't refuse the file: the
+/// numbers are plain then, which is named.
+XlsxStyles _stylesOf(ZipReader zip, ImportLimits limits) {
+  final styles = XlsxStyles();
+  try {
+    final bytes = zip.read('xl/styles.xml');
+    if (bytes != null) parseXml(_decode(bytes), styles, maxDepth: limits.xmlDepth);
+    return styles;
+  } on ImportException {
+    return XlsxStyles();
+  }
 }
 
 String _decode(Uint8List b) => utf8.decode(b, allowMalformed: true);
@@ -106,20 +129,29 @@ class _SharedStrings implements XmlHandler {
 
 /// One worksheet: its `c` cells, placed by reference.
 class _SheetReader implements XmlHandler {
-  _SheetReader(this._shared, this._limits);
+  _SheetReader(this._shared, this._limits, this._styles, {required this.date1904, required this.allFormats});
 
   final List<String> _shared;
   final ImportLimits _limits;
+  final XlsxStyles _styles;
+
+  /// Whether the days are counted from 1904.
+  final bool date1904;
+  final bool allFormats;
 
   /// Row to column to text.
   final Map<int, Map<int, String>> cells = {};
   bool rowsCut = false;
   bool columnsCut = false;
 
+  /// The codes of the formats that weren't applied.
+  final Set<String> plainFormats = {};
+
   final List<String> _stack = [];
   int _row = -1;
   int _col = -1;
   String? _type;
+  int _style = 0;
   bool _skip = false;
   StringBuffer _value = StringBuffer();
   StringBuffer _inline = StringBuffer();
@@ -142,6 +174,7 @@ class _SheetReader implements XmlHandler {
           _col++;
         }
         _type = attributes['t'];
+        _style = int.tryParse(attributes['s'] ?? '') ?? 0;
         // Past a limit, the cell is read no further and nothing is stored.
         _skip = _row >= _limits.rows || _col >= _limits.columns;
         _value = StringBuffer();
@@ -197,12 +230,49 @@ class _SheetReader implements XmlHandler {
         t = _inline.toString();
       case 'b':
         t = v.trim() == '1' ? 'TRUE' : (v.trim() == '0' ? 'FALSE' : v);
+      case 'd':
+        final date = DateValue.tryParse(v.trim().replaceFirst(RegExp(r'(?:\.\d+)?Z?$'), ''));
+        t = date == null ? v : formatValue(date, _dateFormat(_styles.at(_style)?.number));
+      case null || 'n':
+        t = _numberText(v);
       default:
         t = v;
     }
     _hasValue = t.isNotEmpty;
     return _hasValue ? cutUtf8(t, noteCellReadMax) : '';
   }
+
+  /// The number [text] as the format of its cell shows it.
+  String _numberText(String text) {
+    final value = SheetBuilder.importedNumber(text.trim());
+    if (value is! NumberValue) return text;
+    final style = _styles.at(_style);
+    if (style == null) {
+      if (_style > 0) plainFormats.add('');
+      return text;
+    }
+    final ExcelNumberFormat number = style.number;
+    final code = style.code ?? '', kind = number.format?.kind;
+    if (number.isShown && kind == null) return text;
+    if (number.isDate) {
+      final date = DateValue.fromSerial(value.value + (date1904 ? days1904 : 0));
+      if (date != null) return formatValue(date, _dateFormat(number));
+    } else {
+      final apart = excelTimeText(value.value, code) ?? excelDigitsText(value.value, code);
+      if (apart != null) return apart;
+      if (number.isShown) {
+        final shown = formatValue(value, number.format);
+        if (allFormats || kind == SheetFormatKind.percent || shown == text) return shown;
+      }
+    }
+    plainFormats.add(code);
+    return text;
+  }
+
+  /// Noted's layout for a date in [number]; null, which shows the time if there
+  /// is one, for an Excel layout that isn't a plain date or date and time.
+  static SheetNumberFormat? _dateFormat(ExcelNumberFormat? number) =>
+      number != null && number.isShown ? number.format : null;
 }
 
 /// The zero-based (row, column) of a reference like `B7`, or null.

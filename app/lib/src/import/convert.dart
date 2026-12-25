@@ -16,7 +16,7 @@ import 'import_format.dart';
 import 'import_limits.dart';
 import 'import_result.dart';
 import 'import_text.dart';
-import 'sheet_blocks.dart' show SheetData;
+import 'sheet_blocks.dart' show SheetData, plainFormatsNotice;
 import 'txt.dart';
 import 'xlsx.dart';
 
@@ -120,7 +120,7 @@ ConvertedSheets convertToSheetsNow(ImportFormat format, String name, Uint8List b
     var malformed = false;
     switch (format) {
       case ImportFormat.sheet:
-        all = xlsxSheets(bytes, limits);
+        all = xlsxSheets(bytes, limits, allFormats: true);
       case ImportFormat.csv:
         final decoded = decodeImportText(bytes);
         malformed = decoded.malformed;
@@ -162,6 +162,7 @@ ConvertedSheets convertToSheetsNow(ImportFormat format, String name, Uint8List b
       notices: [
         if (parts.isNotEmpty) '"$name": left out ${parts.join('; ')}.',
         if (long) '"$name": long cells were shortened.',
+        ?plainFormatsNotice(name, all),
         if (malformed) notUtf8Notice(name),
       ],
     );
