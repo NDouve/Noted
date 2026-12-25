@@ -308,6 +308,37 @@ void main() {
     expect(jsonEncode(children), jsonEncode([...before, ...markdownToNoteBlocks('more')]));
   });
 
+  test('a closed append after a paragraph that holds only a formula keeps the formula (steward R-9)', () async {
+    install();
+    approve();
+    final boxId = json(await call('create_box', {'page_id': Ids.binderPriv, 'content': '# Plan'}))['box']! as String;
+    final page = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+    final box = page.node(boxId)! as BoxRecord;
+    final d = (box.data!.decode()! as Map).cast<String, Object?>();
+    final doc = Map<String, Object?>.from(d['document']! as Map);
+    final formula = {
+      'type': 'paragraph',
+      'data': {
+        'delta': [
+          {
+            'insert': '',
+            'attributes': {'formula': 'x+1'},
+          },
+        ],
+      },
+    };
+    final before = [...(doc['children']! as List), formula];
+    doc['children'] = before;
+    File(pagePath(Ids.binderPriv)).writeAsStringSync(
+      writePage(page.replaceNode(box.withContent(data: RawJson.encode({...d, 'document': doc}), dataVersion: 1, snapshotText: box.snapshotText, newRev: 'r-formula'))),
+    );
+    final out = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': boxId, 'content': 'more', 'mode': 'append'});
+    expect(out.isError, isFalse, reason: out.text);
+    final after = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync()).node(boxId)! as BoxRecord;
+    final children = ((after.data!.decode()! as Map)['document']! as Map)['children']! as List;
+    expect(jsonEncode(children), jsonEncode([...before, ...markdownToNoteBlocks('more')]));
+  });
+
   for (final shape in ['children is not a list', 'document is not an object']) {
   test('a closed append to a note whose $shape is refused and the file is unchanged (R-3)', () async {
     install();
