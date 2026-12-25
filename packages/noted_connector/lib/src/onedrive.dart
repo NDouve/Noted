@@ -126,13 +126,33 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
 
   @override
   InboxStore inbox(bool Function(InboxRequest request) stillGranted) => _inboxes = RemoteFiling(
-    inbox: () => GraphInbox(_filing, _choices.now!.account.drive, client: _http),
+    inbox: _inboxOf,
     receipts: _receipts,
     folderOf: _folderOf,
     stillGranted: stillGranted,
     whyNot: _whyNot,
     now: _clock.now,
   );
+
+  // The inbox in the folder [item]. What is refused there counts for the folder of the
+  // account that is signed in now, whatever is chosen when the answer comes.
+  RemoteInbox _inboxOf(String item) {
+    final account = _choices.now!.account, key = keyOf(account, item);
+    void refused({bool isSignIn = false}) => switch (_mirrors[key]) {
+      final mirror? => mirror.refuse(isSignIn: isSignIn),
+      null => _copies.refuse(key),
+    };
+    return GraphInbox(
+      _filing,
+      account.drive,
+      client: _http,
+      onFolderRefused: refused,
+      onSignInRefused: () => refused(isSignIn: true),
+    );
+  }
+
+  @override
+  int get refusals => _copies.refusals;
 
   // The folder a grant is for, while the account is signed in and it is chosen.
   String? _folderOf(InboxRequest r) {
@@ -254,13 +274,14 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
       final inTime = await _refreshed(limit - since.elapsed);
       _requireSignIn();
       final mirrors = _mirrors.values.toList();
-      if (mirrors.any((m) => m.isSignInRefused)) throw const StorageUnavailable(signedOut);
-      if (mirrors.any((m) => m.isRefused)) throw const StorageUnavailable(refused);
+      _requireNoRefusal(mirrors);
       final isFresh = mirrors.every((m) => m.freshAt > began);
       // Asked for this call, and OneDrive didn't answer.
       final isCutOff = mirrors.any((m) => m.triedAt > began && m.freshAt != m.triedAt);
       final (:folders, :oldest, why: reason) = await _read(mirrors);
       _requireSignIn();
+      // A filing may have been refused while they were read.
+      _requireNoRefusal(mirrors);
       if (folders != null && isFresh) return (folders: folders, oldest: null);
       if (folders != null && (isCutOff || !inTime)) return (folders: folders, oldest: oldest);
       why = reason ?? changing;
@@ -268,6 +289,11 @@ final class OneDriveStorage implements ConnectorStorage, CopiedFolderSource {
       if (isCutOff && reason == incomplete) throw const StorageUnavailable(incomplete);
     }
     throw StorageUnavailable(why);
+  }
+
+  static void _requireNoRefusal(List<FolderMirror> mirrors) {
+    if (mirrors.any((m) => m.isSignInRefused)) throw const StorageUnavailable(signedOut);
+    if (mirrors.any((m) => m.isRefused)) throw const StorageUnavailable(refused);
   }
 
   void _requireSignIn() {

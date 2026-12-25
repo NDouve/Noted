@@ -22,6 +22,9 @@ final class StoreUnavailable implements Exception {
 /// One recorded change.
 typedef JournalRow = ({int seq, String event, Map<String, Object?> data});
 
+// A change as its line has it.
+typedef _Row = ({int version, int seq, String prev, String hash, JournalRow row});
+
 /// The connector's changes, one JSON line each, in two files of the data folder:
 /// [stateName] holds the rows, each with the hash of the row before it, and
 /// [headsName] the number and hash of every row that was confirmed. A row is
@@ -39,7 +42,9 @@ final class Journal {
   /// The event of a compacted journal's first row: the whole state.
   static const String snapshot = 'snapshot';
 
-  static const int _version = 1;
+  // 1 had one folder for all permissions in a binder, which says too little to go on
+  // with: whose it was isn't in it.
+  static const int _version = 2, _older = 1;
   static final String _zero = '0' * 64;
 
   final StoreFiles _files;
@@ -74,15 +79,50 @@ final class Journal {
   /// file as it is; so does [validate], which gets every row before anything is
   /// repaired and throws for one it can't take.
   static (Journal, List<JournalRow>) open(StoreFiles files, void Function(List<JournalRow> rows) validate) {
-    if (!files.exists(stateName) || !files.exists(headsName)) {
+    List<int>? read(String name) => files.exists(name) ? files.read(name) : null;
+    final (:stateBytes, :headBytes, :stateLines, :headLines, :stateTorn, :headsTorn, :rows, :confirmed) = _checked(read, validate);
+    if (stateTorn) _rewrite(files, stateName, stateBytes, _join(stateLines));
+    final confirmedHeads = [...headLines];
+    for (final r in rows) {
+      if (r.seq > confirmed) confirmedHeads.add(_head(r.seq, r.hash));
+    }
+    if (headsTorn) {
+      _rewrite(files, headsName, headBytes, _join(confirmedHeads));
+    } else if (confirmedHeads.length > headLines.length) {
+      files.append(headsName, _join(confirmedHeads.sublist(headLines.length)));
+    }
+    final last = rows.last;
+    return (
+      Journal._(files, last.seq, last.hash, _Tail.of(_join(stateLines)), _Tail.of(_join(confirmedHeads))),
+      [for (final r in rows) r.row],
+    );
+  }
+
+  /// Throws what [open] would for the files [read] gives, null for one that is
+  /// missing. It writes nothing.
+  static void check(List<int>? Function(String name) read, void Function(List<JournalRow> rows) validate) => _checked(read, validate);
+
+  static ({
+    List<int> stateBytes,
+    List<int> headBytes,
+    List<String> stateLines,
+    List<String> headLines,
+    bool stateTorn,
+    bool headsTorn,
+    List<_Row> rows,
+    int confirmed,
+  })
+  _checked(List<int>? Function(String name) read, void Function(List<JournalRow> rows) validate) {
+    final stateBytes = read(stateName), headBytes = read(headsName);
+    if (stateBytes == null || headBytes == null) {
       throw const StoreUnavailable('A file of the store is missing. Restore the whole data folder, or start with a new one.');
     }
-    final stateBytes = files.read(stateName), headBytes = files.read(headsName);
     final (stateLines, stateTorn) = _lines(stateBytes);
     final (headLines, headsTorn) = _lines(headBytes);
-    final rows = <({int seq, String prev, String hash, JournalRow row})>[];
+    final rows = <_Row>[];
     for (final line in stateLines) {
       final r = _parseRow(line);
+      if (rows.isNotEmpty && r.version != rows.first.version) throw _damaged;
       final last = rows.lastOrNull;
       final follows = last == null
           ? (r.seq == 1 && r.prev == _zero) || (r.seq > 1 && r.row.event == snapshot)
@@ -105,22 +145,19 @@ final class Journal {
     }
     final confirmed = heads.isEmpty ? 0 : heads.last.seq;
     if (first.seq > confirmed + 1) throw _damaged;
+    if (first.version == _older) {
+      throw const StoreUnavailable('This connector store uses an older permission format. Start with a new data folder. Nothing was changed.');
+    }
     validate([for (final r in rows) r.row]);
-
-    if (stateTorn) _rewrite(files, stateName, stateBytes, _join(stateLines));
-    final confirmedHeads = [...headLines];
-    for (final r in rows) {
-      if (r.seq > confirmed) confirmedHeads.add(_head(r.seq, r.hash));
-    }
-    if (headsTorn) {
-      _rewrite(files, headsName, headBytes, _join(confirmedHeads));
-    } else if (confirmedHeads.length > headLines.length) {
-      files.append(headsName, _join(confirmedHeads.sublist(headLines.length)));
-    }
-    final last = rows.last;
     return (
-      Journal._(files, last.seq, last.hash, _Tail.of(_join(stateLines)), _Tail.of(_join(confirmedHeads))),
-      [for (final r in rows) r.row],
+      stateBytes: stateBytes,
+      headBytes: headBytes,
+      stateLines: stateLines,
+      headLines: headLines,
+      stateTorn: stateTorn,
+      headsTorn: headsTorn,
+      rows: rows,
+      confirmed: confirmed,
     );
   }
 
@@ -232,7 +269,7 @@ final class Journal {
 
   static final RegExp _hashEnd = RegExp(r',"hash":"([0-9a-f]{64})"\}$');
 
-  static ({int seq, String prev, String hash, JournalRow row}) _parseRow(String line) {
+  static _Row _parseRow(String line) {
     final end = _hashEnd.firstMatch(line);
     if (end == null) throw _damaged;
     final body = '${line.substring(0, end.start)}}';
@@ -240,13 +277,13 @@ final class Journal {
     try {
       final json = jsonDecode(body);
       if (json case {
-        'v': _version,
+        'v': final int version && (_version || _older),
         'seq': final int seq,
         'prev': final String prev,
         'event': final String event,
         'data': final Map<String, Object?> data,
       }) {
-        return (seq: seq, prev: prev, hash: end.group(1)!, row: (seq: seq, event: event, data: data));
+        return (version: version, seq: seq, prev: prev, hash: end.group(1)!, row: (seq: seq, event: event, data: data));
       }
     } on FormatException {
       // Damaged, below.

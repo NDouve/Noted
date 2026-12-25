@@ -34,14 +34,21 @@ final class DataFolder {
   /// or lie in [binders], where all binder folders are.
   ///
   /// Nothing is made before all of that is known, the lock included, and it is
-  /// looked at once more under the lock.
-  factory DataFolder.open(String path, {bool create = false, String? binders}) {
+  /// looked at once more under the lock. Where there is no lock yet, [checkStore]
+  /// gets the store's files too and throws for one that will be refused.
+  factory DataFolder.open(String path, {bool create = false, String? binders, void Function(List<int>? Function(String name) read)? checkStore}) {
     if (_posix) _umask(0x3f); // 0077
     final folder = Directory(path).absolute;
     if (!_check(folder.path, create: create, binders: binders)) {
       folder.createSync(recursive: true);
     }
     final real = folder.resolveSymbolicLinksSync();
+    if (!create && checkStore != null && !File('$real/$lockName').existsSync()) {
+      checkStore((name) {
+        final file = File('$real/$name');
+        return file.existsSync() ? file.readAsBytesSync() : null;
+      });
+    }
     // A lock of macOS and Linux doesn't exclude its own process.
     if (!_held.add(real)) throw const DataFolderProblem(_inUse);
     RandomAccessFile? file;
@@ -154,7 +161,7 @@ final class DataFolder {
   }
 
   static List<String> _namesIn(String folder) => [
-    for (final e in Directory(folder).listSync(followLinks: false)) e.path.split(RegExp(r'[\\/]')).last,
+    for (final e in Directory(folder).listSync(followLinks: false)) e.path.split(Platform.pathSeparator).last,
   ];
 
   // Binder folders may be synced, and Noted takes what is in one for its own.
@@ -191,7 +198,7 @@ final class DataFolder {
 
     private(real, 'data folder');
     for (final e in Directory(real).listSync(followLinks: false)) {
-      final name = e.path.split(RegExp(r'[\\/]')).last;
+      final name = e.path.split(Platform.pathSeparator).last;
       final type = FileSystemEntity.typeSync(e.path, followLinks: false);
       if (name == cacheName && type == FileSystemEntityType.directory) {
         private(e.path, 'folder "$name" in the data folder');
@@ -297,7 +304,7 @@ final class CacheFolder {
   // An empty folder in a copy's, as long as that isn't whole and another one is used.
   static const String _beside = 'beside';
 
-  // One in a copy's, while Microsoft refuses to list what it copies.
+  // One beside a key's copies, while Microsoft refuses to list what they copy.
   static const String _refused = 'refused';
 
   String get _root => _files.folder.file(DataFolder.cacheName).path;
@@ -326,7 +333,11 @@ final class CacheFolder {
   void make(String key, int number, {bool isBeside = false}) {
     _files._write();
     final at = _at(key, number);
-    for (final path in [_root, '$_root/$key', at, if (isBeside) '$at/$_beside', '$at/work', '$at/state']) {
+    _makeFolders([_root, '$_root/$key', at, if (isBeside) '$at/$_beside', '$at/work', '$at/state']);
+  }
+
+  static void _makeFolders(List<String> paths) {
+    for (final path in paths) {
       if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) Directory(path).createSync();
       if (!_isFolder(path)) throw FileSystemException('Not a folder', path);
     }
@@ -344,19 +355,20 @@ final class CacheFolder {
   }
 
   /// Whether [setRefused] said so last.
-  bool isRefused(String key, int number) =>
-      FileSystemEntity.typeSync('${_at(key, number)}/$_refused', followLinks: false) != FileSystemEntityType.notFound;
+  bool isRefused(String key) =>
+      FileSystemEntity.typeSync('$_root/$key/$_refused', followLinks: false) != FileSystemEntityType.notFound;
 
-  /// Keeps with a copy, over a restart, whether Microsoft refuses to list its folder.
-  void setRefused(String key, int number, bool isRefused) {
-    if (this.isRefused(key, number) == isRefused) return;
+  /// Keeps beside the copies of [key], over a restart, whether Microsoft refuses to list
+  /// their folder. A copy needn't be there.
+  void setRefused(String key, bool isRefused) {
+    if (this.isRefused(key) == isRefused) return;
     _files._write();
-    if (!isThere(key, number)) throw FileSystemException('Not a folder', _at(key, number));
-    final mark = Directory('${_at(key, number)}/$_refused');
+    final mark = '$_root/$key/$_refused';
     if (isRefused) {
-      mark.createSync();
+      _makeFolders([_root, '$_root/$key', mark]);
     } else {
-      mark.deleteSync();
+      if (![_root, '$_root/$key'].every(_isFolder)) throw FileSystemException('Not a folder', '$_root/$key');
+      Directory(mark).deleteSync();
     }
   }
 
@@ -365,7 +377,7 @@ final class CacheFolder {
   bool dropEmpty(String key, int number) {
     _files._write();
     final at = _at(key, number), above = [_root, '$_root/$key'];
-    for (final path in ['$at/work', '$at/state', '$at/$_beside', '$at/$_refused', at, '$_root/$key']) {
+    for (final path in ['$at/work', '$at/state', '$at/$_beside', at, '$_root/$key']) {
       final isReached = above.every(_isFolder) && (path.length <= at.length || _isFolder(at));
       if (isReached && _isFolder(path) && Directory(path).listSync(followLinks: false).isEmpty) Directory(path).deleteSync();
     }
@@ -377,6 +389,6 @@ final class CacheFolder {
   static List<String> _foldersIn(String path) => [
     if (_isFolder(path))
       for (final e in Directory(path).listSync(followLinks: false))
-        if (e is Directory) e.path.split(RegExp(r'[\\/]')).last,
+        if (e is Directory) e.path.split(Platform.pathSeparator).last,
   ];
 }

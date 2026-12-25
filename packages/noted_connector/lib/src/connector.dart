@@ -37,7 +37,7 @@ final class Connector {
   }) async {
     final authority = Authority(store, metadata ?? ClientMetadata(), clock, origin: origin);
     final sessions = OwnerSessions(store, clock);
-    final grants = ConnectionGrants(store, storage.kind);
+    final grants = ConnectionGrants(store, storage.kind, refusals: () => storage.refusals);
     final derivations = derive == null ? Derivations() : Derivations(derive);
     final log = AccessLog(files, clock);
     bool mayFile(InboxRequest r) => !files.isStopping && grants.revisionOf(r.connectionId) == r.revision;

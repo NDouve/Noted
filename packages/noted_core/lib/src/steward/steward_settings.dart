@@ -6,6 +6,7 @@ import '../ai/ai_code_format.dart' show aiKeyHash;
 import '../ai/box_settings.dart';
 import '../binder/binder.dart';
 import '../json/raw_json.dart';
+import '../model/box_types.dart';
 import '../model/page.dart';
 import 'steward_rules.dart';
 
@@ -234,15 +235,45 @@ final class StewardSettings {
   bool equals(StewardSettings other) => stewardJsonEquals(json, other.json);
 }
 
+/// Whether the steward box [box], or a version recorded in its conflicts at
+/// any depth, is marked encrypted ([isEncryptedBox]). None of its data is then
+/// decoded, here or by a codec, and it authorizes nothing. Only headers are
+/// read.
+bool stewardBoxIsEncrypted(BoxRecord box) =>
+    isEncryptedBox(box) || _recordsEncrypted(box.noted['conflicts'], box.id);
+
+bool _recordsEncrypted(RawJson? conflicts, String boxId) {
+  if (conflicts == null || !conflicts.isArray) return false;
+  try {
+    for (final entry in JsonSpanReader.readArray(conflicts.text)) {
+      if (!entry.isObject) continue;
+      for (final (name, node) in RawObject.parse(entry.text).entries) {
+        if (name != 'node' || !node.isObject) continue;
+        final other = readNode(node, fallbackId: boxId);
+        if (other is BoxRecord &&
+            (isEncryptedBox(other) ||
+                _recordsEncrypted(other.noted['conflicts'], boxId))) {
+          return true;
+        }
+      }
+    }
+  } on FormatException {
+    // Not readable, or too deep: [BoxRecord.hasRepeatingConflict] tells.
+  }
+  return false;
+}
+
 /// The decoded versions of the steward box [box]: its data, then each version
 /// recorded in its conflicts, at the data version this build reads. A version
-/// that doesn't decode is left out; [StewardBoxVersions.unreadable] says one
+/// that doesn't decode is left out, and every version of a box that
+/// [stewardBoxIsEncrypted]; [StewardBoxVersions.unreadable] says one
 /// was.
 typedef StewardBoxVersions = ({List<StewardBoxData> versions, bool unreadable});
 
 /// See [StewardBoxVersions]. Only for a box whose type its page allows (the
 /// caller gates first, rule 6).
 StewardBoxVersions stewardBoxVersionsOf(BoxRecord box) {
+  if (stewardBoxIsEncrypted(box)) return (versions: const [], unreadable: true);
   final out = <StewardBoxData>[];
   // A record with a field twice is refused, so it isn't among the conflicts.
   var bad = box.hasRepeatingConflict;

@@ -35,15 +35,15 @@ void main() {
     final kept = jsonDecode(jsonEncode(state!.toJson())) as Map<String, Object?>;
     final same = {'clientName': 'Claude', 'clientHash': 'client', 'redirectHost': 'claude.ai', 'resource': 'https://noted.example.com/mcp'};
     final more = {'scope': 'noted offline_access', 'created': 5, 'code': code};
+    const one = {'permission': 'readAndFile', 'folder': 'b1/One'};
     expect(kept, {
       'owner': 'owner',
       'salt': 'salt',
       'registration': 'registration',
       'storage': 'local',
       'revision': 12,
-      'folders': {'b1': 'b1/One', 'b2': 'b2/Two'},
       'names': {'b1': 'One', 'b2': 'Two'},
-      'defaults': {'b1': 'readAndFile'},
+      'defaults': {'b1': one},
       'bindings': {
         'b2': {'salt': 'bs', 'hash': 'bh', 'fallback': 'readOnly'},
       },
@@ -51,12 +51,12 @@ void main() {
       'connections': [
         {
           'id': 'c1', 'label': 'Work', 'clientHost': 'claude.ai', ...same, ...more, 'revision': 9, 'codeUsed': true, //
-          'grants': {'b1': 'readAndFile'}, 'refresh': 'r3', 'previousRefresh': 'r2', 'spentRefresh': ['r1'],
+          'grants': {'b1': one}, 'refresh': 'r3', 'previousRefresh': 'r2', 'spentRefresh': ['r1'],
           'access': {'a1': 100, 'a2': 150, 'a3': 160},
         },
         {
           'id': 'c2', 'label': 'AI', 'clientHost': null, ...same, ...more, 'revision': 12, 'codeUsed': false, //
-          'grants': {'b1': 'readAndFile', 'b2': 'read'}, 'refresh': null, 'previousRefresh': null, 'spentRefresh': <String>[],
+          'grants': {'b1': one, 'b2': {'permission': 'read', 'folder': 'b2/Two'}}, 'refresh': null, 'previousRefresh': null, 'spentRefresh': <String>[],
           'access': <String, int>{},
         },
       ],
@@ -65,6 +65,81 @@ void main() {
     // A store from before names were kept.
     final older = {...kept}..remove('names');
     expect(ConnectorState.after(null, 13, 'snapshot', older).toJson(), older);
+  });
+
+  group('a change ends what is under way for the connections it is about, and no other:', () {
+    const both = {'c1', 'c2'}, none = <String>{};
+    Map<String, Object?> connect(String id) => {
+      'id': id, 'label': 'AI', 'clientName': 'Claude', 'clientHost': null, 'clientHash': 'client', 'redirectHost': 'claude.ai', //
+      'resource': 'https://noted.example.com/mcp', 'scope': 'noted', 'created': 5,
+      'code': {'hash': 'code', 'challenge': 'challenge', 'redirectUri': 'https://claude.ai/api/mcp/auth_callback', 'expires': 9},
+    };
+    // c1 has b1 and c2 has b1 and b2, all given in One and Two; the last change is 10.
+    ConnectorState before() {
+      ConnectorState? s;
+      for (final (i, (event, data)) in <(String, Map<String, Object?>)>[
+        ('init', {'owner': 'owner', 'salt': 'salt', 'registration': 'registration'}),
+        ('storage', {'kind': 'onedrive'}),
+        ('account', {'account': 'a', 'drive': 'd', 'personal': true}),
+        ('folder', {'item': 'i1', 'name': 'Noted/One'}),
+        ('default', {'binder': 'b1', 'permission': 'readAndFile', 'folder': 'b1/i1', 'name': 'One'}),
+        ('connect', connect('c1')),
+        ('connect', connect('c2')),
+        ('grant', {'connection': 'c2', 'binder': 'b2', 'permission': 'read', 'folder': 'b2/i2', 'name': 'Two'}),
+        ('exchange', {'connection': 'c1', 'refresh': 'r', 'access': 'a', 'expires': 100}),
+        ('exchange', {'connection': 'c2', 'refresh': 'r', 'access': 'a', 'expires': 100}),
+      ].indexed) {
+        s = ConnectorState.after(s, i + 1, event, data);
+      }
+      return s!;
+    }
+
+    Map<String, Object?> set(String binder, String folder, {String? to}) => {'binder': binder, 'connection': ?to, 'permission': 'read', 'folder': '$binder/$folder'};
+    for (final (what, event, data, changed) in <(String, String, Map<String, Object?>, Set<String>)>[
+      ('a default in the same folder', 'default', set('b1', 'i1'), none),
+      ('a default in another folder', 'default', set('b1', 'i3'), none),
+      ('a default taken away', 'default', {'binder': 'b1'}, none),
+      ('a grant', 'grant', set('b1', 'i1', to: 'c1'), {'c1'}),
+      ('a grant in another folder', 'grant', set('b1', 'i3', to: 'c2'), {'c2'}),
+      ('a grant taken away', 'grant', {'connection': 'c1', 'binder': 'b1'}, {'c1'}),
+      ('a binder removed', 'remove', {'binder': 'b2'}, {'c2'}),
+      ('a phrase', 'bind', {'binder': 'b2', 'salt': 's', 'hash': 'h', 'fallback': 'nothing'}, {'c2'}),
+      ('no phrase', 'unbind', {'binder': 'b1'}, both),
+      ('a chosen folder', 'folder', {'item': 'i4', 'name': 'Noted/Four'}, both),
+      ('a folder unchosen', 'folder_removed', {'item': 'i1'}, both),
+      ('signed out', 'signed_out', {}, both),
+      ('the same account', 'account', {'account': 'a', 'drive': 'd', 'personal': true}, both),
+      ('another account', 'account', {'account': 'b', 'drive': 'e', 'personal': true}, both),
+      ('another storage', 'storage', {'kind': 'local'}, both),
+      ('a name', 'label', {'connection': 'c1', 'label': 'Work'}, {'c1'}),
+      ('its sign-in ended', 'end_tokens', {'connection': 'c2'}, {'c2'}),
+      ('a new owner key', 'owner', {'owner': 'x'}, none),
+      ('a callback', 'callback', {'uri': 'https://app.example.com/back'}, none),
+      ('new tokens', 'refresh', {'connection': 'c1', 'refresh': 'r2', 'access': 'a2', 'now': 50, 'expires': 150}, none),
+      ('a revoked one', 'revoke', {'connection': 'c1'}, none),
+    ]) {
+      test(what, () {
+        final s = before(), after = ConnectorState.after(s, 11, event, data);
+        expect({
+          for (final c in after.connections.values)
+            if (c.revision != s.connections[c.id]!.revision) c.id,
+        }, changed);
+        // Only what is about a connection's own permissions changes them.
+        for (final c in after.connections.values) {
+          final own = event == 'grant' && data['connection'] == c.id, all = event == 'remove' || what == 'another account' || what == 'another storage';
+          if (!own && !all) expect(jsonEncode(c.toJson()['grants']), jsonEncode(s.connections[c.id]!.toJson()['grants']));
+        }
+      });
+    }
+
+    test('a permission without a folder of its binder is no change that can be', () {
+      for (final folder in [null, 'i1', 'b2/i1', 'b1/', '/i1']) {
+        for (final event in ['default', 'grant']) {
+          final data = {'connection': 'c1', 'binder': 'b1', 'permission': 'read', 'folder': ?folder};
+          expect(() => ConnectorState.after(before(), 11, event, data), throwsFormatException, reason: '$event $folder');
+        }
+      }
+    });
   });
 
   group('OneDrive', () {
@@ -89,7 +164,7 @@ void main() {
     }
 
     // What the setup page and a connection can still reach.
-    (Map<String, String>, Map<String, Object?>) allowed(ConnectorState s) => (s.folders, s.connections['c1']!.grants);
+    (Map<String, Object?>, Map<String, Object?>) allowed(ConnectorState s) => (s.defaults, s.connections['c1']!.grants);
 
     final chosen = [
       init, ('storage', {'kind': 'onedrive'}), account('a'),
@@ -108,8 +183,8 @@ void main() {
     });
 
     test('accountSwitch: another account starts with no folder and nothing allowed; the same one goes on', () {
-      final (folders, grants) = allowed(after(chosen));
-      expect(folders, isNotEmpty);
+      final (defaults, grants) = allowed(after(chosen));
+      expect(defaults, isNotEmpty);
       expect(grants, isNotEmpty);
 
       final same = after([...chosen, ('signed_out', <String, Object?>{}), account('a')]);
@@ -118,13 +193,13 @@ void main() {
 
       final another = after([...chosen, account('b')]);
       expect(another.oneDrive!.folders, isEmpty);
-      expect((another.folders.length, another.defaults.length, another.connections['c1']!.grants.length), (0, 0, 0));
+      expect((another.defaults.length, another.connections['c1']!.grants.length), (0, 0));
     });
 
     test('another kind of storage takes away what was allowed; choosing the same one again doesn\'t', () {
       expect(after([...chosen, ('storage', {'kind': 'onedrive'})]).connections['c1']!.grants, isNotEmpty);
       final other = after([...chosen, ('storage', {'kind': 'local'})]);
-      expect((other.folders.length, other.defaults.length, other.connections['c1']!.grants.length), (0, 0, 0));
+      expect((other.defaults.length, other.connections['c1']!.grants.length), (0, 0));
     });
 
     (String, Map<String, Object?>) filing(String entry, String progress, {String connection = 'c1', String? text}) => (
@@ -147,7 +222,7 @@ void main() {
         ]);
         expect([before.names, before.bindings], everyElement(contains('b1')));
         final s = ConnectorState.after(before, 99, change.$1, change.$2);
-        expect([s.folders, s.names, s.defaults, s.bindings, s.connections['c1']!.grants], everyElement(isEmpty));
+        expect([s.names, s.defaults, s.bindings, s.connections['c1']!.grants], everyElement(isEmpty));
         // Each is of one folder of one account, and keeps an entry from landing twice
         // when that comes back.
         expect(s.filings['c1']!.keys, ['e1', 'e2']);

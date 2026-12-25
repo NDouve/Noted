@@ -338,4 +338,90 @@ void main() {
     expect(await inbox.file(request), (outcome: InboxOutcome.notFiled, why: LocalStorage.noFiling));
     expect(inbox.mayHold('c', 'e'), isFalse);
   });
+
+  group('names that can\'t be told apart', () {
+    const why = 'Binder folder names are ambiguous. Check the folders and try again.';
+
+    // Lists what is in the folder [at] of the root, and [more] after it, as a system
+    // that has both.
+    void listing(String at, List<FileSystemEntity> Function() more) {
+      String plain(String p) => p.replaceAll(Platform.pathSeparator, '/');
+      IOOverrides.global = _Listing((p) => plain(p) == plain('$root$at'), more);
+      addTearDown(() => IOOverrides.global = null);
+    }
+
+    Future<void> nothingIsGiven() async {
+      await expectLater(storage.read([grant('One', 'b1')]), throwsA(isA<StorageUnavailable>().having((e) => e.message, 'message', why)));
+      final found = await storage.discover();
+      expect([found.all, found.settled, found.unsettledText], [isEmpty, false, why]);
+    }
+
+    test('two folders with one name: nothing is served, and nothing can be chosen', () async {
+      put('One', 'b1', pages: [page(page1, 'Page')]);
+      final other = Directory('${temp.path}/other/One')..createSync(recursive: true);
+      File('${other.path}/$page1.canvas').writeAsStringSync(writePage(page(page1, 'Page')));
+      listing('', () => [Directory('${temp.path}/other${Platform.pathSeparator}One')]);
+      await nothingIsGiven();
+      // One without a binder's files is a folder of that name too.
+      other.deleteSync(recursive: true);
+      other.createSync();
+      await nothingIsGiven();
+    });
+
+    test('two files with one name', () async {
+      put('One', 'b1', pages: [page(page1, 'Page')]);
+      Directory('${temp.path}/other').createSync();
+      final other = File('${temp.path}/other${Platform.pathSeparator}$page1.canvas')..writeAsStringSync('x');
+      listing('/One', () => [other]);
+      await nothingIsGiven();
+    });
+
+    test('a folder "backup\\Notes" beside "Notes" is another folder, and each is served under its name', () async {
+      put('Notes', 'b1', pages: [page(page1, 'Page')]);
+      put(r'backup\Notes', 'b2', pages: [page('a000000000000002', 'Other')]);
+      expect((await storage.discover()).all.map((b) => b.folderId), unorderedEquals(['b1/Notes', r'b2/backup\Notes']));
+      final both = [grant('Notes', 'b1'), grant(r'backup\Notes', 'b2')];
+      expect(NotedLibrary.fromFolders(await storage.read(both)).pages.map((p) => p.title), unorderedEquals(['Page', 'Other']));
+      // The page in both is in two folders, so it is given from neither.
+      put(r'backup\Notes', 'b2', pages: [page(page1, 'Page')]);
+      final tools = NotedTools.remote(NotedLibrary.fromFolders(await storage.read(both)), const {'b1': Permission.read, 'b2': Permission.read});
+      expect(tools.readPage(page1).isError, isTrue);
+    }, skip: Platform.isWindows ? 'A name can\'t hold a backslash on Windows.' : null);
+
+    test('a page file whose name holds a backslash: nothing is served', () async {
+      put('One', 'b1', pages: [page(page1, 'Page')]);
+      File('$root/One/x\\$page1.canvas').writeAsStringSync('x');
+      await nothingIsGiven();
+    }, skip: Platform.isWindows ? 'A name can\'t hold a backslash on Windows.' : null);
+  });
+}
+
+/// Lists more than there is in the folders [_isIt] says.
+final class _Listing extends IOOverrides {
+  _Listing(this._isIt, this._more);
+
+  final bool Function(String path) _isIt;
+  final List<FileSystemEntity> Function() _more;
+
+  @override
+  Directory createDirectory(String path) => _isIt(path) ? _Listed(super.createDirectory(path), _more) : super.createDirectory(path);
+}
+
+final class _Listed implements Directory {
+  _Listed(this._to, this._more);
+
+  final Directory _to;
+  final List<FileSystemEntity> Function() _more;
+
+  @override
+  String get path => _to.path;
+
+  @override
+  Stream<FileSystemEntity> list({bool recursive = false, bool followLinks = true}) async* {
+    yield* _to.list(recursive: recursive, followLinks: followLinks);
+    yield* Stream.fromIterable(_more());
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => throw UnsupportedError('${invocation.memberName}');
 }

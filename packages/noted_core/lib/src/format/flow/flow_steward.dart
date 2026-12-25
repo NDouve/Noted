@@ -123,7 +123,7 @@ bool flowOpHasExpect(FlowWireOp o, Set<String> changed) {
 /// level was loosened elsewhere and not confirmed here.
 String? stewardLevelRefusal(StewardLevel needed, StewardLevel stored, StewardLevel confirmed, String what) {
   if (!stored.covers(needed)) {
-    return '$what needs ${needed.label}; this box gives this steward ${stored.label}. The user can change it in the box\'s menu.';
+    return '$what needs ${needed.label} in this box. The user can change it in the box\'s menu.';
   }
   if (!confirmed.covers(needed)) return stewardAutoCommitUnconfirmed;
   return null;

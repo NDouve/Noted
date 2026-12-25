@@ -33,6 +33,9 @@ final class LocalStorage implements ConnectorStorage {
   /// Why an AI's entry wasn't filed.
   static const String noFiling = 'This server can\'t file to an inbox in a folder of its computer.';
 
+  /// Why nothing is given out while two folders or files have one name.
+  static const String ambiguous = 'Binder folder names are ambiguous. Check the folders and try again.';
+
   @override
   String get kind => 'local';
 
@@ -43,6 +46,9 @@ final class LocalStorage implements ConnectorStorage {
   bool get canFile => false;
 
   @override
+  int get refusals => 0;
+
+  @override
   InboxStore inbox(bool Function(InboxRequest request) stillGranted) => const _NoFiling();
 
   @override
@@ -50,12 +56,17 @@ final class LocalStorage implements ConnectorStorage {
 
   @override
   Future<FoundBinders> discover() async {
-    final (:all, :settled) = await _readAll();
-    return foundBinders(all ?? const [], settled: settled);
+    try {
+      final (:all, :settled) = await _readAll();
+      return foundBinders(all ?? const [], settled: settled);
+    } on StorageUnavailable catch (e) {
+      return FoundBinders(const [], settled: false, note: e.message);
+    }
   }
 
   /// Throws a [FileSystemException] when the folders never hold still: then it
   /// isn't known which pages have copies.
+  /// A [StorageUnavailable] when two have one name.
   @override
   Future<List<BinderFolder>> read(List<Grant> grants) async {
     final (:all, :settled) = await _readAll();
@@ -93,6 +104,8 @@ final class LocalStorage implements ConnectorStorage {
   // listed.
   Future<Map<String, Map<String, List<int>?>?>> _passAll() async {
     final out = <String, Map<String, List<int>?>?>{};
+    // Also of the ones that hold nothing that counts.
+    final names = <String>{};
     // A link could lead anywhere, so it isn't a binder.
     for (final e in await Directory(root).list(followLinks: false).where((e) => e is Directory).toList()) {
       Map<String, List<int>?>? files;
@@ -101,6 +114,7 @@ final class LocalStorage implements ConnectorStorage {
       } on FileSystemException {
         // Null.
       }
+      if (!names.add(_nameOf(e.path))) throw const StorageUnavailable(ambiguous);
       if (files == null || files.isNotEmpty) out[_nameOf(e.path)] = files;
     }
     return out;
@@ -124,11 +138,11 @@ final class LocalStorage implements ConnectorStorage {
     final out = <String, bool>{};
     await for (final e in Directory(path).list(followLinks: false)) {
       final name = _nameOf(e.path);
-      if (isBinderFolderFile(name)) {
-        out[name] = e is File;
-      } else if (isBinderFolderFile(stubTargetName(name) ?? '')) {
-        out[name] = false;
-      }
+      final isFile = isBinderFolderFile(name);
+      if (!isFile && !isBinderFolderFile(stubTargetName(name) ?? '')) continue;
+      // A library has no name twice, and none with a backslash.
+      if (out.containsKey(name) || name.contains(r'\')) throw const StorageUnavailable(ambiguous);
+      out[name] = isFile && e is File;
     }
     return out;
   }
@@ -145,7 +159,7 @@ final class LocalStorage implements ConnectorStorage {
     return true;
   }
 
-  static String _nameOf(String path) => path.substring(path.lastIndexOf(RegExp(r'[\\/]')) + 1);
+  static String _nameOf(String path) => path.split(Platform.pathSeparator).last;
 }
 
 // Files nothing, and tells the AI why.

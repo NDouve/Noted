@@ -470,6 +470,51 @@ void main() {
       expect((await d.file('Ours', 'e')).$1, 'filed');
       expect([d.bytes, d.graph.lookup('Noted/Moved/$inboxFileName')], [isNull, isNotNull]);
     });
+
+    // The settings page's default is for new connections only, whatever folder it is for.
+    for (final permission in ['read', 'readAndFile']) {
+      test('and stays unfiled to when a default for new connections is saved there ($permission)', () async {
+        await moved();
+        await d.press('default', {'binder': 'b1', 'permission': permission});
+        final (status, why) = await d.file('Ours', 'e');
+        expect([status, why], ['not_filed', contains('in another folder now')]);
+        expect([steps(), d.graph.lookup('Noted/Moved/$inboxFileName')], [isEmpty, isNull]);
+      });
+    }
+
+    test('back in its first folder it is filed to there again, though a default was saved meanwhile', () async {
+      await moved();
+      await d.press('default', {'binder': 'b1', 'permission': 'read'});
+      d.graph
+        ..addFile('Noted/Trips/$binderFileName', d.graph.lookup('Noted/Moved/$binderFileName')!.bytes)
+        ..delete('Noted/Moved/$binderFileName');
+      expect((await d.file('Ours', 'e')).$1, 'filed');
+      expect([d.bytes, d.graph.lookup('Noted/Moved/$inboxFileName')], [isNotNull, isNull]);
+    });
+
+    test('an entry whose answer was lost is never sent to the new folder, allowed there or not', () async {
+      await start();
+      d.graph.refuse[WriteStep.commit] = [(503, 'x')];
+      expect((await d.file('Ours', 'e')).$1, 'unknown');
+      final writes = steps().length, trips = d.graph.lookup('Noted/Trips/$binderFileName')!.bytes, kept = d.receipt('e')!.folderId;
+      d.graph.addFile('Noted/Moved/$binderFileName', binderFile('b5', 'Before'));
+      await d.press('folder', {'item': d.graph.idOf('Noted/Moved')});
+      d.graph
+        ..replaceFile('Noted/Moved/$binderFileName', trips)
+        ..delete('Noted/Trips/$binderFileName')
+        ..delete('Noted/Trips/$lisbon.canvas');
+      for (final (action, fields) in [
+        ('default', {'permission': 'read'}),
+        ('grant', {'connection': d.ai.connectionId, 'permission': 'readAndFile'}),
+      ]) {
+        await d.press(action, {'binder': 'b1', ...fields});
+        expect((await d.file('Ours', 'e')).$1, isNot('filed'), reason: action);
+        expect([steps().length, d.texts, d.receipt('e')!.folderId], [writes, ['Milk'], kept], reason: action);
+      }
+      // Another entry may go there now.
+      expect((await d.file('Theirs', 'f')).$1, 'filed');
+      expect(d.texts, ['Milk']);
+    });
   });
 
   group('the binder file isn\'t the one the call was decided by', () {

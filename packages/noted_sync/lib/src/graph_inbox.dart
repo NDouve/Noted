@@ -27,7 +27,21 @@ import 'remote_item.dart';
 final class GraphInbox implements RemoteInbox {
   /// [graph] reads, and gives the token; [client] sends the writes and must not
   /// repeat a request by itself.
-  GraphInbox(this._graph, this.driveId, {required this._client});
+  ///
+  /// [onFolderRefused] is called when Graph refuses to list a folder, and
+  /// [onSignInRefused] when it refuses the sign-in for good: both before the
+  /// failure reaches the caller. No other refusal says anything about them, nor
+  /// does a 401 of a request without the token or of a commit.
+  GraphInbox(
+    this._graph,
+    this.driveId, {
+    required this._client,
+    this.onFolderRefused,
+    this.onSignInRefused,
+  });
+
+  final void Function()? onFolderRefused;
+  final void Function()? onSignInRefused;
 
   final GraphClient _graph;
   final String driveId;
@@ -42,10 +56,32 @@ final class GraphInbox implements RemoteInbox {
   Uri _named(String folderId) =>
       _at('${Uri.encodeComponent(folderId)}:/$inboxFileName');
 
+  // What a call that sends the token gives.
+  Future<T> _signedIn<T>(Future<T> call) async {
+    try {
+      return await call;
+    } on SignedOutException {
+      onSignInRefused?.call();
+      rethrow;
+    } on GraphUnauthorized {
+      onSignInRefused?.call();
+      rethrow;
+    }
+  }
+
+  Future<List<RemoteItem>> _childrenOf(String folderId) async {
+    try {
+      return await _signedIn(_graph.children(driveId, folderId));
+    } on GraphException catch (e) {
+      if (e.statusCode == 403) onFolderRefused?.call();
+      rethrow;
+    }
+  }
+
   @override
   Future<RemoteInboxState> read(String folderId) async {
     final named = [
-      for (final i in await _graph.children(driveId, folderId))
+      for (final i in await _childrenOf(folderId))
         if (!i.deleted &&
             (i.name ?? '').toLowerCase() == inboxFileName.toLowerCase())
           i,
@@ -68,14 +104,12 @@ final class GraphInbox implements RemoteInbox {
     if (version == null || version.isEmpty) {
       throw GraphException('OneDrive sent a file without its version');
     }
-    final bytes = await _graph.downloadBytes(
-      driveId,
-      item.id,
-      limit: inboxFileMaxBytes,
+    final bytes = await _signedIn(
+      _graph.downloadBytes(driveId, item.id, limit: inboxFileMaxBytes),
     );
     // The bytes are those of the listed version only if it is still there, in
     // this folder and under this name.
-    final RemoteItem after = await _graph.getItem(driveId, item.id);
+    final RemoteItem after = await _signedIn(_graph.getItem(driveId, item.id));
     if (after.deleted ||
         after.eTag != version ||
         after.name != inboxFileName ||
@@ -99,18 +133,18 @@ final class GraphInbox implements RemoteInbox {
         i.name == binderFileName &&
         i.parentId == folderId &&
         i.size == bytes.length;
-    final item = await _graph.childNamed(driveId, folderId, binderFileName);
+    final item = await _signedIn(
+      _graph.childNamed(driveId, folderId, binderFileName),
+    );
     if (item == null || !isIt(item)) return false;
-    final now = await _graph.downloadBytes(
-      driveId,
-      item.id,
-      limit: bytes.length,
+    final now = await _signedIn(
+      _graph.downloadBytes(driveId, item.id, limit: bytes.length),
     );
     if (now.length != bytes.length) return false;
     for (var i = 0; i < now.length; i++) {
       if (now[i] != bytes[i]) return false;
     }
-    final after = await _graph.getItem(driveId, item.id);
+    final after = await _signedIn(_graph.getItem(driveId, item.id));
     return isIt(after) && after.eTag == item.eTag;
   }
 
@@ -162,7 +196,7 @@ final class GraphInbox implements RemoteInbox {
     // 1. The session.
     _Answer? made;
     for (final refresh in [false, true]) {
-      final token = await _graph.token(forceRefresh: refresh);
+      final token = await _signedIn(_graph.token(forceRefresh: refresh));
       made = await _before(
         _request('POST', session, mayGo, token: token, ifMatch: version)
           ..headers['Content-Type'] = 'application/json'
@@ -174,7 +208,8 @@ final class GraphInbox implements RemoteInbox {
       if (made == null) return stopped;
       if (made.status != 401) break;
     }
-    if (made!.status != 200 && made.status != 201) {
+    if (made!.status == 401) onSignInRefused?.call();
+    if (made.status != 200 && made.status != 201) {
       return (end: _refusal(made), wasSent: false);
     }
     final upload = _uploadAddress(made.json['uploadUrl']);
@@ -197,7 +232,7 @@ final class GraphInbox implements RemoteInbox {
     }
 
     // 3. The commit, sent once whatever the answer is.
-    final token = await _graph.token();
+    final token = await _signedIn(_graph.token());
     if (mayCommit != null && !await mayCommit()) return stopped;
     final commit = _request('PUT', _named(folderId), mayGo, token: token, ifMatch: version)
       ..headers['Content-Type'] = 'application/json'

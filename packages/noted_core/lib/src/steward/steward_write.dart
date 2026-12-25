@@ -4,7 +4,7 @@
 
 import 'dart:convert';
 
-import '../ai/ai_box.dart' show aiBoxTypeId, unrecognizedDocumentShape;
+import '../ai/ai_box.dart' show aiBoxTypeId, isEmptyParagraph, unrecognizedDocumentShape;
 import '../ai/ai_code_format.dart' show aiKeyHash;
 import '../ai/box_settings.dart';
 import '../format/flow/flow_data.dart';
@@ -153,27 +153,6 @@ String stewardDocumentHash(Object? document) {
   return aiKeyHash(jsonEncode(sort(document)));
 }
 
-// Whether [block] and its whole subtree are empty paragraphs: each node a
-// paragraph whose `data.delta` is a list of empty string inserts (or none),
-// with no `children` or a list of such nodes. Anything else (text, whitespace,
-// an embed, another block type, a malformed node) counts as content, so an
-// append keeps it (0244, storage R-1).
-bool _emptyParagraph(Object? block) {
-  final todo = <Object?>[block];
-  while (todo.isNotEmpty) {
-    final node = todo.removeLast();
-    if (node is! Map || node['type'] != 'paragraph') return false;
-    final data = node['data'];
-    final delta = data is Map ? data['delta'] : null;
-    if (delta is! List || !delta.every((op) => op is Map && op['insert'] == '')) return false;
-    if (!node.containsKey('children')) continue;
-    final children = node['children'];
-    if (children is! List) return false;
-    todo.addAll(children);
-  }
-  return true;
-}
-
 /// Why [applyStewardNoteWrite] would lose data: an append to a `document` that
 /// isn't an object, or whose `children` isn't a list ([unrecognizedDocumentShape]),
 /// would replace it. Null otherwise (an absent shape, or a replace, which
@@ -201,7 +180,7 @@ Map<String, Object?> applyStewardNoteWrite(Map<String, Object?> data, StewardWri
   final children = <Object?>[];
   if (write.mode == StewardWriteMode.append && kids is List) {
     children.addAll(kids);
-    if (children.isNotEmpty && _emptyParagraph(children.last)) children.removeLast();
+    if (children.isNotEmpty && isEmptyParagraph(children.last)) children.removeLast();
   }
   children.addAll(written);
   if (children.isEmpty) {

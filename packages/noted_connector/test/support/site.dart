@@ -109,11 +109,39 @@ final class Owner {
 
   Future<Answer> page() => browser.get('/setup');
 
-  /// Sends the form of [action] as the page now has it, with [changes].
+  /// Sends the form of [action] as the page now has it, with [changes]. Where that
+  /// form names the binder's folder, so does this.
   Future<Answer> act(String action, [Map<String, String> fields = const {}, Map<String, String> changes = const {}]) async {
     final p = await page();
-    return browser.post('/setup', {'csrf': p.field('csrf'), 'revision': p.field('revision'), 'action': action, ...fields, ...changes});
+    final folder = fields['permission'] == 'none' ? null : _folderIn(p.body, action, fields);
+    return browser.post('/setup', {
+      'csrf': p.field('csrf'),
+      'revision': p.field('revision'),
+      'action': action,
+      'folder': ?folder,
+      ...fields,
+      ...changes,
+    });
   }
+
+  static String? _folderIn(String page, String action, Map<String, String> fields) {
+    final binder = fields['binder'];
+    if (binder == null || (action != 'default' && action != 'grant')) return null;
+    for (final form in RegExp('<form .*?</form>', dotAll: true).allMatches(page)) {
+      final hidden = {
+        for (final f in RegExp('type="hidden" name="([^"]*)" value="([^"]*)"').allMatches(form[0]!)) f[1]!: _plain(f[2]!),
+      };
+      if (hidden['action'] != action || hidden['connection'] != fields['connection'] || hidden['permission'] == 'none') continue;
+      if (hidden['binder'] == binder) return hidden['folder'];
+      if (hidden['binder'] != null) continue;
+      for (final o in RegExp('<option value="([^"]*)"').allMatches(form[0]!)) {
+        if (_plain(o[1]!).startsWith('$binder/')) return _plain(o[1]!);
+      }
+    }
+    return null;
+  }
+
+  static String _plain(String html) => html.replaceAll('&#47;', '/').replaceAll('&#39;', "'").replaceAll('&quot;', '"').replaceAll('&amp;', '&');
 }
 
 /// An AI's side of the protocol.

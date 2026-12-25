@@ -80,7 +80,7 @@ void main() {
     await bench.restart();
     // The second start reads what the first one compacted.
     await bench.restart();
-    expect(bench.store.state.connections[id]!.grants, {'b1': Permission.readAndFile});
+    expect(bench.store.state.connections[id]!.grants, {'b1': (permission: Permission.readAndFile, folderId: 'b1/Trips')});
     await reads(c);
     expect((await c.call('file_to_inbox', entry)).$1, 'already_filed');
     expect(filed('Book the tram.'), 1);

@@ -8,11 +8,13 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/command_line.dart';
 import 'package:noted_connector/src/data_folder.dart';
+import 'package:noted_connector/src/microsoft.dart' show MicrosoftAddresses;
 import 'package:noted_connector/src/store.dart';
 import 'package:noted_connector/src/tokens.dart';
-import 'package:noted_core/noted_core_read.dart' show binderFileName;
+import 'package:noted_core/noted_core_read.dart' show binderFileName, inboxNewFileBytes;
 
 import 'support/faulty_files.dart';
+import 'support/drive_bench.dart';
 import 'support/listening.dart';
 
 void main() {
@@ -148,6 +150,25 @@ void main() {
         File('$at/${DataFolder.lockName}').deleteSync();
         await refused(['--data-dir', at, '--binder-root', '${temp.path}/$root', '--public-origin', 'https://noted.example.com', '--port', '0'], says);
       }
+    });
+
+    test('by any command over a store of the older format, or a damaged one, whose lock is gone', () async {
+      await run(['init', '--data-dir', data]);
+      withStore((s) => s.change('storage', {'kind': 'local'}));
+      File('$data/${DataFolder.lockName}').deleteSync();
+      final serve = ['--binder-root', '${temp.path}/binders', '--public-origin', 'https://noted.example.com', '--port', '0'];
+      for (final (version, at, says) in [
+        (1, null, 'This connector store uses an older permission format. Start with a new data folder. Nothing was changed.'),
+        (3, null, 'The store is damaged'),
+        (1, 2, 'The store is damaged'),
+      ]) {
+        writeAsVersion(data, 2);
+        writeAsVersion(data, version, at: at);
+        await refused(['--data-dir', data, ...serve], says);
+        await refused(['replace-owner', '--data-dir', data], says);
+      }
+      File('$data/heads.v1.jsonl').deleteSync();
+      await refused(['replace-owner', '--data-dir', data], 'A file of the store is missing');
     });
   });
 
@@ -302,6 +323,41 @@ void main() {
       DataFolder.open(data).close();
     });
 
+    for (final isFilingOn in [false, true]) {
+      test('with OneDrive and ${isFilingOn ? '' : 'without '}--onedrive-filing, an AI that may file ${isFilingOn ? 'files' : 'sends Microsoft no write'}', () async {
+        final drive = await DriveBench.start(holding: inboxNewFileBytes());
+        addTearDown(drive.close);
+        drive.bench.now = DateTime.now().toUtc();
+        await drive.restart();
+        final ai = await drive.connect();
+        await drive.bench.stop();
+        drive.graph.requests.clear();
+
+        final err = StringBuffer(), stop = Completer<void>();
+        final graph = drive.graph.origin;
+        final ended = runConnector(
+          [if (isFilingOn) '--onedrive-filing', ...start({'data-dir': drive.bench.dataPath, 'binder-root': null, 'storage': 'onedrive'})],
+          out: StringBuffer(),
+          err: err,
+          stop: stop.future,
+          environment: const {'NOTED_MS_CLIENT_ID': 'app-id'},
+          isLockHeld: isHeld,
+          addresses: MicrosoftAddresses(graph: graph, authority: graph.resolve('/common')),
+          dial: (address, port, host) => Socket.connect('127.0.0.1', graph.port),
+        );
+        await untilListening(ended, err);
+        final program = _Program(int.parse(RegExp(r'port (\d+)').firstMatch('$err')![1]!));
+        final (status, _) = await (Client(program)..access = ai.access).call('file_to_inbox', {'text': 'Book the tram.', 'entry_id': 'e1'});
+        stop.complete();
+        expect(await ended, 0);
+
+        // Nothing but a filing writes.
+        expect(status, isFilingOn ? 'filed' : 'not_filed');
+        expect([for (final r in drive.graph.requests) if (r.method != 'GET') r.path], isFilingOn ? isNotEmpty : isEmpty);
+        expect(drive.graph.writes(WriteStep.commit), hasLength(isFilingOn ? 1 : 0));
+      });
+    }
+
     test('does not start on a disk whose lock keeps nobody out, and asks once, while it holds it', () async {
       await run(['init', '--data-dir', data]);
       final before = filesOf(data);
@@ -375,4 +431,14 @@ void main() {
       DataFolder.open(data).close();
     });
   });
+}
+
+// The program, listening at [port].
+final class _Program extends Site {
+  _Program(this.port);
+
+  @override
+  final int port;
+  @override
+  String get ownerKey => throw UnsupportedError('Nobody signs in to it here.');
 }
