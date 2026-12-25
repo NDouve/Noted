@@ -681,6 +681,53 @@ void main() {
     });
   });
 
+  group('the caret of the inner note', () {
+    Selection at(int offset) => Selection.collapsed(Position(path: [0], offset: offset));
+
+    // The controller, and the box as another device would save it with a text.
+    Future<(CanvasController, BoxRecord Function(String))> open(WidgetTester t) async {
+      final (data, dataKey) = await sealedData(passphrase: _p1, inner: noteInner('mine'));
+      final c = await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: _p1);
+      final editor = await edit(t);
+      editor.updateSelectionWithReason(at(2), reason: SelectionUpdateReason.uiEvent);
+      await frames(t);
+      expect(c.editingId, 'e');
+      return (c, (String text) => encryptedRecord('e', data.withBody(sealBodyFor(dataKey, data, text))));
+    }
+
+    testWidgets('stays with its text over an outside change', (t) async {
+      final (c, saved) = await open(t);
+      c.applyExternal(c.page.replaceNode(saved('now mine too')), save: false);
+      await frames(t);
+      expect(c.editingId, 'e');
+      expect(editorOf(t).selection, at(6));
+      await type(t, editorOf(t), 'X');
+      expect(find.textContaining('now miXne too', findRichText: true), findsOneWidget);
+      expect(pageJson(c), isNot(contains('miXne')));
+    });
+
+    testWidgets('comes back after the page was read-only for a moment; the box was locked then', (t) async {
+      final (c, _) = await open(t);
+      c.readOnly = true;
+      await frames(t);
+      expect(encryptedBoxDebugState('e'), (plain: false, lastJson: false, dataKey: false));
+      c.readOnly = false;
+      await frames(t);
+      expect(c.editingId, 'e');
+      expect(editorOf(t).selection, at(2));
+    });
+
+    testWidgets('a lock leaves nothing to come back to', (t) async {
+      await open(t);
+      access.lockAllNow();
+      await frames(t);
+      await unlock(t, passphrase: _p1);
+      await frames(t);
+      expect(find.byType(AppFlowyEditor), findsNothing, reason: 'nobody is in it');
+    });
+  });
+
   group('lock all during an unlock or create (review B1)', () {
     // The module of this test, with a derivation that waits for [gate].
     Completer<void> gated() {
