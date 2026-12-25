@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:convert';
+import 'dart:math' show Random;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/plan_model.dart';
@@ -189,6 +190,14 @@ Items that need repair: 3''');
       // walls that lie on each other.
       expect(side(walls, [kitchen, hall], 's', 3.5), '');
       expect(side(walls, [kitchen, hall], 'm', 2.5), '');
+      // Across a wall that the door's own goes through: an outer one, and the
+      // one both rooms have.
+      for (final (outside, rooms) in [(8, 'e'), (4, 'm')]) {
+        final through = [...walls, wall('x', outside - 2, 1.5, outside + 2, 1.5)];
+        expect(side(through, [kitchen, hall], 'x', 1.4), '', reason: rooms);
+        expect(side(through, [kitchen, hall], 'x', 1.6), '', reason: rooms);
+        expect(side(through, [kitchen, hall], 'x', 0.5), rooms == 'e' ? ', Hall on both sides' : ', Kitchen on both sides');
+      }
       // Half past the corner of the only room.
       final past = [wall('l', 0, 0, 6, 0), ...rectangle(0, 0, 4, 3).skip(1)];
       expect(side(past, [], 'l', 1), ', a room without a name on one side, no closed room on the other');
@@ -200,6 +209,49 @@ Items that need repair: 3''');
       expect(place([wall('x', 2, 0, 2, 1), ...walls], [], 2, 0), '', reason: 'where two walls meet');
       expect(place(walls, [kitchen, hall], 1e308, -1e308), '');
       expect(side(walls, [kitchen, hall], 'm', 0, 1e308), '');
+    });
+
+    test('only what is so all along an opening, in any layout', () {
+      var both = 0, none = 0;
+      for (var seed = 0; seed < 400; seed++) {
+        final random = Random(seed);
+        final walls = [
+          for (var i = 0; i < 12; i++)
+            if ([for (var n = 0; n < 4; n++) random.nextInt(7)] case [final a, final b, final c, final d] when a != c || b != d)
+              seed.isEven ? wall('w$i', a, b, c, d) : wall('w$i', a, b, i.isEven ? a : c == a ? c + 1 : c, i.isEven ? (d == b ? d + 1 : d) : b),
+        ];
+        final faces = planOf(walls: walls).analysis.faces;
+        final data = planOf(
+          walls: walls,
+          rooms: [for (final (i, face) in faces.indexed) room('r$i', 'R$i', face.key)],
+          openings: [
+            for (final wall in walls)
+              for (var i = 0; i < 2; i++) door('d$i${wall['id']}', wall['id']! as String, random.nextInt(8) / 4, 0.2 + random.nextInt(6) / 4),
+          ],
+        );
+        final nameOf = {for (final room in data.rooms) data.analysis.faceOfRoom[room.id]: room.name};
+        final written = lines(data, 'Door');
+        for (final (i, opening) in data.openings.indexed.take(written.length)) {
+          final said = written[i].split(RegExp(r'wall \d+')).last;
+          if (said.isEmpty) {
+            none++;
+            continue;
+          }
+          final on = data.walls[data.analysis.walls.indexOf(opening.wall)!];
+          final along = on.b - on.a, off = PlanPoint(-along.y, along.x) * (1e-6 / on.length);
+          for (var part = 1; part < 20; part++) {
+            final at = on.pointAt(opening.offset + opening.width * part / 20);
+            final sides = {for (final point in [at + off, at - off]) nameOf[data.analysis.faceAt(point)]};
+            expect(
+              {for (final name in RegExp(r'R\d+').allMatches(said)) name[0], if (said.contains('no closed room')) null},
+              sides,
+              reason: 'seed $seed, ${opening.id}, $part: $said',
+            );
+          }
+          both++;
+        }
+      }
+      expect([both, none], everyElement(greaterThan(500)));
     });
 
     test('a wall that stands in a room, and a room in a room', () {

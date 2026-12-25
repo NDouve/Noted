@@ -255,10 +255,13 @@ final class _Places {
   };
 
   /// The rooms on the two sides of a wall between [from] and [to] along it, or
-  /// null when a side has more than one there.
+  /// null when another wall meets it there: a side can have more than one then.
   ({PlanFace? left, PlanFace? right})? _sidesOf(int index, double from, double to) {
     final wall = _walls[index];
     if (_unused.contains(index) || !(from >= -openingSlack && to <= wall.length + openingSlack)) return null;
+    for (final station in _data.analysis.walls.stationsOf(index)) {
+      if (station.distance > from + openingSlack && station.distance < to - openingSlack) return null;
+    }
     PlanFace? left, right;
     final beside = <PlanFace>{};
     for (final bound in _bounds[index] ?? const <_Bound>[]) {
