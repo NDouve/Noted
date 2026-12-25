@@ -605,6 +605,21 @@ void main() {
     expect(host.opened, hasLength(2), reason: 'what is no page link is not opened');
   });
 
+  testWidgets('a pin says nothing when the user stays on the page', (t) async {
+    final host = _host(NotedLinkResult.cancelled);
+    final w = await _open(
+      t,
+      panel: true,
+      pins: [_pin('q', seaLon + 0.0042, seaLat + 0.0035, href: notedPageLink(_page))],
+    );
+    w.map.selectPin('q');
+    await w.settle();
+    await w.tap(find.byKey(mapOpenPinKey));
+    expect(host.opened, [notedPageLink(_page)]);
+    expect(find.text('This page isn\'t available.'), findsNothing);
+    expect((w.map.notice, w.c.focusViewId), (null, w.id));
+  });
+
   testWidgets('a read-only page lists, selects and opens pins and changes none', (t) async {
     final host = _host(NotedLinkResult.pageGone);
     final w = await _open(
