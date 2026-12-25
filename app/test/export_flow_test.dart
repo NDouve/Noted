@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/export/export_flow.dart';
 import 'package:noted/src/import/convert.dart' show runInIsolate;
+import 'package:noted_box_ai/noted_box_ai.dart' show AiCodec;
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_box_note/noted_box_note.dart';
@@ -312,6 +313,54 @@ void main() {
       // 300 logical px wide is 225 pt; the height is the note's own times 0.75.
       final h = (w.nb.current!.page.node('a')!.bounds!.height * 0.75).toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
       expect(String.fromCharCodes(pdf), contains('/MediaBox [0 0 225 $h]'));
+      await w.close(t);
+    });
+  });
+
+  group('a box larger than its frame', () {
+    NoteData table(int columns, int rows) => NoteData({
+      'document': {
+        'type': 'page',
+        'children': [
+          noteTable([
+            for (var r = 0; r < rows; r++) [for (var c = 0; c < columns; c++) 'r${r}c$c'],
+          ]),
+        ],
+      },
+    });
+
+    /// The exported picture's size, in page units.
+    Future<Size> sizeOf(WidgetTester t, String name) async {
+      final px = (await t.runAsync(() => decodeToRgba(exported(name).readAsBytesSync(), 'x')))!;
+      return Size(px.width.toDouble(), px.height.toDouble());
+    }
+
+    testWidgets('a table wider than its note is whole in the picture, the PDF and an AI box\'s', (t) async {
+      final w = await open(t);
+      const at = Bounds(100, 100, 300, 200);
+      await insert(t, w, _box(const NoteCodec(), 'a', table(10, 3), at));
+      expect(await export(t, w, 'a', 'png'), 'Exported Alpha - Note.png.');
+      final size = await sizeOf(t, 'Alpha - Note.png');
+      // Ten columns of 160, at 2x.
+      expect(size.width, inInclusiveRange(3200, 3500));
+      await export(t, w, 'a', 'pdf');
+      final pdf = String.fromCharCodes(exported('Alpha - Note.pdf').readAsBytesSync());
+      final width = double.parse(RegExp(r'/MediaBox \[0 0 ([\d.]+) ').firstMatch(pdf)![1]!);
+      expect(width, closeTo(size.width / 2 * 0.75, 0.01));
+      final ai = const AiCodec().decode(const NoteCodec().encode(table(10, 3)), 1);
+      await insert(t, w, _box(const AiCodec(), 'ai', ai, at));
+      await export(t, w, 'ai', 'png');
+      expect((await sizeOf(t, 'Alpha - AI box.png')).width, size.width);
+      await w.close(t);
+    });
+
+    testWidgets('one past the largest picture is named', (t) async {
+      final w = await open(t);
+      await insert(t, w, _box(const NoteCodec(), 'a', table(40, 2), const Bounds(100, 100, 300, 200)));
+      expect(await export(t, w, 'a', 'png'), 'Exported Alpha - Note.png. $exportPictureCut');
+      expect((await sizeOf(t, 'Alpha - Note.png')).width, exportMaxSide);
+      expect(await export(t, w, 'a', 'pdf'), 'Exported Alpha - Note.pdf. $exportPictureCut');
+      expect(await export(t, w, 'a', 'text'), 'Exported Alpha - Note.txt.');
       await w.close(t);
     });
   });

@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart';
 import 'draft_hook.dart';
 import 'flow_clock.dart';
 import 'flow_codec.dart';
+import 'flow_export.dart';
 import 'flow_header.dart';
 import 'flow_list.dart';
 import 'flow_module.dart';
@@ -731,6 +732,15 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     final maxX = math.max(0.0, l.contentWidth - _timelineWidth);
     final maxY = math.max(0.0, l.contentHeight + flowRowHeight - _rowsHeight);
     return Offset(s.dx.clamp(0.0, maxX), s.dy.clamp(0.0, maxY));
+  }
+
+  /// Whether an item is outside the timeline as it is scrolled.
+  bool _timelineCut() {
+    final l = layout;
+    bool outside(double left, double right) => left < scroll.dx - 1 || right > scroll.dx + _timelineWidth + 1;
+    return l.contentHeight > _rowsHeight + 1 ||
+        l.bars.values.any((r) => outside(r.left, r.right)) ||
+        l.milestones.values.any((m) => outside(m.dx, m.dx));
   }
 
   bool _canScroll(Offset delta) => switch (_view) {
@@ -1646,6 +1656,11 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   Widget _buildFlowchart(FlowPalette palette, Set<String> matches, Size size) {
     _fcSize = size;
     _fcScroll = _fcClamp(_fcScroll ?? flowchart.bounds.topLeft);
+    noteFlowPicture(widget.box, () {
+      final shown = flowchartScroll & _fcSize;
+      final all = flowchart.bounds.deflate(flowchartMargin);
+      return !all.isEmpty && shown.expandToInclude(all) != shown;
+    });
     final l = _fcShown;
     final editable = widget.editable;
     Widget chart = CustomPaint(
@@ -1848,6 +1863,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
           _rowsHeight = math.max(0.0, h - _headerHeight - flowAxisHeight);
           _scroll ??= _clamp(Offset(layout.xOfDay(_today) - _timelineWidth / 3, 0));
           _scroll = _clamp(_scroll!);
+          noteFlowPicture(widget.box, _timelineCut);
         }
         return ValueListenableBuilder<BoxFind?>(
           valueListenable: widget.box.find,

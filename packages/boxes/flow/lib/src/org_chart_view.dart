@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'flow_export.dart';
 import 'flow_header.dart';
 import 'flow_module.dart';
 import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly, flowMakeTrackerBlocked;
@@ -475,6 +476,10 @@ class OrgChartViewState extends State<OrgChartView> implements FlowBoxTarget {
         _view = Size(w, math.max(0.0, h - _chromeHeight));
         final l = layout;
         _scroll = _clamp(_scroll);
+        noteFlowPicture(
+          widget.box,
+          () => l.contentWidth * _scale > _view.width + 1 || l.contentHeight * _scale > _view.height + 1,
+        );
         return ValueListenableBuilder<BoxFind?>(
           valueListenable: widget.box.find,
           builder: (context, find, _) {
