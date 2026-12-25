@@ -333,6 +333,76 @@ void main() {
       expect(names(), ['out.txt']);
     });
 
+    // The old file, moved aside, stays when the replace fails after it landed.
+    Future<ReplaceResult> landsBesideTheOld(File tmp, String to, {String then = 'new', String? aside}) async {
+      File(to).renameSync(aside ?? path('out.txt.$pid-1a2b3c4d-5e6f7a8b.cas-verified'));
+      tmp.renameSync(to);
+      if (then != 'new') File(to).writeAsStringSync(then);
+      throw lost;
+    }
+
+    for (final conflict in [false, true]) {
+      test('the old file such a replace left as ${conflict ? 'a conflict copy' : 'an aside'} goes; another app\'s files stay', () async {
+        File(target).writeAsStringSync('old');
+        // There before the export, and one of a sync client, with the same bytes.
+        File(path('out-conflict-00000001.txt')).writeAsStringSync('old');
+        final w = writer(
+          replace: (tmp, to, id) {
+            File(path('out (1).txt')).writeAsStringSync('old');
+            return landsBesideTheOld(tmp, to, aside: conflict ? path('out-conflict-0a1b2c3d.txt') : null);
+          },
+        );
+        final r = await write(w, 'new');
+        expect(r.message, 'Exported out.txt.');
+        expect(names(), ['out (1).txt', 'out-conflict-00000001.txt', 'out.txt']);
+      });
+    }
+
+    test('one it left that holds something else is named', () async {
+      File(target).writeAsStringSync('old');
+      final aside = path('out.txt.$pid-1a2b3c4d-5e6f7a8b.cas-verified');
+      final w = writer(
+        replace: (tmp, to, id) {
+          File(to).writeAsStringSync('written meanwhile');
+          return landsBesideTheOld(tmp, to);
+        },
+      );
+      final r = await write(w, 'new');
+      expect(r.message, 'Exported out.txt. Your previous out.txt is kept as $aside.');
+      expect(File(aside).readAsStringSync(), 'written meanwhile');
+    });
+
+    test('a replace that landed, failed and was replaced before the look: may have been exported, the old file named', () async {
+      File(target).writeAsStringSync('old');
+      final r = await write(writer(replace: (tmp, to, id) => landsBesideTheOld(tmp, to, then: 'theirs')), 'new');
+      expect(r.kind, ExportWriteKind.failed);
+      expect(
+        r.message,
+        'out.txt may have been exported. Check it before exporting again. '
+        'Your previous out.txt is kept as ${path('out.txt.$pid-1a2b3c4d-5e6f7a8b.cas-verified')}.',
+      );
+      expect(File(target).readAsStringSync(), 'theirs');
+    });
+
+    test('so may a new file that was replaced before the look', () async {
+      final w = writer(
+        hardLinks: (_) async => true,
+        publish: (tmp, to) async {
+          tmp.renameSync(to);
+          File(to).writeAsStringSync('theirs');
+          throw lost;
+        },
+      );
+      expect((await write(w, 'new')).message, 'out.txt may have been exported. Check it before exporting again.');
+    });
+
+    test('a replace that failed with the old file in place exported nothing', () async {
+      File(target).writeAsStringSync('old');
+      final r = await write(writer(replace: (tmp, to, id) async => throw lost), 'new');
+      expect(r.message, 'Could not write out.txt. Nothing was exported.');
+      expect(names(), ['out.txt']);
+    });
+
     test('so is one whose second try found the first there, and the old file goes', () async {
       File(target).writeAsStringSync('old');
       final r = await write(

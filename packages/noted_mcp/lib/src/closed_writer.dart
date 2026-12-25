@@ -202,7 +202,9 @@ final class ClosedWriter {
   /// [PageReplace.busy]. The server never deletes a kept copy; after a
   /// successful publish it deletes the aside only if it still verifies. If publishing
   /// fails, the aside is put back the same exclusive way (kept as a conflict
-  /// copy if that is not possible) and the answer is [PageReplace.refused].
+  /// copy if that is not possible) and the answer is [PageReplace.refused],
+  /// unless the new text is at the page's path all the same, or what is there
+  /// can't be read: then it goes on as after a publish.
   ///
   /// [stillRedundant] (rollover, task 8) is asked synchronously right before the
   /// verified aside is unlinked; false or a throw keeps it as a conflict copy,
@@ -300,16 +302,23 @@ final class ClosedWriter {
         return await _putBack(aside, file) ? PageReplace.changed : PageReplace.busy;
       }
       if (beforePublish != null) await beforePublish!();
-      final bool published;
+      bool published;
       try {
         published = await publish(tmp, file.path);
+        if (published) tmp = null;
       } on Object {
-        await _putBack(aside, file);
-        return PageReplace.refused;
+        published = false;
+        // The new text may be there all the same (a network folder that lost
+        // the answer): refused only when it is seen not to be.
+        if (_landed(path, text) == false && (await _putBack(aside, file) || _landed(path, text) == false)) {
+          return PageReplace.refused;
+        }
       }
-      // A file is at the page's path: it stays, and so does the aside.
+      // There, or a file that can't be read: the drop below confirms it or
+      // leaves it in doubt, and never counts a guess as landed.
+      if (!published && _landed(path, text) != false) published = true;
+      // Another file is at the page's path: it stays, and so does the aside.
       if (!published) return PageReplace.busy;
-      tmp = null;
       // R-2: the aside may be the only copy of the previous bytes while the
       // page's path does not hold exactly what was published.
       bool stillPublished() => _holdsSync(path, text);
@@ -364,6 +373,21 @@ final class ClosedWriter {
           // Left behind at worst; it is not a page file.
         }
       }
+    }
+  }
+
+  // Whether a publish of [text] at [path] that failed, or found a file there,
+  // landed all the same. Null: it can't be told (the file can't be read or isn't
+  // downloaded, or its folder is gone).
+  bool? _landed(String path, List<int> text) {
+    try {
+      if (_holdsSync(path, text)) return true;
+      if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
+        return File(path).parent.existsSync() ? false : null;
+      }
+      return isDataless(path) ? null : false;
+    } on Object {
+      return null;
     }
   }
 
@@ -470,8 +494,31 @@ final class ClosedWriter {
       await made.writeAsBytes(text, flush: true);
       if (!up()) return PageCreate.busy;
       if (mayCommit != null && !mayCommit()) return PageCreate.busy;
-      if (!await publish(made, target)) return PageCreate.taken;
-      return PageCreate.done;
+      Future<PageCreate> put() async {
+        if (!await publish(made, target)) return PageCreate.taken;
+        return PageCreate.done;
+      }
+
+      var end = PageCreate.refused;
+      try {
+        end = await put();
+      } on Object {
+        // Looked at below.
+      }
+      if (end == PageCreate.done) return end;
+      // The new page may be there all the same: a second one is made only when
+      // it is seen not to be.
+      var landed = _landed(target, text);
+      for (final wait in sharingRetryDelays) {
+        if (landed != null) break;
+        await Future<void>.delayed(wait);
+        landed = _landed(target, text);
+      }
+      return switch (landed) {
+        true => PageCreate.done,
+        false => end,
+        null => PageCreate.unconfirmed,
+      };
     } on Object {
       return PageCreate.refused;
     } finally {
@@ -558,4 +605,8 @@ enum PageCreate {
   /// The folder isn't listed, the id isn't a page id, or the volume can't
   /// publish: nothing was written.
   refused,
+
+  /// The publish failed or found a file at the name, and that file can't be
+  /// read, so it may be the new page. Neither counted as written nor retried.
+  unconfirmed,
 }

@@ -1509,6 +1509,43 @@ void main() {
       expect(names(), ['p.canvas']);
     });
 
+    // A publish that landed and lost its answer (a network folder): it throws,
+    // or the page it finds at the name is its own.
+    for (final throws in [true, false]) {
+      final how = throws ? 'throws' : 'finds its own page there';
+      test('a publish that lands and then $how: done, one page and nothing left over', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        w = writerWith((tmp, target) async {
+          tmp.copySync(target);
+          return throws ? throw const FileSystemException('lost', null, OSError('', 64)) : false;
+        });
+        expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.done);
+        expect(f.readAsStringSync(), 'new');
+        expect(names(), ['p.canvas']);
+      });
+
+      test('a publish that lands and then $how, and cannot be read: in doubt, the old page kept', () async {
+        final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        var landed = false;
+        w = writerWith((tmp, target) async {
+          tmp.copySync(target);
+          landed = true;
+          return throws ? throw const FileSystemException('lost', null, OSError('', 64)) : false;
+        });
+        final r = await IOOverrides.runZoned(
+          () => w.replacePage(f.path, expected: old, text: fresh),
+          createFile: (path) {
+            final real = Zone.root.run(() => File(path));
+            return landed && path == f.path ? _BusyPage(real, () => true) : real;
+          },
+        );
+        expect(r, PageReplace.unconfirmed);
+        expect(f.readAsStringSync(), 'new');
+        final kept = names().where((n) => n != 'p.canvas').toList();
+        expect([for (final n in kept) File('${folder.path}/$n').readAsStringSync()], ['old']);
+      });
+    }
+
     test('publishing that throws with the put back impossible keeps the aside and the other file', () async {
       final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
       var first = true;
