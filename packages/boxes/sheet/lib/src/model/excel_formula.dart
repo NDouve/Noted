@@ -2,9 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import '../engine/formula.dart';
-import '../engine/text.dart';
-import '../engine/value.dart';
+import 'package:noted_core/sheet.dart';
 
 /// The engine's functions that Excel files name with a prefix, because they
 /// came after the format.

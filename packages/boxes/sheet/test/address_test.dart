@@ -9,7 +9,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_sheet/sheet_model.dart';
-import 'package:noted_box_sheet/src/engine/address.dart' show cellKey, rowOfKey, sheetOfKey;
+import 'package:noted_core/sheet.dart' show cellKey, rowOfKey, sheetOfKey;
 
 import 'sheet_test_support.dart';
 

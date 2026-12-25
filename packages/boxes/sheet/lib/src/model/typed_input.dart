@@ -3,12 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:noted_core/noted_core.dart' show flowCsvUnguard;
-
-import '../engine/decimal.dart';
-import '../engine/value.dart';
-import 'cell_text.dart';
-import 'sheet_cell.dart';
-import 'sheet_style.dart';
+import 'package:noted_core/sheet.dart';
 
 /// What typing a text into a cell gives.
 final class TypedInput {
