@@ -316,7 +316,8 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - File: `lib/src/editor/editor_component/service/shortcuts/command/copy_paste_extension.dart`
   (`pasteMultiLineNodes`).
 - What: the line's sub-items are copied under the last pasted line, and the
-  caret is after what was pasted.
+  caret is after what was pasted. The first line pasted into a line with text
+  keeps what that line is (a bullet, a ticked box, a heading).
 - Why: they were moved out of the line before its deletion was recorded, so Undo
   brought the line back without them: the text was gone. The caret went into the
   last sub-item.

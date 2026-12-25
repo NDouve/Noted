@@ -97,7 +97,9 @@ extension EditorCopyPaste on EditorState {
       }
     }
 
-    if (delta.isEmpty && node.type != ParagraphBlockKeys.type) {
+    // Noted patch: also of a line with text, if what is pasted there is plain.
+    if (node.type != ParagraphBlockKeys.type &&
+        (delta.isEmpty || nodes.first.type == ParagraphBlockKeys.type)) {
       nodes[0] = nodes.first.copyWith(
         type: node.type,
         attributes: {

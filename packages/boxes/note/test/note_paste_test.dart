@@ -241,4 +241,25 @@ void main() {
       expect(caret, Selection.collapsed(Position(path: [1], offset: 2)), reason: 'after what was pasted');
     }, variant: windows);
   }
+
+  for (final (line, want) in [
+    (bulletedListNode(delta: Delta()..insert('task')), 'bulleted_list'),
+    (todoListNode(checked: true, delta: Delta()..insert('task')), 'todo_list {checked: true}'),
+    (numberedListNode(delta: Delta()..insert('task')), 'numbered_list'),
+    (headingNode(level: 2, delta: Delta()..insert('task')), 'heading {level: 2}'),
+    (quoteNode(delta: Delta()..insert('task')), 'quote'),
+    (paragraphNode(delta: Delta()..insert('task')), 'paragraph'),
+  ]) {
+    testWidgets('lines pasted into a ${line.type} leave the first one what it was', (t) async {
+      final e = await noteOf(t, [line], 4);
+      final was = shapes(e);
+      expect(was, ['$want: task']);
+      AppFlowyClipboard.mockSetData(const AppFlowyClipboardData(text: ' one\ntwo\nthree'));
+      await ctrlV(t);
+      expect(shapes(e), ['$want: task one', 'paragraph: two', 'paragraph: three']);
+      e.undoManager.undo();
+      await frames(t);
+      expect(shapes(e), was);
+    }, variant: windows);
+  }
 }
