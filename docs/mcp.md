@@ -343,7 +343,7 @@ In setup, choose OneDrive as the storage, sign in, then choose the binder folder
 
 ### Filing on OneDrive
 
-`--onedrive-filing` is off by default, because Microsoft doesn't document every answer it relies on. Check them on your account first, from `packages/noted_connector`, with a scratch folder that has no `Inbox.md`: `dart run tool/graph_probe.dart "FOLDER"`. It asks you to sign in and writes only that folder's `Inbox.md`, over nothing but its own. It can't delete a file, so near the end it asks you to delete and rename that one by hand. It stops at the first check that fails: leave filing off then.
+`--onedrive-filing` is off by default, because Microsoft doesn't document every answer it relies on. Check them on your account first, from `packages/noted_connector`, with a scratch folder that has no `Inbox.md`: `dart run tool/graph_probe.dart "FOLDER"`. With `--data-dir DIR` before the folder it goes on only with the account that data folder is signed in to. It asks you to sign in and writes only that folder's `Inbox.md`, over nothing but its own. It can't delete a file, so near the end it asks you to delete and rename that one by hand. It stops at the first check that fails: leave filing off then.
 
 - **What is written.** Only the `Inbox.md` directly in the folder of a binder the connection may file to. Each filing reads it from OneDrive, adds one entry and replaces it only if it is still the version that was read, up to five times. A missing one is made first. Copies of it are never touched, and don't stop a filing.
 - **What is left alone**, with `not_filed`: an `Inbox.md` that isn't the binder's inbox (no header, and not chosen in Noted), of a newer Noted, not UTF-8, full (16 MB), not a file, or named in other case.
@@ -356,21 +356,26 @@ In setup, choose OneDrive as the storage, sign in, then choose the binder folder
 
 ### In a container
 
-For Linux x64. No image is published; build it from the root of the repository:
+On Linux x64 with Docker Engine 28 or later, `packages/noted_connector/deploy/noted install` does all of this, with a tunnel, checks, backups and updates: [its page](../packages/noted_connector/deploy/README.md) says how, and [STATES.md](../packages/noted_connector/deploy/STATES.md) what each command does in each state.
+
+By hand, for Linux x64. No image is published; build it from the root of the repository:
 
 ```sh
 docker build --platform linux/amd64 -f packages/noted_connector/Dockerfile -t noted_connector .
 docker volume create noted-data
-docker run --rm -v noted-data:/data noted_connector init --data-dir /data
+docker run --rm --log-driver none --network none \
+  --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m \
+  -v noted-data:/data noted_connector init --data-dir /data
 docker run -d --name noted --restart unless-stopped --stop-timeout 30 \
   --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m \
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
   -v noted-data:/data -p 127.0.0.1:8787:8787 -e NOTED_MS_CLIENT_ID=ID \
   noted_connector --data-dir /data --storage onedrive --public-origin https://noted.example.com --listen 0.0.0.0
 ```
 
 `--onedrive-filing` goes at the end.
 
-It runs as user 10001, who owns the volume, and has no shell. The volume holds the connections, the refresh token and the copies in the clear. Whoever has it or a backup of it can read, change and delete everything in this OneDrive: keep it on a disk of the computer, and don't share it. For `replace-owner`, stop the container and run it as `init` above.
+It runs as user 10001, who owns the volume, and has no shell. The volume holds the connections, the refresh token and the copies in the clear. Whoever has it or a backup of it can read, change and delete everything in this OneDrive: keep it on a disk of the computer, and don't share it. For `replace-owner`, stop the container and run it as `init` above. A client that sends its request slowly keeps its connection, up to the container's memory; there is no time limit yet, behind a tunnel or another proxy.
 
 ### How it protects itself
 - **Tokens.** An access token lasts an hour, a code five minutes and one use. PKCE (S256) and the `resource` are required. A refresh gives a new pair; repeating the last refresh gives the same pair, and using an older one ends the connection's tokens. Only hashes are stored.
@@ -381,4 +386,4 @@ It runs as user 10001, who owns the volume, and has no shell. The volume holds t
 - **Project phrases** are worked out two at a time, connections taking turns; nothing is refused for coming often.
 - **A long answer** is cut to what Claude takes and names the boxes that are cut or missing, to be read with `read_box`. The rest of a single box that is too long can't be read here.
 
-Tests, in `packages/noted_connector/test`: `client_test.dart` runs a client from its first 401 to a filing and through a restart, `security_test.dart` the races and the search for secrets in every output, `invariant_test.dart` pins which library may open a socket or write a file, and `onedrive_test.dart` and `filing_test.dart` run against a fake Microsoft. `.github/scripts/connector_container.sh`, a CI job, runs `container_client.dart` against the container without a network.
+Tests, in `packages/noted_connector/test`: `client_test.dart` runs a client from its first 401 to a filing and through a restart, `security_test.dart` the races and the search for secrets in every output, `invariant_test.dart` pins which library may open a socket or write a file, and `onedrive_test.dart` and `filing_test.dart` run against a fake Microsoft. `.github/scripts/connector_container.sh`, a CI job, runs `container_client.dart` against the container without a network. `deploy/deploy_test.sh` runs every command of `deploy/noted` against a fake `docker`, stopped at each step too, and `deploy/deploy_container.sh`, a CI job, against the real one.

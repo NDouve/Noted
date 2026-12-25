@@ -1,0 +1,1060 @@
+#!/bin/sh
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# deploy/noted against a docker that keeps its things in files (the program beside
+# this one): what it says and leaves in each state of deploy/STATES.md, and what a stop
+# at any point leaves. It needs no Docker.
+#
+#   sh packages/noted_connector/test/deploy/deploy_test.sh [the names of tests]
+
+set -u
+umask 077
+HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+NOTED=${NOTED:-$HERE/../../deploy/noted}
+SHELL_USED=${SHELL_USED:-sh}
+ALL=$(mktemp -d)
+trap 'rm -rf -- "${ALL:?}"' EXIT
+REAL_PATH=$PATH
+
+ORIGIN=https://noted.example.com
+APP=11111111-2222-3333-4444-555555555555
+TOKEN=eyJhIjoiZmFrZSIsInQiOiJmYWtlIiwicyI6ImZha2UtdHVubmVsLXRva2VuIn0
+FAILED=0 COUNT=0
+
+mkdir "$ALL/bin"
+cp "$HERE/docker" "$ALL/bin/docker"
+# These two would only take time.
+printf '#!/bin/sh\n' > "$ALL/bin/sync"
+printf '#!/bin/sh\n' > "$ALL/bin/sleep"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\n[ "$1" = "-${2:+s}" ] || :\ncase $1 in -s) cat "$FAKE/uname-s" ;; *) cat "$FAKE/uname-m" ;; esac\n' > "$ALL/bin/uname"
+ON_LINUX=yes
+if [ "$(uname -s)" != Linux ]; then
+  # Rights and locks as they are there. On Linux the real ones are used.
+  ON_LINUX=
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\n[ ! -f "$FAKE/held" ] || exit 1\n[ "$2" = 9 ] || [ -f "$FAKE/no-locks" ]\n' > "$ALL/bin/flock"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\nr=------\n[ ! -f "$FAKE/open" ] || ! grep -qxF "$3" "$FAKE/open" || r=r--r--\n[ -e "$3" ] || exit 1\nif [ -d "$3" ]; then echo "drwx$r 1 $(id -u) 0"; else echo "-rw-$r 1 $(id -u) 0"; fi\n' > "$ALL/bin/ls"
+fi
+chmod 755 "$ALL"/bin/*
+
+# A computer with nothing on it.
+fresh() {
+  T=$ALL/$1
+  FAKE=$T/fake
+  mkdir -p "$T/home" "$FAKE/containers" "$FAKE/volumes" "$FAKE/networks" "$FAKE/images"
+  echo 28.3.1 > "$FAKE/version"
+  echo 'Debian GNU/Linux 13|true' > "$FAKE/info"
+  echo Linux > "$FAKE/uname-s"
+  echo x86_64 > "$FAKE/uname-m"
+  echo 1 > "$FAKE/version-server"
+  echo 1 > "$FAKE/version-tools"
+  : > "$FAKE/calls"
+  here
+}
+here() {
+  STATE=$T/home/.local/state/noted-connector
+  export FAKE
+}
+
+# The computer $1 as install left it, with one connection made since.
+installed() {
+  T=$ALL/$1
+  cp -Rp "$ALL/${2:-installed}" "$T"
+  FAKE=$T/fake
+  here
+  : > "$FAKE/calls"
+}
+
+# Runs deploy/noted with IN as its input. OUT is all it prints, CODE how it ends.
+IN=''
+noted() {
+  printf 0 > "$FAKE/count"
+  OUT=$(printf '%s' "$IN" | HOME=$T/home PATH=$ALL/bin:$REAL_PATH "$SHELL_USED" -c 'echo $$ > "$FAKE/pid"; exec "$@"' sh "$SHELL_USED" "$NOTED" "$@" 2>&1)
+  CODE=$?
+  IN=''
+}
+
+not_ok() {
+  printf '  FAILED: %s\n' "$1"
+  [ -z "${2:-}" ] || printf '%s\n' "$2" | sed 's/^/    | /'
+  FAILED=$((FAILED + 1))
+}
+must() { # what, command...
+  _what=$1
+  shift
+  "$@" || not_ok "$_what" "$OUT"
+}
+ends() { [ "$CODE" = "$1" ] || not_ok "it ended with $CODE, not $1" "$OUT"; }
+says() {
+  case $OUT in *"$1"*) ;; *) not_ok "it didn't say: $1" "$OUT" ;; esac
+}
+never_says() {
+  case $OUT in *"$1"*) not_ok "it said: $1" "$OUT" ;; esac
+}
+setting() { sed -n "s/^$1=//p" "$STATE/deployment"; }
+is_set() { [ "$(setting "$1")" = "$2" ] || not_ok "the setting $1 is \"$(setting "$1")\", not \"$2\"" "$OUT"; }
+asked() { grep -qF -e "$1" "$FAKE/calls"; }
+count() { grep -cF -e "$1" "$FAKE/calls"; }
+data() { echo "$FAKE/volumes/$(setting volume)"; }
+runs() { [ "$(sed -n 3p "$FAKE/containers/$1" 2> /dev/null)" = true ]; }
+is_gone() { [ ! -e "$1" ]; }
+volumes() { find "$FAKE/volumes" -mindepth 1 -maxdepth 1 -type d -name 'noted-data-*' | wc -l | tr -d ' '; }
+is_equal() { [ "$1" = "$2" ]; }
+refuses() { # the rest is as it was
+  ends 1
+  says "$1"
+}
+# What a stop must not leave behind, once the next command is through.
+is_whole() {
+  must 'the server runs' runs noted
+  must 'the tunnel runs' runs noted-tunnel
+  is_set pending ''
+  is_set next_volume ''
+  is_set key shown
+  must 'no server is being tried' is_gone "$FAKE/containers/noted-next"
+  must 'no part of a backup is left' is_equal "$(find "$STATE" -name '*.part' | wc -l | tr -d ' ')" 0
+  must 'the server has the volume of the settings' is_equal "$(sed -n 5p "$FAKE/containers/noted")" "$(setting volume)"
+  must 'the server has the image of the settings' is_equal "$(sed -n 4p "$FAKE/containers/noted")" "$(setting image)"
+}
+install_all() { IN="$TOKEN
+" && noted install --address "$ORIGIN" --app-id "$APP" --proxy tunnel "$@"; }
+connection() { echo a-connection >> "$(data)/state.v1.jsonl"; }
+has_connection() { grep -q a-connection "$(data)/state.v1.jsonl"; }
+sign_in() { echo "${1:-aaaaaaaaaaaaaaaaaaaaaaaa}" > "$(data)/account"; }
+filing_on() {
+  sign_in
+  : > "$FAKE/probe"
+  noted probe 'Noted probe'
+  noted filing-on
+}
+open_up() {
+  chmod "$2" "$1"
+  echo "$1" >> "$FAKE/open"
+}
+a_backup() { find "${1:-$STATE/backups}" -name '*.tar' | sort | tail -n 1; }
+
+# --- this computer ---
+
+computer_is_refused() {
+  while IFS='|' read -r file text message; do
+    fresh "computer-$COUNT-$file"
+    COUNT=$((COUNT + 1))
+    printf '%s\n' "$text" | tr '/' '|' > "$FAKE/$file"
+    install_all
+    refuses "$message"
+    must "nothing was made ($message)" is_equal "$(count run)$(count create)" 00
+  done << 'END'
+uname-s|Darwin|This works on Linux only.
+uname-m|aarch64|This needs a 64-bit Intel or AMD processor (x86_64). This computer has aarch64.
+version|27.5.1|This Docker is version 27.5.1. Version 28 or later is needed
+version|x|Docker's version can't be read: x
+info|Docker Desktop/true|This is Docker Desktop. Use Docker Engine on Linux.
+info|Debian/false|Docker can't limit a container's memory here
+END
+}
+programs_are_missing() {
+  for name in docker flock; do
+    fresh "missing-$name"
+    mkdir "$T/bin"
+    # Everything it uses but one.
+    for tool in dirname cat uname id ls mkdir chmod od tr sed cksum sync tail rm mv date find; do
+      printf '#!/bin/sh\nPATH="%s"\nexec %s "$@"\n' "$ALL/bin:$REAL_PATH" "$tool" > "$T/bin/$tool"
+    done
+    for tool in docker flock; do [ $tool = $name ] || printf '#!/bin/sh\n' > "$T/bin/$tool"; done
+    chmod 755 "$T"/bin/*
+    _sh=$(command -v "$SHELL_USED")
+    OUT=$(HOME=$T/home PATH=$T/bin "$_sh" "$NOTED" check 2>&1 < /dev/null)
+    CODE=$?
+    case $name in
+      docker) refuses 'Docker is missing. Install Docker Engine 28 or later' ;;
+      *) refuses 'The program flock is missing.' ;;
+    esac
+  done
+}
+no_rights_to_docker() {
+  fresh no-rights
+  echo 'version*|permission denied while trying to connect to the Docker daemon socket' > "$FAKE/fail"
+  install_all
+  refuses 'You may not use Docker. Run this with sudo, now and every time.'
+  echo 'version*|Cannot connect to the Docker daemon' > "$FAKE/fail"
+  install_all
+  refuses "Docker doesn't answer. Start it"
+}
+rights_of_the_state() {
+  installed state-rights
+  open_up "$STATE/deployment" 644
+  noted check
+  refuses "Others can open $STATE/deployment"
+}
+one_at_a_time() {
+  installed one-at-a-time
+  if [ -n "$ON_LINUX" ]; then
+    (exec 7>> "$STATE/lock" && flock -n 7 && : > "$T/held" && exec /bin/sleep 3) &
+    until [ -f "$T/held" ]; do /bin/sleep 0.1; done
+  else
+    : > "$FAKE/held"
+  fi
+  noted update
+  refuses 'Another deploy/noted is running. Wait until it has ended.'
+  wait
+}
+locks_that_hold_nobody() {
+  installed no-locks
+  if [ -n "$ON_LINUX" ]; then
+    mkdir "$T/bin2"
+    printf '#!/bin/sh\n' > "$T/bin2/flock"
+    chmod 755 "$T/bin2/flock"
+    REAL_PATH=$T/bin2:$REAL_PATH
+    noted check
+    REAL_PATH=${REAL_PATH#*:}
+  else
+    : > "$FAKE/no-locks"
+    noted check
+  fi
+  refuses "keeps no locks. Use a disk of this computer."
+}
+settings_are_read_not_run() {
+  for line in 'origin=https://a.example$(touch HERE)' 'port=99999' 'more=1' 'id=`id`' 'filing=perhaps' 'version=2'; do
+    installed "bad-settings-$COUNT"
+    COUNT=$((COUNT + 1))
+    name=${line%%=*}
+    grep -v "^$name=" "$STATE/deployment" > "$T/s"
+    printf '%s\n' "$line" | sed "s|HERE|$T/was-run|" >> "$T/s"
+    cat "$T/s" > "$STATE/deployment"
+    noted check
+    refuses "isn't as deploy/noted wrote it. Nothing was changed."
+    must 'nothing of it was run' is_gone "$T/was-run"
+  done
+  installed short-settings
+  sed '$d' "$STATE/deployment" > "$T/s"
+  cat "$T/s" > "$STATE/deployment"
+  noted check
+  refuses "isn't as deploy/noted wrote it. Nothing was changed."
+}
+
+# --- install ---
+
+installs() {
+  fresh first
+  install_all
+  ends 0
+  for text in 'The owner key, shown only now.' owner-key- 'Installed.' "$ORIGIN/setup" "$ORIGIN/mcp" 'http://noted:8787'; do says "$text"; done
+  is_whole
+  is_set filing off
+  is_set port 8787
+  must 'the token is where the tunnel reads it' is_equal "$(cat "$FAKE"/volumes/noted-tunnel-*/token)" "$TOKEN"
+  never_says "$TOKEN"
+  must 'no call has the token' is_equal "$(count "$TOKEN")" 0
+  must 'no call has the owner key' is_equal "$(count owner-key)" 0
+  must 'no file here has the token or the key' is_equal "$(grep -rlE "$TOKEN|owner-key" "$STATE" | wc -l | tr -d ' ')" 0
+}
+asks_for_what_is_missing() {
+  fresh asks
+  noted install
+  refuses 'The public address is missing. Give it with --address https://HOST.'
+  noted install --address "$ORIGIN"
+  refuses 'The Microsoft app id is missing. README.md, step 1, says where it is.'
+  noted install --address "$ORIGIN" --app-id "$APP"
+  refuses 'Say how the connector is reached: --proxy tunnel or --proxy own.'
+  noted install --address "$ORIGIN" --app-id "$APP" --proxy tunnel
+  refuses "The tunnel's token is missing."
+  must 'nothing was made' is_equal "$(count create)" 0
+  # All of it typed, the token with the command around it that Cloudflare shows.
+  IN="HTTPS://Noted.Example.com/
+$APP
+tunnel
+sudo cloudflared service install $TOKEN
+"
+  noted install
+  ends 0
+  is_set origin "$ORIGIN"
+  must 'the token is the last word' is_equal "$(cat "$FAKE"/volumes/noted-tunnel-*/token)" "$TOKEN"
+}
+refuses_what_cannot_be() {
+  fresh bad-values
+  for origin in http://noted.example.com https://noted https://noted.example.com/setup 'https://a.example.com:0' 'https://a b.example.com' https://a..b; do
+    noted install --address "$origin" --app-id "$APP" --proxy own
+    refuses 'The public address must be like https://noted.example.com, with nothing after it.'
+  done
+  noted install --address "$ORIGIN" --app-id noted --proxy own
+  refuses 'The Microsoft app id must be like 00000000-0000-0000-0000-000000000000.'
+  noted install --address "$ORIGIN" --app-id "$APP" --proxy nginx
+  refuses 'Say how the connector is reached'
+  noted install --address "$ORIGIN" --app-id "$APP" --proxy own --port 70000
+  refuses "70000 isn't a port."
+  IN='not a token!
+' && noted install --address "$ORIGIN" --app-id "$APP" --proxy tunnel
+  refuses "This isn't a tunnel's token."
+  noted install --token "$TOKEN"
+  ends 64
+  noted
+  ends 64
+}
+own_proxy() {
+  fresh own
+  noted install --address "$ORIGIN" --app-id "$APP" --proxy own --port 9000
+  ends 0
+  says "Your proxy leads $ORIGIN to http://127.0.0.1:9000, with the Host header as it came."
+  must 'there is no tunnel' is_gone "$FAKE/containers/noted-tunnel"
+  must 'the port is on the loopback' asked '-p 127.0.0.1:9000:8787'
+}
+installs_again() {
+  installed again
+  key=$(cat "$(data)/state.v1.jsonl")
+  noted install --address "$ORIGIN" --port 8787
+  ends 0
+  says 'Already installed. It runs.'
+  never_says owner-key
+  must 'nothing was made anew' is_equal "$(count 'run -d')" 0
+  must 'the data is the same' is_equal "$(cat "$(data)/state.v1.jsonl")" "$key"
+}
+starts_what_is_stopped() {
+  installed stopped
+  for name in noted noted-tunnel; do sed -i.old '3s/true/false/' "$FAKE/containers/$name" && rm "$FAKE/containers/$name.old"; done
+  noted install
+  ends 0
+  is_whole
+}
+volume_without_container() {
+  installed no-container
+  rm "$FAKE/containers/noted" "$FAKE/containers/noted-tunnel" "$FAKE"/networks/*
+  noted install
+  ends 0
+  is_whole
+  never_says owner-key
+  must 'the connection is there' has_connection
+}
+container_without_volume() {
+  installed no-volume
+  rm -rf "${FAKE:?}/volumes/$(setting volume)" "${FAKE:?}/volumes/$(setting volume).label"
+  noted install
+  refuses "The volume with the connector's data is gone: $(setting volume). Put a backup back: deploy/noted restore FILE."
+  must 'no empty volume took its place' is_equal "$(volumes)" 0
+  noted check
+  refuses "The volume with the connector's data is gone"
+  # Without a backup: starting anew.
+  noted remove --volume "$(setting volume)"
+  ends 0
+  noted install
+  ends 0
+  says 'The owner key, shown only now.'
+  is_whole
+}
+other_values_are_refused() {
+  installed other
+  cp "$STATE/deployment" "$T/before"
+  noted install --address https://other.example.com
+  refuses "It is installed with another public address: $ORIGIN. Nothing was changed. To change it: deploy/noted install --change --address https://other.example.com"
+  noted install --app-id "00000000${APP#????????}"
+  refuses 'It is installed with another Microsoft app id'
+  noted install --proxy own
+  refuses 'It is installed with another proxy: tunnel.'
+  noted install --port 9000
+  refuses 'It is installed with another port: 8787.'
+  must 'the settings are as they were' cmp -s "$STATE/deployment" "$T/before"
+}
+changes_a_value() {
+  installed change
+  noted install --change --address https://other.example.com
+  ends 0
+  says 'Changed.'
+  says https://other.example.com/setup
+  is_whole
+  must 'the connection is there' has_connection
+  must 'the server has the address' asked '--public-origin https://other.example.com'
+  noted install --change --proxy own
+  ends 0
+  must 'the tunnel went' is_gone "$FAKE/containers/noted-tunnel"
+  must 'its token went' is_equal "$(find "$FAKE/volumes" -name 'noted-tunnel-*' | wc -l | tr -d ' ')" 0
+  IN="${TOKEN}2
+" && noted install --change --proxy tunnel
+  ends 0
+  must 'the new token is there' is_equal "$(cat "$FAKE"/volumes/noted-tunnel-*/token)" "${TOKEN}2"
+  is_whole
+}
+a_new_token() {
+  installed new-token
+  IN="${TOKEN}2
+" && noted install --change --proxy tunnel
+  ends 0
+  must 'the new token is there' is_equal "$(cat "$FAKE"/volumes/noted-tunnel-*/token)" "${TOKEN}2"
+  must 'the tunnel is a new one' is_equal "$(count 'run -d --name noted-tunnel')" 1
+  fresh change-nothing
+  noted install --change --port 9000
+  refuses 'Nothing is installed.'
+}
+port_is_taken() {
+  fresh port
+  echo 8787 > "$FAKE/busy-port"
+  install_all
+  refuses 'Port 8787 is used by another program. Choose another: deploy/noted install --change --port PORT'
+  IN="$TOKEN
+" && noted install --change --port 9000
+  ends 0
+  is_whole
+  is_set port 9000
+  # When the connector is there already, it stays where it is.
+  echo 9001 > "$FAKE/busy-port"
+  noted install --change --port 9001
+  refuses 'Port 9001 is used by another program.'
+  is_set port 9000
+  is_whole
+}
+disk_is_full() {
+  fresh full
+  echo 'build *|write /x: no space left on device' > "$FAKE/fail"
+  install_all
+  refuses 'The disk is full. Free some space, then run this again.'
+  echo 'volume create*|no space left on device' > "$FAKE/fail"
+  install_all
+  refuses 'The disk is full. Free some space, then run this again.'
+  rm "$FAKE/fail"
+  install_all
+  ends 0
+  is_whole
+}
+settings_cannot_be_written() {
+  installed no-settings
+  # In the way of the new file.
+  mkdir "$STATE/deployment.new"
+  noted filing-off
+  noted install --change --port 9000
+  ends 1
+  says "The settings can't be written to $STATE. Is the disk full?"
+  is_set port 8787
+  rmdir "$STATE/deployment.new"
+  noted install
+  ends 0
+  is_whole
+}
+things_of_others() {
+  fresh others
+  printf '%s\n' '' '' true sha256:1 v > "$FAKE/containers/noted"
+  install_all
+  refuses "Docker has a container named \"noted\" that isn't of this installation. It was left as it is."
+  must 'it was left' runs noted
+  must 'nothing was saved' is_gone "$STATE/deployment"
+  installed others-volume
+  echo another > "$FAKE/volumes/$(setting volume).label"
+  for command in install update backup replace-owner; do
+    noted $command
+    refuses "Docker has a volume named \"$(setting volume)\" that isn't of this installation."
+  done
+  installed others-network
+  echo another > "$FAKE/networks/noted-$(setting id)"
+  noted install
+  refuses 'Docker has a network named'
+  noted remove
+  refuses 'Docker has a network named'
+  must 'the server still runs' runs noted
+}
+volume_elsewhere() {
+  installed elsewhere
+  echo 'nfs 2' > "$FAKE/volumes/$(setting volume).driver"
+  noted install
+  refuses "isn't on a plain disk of this computer. It was left as it is."
+}
+server_that_says_nothing() {
+  fresh silent
+  : > "$FAKE/silent"
+  install_all
+  refuses "The connector doesn't answer. It says: The last words of the server."
+}
+
+# --- check ---
+
+checks() {
+  installed check
+  noted check
+  ends 0
+  for text in 'Docker works.' 'The connector runs.' 'The look local is good.' "The Microsoft app id is set: $APP." "isn't signed in to Microsoft: $ORIGIN/setup" 'The look tunnel is good.' 'The look public is good.' 'Filing is off.'; do says "$text"; done
+  sign_in
+  noted check
+  says 'The connector is signed in to Microsoft.'
+}
+checks_each_part() {
+  installed check-parts
+  for kind in local tunnel public; do
+    echo "The $kind part is bad." > "$FAKE/look-$kind"
+    noted check
+    refuses "The $kind part is bad."
+    rm "$FAKE/look-$kind"
+  done
+  sed -i.old 's/^true$/false/' "$FAKE/containers/noted-tunnel" && rm "$FAKE/containers/noted-tunnel.old"
+  noted check
+  refuses 'The tunnel is down. Run: deploy/noted install'
+  sed -i.old 's/^true$/false/' "$FAKE/containers/noted" && rm "$FAKE/containers/noted.old"
+  noted check
+  refuses 'The connector is stopped. Run: deploy/noted install'
+  rm "$FAKE/containers/noted"
+  noted check
+  refuses "The connector isn't there. Run: deploy/noted install"
+  must 'a check starts nothing' is_equal "$(count 'run -d')$(count 'start ')" 00
+}
+nothing_is_installed() {
+  fresh nothing
+  for command in check update backup replace-owner filing-on filing-off 'probe x' remove 'remove --volume noted-data-1'; do
+    # shellcheck disable=SC2086
+    noted $command
+    refuses 'Nothing is installed.'
+  done
+  : > "$T/file"
+  noted restore "$T/file"
+  refuses 'Nothing is installed.'
+}
+
+# --- filing ---
+
+filing_needs_the_pass() {
+  installed filing
+  noted filing-on
+  refuses "Filing can't be switched on: the probe hasn't passed"
+  sign_in
+  noted filing-on
+  refuses "Filing can't be switched on: the probe hasn't passed"
+  must 'the server was not made with filing' is_equal "$(count --onedrive-filing)" 0
+  : > "$FAKE/probe"
+  noted probe 'Noted probe'
+  ends 0
+  says 'The probe passed.'
+  noted filing-on
+  ends 0
+  says 'Filing is on.'
+  must 'the server files' asked --onedrive-filing
+  must 'the folder came as one word' asked '/tools/graph_probe --data-dir /work/data Noted probe'
+  is_whole
+  noted filing-on
+  ends 0
+  noted filing-off
+  ends 0
+  says 'Filing is off.'
+  is_set filing off
+}
+probe_fails() {
+  installed probe-fails
+  noted probe x
+  refuses "Sign in to Microsoft first: $ORIGIN/setup"
+  sign_in
+  noted probe x
+  refuses "The probe didn't pass. Filing stays off."
+  is_set passed ''
+  # An older pass doesn't outlive it.
+  filing_on
+  rm "$FAKE/probe"
+  noted probe x
+  refuses "The probe didn't pass, and filing is on. Switch it off: deploy/noted filing-off"
+  is_set passed ''
+}
+probe_is_stopped() {
+  installed probe-stopped
+  filing_on
+  noted filing-off
+  : > "$FAKE/calls"
+  noted probe x
+  at=$(grep -n '/tools/graph_probe' "$FAKE/calls" | cut -d: -f1)
+  echo "$at" > "$FAKE/kill"
+  noted probe x
+  rm "$FAKE/kill"
+  is_set passed ''
+  noted filing-on
+  refuses "Filing can't be switched on"
+}
+probe_of_another_account() {
+  installed probe-account
+  sign_in
+  : > "$FAKE/probe"
+  echo bbbbbbbbbbbbbbbbbbbbbbbb > "$FAKE/account-after"
+  noted probe x
+  refuses "The probe didn't pass."
+  is_set passed ''
+}
+account_changes() {
+  installed account
+  filing_on
+  noted check
+  ends 0
+  says 'Filing is on.'
+  sign_in bbbbbbbbbbbbbbbbbbbbbbbb
+  noted check
+  refuses "Filing is on, but the probe hasn't passed for this Microsoft account. Switch it off: deploy/noted filing-off"
+  noted filing-on
+  refuses "Filing can't be switched on"
+}
+
+# --- backup and restore ---
+
+backs_up() {
+  installed backup
+  sign_in
+  noted backup
+  ends 0
+  says 'Backup verified.'
+  says 'Keep it private.'
+  is_whole
+  file=$(a_backup)
+  mkdir "$T/seen"
+  tar -xf "$file" -C "$T/seen"
+  must 'it has the data' cmp -s "$T/seen/data/state.v1.jsonl" "$(data)/state.v1.jsonl"
+  must 'it has the hashes' is_equal "$(wc -l < "$T/seen/manifest" | tr -d ' ')" 2
+  [ -z "$ON_LINUX" ] || must 'only its owner can open it' is_equal "$(stat -c %a "$file")" 600
+}
+backup_goes_elsewhere() {
+  installed backup-to
+  mkdir "$T/a folder"
+  noted backup --to "$T/a folder"
+  ends 0
+  must 'it is there' is_equal "$(find "$T/a folder" -type f | wc -l | tr -d ' ')" 1
+  noted backup --to "$T/none"
+  refuses "There is no such folder: $T/none"
+  noted backup "$T"
+  ends 64
+}
+backup_that_others_could_open() {
+  installed backup-open
+  mkdir "$T/open"
+  if [ -n "$ON_LINUX" ]; then
+    # As a file system that keeps no rights shows them.
+    mkdir "$T/bin2"
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\ncase $3 in */open/*) echo "-rwxrwxrwx 1 $(id -u) 0" ;; *) exec /bin/ls "$@" ;; esac\n' > "$T/bin2/ls"
+    chmod 755 "$T/bin2/ls"
+    REAL_PATH=$T/bin2:$REAL_PATH
+    noted backup --to "$T/open"
+    REAL_PATH=${REAL_PATH#*:}
+  else
+    echo "$T/open/noted-$(setting id).part" > "$FAKE/open"
+    noted backup --to "$T/open"
+  fi
+  refuses "Others could open a backup in $T/open"
+  must 'nothing is left there' is_equal "$(find "$T/open" -type f | wc -l | tr -d ' ')" 0
+  must 'the server was not stopped' is_equal "$(count 'stop ')" 0
+}
+backup_of_a_stopped_server() {
+  installed backup-stopped
+  sed -i.old '3s/true/false/' "$FAKE/containers/noted" && rm "$FAKE/containers/noted.old"
+  noted backup
+  ends 0
+  must 'it stays stopped' is_equal "$(sed -n 3p "$FAKE/containers/noted")" false
+}
+backup_with_a_full_disk() {
+  installed backup-full
+  echo '*manifest data*|no space left on device' > "$FAKE/fail"
+  noted backup
+  refuses "The backup can't be written. Is the disk full? Nothing is left of it."
+  rm "$FAKE/fail"
+  must 'nothing is left of it' is_equal "$(find "$STATE/backups" -type f | wc -l | tr -d ' ')" 0
+  is_whole
+}
+backup_that_reads_back_wrong() {
+  installed backup-wrong
+  # The second reading isn't the first.
+  mkdir "$T/bin2"
+  printf '#!/bin/sh\nexit 1\n' > "$T/bin2/cmp"
+  chmod 755 "$T/bin2/cmp"
+  REAL_PATH=$T/bin2:$REAL_PATH
+  noted backup
+  REAL_PATH=${REAL_PATH#*:}
+  refuses "The backup can't be written."
+  never_says 'Backup verified.'
+  is_whole
+}
+backup_never_over_a_file() {
+  installed backup-over
+  mkdir "$T/bin2"
+  # The same second twice.
+  printf '#!/bin/sh\necho 20261225T000000Z\n' > "$T/bin2/date"
+  chmod 755 "$T/bin2/date"
+  REAL_PATH=$T/bin2:$REAL_PATH
+  noted backup
+  ends 0
+  before=$(cksum < "$(a_backup)")
+  connection
+  noted backup
+  REAL_PATH=${REAL_PATH#*:}
+  refuses "The backup can't be written."
+  must 'the first is as it was' is_equal "$(cksum < "$(a_backup)")" "$before"
+}
+restores() {
+  installed restore
+  filing_on
+  noted backup
+  file=$(a_backup)
+  echo later >> "$(data)/state.v1.jsonl"
+  old=$(setting volume)
+  noted restore "$file"
+  ends 0
+  for text in 'The owner key, shown only now.' 'Restored. Every connection has ended' "1. Sign in with the new owner key and to Microsoft" "2. Connect Claude again: $ORIGIN/mcp" '3. Filing is off.' "deploy/noted remove --volume $old"; do says "$text"; done
+  is_whole
+  is_set filing off
+  is_set passed ''
+  must 'another volume is used' [ "$(setting volume)" != "$old" ]
+  must 'the store forgot' grep -q forgot "$(data)/state.v1.jsonl"
+  must 'the change after the backup is gone' is_equal "$(grep -c later "$(data)/state.v1.jsonl")" 0
+  must 'the old volume is as it was' grep -q later "$FAKE/volumes/$old/state.v1.jsonl"
+  noted filing-on
+  refuses "Filing can't be switched on"
+}
+restore_of_no_backup() {
+  installed restore-bad
+  noted backup
+  file=$(a_backup)
+  noted restore "$T/none"
+  refuses "There is no such backup: $T/none"
+  before=$(setting volume)
+  echo no > "$T/bad.tar"
+  # One byte of the data is another.
+  mkdir "$T/x" && tar -xf "$file" -C "$T/x" && echo more >> "$T/x/data/state.v1.jsonl"
+  tar -C "$T/x" -cf "$T/changed.tar" manifest data
+  # A file the list doesn't have.
+  mkdir "$T/y" && tar -xf "$file" -C "$T/y" && echo more > "$T/y/data/more"
+  tar -C "$T/y" -cf "$T/more.tar" manifest data
+  for bad in bad changed more; do
+    noted restore "$T/$bad.tar"
+    refuses "Nothing was restored, and what was there is as it was. The file isn't a whole backup"
+    is_set volume "$before"
+    must "the new volume went ($bad)" is_equal "$(volumes)" 1
+    is_whole
+  done
+  echo '*forget*|damaged' > "$FAKE/fail"
+  noted restore "$file"
+  refuses "The data can't be used. Docker says: damaged"
+  is_whole
+}
+restore_without_a_volume() {
+  installed restore-gone
+  noted backup
+  cp "$(a_backup)" "$T/file.tar"
+  rm -rf "${FAKE:?}/volumes/$(setting volume)" "${FAKE:?}/volumes/$(setting volume).label"
+  noted restore "$T/file.tar"
+  ends 0
+  is_whole
+  must 'the connection was in the backup' has_connection
+}
+replaces_the_owner_key() {
+  installed owner
+  noted replace-owner
+  ends 0
+  says 'The owner key, shown only now.'
+  says 'The old owner key has ended. Connections stay.'
+  is_whole
+  must 'the connection is there' has_connection
+}
+
+# --- update ---
+
+updates() {
+  installed update
+  old=$(setting volume)
+  noted update
+  ends 0
+  says 'Already current. It runs.'
+  is_set volume "$old"
+  echo 2 > "$FAKE/version-server"
+  noted update
+  ends 0
+  for text in 'Backup verified.' 'Updated.' "deploy/noted remove --volume $old"; do says "$text"; done
+  never_says owner-key
+  is_whole
+  must 'the connection is there' has_connection
+  must 'another volume is used' [ "$(setting volume)" != "$old" ]
+  must 'the old volume is kept' [ -d "$FAKE/volumes/$old" ]
+  must 'the new one was tried without a network' asked 'run -d --name noted-next --restart no --network none'
+  noted remove --volume "$old"
+  ends 0
+  must 'the old volume went' is_gone "$FAKE/volumes/$old"
+}
+update_goes_back() {
+  installed update-bad
+  old=$(setting volume)
+  image=$(setting image)
+  echo 2 > "$FAKE/version-server"
+  noted update
+  cp -Rp "$T" "$ALL/update-bad-2" # to learn the id
+  bad=$(sed -n 's/^image=//p' "$ALL/update-bad-2/home/.local/state/noted-connector/deployment")
+  installed update-bad-3
+  echo 2 > "$FAKE/version-server"
+  echo "$bad" > "$FAKE/broken"
+  noted update
+  refuses "The update failed, and the version before runs with its data. It doesn't answer. It says: The last words of the server."
+  is_whole
+  is_set volume "$old"
+  is_set image "$image"
+  must 'the copy went' is_equal "$(volumes)" 1
+  must 'the connection is there' has_connection
+}
+update_cannot_be_built() {
+  installed update-build
+  echo 'build *|a compile error' > "$FAKE/fail"
+  noted update
+  refuses "noted_connector can't be built. Docker says: a compile error"
+  must 'the server was not stopped' is_equal "$(count 'stop ')" 0
+  is_whole
+}
+image_is_gone() {
+  installed image-gone
+  rm "$FAKE"/images/* "$FAKE/containers/noted"
+  noted install
+  refuses "The connector's image is gone from Docker. Run: deploy/noted update"
+  echo 2 > "$FAKE/version-server"
+  noted update
+  ends 0
+  is_whole
+  must 'the connection is there' has_connection
+}
+
+# --- remove ---
+
+removes() {
+  installed remove
+  noted backup
+  file=$(a_backup)
+  id=$(setting id)
+  noted remove
+  ends 0
+  for text in 'Removed.' "deploy/noted remove --volume $(setting volume)" "rm '$file'" "rm '$STATE/deployment'"; do says "$text"; done
+  must 'no container is left' is_equal "$(find "$FAKE/containers" -type f | wc -l | tr -d ' ')" 0
+  must 'no network is left' is_gone "$FAKE/networks/noted-$id"
+  must 'the token went' is_gone "$FAKE/volumes/noted-tunnel-$id"
+  must 'the data is left' has_connection
+  must 'the backup is left' [ -f "$file" ]
+  noted remove
+  ends 0
+  says 'Already removed.'
+  # Back again, on the same data.
+  IN="$TOKEN
+" && noted install
+  ends 0
+  is_whole
+  says 'Backup verified.'
+  must 'the connection is there' has_connection
+}
+removes_data_by_name() {
+  installed remove-data
+  noted remove --volume "$(setting volume)"
+  refuses 'The connector uses this volume. To delete all its data, run first: deploy/noted remove'
+  noted remove --volume noted-data-99
+  refuses 'There is no such volume: noted-data-99'
+  noted remove --volume other
+  refuses "This isn't a volume with the connector's data: other"
+  mkdir "$FAKE/volumes/noted-data-1" && echo another > "$FAKE/volumes/noted-data-1.label"
+  noted remove --volume noted-data-1
+  refuses "isn't of this installation"
+  must 'it was left' [ -d "$FAKE/volumes/noted-data-1" ]
+  noted remove
+  noted remove --volume "$(setting volume)"
+  ends 0
+  says "Deleted: $(setting volume)"
+  must 'the data went' is_gone "$(data)"
+}
+
+# --- the pages ---
+
+# The words of a `docker run`, in order, with this installation's names made those of
+# docs/mcp.md, and without what only an installation has.
+as_in_the_docs() {
+  tr -d '\r\\' | tr ' ' '\n' | grep . | sed -e "s|^$1:|noted-data:|" -e "s|^$2\$|noted_connector|" -e "s|$APP|ID|" \
+    | awk '{ if (skip) { skip = 0; next } if ($0 == "--label" || ($0 == "--network" && live)) { skip = 1; next } if ($0 == "-d") live = 1; print }' | sort
+}
+docs_have_the_options() {
+  installed docs
+  noted replace-owner
+  docs=$HERE/../../../../docs/mcp.md
+  volume=$(setting volume)
+  image=$(setting image)
+  # Lines that go on are made one.
+  tr -d '\r' < "$docs" | sed -e ':a' -e '/\\$/N; s/\\\n/ /; ta' > "$T/docs"
+  grep '^docker run -d --name noted ' "$T/docs" | as_in_the_docs no-volume no-image > "$T/1"
+  grep '^run -d --name noted ' "$FAKE/calls" | sed 's/^/docker /; s/ --label org.noted.connector.made=.*--stop-timeout/ --stop-timeout/' | as_in_the_docs "$volume" "$image" > "$T/2"
+  grep '^docker run --rm .* init ' "$T/docs" | as_in_the_docs no-volume no-image > "$T/3"
+  grep '^run --rm .* replace-owner ' "$FAKE/calls" | sed 's/^/docker /; s/ replace-owner / init /' | as_in_the_docs "$volume" "$image" > "$T/4"
+  OUT=$(diff "$T/1" "$T/2" && diff "$T/3" "$T/4") || not_ok "docs/mcp.md has other options (<) than options.sh (>)" "$OUT"
+  must 'both were found' [ "$(cat "$T/1" "$T/3" | wc -l)" -gt 40 ]
+}
+states_are_as_the_script() {
+  T=$ALL/states
+  mkdir "$T"
+  OUT=''
+  tr -d '\r' < "$HERE/../../deploy/STATES.md" | grep '^| ' | grep -v '^| State' > "$T/rows"
+  sed "s/'\\\\''/'/g; s/\\\\\"/\"/g; s/\\\$[A-Za-z_]*/…/g" "$NOTED" > "$T/script"
+  count=0
+  while IFS='|' read -r _ state _ _ messages tests _; do
+    printf '%s' "$messages" | grep -o '`[^`]*`' | tr -d '`' | sed 's/…/\n/g' | while IFS= read -r part; do
+      part=$(printf '%s' "$part" | sed 's/^[ .,:]*//; s/[ .,:]*$//')
+      [ ${#part} -lt 4 ] || grep -qF -e "$part" "$T/script" || echo "$state: the script doesn't say: $part"
+    done >> "$T/wrong"
+    for name in $(printf '%s' "$tests" | tr -d ','); do
+      case $name in
+        real_*) grep -q "^$name() {" "$HERE/deploy_container.sh" || echo "$state: no test $name" ;;
+        *) grep -q "^$name() {" "$HERE/deploy_test.sh" && printf '%s' " $TESTS " | tr '\n' ' ' | grep -q " $name " || echo "$state: no test $name" ;;
+      esac >> "$T/wrong"
+    done
+    [ -n "$(printf '%s' "$tests" | tr -d ' ')" ] || echo "$state: no test at all" >> "$T/wrong"
+    count=$((count + 1))
+  done < "$T/rows"
+  [ ! -s "$T/wrong" ] || not_ok 'STATES.md differs from what is there' "$(cat "$T/wrong")"
+  must 'the rows were read' [ $count -gt 70 ]
+}
+
+check_after_a_stop() {
+  installed check-stop
+  echo 14 > "$FAKE/kill"
+  noted install --change --app-id 99999999-2222-3333-4444-555555555555
+  rm "$FAKE/kill"
+  must 'it was stopped in the middle' [ -n "$(setting pending)" ]
+  noted check
+  refuses 'The last change was stopped. Run: deploy/noted install'
+}
+filing_starts_the_server() {
+  installed filing-starts
+  filing_on
+  noted filing-off
+  sed -i.old '3s/true/false/' "$FAKE/containers/noted" && rm "$FAKE/containers/noted.old"
+  noted filing-on
+  ends 0
+  is_whole
+  rm "$FAKE/containers/noted"
+  noted filing-off
+  ends 0
+  is_whole
+}
+commands_without_a_volume() {
+  installed no-volume-2
+  rm -rf "${FAKE:?}/volumes/$(setting volume)" "${FAKE:?}/volumes/$(setting volume).label"
+  : > "$T/file"
+  for command in 'probe x' filing-on filing-off backup update replace-owner; do
+    # shellcheck disable=SC2086
+    noted $command
+    refuses "The volume with the connector's data is gone: $(setting volume)"
+    must "no empty volume took its place ($command)" is_equal "$(volumes)" 0
+  done
+}
+update_with_a_full_disk() {
+  for step in 'ro */work/manifest*|The backup before it' 'tar -xpf*|The data can'; do
+    installed "update-full-$COUNT"
+    COUNT=$((COUNT + 1))
+    old=$(setting volume)
+    echo 2 > "$FAKE/version-server"
+    pattern=${step%%|*}
+    echo "*${pattern#ro \*}|no space left on device" > "$FAKE/fail"
+    noted update
+    refuses 'The update failed, and the version before runs with its data.'
+    says "${step#*|}"
+    rm "$FAKE/fail"
+    is_whole
+    is_set volume "$old"
+    must 'the copy went' is_equal "$(volumes)" 1
+  done
+}
+
+# --- stopped at every step ---
+
+# Kills the command $2... before each of its calls of Docker in turn, from the state
+# $1 on. Then $AFTER must put all right, and nothing that was there may be gone.
+stopped_at_every_step() {
+  from=$1
+  shift
+  at=1
+  while :; do
+    installed "stop-$COUNT" "$from"
+    COUNT=$((COUNT + 1))
+    [ -z "$SETUP" ] || $SETUP
+    echo $at > "$FAKE/kill"
+    IN="$TOKEN
+" && noted "$@"
+    read -r last < "$FAKE/count"
+    rm "$FAKE/kill"
+    [ "$last" -ge $at ] || break
+    [ -z "$ON_LINUX" ] || /bin/sleep 0.05
+    IN="$TOKEN
+"
+    # shellcheck disable=SC2086
+    noted $AFTER
+    [ "$CODE" = 0 ] || not_ok "after a stop before call $at ($(sed -n "${at}p" "$FAKE/calls" | cut -c 1-80)) it can't go on" "$OUT"
+    is_whole
+    $STILL
+    [ $FAILED = 0 ] || { echo "    stopped before call $at of: $*"; return; }
+    at=$((at + STEP))
+    rm -rf "${T:?}"
+  done
+  echo "  stopped before each of its $last calls: $*"
+}
+STEP=${STEP:-1}
+still_connected() { must 'the connection is there' has_connection; }
+still_filing() { still_connected && is_set filing on; }
+newer() { echo 2 > "$FAKE/version-server"; }
+no_more() { :; }
+
+stopped_install() {
+  fresh bare
+  SETUP='' AFTER="install --address $ORIGIN --app-id $APP --proxy tunnel" STILL=no_more
+  stopped_at_every_step bare install --address "$ORIGIN" --app-id "$APP" --proxy tunnel
+}
+stopped_change() {
+  SETUP='' AFTER='install' STILL=still_connected
+  stopped_at_every_step installed install --change --port 9000 --proxy tunnel
+}
+stopped_update() {
+  SETUP=newer AFTER='install' STILL=still_connected
+  stopped_at_every_step installed update
+  SETUP=newer AFTER='update'
+  STEP=5 stopped_at_every_step installed update
+}
+stopped_backup() {
+  SETUP='' AFTER='install' STILL=still_connected
+  stopped_at_every_step installed backup
+}
+stopped_restore() {
+  installed with-backup
+  noted backup
+  cp "$(a_backup)" "$ALL/the.tar"
+  SETUP='' AFTER='install' STILL=still_connected
+  stopped_at_every_step installed restore "$ALL/the.tar"
+}
+stopped_replace_owner() {
+  SETUP='' AFTER='install' STILL=still_connected
+  stopped_at_every_step installed replace-owner
+}
+stopped_filing() {
+  installed filing-ready
+  filing_on
+  SETUP='' AFTER='install' STILL=still_connected
+  stopped_at_every_step filing-ready filing-off
+}
+stopped_remove() {
+  SETUP='' AFTER='install' STILL=still_connected
+  stopped_at_every_step installed remove
+}
+
+TESTS='computer_is_refused programs_are_missing no_rights_to_docker rights_of_the_state one_at_a_time
+locks_that_hold_nobody settings_are_read_not_run installs asks_for_what_is_missing refuses_what_cannot_be own_proxy
+installs_again starts_what_is_stopped volume_without_container container_without_volume other_values_are_refused
+changes_a_value a_new_token port_is_taken disk_is_full settings_cannot_be_written things_of_others volume_elsewhere
+server_that_says_nothing checks checks_each_part nothing_is_installed filing_needs_the_pass probe_fails
+probe_is_stopped probe_of_another_account account_changes backs_up backup_goes_elsewhere
+backup_that_others_could_open backup_of_a_stopped_server backup_with_a_full_disk backup_that_reads_back_wrong
+backup_never_over_a_file restores restore_of_no_backup restore_without_a_volume replaces_the_owner_key updates
+update_goes_back update_cannot_be_built update_with_a_full_disk image_is_gone removes removes_data_by_name
+check_after_a_stop filing_starts_the_server commands_without_a_volume docs_have_the_options states_are_as_the_script
+stopped_install stopped_change
+stopped_update stopped_backup stopped_restore stopped_replace_owner stopped_filing stopped_remove'
+
+OUT=''
+fresh installed
+install_all
+[ "$CODE" = 0 ] || not_ok 'the first install' "$OUT"
+connection
+BAD=''
+for test in ${*:-$TESTS}; do
+  FAILED=0
+  $test
+  if [ $FAILED = 0 ]; then echo "ok: $test"; else
+    echo "NOT OK: $test"
+    BAD="$BAD $test"
+  fi
+done
+[ -z "$BAD" ] || { echo "Failed:$BAD"; exit 1; }
+echo 'NOTED_DEPLOY_OK'

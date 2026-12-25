@@ -1,0 +1,272 @@
+#!/bin/sh
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# As much of `docker` as deploy/noted uses, kept in files under $FAKE, for
+# deploy_test.sh. The real one is in deploy_container.sh.
+#
+#   fail       lines "PATTERN|MESSAGE": a call that matches fails with it
+#   kill       the number of the call before which deploy/noted is killed
+#   version-server, version-tools   what a build makes: another text, another image
+#   broken     the ids of images whose server doesn't start
+#   look-KIND, probe, busy-port     what the looks, the probe and the port answer
+
+set -u
+C=$FAKE/containers V=$FAKE/volumes N=$FAKE/networks I=$FAKE/images
+all="$*"
+
+n=0
+[ ! -f "$FAKE/count" ] || read -r n < "$FAKE/count"
+n=$((n + 1))
+echo $n > "$FAKE/count"
+printf '%s\n' "$all" >> "$FAKE/calls"
+if [ -f "$FAKE/kill" ]; then
+  read -r at < "$FAKE/kill"
+  if [ "$n" = "$at" ]; then
+    read -r pid < "$FAKE/pid"
+    kill -9 "$pid"
+    exit 137
+  fi
+fi
+if [ -f "$FAKE/fail" ]; then
+  while IFS='|' read -r pattern message; do
+    # shellcheck disable=SC2254
+    case $all in $pattern)
+      printf '%s\n' "$message" >&2
+      exit 1
+      ;;
+    esac
+  done < "$FAKE/fail"
+fi
+
+no() {
+  printf 'Error: No such object\n' >&2
+  exit 1
+}
+broken() { [ -f "$FAKE/broken" ] && grep -qxF "$1" "$FAKE/broken"; }
+
+# Sets the fields of the container $1.
+read_container() {
+  [ -f "$C/$1" ] || no
+  {
+    read -r label
+    read -r made
+    read -r running
+    read -r image
+    read -r volume
+  } < "$C/$1"
+}
+write_container() { printf '%s\n' "$label" "$made" "$running" "$image" "$volume" > "$C/$1"; }
+
+run() {
+  name='' label='' made='' volume='' mode='' at='' detached='' port=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -d) detached=yes ;;
+      -i | --rm | --init | --read-only) ;;
+      -v)
+        volume=${2%%:*} at=${2#*:} mode=${2##*:}
+        shift
+        ;;
+      --name)
+        name=$2
+        shift
+        ;;
+      -p)
+        port=$2
+        shift
+        ;;
+      --label)
+        case $2 in
+          org.noted.connector.made=*) made=${2#*=} ;;
+          org.noted.connector=*) label=${2#*=} ;;
+        esac
+        shift
+        ;;
+      -*) shift ;;
+      *) break ;;
+    esac
+    shift
+  done
+  image=$1
+  shift
+  # Docker makes a volume that is missing, without a label: then deploy/noted forgot it.
+  if [ -n "$volume" ] && [ ! -d "$V/$volume" ]; then
+    echo "volume $volume wasn't made first" >&2
+    exit 125
+  fi
+  if [ -n "$detached" ]; then
+    if [ -f "$C/$name" ]; then
+      echo "Conflict. The container name \"/$name\" is already in use" >&2
+      exit 125
+    fi
+    running=true
+    ! broken "$image" || running=false
+    if [ -n "$port" ] && [ -f "$FAKE/busy-port" ] && read -r busy < "$FAKE/busy-port" && [ "$port" = "127.0.0.1:$busy:8787" ]; then
+      running=false
+      write_container "$name"
+      echo "Bind for 127.0.0.1:$busy failed: port is already allocated" >&2
+      exit 125
+    fi
+    write_container "$name"
+    return
+  fi
+  data=$V/$volume
+  case "$*" in
+    'init --data-dir /data')
+      [ ! -f "$data/state.v1.jsonl" ] || { echo 'There is a store already.' >&2; exit 1; }
+      echo "owner-key-$n" > "$data/state.v1.jsonl"
+      echo "owner-key-$n"
+      ;;
+    'replace-owner --data-dir /data')
+      echo "owner-key-$n" >> "$data/state.v1.jsonl"
+      echo "owner-key-$n"
+      ;;
+    '/tools/store account '*)
+      [ -f "$data/account" ] || exit 3
+      cat "$data/account"
+      ;;
+    '/tools/store forget '*)
+      rm -f "$data/account"
+      echo forgot >> "$data/state.v1.jsonl"
+      ;;
+    '/tools/look '*)
+      if [ -f "$FAKE/look-$2" ]; then
+        cat "$FAKE/look-$2"
+        exit 1
+      fi
+      echo "The look $2 is good."
+      ;;
+    '/tools/graph_probe '*)
+      [ ! -f "$FAKE/account-after" ] || cp "$FAKE/account-after" "$data/account"
+      [ -f "$FAKE/probe" ] || exit 1
+      ;;
+    'sh -c '*)
+      # Done for real, in a folder in place of the container's.
+      work=$FAKE/work-$n
+      rm -rf "${work:?}"
+      mkdir -p "$work"
+      case $at in
+        /token*)
+          sh -c "$(printf '%s' "$3" | sed "s|/token/|$data/|g; s|chown [0-9:]*|test -f|")"
+          return
+          ;;
+      esac
+      cp -Rp "$data" "$work/data"
+      sh -c "$(printf '%s' "$3" | sed "s|/work|$work|g")" || exit 1
+      if [ "$mode" != ro ]; then
+        cp -Rp "$work/data/." "$data"
+      fi
+      ;;
+    *)
+      echo "the fake has no: $*" >&2
+      exit 125
+      ;;
+  esac
+}
+
+build() {
+  while [ $# -gt 1 ]; do
+    case $1 in
+      --iidfile) ids=$2 ;;
+      -t) tag=$2 ;;
+    esac
+    shift
+  done
+  case $tag in
+    noted_connector_tools:*) of=tools ;;
+    *) of=server ;;
+  esac
+  id=sha256:$(cat "$FAKE/version-$of" - << END | cksum | cut -d ' ' -f 1
+$of
+END
+)
+  echo "$id" > "$ids"
+  : > "$I/${id#sha256:}"
+}
+
+case ${1:-} in
+  version) echo "$(cat "$FAKE/version")" ;;
+  info) echo "$(cat "$FAKE/info")" ;;
+  build)
+    shift
+    build "$@"
+    ;;
+  run)
+    shift
+    run "$@"
+    ;;
+  exec)
+    read_container "$2"
+    [ "$running" = true ] && [ ! -f "$FAKE/silent" ]
+    ;;
+  logs) echo 'The last words of the server.' ;;
+  start)
+    read_container "$2"
+    ! broken "$image" || { echo 'no start' >&2; exit 1; }
+    running=true
+    write_container "$2"
+    ;;
+  stop)
+    # `stop -t 30 NAME`
+    read_container "$4"
+    running=false
+    write_container "$4"
+    ;;
+  rm)
+    [ -f "$C/$3" ] || no
+    rm -f "$C/$3"
+    ;;
+  container)
+    read_container "$5"
+    case $4 in
+      *connector.made*) echo "$made" ;;
+      *Labels*) echo "$label" ;;
+      *Running*) echo "$running" ;;
+      *Status*) if [ "$running" = true ]; then echo running; else echo exited; fi ;;
+    esac
+    ;;
+  volume)
+    case $2 in
+      create)
+        mkdir -p "$V/$7"
+        echo "${6#*=}" > "$V/$7.label"
+        ;;
+      rm)
+        [ -d "$V/$3" ] || no
+        rm -rf "${V:?}/${3:?}"
+        rm -f "$V/$3.label"
+        ;;
+      inspect)
+        [ -d "$V/$5" ] || no
+        case $4 in
+          *Driver*) if [ -f "$V/$5.driver" ]; then cat "$V/$5.driver"; else echo 'local 0'; fi ;;
+          *) cat "$V/$5.label" ;;
+        esac
+        ;;
+      ls)
+        for f in "$V"/*.label; do
+          [ ! -f "$f" ] || [ "label=org.noted.connector=$(cat "$f")" != "$5" ] || basename "$f" .label
+        done
+        ;;
+    esac
+    ;;
+  network)
+    case $2 in
+      create) echo "${6#*=}" > "$N/$7" ;;
+      rm) rm "$N/$3" ;;
+      inspect) [ -f "$N/$5" ] && cat "$N/$5" || no ;;
+    esac
+    ;;
+  image)
+    case $2 in
+      inspect) [ -f "$I/${5#sha256:}" ] || no ;;
+      rm) rm "$I/${3#sha256:}" ;;
+    esac
+    ;;
+  *)
+    echo "the fake has no: $all" >&2
+    exit 125
+    ;;
+esac
