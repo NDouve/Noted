@@ -39,6 +39,9 @@ class AuthConfig {
 
   Uri get tokenEndpoint => Uri.parse('$authority/oauth2/v2.0/token');
 
+  /// Where a sign-in that is finished in a browser on another device starts.
+  Uri get deviceCodeEndpoint => Uri.parse('$authority/oauth2/v2.0/devicecode');
+
   String get scope => scopes.join(' ');
 
   /// The page the user signs in on: authorization code, PKCE S256.
