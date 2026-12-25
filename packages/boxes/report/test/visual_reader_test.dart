@@ -7,6 +7,7 @@ import 'dart:async';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_report/noted_box_report.dart';
+import 'package:noted_box_sheet/sheet_model.dart' show SheetData;
 import 'package:noted_core/noted_core.dart';
 
 import 'page_test_support.dart';
@@ -37,7 +38,10 @@ void main() {
     await rig.wait();
     expect(rowsOf(reader.state), _sums);
     expect(reader.settled, same(reader.state));
-    expect((reader.state! as VisualReady).sourceName, 'Box · cells');
+    // Not the title of the box, which is text of its cells.
+    expect((reader.state! as VisualReady).sourceName, 'Main');
+    final box = rig.controller.boxes['s']!;
+    expect(sheetPickerLabel(box, (box.data! as SheetData).sheets.single), 'Main · Box · cells');
   });
 
   reportTest('it works without a frame, and asks for none', [sheet(regions), visual('v', sumJson())], (rig) async {
@@ -186,7 +190,7 @@ void main() {
       reader.show(rig.visualData('v'), attachments: rig.files);
       rig.files.gate!.complete();
       await rig.wait();
-      expect(seen, [isA<VisualReady>().having((ready) => ready.sourceName, 'source', 'Box · cells')]);
+      expect(seen, [isA<VisualReady>().having((ready) => ready.sourceName, 'source', 'Main')]);
     });
 
     reportTest('a question that changes while it is answered is answered once, as it is now', page, (rig) async {
