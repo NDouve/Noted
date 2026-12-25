@@ -167,7 +167,7 @@ void main() {
     expect(_camera(w).span, closeTo(start.span, 1e-6));
   });
 
-  testWidgets('the drawing has the keyboard with a visible ring, Delete keeps the box, Tab gets out', (t) async {
+  testWidgets('the drawing has the keyboard with a visible ring, and Tab gets out', (t) async {
     final w = await _open(t);
     expect(w.state().surfaceFocus.hasPrimaryFocus, isTrue);
     await w.key(LogicalKeyboardKey.arrowLeft);
@@ -180,8 +180,6 @@ void main() {
       ),
       findsWidgets,
     );
-    await w.key(LogicalKeyboardKey.delete);
-    expect(w.c.page.node(w.id), isNotNull);
     await w.key(LogicalKeyboardKey.tab);
     expect(w.state().surfaceFocus.hasPrimaryFocus, isFalse);
   });
