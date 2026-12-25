@@ -375,6 +375,34 @@ void main() {
       // The original kept, but the copy's version not recorded.
       expect(verifyMerge(original, original, copy), isNotNull);
     });
+
+    // Another writer replaced the file before it was read back.
+    group('a box that is the same on both sides, or only on the original', () {
+      final typed = base.replaceNode(edit(a, 'typed'));
+      final x = typed.node('a')! as BoxRecord;
+      for (final (name, copy) in [('the same on both sides', typed), ('only on the original', pageOf([b]))]) {
+        test('$name: rejects a file with another version of it', () {
+          expect(verifyMerge(base, typed, copy), contains('box a'), reason: 'the version before');
+          final other = base.replaceNode(edit(a, 'theirs'));
+          expect(verifyMerge(other, typed, copy), contains('box a'));
+          expect(verifyMerge(other, typed, copy, forRecovery: true), contains('box a'));
+        });
+
+        test('$name: accepts a file that holds it, records it or was edited from it', () {
+          final other = edit(a, 'theirs');
+          final recorded = other.withConflict(BoxConflict.other(node: x.toRaw(), at: 1));
+          for (final d in [
+            x,
+            x.withBounds(const Bounds(5, 5, 90, 50)),
+            recorded,
+            edit(x, 'typed on'),
+            edit(edit(x, 'away'), 'typed'), // the same content under a later rev
+          ]) {
+            expect(verifyMerge(base.replaceNode(d), typed, copy), isNull);
+          }
+        });
+      }
+    });
   });
 
   group('recovery mode (forRecovery)', () {
@@ -606,6 +634,28 @@ void main() {
       expect(consumedCopyHeld(pageOf([a.withLanded(BoxLanded(at: 9))]), copy, topOfChain: false), isNull);
     });
 
+    test('a version placed beside its box is held, by a new box of its own', () {
+      final here = edit(a, 'here');
+      final there = edit(a, 'there');
+      final copy = pageOf([there, b]);
+      final placed = there.withId('new');
+      // The same text under a revision of its own is another box (0199).
+      expect(consumedCopyHeld(pageOf([here, b, placed]), copy, topOfChain: false), isNull);
+      expect(consumedCopyHeld(pageOf([here, b]), copy, topOfChain: false), contains('older'));
+      expect(consumedCopyHeld(pageOf([here, b, box('new', 'there')]), copy, topOfChain: false), contains('older'));
+      // The copy's own box with that text stands for itself only.
+      final twice = pageOf([there, there.withId('c')]);
+      expect(consumedCopyHeld(pageOf([here, there.withId('c')]), twice, topOfChain: false), contains('older'));
+      // One placed box holds one version.
+      final two = pageOf([there, there.withId('b')]);
+      expect(consumedCopyHeld(pageOf([here, b, placed]), two, topOfChain: false), contains('older'));
+      expect(consumedCopyHeld(pageOf([here, b, placed, there.withId('n2')]), two, topOfChain: false), isNull);
+      // The copy's recorded versions and landed marker stay with the box.
+      final records = pageOf([there.withConflict(BoxConflict.other(node: v1.toRaw(), at: 3))]);
+      expect(consumedCopyHeld(pageOf([here, placed]), records, topOfChain: false), isNotNull);
+      final landed = pageOf([there.withLanded(BoxLanded(at: 5))]);
+      expect(consumedCopyHeld(pageOf([here, placed]), landed, topOfChain: false), isNotNull);
+    });
     test('a box that took a new id is found by revision', () {
       final copy = pageOf([b]);
       expect(consumedCopyHeld(pageOf([b.withId('n')]), copy, topOfChain: false), isNull);

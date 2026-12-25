@@ -6,8 +6,10 @@ import '../box_api/box_codec.dart';
 import '../box_api/codec_registry.dart';
 import '../model/ids.dart';
 import '../model/managed_layout.dart';
+import '../json/raw_json.dart';
 import '../model/page.dart';
-import 'conflict_copy.dart' show sameBoxContent;
+import 'conflict_copy.dart' show recordedForm, sameBoxContent, sameBoxVersion;
+import 'conflict_records.dart';
 import 'merge_rules.dart';
 import 'page_issues.dart';
 
@@ -51,6 +53,9 @@ final class PageMerge {
 /// couldn't see there is marked landed (see [markLandedIfOverlapping]); pass
 /// [markLanded] false to skip that (the recovery merge).
 ///
+/// A recorded version has no conflicts of its own: those are combined into the
+/// box's, each version once ([flatRecords]).
+///
 /// Nodes this device can't run, and nodes Noted doesn't own, are never
 /// decoded. Anything that ends up unchanged is the original node, so it is
 /// written back verbatim.
@@ -90,8 +95,10 @@ PageMerge mergePage(
       continue;
     }
     if (m is BoxRecord && t is BoxRecord && (b == null || b is BoxRecord)) {
-      final (node, isConflict) = _mergeBox(b as BoxRecord?, m, t, codecs, theirsTime);
-      out.add(node);
+      final (BoxRecord node, isConflict) = _mergeBox(b as BoxRecord?, m, t, codecs, theirsTime);
+      // The same fields as in the file, in another order, are no change: two
+      // devices that each keep their own order would save in turn for ever.
+      out.add(_sameButOrder(node.fields, t.fields) ? t : node);
       if (isConflict) conflicted.add(m.id);
       continue;
     }
@@ -101,7 +108,8 @@ PageMerge mergePage(
     } else if (b != null && _same(b, m)) {
       out.add(t);
     } else if (m is BoxRecord) {
-      out.add(m.withConflict(BoxConflict.other(node: t.toRaw(), at: theirsTime, device: t is BoxRecord ? t.device : null)));
+      final other = BoxConflict.other(node: t.toRaw(), at: theirsTime, device: t is BoxRecord ? t.device : null);
+      out.add(m.withConflicts(flatRecords(m, [...m.conflicts, other])));
       conflicted.add(m.id);
     } else {
       // Mine is a node Noted doesn't own and both changed it: keep mine and
@@ -150,9 +158,10 @@ PageMerge mergePage(
     out.insert(at, add);
   }
 
+  final meta = mergeMeta(base.meta, mine.meta, theirs.meta);
   final merged = NotedPage.fromParts(
     mergeTop(base.top, mine.top, theirs.top),
-    mergeMeta(base.meta, mine.meta, theirs.meta),
+    _sameButOrder(meta.fields, theirs.meta.fields) ? theirs.meta : meta,
     out,
   );
   return PageMerge(merged, conflicted);
@@ -186,10 +195,26 @@ void _takeTheirOrder(NotedPage base, NotedPage mine, NotedPage theirs, List<Canv
 
 bool _same(CanvasNode a, CanvasNode b) => a.toRaw() == b.toRaw();
 
+// Whether [a] and [b] have the same fields with the same text, in any order, also
+// in a box's `noted` header. A name that is there twice counts as a difference.
+bool _sameButOrder(RawObject a, RawObject b) {
+  if (a.entries.length != b.entries.length) return false;
+  final other = {for (final (k, v) in b.entries) k: v};
+  if (other.length != b.entries.length || {for (final (k, _) in a.entries) k}.length != other.length) return false;
+  for (final (k, v) in a.entries) {
+    final o = other[k];
+    if (o == null) return false;
+    if (v.text == o.text) continue;
+    if (k != 'noted' || !v.isObject || !o.isObject) return false;
+    if (!_sameButOrder(RawObject.parse(v.text), RawObject.parse(o.text))) return false;
+  }
+  return true;
+}
+
 // Unchanged for the delete rule: the same, or moved only by a reflow (N1).
 bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a, b);
 
-(CanvasNode, bool) _mergeBox(
+(BoxRecord, bool) _mergeBox(
   BoxRecord? b,
   BoxRecord m,
   BoxRecord t,
@@ -237,6 +262,10 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     r = m;
   } else if (!mineChanged) {
     r = t;
+  } else if (sameBoxVersion(m, t)) {
+    // The same edit on both sides (the file has this device's own save): one
+    // version, never recorded as a conflict with itself.
+    r = m;
   } else if (reciprocalBases(m, t) && !sameBoxContent(m, t)) {
     // Both changed and each names the other as its base: neither is newer, so
     // the codec, which sees only `data`, doesn't merge them.
@@ -300,10 +329,10 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     want = [
       ...mc,
       for (final c in tc)
-        if (!mc.contains(c)) c,
+        if (!holdsRecord(mc, c)) c,
     ];
   }
-  if (!_sameList(want, r.conflicts)) r = r.withConflicts(want);
+  if (!_sameList(want, r.conflicts)) r = r.withConflicts(flatRecords(r, want));
 
   // The landed marker is core-owned too, a three-way choice: theirs if mine
   // is unchanged from base, else mine (a clear or a new marker made here).
@@ -318,8 +347,11 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
 
   if (isConflict) {
     final o = recordOther ?? t;
-    final other = BoxConflict.other(node: o.toRaw(), at: theirsTime, device: o.device);
-    if (!r.conflicts.any((c) => c.node == other.node)) r = r.withConflict(other);
+    // Its own records are in [want] already, but for those settled on this side.
+    final other = BoxConflict.other(node: recordedForm(o, within: r), at: theirsTime, device: o.device);
+    if (!r.conflicts.any((c) => c.node == other.node)) {
+      r = r.withConflicts(flatRecords(r, [...r.conflicts, other]));
+    }
   }
   return (r, isConflict);
 }

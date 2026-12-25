@@ -17,6 +17,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'math_blocks.dart';
 import 'math_input.dart';
+import 'note_caret.dart';
 import 'note_codec.dart';
 import 'note_commands.dart';
 import 'note_editor_state.dart';
@@ -258,12 +259,13 @@ class _NoteEditorState extends State<_NoteEditor>
     // The host's hold on the editor focus (an app menu has it for a moment).
     _rebindHold();
     _shown = widget.box.data;
+    if (!widget.box.offscreen) _takeCaret();
     // A box a click just created starts as an editor, and so does a note
     // the light view can't draw.
     _forced = !noteLightable(_document.root);
     _editing =
         !noteLightViewEnabled ||
-        (widget.editable && widget.box.autofocus) ||
+        (widget.editable && (widget.box.autofocus || _carried != null)) ||
         _forced;
   }
 
@@ -479,6 +481,96 @@ class _NoteEditorState extends State<_NoteEditor>
     if (_sessionOpen && _canvas!.isInteracting) _endSession();
   }
 
+  // The caret over a new editor --------------------------------------------
+  //
+  // A change from outside gives the note a new document and editor, and an AI or
+  // encrypted box a new note state; so does a page that is read-only for a
+  // moment. What the caret was at goes with it: the user types on.
+
+  // Taken from the state this one replaces, until this one's document is there.
+  CarriedSelection? _carried;
+
+  // Whether this state got its caret that way: it isn't put at the start.
+  bool _caretGiven = false;
+
+  // The selection while the page is read-only, for when it no longer is.
+  Selection? _paused;
+
+  // Where the next editor starts scrolled to, or where this one was as it went.
+  double _scrollTo = 0;
+
+  // The next change of selection leaves the scroll position alone.
+  bool _keepScroll = false;
+
+  // Whether the box locked, or an encrypted box replaced this note: nothing of
+  // it waits past this frame.
+  bool _ended = false;
+
+  // Where the caret was in a note that went as the page became read-only, by
+  // the canvas, for a box that shows no note then (an encrypted one): the place
+  // only, never text.
+  static final Expando<({String boxId, Selection selection, double scroll})> _left = Expando('note caret');
+
+  double _scrollNow() =>
+      _headerKey.currentContext?.findAncestorStateOfType<ScrollableState>()?.position.pixels ?? _scrollTo;
+
+  // The selection to give back: the user's here, or the one that waits for the
+  // page to be editable again.
+  Selection? get _caret =>
+      (_focus.hasFocus ? _editor?.selection : null) ?? (_holding ? _savedSelection : null) ?? _paused;
+
+  // Takes the caret from the state of this box on this canvas that goes in this
+  // frame, or that went when the page became read-only.
+  void _takeCaret() {
+    final canvas = _canvas;
+    if (canvas == null) return;
+    final id = widget.box.boxId;
+    final left = _left[canvas];
+    _left[canvas] = null;
+    for (final s in (_live[id] ?? const <_NoteEditorState>[]).reversed) {
+      if (identical(s, this) || !identical(s._canvas, canvas)) continue;
+      final selection = s._caret;
+      if (selection == null) return;
+      final carried = CarriedSelection(s._document.root, selection);
+      if (!widget.editable) {
+        _scrollTo = s._scrollTo;
+        _paused = carried.into(_document.root);
+      } else if (s.widget.editable || s._focus.hasFocus || _mayFocus(canvas)) {
+        // (A caret that waited can have been left for something else since.)
+        _scrollTo = s._scrollTo;
+        _carried = carried;
+        _caretGiven = true;
+      }
+      return;
+    }
+    if (left == null || left.boxId != id || !widget.editable || !_mayFocus(canvas)) return;
+    _scrollTo = left.scroll;
+    _carried = CarriedSelection(_document.root, left.selection);
+    _caretGiven = true;
+  }
+
+  @override
+  void deactivate() {
+    // Before the focus goes with the editor.
+    _scrollTo = _scrollNow();
+    final canvas = _canvas;
+    final selection = _caret;
+    if (canvas != null && canvas.readOnly && selection != null && !_ended && !widget.box.offscreen) {
+      _left[canvas] = (boxId: widget.box.boxId, selection: selection, scroll: _scrollTo);
+    }
+    super.deactivate();
+  }
+
+  // Whether the user is still at this box: it is selected, and nothing outside
+  // the page took the keyboard.
+  bool _mayFocus(CanvasController canvas) {
+    if (canvas.selectedId != widget.box.boxId) return false;
+    final now = FocusManager.instance.primaryFocus;
+    if (now == null) return true;
+    final here = Focus.maybeOf(context, scopeOk: true, createDependency: false);
+    return here == null || identical(now, here) || here.ancestors.contains(now);
+  }
+
   // The selection at [s], held to what the document still has.
   Selection _fitted(EditorState editor, Selection s) {
     Position fit(Position p) {
@@ -507,12 +599,14 @@ class _NoteEditorState extends State<_NoteEditor>
   }
 
   // Selects [saved] in the editor there is now, after the frame that shows it.
-  void _reselect(Selection saved) {
+  void _reselect(Selection saved, {bool keepScroll = false}) {
     final editor = _editor!;
     SchedulerBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_editing || editor.isDisposed || !identical(editor, _editor)) return;
+      final selection = _fitted(editor, saved);
+      _keepScroll = keepScroll && editor.selection != selection;
       editor.updateSelectionWithReason(
-        _fitted(editor, saved),
+        selection,
         reason: SelectionUpdateReason.uiEvent,
       );
     });
@@ -664,6 +758,7 @@ class _NoteEditorState extends State<_NoteEditor>
   // step, so it goes now, without waiting for the frame that removes the
   // editor. Every edit was sealed when it was made, so nothing is lost.
   void _lockFired() {
+    _ended = true;
     _canvas?.editorHistory.detach(this);
     final editor = _editor;
     if (editor == null || editor.isDisposed) return;
@@ -722,6 +817,16 @@ class _NoteEditorState extends State<_NoteEditor>
     if (first && _editing) {
       _ensureEditor();
       if (_forced) _scheduleDemote();
+      final carried = _carried;
+      _carried = null;
+      if (carried != null) {
+        final selection = carried.into(_editor!.document.root);
+        if (_holding) {
+          _savedSelection = selection;
+        } else {
+          _reselect(selection, keepScroll: true);
+        }
+      }
     }
   }
 
@@ -793,6 +898,7 @@ class _NoteEditorState extends State<_NoteEditor>
       });
       return;
     }
+    _scrollTo = 0;
     setState(() => _editing = false);
   }
 
@@ -835,7 +941,10 @@ class _NoteEditorState extends State<_NoteEditor>
   void didUpdateWidget(_NoteEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
     _rebindHold();
-    _own = _pageData();
+    final own = _own;
+    // Whether someone else changed the box since this note last took or
+    // committed it (0204).
+    final outside = own != (_own = _pageData());
     if (oldWidget.options.lockSignal != widget.options.lockSignal) {
       _forgetLock?.call();
       _forgetLock = null;
@@ -857,10 +966,12 @@ class _NoteEditorState extends State<_NoteEditor>
       // leaving the box, which a table's menu causes) hands over the node it
       // was last given. That is the data it gave last time, not a change
       // from outside; starting over from it would drop the editor's undo
-      // history and its latest edits.
+      // history and its latest edits. The same content is a change when the
+      // page says so: an older version of the box came back.
       if (identical(widget.box.data, oldWidget.box.data) ||
-          jsonEncode(widget.box.data.document) ==
-              jsonEncode(oldWidget.box.data.document)) {
+          !outside &&
+              jsonEncode(widget.box.data.document) ==
+                  jsonEncode(oldWidget.box.data.document)) {
         return;
       }
       // The same content in another object (the host decoded it again): the
@@ -872,7 +983,9 @@ class _NoteEditorState extends State<_NoteEditor>
         return;
       }
       _dropSession();
-      final selection = _focus.hasFocus ? _editor?.selection : null;
+      final caret = _caret;
+      final carried = caret == null ? null : CarriedSelection(_document.root, caret);
+      _scrollTo = _scrollNow();
       _disposeEditor();
       _lightDoc = null;
       _shown = widget.box.data;
@@ -882,7 +995,12 @@ class _NoteEditorState extends State<_NoteEditor>
       }
       if (_editing) _ensureEditor();
       _canvas?.editorHistory.changed();
-      if (_editing && selection != null) _reselect(selection);
+      final selection = carried?.into(_document.root);
+      if (_paused != null) _paused = selection;
+      if (_savedSelection != null) _savedSelection = selection;
+      if (_editing && _focus.hasFocus && selection != null) {
+        _reselect(selection, keepScroll: true);
+      }
     }
   }
 
@@ -1033,7 +1151,9 @@ class _NoteEditorState extends State<_NoteEditor>
 
   void _revealCaret() {
     final editor = _editor;
-    if (editor == null || !_editing) return;
+    final keep = _keepScroll;
+    _keepScroll = false;
+    if (editor == null || !_editing || keep) return;
     final selection = editor.selection;
     final header = _headerKey.currentContext;
     if (selection == null || header == null) return;
@@ -1258,8 +1378,13 @@ class _NoteEditorState extends State<_NoteEditor>
                 autocorrect: false,
               ),
         focusNode: _focus,
-        autoFocus: widget.editable && widget.box.autofocus,
-        header: SizedBox(key: _headerKey, height: _verticalPadding),
+        autoFocus: widget.editable && widget.box.autofocus && !_caretGiven,
+        header: _StartScrolled(
+          // One per editor: the next one starts where this one was.
+          key: ObjectKey(editor),
+          offset: _scrollTo,
+          child: SizedBox(key: _headerKey, height: _verticalPadding),
+        ),
         footer: SizedBox(key: _footerKey, height: _verticalPadding),
         editorStyle: EditorStyle.desktop(
           // Applied around every block, so only horizontal; the header and
@@ -1280,6 +1405,30 @@ class _NoteEditorState extends State<_NoteEditor>
         ),
     );
   }
+}
+
+/// Puts the scroll view it is in at [offset] before its first layout (the
+/// view clamps it to its content), so no frame shows the top.
+class _StartScrolled extends StatefulWidget {
+  const _StartScrolled({super.key, required this.offset, required this.child});
+
+  final double offset;
+  final Widget child;
+
+  @override
+  State<_StartScrolled> createState() => _StartScrolledState();
+}
+
+class _StartScrolledState extends State<_StartScrolled> {
+  @override
+  void initState() {
+    super.initState();
+    if (widget.offset == 0) return;
+    context.findAncestorStateOfType<ScrollableState>()?.position.correctPixels(widget.offset);
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// A pan that only starts on a note without its editor; while the editor

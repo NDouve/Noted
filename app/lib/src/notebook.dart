@@ -2799,6 +2799,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final CanvasToolSelection tools = CanvasToolSelection();
 
   final Map<String, PageMeta> _metas = {};
+  // What this session's saves of the open page replaced, by page id: an older
+  // file put back doesn't take the newer text away (S-2).
+  final Map<String, ReplacedVersions> _replacedHere = {};
   // Where each page's file lives: _standalone or a binder's path.
   final Map<String, String> _loc = {};
   final Map<String, BinderSection> _binders = {};
@@ -17550,6 +17553,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (session != null && savedSeq < session.floor) session.landedPastFloor = true;
       if (_current?.page.id == toSave.id && (session == null || identical(session, _session))) {
+        _replacedHere.removeWhere((id, _) => !_loc.containsKey(id));
+        (_replacedHere[toSave.id] ??= ReplacedVersions()).saved(_base, toSave);
         _base = toSave;
         _baseMarked = _isMarked(_known[_key(st.pathFor(toSave.id))]);
       }
@@ -24522,7 +24527,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               topOfChain: top,
               forRecovery: true,
             ).page
-          : mergePage(base, c.page, theirs, _mergeCodecs(c.page.id, [base, c.page, theirs]), theirsTime: time).page;
+          : ((c.readOnly ? null : _replacedHere[theirs.id]?.merge) ?? mergePage)(base, c.page, theirs, _mergeCodecs(c.page.id, [base, c.page, theirs]), theirsTime: time).page;
       final why = base == null
           ? verifyConflictCopyMerge(merged, theirs, c.page, topOfChain: top, forRecovery: true)
           : mergeLosesRecord(base: base, mine: c.page, theirs: theirs, merged: merged);

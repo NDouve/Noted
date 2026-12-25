@@ -1254,6 +1254,40 @@ void main() {
       expect(c.editingId, isNull);
     });
 
+    testWidgets('an AI write above the caret leaves the caret in the user\'s text', (t) async {
+      const codec = AiCodec();
+      final (c, _) = await pump(t, pageOf([aiRecord('a', [para('one'), para('two')], owner: ownerId)]));
+      Future<void> frames() async {
+        for (var i = 0; i < 5; i++) {
+          await t.pump(const Duration(milliseconds: 50));
+        }
+      }
+
+      await t.tap(find.text('two', findRichText: true).last);
+      await frames();
+      final caret = Selection.collapsed(Position(path: [1], offset: 2));
+      editorOf(t).updateSelectionWithReason(caret, reason: SelectionUpdateReason.uiEvent);
+      await frames();
+      AiBoxData blocks(List<String> lines) => AiBoxData({
+        ...codec.decode((c.page.node('a')! as BoxRecord).data!.decode(), 1).json,
+        'document': {'type': 'page', 'children': [for (final l in lines) para(l)]},
+      });
+      c.replaceBoxData({'a': blocks(['from the AI', 'one', 'two'])});
+      await frames();
+      expect(c.editingId, 'a');
+      expect(editorOf(t).selection, Selection.collapsed(Position(path: [2], offset: 2)));
+
+      // The page is read-only for a moment.
+      c.readOnly = true;
+      await frames();
+      c.readOnly = false;
+      await frames();
+      expect(c.editingId, 'a');
+      expect(editorOf(t).selection, Selection.collapsed(Position(path: [2], offset: 2)));
+      await editorOf(t).insertTextAtCurrentSelection('X');
+      await frames();
+      expect(storedBlocks(c, 'a').map(aiBlockText), ['from the AI', 'one', 'twXo']);
+    });
     testWidgets('an AI write into a box not being edited takes no focus', (t) async {
       const codec = AiCodec();
       final (c, _) = await pump(t, pageOf([aiRecord('a', [para('B')], owner: ownerId)]));
