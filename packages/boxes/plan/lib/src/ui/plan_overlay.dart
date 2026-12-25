@@ -454,6 +454,9 @@ final class PlanOverlayPainter extends CustomPainter {
         RRect.fromLTRBR(left, top, left + values, top + high, const Radius.circular(3)),
         row.isOpen ? _stroke(isProblem ? _look.error : _look.accent, _line) : _stroke(_look.muted, 1),
       );
+      if (row.isOpen && typed.isMarked) {
+        canvas.drawRect(Offset(left + inner, top + 3) & row.value.size, Paint()..color = _look.accentSoft);
+      }
       row.value.paint(canvas, Offset(left + inner, top + 3));
       final end = left + inner + row.value.width + 1;
       if (row.isOpen) canvas.drawLine(Offset(end, top + 4), Offset(end, top + high - 4), _stroke(_look.text, 1));

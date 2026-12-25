@@ -53,13 +53,16 @@ enum PlanTool {
 /// A length and an angle that are typed for the line under way.
 @immutable
 final class PlanTyped {
-  const PlanTyped({this.length = '', this.angle = '', this.isAngle = false});
+  const PlanTyped({this.length = '', this.angle = '', this.isAngle = false, this.isMarked = false});
 
   final String length;
   final String angle;
 
   /// Whether the next character goes to the angle.
   final bool isAngle;
+
+  /// Whether the open number is selected, so what is typed next replaces it.
+  final bool isMarked;
 
   bool get isEmpty => length.isEmpty && angle.isEmpty;
 }
@@ -903,12 +906,18 @@ final class PlanMachine extends ChangeNotifier {
     if (_anchor == null || character.isEmpty || character.codeUnitAt(0) < 32 || character == '\x7f') return false;
     if (_typed == null && !RegExp('[0-9.]').hasMatch(character)) return false;
     final typed = _typed ?? const PlanTyped();
-    if ((typed.isAngle ? typed.angle : typed.length).length >= 60) return true;
-    setTyped(
-      length: typed.isAngle ? null : typed.length + character,
-      angle: typed.isAngle ? typed.angle + character : null,
-    );
+    final before = typed.isMarked ? '' : (typed.isAngle ? typed.angle : typed.length);
+    if (before.length >= 60) return true;
+    setTyped(length: typed.isAngle ? null : before + character, angle: typed.isAngle ? before + character : null);
     return true;
+  }
+
+  /// Selects the number that is typed, in the open field.
+  void markTyped() {
+    final typed = _typed;
+    if (typed == null) return;
+    _typed = PlanTyped(length: typed.length, angle: typed.angle, isAngle: typed.isAngle, isMarked: true);
+    notifyListeners();
   }
 
   /// Sets the typed text of the line under way; null leaves one as it is.
@@ -924,7 +933,7 @@ final class PlanMachine extends ChangeNotifier {
   bool eraseTyped() {
     final typed = _typed;
     if (typed == null) return false;
-    String shorter(String text) => text.isEmpty ? text : text.substring(0, text.length - 1);
+    String shorter(String text) => text.isEmpty || typed.isMarked ? '' : text.substring(0, text.length - 1);
     setTyped(length: typed.isAngle ? null : shorter(typed.length), angle: typed.isAngle ? shorter(typed.angle) : null);
     if (_typed!.isEmpty) _typed = null;
     notifyListeners();
