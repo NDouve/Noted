@@ -5,6 +5,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:noted_core/noted_core.dart';
 
 import 'canvas_controller.dart';
 import 'page_canvas.dart';
@@ -17,12 +18,11 @@ import 'page_canvas.dart';
 /// page's, which gives the other version back exactly
 /// ([CanvasController.recordEditOver]).
 class BoxFieldHistory {
-  BoxFieldHistory(this._field, {required this.boxId, required this.onEdit}) : _now = _field.value {
+  BoxFieldHistory(this._field, {required this.onEdit}) : _now = _field.value {
     _field.addListener(_follow);
   }
 
   final TextEditingController _field;
-  final String boxId;
 
   /// Commits the field after an undo or redo changed its text.
   final VoidCallback onEdit;
@@ -36,14 +36,15 @@ class BoxFieldHistory {
   Timer? _typing;
   bool _isApplying = false;
 
-  // Which way the page's step for keys over an outside change can go, or null.
-  _PageStep? _page;
+  // How many of the page's steps, for keys over an outside change, are the field's
+  // to undo and to redo.
+  int _pageUndo = 0, _pageRedo = 0;
 
   void _follow() {
     final before = _now;
     _now = _field.value;
     if (_isApplying || before.text == _now.text) return;
-    if (_page == _PageStep.redo) _page = null;
+    _pageRedo = 0;
     _redo.clear();
     // A half-composed character is no step of its own.
     if ((_typing?.isActive ?? false) || before.isComposingRangeValid) return;
@@ -51,9 +52,9 @@ class BoxFieldHistory {
     _typing = Timer(_oneStep, () {});
   }
 
-  /// Shows [text], which came from elsewhere: the steps before it are gone.
-  void restart(String text) {
-    _set(() => _field.text = text);
+  /// [show] puts text from elsewhere in the field: the steps before it are gone.
+  void restart(VoidCallback show) {
+    _set(show);
     _forget();
   }
 
@@ -72,44 +73,75 @@ class BoxFieldHistory {
     }
   }
 
-  /// After every commit of the box from its editor.
-  void committed(BuildContext context) {
-    if (!(_controllerOf(context)?.recordEditOver(boxId) ?? false)) return;
+  /// After every commit of box [id] from its editor.
+  void committed(BuildContext context, String id) {
+    if (_controllerOf(context)?.recordEditOver(id) ?? false) typedOver();
+  }
+
+  /// The last key was typed over an outside change, and is a step of the page.
+  void typedOver() {
     _forget();
-    _page = _PageStep.undo;
+    _pageUndo = 1;
+    _pageRedo = 0;
   }
 
   static CanvasController? _controllerOf(BuildContext context) => context.findAncestorStateOfType<PageCanvasState>()?.controller;
 
-  void _step(BuildContext context, {required bool isRedo}) {
+  bool _own({required bool isRedo}) {
     final from = isRedo ? _redo : _undo;
-    if (from.isNotEmpty) {
-      (isRedo ? _undo : _redo).add(_now.copyWith(composing: TextRange.empty));
-      final to = from.removeLast();
-      _typing?.cancel();
-      _set(() => _field.value = to);
-      onEdit();
-      return;
-    }
-    final c = _controllerOf(context);
-    if (c == null || c.readOnly || _page != (isRedo ? _PageStep.redo : _PageStep.undo)) return;
-    _page = isRedo ? _PageStep.undo : _PageStep.redo;
-    isRedo ? c.redo() : c.undo();
+    if (from.isEmpty) return false;
+    (isRedo ? _undo : _redo).add(_now.copyWith(composing: TextRange.empty));
+    final to = from.removeLast();
+    _typing?.cancel();
+    _set(() => _field.value = to);
+    onEdit();
+    return true;
   }
 
-  /// [field] with this history in place of its own.
-  Widget wrap(BuildContext context, Widget field) => Focus(
+  void _step(BuildContext context, String id, {required bool isRedo}) {
+    if (_own(isRedo: isRedo)) return;
+    final c = _controllerOf(context);
+    if (c == null || c.readOnly || (isRedo ? _pageRedo : _pageUndo) == 0) return;
+    if (isRedo) {
+      _pageRedo--;
+      _pageUndo++;
+      c
+        ..commitOpenEditors()
+        ..redo();
+      return;
+    }
+    // The field starts again with the page's step: what it can redo comes after
+    // that.
+    BoxRecord? redone;
+    var steps = 0;
+    while (_own(isRedo: true)) {
+      steps++;
+    }
+    if (steps > 0) {
+      final box = c.page.node(id);
+      if (box is BoxRecord) redone = box;
+    }
+    for (; steps > 0; steps--) {
+      _own(isRedo: false);
+    }
+    _pageUndo--;
+    _pageRedo += redone == null ? 1 : 2;
+    c.undo(redone: redone);
+  }
+
+  /// [field], of box [id], with this history in place of its own.
+  Widget wrap(BuildContext context, String id, Widget field) => Focus(
     canRequestFocus: false,
     skipTraversal: true,
     includeSemantics: false,
     onFocusChange: (has) {
       // Steps made elsewhere on the page may be the last ones after this.
-      if (!has) _page = null;
+      if (!has) _pageUndo = _pageRedo = 0;
     },
     child: Actions(
       actions: {
-        UndoTextIntent: CallbackAction<UndoTextIntent>(onInvoke: (_) => _step(context, isRedo: false)),
-        RedoTextIntent: CallbackAction<RedoTextIntent>(onInvoke: (_) => _step(context, isRedo: true)),
+        UndoTextIntent: CallbackAction<UndoTextIntent>(onInvoke: (_) => _step(context, id, isRedo: false)),
+        RedoTextIntent: CallbackAction<RedoTextIntent>(onInvoke: (_) => _step(context, id, isRedo: true)),
       },
       child: field,
     ),
@@ -120,5 +152,3 @@ class BoxFieldHistory {
     _field.removeListener(_follow);
   }
 }
-
-enum _PageStep { undo, redo }

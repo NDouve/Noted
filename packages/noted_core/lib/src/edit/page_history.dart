@@ -56,9 +56,14 @@ sealed class PageChange {
 
   /// Records that [before] was replaced, in place, by another version of the
   /// same node (for example when a conflict is resolved). Reverting puts
-  /// [before] back. With [when], that is done only while it holds for the node as
-  /// it is; otherwise the step is dropped.
-  const factory PageChange.replaced(CanvasNode before, {bool Function(CanvasNode now)? when}) = _Replaced;
+  /// [before] back. With [over], the version that replaced it, that is done only
+  /// while the node is still that one as [same] tells; otherwise the step is
+  /// refused as one over an outside change is. So is the step that takes it back.
+  factory PageChange.replaced(
+    CanvasNode before, {
+    BoxRecord? over,
+    bool Function(BoxRecord a, BoxRecord b)? same,
+  }) = _Replaced;
 
   /// Records that a box's `landed` marker changed from [before] (null: it had
   /// none), for example when the box was placed. Reverting restores only the
@@ -124,6 +129,10 @@ sealed class PageChange {
   /// box whose type is in [off]. Steps that move a record as it is (add,
   /// remove, replace) and the core-owned ones never are.
   bool _blockedBy(NotedPage page, Set<String> off) => false;
+
+  /// Whether [page] still holds what this change left, as far as the change
+  /// asks for more than [expects] ([PageChange.replaced]).
+  bool _holdsOn(NotedPage page) => true;
 }
 
 final class _Order extends PageChange {
@@ -287,13 +296,20 @@ final class _LabelChanged extends PageChange {
 }
 
 final class _Replaced extends PageChange {
-  const _Replaced(this.before, {this.when, this._whenBack});
+  _Replaced(this.before, {this.over, this.same});
 
   final CanvasNode before;
-  final bool Function(CanvasNode now)? when;
+  final bool Function(BoxRecord a, BoxRecord b)? same;
 
-  // The [when] of the step this one takes back.
-  final bool Function(CanvasNode now)? _whenBack;
+  // Follows what the box's module makes of it without an edit
+  // ([PageHistory.reworked]).
+  BoxRecord? over;
+
+  bool _isOver(CanvasNode? now) =>
+      over == null || (now is BoxRecord && (same?.call(now, over!) ?? now.data == over!.data));
+
+  @override
+  bool _holdsOn(NotedPage page) => page.node(before.id) == null || _isOver(page.node(before.id));
 
   @override
   Set<String> get expects => {_nodeKey(before.id)};
@@ -301,8 +317,9 @@ final class _Replaced extends PageChange {
   @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
     final current = page.node(before.id);
-    if (current == null || !(when?.call(current) ?? true)) return null;
-    return (page.replaceNode(before), _Replaced(current, when: _whenBack, whenBack: when));
+    if (current == null) return null;
+    final back = before;
+    return (page.replaceNode(before), _Replaced(current, over: over != null && back is BoxRecord ? back : null, same: same));
   }
 }
 
@@ -319,6 +336,9 @@ final class _Group extends PageChange {
   @override
   bool _blockedBy(NotedPage page, Set<String> off) =>
       changes.any((c) => c._blockedBy(page, off));
+
+  @override
+  bool _holdsOn(NotedPage page) => changes.every((c) => c._holdsOn(page));
 
   @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
@@ -581,6 +601,9 @@ final class PageHistory {
   final List<_Entry> _undo = [];
   final List<_Entry> _redo = [];
 
+  // The redo steps the last [endRedo] ended.
+  List<_Entry>? _ended;
+
   // Outside changes seen so far, and, while a mark is open, the keys each
   // changed (by change number), for steps recorded late.
   int _changes = 0;
@@ -628,6 +651,7 @@ final class PageHistory {
     _undo.add(entry);
     if (_undo.length > limit) _undo.removeAt(0);
     _redo.clear();
+    _ended = null;
   }
 
   // The keys changed after [since], or null if they weren't kept (no mark was
@@ -663,6 +687,41 @@ final class PageHistory {
 
   /// Forgets [change], recorded with [record] and not undone since.
   void forget(PageChange change) => _undo.removeWhere((e) => identical(e.single, change));
+
+  /// Box [id] was edited with no step of this history (typing, which its editor
+  /// undoes): the undone steps on its content can't be redone over that.
+  void endRedo(String id) {
+    final keys = {_nodeKey(id), _contentKey(id)};
+    _ended = [..._redo];
+    _redo.removeWhere((e) => e.expectsAny(keys));
+  }
+
+  /// Takes the last [endRedo] back: that was no edit. Nothing after a step.
+  void resumeRedo() {
+    final ended = _ended;
+    if (ended == null) return;
+    _ended = null;
+    _redo
+      ..clear()
+      ..addAll(ended);
+  }
+
+  /// Adds [change] to what can be redone, before the step that is redone first is
+  /// undone. [dropRedo] takes it out again.
+  void keepRedo(PageChange change) => _redo.add(_Entry.of(change));
+
+  void dropRedo(PageChange change) => _redo.removeWhere((e) => identical(e.single, change));
+
+  /// Its module wrote box [was] as [now] without an edit (a measurement, a save):
+  /// what was left as [was] is left as [now].
+  void reworked(BoxRecord was, BoxRecord now) {
+    for (final e in [..._undo, ..._redo, ...?_ended]) {
+      for (final m in e.members) {
+        final change = m.change;
+        if (change is _Replaced && change.over != null && change.before.id == was.id && change._isOver(was)) change.over = now;
+      }
+    }
+  }
 
   /// Forgets the record of adding [id], and any later changes to it. Used
   /// when an empty box is discarded, so undo doesn't stop on a no-op. Safe
@@ -723,6 +782,9 @@ final class PageHistory {
     while (from.isNotEmpty) {
       final top = from.last;
       if (top.blockedBy(page, blockedTypes)) return HistoryStep.none;
+      for (final m in top.members) {
+        if (!m.change._holdsOn(page)) m.stale = true;
+      }
       if (top.anyStale) {
         // A dependent entry goes whole; an independent group keeps the rest.
         if (top.independent) {
@@ -734,6 +796,7 @@ final class PageHistory {
         return HistoryStep.changedElsewhere;
       }
       from.removeLast();
+      _ended = null;
       final result = top.revert(page, codecs);
       if (result == null) continue;
       to.add(_Entry.of(result.$2));

@@ -921,7 +921,6 @@ class _BoxHostState extends State<BoxHost> {
     if (base != null && now is BoxRecord && _replaced(base, now) && !c.readOnly && !c.disallowedTypes.contains(base.typeId)) {
       return _commitOver(c, base, codec, data);
     }
-    if (now is BoxRecord) editsOverOf(c)[id]?.before = now;
     final next = c.commit(id, data);
     if (next == null) return;
     _took(next, codec, data);

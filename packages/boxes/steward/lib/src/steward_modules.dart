@@ -244,7 +244,7 @@ class _StewardBoxState extends State<_StewardBox> {
     _shown = widget.box.data;
     _arrived = stewardRulesText(_shown);
     _rules = TextEditingController(text: _arrived);
-    _history = BoxFieldHistory(_rules, boxId: widget.box.boxId, onEdit: _commitRules);
+    _history = BoxFieldHistory(_rules, onEdit: _commitRules);
   }
 
   @override
@@ -268,7 +268,7 @@ class _StewardBoxState extends State<_StewardBox> {
     // joined a concurrent change to the rules with ours), so it is shown.
     _arrived = text;
     _shown = d;
-    if (_rules.text.trimRight() != text) _history.restart(text);
+    if (_rules.text.trimRight() != text) _history.restart(() => _rules.text = text);
   }
 
   @override
@@ -288,7 +288,7 @@ class _StewardBoxState extends State<_StewardBox> {
     _shown = next;
     _arrived = stewardRulesText(next);
     widget.box.commit(next);
-    _history.committed(context);
+    _history.committed(context, widget.box.boxId);
   }
 
   @override
@@ -320,6 +320,7 @@ class _StewardBoxState extends State<_StewardBox> {
               },
               child: _history.wrap(
                 context,
+                widget.box.boxId,
                 TextField(
                   key: const ValueKey('steward-rules'),
                   controller: _rules,

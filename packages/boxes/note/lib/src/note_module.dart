@@ -447,7 +447,26 @@ class _NoteEditorState extends State<_NoteEditor>
     // (and none is added to the controller's API).
     if (c == null || c.readOnly) return false;
     if (!(redo ? c.canRedo : c.canUndo)) return false;
-    redo ? c.redo() : c.undo();
+    if (redo) {
+      c.redo();
+      return true;
+    }
+    // This editor goes with the page's step: what it can redo comes after that.
+    final own = _editor!.undoManager;
+    BoxRecord? redone;
+    var steps = 0;
+    while (own.redoStack.isNonEmpty) {
+      own.redo();
+      steps++;
+    }
+    if (steps > 0) {
+      final box = c.page.node(widget.box.boxId);
+      if (box is BoxRecord) redone = box;
+    }
+    for (; steps > 0; steps--) {
+      own.undo();
+    }
+    c.undo(redone: redone);
     return true;
   }
 
@@ -675,6 +694,8 @@ class _NoteEditorState extends State<_NoteEditor>
     final next = NoteData({..._shown.document, ...doc});
     _shown = next;
     widget.box.commit(next);
+    // The editor keeps them when there was nothing left to undo.
+    if (options.resolvedSource == TransactionSource.userEdit) _editor!.undoManager.redoStack.clear();
     final isEdit = options.resolvedSource != TransactionSource.none;
     final page = _editor!.drafts?.call();
     if (page != null && page.canvas.recordEditOver(page.boxId, isEdit: isEdit)) {

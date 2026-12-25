@@ -120,6 +120,10 @@ const Map<String, (int, String)> _callers = {
     1,
     'setLabel: canSetLabel is false for a sealed record; callers handle the false',
   ),
+  'packages/noted_canvas/lib/src/canvas_controller.dart|withRawLabel': (
+    1,
+    '_noteAroundEdits: not called for a sealed record; the version is only kept for the undo step',
+  ),
   'packages/noted_canvas/lib/src/page_canvas.dart|commitBox': (
     2,
     'a new box from a pasted or dropped file (createBox): never sealed',

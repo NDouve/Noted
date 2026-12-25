@@ -114,6 +114,7 @@ class CodeEditorBox<D> extends StatefulWidget {
     this.onData,
     this.onOutside,
     this.extraBytes,
+    this.isTextHere,
   });
 
   final BoxContext<D> box;
@@ -160,6 +161,9 @@ class CodeEditorBox<D> extends StatefulWidget {
   /// text with this many lines (a byte order mark, CRLF line breaks, a final
   /// line break). Counted against [maxBytes].
   final int Function(int lineCount)? extraBytes;
+
+  /// Whether [textOf] knows the text of [data] yet (null: it always does).
+  final bool Function(D data)? isTextHere;
 
   @override
   State<CodeEditorBox<D>> createState() => CodeEditorBoxState<D>();
@@ -394,9 +398,25 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     if (_ctl.isComposing) return;
     final canvas = _canvas;
     if (canvas == null || !_pageUndoes || (redo ? _ctl.canRedo : _ctl.canUndo)) return redo ? _ctl.redo() : _ctl.undo();
-    if (!redo) return canvas.undo();
-    // An open session's step would clear the redo history.
-    if (canvas.canRedo && !canvas.hasOpenEditorCommits) canvas.redo();
+    if (redo) {
+      // Typed since: that ends Redo.
+      canvas.commitOpenEditors();
+      return canvas.redo();
+    }
+    // The editor's own steps go with the page's: what it can redo comes after that.
+    BoxRecord? redone;
+    var steps = 0;
+    for (; _ctl.canRedo; steps++) {
+      _ctl.redo();
+    }
+    if (steps > 0) {
+      final box = canvas.page.node(widget.box.boxId);
+      if (box is BoxRecord) redone = box;
+    }
+    for (; steps > 0; steps--) {
+      _ctl.undo();
+    }
+    canvas.undo(redone: redone);
   }
 
   // Whether the page's record is still the one this editor wrote or loaded; run
@@ -411,6 +431,12 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
         _ownRaw = raw;
         return true;
       case LiveOutside<D>(:final data, :final raw):
+        // Its text isn't here yet. The next key is one of the version shown, which
+        // is still this editor's: the canvas merges it.
+        if (widget.isTextHere?.call(data) == false) {
+          _dropSession();
+          return false;
+        }
         _loadOutside(data, raw);
         return false;
       case LiveBlocked<D>():
@@ -428,12 +454,13 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   }
 
   // Puts [next] in the page without an undo step. False: refused, or the page
-  // changed under the editor (the change is dropped).
-  bool _write(D next) {
+  // changed under the editor (the change is dropped). [isEdit] as in
+  // [CanvasController.commit].
+  bool _write(D next, {bool isEdit = true}) {
     final canvas = _canvas;
     if (canvas != null) {
       if (!_liveMatches()) return false;
-      final record = canvas.commit(widget.box.boxId, next);
+      final record = canvas.commit(widget.box.boxId, next, isEdit: isEdit);
       if (record == null) {
         _refused();
         return false;
@@ -493,7 +520,7 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   /// Puts [next] in the page as this editor's own change, with no undo step
   /// and no session (the text file's save does, after it wrote the file). The
   /// editor keeps its text and history. False: the page refused it.
-  bool commitOwn(D next) => _write(next);
+  bool commitOwn(D next) => _write(next, isEdit: false);
 
   /// Changes the data other than by typing (the code block's language) as its
   /// own undo step, after ending the open session: [change] is applied to the

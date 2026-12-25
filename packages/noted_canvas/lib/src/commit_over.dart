@@ -24,14 +24,14 @@ Map<String, EditOver> editsOverOf(CanvasController c) => _editsOver[c] ??= {};
 class EditOver {
   EditOver(this.theirs, this.result);
 
-  /// The box as the outside change left it.
-  final BoxRecord theirs;
+  /// The box as the outside change left it, where outside changes put it since.
+  BoxRecord theirs;
 
   /// The box as the edit left it.
   BoxRecord result;
 
-  /// The box as the module's last commit found it.
-  BoxRecord? before;
+  /// Whether another version was recorded with it since.
+  bool hasMoreVersions = false;
 
   /// Whether the module still hasn't been built since.
   bool isOpen = true;

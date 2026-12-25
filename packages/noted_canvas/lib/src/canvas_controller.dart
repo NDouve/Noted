@@ -439,7 +439,10 @@ class CanvasController extends ChangeNotifier {
   ///
   /// A box that an outside change took off the page in this frame is put back
   /// with [data], flagged as an edit against a deletion ([applyExternal]).
-  BoxRecord? commit(String id, Object? data) {
+  ///
+  /// An edit ends Redo of the steps on the box's content. [isEdit] false: what the
+  /// box says stays the same (the text file's save).
+  BoxRecord? commit(String id, Object? data, {bool isEdit = true}) {
     if (_readOnly) return null;
     final box = _page.node(id);
     if (box == null) return _commitRemoved(id, data);
@@ -450,10 +453,18 @@ class CanvasController extends ChangeNotifier {
     _mayShrink.add(id);
     _replacedOutside.remove(id);
     moduleEditsOf(this)[id] = next;
+    if (!isEdit) {
+      _history.reworked(box, next);
+    } else if (next.data != box.data) {
+      _history.endRedo(id);
+    }
+    _lastCommit = (was: box, now: next);
     _page = _page.replaceNode(next);
     _tellChanged();
     return next;
   }
+
+  ({BoxRecord was, BoxRecord now})? _lastCommit;
 
   /// For a module with an undo history of its own (the note), after each of its
   /// commits: whether that commit was made before the module was built with an
@@ -464,17 +475,49 @@ class CanvasController extends ChangeNotifier {
   bool recordEditOver(String id, {bool isEdit = true}) {
     final over = editsOverOf(this)[id];
     final now = _page.node(id);
-    if (over == null || now is! BoxRecord || now.isSealed) return false;
-    if (!over.isOpen) {
-      if (!isEdit && over.before?.data == over.result.data) over.result = now;
+    if (over == null || now is! BoxRecord || now.isSealed || !over.isOpen) {
+      final last = _lastCommit;
+      if (!isEdit && last != null && identical(last.now, now)) {
+        _history
+          ..resumeRedo()
+          ..reworked(last.was, last.now);
+      }
       return false;
     }
     over.result = now;
     final step = over.step;
     if (step != null) _history.forget(step);
-    bool isAsLeft(CanvasNode n) => n is BoxRecord && jsonSame(n.data?.decode(), over.result.data?.decode());
-    _history.record(over.step = PageChange.replaced(over.theirs, when: isAsLeft));
+    // Refused once a version was recorded in between, which it would drop.
+    final left = over.hasMoreVersions ? now.withoutConflicts() : now;
+    _history.record(over.step = PageChange.replaced(over.theirs, over: left, same: _isSameVersion));
     return true;
+  }
+
+  // Whether two versions of a box say the same, recorded versions included. Its
+  // settings are never an undo step (0239), nor is where it is.
+  bool _isSameVersion(BoxRecord a, BoxRecord b) {
+    if (a.typeId != b.typeId || a.isSealed != b.isSealed || a.noted['conflicts']?.text != b.noted['conflicts']?.text) return false;
+    bool sameData(BoxRecord x) => x.data == b.data || jsonSame(x.data?.decode(), b.data?.decode());
+    if (sameData(a)) return true;
+    final grafted = _history.settings?.graft(a, b);
+    return grafted != null && sameData(grafted);
+  }
+
+  // [page] is about to replace the page. A box typed in over an outside change
+  // that its module isn't built with yet: what changed around its content since is
+  // the other device's too, so an undo gives it back with that.
+  void _noteAroundEdits(NotedPage page) {
+    editsOverOf(this).forEach((id, over) {
+      final was = _page.node(id), next = page.node(id);
+      if (!over.isOpen || was is! BoxRecord || next is! BoxRecord || identical(was, next)) return;
+      if (was.data != next.data) return; // the next key is typed over this one
+      if (was.noted['conflicts']?.text != next.noted['conflicts']?.text) over.hasMoreVersions = true;
+      if (was.bounds != next.bounds || was.fixedHeight != next.fixedHeight) {
+        over.theirs = over.theirs.withBounds(next.bounds).withFixedHeight(next.fixedHeight);
+      }
+      if (was.rawLayout != next.rawLayout) over.theirs = over.theirs.withRawLayout(next.rawLayout);
+      if (was.rawLabel != next.rawLabel && !over.theirs.isSealed) over.theirs = over.theirs.withRawLabel(next.rawLabel);
+    });
   }
 
   // The boxes [applyExternal] took off the page, each with the page that had it,
@@ -1207,13 +1250,20 @@ class CanvasController extends ChangeNotifier {
   /// Undoes the last step. Open editors commit first ([commitOpenEditors]),
   /// so a draft or editing session still open becomes the step that is
   /// undone.
-  void undo() {
+  ///
+  /// [redone], from a module with an undo history of its own whose steps are all
+  /// undone: its box as it was before that. Redo gives it back after this step.
+  void undo({BoxRecord? redone}) {
     if (_readOnly) return;
     commitOpenEditors();
-    _applyStep(
-      _history.undo(_page, modules.codecs, blockedTypes: _blocked),
-      redo: false,
-    );
+    final now = redone == null ? null : _page.node(redone.id);
+    final after = now is BoxRecord && !_isSameVersion(now, redone!)
+        ? PageChange.replaced(redone, over: now, same: _isSameVersion)
+        : null;
+    if (after != null) _history.keepRedo(after);
+    final step = _history.undo(_page, modules.codecs, blockedTypes: _blocked);
+    if (after != null && step.page == null) _history.dropRedo(after);
+    _applyStep(step, redo: false);
   }
 
   void redo() {
@@ -1300,6 +1350,7 @@ class CanvasController extends ChangeNotifier {
       });
     }
     _history.changedElsewhere(_page, page);
+    _noteAroundEdits(page);
     _noteTakenIn(_page, page);
     _noteRemoved(_page, page);
     _noteReplaced(_page, page);

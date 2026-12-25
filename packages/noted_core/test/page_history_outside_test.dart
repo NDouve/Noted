@@ -265,6 +265,89 @@ void main() {
     });
   });
 
+  group('a replacement recorded with the version that replaced it', () {
+    final before = box('a');
+    final after = edited(before, ['after']);
+    List<Object?> data(NotedPage p, [String id = 'a']) => (p.node(id)! as BoxRecord).data!.decode()! as List;
+    NotedPage pageOf(BoxRecord b) => empty.insertNode(b);
+
+    test('is undone and redone while the box is as it was left', () {
+      final h = PageHistory()..record(PageChange.replaced(before, over: after));
+      final undone = h.undo(pageOf(after), registry).page!;
+      expect(data(undone), ['a']);
+      final redone = h.redo(undone, registry).page!;
+      expect(data(redone), ['after']);
+      expect(data(h.undo(redone, registry).page!), ['a']);
+    });
+
+    test('is refused both ways over anything else, and the step below is next', () {
+      final typed = edited(after, ['typed']);
+      final h = PageHistory()
+        ..record(const PageChange.bounds('a', Bounds(5, 0, 10, 10)))
+        ..record(PageChange.replaced(before, over: after));
+      expect(h.undo(pageOf(typed), registry).isChangedElsewhere, isTrue);
+      expect(data(h.undo(pageOf(typed), registry).page!), ['typed']);
+
+      final r = PageHistory()..record(PageChange.replaced(before, over: after));
+      r.undo(pageOf(after), registry);
+      expect(r.redo(pageOf(typed), registry).isChangedElsewhere, isTrue);
+      expect(r.canRedo, isFalse);
+    });
+
+    test('follows what its module makes of the box without an edit', () {
+      final measured = edited(after, ['after', 'measured']);
+      final h = PageHistory()
+        ..record(PageChange.replaced(before, over: after))
+        ..reworked(after, measured);
+      expect(data(h.undo(pageOf(measured), registry).page!), ['a']);
+    });
+
+    test('in an independent group over two boxes only the changed box is refused', () {
+      final other = edited(box('b'), ['after']);
+      final h = PageHistory()
+        ..record(
+          PageChange.group([
+            PageChange.replaced(before, over: after),
+            PageChange.replaced(box('b'), over: other),
+          ], independent: true),
+        );
+      final page = pageOf(edited(after, ['typed'])).insertNode(other);
+      expect(h.undo(page, registry).isChangedElsewhere, isTrue);
+      final undone = h.undo(page, registry).page!;
+      expect([data(undone), data(undone, 'b')], [['typed'], ['a']]);
+      final redone = h.redo(undone, registry).page!;
+      expect([data(redone), data(redone, 'b')], [['typed'], ['after']]);
+    });
+
+    test('a step to redo after the one undone next is redone second', () {
+      final later = edited(after, ['later']);
+      final h = PageHistory()
+        ..record(PageChange.replaced(before, over: after))
+        ..keepRedo(PageChange.replaced(later, over: after));
+      final undone = h.undo(pageOf(after), registry).page!;
+      final first = h.redo(undone, registry).page!;
+      expect(data(first), ['after']);
+      expect(data(h.redo(first, registry).page!), ['later']);
+    });
+  });
+
+  test('an edit without a step ends Redo of that box\'s content only, until it is taken back', () {
+    final now = edited(box('a'), ['after']);
+    final h = PageHistory()
+      ..record(const PageChange.bounds('b', Bounds(5, 0, 10, 10)))
+      ..record(PageChange.replaced(box('a')));
+    var page = empty.insertNode(now).insertNode(box('b'));
+    page = h.undo(page, registry).page!;
+    page = h.undo(page, registry).page!;
+    h.endRedo('a');
+    expect(h.canRedo, isTrue, reason: 'the other box\'s move');
+    h.resumeRedo();
+    page = h.redo(page, registry).page!;
+    expect(h.canRedo, isTrue);
+    h.endRedo('a');
+    expect(h.canRedo, isFalse);
+  });
+
   test('pin: an undone replacement merged with another device edit is not a silent loss', () {
     final r1 = box('a');
     final r2 = edited(r1, ['two']);

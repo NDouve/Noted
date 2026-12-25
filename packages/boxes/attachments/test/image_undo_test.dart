@@ -74,14 +74,14 @@ void main() {
       expect(field(t), 'A23');
     });
 
-    testWidgets('Redo, its button and its shortcut, is off while a session is open', (t) async {
+    testWidgets('typing after an undo ends Redo, its button and its shortcut', (t) async {
       await open(t);
       await type(t, 'A2');
       await undo(t);
       final redo = t.state<PageCanvasState>(find.byType(PageCanvas)).commands[CanvasCommands.redo]!;
       expect(redo.enabled, isTrue);
       await type(t, 'A3');
-      expect(c.canRedo, isTrue, reason: 'only the open session turns the command off');
+      expect(c.canRedo, isFalse);
       expect(redo.enabled, isFalse);
       await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await t.sendKeyEvent(LogicalKeyboardKey.keyY);

@@ -225,14 +225,15 @@ class _MathDialogState extends State<_MathDialog> {
   bool _store() {
     final text = _controller.text.trim();
     final before = _box;
-    if (!widget.draft!.canvas.readOnly && widget.draft!.store(text)) {
+    final isStored = !widget.draft!.canvas.readOnly && widget.draft!.store(text);
+    if (isStored) {
       _stored = text;
       _first ??= widget.hold.initial;
       _before ??= before;
       _after = _box;
       widget.draft!.canvas.removeEditorCommit(_commitDraft);
     }
-    if (mounted) setState(() => _refused = _stored != text);
+    if (mounted) setState(() => _refused = !isStored);
     return !_refused;
   }
 
@@ -240,9 +241,21 @@ class _MathDialogState extends State<_MathDialog> {
 
   void _done() {
     final text = _controller.text.trim();
-    if (widget.draft != null && text != _stored && (text.isNotEmpty || _first != null) && !_store()) return;
+    if (widget.draft != null && (text != _stored || _isGone(text)) && (text.isNotEmpty || _first != null) && !_store()) return;
     _isDone = true;
     Navigator.of(context).pop(text);
+  }
+
+  // Whether [text], stored as a draft, was taken out of the note elsewhere since.
+  bool _isGone(String text) {
+    final data = _box?.data;
+    if (_first == null || text.isEmpty || data == _after?.data) return false;
+    bool holds(Object? json) => switch (json) {
+      final Map<Object?, Object?> map => map[NoteFormat.formulaKey] == text || map.values.any(holds),
+      final List<Object?> list => list.any(holds),
+      _ => false,
+    };
+    return !holds(data?.decode());
   }
 
   bool _isDone = false;

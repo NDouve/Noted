@@ -484,4 +484,23 @@ void main() {
       expect(utf8.decode(store.folder[h.saved.file.file!]!), contains('A'));
     });
   });
+
+  codeTest('typed after an undo, before the other file is read: both texts are kept', (t) async {
+    final store = FakeStore();
+    final h = await TextHarness.pump(t, store: store, data: await textData(store, 'start'));
+    await h.focusEditor(t);
+    h.c.applyExternal(_withData(h, await textData(store, 'theirs')), save: false);
+    h.controllerIn(t).replaceSelection('A');
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    expect((h.saved.draft, h.saved.preview), (null, 'theirs'));
+    h.controllerIn(t).replaceSelection('B');
+    h.c.commitOpenEditors();
+    await h.settle(t);
+    final box = h.c.page.node(h.id)! as BoxRecord;
+    final other = textCodec.decode((readNode(box.conflicts.single.node!, fallbackId: h.id) as BoxRecord).data!.decode(), 1);
+    expect(utf8.decode(store.folder[other.file.file!]!), 'theirs');
+    expect(utf8.decode(store.folder[h.saved.file.file!]!), contains('B'));
+  });
 }

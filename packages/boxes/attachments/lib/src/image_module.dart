@@ -406,9 +406,7 @@ class _ImageBoxState extends State<_ImageBox> {
     _listen();
     _altFocus.addListener(() {
       setState(() {});
-      if (_altFocus.hasFocus) return;
-      _pageUndoes = false;
-      _endSession();
+      if (!_altFocus.hasFocus) _endSession();
     });
     _load();
   }
@@ -440,14 +438,16 @@ class _ImageBoxState extends State<_ImageBox> {
     final v = _alt.value;
     if (v.text == alt) return;
     final s = v.selection;
-    _alt.value = TextEditingValue(
-      text: alt,
-      selection: s.isValid
-          ? TextSelection(
-              baseOffset: math.min(s.baseOffset, alt.length),
-              extentOffset: math.min(s.extentOffset, alt.length),
-            )
-          : TextSelection.collapsed(offset: alt.length),
+    _history.restart(
+      () => _alt.value = TextEditingValue(
+        text: alt,
+        selection: s.isValid
+            ? TextSelection(
+                baseOffset: math.min(s.baseOffset, alt.length),
+                extentOffset: math.min(s.extentOffset, alt.length),
+              )
+            : TextSelection.collapsed(offset: alt.length),
+      ),
     );
   }
 
@@ -534,22 +534,8 @@ class _ImageBoxState extends State<_ImageBox> {
     }
   }
 
-  // Whether Ctrl+Z and Ctrl+Y in the field are the page's: since an edit was
-  // merged into a change of the box, until the field is left.
-  bool _pageUndoes = false;
-
-  // Undo or redo on the page in place of the field's own. False: the field's.
-  bool _pageHistory({required bool redo}) {
-    final c = _controller;
-    if (!_pageUndoes || c == null || c.readOnly) return false;
-    if (!redo) {
-      c.undo();
-    } else if (c.canRedo && !c.hasOpenEditorCommits) {
-      // An open session's step would clear the redo history.
-      c.redo();
-    }
-    return true;
-  }
+  // The field's Undo and Redo.
+  late final BoxFieldHistory _history = BoxFieldHistory(_alt, onEdit: () => _commitAlt(_alt.text));
 
   // Writes [value] as the alt text of the version shown. If the box changed
   // since (a merge landed before this box rebuilt), the edit is merged into
@@ -642,7 +628,7 @@ class _ImageBoxState extends State<_ImageBox> {
     // applied, which would make the step stale).
     c.recordChange(PageChange.replaced(now));
     // The field's own steps go back behind the change.
-    _pageUndoes = true;
+    _history.typedOver();
     // The field shows what the box holds now.
     _showBox(c);
   }
@@ -738,6 +724,7 @@ class _ImageBoxState extends State<_ImageBox> {
     _dropSession();
     _changes?.removeListener(_filesChanged);
     _altFocus.dispose();
+    _history.dispose();
     _alt.dispose();
     super.dispose();
   }
@@ -805,12 +792,10 @@ class _ImageBoxState extends State<_ImageBox> {
     if (data == null) {
       caption = const SizedBox.shrink();
     } else if (widget.editable) {
-      caption = Actions(
-        actions: {
-          UndoTextIntent: _FieldHistoryAction<UndoTextIntent>(() => _pageHistory(redo: false)),
-          RedoTextIntent: _FieldHistoryAction<RedoTextIntent>(() => _pageHistory(redo: true)),
-        },
-        child: TextField(
+      caption = _history.wrap(
+        context,
+        widget.box.boxId,
+        TextField(
           key: const ValueKey('image-alt-text'),
           controller: _alt,
           focusNode: _altFocus,
@@ -882,15 +867,4 @@ class _ImageBoxState extends State<_ImageBox> {
       ),
     );
   }
-}
-
-// Overrides a text field's own undo or redo: [onPage] does it on the page, or
-// answers false, and the field does its own.
-class _FieldHistoryAction<T extends Intent> extends Action<T> {
-  _FieldHistoryAction(this.onPage);
-
-  final bool Function() onPage;
-
-  @override
-  Object? invoke(T intent) => onPage() ? null : callingAction?.invoke(intent);
 }

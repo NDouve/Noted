@@ -250,6 +250,115 @@ void main() {
       await undoneAndRedone(t, second);
     });
 
+    testWidgets('typing after the undo ends Redo: what is typed stays', (t) async {
+      final editor = await open(t, ['one']);
+      outside(['THEIRS']);
+      await type(editor, 0, 3, 'x');
+      await press(t);
+      expect(_lines(live()), ['THEIRS']);
+      await type(ed(t), 0, 0, 'NEWTEXT ');
+      await press(t, redo: true);
+      await frames(t);
+      expect(_lines(live()), ['NEWTEXT THEIRS']);
+      expect(c.canRedo, isFalse);
+    });
+
+    testWidgets('typing after everything in the editor is undone ends Redo too', (t) async {
+      final editor = await open(t, ['one']);
+      await type(editor, 0, 3, ' first');
+      await press(t);
+      expect(_lines(live()), ['one']);
+      await type(ed(t), 0, 3, ' second');
+      await press(t, redo: true);
+      expect(_lines(live()), ['one second']);
+    });
+
+    testWidgets('steps typed after it are redone after it', (t) async {
+      final editor = await open(t, ['one']);
+      outside(['THEIRS']);
+      await type(editor, 0, 3, 'x');
+      await frames(t);
+      for (final more in [' a', ' b']) {
+        final node = editor.getNodeAtPath([0])!;
+        await type(editor, 0, node.delta!.length, more);
+        await t.pump(const Duration(seconds: 2));
+      }
+      for (var i = 0; i < 3; i++) {
+        await press(t);
+      }
+      expect(_lines(live()), ['THEIRS']);
+      await press(t, redo: true);
+      expect(_lines(live()), ['onex']);
+      await press(t, redo: true);
+      expect(_lines(live()), ['onex a b']);
+      expect(others(), [
+        ['THEIRS'],
+      ]);
+      await press(t);
+      await press(t);
+      expect(_lines(live()), ['THEIRS']);
+    });
+
+    testWidgets('a version recorded and a move between two keys of a frame: Undo is refused, both stay', (t) async {
+      final refused = <bool>[];
+      final editor = await open(t, ['one']);
+      c.onHistoryRefused = refused.add;
+      outside(['THEIRS']);
+      await type(editor, 0, 3, 'x');
+      final other = commitBox(live().withoutConflicts(), const NoteCodec(), _data(['THIRD']), device: 'Third');
+      c.applyExternal(
+        c.page.replaceNode(
+          live().withConflict(BoxConflict.other(node: other.toRaw(), at: 5)).withBounds(const Bounds(300, 200, 400, 80)),
+        ),
+        save: false,
+      );
+      await type(editor, 0, 4, 'y');
+      await press(t);
+      expect(refused, [false]);
+      expect(_lines(live()), ['onexy']);
+      expect(others(), [
+        ['THEIRS'],
+        ['THIRD'],
+      ]);
+      expect((live().bounds.x, live().bounds.y), (300, 200));
+    });
+
+    testWidgets('a move elsewhere between two keys of a frame is not taken back', (t) async {
+      final editor = await open(t, ['one']);
+      outside(['THEIRS']);
+      await type(editor, 0, 3, 'x');
+      c.applyExternal(c.page.replaceNode(live().withBounds(const Bounds(300, 200, 400, 80))), save: false);
+      await type(editor, 0, 4, 'y');
+      await press(t);
+      expect((_lines(live()).single, live().isConflicted), ('THEIRS', false));
+      expect((live().bounds.x, live().bounds.y), (300, 200));
+    });
+
+    testWidgets('after a refused undo the next one takes back the step before, in another box too', (t) async {
+      final refused = <bool>[];
+      final editor = await open(t, ['one']);
+      c.onHistoryRefused = refused.add;
+      final beside = commitBox(createBox(const NoteCodec(), const Bounds(700, 100, 300, 80)), const NoteCodec(), _data(['beside'])).withId('m');
+      c.applyExternal(c.page.insertNode(beside), save: false);
+      await frames(t);
+      c.replaceBoxData({'n': _data(['one']), 'm': _data(['changed'])});
+      await frames(t);
+      BoxRecord m() => c.page.node('m')! as BoxRecord;
+      outside(['THEIRS']);
+      final node = editor.isDisposed ? ed(t) : editor;
+      await type(node, 0, 3, 'x');
+      outside(['THEIRS2']);
+      await press(t);
+      expect((refused.length, _lines(live()).single, _lines(m()).single), (1, 'THEIRS2', 'changed'));
+      // Of the step over both boxes only the other device's box is refused.
+      await press(t);
+      expect((refused.length, _lines(live()).single, _lines(m()).single), (2, 'THEIRS2', 'changed'));
+      await press(t);
+      expect((_lines(live()).single, _lines(m()).single), ('THEIRS2', 'beside'));
+      await press(t, redo: true);
+      expect((_lines(live()).single, _lines(m()).single), ('THEIRS2', 'changed'));
+    });
+
     testWidgets('a note with a table, measured after the frame', (t) async {
       Map<String, Object?> cell(int col, int row, String text) => {
         'type': 'table/cell',
@@ -489,6 +598,19 @@ void main() {
       expect((live().data, live().isConflicted), (theirs.data, false));
       await ctrl(LogicalKeyboardKey.keyY);
       expect((live().data, live().conflicts.single.node), (mine, theirs.toRaw()));
+    });
+
+    testWidgets('stored, then taken out by another device: Done says it isn\'t in the note, and keeps the text', (t) async {
+      await block(t, 'typed');
+      c.commitOpenEditors();
+      expect(live().data!.text, contains('typed'));
+      outside(['THEIRS']);
+      await frames(t);
+      await press(t, 'Done');
+      expect(t.widget<TextField>(source).controller!.text, 'typed');
+      await press(t, 'Cancel');
+      expect(find.byKey(const ValueKey('typed-text-notice')), findsOneWidget);
+      expect(find.text('typed'), findsOneWidget);
     });
 
     testWidgets('a long equation is shortened in the notice, never in the copy', (t) async {
