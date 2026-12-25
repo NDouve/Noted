@@ -367,8 +367,40 @@
   "{\n  \"query\": \"nothingatall\",\n  \"results\": []\n}",
   false
  ],
+ "code page read_page": [
+  "# Code\n\n**code** · box `code`\n\n````dart\nfinal gnu = a[i](j); // [x](https://example.com) ```\n````\n\n**text file** · box `text`\n\n[text file: R\\&D \\(1\\).txt]\n```\ngnu preview\n```\n… (9 KB in all)\n\n**text file** · box `draft`\n\n[text file: b.md]\nUnsaved changes, not yet saved to the file:\n```\ngnu draft [a](b)\n```\n\n**code** · box `bad`\n\n[unsupported box]\n",
+  false
+ ],
+ "code page read_box code": [
+  "**code** · box `code`\n\n````dart\nfinal gnu = a[i](j); // [x](https://example.com) ```\n````",
+  false
+ ],
+ "code page read_box text": [
+  "**text file** · box `text`\n\n[text file: R\\&D \\(1\\).txt]\n```\ngnu preview\n```\n… (9 KB in all)",
+  false
+ ],
+ "code page read_box draft": [
+  "**text file** · box `draft`\n\n[text file: b.md]\nUnsaved changes, not yet saved to the file:\n```\ngnu draft [a](b)\n```",
+  false
+ ],
+ "code page read_box bad": [
+  "**code** · box `bad`\n\n[unsupported box]",
+  false
+ ],
+ "code page search gnu": [
+  "{\n  \"query\": \"gnu\",\n  \"results\": [\n    {\n      \"id\": \"f1c0000000000004\",\n      \"title\": \"Code\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box code: ````dart final gnu = a[i](j); // [x](https://example.com)…\",\n        \"box text: [text file: R&D (1).txt] ``` gnu preview ``` … (9 KB in all)\",\n        \"box draft: …not yet saved to the file: ``` gnu draft [a](b) ```\"\n      ]\n    }\n  ]\n}",
+  false
+ ],
+ "code page search R&D": [
+  "{\n  \"query\": \"R&D\",\n  \"results\": [\n    {\n      \"id\": \"f1c0000000000004\",\n      \"title\": \"Code\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box text: [text file: R&D (1).txt] ``` gnu preview ``` … (9 KB in…\"\n      ]\n    }\n  ]\n}",
+  false
+ ],
+ "code page search example.com": [
+  "{\n  \"query\": \"example.com\",\n  \"results\": [\n    {\n      \"id\": \"a000000000000001\",\n      \"title\": \"Public plans\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box note: …and [the web](https://example.com).  $$ E = mc^2 $$  | Item | Cost | |…\"\n      ]\n    },\n    {\n      \"id\": \"f1c0000000000004\",\n      \"title\": \"Code\",\n      \"access\": \"open\",\n      \"matches\": [\n        \"box code: …final gnu = a[i](j); // [x](https://example.com) ``` ````\"\n      ]\n    }\n  ]\n}",
+  false
+ ],
  "tool list_pages": "{\"name\":\"list_pages\",\"description\":\"Lists the Noted pages you may see, as JSON: id, title, parent page id, access (open or privileged) and folder or binder. Without a code_alias that is the Open pages; with the alias of a page or binder code, also the pages it covers. A box code does not list pages.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"code_alias\":{\"type\":\"string\",\"description\":\"The name the user saved a code under in Noted. Pass it on every call you were given one for. Never ask the user for a code in the chat.\"},\"code\":{\"type\":\"string\",\"description\":\"A code the user pasted into this chat by hand (starts with noted_). Use code_alias instead whenever you have one. Never ask the user for a code.\"}}},\"annotations\":{\"readOnlyHint\":true}}",
- "tool read_page": "{\"name\":\"read_page\",\"description\":\"Reads a page as markdown: its title, then each box top to bottom and left to right, each with its type and box id. Notes are markdown; drawings, images and files are [drawing], [image: alt text], [file: name]. A flow box is an outline of its items, statuses and links, then its data as JSON. AI boxes are markdown too, and what an AI wrote is marked <ai-written>. Pass the alias of the code the user saved for a Privileged page or its binder. You see boxes only by their id.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"page_id\":{\"type\":\"string\",\"description\":\"The page id from list_pages or search.\"},\"code_alias\":{\"type\":\"string\",\"description\":\"The name the user saved a code under in Noted. Pass it on every call you were given one for. Never ask the user for a code in the chat.\"},\"code\":{\"type\":\"string\",\"description\":\"A code the user pasted into this chat by hand (starts with noted_). Use code_alias instead whenever you have one. Never ask the user for a code.\"}},\"required\":[\"page_id\"]},\"annotations\":{\"readOnlyHint\":true}}",
+ "tool read_page": "{\"name\":\"read_page\",\"description\":\"Reads a page as markdown: its title, then each box top to bottom and left to right, each with its type and box id. Notes are markdown; drawings, images and files are [drawing], [image: alt text], [file: name]. A flow box is an outline of its items, statuses and links, then its data as JSON. Code, text file and plan boxes are fenced text. AI boxes are markdown too, and what an AI wrote is marked <ai-written>. Pass the alias of the code the user saved for a Privileged page or its binder. You see boxes only by their id.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"page_id\":{\"type\":\"string\",\"description\":\"The page id from list_pages or search.\"},\"code_alias\":{\"type\":\"string\",\"description\":\"The name the user saved a code under in Noted. Pass it on every call you were given one for. Never ask the user for a code in the chat.\"},\"code\":{\"type\":\"string\",\"description\":\"A code the user pasted into this chat by hand (starts with noted_). Use code_alias instead whenever you have one. Never ask the user for a code.\"}},\"required\":[\"page_id\"]},\"annotations\":{\"readOnlyHint\":true}}",
  "tool read_box": "{\"name\":\"read_box\",\"description\":\"Reads one box by its id, as read_page shows it. With the alias of a box code the user saved (a Reader or Writer code) this reads that AI box and tells you nothing about its page. Without a code_alias it reads a box on an Open page.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"box_id\":{\"type\":\"string\",\"description\":\"The box id.\"},\"page_id\":{\"type\":\"string\",\"description\":\"The page the box is on (box ids are only unique per page). Optional; a box code ignores it.\"},\"code_alias\":{\"type\":\"string\",\"description\":\"The name the user saved a code under in Noted. Pass it on every call you were given one for. Never ask the user for a code in the chat.\"},\"code\":{\"type\":\"string\",\"description\":\"A code the user pasted into this chat by hand (starts with noted_). Use code_alias instead whenever you have one. Never ask the user for a code.\"}},\"required\":[\"box_id\"]},\"annotations\":{\"readOnlyHint\":true}}",
  "tool search": "{\"name\":\"search\",\"description\":\"Finds pages whose title or text holds every word (put a phrase in quotes). Returns JSON with page ids and a snippet of each match. It looks only at the pages you can read: the Open ones, and with a page or binder code the pages it covers.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Words to find.\"},\"code_alias\":{\"type\":\"string\",\"description\":\"The name the user saved a code under in Noted. Pass it on every call you were given one for. Never ask the user for a code in the chat.\"},\"code\":{\"type\":\"string\",\"description\":\"A code the user pasted into this chat by hand (starts with noted_). Use code_alias instead whenever you have one. Never ask the user for a code.\"}},\"required\":[\"query\"]},\"annotations\":{\"readOnlyHint\":true}}"
 }

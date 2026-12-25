@@ -64,20 +64,22 @@ bool isSupportedBox(BoxRecord b, [Set<String> off = const {}]) =>
     !off.contains(b.typeId) && (boxDataVersions[b.typeId]?.contains(b.dataVersion) ?? false);
 
 /// The box types the server shows but never writes, with the data versions it
-/// shows (0282, 0098): the code block and the text file box. They are not in
-/// [boxDataVersions], which stays the only gate for writes, revisions and merge
-/// requests, so no write or decode path can reach them. The two tables are
+/// shows (0282, 0098): the code block, the text file box and the Plan box. They
+/// are not in [boxDataVersions], which stays the only gate for writes, revisions
+/// and merge requests, so no write path can reach them. The two tables are
 /// disjoint; `version_gate_test.dart` checks that each top version here is the
 /// module's `dataVersion`.
 const Map<String, Set<int>> boxReadOnlyVersions = {
   'noted.code': {1},
   'noted.textfile': {1},
+  'noted.plan': {1},
 };
 
 /// The names [boxType] gives the types of [boxReadOnlyVersions].
 const Map<String, String> boxReadOnlyNames = {
   'noted.code': 'code',
   'noted.textfile': 'text file',
+  'noted.plan': 'plan',
 };
 
 /// Whether the server can show box [b]: [isSupportedBox], or a type of
@@ -109,7 +111,8 @@ typedef BoxDecode = Object? Function(RawJson data);
 ///   one; this is a second check).
 /// - On a visible page every box can be read, AI boxes included (what an AI
 ///   wrote carries its marker). Encrypted and unsupported boxes are always a
-///   placeholder, never their data.
+///   placeholder, never their data. A Plan box is its stored snapshot; its data
+///   is never decoded.
 /// - Pages in locked binders are never visible.
 ///
 /// The server doesn't check codes: the app does, then gives a grant, and
@@ -387,8 +390,8 @@ final class NotedTools {
   static String _idText(String id) => id.replaceAll(RegExp(r'[`\r\n]'), '');
 
   /// The kind of box [n] is: note, drawing, image, file, ai, flow, code, text
-  /// file, encrypted or unsupported (a type in [off], passed by merge requests
-  /// only, is unsupported).
+  /// file, plan, encrypted or unsupported (a type in [off], passed by merge
+  /// requests only, is unsupported).
   String boxType(CanvasNode n, [Set<String> off = const {}]) {
     if (n is! BoxRecord) return 'unsupported';
     if (isEncrypted(n)) return 'encrypted';
@@ -400,9 +403,12 @@ final class NotedTools {
   /// as `[drawing]`, an image as `[image: alt]`, a file as `[file: name]`, a
   /// flow as its snapshot and canonical data (`flowAiText`), a code block as a
   /// fenced block (`codeBlockAiText`), a text file as its name and fenced text
-  /// (`textFileAiText`), and any other box as a placeholder that holds none of
-  /// its data. Data is decoded only for a type [boxType] named; a code block or
-  /// text file whose data isn't exactly the v1 layout is a placeholder too.
+  /// (`textFileAiText`), a plan as its stored snapshot, fenced (`planAiText`),
+  /// and any other box as a placeholder that holds none of its data. Data is
+  /// decoded only for a type [boxType] named, and a plan's never; a code block or
+  /// text file whose data isn't exactly the v1 layout is a placeholder too, and so
+  /// is a plan without a snapshot. Code, text files and plans go through the link
+  /// filter ([_withoutHiddenLinks]).
   String boxText(CanvasNode n, [Set<String> off = const {}, LibraryPage? page]) {
     switch (boxType(n, off)) {
       case 'encrypted':
@@ -411,6 +417,8 @@ final class NotedTools {
         return '[unsupported box]';
       case 'drawing':
         return '[drawing]';
+      case 'plan':
+        return planAiText((n as BoxRecord).snapshotText, filter: _withoutHiddenLinks) ?? '[unsupported box]';
     }
     final box = n as BoxRecord;
     final data = _decodeSafe(box);
@@ -429,9 +437,9 @@ final class NotedTools {
       case 'noted.flow':
         return _flowText(data, ai: true, page: page, boxId: box.id);
       case 'noted.code':
-        return codeBlockAiText(data) ?? '[unsupported box]';
+        return codeBlockAiText(data, filter: _withoutHiddenLinks) ?? '[unsupported box]';
       case 'noted.textfile':
-        return textFileAiText(data) ?? '[unsupported box]';
+        return textFileAiText(data, filter: _withoutHiddenLinks) ?? '[unsupported box]';
     }
     return '[unsupported box]';
   }
@@ -461,29 +469,61 @@ final class NotedTools {
   // a remote connection. With [keepExit] the exit lines stay as saved:
   // [flowAiText] filters those itself, after it has checked their hash.
   Object? _flowWithoutHiddenLinks(Object? data, {required bool keepExit}) {
-    String text(String s) => s
-        .replaceAllMapped(_markdownLink, (m) {
-          final href = _linkTarget(m[2]!);
-          return href == null ? m[1]! : '[${m[1]}]($href)';
-        })
-        .replaceAllMapped(_bareLink, (m) => _linkTarget(m[0]!) ?? '');
     Object? walk(Object? v, bool item) => switch (v) {
-      final String s => text(s),
+      final String s => _withoutHiddenLinks(s),
       final List<Object?> l => [for (final e in l) walk(e, false)],
       final Map<Object?, Object?> m => {
         for (final e in m.entries)
-          text('${e.key}'): item && keepExit && e.key == 'exit' && e.value is String ? e.value : walk(e.value, false),
+          _withoutHiddenLinks('${e.key}'): item && keepExit && e.key == 'exit' && e.value is String ? e.value : walk(e.value, false),
       },
       _ => v,
     };
     if (data is! Map) return data;
     return {
       for (final e in data.entries)
-        text('${e.key}'): e.key == 'items' && e.value is List ? [for (final i in e.value as List) walk(i, true)] : walk(e.value, false),
+        _withoutHiddenLinks('${e.key}'): e.key == 'items' && e.value is List ? [for (final i in e.value as List) walk(i, true)] : walk(e.value, false),
     };
   }
 
-  static final RegExp _markdownLink = RegExp(r'\[([^\]\n]*)\]\(([^)\s]+)\)');
+  // [s] with every link in it through [_linkTarget]: a markdown link
+  // (`[label](address)`) that is refused keeps its label, a bare address that is
+  // refused is cut. Text without a `noted:` address comes out as it is. The
+  // markdown links are found by hand: one regular expression for them takes
+  // minutes on a line of 256 KiB of `[`, which a code block may hold.
+  String _withoutHiddenLinks(String s) {
+    if (!_notedScheme.hasMatch(s)) return s;
+    final out = StringBuffer();
+    var copied = 0;
+    var unclosed = 0; // an address that starts before this isn't closed by `)`
+    var open = s.indexOf('[');
+    while (open >= 0) {
+      final end = s.indexOf(_labelEnd, open + 1);
+      if (end < 0) break;
+      final start = end + 2;
+      var next = end;
+      if (start >= unclosed && s.startsWith('](', end)) {
+        final close = s.indexOf(_addressEnd, start);
+        if (close < 0 || s[close] != ')') {
+          unclosed = close < 0 ? s.length : close;
+        } else if (close > start) {
+          next = close + 1;
+          if (_linkTarget(s.substring(start, close)) == null) {
+            out
+              ..write(s.substring(copied, open))
+              ..write(s.substring(open + 1, end));
+            copied = next;
+          }
+        }
+      }
+      open = s.indexOf('[', next);
+    }
+    out.write(s.substring(copied));
+    return out.toString().replaceAllMapped(_bareLink, (m) => _linkTarget(m[0]!) ?? '');
+  }
+
+  static final RegExp _notedScheme = RegExp('noted:', caseSensitive: false);
+  static final RegExp _labelEnd = RegExp(r'[\]\n]');
+  static final RegExp _addressEnd = RegExp(r'[)\s]');
   static final RegExp _bareLink = RegExp(r'noted:[^\s)\]]+', caseSensitive: false);
 
   // What search matches in box [n]: a flow's snapshot, any other box's text.
@@ -492,7 +532,7 @@ final class NotedTools {
     final type = boxType(n);
     if (type == 'flow') return _flowText(_decodeSafe(n as BoxRecord), ai: false);
     if (n is BoxRecord && n.typeId == 'noted.textfile' && type == boxReadOnlyNames[n.typeId]) {
-      return textFileAiText(_decodeSafe(n), escapeName: false) ?? '[unsupported box]';
+      return textFileAiText(_decodeSafe(n), escapeName: false, filter: _withoutHiddenLinks) ?? '[unsupported box]';
     }
     return boxText(n);
   }

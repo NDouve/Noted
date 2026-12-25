@@ -85,25 +85,28 @@ Map<String, Object?>? _exactKeys(Object? json, Set<String> allowed, Set<String> 
 ///
 /// The text is cut at [codeBlockReadMaxBytes]; a cut adds a line with the size
 /// of the whole. For text within the limit and a language the pattern accepts,
-/// the output is the code module's snapshot.
-String? codeBlockAiText(Object? json) {
+/// the output is the code module's snapshot. [filter] is the caller's link
+/// filter, applied to what is shown before the fence is chosen; sizes and cuts
+/// are those of the saved text.
+String? codeBlockAiText(Object? json, {String Function(String text)? filter}) {
   final m = _exactKeys(json, const {'language', 'text'}, const {'language', 'text'});
   if (m == null) return null;
   final language = m['language'], text = m['text'];
   if (language is! String || text is! String) return null;
-  final shown = cutUtf8(text, codeBlockReadMaxBytes);
+  final cut = cutUtf8(text, codeBlockReadMaxBytes);
+  final shown = filter == null ? cut : filter(cut);
   final fence = codeFenceFor(shown);
   final tag = language == 'plain' || !_languagePattern.hasMatch(language) ? '' : language;
   final body = '$fence$tag\n$shown\n$fence';
-  if (shown.length == text.length) return body;
+  if (cut.length == text.length) return body;
   return '$body\n… (${formatByteSize(_utf8Length(text))} in all)';
 }
 
 /// The text for AI of a text file box's saved data [json], or null when it
 /// isn't exactly the v1 layout (see 0098 for the file reference). Never holds
 /// the file's hash, its folder file name, its embedded data or the draft's
-/// owner.
-String? textFileAiText(Object? json, {bool escapeName = true}) {
+/// owner. [filter] is as in [codeBlockAiText], and the name goes through it too.
+String? textFileAiText(Object? json, {bool escapeName = true, String Function(String text)? filter}) {
   final m = _exactKeys(json, const {'file', 'preview', 'draft', 'draftBy'}, const {'file', 'preview'});
   if (m == null) return null;
   final preview = m['preview'], draft = m['draft'], draftBy = m['draftBy'];
@@ -119,13 +122,14 @@ String? textFileAiText(Object? json, {bool escapeName = true}) {
   if (!ref.containsKey('file') && !ref.containsKey('data')) return null;
 
   final String body = draft is String ? draft : preview;
-  final shown = cutUtf8(body, textFileReadMaxBytes);
-  final readerCut = shown.length < body.length;
-  final omission = draft is String ? _Omission.none : _previewOmission(size, shown);
+  final cut = cutUtf8(body, textFileReadMaxBytes);
+  final readerCut = cut.length < body.length;
+  final omission = draft is String ? _Omission.none : _previewOmission(size, cut);
   final total = draft is String ? _utf8Length(draft) : size;
+  final shown = filter == null ? cut : filter(cut);
   final fence = codeFenceFor(shown);
   return [
-    '[text file: ${_displayName(name, escape: escapeName)}]',
+    '[text file: ${_displayName(filter == null ? name : filter(name), escape: escapeName)}]',
     if (draft is String) 'Unsaved changes, not yet saved to the file:',
     fence,
     shown,

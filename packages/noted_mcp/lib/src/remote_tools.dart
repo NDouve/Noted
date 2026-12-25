@@ -97,7 +97,7 @@ final class RemoteTools {
       'read_page',
       'Reads a page as markdown: its title, then each box top to bottom and left to right, each with its type and box id. '
           'Drawings, images and files are [drawing], [image: alt text], [file: name]. A flow box is an outline of its items, '
-          'then its data as JSON. What an AI wrote in an AI box is marked <ai-written>.',
+          'then its data as JSON. Code, text file and plan boxes are fenced text. What an AI wrote in an AI box is marked <ai-written>.',
       NotedMcpServer.pageArguments,
       const ['page_id'],
     ),

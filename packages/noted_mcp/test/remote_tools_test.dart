@@ -546,6 +546,40 @@ void main() {
       expect((await w.call('search', {'query': 'label'})).$2, hasLength(1));
     });
 
+    test('a plan, a code block and a text file keep only the text of a link to it, in reads and in the search', () async {
+      const text = 'Okapi [there](noted:page/$_hiddenPage) [box](noted:box/$_hiddenBox) NOTED:page/$_hiddenPage [mine](noted:page/$_page)';
+      const ids = ['p1', 'c1', 't1'];
+      final (w, _, _) = world(
+        [
+          page(
+            _page,
+            'Trip page',
+            nodes: [
+              box('p1', 'noted.plan', {'v': 1}, _at, snapshot: text),
+              box('c1', 'noted.code', {'language': 'plain', 'text': text}, _row(1)),
+              box('t1', 'noted.textfile', {
+                'file': {'name': 'a.txt', 'size': text.length, 'hash': 'h', 'data': ''},
+                'preview': text,
+              }, _row(2)),
+            ],
+          ),
+        ],
+        [_note(_hiddenPage, 'Vault page', _hiddenBox, _hiddenWord)],
+      );
+      for (final id in ids) {
+        expect((await w.call('read_box', {'box_id': id})).$2, endsWith('\nOkapi there box  [mine](noted:page/$_page)\n```'), reason: id);
+      }
+      expect((await w.call('read_page', {'page_id': _page})).$2, allOf(contains('Okapi there'), isNot(contains(_hiddenPage)), isNot(contains(_hiddenBox))));
+      for (final id in [_hiddenPage, _hiddenBox]) {
+        expect((await w.call('search', {'query': id})).$2, isEmpty);
+      }
+      final (_, hits) = await w.call('search', {'query': 'okapi'});
+      expect(((hits! as List).single as Map)['matches'], hasLength(ids.length));
+      expect(jsonEncode(hits), isNot(contains(_hiddenPage)));
+      // With the binder's key the links are there.
+      expect((await w.call('read_box', {'box_id': 'c1'}, key: _phrase)).$2, contains(text));
+    });
+
     test('a bare address with its scheme in any case is gone from a flow box\'s exit line and proposals too', () async {
       const hidden = 'NOTED:page/$_hiddenPage', mine = 'Noted:page/$_page', exit = 'Done $hidden or $mine';
       final p = TrackerProposal.filed(

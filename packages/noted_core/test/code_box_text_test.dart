@@ -224,6 +224,22 @@ void main() {
     });
   });
 
+  group('new behaviour: the link filter', () {
+    String cutX(String s) => s.replaceAll(RegExp('X+'), '');
+
+    test('the fence is computed after it, and the sizes are those of the saved text', () {
+      expect(codeBlockAiText({'language': 'dart', 'text': 'aX```Xb'}, filter: (s) => s.replaceAll('X```X', '')), '```dart\nab\n```');
+      expect(codeBlockAiText({'language': 'plain', 'text': 'X' * 300000}, filter: cutX), '```\n\n```\n… (293 KB in all)');
+      // A preview the filter shortens is still the whole file: no cut is claimed.
+      final whole = 'a${'X' * 100}b';
+      expect(textFileAiText(tf(file: ref(size: whole.length), preview: whole), filter: cutX), '[text file: a.txt]\n```\nab\n```');
+    });
+
+    test('a file name goes through it', () {
+      expect(textFileAiText(tf(file: ref(name: 'aXX.txt')), filter: cutX), startsWith('[text file: a.txt]\n'));
+    });
+  });
+
   group('regression pin: a preview in the 16 KiB window (16381 to 16384 bytes) claims no cut', () {
     // Whether the codec cut such a preview or the file just ends there can't be
     // known: a neutral size note, no marker.
