@@ -13,7 +13,13 @@ import 'model_renderer.dart';
 abstract interface class ModelWorker {
   /// The first job. Refuses a file with an `ImportException`.
   Future<ModelDescription> read(Uint8List bytes, ModelFormat format, ModelLimits limits);
-  Future<ModelFrame> draw(ModelDrawRequest request);
+
+  /// One is asked for at a time. Gives null after [dropView].
+  Future<ModelFrame?> draw(ModelDrawRequest request);
+
+  /// Leaves off the view that was asked for, unless it is one that moves: a
+  /// newer one waits.
+  void dropView();
   Future<ModelHit?> pick(ModelPickRequest request);
   Future<ModelPicture> picture(ModelPictureRequest request);
 
@@ -54,6 +60,7 @@ final class QueuedModelRenderer implements ModelRenderer {
     if (_isDrawing) {
       _waiting?.frame.complete();
       _waiting = (request: request, frame: frame);
+      _worker.dropView();
     } else {
       unawaited(_draw(request, frame));
     }

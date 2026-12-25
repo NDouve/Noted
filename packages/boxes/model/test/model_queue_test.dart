@@ -15,6 +15,7 @@ import 'package:noted_core/foreign_files.dart' show ImportException;
 final class _Worker implements ModelWorker {
   final List<(Object, Completer<Object?>)> jobs = [];
   int stops = 0;
+  int drops = 0;
   final Completer<void> stopped = Completer();
 
   Future<T> _add<T>(Object job) {
@@ -26,7 +27,9 @@ final class _Worker implements ModelWorker {
   @override
   Future<ModelDescription> read(Uint8List bytes, ModelFormat format, ModelLimits limits) => _add(format);
   @override
-  Future<ModelFrame> draw(ModelDrawRequest request) => _add(request);
+  Future<ModelFrame?> draw(ModelDrawRequest request) => _add(request);
+  @override
+  void dropView() => drops++;
   @override
   Future<ModelHit?> pick(ModelPickRequest request) => _add(request);
   @override
@@ -100,6 +103,20 @@ void main() {
     final again = _view();
     unawaited(renderer.draw(again));
     expect(worker.asked.last, same(again));
+  });
+
+  test('the worker is told that a newer view waits, and may leave one off', () async {
+    final first = renderer.draw(_view());
+    expect(worker.drops, 0);
+    final second = renderer.draw(_view());
+    expect(worker.drops, 1);
+    worker.jobs[0].$2.complete(null);
+    expect(await first, isNull);
+    expect(worker.jobs, hasLength(2));
+    final frame = _frame();
+    worker.jobs[1].$2.complete(frame);
+    expect(await second, same(frame));
+    expect(worker.drops, 1);
   });
 
   test('picks and pictures all go to the worker, whatever is being drawn', () async {

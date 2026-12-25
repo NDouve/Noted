@@ -59,8 +59,10 @@ final class IsolateModelWorker implements ModelWorker {
   }
 
   @override
-  Future<ModelFrame> draw(ModelDrawRequest request) async {
-    final (width, height, rgba, isComplete) = await _ask<_Drawn>(request);
+  Future<ModelFrame?> draw(ModelDrawRequest request) async {
+    final drawn = await _ask<_Drawn?>(request);
+    if (drawn == null) return null;
+    final (width, height, rgba, isComplete) = drawn;
     return ModelFrame(
       width: width,
       height: height,
@@ -70,6 +72,9 @@ final class IsolateModelWorker implements ModelWorker {
       isComplete: isComplete,
     );
   }
+
+  @override
+  void dropView() => _jobs?.send(const _DropView());
 
   @override
   Future<ModelHit?> pick(ModelPickRequest request) => _ask(request);
@@ -133,6 +138,10 @@ final class IsolateModelWorker implements ModelWorker {
 typedef _Start = (SendPort answers, TransferableTypedData bytes, ModelFormat format, ModelLimits limits);
 typedef _Drawn = (int width, int height, TransferableTypedData rgba, bool isComplete);
 
+final class _DropView {
+  const _DropView();
+}
+
 final class _Ready {
   const _Ready(this.jobs, this.description);
 
@@ -163,26 +172,59 @@ void _work(_Start start) {
     return;
   }
   final jobs = RawReceivePort();
-  jobs.handler = (Object? job) {
-    switch (job) {
-      case ModelDrawRequest():
-        answers.send(
-          _Done(
-            work.draw<_Drawn>(
-              job,
-              (width, height, rgba, isComplete) => (width, height, TransferableTypedData.fromList([rgba]), isComplete),
-            ),
-          ),
-        );
-        // The first view shows before the time for this is taken.
-        work.prepare();
-      case ModelPickRequest():
-        answers.send(_Done(work.pick(job)));
-      case ModelPictureRequest():
-        answers.send(_Done(work.picture(job)));
-    }
-  };
+  jobs.handler = _Jobs(answers, work).add;
   answers.send(_Ready(jobs.sendPort, work.description));
+}
+
+/// Does the isolate's jobs in the order they come, one at a time. While a view
+/// at rest is drawn, others can come.
+final class _Jobs {
+  _Jobs(this._answers, this._work);
+
+  final SendPort _answers;
+  final ModelWork _work;
+  final Queue<Object> _next = Queue();
+  bool _isAtWork = false;
+
+  /// Whether a view was asked for that has no answer yet, and was dropped.
+  bool _hasView = false;
+  bool _isDropped = false;
+
+  void add(Object? job) {
+    if (job is _DropView) {
+      // It can come after the view's answer went out.
+      _isDropped = _hasView;
+      return;
+    }
+    if (job is ModelDrawRequest) _hasView = true;
+    _next.add(job!);
+    if (!_isAtWork) unawaited(_run());
+  }
+
+  /// An error here isn't caught by anyone, and ends the isolate.
+  Future<void> _run() async {
+    _isAtWork = true;
+    while (_next.isNotEmpty) {
+      final result = switch (_next.removeFirst()) {
+        final ModelDrawRequest view => await _draw(view),
+        final ModelPickRequest pick => _work.pick(pick),
+        final Object picture => _work.picture(picture as ModelPictureRequest),
+      };
+      _answers.send(_Done(result));
+    }
+    _isAtWork = false;
+  }
+
+  Future<_Drawn?> _draw(ModelDrawRequest view) async {
+    final drawn = await _work.draw<_Drawn>(
+      view,
+      (width, height, rgba, isComplete) => (width, height, TransferableTypedData.fromList([rgba]), isComplete),
+      turn: () => Future.delayed(Duration.zero),
+      isDropped: () => _isDropped,
+    );
+    _hasView = _isDropped = false;
+    return drawn;
+  }
 }
 
 /// On its own, so that the file's bytes aren't held any longer.

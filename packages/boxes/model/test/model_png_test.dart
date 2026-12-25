@@ -71,6 +71,15 @@ void main() {
     }
   });
 
+  test('a view without a size gives one pixel', () {
+    for (final (width, height) in [
+      (0.0, 0.0), (0.0, 5.0), (5.0, 0.0), (-3.0, 4.0), (double.nan, 4.0), (4.0, double.infinity), //
+    ]) {
+      final picture = makeModelPicture(width, height, (across, down) => Uint8List(across * down));
+      expect((picture.width, picture.height), (1, 1), reason: '$width x $height');
+    }
+  });
+
   test('a cap that nothing fits ends with one pixel', () {
     final picture = makeModelPicture(9, 1, (width, height) => Uint8List(width * height), mostBytes: 10);
     expect((picture.width, picture.height), (1, 1));

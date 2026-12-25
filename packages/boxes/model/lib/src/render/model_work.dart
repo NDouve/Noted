@@ -27,10 +27,17 @@ final class ModelWork {
     return ModelWork._(ModelShape(mesh, edges), snapCornersOf(mesh, edges));
   }
 
-  /// Reads a file. Throws only an [ImportException], whatever goes wrong.
-  factory ModelWork.read(Uint8List bytes, ModelFormat format, ModelLimits limits) {
+  /// Reads a file, and makes the lighter mesh, so that the first view that moves
+  /// needn't wait for it. Throws only an [ImportException], whatever goes wrong.
+  /// [reader] is for tests.
+  factory ModelWork.read(
+    Uint8List bytes,
+    ModelFormat format,
+    ModelLimits limits, {
+    ModelMesh Function(Uint8List bytes, ModelFormat format, ModelLimits limits) reader = readModel,
+  }) {
     try {
-      return ModelWork(readModel(bytes, format, limits));
+      return ModelWork(reader(bytes, format, limits)).._lighter;
     } on ImportException {
       rethrow;
     } on OutOfMemoryError {
@@ -45,7 +52,13 @@ final class ModelWork {
   final ModelShape _shape;
   final SnapCorners _corners;
   final ModelRaster _raster = ModelRaster();
-  ModelShape? _lighter;
+  late final ModelShape _lighter = () {
+    isPrepared = true;
+    return lighterShape(_shape);
+  }();
+
+  /// Whether the lighter mesh is made, for tests.
+  bool isPrepared = false;
   Uint32List _pixels = Uint32List(0);
 
   ModelMesh get _mesh => _shape.mesh;
@@ -69,16 +82,17 @@ final class ModelWork {
     heldBytes: _mostHeld,
   );
 
-  /// The model, 12 bytes for a vertex's place on the screen, the lighter mesh
-  /// with up to three vertices for a triangle, and for each pixel its depth,
-  /// shade and color.
+  /// The model, the lighter one, 12 bytes for the place on the screen of each
+  /// vertex of either, and for each pixel its depth, shade and color.
   int get _mostHeld {
     final isLight = _mesh.triangleCount <= mostMovingTriangles && _shape.edges.length <= mostMovingEdges;
+    final lighterVertices = isLight ? 0 : mostMovingVertices;
     return _shape.bytes +
         _corners.vertices.lengthInBytes +
         _corners.parts.lengthInBytes +
-        12 * _mesh.vertexCount +
-        (isLight ? 0 : mostMovingTriangles * (3 * 24 + 12) + 12 * mostMovingEdges) +
+        12 * math.max<int>(_mesh.vertexCount, lighterVertices) +
+        24 * lighterVertices +
+        (isLight ? 0 : 12 * mostMovingTriangles + 12 * mostMovingEdges) +
         9 * mostPixels;
   }
 
@@ -89,23 +103,34 @@ final class ModelWork {
       _corners.parts.lengthInBytes +
       _raster.bytes +
       _pixels.lengthInBytes +
-      (_lighter == null || identical(_lighter!.mesh, _mesh) ? 0 : _lighter!.bytes);
+      (identical(_lighter.mesh, _mesh) ? 0 : _lighter.bytes);
 
-  /// Makes the lighter mesh, so that the first view that moves needn't wait.
-  void prepare() => _lighter ??= lighterShape(_shape);
-
-  /// [send] gets the frame's bytes, which the next drawing overwrites.
-  T draw<T>(ModelDrawRequest request, T Function(int width, int height, Uint8List rgba, bool isComplete) send) {
-    if (request.moving) prepare();
+  /// Draws a view; [send] gets the frame's bytes, which the next drawing
+  /// overwrites. One at rest is drawn in steps with a [turn] for others after
+  /// each, and left off, with null, when [isDropped] says so. One that moves is
+  /// drawn at once, as all are without a [turn].
+  Future<T?> draw<T>(
+    ModelDrawRequest request,
+    T Function(int width, int height, Uint8List rgba, bool isComplete) send, {
+    Future<void> Function()? turn,
+    bool Function()? isDropped,
+  }) async {
+    bool isLeftOff() => !request.moving && (isDropped?.call() ?? false);
+    if (isLeftOff()) return null;
     final (width, height) = framePixels(request.camera, request.pixelRatio, moving: request.moving);
-    _raster.draw(
-      request.moving ? _lighter! : _shape,
+    _raster.start(
+      request.moving ? _lighter : _shape,
       request.camera,
       width,
       height,
       hidden: request.hidden,
       mostWork: request.moving ? _mostMovingWork : ModelRaster.mostWork,
     );
+    while (!_raster.step()) {
+      if (request.moving || turn == null) continue;
+      await turn();
+      if (isLeftOff()) return null;
+    }
     if (_pixels.length < width * height) _pixels = Uint32List(width * height);
     _raster.writeRgba(_pixels);
     return send(width, height, Uint8List.sublistView(_pixels, 0, width * height), _raster.isComplete);

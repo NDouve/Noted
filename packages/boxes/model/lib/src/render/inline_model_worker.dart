@@ -20,6 +20,7 @@ final class InlineModelWorker implements ModelWorker {
   final bool pauses;
   ModelWork? _work;
   bool _isStopped = false;
+  bool _isDropped = false;
   Future<void> _last = Future.value();
 
   @override
@@ -30,19 +31,26 @@ final class InlineModelWorker implements ModelWorker {
   );
 
   @override
-  Future<ModelFrame> draw(ModelDrawRequest request) => _do(
-    Duration.zero,
-    () => _loaded.draw(
-      request,
-      (width, height, rgba, isComplete) => ModelFrame(
-        width: width,
-        height: height,
-        rgba: Uint8List.fromList(rgba),
-        camera: request.camera,
-        moving: request.moving,
-        isComplete: isComplete,
-      ),
+  Future<ModelFrame?> draw(ModelDrawRequest request) {
+    _isDropped = false;
+    return _do(Duration.zero, () => _draw(request));
+  }
+
+  @override
+  void dropView() => _isDropped = true;
+
+  Future<ModelFrame?> _draw(ModelDrawRequest request) => _loaded.draw(
+    request,
+    (width, height, rgba, isComplete) => ModelFrame(
+      width: width,
+      height: height,
+      rgba: Uint8List.fromList(rgba),
+      camera: request.camera,
+      moving: request.moving,
+      isComplete: isComplete,
     ),
+    turn: pauses ? () => Future.delayed(Duration.zero) : null,
+    isDropped: () => _isDropped || _isStopped,
   );
 
   @override
@@ -60,7 +68,7 @@ final class InlineModelWorker implements ModelWorker {
 
   ModelWork get _loaded => _work ?? (throw const ModelStopped(hasFailed: true));
 
-  Future<T> _do<T>(Duration pause, T Function() job) {
+  Future<T> _do<T>(Duration pause, FutureOr<T> Function() job) {
     final done = _last.then((_) async {
       if (pauses) await Future<void>.delayed(pause);
       if (_isStopped) throw const ModelStopped();

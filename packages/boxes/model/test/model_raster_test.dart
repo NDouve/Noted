@@ -335,6 +335,87 @@ void main() {
     expect(raster.pixelsTested, raster.covered);
   });
 
+  test('in steps it is the same drawing, and no step does much', () {
+    final mesh = meshOf([
+      ellipsoid(300, 200, 9, 9, 9),
+      for (final (_, solid) in rack) [for (final value in solid) value / 50 - 5],
+    ]);
+    // Behind each other, so that there is much work in few triangles.
+    final sheets = soupOf([
+      for (var i = 0; i < 200; i++) ...[-9.0, i / 100, -9.0, 9.0, i / 100, -9.0, 0.0, i / 100, 9.0],
+    ], size: 50);
+    for (final (mesh, side) in [(mesh, 300), (sheets, 1000)]) {
+      final shape = shapeOf(mesh), camera = _camera(ModelTurn.front, side: side.toDouble());
+      final raster = ModelRaster()..start(shape, camera, side, side, hidden: {'2'});
+      var steps = 1;
+      for (var before = 0; !raster.step(); steps++) {
+        // A step goes past its end by a triangle at most.
+        expect(raster.pixelsTested - before, lessThan(ModelRaster.stepWork + side * side));
+        before = raster.pixelsTested;
+      }
+      expect(steps, greaterThan(2));
+      expect(steps, lessThan(40));
+      expect(raster.shades, drawn(shape, camera, hidden: {'2'}).shades);
+      expect(raster.isComplete, isTrue);
+      // One left off in the middle leaves nothing behind.
+      raster
+        ..start(shape, camera, side, side)
+        ..step()
+        ..draw(shape, camera, side, side, hidden: {'2'});
+      expect(raster.shades, drawn(shape, camera, hidden: {'2'}).shades);
+    }
+  });
+
+  test('the work of parts that share a mesh is that of the mesh', () {
+    // Each part has the mesh’s first and last vertex: 500 times all of them.
+    const parts = 500, vertices = 60000;
+    final random = math.Random(3);
+    final mesh = ModelMesh(
+      format: ModelFormat.threeMf,
+      unit: null,
+      positions: Float64List.fromList([for (var i = 0; i < 3 * vertices; i++) 10 * random.nextDouble() - 5]),
+      corners: Uint32List.fromList([
+        for (var i = 0; i < parts; i++) ...[0, 1 + i, vertices - 1],
+      ]),
+      parts: [for (var i = 0; i < parts; i++) ModelPart(key: '$i', name: 'x', firstTriangle: i, triangles: 1)],
+      skipped: 0,
+      notes: const [],
+    );
+    final raster = ModelRaster()..start(shapeOf(mesh), _camera(ModelTurn.corner), 200, 200);
+    var steps = 1;
+    while (!raster.step()) {
+      steps++;
+    }
+    expect(steps, lessThan(4));
+    expect(raster.covered, greaterThan(100));
+  });
+
+  test('lines, and rows without a pixel in them, count as work too', () {
+    final camera = _camera(ModelTurn.front);
+    // Seen from their edge: nothing but lines.
+    final plates = shapeOf(
+      soupOf([
+        for (var i = 0; i < 100; i++) ...[-9, 0, i / 10, 9, 0, i / 10, 0, 5, i / 10],
+      ]),
+    );
+    final raster = ModelRaster()..draw(plates, camera, 200, 200);
+    expect((raster.isComplete, raster.pixelsTested), (true, 0));
+    raster.draw(plates, camera, 200, 200, mostWork: 2000);
+    expect(raster.isComplete, isFalse);
+    expect(raster.covered, inInclusiveRange(180, 4000));
+
+    // A pixel wide and 180 high.
+    final slivers = shapeOf(
+      soupOf([
+        for (var i = 0; i < 100; i++) ...[i / 20 + 0.01, 0, -9, i / 20 + 0.09, 0, -9, i / 20 + 0.05, 0, 9],
+      ]),
+    );
+    raster.draw(slivers, camera, 200, 200, edges: false);
+    expect(raster.isComplete, isTrue);
+    raster.draw(slivers, camera, 200, 200, edges: false, mostWork: 3 * raster.pixelsTested);
+    expect(raster.isComplete, isFalse);
+  });
+
   test('a drawing stops at its cap on work, and says so', () {
     // 400 sheets behind each other.
     final sheets = [
