@@ -242,6 +242,36 @@ void main() {
       expect(c.page.node(_id), isNull);
     });
 
+    for (final before in [true, false]) {
+      testWidgets('a commit while the app is hidden leaves it deleted (removed ${before ? 'before' : 'after'} it was hidden)', (t) async {
+        await open(t);
+        addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+        void hide() {
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+          c.commitOpenEditors(); // as the notebook does
+        }
+
+        if (before) remove();
+        hide();
+        if (!before) remove();
+        _commit('one typed');
+        expect(c.page.node(_id), isNull);
+        expect(saved, isEmpty);
+      });
+    }
+
+    testWidgets('a draft committed because the app is hidden puts it back', (t) async {
+      await open(t);
+      remove();
+      c.addEditorCommit(() => _commit('one typed'));
+      addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      c.commitOpenEditors();
+      deleted('one typed');
+    });
+
     testWidgets('its recorded version this build cannot read is kept', (t) async {
       await open(t, boxes: [_box('one', 'r1', unreadable: true)]);
       remove();

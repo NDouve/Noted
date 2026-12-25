@@ -452,8 +452,9 @@ class CanvasController extends ChangeNotifier {
   }
 
   // The boxes [applyExternal] took off the page, each with the page that had it,
-  // until the frame that stops showing them ends. A module still on screen until
-  // then can commit what was typed. A box deleted here is never among them.
+  // until the frame that stops showing them ends, or the app is hidden. A module
+  // still on screen until then can commit what was typed. A box deleted here is
+  // never among them.
   final Map<String, NotedPage> _removedOutside = {};
 
   void _noteRemoved(NotedPage before, NotedPage after) {
@@ -462,7 +463,8 @@ class CanvasController extends ChangeNotifier {
       for (final n in before.nodes)
         if (n is BoxRecord && after.node(n.id) == null) n.id,
     ];
-    if (gone.isEmpty) return;
+    // Hidden: nobody types, and the open drafts were committed.
+    if (gone.isEmpty || !SchedulerBinding.instance.framesEnabled) return;
     for (final id in gone) {
       _removedOutside[id] = before;
     }
@@ -739,7 +741,12 @@ class CanvasController extends ChangeNotifier {
   /// it before it captures the page for saving and closes the page (a
   /// keyboard page switch, a close, an exit), so a draft typed and not yet
   /// submitted isn't lost with the view.
-  void commitOpenEditors() => _runCommits(List.of(_editorCommits.keys));
+  void commitOpenEditors() {
+    _runCommits(List.of(_editorCommits.keys));
+    // The app was hidden, which commits the drafts first: nothing typed before it
+    // is left, and no frame would end the memory until it is shown again.
+    if (_removedOutside.isNotEmpty && !SchedulerBinding.instance.framesEnabled) _removedOutside.clear();
+  }
 
   // The same for the editors of [boxes] only. One that didn't say which box it
   // is in may be in the one in Focus view.
