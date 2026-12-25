@@ -484,6 +484,44 @@ void main() {
       expect(File('${nb.binders.single.path}$sep$page.canvas').existsSync(), isTrue);
     });
 
+    test('a binder held for another binder file in its folder, one in a pull-only root, and a notebook that is closing', () async {
+      final shelf = Directory('${root.path}${sep}Shelf${sep}Mine')..createSync(recursive: true);
+      final nb = await started();
+      final b = await nb.addBinder(shelf.path);
+      await nb.updateBinder(b.path, title: 'Work');
+      await nb.flush();
+      expect(nb.binderFolderRenameReason(b.path), isNull);
+
+      final file = File('${shelf.path}$sep$binderFileName');
+      final own = file.readAsStringSync();
+      file.writeAsStringSync(Binder.create(id: 'bbbbbbbbbbbbbbbb', title: 'Other', color: 'blue').write());
+      await nb.checkFolders();
+      await expectLater(
+        nb.renameBinderFolderToTitle(b.path),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'That binder is not available.')),
+      );
+      expect(shelf.existsSync(), isTrue);
+      file.writeAsStringSync(own);
+      await nb.checkFolders();
+      expect(nb.binderFolderRenameReason(b.path), isNull);
+      await close(nb);
+      expect(nb.binderFolderRenameReason(b.path)?.text, 'Noted is closing.');
+
+      final pulled = Notebook(
+        PageStore(Directory('${root.path}${sep}pages')),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: binders(),
+        folderCheckInterval: Duration.zero,
+        readOnlyRoots: [shelf.parent.path],
+      );
+      opened.add(pulled);
+      await pulled.load();
+      expect(pulled.binderFolderRenameReason(shelf.path)?.text, pulled.pullOnlyMessageFor(shelf.path));
+      await expectLater(pulled.renameBinderFolderToTitle(shelf.path), throwsA(isA<NotebookException>()));
+      expect(shelf.existsSync(), isTrue);
+    });
+
     test('its id in the list on disk: a stop right after the move can be followed only by it', () async {
       final nb = await started();
       final b = await nb.createBinder();
