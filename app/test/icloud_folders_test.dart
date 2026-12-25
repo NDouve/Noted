@@ -335,6 +335,36 @@ void main() {
       expect(entries(), hasLength(1));
     });
 
+    // Area-data-integrity 2026-12-20, R-2.
+    test('a list that can\'t be confirmed on disk is read again: the entry is there once, the older list kept', () async {
+      addTearDown(() => stampDoubtForTest = false);
+      final f = make();
+      final a = dir('A'), b = dir('B');
+      await f.pick(pickDirectory: () async => a.path);
+      final before = access.readAsStringSync();
+      stampDoubtForTest = true;
+      await f.pick(pickDirectory: () async => b.path);
+      stampDoubtForTest = false;
+      expect({for (final e in entries()) e['path']}, {real(a), real(b)});
+      expect(entries(), hasLength(2));
+      expect(access.parent.listSync().whereType<File>().any((e) => e.path != access.path && e.readAsStringSync() == before), isTrue);
+      final f2 = make();
+      await f2.start();
+      expect(entries(), hasLength(2));
+    });
+
+    test('a new list that can\'t be confirmed is read back: a new list, not an unavailable one', () async {
+      addTearDown(() => stampDoubtForTest = false);
+      access.parent.createSync(recursive: true);
+      access.writeAsStringSync('{ not json');
+      stampDoubtForTest = true;
+      final f = make();
+      await f.start();
+      stampDoubtForTest = false;
+      expect(f.listState, CloudListState.restarted);
+      expect(jsonDecode(access.readAsStringSync()), {'version': 1, 'folders': <Object>[]});
+    });
+
     test('a file of another version counts as unreadable and is kept', () async {
       access.parent.createSync(recursive: true);
       access.writeAsStringSync('{"version":2,"folders":[]}');

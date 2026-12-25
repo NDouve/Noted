@@ -2107,6 +2107,7 @@ class IcloudFolders extends ChangeNotifier {
             }
           } else {
             final res = await replaceIfUnchanged(tmp, file.path, r.bytes);
+            // Unconfirmed too: read again, the change applied to what is there now.
             if (res.outcome != ReplaceOutcome.replaced) {
               await _dropTemp(tmp, Uint8List.fromList(bytes));
               continue;
@@ -2128,8 +2129,9 @@ class IcloudFolders extends ChangeNotifier {
 
   // Reads the list. A missing file is an empty list. An unreadable one is
   // copied to `folder-access-unreadable-<16 hex>.json` (read back equal) and,
-  // with [startNew], a new list is started against its bytes (R5.3).
-  Future<_Read> _readList({bool startNew = true}) async {
+  // with [startNew], a new list is started against its bytes (R5.3). A new list
+  // that can't be confirmed on disk is read back once ([again]).
+  Future<_Read> _readList({bool startNew = true, bool again = false}) async {
     Uint8List bytes;
     try {
       bytes = await file.readAsBytes();
@@ -2163,6 +2165,11 @@ class IcloudFolders extends ChangeNotifier {
     try {
       await t2.writeAsBytes(fresh, flush: true);
       final res = await replaceIfUnchanged(t2, file.path, bytes);
+      if (res.outcome == ReplaceOutcome.publishedUnconfirmed && !again) {
+        final now = await _readList(again: true);
+        if (now.bytes != null && _bytesEqual(now.bytes!, fresh)) _listState = CloudListState.restarted;
+        return now;
+      }
       if (res.outcome != ReplaceOutcome.replaced) {
         await _dropTemp(t2, fresh);
         _listState = CloudListState.unavailable;

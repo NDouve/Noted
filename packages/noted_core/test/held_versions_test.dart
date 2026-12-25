@@ -8,6 +8,7 @@
 // replaced during the cleanup.
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
@@ -154,4 +155,106 @@ void main() {
     });
   });
 
+  group('a published file replaced during the cleanup (area 2026-12-20 R-2)', () {
+    late Directory dir;
+    setUp(() => dir = Directory.systemTemp.createTempSync('noted_held'));
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    // The displaced version holds a change nothing else has; sync puts an
+    // older file at the target while the set-aside is about to go.
+    Future<List<String>> replacedDuringCleanup(String name) async {
+      final target = '${dir.path}/$name';
+      File(target).writeAsStringSync('displaced');
+      final tmp = File('${dir.path}/new.tmp')..writeAsStringSync('published');
+      await replaceIfUnchanged(
+        tmp,
+        target,
+        utf8.encode('displaced'),
+        beforeAsideDelete: (_) async => File(target).writeAsStringSync('older'),
+      );
+      return [for (final f in dir.listSync().whereType<File>()) f.readAsStringSync()];
+    }
+
+    for (final name in ['0123456789abcdef.canvas', binderFileName, 'folder-access.json', 'photo.png']) {
+      test('$name: the displaced version is still on disk', () async {
+        expect(await replacedDuringCleanup(name), contains('displaced'));
+      });
+    }
+
+    test('a binder change: an older binder file put back during the cleanup leaves the displaced one on disk', () async {
+      final store = BinderStore(dir, retryDelay: Duration.zero);
+      final original = Binder.create(id: 'aa11', title: 'Work', color: binderPalette.first);
+      expect(await store.create(original), BinderCreated.created);
+      final file = File('${dir.path}/$binderFileName');
+      final older = file.readAsStringSync();
+      // A change made here that hasn't been uploaded.
+      file.writeAsStringSync(original.withOwner('only here').write());
+      store.beforeFinalCheck = (_) async => file.writeAsStringSync(older);
+      final r = await store.update(BinderDelta(binderId: 'aa11', kind: BinderDeltaKind.cover, apply: (b) => b.withTitle('Renamed')));
+      final onDisk = [for (final f in dir.listSync().whereType<File>()) f.readAsStringSync()];
+      expect(onDisk.any((t) => t.contains('only here')), isTrue, reason: 'answered ${r.runtimeType}; on disk: ${onDisk.length} file(s)');
+    });
+
+    test('a binder change: applied to the file put back, and the kept version is listed after a reopen', () async {
+      final store = BinderStore(dir, retryDelay: Duration.zero);
+      final original = Binder.create(id: 'aa11', title: 'Work', color: binderPalette.first);
+      expect(await store.create(original), BinderCreated.created);
+      final file = File('${dir.path}/$binderFileName');
+      final older = file.readAsStringSync();
+      file.writeAsStringSync(original.withOwner('only here').write());
+      var put = false;
+      store.beforeFinalCheck = (_) async {
+        if (put) return;
+        put = true;
+        file.writeAsStringSync(older);
+      };
+      final d = BinderDelta(binderId: 'aa11', kind: BinderDeltaKind.cover, apply: (b) => b.withTitle('Renamed'));
+      final r = await store.update(d);
+      expect(r, isA<BinderUpdated>());
+      expect(Binder.parse(file.readAsStringSync()).title, 'Renamed');
+      expect(d.temps, isEmpty);
+      expect(r.kept, hasLength(1));
+      final sweep = await BinderStore(dir).sweepLeftovers(restore: true);
+      expect(sweep.copies.map((c) => (c.path, c.binder?.owner)), [(r.kept.single, 'only here')]);
+    });
+
+    test('a binder change that landed but can\'t be confirmed is not applied twice', () async {
+      final store = BinderStore(dir, retryDelay: Duration.zero);
+      expect(await store.create(Binder.create(id: 'aa11', title: 'Work', color: binderPalette.first)), BinderCreated.created);
+      addTearDown(() => stampDoubtForTest = false);
+      store.beforeFinalCheck = (_) async => stampDoubtForTest = true;
+      var applied = 0;
+      final r = await store.update(
+        BinderDelta(
+          binderId: 'aa11',
+          kind: BinderDeltaKind.cover,
+          apply: (b) {
+            applied++;
+            return b.withTitle('${b.title}!');
+          },
+        ),
+      );
+      stampDoubtForTest = false;
+      expect(applied, 1);
+      expect((r as BinderUpdated).wrote, isTrue);
+      expect(r.binder.title, 'Work!');
+      expect(Binder.parse(File('${dir.path}/$binderFileName').readAsStringSync()).title, 'Work!');
+    });
+
+    // POSIX: a writer that opened the file before the move aside follows it.
+    test('a writer with the file open writes before the last read: its bytes are kept', () async {
+      final target = '${dir.path}/0123456789abcdef.canvas';
+      File(target).writeAsStringSync('displaced');
+      final open = File(target).openSync(mode: FileMode.append);
+      final tmp = File('${dir.path}/new.tmp')..writeAsStringSync('published');
+      await replaceIfUnchanged(
+        tmp,
+        target,
+        utf8.encode('displaced'),
+        beforeAsideDelete: (_) async => open.writeStringSync(' and more'),
+      );
+      open.closeSync();
+      expect([for (final f in dir.listSync().whereType<File>()) f.readAsStringSync()], contains('displaced and more'));
+    }, skip: Platform.isWindows ? 'POSIX only' : false);
+  });
 }

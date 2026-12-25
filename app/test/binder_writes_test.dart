@@ -647,6 +647,37 @@ void main() {
       await stop();
     });
 
+    // Area-data-integrity 2026-12-20, R-2.
+    test('a binder file put back while a change is cleaned up: the change is applied to it, and the older one is listed, also after a restart', () async {
+      await start();
+      final older = fileText();
+      // Written on another device: nothing else holds it once sync puts [older] back.
+      binderFile().writeAsStringSync(Binder.parse(older).withOwner('only here').write());
+      await nb.checkBinderFile(binderFile().path);
+      seams.beforeFinalCheck = (path) async {
+        if (!path.contains('.cas-')) return;
+        seams.beforeFinalCheck = null;
+        binderFile().writeAsStringSync(older);
+      };
+      await nb.setBinderBoxType(section.path, 'image', false);
+      await idle();
+      Future<void> check(Notebook n) async {
+        expect(Binder.parse(fileText()).boxTypeChoice('image'), isFalse);
+        final s = n.binders.single;
+        expect(s.available, isTrue);
+        final row = n.binderCopyRows(s).single;
+        expect(Binder.parse(File(row.path).readAsStringSync()).owner, 'only here');
+      }
+
+      await check(nb);
+      final again = makeNotebook();
+      await again.load();
+      await check(again);
+      await again.flush();
+      again.dispose();
+      await stop();
+    });
+
     test('a Drive-style copy of the binder file is listed, not merged', () async {
       await start();
       final before = binderFile().readAsStringSync();
