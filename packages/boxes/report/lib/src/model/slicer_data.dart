@@ -32,7 +32,13 @@ final class SlicerData extends ReportData {
       final name = textAt(stored, 'name') ?? badData('A field needs its name.');
       final type = enumNamed(FieldType.values, textAt(stored, 'type') ?? badData('A field needs its type.'));
       if (type == null) isNewer = true;
-      field = DataField(id: 'field', name: name, nth: countAt(stored, 'nth') ?? 0, type: type ?? FieldType.text);
+      field = DataField(
+        id: 'field',
+        name: name,
+        nth: countAt(stored, 'nth') ?? 0,
+        of: countAt(stored, 'of', least: 1) ?? 1,
+        type: type ?? FieldType.text,
+      );
     }
     final pick = _readPick(mapAt(json, 'pick') ?? const {});
     return SlicerData._(json, read.source, field, pick ?? const PickAll(), isNewer || pick == null);

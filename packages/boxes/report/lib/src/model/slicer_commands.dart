@@ -28,6 +28,7 @@ abstract final class SlicerCommands {
     'field': changedJson(data.json['field'] as Map<String, Object?>? ?? const {}, {
       'name': column.name,
       'nth': column.nth > 0 ? column.nth : null,
+      'of': column.of > 1 ? column.of : null,
       'type': type.name,
     }),
     'pick': null,

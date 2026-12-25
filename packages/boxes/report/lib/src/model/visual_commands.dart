@@ -26,19 +26,23 @@ abstract final class VisualCommands {
   /// chart stays when all the fields it shows are found again; otherwise it is a
   /// new default chart. A field also keeps a type that still takes the values:
   /// text, or numbers of which only integers are left.
+  ///
+  /// The source the Visual has already, picked again, never changes the chart. A
+  /// field it names whose column is gone stays, so that the box says which one.
   static VisualData pickSource(VisualData data, ReportSource source, List<TableColumn> columns, List<FieldType> types) {
     if (data.isNewer) return data;
-    final before = {for (final (i, field) in data.fields.indexed) TableColumn(field.name, field.nth): i};
+    final before = {for (final (i, field) in data.fields.indexed) (field.name, field.nth, field.of): i};
     final oldFields = data.json['fields'] as List<Object?>? ?? const [];
     final fields = <Map<String, Object?>>[];
     for (final (i, column) in columns.indexed) {
-      final at = before[column];
+      final at = before.remove((column.name, column.nth, column.of));
       if (at == null) {
         fields.add(
           Map.unmodifiable({
             'id': newId(),
             'name': column.name,
             if (column.nth > 0) 'nth': column.nth,
+            if (column.of > 1) 'of': column.of,
             'type': types[i].name,
           }),
         );
@@ -48,7 +52,16 @@ abstract final class VisualCommands {
         fields.add(changedJson(oldFields[at]! as Map<String, Object?>, {'type': (keeps ? old : types[i]).name}));
       }
     }
+    final keepsAll = data.chart.kind != null && _isReadAgain(data.source, source);
+    if (keepsAll) {
+      final named = _namedFields(data.chart);
+      fields.addAll([
+        for (final at in before.values)
+          if (named.contains(data.fields[at].id)) oldFields[at]! as Map<String, Object?>,
+      ]);
+    }
     final next = _with(data, {'source': source.json, 'fields': List<Object?>.unmodifiable(fields)});
+    if (keepsAll) return next;
     final ids = {for (final field in next.fields) field.id};
     final shown = usedFields(data.chart);
     final keepsChart = shown.isNotEmpty && ids.containsAll(shown);
@@ -212,6 +225,28 @@ abstract final class VisualCommands {
 
   static Map<String, Object?> _measure(String? field, Aggregation aggregation) =>
       Map.unmodifiable({'id': newId(), 'field': ?field, 'aggregation': aggregation.name});
+
+  /// Whether [after] is [before] read in the same way. A delimiter that isn't
+  /// stored was found by the reader.
+  static bool _isReadAgain(ReportSource? before, ReportSource after) =>
+      sameSource(before, after) &&
+      switch ((before, after)) {
+        (final FileRef a, final FileRef b) =>
+          a.isCsv == b.isCsv &&
+              (!a.isCsv ||
+                  a.header == b.header && (a.delimiter == null || b.delimiter == null || a.delimiter == b.delimiter)),
+        _ => true,
+      };
+
+  static Set<String?> _namedFields(VisualChart chart) => {
+    chart.dimension,
+    chart.series,
+    chart.x,
+    chart.y,
+    ...chart.columns,
+    chart.sort?.by,
+    for (final measure in chart.measures) measure.field,
+  };
 
   /// What of the chart named a field that isn't in [ids] goes.
   static Map<String, Object?> _missingTakenOut(VisualData data, Set<String> ids) {

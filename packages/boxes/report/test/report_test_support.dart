@@ -67,8 +67,8 @@ final class MadeTable implements SourceTable {
   }
 }
 
-DataField field(String id, FieldType type, {String? name, int nth = 0}) =>
-    DataField(id: id, name: name ?? id, type: type, nth: nth);
+DataField field(String id, FieldType type, {String? name, int nth = 0, int of = 1}) =>
+    DataField(id: id, name: name ?? id, type: type, nth: nth, of: of);
 
 const FieldType text = FieldType.text, number = FieldType.number, integer = FieldType.integer;
 const FieldType boolean = FieldType.boolean, date = FieldType.date, datetime = FieldType.datetime;
