@@ -24,6 +24,9 @@ import 'shortcuts_dialog.dart';
 /// The height of the menu bar row (`menu-bar-height`, its bottom rule included).
 const double menuBarHeight = DesignMetrics.menuBarHeight;
 
+// The room above and below the bar's buttons.
+const double _barInset = 4;
+
 /// Below this window width only the brand mark shows, without "Noted".
 const double wordmarkMinWidth = 600;
 
@@ -1074,7 +1077,7 @@ class AppMenuBarState extends State<AppMenuBar> {
     final m = NotedMetrics.of(context);
     final type = NotedTypography.of(context);
     return ButtonStyle(
-      minimumSize: WidgetStatePropertyAll(Size(0, bar ? menuBarHeight - 8 : m.rowSize)),
+      minimumSize: WidgetStatePropertyAll(Size(0, bar ? menuBarHeight - 2 * _barInset : m.rowSize)),
       maximumSize: const WidgetStatePropertyAll(Size.infinite),
       padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: bar ? m.space2 : 10)),
       shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: m.borderMd)),
@@ -1294,8 +1297,9 @@ class AppMenuBarState extends State<AppMenuBar> {
     final menus = [_file(), _edit(), _view(), _help()];
     // The toggle is gone (a narrow window): nothing is left to hold.
     if (!wide && _toggleHeld) SchedulerBinding.instance.addPostFrameCallback((_) => _releaseToggle());
-    return SizedBox(
-      height: menuBarHeight,
+    // At least its height: larger text makes the bar taller, never cuts a word.
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: menuBarHeight),
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: theme.colorScheme.surface,
@@ -1314,18 +1318,21 @@ class AppMenuBarState extends State<AppMenuBar> {
             descendantsAreFocusable: true,
             child: ExcludeFocus(
               excluding: _excluding && !_toggleHeld,
-              child: Row(
-                children: [
-                  if (widget.showBrand) ...[
-                    SizedBox(width: m.space3),
-                    BrandMark(showWordmark: wide),
-                    SizedBox(width: m.space3),
-                  ] else
-                    SizedBox(width: m.space4),
-                  for (var i = 0; i < 4; i++) _topMenu(context, i, menus[i]),
-                  const Spacer(),
-                  if (wide) _detailsToggle(context),
-                ],
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: _barInset),
+                child: Row(
+                  children: [
+                    if (widget.showBrand) ...[
+                      SizedBox(width: m.space3),
+                      BrandMark(showWordmark: wide),
+                      SizedBox(width: m.space3),
+                    ] else
+                      SizedBox(width: m.space4),
+                    for (var i = 0; i < 4; i++) _topMenu(context, i, menus[i]),
+                    const Spacer(),
+                    if (wide) _detailsToggle(context),
+                  ],
+                ),
               ),
             ),
           ),
