@@ -87,15 +87,28 @@ void main() {
       });
     });
 
+    test('one that is given up keeps later transactions from asking its folder until it returns', () async {
+      final answer = Completer<bool>();
+      final a = looks.soon('/late', s, () => answer.future);
+      timers.single.$2();
+      expect(await a, isNull);
+      final next = FolderLooks(s * 2, () => now, (d, f) => Timer(Duration.zero, () {})..cancel());
+      expect((next.mayAsk('/late'), next.mayAsk('/other')), (false, true));
+      answer.completeError(const FileSystemException('gone'));
+      await pumpEventQueue();
+      expect(next.mayAsk('/late'), isTrue);
+      expect(await next.soon('/late', s, () async => true), isTrue);
+    });
+
     test('one that is not answered in time closes its folder only', () async {
-      final a = looks.soon('/a', s, () => Completer<bool>().future);
+      final a = looks.soon('/silent', s, () => Completer<bool>().future);
       now = s;
       timers.single.$2();
       expect(await a, isNull);
       var asked = false;
-      expect(await looks.soon('/a', s, () async => asked = true), isNull);
-      expect(looks.now('/a', () => asked = true), isNull);
-      expect((asked, looks.mayAsk('/a')), (false, false));
+      expect(await looks.soon('/silent', s, () async => asked = true), isNull);
+      expect(looks.now('/silent', () => asked = true), isNull);
+      expect((asked, looks.mayAsk('/silent')), (false, false));
       expect(await looks.soon('/b', s, () async => true), isTrue);
       expect(looks.now('/b', () => true), isTrue);
     });
@@ -112,7 +125,7 @@ void main() {
         now += s ~/ 2;
         return true;
       });
-      final b = looks.soon('/b', s, () => Completer<bool>().future);
+      final b = looks.soon('/hangs', s, () => Completer<bool>().future);
       expect([for (final (d, _) in timers) d], [s * 2, s ~/ 2], reason: 'what is left of it');
       now += s ~/ 2;
       timers.last.$2();
@@ -122,12 +135,12 @@ void main() {
     });
 
     test('ending them ends the one that runs; one that throws is no answer', () async {
-      expect(await looks.soon<bool>('/a', s, () => throw const FileSystemException('gone')), isNull);
-      expect(looks.mayAsk('/a'), isTrue);
-      final a = looks.soon('/a', s, () => Completer<bool>().future);
+      expect(await looks.soon<bool>('/ended', s, () => throw const FileSystemException('gone')), isNull);
+      expect(looks.mayAsk('/ended'), isTrue);
+      final a = looks.soon('/ended', s, () => Completer<bool>().future);
       looks.end();
       expect(await a, isNull);
-      expect(looks.mayAsk('/a'), isFalse);
+      expect(looks.mayAsk('/ended'), isFalse);
     });
   });
 

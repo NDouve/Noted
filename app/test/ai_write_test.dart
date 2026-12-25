@@ -4763,7 +4763,7 @@ void main() {
     });
 
     test('22b. Retry pressed while a replay of the page runs still starts the backoff, which ends in the unlandable preview', () async {
-      final t = await kept(backoff: const Duration(milliseconds: 20));
+      final t = await kept(backoff: const Duration(seconds: 2) * realIoScale); // longer than the set-up, whose failed writes start it too
       t.store.failWrites = const FileSystemException('denied');
       await folderBack(t.nb, t.file, t.bytes);
       await t.nb.createPage();
@@ -4772,7 +4772,7 @@ void main() {
       await replayAll(t.nb, retires: false);
       t.nb.cancelBackoffForTest();
       expect(t.nb.backoffScheduledForTest, isFalse);
-      // A replay of the page is running (here held open) when Retry is pressed; it fails and schedules nothing.
+      // A replay of the page is running (here held open) when Retry is pressed.
       final gate = Completer<void>();
       addTearDown(() {
         if (!gate.isCompleted) gate.complete();

@@ -532,8 +532,13 @@ class FolderLooks {
   final Set<String> _silent = {};
   final Completer<void> _ended = Completer<void>();
 
+  // The looks that were given up and have not returned, by folder, of every
+  // transaction: a folder that never answers has one waiting for it, not one
+  // more at each try.
+  static final Map<String, int> _late = {};
+
   /// Whether [folder] may be asked.
-  bool mayAsk(String folder) => !_ended.isCompleted && _spent < _budget && !_silent.contains(folder);
+  bool mayAsk(String folder) => !_ended.isCompleted && _spent < _budget && !_silent.contains(folder) && !_late.containsKey(folder);
 
   /// Ends the look that is running, and every later one.
   void end() {
@@ -542,6 +547,8 @@ class FolderLooks {
 
   /// What [look] finds in [folder], or null when it may not be asked, [look]
   /// throws, or it doesn't answer within [limit] and what is left of the budget.
+  /// One given up keeps [folder] from being asked, by any transaction, until it
+  /// returns.
   Future<T?> soon<T extends Object>(String folder, Duration limit, Future<T> Function() look) async {
     if (!mayAsk(folder)) return null;
     final start = _uptime();
@@ -556,11 +563,25 @@ class FolderLooks {
       finish(null);
     });
     unawaited(_ended.future.then((_) => finish(null)));
-    unawaited(Future.sync(look).then<void>(finish, onError: (Object _) => finish(null)));
+    var returned = false, late = false;
+    void back(T? v) {
+      returned = true;
+      if (late) {
+        final n = _late[folder]! - 1;
+        n > 0 ? _late[folder] = n : _late.remove(folder);
+      }
+      finish(v);
+    }
+
+    unawaited(Future.sync(look).then<void>(back, onError: (Object _) => back(null)));
     try {
       return await done.future;
     } finally {
       timer.cancel();
+      if (!returned) {
+        late = true;
+        _late[folder] = (_late[folder] ?? 0) + 1;
+      }
       _spent += _uptime() - start;
     }
   }
