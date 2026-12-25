@@ -162,6 +162,8 @@ void main() {
       await done('microsoft-cancel');
       microsoft.approve();
       await clock.poll(signIn());
+      // Nothing waits for a sign-in that was cancelled.
+      await Future<void>.delayed(const Duration(milliseconds: 100));
       expect((signIn().pending, signIn().isSignedIn), (null, false));
       expect(bench.store.state.oneDrive, isNull);
     });
