@@ -370,22 +370,26 @@ void main() {
     }
   });
 
-  // A pen or a finger may never get to the last pixel, next to the bezel.
-  for (final (kind, band) in [
-    (PointerDeviceKind.mouse, 1.0),
-    (PointerDeviceKind.stylus, autoPanTouchBand),
-    (PointerDeviceKind.invertedStylus, autoPanTouchBand),
-    (PointerDeviceKind.touch, autoPanTouchBand),
+  // A pen or a finger may never get to the last pixel next to the bezel, but it
+  // does where the toolbar or a panel lies beyond the canvas.
+  for (final (kind, outer, sidebar) in [
+    (PointerDeviceKind.mouse, 1.0, 0.0),
+    (PointerDeviceKind.stylus, autoPanTouchBand, 0.0),
+    (PointerDeviceKind.invertedStylus, autoPanTouchBand, 0.0),
+    (PointerDeviceKind.touch, autoPanTouchBand, 0.0),
+    (PointerDeviceKind.stylus, autoPanTouchBand, 260.0),
+    (PointerDeviceKind.touch, autoPanTouchBand, 260.0),
   ]) {
-    testWidgets('with nothing further a ${kind.name} pans in the outer $band px only', (t) async {
-      await pump(t);
+    testWidgets('with nothing further a ${kind.name} pans in the outer $outer px at the window, '
+        'with $sidebar px beside the canvas', (t) async {
+      await pump(t, sidebar: sidebar);
       selection.select(tool);
       await t.pump();
-      for (final (side, edge, inward) in [
-        ('top', const Offset(600, 0), const Offset(0, 1)),
-        ('left', const Offset(0, 300), const Offset(1, 0)),
-        ('right', const Offset(1200, 300), const Offset(-1, 0)),
-        ('bottom', Offset(600, 800 - bar.dy), const Offset(0, -1)),
+      for (final (side, edge, inward, band) in [
+        ('top', const Offset(600, 0), const Offset(0, 1), 1.0),
+        ('left', Offset(sidebar, 300), const Offset(1, 0), sidebar > 0 ? 1.0 : outer),
+        ('right', const Offset(1200, 300), const Offset(-1, 0), outer),
+        ('bottom', Offset(600, 800 - bar.dy), const Offset(0, -1), outer),
       ]) {
         final g = await t.startGesture(const Offset(600, 400), kind: kind);
         Future<bool> pans(double depth) async {

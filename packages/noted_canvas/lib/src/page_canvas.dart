@@ -46,7 +46,8 @@ import 'toolbar_placeholders.dart';
 const double autoPanEdge = 40;
 
 /// The outer part of [autoPanEdge] in which a pen or a finger pans also toward
-/// a side where the page has nothing further.
+/// a side where the page has nothing further, if the canvas meets the edge of
+/// the window there.
 const double autoPanTouchBand = 16;
 
 /// Auto-pan speed (screen pixels per second) at the very edge, and the cap
@@ -355,9 +356,15 @@ class PageCanvasState extends State<PageCanvas>
     if (given == null || !_placesFreely || _c.isInteracting) return at;
     // Modules round the corner to whole units.
     if ((at.rect.center - given).distance > 1) return at;
-    final free = freePlaceFor(_c.page, at);
+    final free = freePlaceFor(_c.page, at, view: _seenSize);
     if (free != at) _panTo(box.id);
     return free;
+  }
+
+  // How much of the page the view shows, in page units.
+  Size get _seenSize {
+    final v = _view, g = _geometry;
+    return v == null || g == null ? Size.zero : g.viewport / v.scale;
   }
 
   /// After the next frame, pans by the least that shows box [id] (its start, if
@@ -418,7 +425,7 @@ class PageCanvasState extends State<PageCanvas>
       size.width,
       size.height,
     );
-    final free = freePlaceFor(t.controller.page, at);
+    final free = freePlaceFor(t.controller.page, at, view: _seenSize);
     if (first && free != at) _panTo(box.id);
     return box.withBounds(free);
   }
@@ -1371,16 +1378,22 @@ class PageCanvasState extends State<PageCanvas>
   Offset _autoPanVelocity(PointerEvent e, Size viewport, CanvasView view) {
     final local = e.localPosition;
     // What counts as the edge itself. A mouse gets to the last pixel, but can't
-    // pass the screen's; a pen or a finger may never get that near the bezel.
-    final band = switch (e.kind) {
-      PointerDeviceKind.touch || PointerDeviceKind.stylus || PointerDeviceKind.invertedStylus => autoPanTouchBand,
-      _ => 1.0,
+    // pass the screen's; a pen or a finger may never get that near the bezel,
+    // where the canvas meets the edge of the window.
+    final canReach = switch (e.kind) {
+      PointerDeviceKind.touch || PointerDeviceKind.stylus || PointerDeviceKind.invertedStylus => false,
+      _ => true,
     };
-    // [before] and [after]: the page goes on past that end of the view.
-    double axis(double p, double extent, bool before, bool after) {
-      if (p < autoPanEdge) return before || p < band ? -_autoPanSpeed(autoPanEdge - p) : 0;
+    double band(double gap) => canReach || gap > 1 ? 1 : autoPanTouchBand;
+    final window = View.of(context);
+    final windowSize = window.physicalSize / window.devicePixelRatio;
+    final origin = e.position - local;
+    // [before] and [after]: the page goes on past that end of the view. [start]
+    // is where the canvas begins in the window, [whole] the window's extent.
+    double axis(double p, double extent, bool before, bool after, double start, double whole) {
+      if (p < autoPanEdge) return before || p < band(start) ? -_autoPanSpeed(autoPanEdge - p) : 0;
       if (p > extent - autoPanEdge) {
-        return after || p >= extent - band ? _autoPanSpeed(p - (extent - autoPanEdge)) : 0;
+        return after || p >= extent - band(whole - start - extent) ? _autoPanSpeed(p - (extent - autoPanEdge)) : 0;
       }
       return 0;
     }
@@ -1394,12 +1407,16 @@ class PageCanvasState extends State<PageCanvas>
         viewport.width,
         page != null && page.left < seen.left - 0.5,
         page != null && page.right > seen.right + 0.5,
+        origin.dx,
+        windowSize.width,
       ),
       axis(
         local.dy,
         viewport.height,
         page != null && page.top < seen.top - 0.5,
         page != null && page.bottom > seen.bottom + 0.5,
+        origin.dy,
+        windowSize.height,
       ),
     );
   }
