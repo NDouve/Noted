@@ -326,8 +326,16 @@ void main() {
     final moved = aside(asideSuffix);
     File(target).renameSync(moved);
     final fired = Completer<void>();
+    final adopted = Completer<void>();
+    addTearDown(() {
+      if (!adopted.isCompleted) adopted.complete();
+    });
     nb.syncHook = (point, path) async {
-      if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
+      if (point != 'open-absent-retry') return;
+      if (!fired.isCompleted) fired.complete();
+      // The open reads again only once the duplicate is adopted and the
+      // original is back: the adoption's scan puts the set-aside back itself.
+      await adopted.future;
     };
     final openA = nb.open(a);
     await fired.future.timeout(const Duration(seconds: 5));
@@ -336,7 +344,9 @@ void main() {
     await nb.checkFileInChainForTest(target);
     await nb.checkFolders();
     await nb.checkFile(dup);
+    expect(nb.pageFileForTest(a), endsWith('dup-copy.canvas'), reason: 'the duplicate was adopted');
     File(target).writeAsStringSync(text); // the original returns
+    adopted.complete();
     Object? error;
     try {
       await openA;
