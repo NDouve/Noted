@@ -438,7 +438,7 @@ void main() {
       await begin();
       await nb.flush();
       final box = pendingEdit();
-      final moved = Directory('${root.path}/Elsewhere');
+      final moved = Directory(awayFrom(folder.path)); // not beside it, where it would be found again (0280)
       folder.renameSync(moved.path);
       await nb.checkFolders();
       expect(nb.binders.single.missing, isTrue);

@@ -114,7 +114,8 @@ void main() {
     expect(nb.currentId, _away);
     await nb.open(_a);
     final dir = Directory(binder.path);
-    final moved = '${root.path}/Work-away';
+    // Not beside its old place: there it would be found again by its id (0280).
+    final moved = awayFrom(binder.path);
     for (var i = 0; i < 200; i++) {
       try {
         dir.renameSync(moved);

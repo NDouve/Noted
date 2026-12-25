@@ -82,7 +82,7 @@ void main() {
     root = await Directory.systemTemp.createTemp('noted_search');
     pages = await Directory('${root.path}/pages').create();
     binderDir = await Directory('${root.path}/Work').create();
-    away = Directory('${root.path}/Work-away');
+    away = Directory(awayFrom(binderDir.path)); // not beside it, where it would be found again (0280)
     opened = [];
     searches = [];
   });
