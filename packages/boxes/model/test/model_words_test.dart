@@ -7,6 +7,11 @@ import 'package:noted_box_model/model_model.dart';
 import 'package:noted_core/foreign_files.dart' show ImportException;
 
 void main() {
+  test('a name is cut at 100 characters, and not at 100', () {
+    expect(shownName('a' * 100), 'a' * 100);
+    expect(shownName('a' * 101), 'a' * 100);
+  });
+
   test('what is over a cap never reads as the cap', () {
     const mib = 1024 * 1024;
     String refusal(int length, int most) {

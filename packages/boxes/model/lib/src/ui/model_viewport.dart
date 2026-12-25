@@ -172,6 +172,13 @@ final class ModelViewport extends ChangeNotifier {
   /// Whether a turn may widen the view to keep everything in it.
   bool get _isFitted => place?.fitted ?? !_hasView;
 
+  /// The span a view is kept with, so that all of what a drawing of [width] by
+  /// [height] shows at [span] is in a drawing of any other shape, as the page's
+  /// picture can be: the length across its longer side, which every shape has
+  /// across both.
+  static double spanToKeep(double span, double width, double height) =>
+      width > 0 && height > 0 ? span * (math.max(width, height) / math.min(width, height)) : span;
+
   /// Whether what the box keeps as its view is what is seen. A view that was
   /// saved without its picture, as an edit that waited is, is not: keeping it
   /// again makes one.
@@ -185,7 +192,9 @@ final class ModelViewport extends ChangeNotifier {
         (at.center.x - view.center.x).abs() <= near &&
         (at.center.y - view.center.y).abs() <= near &&
         (at.center.z - view.center.z).abs() <= near &&
-        (at.span - view.span).abs() <= near;
+        // As it was before it was kept, or as it is kept.
+        ((at.span - view.span).abs() <= near ||
+            (camera != null && (spanToKeep(at.span, camera!.width, camera!.height) - view.span).abs() <= near));
   }
 
   void _move(ModelTurn turn, ModelPoint center, double span, {required bool resting, required bool fitted}) {

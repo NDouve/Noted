@@ -241,6 +241,76 @@ void main() {
     expect(w.saved.measurements, hasLength(1));
   });
 
+  // Where a place was last looked for, from the drawing's middle.
+  Offset looked(ModelWorld w) {
+    final camera = w.control.viewport.camera!, asked = w.fake.last.picked.last;
+    return Offset(asked.x - camera.width / 2, asked.y - camera.height / 2);
+  }
+
+  Future<TestGesture> finger(ModelWorld w, Offset at) =>
+      w.t.startGesture(w.middle + at, kind: PointerDeviceKind.touch);
+
+  Future<void> pen(ModelWorld w, ModelHit hit, Offset at) async {
+    w.fake.hit = hit;
+    await w.t.tapAt(w.middle + at, kind: PointerDeviceKind.stylus);
+    await w.t.pump(const Duration(milliseconds: 400));
+    await w.settle();
+  }
+
+  testWidgets('a resting palm places nothing, the pen does, and a finger works again after both', (t) async {
+    final w = await _open(t);
+    final palm = await finger(w, const Offset(-100, 80));
+    await pen(w, _corner, const Offset(40, 0));
+    expect(w.control.measure.first, _corner.point);
+    await palm.up();
+    await w.settle();
+    expect(looked(w), const Offset(40, 0), reason: 'the palm was not looked at when it lifted');
+    expect(w.saved.measurements, isEmpty);
+    await _click(w, _other, const Offset(-40, 0));
+    expect(w.saved.measurements, hasLength(1), reason: 'a finger, afterwards');
+  });
+
+  testWidgets('a finger that comes down while the pen is does nothing', (t) async {
+    final w = await _open(t);
+    w.fake.hit = _corner;
+    final stylus = await t.startGesture(w.middle + const Offset(40, 0), kind: PointerDeviceKind.stylus);
+    final palm = await finger(w, const Offset(-100, 80));
+    final other = await finger(w, const Offset(100, 80));
+    await palm.up();
+    await w.settle();
+    expect(w.control.measure.first, isNull);
+    await other.up();
+    await stylus.up();
+    await w.settle();
+    expect(w.control.measure.first, _corner.point);
+    expect(looked(w), const Offset(40, 0));
+    expect(w.saved.measurements, isEmpty);
+  });
+
+  testWidgets('the pen takes turning over from resting fingers, which then move nothing', (t) async {
+    final w = await _open(t, measuring: false);
+    final first = await finger(w, const Offset(-100, 80));
+    final second = await finger(w, const Offset(100, 80));
+    final stylus = await t.startGesture(w.middle, kind: PointerDeviceKind.stylus);
+    final before = w.control.viewport.camera!;
+    await first.moveBy(const Offset(-60, 0));
+    await second.moveBy(const Offset(60, 0));
+    expect(w.control.viewport.camera, before, reason: 'no pinch');
+    await stylus.moveBy(const Offset(60, 0));
+    await stylus.moveBy(const Offset(20, 0));
+    final turned = w.control.viewport.camera!;
+    expect(turned.turn, isNot(before.turn));
+    expect(turned.span, before.span);
+    await stylus.up();
+    await first.moveBy(const Offset(0, -60));
+    expect(w.control.viewport.camera, turned);
+    // Also while the hand still rests.
+    await w.drag(const Offset(0, 60), kind: PointerDeviceKind.touch);
+    expect(w.control.viewport.camera!.turn, isNot(turned.turn), reason: 'a finger, afterwards');
+    await first.up();
+    await second.up();
+  });
+
   testWidgets('Escape drops the first point, then the tool', (t) async {
     final w = await _open(t);
     await _click(w, _corner);

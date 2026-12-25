@@ -67,6 +67,11 @@ final class ModelEdits extends ChangeNotifier {
 
   bool get isWaiting => _queue.isNotEmpty;
 
+  // The last data decoded, by the very object the page holds: the box's data
+  // can be megabytes, and is asked for at every change of the view.
+  (RawJson, int)? _read;
+  ModelData? _decoded;
+
   /// The page's data for the box, or null when the box takes no edit: gone,
   /// sealed, switched off, disallowed, of a newer version or unreadable.
   ModelData? get current {
@@ -82,10 +87,13 @@ final class ModelEdits extends ChangeNotifier {
         node.data == null) {
       return null;
     }
+    final data = node.data!, version = node.dataVersion;
+    if (_read case (final read, final at) when identical(read, data) && at == version) return _decoded;
+    _read = (data, version);
     try {
-      return codec.decode(node.data!.decode(), node.dataVersion);
+      return _decoded = codec.decode(data.decode(), version);
     } on Object {
-      return null;
+      return _decoded = null;
     }
   }
 

@@ -192,7 +192,7 @@ class ModelDrawing extends StatelessWidget {
       line: own?.accent ?? theme.primary,
       around: own?.surface ?? theme.surface,
       words: own?.text ?? theme.onSurface,
-      text: NotedTypography.of(context).small,
+      text: NotedTypography.of(context).small.apply(fontSizeFactor: MediaQuery.textScalerOf(context).scale(1)),
     );
   }
 

@@ -218,6 +218,10 @@ final class ModelLoader extends ChangeNotifier {
     if (format == null) return _say(ModelLoad.newer, ModelText.newer);
     if (isBrowser && format == ModelFormat.threeMf) return _say(ModelLoad.refused, ModelText.browser3mf);
     if (ref == null) return _say(ModelLoad.unavailable, ModelText.unavailable);
+    // A box from a device with higher caps says so before its file is read.
+    if (data.summary.triangles > limits.triangles) {
+      return _tooLarge(data, tooManyTriangles(data.summary.triangles, limits.triangles));
+    }
     final cap = format == ModelFormat.stl ? limits.stlBytes : limits.threeMfBytes;
     reads++;
     final Uint8List bytes;
@@ -242,6 +246,16 @@ final class ModelLoader extends ChangeNotifier {
             detail = damaged.detail;
             return _say(ModelLoad.damaged, damaged.words);
           }
+          // Set aside before this view, or this run of the app.
+          final Object any = store;
+          if (length == null && any is SetAsideAttachmentStore) {
+            final copy = await _try(() => any.damagedCopy(file));
+            if (generation != _generation) return;
+            if (copy != null) {
+              detail = ModelText.keptAs(copy);
+              return _say(ModelLoad.damaged, '${ModelText.damaged}. ${ModelText.keptCopy}');
+            }
+          }
           return _say(ModelLoad.syncing, ModelText.syncing);
         }
         if (length > cap) return _say(ModelLoad.tooLarge, ModelText.tooLarge);
@@ -260,6 +274,10 @@ final class ModelLoader extends ChangeNotifier {
       if (generation == _generation) _say(ModelLoad.unavailable, ModelText.unavailable);
       return;
     }
+    if (format == ModelFormat.stl) {
+      final refusal = stlHeadRefusal(bytes, bytes.length, limits);
+      if (refusal != null) return _refuse(data, refusal);
+    }
     // A renderer copies the bytes on this thread: progress shows first.
     SchedulerBinding.instance.scheduleFrame();
     await SchedulerBinding.instance.endOfFrame;
@@ -272,7 +290,7 @@ final class ModelLoader extends ChangeNotifier {
     } on ImportException catch (e) {
       if (generation != _generation) return;
       _drop();
-      _say(ModelLoad.refused, '${modelFileName(data)} ${e.reason}.');
+      _refuse(data, e);
     } on Object catch (e) {
       if (generation != _generation) return;
       debugPrint('Noted: loading a model failed: ${e.runtimeType}');
@@ -281,15 +299,20 @@ final class ModelLoader extends ChangeNotifier {
     }
   }
 
+  void _refuse(ModelData data, ImportException e) => isOverCap(e)
+      ? _tooLarge(data, e)
+      : _say(ModelLoad.refused, '${modelFileName(data)} ${e.reason}.');
+
+  void _tooLarge(ModelData data, ImportException e) =>
+      _say(ModelLoad.tooLarge, '${ModelText.tooLarge}\n${modelFileName(data)} ${e.reason}.');
+
   Future<({Uint8List? bytes, ModelLoad state, String? words})> _read(AttachmentRef ref, AttachmentStore store) async {
     // A verifying store says where it kept a damaged copy (0132).
     if (store is VerifyingAttachmentStore && !namedByOtherHash(ref)) {
       final found = await store.readVerified(ref.file!, size: ref.size);
       if (found.state == AttachmentState.damaged) {
         final kept = found.keptAs ?? found.leftAt;
-        final words = kept == null
-            ? '${ModelText.damaged}. It was left where it is.'
-            : '${ModelText.damaged}. A copy is kept as "$kept" in the page\'s folder.';
+        final words = kept == null ? '${ModelText.damaged}. It was left where it is.' : ModelText.keptAs(kept);
         store.notify('"${ref.name}": $words');
         if (kept == null) return (bytes: null, state: ModelLoad.damaged, words: words);
         detail = words;

@@ -64,7 +64,11 @@ Future<ExportedFile> _original(ModelData data, AttachmentStore? store) async {
   final read = await readAttachment(ref, store);
   final bytes = read.bytes;
   if (read.state != AttachmentState.ok || bytes == null) {
-    final why = read.state == AttachmentState.damaged ? ModelText.damaged : ModelText.syncing;
+    // Also when it was set aside before.
+    final file = ref.file;
+    final isSetAside =
+        file != null && store is SetAsideAttachmentStore && !store.exists(file) && await store.damagedCopy(file) != null;
+    final why = read.state == AttachmentState.damaged || isSetAside ? ModelText.damaged : ModelText.syncing;
     throw ExportRefused('$why. Nothing was exported.');
   }
   return ExportedFile(ref.name, bytes);
@@ -106,11 +110,16 @@ Future<ExportedFile?> _picture(ModelModule module, ModelData data, ExportContext
   final pixels = module.budget.share(onEvicted: () {})..isWaiting = () => true;
   final done = Completer<void>();
   void check() {
-    if (!done.isCompleted && (isStopped() || isReplaced() || loader.state != ModelLoad.loading)) done.complete();
+    final isOver = isStopped() || isReplaced();
+    // A box ends its own renderer. The one made here is ended now, with what it
+    // draws.
+    if (isOver) unawaited(made?.renderer?.dispose());
+    if (!done.isCompleted && (isOver || loader.state != ModelLoad.loading)) done.complete();
   }
 
   own?.beginExport();
-  // A box that goes is heard of from the module: nothing else may come.
+  // A box that goes, or gets another file, is heard of from the module: nothing
+  // else may come.
   module.liveChanges.addListener(check);
   loader.addListener(check);
   made?.share.isWaiting = () => true;
@@ -135,7 +144,8 @@ Future<ExportedFile?> _picture(ModelModule module, ModelData data, ExportContext
     final frame = await renderer.image(ModelDrawRequest(camera: camera, pixelRatio: ratio, hidden: data.hidden));
     if (isStopped()) return null;
     if (isReplaced()) throw const ExportRefused(ModelText.replacedWhileExporting);
-    if (frame == null) throw const ExportRefused(ModelText.noMemoryToExport);
+    // A file has all of the model or isn't written.
+    if (frame == null || !frame.isComplete) throw const ExportRefused(ModelText.notDrawn);
     final png = await _compose(
       frame,
       camera,
@@ -147,6 +157,11 @@ Future<ExportedFile?> _picture(ModelModule module, ModelData data, ExportContext
   } on ModelStopped {
     if (isStopped()) return null;
     throw ExportRefused(isReplaced() ? ModelText.replacedWhileExporting : '${ModelText.stopped}. Nothing was exported.');
+  } on ExportRefused {
+    rethrow;
+  } on Object catch (e) {
+    debugPrint('Noted: drawing a model for a file failed: ${e.runtimeType}');
+    throw const ExportRefused(ModelText.notDrawn);
   } finally {
     module.liveChanges.removeListener(check);
     loader.removeListener(check);

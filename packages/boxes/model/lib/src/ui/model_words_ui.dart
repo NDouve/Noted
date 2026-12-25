@@ -29,6 +29,8 @@ abstract final class ModelText {
   static const String badLink = 'Type an address that starts with http:// or https://, or pick a page.';
   static const String replacedWhileExporting = 'The file was replaced. Nothing was exported.';
   static const String noMemoryToExport = 'Other models are using the memory. Nothing was exported.';
+  static const String notDrawn = 'The picture couldn\'t be drawn. Nothing was exported.';
+  static String keptAs(String copy) => '$damaged. A copy is kept as "$copy" in the page\'s folder.';
   static const String keptCopy = 'A copy is kept in the page\'s folder.';
   static const String selectToShow = 'Select to show the model';
   static const String keepView = 'Keep this view';

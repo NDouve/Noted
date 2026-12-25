@@ -146,7 +146,7 @@ final class ModelWork {
     bool Function()? isStopped,
   }) async {
     final (width, height) = framePixels(request.camera, request.pixelRatio, moving: false, isFullSize: true);
-    final raster = ModelRaster()..start(_shape, request.camera, width, height, hidden: request.hidden);
+    final raster = ModelRaster()..start(_shape, request.camera, width, height, hidden: request.hidden, mostWork: ModelRaster.allWork);
     while (!raster.step()) {
       if (turn == null) continue;
       await turn();
@@ -175,7 +175,7 @@ final class ModelWork {
   ModelPicture picture(ModelPictureRequest request) {
     final camera = request.camera;
     return makeModelPicture(camera.width, camera.height, (width, height) {
-      _raster.draw(_shape, camera, width, height, hidden: request.hidden);
+      _raster.draw(_shape, camera, width, height, hidden: request.hidden, mostWork: ModelRaster.allWork);
       return _raster.shades;
     });
   }

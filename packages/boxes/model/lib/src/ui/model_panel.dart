@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -206,6 +207,10 @@ class ModelPanel extends StatelessWidget {
                   label: (value) => value ? 'Transparent' : 'With background',
                   onSelected: exports.setTransparent,
                 ),
+                // The host's own command: a box can't start it. Devices have
+                // none yet.
+                if (kIsWeb || !const {TargetPlatform.android, TargetPlatform.iOS}.contains(defaultTargetPlatform))
+                  Text('To export, choose File, then Export.', style: muted),
               ],
             );
           },

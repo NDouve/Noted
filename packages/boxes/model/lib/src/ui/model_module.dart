@@ -135,16 +135,18 @@ final class ModelModule extends BoxModule<ModelData> {
 
   final _Told _liveChanges = _Told();
 
-  /// Tells when one of [live] goes.
+  /// Tells when one of [live] goes, or gets another file.
   Listenable get liveChanges => _liveChanges;
 
   void addLive(ModelControl control) => live.add(control);
 
   void removeLive(ModelControl control) {
     live.remove(control);
-    // Not while the tree is taken down.
-    scheduleMicrotask(_liveChanges.tell);
+    fileChanged();
   }
+
+  // Not while the tree is built or taken down.
+  void fileChanged() => scheduleMicrotask(_liveChanges.tell);
 
   final ModelExportSettings exports = ModelExportSettings();
 
@@ -190,8 +192,9 @@ final class ModelModule extends BoxModule<ModelData> {
   // What an import read of a file, by the object it hands the page.
   final Expando<ModelImport> _imports = Expando();
 
-  /// Why a file isn't to be read as a model here; null to try.
-  String? importRefusal(String name, int length) => modelImportRefusal(this, name, length);
+  /// Why a file isn't to be read as a model here; null to try. With its first
+  /// 84 bytes as [head], what an STL's header tells is looked at too.
+  String? importRefusal(String name, int length, [Uint8List? head]) => modelImportRefusal(this, name, length, head);
 
   /// Reads a file for [createFromFile], which takes only what this gives: the
   /// page isn't changed until both have. [unit] is the user's answer for an

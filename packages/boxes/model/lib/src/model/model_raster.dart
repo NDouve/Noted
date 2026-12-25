@@ -110,6 +110,10 @@ final class ModelRaster {
   /// triangles cover each other this often is drawn as far as that goes.
   static const int mostWork = 1000000000;
 
+  /// No end to the work, for a drawing that is kept: it has all of the model.
+  /// Exact in JavaScript's numbers.
+  static const int allWork = 4503599627370496;
+
   int _width = 0;
   int _height = 0;
   Float32List _depth = Float32List(0);

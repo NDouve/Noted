@@ -22,7 +22,7 @@ abstract interface class ModelWorker {
   void dropView();
 
   /// A view with every pixel, done between the other jobs. [dropView] doesn't
-  /// touch it. Null when there is no memory for it.
+  /// touch it. Null when it couldn't be drawn.
   Future<ModelFrame?> image(ModelDrawRequest request);
   Future<ModelHit?> pick(ModelPickRequest request);
   Future<ModelPicture> picture(ModelPictureRequest request);

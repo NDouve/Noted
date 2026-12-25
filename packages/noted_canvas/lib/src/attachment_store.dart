@@ -203,6 +203,17 @@ abstract interface class SizedAttachmentStore implements AttachmentStore {
   Future<int?> length(String fileName);
 }
 
+/// An [AttachmentStore] that keeps a damaged folder file aside (0132) and can
+/// still say so after the file is gone from its name (Box API 0.35). Optional: a
+/// module that meets a missing file asks, so that one set aside isn't called
+/// still arriving.
+abstract interface class SetAsideAttachmentStore implements AttachmentStore {
+  /// The name of a damaged copy of the folder file [fileName] that is kept (in
+  /// the page's folder, then the recovery folder), or null. Nothing is read or
+  /// changed.
+  Future<String?> damagedCopy(String fileName);
+}
+
 /// Whether a folder file that is not here yet has been asked for (Box API 0.17).
 enum AttachmentDownload {
   /// The file is on this device, or nothing is known to hold it back.

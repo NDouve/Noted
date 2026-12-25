@@ -248,6 +248,25 @@ void main() {
     expect(fake.last.isStopped, isTrue);
   });
 
+  for (final (what, over, one, all) in [
+    ('a model\'s own', 0, 1000, 2000),
+    ('a model\'s own', 1, 1000, 2000),
+    ('that of all models', 0, 2000, 1000),
+    ('that of all models', 1, 2000, 1000),
+  ]) {
+    testWidgets('memory $over over $what cap', (t) async {
+      final folder = ModelFolder(), fake = FakeRenderers()..heldBytes = 1000 + over;
+      final w = await _selected(
+        t,
+        folder: folder,
+        fake: fake,
+        data: modelData(folder, rackStl()),
+        limits: _limits(heldBytes: one, allHeldBytes: all),
+      );
+      expect(w.control.hasModel, over == 0);
+    });
+  }
+
   testWidgets('a box whose file fails still takes a title and units', (t) async {
     final folder = ModelFolder();
     final w = ModelWorld(t, folder: folder, data: modelData(folder, rackStl(), isThere: false));
