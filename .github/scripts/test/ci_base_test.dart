@@ -74,6 +74,12 @@ void checkFlutterVersions() {
   for (final MapEntry(key: name, value: text) in files.entries) {
     final pins = pin.allMatches(text).toList();
     final defines = pins.any((m) => m[1] == 'FLUTTER_VERSION');
+    // Without flutter-version the action installs the newest stable.
+    final installs = RegExp(r'^[\s-]*uses:\s*subosito/flutter-action@', multiLine: true)
+        .allMatches(text)
+        .length;
+    check(pins.where((m) => m[1] == 'flutter-version').length == installs,
+        '$name gives every flutter-action a flutter-version');
     for (final m in pins) {
       final value = unquoted(m[2]!);
       if (value.startsWith(r'${{')) {
