@@ -45,11 +45,41 @@ void _must(bool isSo, String what) {
   stdout.writeln('ok: $what');
 }
 
+/// What the setup page [a] says went wrong.
+String _said(Answer a) => [
+  for (final m in RegExp('role="alert">([^<]*)<').allMatches(a.body))
+    m[1]!.replaceAll('&#39;', "'").replaceAll('&quot;', '"').replaceAll('&amp;', '&'),
+].join(' ');
+
 /// From an empty data folder to an AI that reads a page on OneDrive and files an entry
 /// to the inbox there. Returns the AI's access token.
+///
+/// The error of a step that fails has what the setup page says then, and which of
+/// Microsoft's hosts were asked, but no secret.
 Future<String> setUpAndRead(Site site, FakeMicrosoft microsoft) async {
-  final graph = microsoft.graph;
+  final owner = Owner(site);
   final seen = <(String, String)>{};
+  try {
+    return await _setUpAndRead(site, owner, microsoft, seen);
+  } on Object catch (e) {
+    String said;
+    try {
+      said = _said(await owner.page());
+    } on Object {
+      said = 'it doesn\'t answer';
+    }
+    var text = '$e. The setup page: ${said.isEmpty ? 'no problem' : said}. Asked: ${seen.isEmpty ? 'no host' : _hosts(seen)}.';
+    for (final secret in [site.ownerKey, 'ABCD-1234', 'device-secret', microsoft.refresh]) {
+      text = text.replaceAll(secret, '(left out)');
+    }
+    throw Unexpected(text);
+  }
+}
+
+String _hosts(Set<(String, String)> seen) => ({for (final s in seen) s.$1}.toList()..sort()).join(' ');
+
+Future<String> _setUpAndRead(Site site, Owner owner, FakeMicrosoft microsoft, Set<(String, String)> seen) async {
+  final graph = microsoft.graph;
   List<InboxEntry> filed() =>
       InboxFile.parse(graph.lookup('Noted/Trips/$inboxFileName')?.bytes ?? const [], adopted: false).entries;
   final login = graph.before;
@@ -63,11 +93,12 @@ Future<String> setUpAndRead(Site site, FakeMicrosoft microsoft) async {
     ..addFile('Noted/Trips/$binderFileName', binder.write().codeUnits)
     ..addFile('Noted/Trips/$_page.canvas', writePage(page).codeUnits);
 
-  final owner = Owner(site);
   await owner.signIn();
   Future<void> press(String action, [Map<String, String> fields = const {}]) async {
     final a = await owner.act(action, fields);
-    _must(a.status == 303, 'setup: $action (${a.status})');
+    // A refusal is said in the answer only, not on the page after it.
+    if (a.status != 303) throw Unexpected('setup: $action (${a.status}) ${_said(a)}');
+    stdout.writeln('ok: setup: $action (${a.status})');
   }
 
   await press('storage', {'kind': 'onedrive'});
@@ -103,7 +134,7 @@ Future<String> setUpAndRead(Site site, FakeMicrosoft microsoft) async {
   final entries = filed();
   _must(entries.length == 1 && entries.single.body.contains('Book the tram.'), 'the inbox on OneDrive holds the entry once (${entries.length})');
   _must(graph.foreignWrites.isEmpty && graph.writes(WriteStep.commit).length == 2, 'only Inbox.md was written: made once, added to once');
-  stdout.writeln('hosts: ${({for (final s in seen) s.$1}.toList()..sort()).join(' ')}');
+  stdout.writeln('hosts: ${_hosts(seen)}');
   return ai.access!;
 }
 
@@ -126,6 +157,9 @@ Future<void> main(List<String> args) async {
   try {
     switch (args) {
       case ['setup', final certificate, final key, final ownerKey, final token]:
+        for (final host in ['graph.microsoft.com', 'login.microsoftonline.com']) {
+          _must((await InternetAddress.lookup(host)).every((a) => a.isLoopback), '$host leads to this computer');
+        }
         final tls = SecurityContext()
           ..useCertificateChain(certificate)
           ..usePrivateKey(key);
