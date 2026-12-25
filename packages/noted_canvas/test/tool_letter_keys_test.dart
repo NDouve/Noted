@@ -4,6 +4,7 @@
 
 // The letter keys that pick a tool, and how the toolbar shows the picked tool.
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -129,6 +130,7 @@ void main() {
     ToolbarArrangement toolbar = _contextual,
     double width = 1200,
     bool readOnly = false,
+    bool used = true,
   }) async {
     t.view.physicalSize = Size(width, 800);
     t.view.devicePixelRatio = 1;
@@ -140,6 +142,9 @@ void main() {
         ),
       ),
     );
+    await t.pump();
+    // The letters wait for a press on the page. The middle button does nothing else.
+    if (used) await t.tapAt(t.getCenter(find.byKey(PageCanvas.overlayKey)), kind: PointerDeviceKind.mouse, buttons: kMiddleMouseButton);
     await t.pump();
   }
 
@@ -153,6 +158,27 @@ void main() {
   group('A tool letter', () {
     testWidgets('picks the tool with nothing selected', (t) async {
       await pump(t, page('p'));
+      await press(t, LogicalKeyboardKey.keyR);
+      expect(selection.active, tool);
+    });
+
+    testWidgets('picks nothing on a page just opened, until Tab reaches a box or a tool is picked', (t) async {
+      final c = page('p');
+      await pump(t, c, used: false);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'PageCanvas');
+      await press(t, LogicalKeyboardKey.keyR);
+      expect(selection.active, isNull);
+      await t.tap(find.byTooltip('Record (R)'));
+      await press(t, LogicalKeyboardKey.keyO);
+      expect(selection.active, other);
+
+      selection.select(null);
+      await pump(t, page('q'), used: false);
+      await press(t, LogicalKeyboardKey.keyR);
+      expect(selection.active, isNull);
+      for (var i = 0; i < 5 && FocusManager.instance.primaryFocus?.debugLabel != 'BoxHost chrome'; i++) {
+        await press(t, LogicalKeyboardKey.tab);
+      }
       await press(t, LogicalKeyboardKey.keyR);
       expect(selection.active, tool);
     });

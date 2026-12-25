@@ -323,6 +323,64 @@ class PageCanvasState extends State<PageCanvas>
   @override
   void focusCanvas() => _focus.requestFocus();
 
+  // Whether the letters that pick a tool work. Off from the start and whenever
+  // the keyboard leaves the page (for the title, a menu, a dialog): it comes back
+  // by itself, and words typed then would pick a tool unseen. A press on the page,
+  // Tab to it, Escape out of a box or a picked tool turns them on.
+  bool _toolLetters = false;
+  FocusNode? _focusSeen;
+
+  // Whether [node] is the canvas or in one of its boxes, not in its header, a
+  // panel or the find bar.
+  bool _onPage(FocusNode? node) {
+    if (node == null) return false;
+    if (node == _focus) return true;
+    final at = node.context;
+    return at != null && at.mounted && at.findAncestorWidgetOfExactType<BoxHost>() != null;
+  }
+
+  void _focusMoved() {
+    final now = FocusManager.instance.primaryFocus;
+    // The window is behind another one: the focus comes back where it was.
+    if (now == _focusSeen || now == FocusManager.instance.rootScope) return;
+    final was = _pageHadFocus;
+    _focusSeen = now;
+    _pageHadFocus = _onPage(now);
+    if (!_pageHadFocus) {
+      if (was) _toolLetters = false;
+      return;
+    }
+    final keys = HardwareKeyboard.instance.logicalKeysPressed;
+    if (keys.contains(LogicalKeyboardKey.tab) || (was && keys.contains(LogicalKeyboardKey.escape))) {
+      _toolLetters = true;
+    }
+  }
+
+  bool _pageHadFocus = false;
+
+  // The box selected at the last change.
+  String? _lastSelected;
+
+  // A box selected while the keyboard is outside the page (a picture just added
+  // from the toolbar, with the page list focused) gets the keys: Delete, Escape
+  // and Ctrl+Z are meant for it. A box that opens takes them itself, and a field
+  // being typed in or a dialog keeps them.
+  void _followSelection() {
+    final id = _c.selectedId;
+    if (id == _lastSelected) return;
+    _lastSelected = id;
+    if (id == null || _onPage(FocusManager.instance.primaryFocus)) return;
+    final c = _c;
+    // Asked for before the new box is built, so an editor that asks too wins.
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !identical(c, _c) || c.selectedId != id) return;
+      if (_onPage(FocusManager.instance.primaryFocus) || _fieldOwnsKey()) return;
+      if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+      _focus.requestFocus();
+    });
+    SchedulerBinding.instance.scheduleFrame();
+  }
+
   @override
   AttachmentStore? get attachments => widget.attachments;
 
@@ -972,6 +1030,8 @@ class PageCanvasState extends State<PageCanvas>
     _c.addListener(_changed);
     _c.placeInserted = _placeInserted;
     _tools.addListener(_toolChanged);
+    FocusManager.instance.addListener(_focusMoved);
+    _lastSelected = _c.selectedId;
     _find = _makeFind();
     _buildCommands();
     _focusShown = _c.focusViewId;
@@ -1052,6 +1112,8 @@ class PageCanvasState extends State<PageCanvas>
       _centreGiven = null;
       _emptied = null;
       _hadContent = false;
+      _lastSelected = _c.selectedId;
+      _toolLetters = false;
       _view = null;
       _pageView = null;
       _focusShown = _c.focusViewId;
@@ -1122,6 +1184,7 @@ class PageCanvasState extends State<PageCanvas>
     _c.removeListener(_changed);
     if (_c.placeInserted == _placeInserted) _c.placeInserted = null;
     _tools.removeListener(_toolChanged);
+    FocusManager.instance.removeListener(_focusMoved);
     _cancelSession();
     _autoPan?.dispose();
     _multiTouchActive.dispose();
@@ -1273,6 +1336,7 @@ class PageCanvasState extends State<PageCanvas>
     // Picking a tool ends text editing and drops the selection: the tool gets
     // every pointer, and the letters are the tools' (see [_typedAtBox]).
     if (_tools.active != null) {
+      _toolLetters = true;
       _focus.requestFocus();
       _c.select(null);
     }
@@ -1538,6 +1602,7 @@ class PageCanvasState extends State<PageCanvas>
     _syncFocusView();
     _checkContextTarget();
     _keepFocusOfRemoved();
+    _followSelection();
     // Once the page has no issues left, a later one is shown again.
     if (_silence.isSilenced(_c.page.id) && _issues.isEmpty) _silence.clear(_c.page.id);
     _find.refresh();
@@ -2347,6 +2412,10 @@ class PageCanvasState extends State<PageCanvas>
     return area.localToGlobal(local);
   }
 
+  // V, or the plain letter of a tool.
+  bool _isToolLetter(Command command) =>
+      command.id == CanvasCommands.select || _c.modules.tools.any((t) => t.id == command.id);
+
   // Whether [command] picks a tool (its key is a plain letter) while a box is
   // selected: the letter was typed at the box, and a tool picked unseen makes
   // the next click ink or erase. V always works: it only puts a tool away. While
@@ -2389,6 +2458,7 @@ class PageCanvasState extends State<PageCanvas>
       return KeyEventResult.ignored;
     }
     if (command == null) return KeyEventResult.ignored;
+    if (!_toolLetters && _isToolLetter(command)) return KeyEventResult.ignored;
     if (_typedAtBox(command)) return KeyEventResult.ignored;
     // In Focus view a key never removes the box shown: Delete there is meant for
     // something in the box. The menus and the toolbar still delete it.
@@ -2563,7 +2633,11 @@ class PageCanvasState extends State<PageCanvas>
   }
 
   Widget _canvasArea(ColorScheme scheme) {
-    return KeyedSubtree(key: _areaKey, child: _canvasLayout(scheme));
+    return Listener(
+      key: _areaKey,
+      onPointerDown: (_) => _toolLetters = true,
+      child: _canvasLayout(scheme),
+    );
   }
 
   final GlobalKey _areaKey = GlobalKey();

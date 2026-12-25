@@ -211,6 +211,8 @@ void main() {
     t,
   ) async {
     await pump(t);
+    // The letters wait for a press on the page (the middle button does nothing else).
+    await t.tapAt(t.getCenter(find.byKey(PageCanvas.overlayKey)), kind: PointerDeviceKind.mouse, buttons: kMiddleMouseButton);
     await t.sendKeyEvent(LogicalKeyboardKey.keyR);
     expect(selection.active, tool);
     await t.sendKeyEvent(LogicalKeyboardKey.escape);

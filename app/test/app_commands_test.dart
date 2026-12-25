@@ -4,6 +4,7 @@
 
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,7 +13,7 @@ import 'package:noted/src/app_commands.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
-import 'package:noted_canvas/noted_canvas.dart' show CommandToolbar;
+import 'package:noted_canvas/noted_canvas.dart' show PageCanvas, CommandToolbar;
 import 'package:noted_core/noted_core.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
@@ -253,6 +254,8 @@ void main() {
     shows(['Select and type (V)', 'Pen (P)', 'Eraser (E)', 'Undo (Ctrl+Z)']);
 
     expect(checked('Select and type (V)'), isTrue);
+    // The letters wait for a press on the page (the middle button does nothing else).
+    await t.tapAt(t.getCenter(find.byKey(PageCanvas.overlayKey)), kind: PointerDeviceKind.mouse, buttons: kMiddleMouseButton);
     await t.sendKeyEvent(LogicalKeyboardKey.keyP);
     await t.pump();
     expect(checked('Pen (P)'), isTrue);
