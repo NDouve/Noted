@@ -340,10 +340,6 @@ void main() {
       expect(size(large()), CollectionModule.maxTemplateSize);
     });
 
-    test('it exports a picture only', () {
-      expect(CollectionModule().exportFormats(small), [ExportFormat.png]);
-    });
-
     testWidgets('a picture of a box that isn\'t worked in has no tools, search or scrollbars', (t) async {
       final module = CollectionModule();
       await t.pumpWidget(

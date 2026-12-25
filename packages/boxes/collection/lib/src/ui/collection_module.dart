@@ -69,6 +69,22 @@ final class CollectionModule extends BoxModule<CollectionData> {
     return data.shownViews.firstOrNull;
   }
 
+  /// A `.noted-collection.json` file: above the file module (1).
+  @override
+  int fileAffinity(IncomingFile file) => isCollectionFileName(file.name) ? 2 : 0;
+
+  @override
+  Future<(CollectionData, Size)?> createFromFile(IncomingFile file, AttachmentStore store) async {
+    if (!isCollectionFileName(file.name)) return null;
+    switch (decodeCollectionFile(file.bytes, limits: limits)) {
+      case CollectionFileOk(:final data):
+        return (data, newCollectionBoxSize);
+      case CollectionFileRefused(:final reason):
+        store.notify('"${file.name}" $reason${reason.endsWith('.') ? '' : '.'}');
+        return null;
+    }
+  }
+
   static const Size minTemplateSize = Size(320, 200);
   static const Size maxTemplateSize = Size(960, 640);
 
@@ -120,11 +136,20 @@ final class CollectionModule extends BoxModule<CollectionData> {
       CollectionBoxView(module: this, box: box, editable: false);
 
   @override
-  List<ExportFormat> exportFormats(CollectionData data) => const [ExportFormat.png];
+  List<ExportFormat> exportFormats(CollectionData data) => [
+    ExportFormat.png,
+    // A new box has nothing to write.
+    if (data.fields.isNotEmpty) ExportFormat.csv,
+  ];
 
-  /// PNG: the part of the shown view that fits the box.
+  /// PNG: the part of the shown view that fits the box. CSV: every record and
+  /// field, whatever the view shows.
   @override
   Future<ExportedFile?> export(CollectionData data, ExportFormat format, ExportContext context) async {
+    if (format == ExportFormat.csv) {
+      final made = collectionToCsv(data);
+      return ExportedFile('', made.bytes, notice: made.notice);
+    }
     if (format != ExportFormat.png) return null;
     final bytes = await context.renderView();
     return bytes == null ? null : ExportedFile('', bytes);
