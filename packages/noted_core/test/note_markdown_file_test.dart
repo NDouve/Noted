@@ -122,7 +122,8 @@ void main() {
     });
   });
 
-  test('a file without any of these is what an AI write gives', () {
+  // Pin: holds without markdownFileToNoteBlocks's change too.
+  test('pin: a file without any of these is what an AI write gives', () {
     const text = '# T\n\n- a\n  1. b\n- [x] c\n\n> q\n\n| a |\n|---|\n| **1** |\n\n---\n\n```\ncode\n```\n\n\$\$x^2\$\$\n\n<b>h</b>';
     final made = markdownFileToNoteBlocks(text);
     expect(jsonEncode(made.blocks), jsonEncode(markdownToNoteBlocks(text)));
@@ -130,13 +131,15 @@ void main() {
     expect(markdownFileToNoteBlocks(' \n').blocks, isEmpty);
   });
 
-  test('an AI write drops images and footnotes as before (0104)', () {
+  // Pin: what an AI write drops must not change.
+  test('pin: an AI write drops images and footnotes as before (0104)', () {
     final json = jsonEncode(markdownToNoteBlocks('Claim[^1].\n\n![plan](https://e.com/p.png)\n\n[^1]: The note.\n'));
     expect(json, isNot(contains('plan')));
     expect(json, isNot(contains('The note.')));
   });
 
-  test('a hostile file is bounded', () {
+  // Pin: holds for markdownToNoteBlocks too.
+  test('pin: a hostile file is bounded', () {
     for (final text in ['[^1]: # x\n' * 100000, '[^' * 500000, '- ' * 300000, '[^1]: [^1]: ' * 90000, '|-' * 500000, '![a](b) ' * 130000]) {
       final watch = Stopwatch()..start();
       markdownFileToNoteBlocks(text);

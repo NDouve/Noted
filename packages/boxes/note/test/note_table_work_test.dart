@@ -150,7 +150,8 @@ void main() {
     );
   });
 
-  testWidgets("a row's handle is at the left of the table for every column", (t) async {
+  // Pin: so it was before the handle's place was worked out only when seen.
+  testWidgets("pin: a row's handle is at the left of the table for every column", (t) async {
     await open(t, _table(2, 3));
     final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: Offset.zero);
@@ -166,7 +167,8 @@ void main() {
     expect(lefts, hasLength(1));
   });
 
-  test('a node knows its place after its siblings changed', () {
+  // Pin: so it was when a path was searched for.
+  test('pin: a node knows its place after its siblings changed', () {
     final page = pageNode(children: [for (var i = 0; i < 4; i++) paragraphNode(text: '$i')]);
     final nodes = [...page.children];
     expect([for (final n in nodes) n.path], [[0], [1], [2], [3]]);
