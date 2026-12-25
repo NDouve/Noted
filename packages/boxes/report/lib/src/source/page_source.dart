@@ -19,6 +19,7 @@ import '../data/source_table.dart';
 import '../model/report_source.dart';
 import 'page_report.dart';
 import 'sheet_source_table.dart';
+import 'source_label.dart';
 import 'source_reader.dart';
 import 'visual_state.dart';
 
@@ -46,8 +47,8 @@ final class PageSource {
   SourceProblem? get problem => _problem;
   SourceProblem? _problem;
 
-  /// The name of the sheet or the file, never the title of a box: that holds
-  /// text of its cells. Known with [table].
+  /// The name of the file, or of the sheet with its range, never the title of a
+  /// box: that holds text of its cells. Known with [table].
   String get name => _name;
   String _name = '';
 
@@ -229,11 +230,11 @@ final class PageSource {
     final status = await table.calculate(clock: report.clock, isCancelled: () => run.isCancelled);
     if (run.isCancelled) return null;
     final sheet = data.sheets[data.indexOf(ref.sheet)];
-    _name = sheet.name;
+    _name = ref.range == null ? sheet.name : '${sheet.name}, ${areaText(ref.range)}';
     _note = status == CalculationStatus.done
         ? null
         : 'The Sheet has too many calculations, so its formulas have no values.';
-    return SheetSourceTable(table, sheet, range);
+    return SheetSourceTable.read(table, sheet, range, run);
   }
 
   Future<SourceTable?> _readFile(FileRef ref, RunToken run) async {

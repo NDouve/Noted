@@ -44,6 +44,41 @@ void main() {
     expect(sheetPickerLabel(box, (box.data! as SheetData).sheets.single), 'Main · Box · cells');
   });
 
+  reportTest(
+    'a range says so in the name of its source, and blank rows are no group',
+    [
+      sheet([
+        ...regions,
+        [null, null],
+        [null, null],
+        ['East', formula('=1/0')],
+      ]),
+      visual('v', sumJson()),
+      visual(
+        'w',
+        sumJson(
+          source: {
+            ...mainSheet,
+            'range': {'top': 0, 'left': 0, 'bottom': 2, 'right': 1},
+          },
+        ),
+      ),
+    ],
+    (rig) async {
+      final reader = rig.read('v'), range = rig.read('w');
+      await rig.wait();
+      expect(rowsOf(reader.state), [
+        ['East', null],
+        ..._sums,
+      ]);
+      expect((range.state! as VisualReady).sourceName, 'Main, A1:B3');
+      expect(rowsOf(range.state), [
+        ['North', 1.0],
+        ['South', 2.0],
+      ]);
+    },
+  );
+
   reportTest('it works without a frame, and asks for none', [sheet(regions), visual('v', sumJson())], (rig) async {
     final reader = rig.read('v');
     await rig.wait();
@@ -211,8 +246,13 @@ void main() {
           for (var i = 0; i < 9000; i++) ['North', i],
         ]),
         visual('v', sumJson()),
+        visual('w', sumJson(chart: {'dimension': null, 'kind': 'kpi'})),
       ],
       (rig) async {
+        // The Sheet is read already.
+        rig.read('w');
+        await rig.wait();
+        rig.report.queries = 0;
         final reader = rig.read('v');
         final seen = <VisualState?>[];
         reader.addListener(() => seen.add(reader.state));
@@ -676,6 +716,51 @@ void main() {
 
   group('the columns of a source that is being picked', () {
     reportTest(
+      'of whole numbers take a fraction later, in the chart and in a range',
+      [
+        sheet([
+          _header,
+          ['North', 1000],
+        ]),
+        visual('v', {'v': 1}),
+        slicer('f', {'v': 1}),
+      ],
+      (rig) async {
+        final reader = rig.read('v'), range = rig.readSlicer('f');
+        final ref = SheetRef(box: 's', sheet: 'id-Main', header: true);
+        final asked = reader.readFields(ref);
+        await rig.wait();
+        final fields = (await asked)!;
+        rig
+          ..edit<VisualData>(
+            'v',
+            (data) => VisualCommands.pickSource(data, fields.source, fields.columns, fields.types),
+          )
+          ..edit<SlicerData>(
+            'f',
+            (data) => SlicerCommands.pickRange(
+              SlicerCommands.pickField(SlicerCommands.pickSource(data, ref), fields.columns[1], fields.types[1]),
+              12.5,
+              null,
+            ),
+          )
+          ..editSheet([
+            _header,
+            ['North', 1000],
+            ['North', 12.5],
+          ]);
+        reader.show(rig.visualData('v'));
+        range.show(rig.slicerData('f'));
+        await rig.wait();
+        expect(rowsOf(reader.settled), [
+          ['North', 1012.5],
+        ]);
+        expect((reader.settled! as VisualReady).invalid, isEmpty);
+        expect((range.settled! as SlicerReady).min, 12.5);
+      },
+    );
+
+    reportTest(
       'come with their types and the delimiter, and the pick reads nothing again',
       [
         visual('v', {'v': 1}),
@@ -687,7 +772,7 @@ void main() {
         await rig.wait();
         final fields = (await asked)!;
         expect([for (final column in fields.columns) column.name], ['Region', 'Amount']);
-        expect(fields.types, [FieldType.text, FieldType.integer]);
+        expect(fields.types, [FieldType.text, FieldType.number]);
         expect((fields.source as FileRef).delimiter, ';');
         expect(reader.state, isA<NoSource>());
         final data = VisualCommands.pickSource(rig.visualData('v'), fields.source, fields.columns, fields.types);

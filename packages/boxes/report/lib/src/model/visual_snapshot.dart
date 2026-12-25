@@ -8,6 +8,7 @@ import 'json_value.dart';
 import 'report_box.dart';
 import 'shown_value.dart';
 import 'visual_data.dart';
+import 'visual_query.dart' show bucketOf;
 
 /// The most rows of a snapshot, its columns, and the characters of one cell.
 const int visualSnapshotRows = 20;
@@ -21,7 +22,8 @@ const String _source = 'Source: ';
 
 /// The text snapshot of a Visual (0035): its title, its kind and its source's
 /// name; then, behind a blank line, the header and the first rows of [kept] as
-/// shown, tab between cells. A cell stays on its line and in its column.
+/// shown, tab between cells, and which values they leave out. A cell stays on its
+/// line and in its column.
 ///
 /// The name of a Sheet can be a cell's text, so it comes with a result only.
 String visualSnapshot(VisualData data, KeptResult? kept) {
@@ -31,7 +33,8 @@ String visualSnapshot(VisualData data, KeptResult? kept) {
   text.write(kindName(data.chart.kind));
   if (name.isNotEmpty) text.write('\n$_source$name');
   final lines = kept?.lines ?? const <String>[];
-  var bytes = utf8Bytes('$text') + 2;
+  final note = kept?.note == null ? '' : '\n${kept!.note}';
+  var bytes = utf8Bytes('$text$note') + 2;
   for (final (i, line) in lines.indexed) {
     bytes += utf8Bytes(line) + 1;
     if (bytes > reportSnapshotBytes - _more.length - 1) {
@@ -40,7 +43,7 @@ String visualSnapshot(VisualData data, KeptResult? kept) {
     }
     text.write(i == 0 ? '\n\n$line' : '\n$line');
   }
-  return '$text';
+  return '$text$note';
 }
 
 const String _more = '... more rows';
@@ -65,13 +68,24 @@ KeptResult resultToKeep(VisualData data, QueryResult result, String sourceName) 
     ].join('\t');
   }
 
+  final bucket = bucketOf(data);
+  String cell(int column, Object? value) => switch (result.keys[column]) {
+    'dimension' => groupText(value, bucket),
+    'series' => groupText(value),
+    _ => shownValue(value),
+  };
+  final unusable = [
+    for (final (:field, :count) in result.invalidValues) unusableText(oneLine(field.name, snapshotCellLength), count),
+  ];
   return KeptResult(
     sourceName: sourceName,
     lines: List.unmodifiable([
       line(resultColumns(data, result).map((column) => column.header)),
-      for (final row in result.rows.take(visualSnapshotRows)) line(row.map(shownValue)),
+      for (final row in result.rows.take(visualSnapshotRows))
+        line([for (final (i, value) in row.take(visualSnapshotColumns + 1).indexed) cell(i, value)]),
       if (result.rows.length > visualSnapshotRows) _more,
     ]),
+    note: unusable.isEmpty ? null : unusable.take(visualSnapshotColumns).join(', '),
   );
 }
 

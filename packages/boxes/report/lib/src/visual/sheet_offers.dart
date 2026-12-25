@@ -69,7 +69,3 @@ SheetArea? readArea(String text) {
   }
   return area;
 }
-
-/// [area] as [readArea] reads it; empty for a whole sheet.
-String areaText(SheetArea? area) =>
-    area == null ? '' : '${columnLetters(area.left)}${area.top + 1}:${columnLetters(area.right)}${area.bottom + 1}';

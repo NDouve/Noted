@@ -213,7 +213,11 @@ final class AxisPlot extends PlotLayout {
   List<PlacedLabel> _numbersBelow(ValueScale scale, double left, double right, List<double> shown) => _level(
     [
       for (final tick in scale.ticks)
-        (left + scale.at(tick) * (right - left), _texts.of(tickText(tick, scale.step, scale.largest), look)),
+        (
+          left + scale.at(tick) * (right - left),
+          // Under a scatter chart it can be a year.
+          _texts.of(tickText(tick, scale.step, scale.largest, isName: _isScatter && scale.largest < 10000), look),
+        ),
     ],
     kept: shown,
     places: scale.ticks,
@@ -262,7 +266,8 @@ final class AxisPlot extends PlotLayout {
     if (low < high && field.type.isNumeric) {
       final scale = ValueScale.nice((min: low, max: high), intervals: most, tight: true);
       placed = _level([
-        for (final tick in scale.ticks) (x(tick), _texts.of(tickText(tick, scale.step, scale.largest), look)),
+        for (final tick in scale.ticks)
+          (x(tick), _texts.of(tickText(tick, scale.step, scale.largest, isName: true), look)),
       ]);
     } else if (low < high) {
       final ticks = dateTicks(
@@ -350,21 +355,27 @@ final class AxisPlot extends PlotLayout {
     final mostHeight = size.height * 0.35;
     if (band < 64 * s && mostHeight >= 44 * s) {
       final every = math.max(1, (line * 1.45 / band).ceil());
-      final placed = <PlacedLabel>[];
-      for (var i = 0; i < count; i += every) {
-        final room = math.min(mostHeight, middle(i)) / math.sin(PlacedLabel.angle) - line;
-        if (room < 20 * s) continue;
-        placed.add(PlacedLabel(name(i, room), Offset(middle(i), line * 0.35), isTurned: true));
-      }
-      return placed;
+      final rooms = [
+        for (var i = 0; i < count; i += every)
+          (i, math.min(mostHeight, middle(i)) / math.sin(PlacedLabel.angle) - line),
+      ]..removeWhere((name) => name.$2 < 20 * s);
+      return [
+        for (final (i, painter) in _names(rooms)) PlacedLabel(painter, Offset(middle(i), line * 0.35), isTurned: true),
+      ];
     }
     final every = math.max(1, (64 * s / band).ceil());
     // Each stands for the middle one of so many, so the first has room too.
-    return [
+    final rooms = <(int, double)>[
       for (var i = math.min(count - 1, (every - 1) ~/ 2); i < count; i += every)
-        if (math.min(every * band - 8, 2 * math.min(middle(i), size.width - middle(i))) case final double room)
-          _centered(name(i, math.max(8.0, room)), middle(i)),
+        (i, math.max(8.0, math.min(every * band - 8, 2 * math.min(middle(i), size.width - middle(i))))),
     ];
+    return [for (final (i, painter) in _names(rooms)) _centered(painter, middle(i))];
+  }
+
+  /// The categories with the room their names have.
+  Iterable<(int, TextPainter)> _names(List<(int, double)> rooms) {
+    final painters = _texts.apart([for (final (i, room) in rooms) (data.categoryText(i), room)], look);
+    return [for (final (at, (i, _)) in rooms.indexed) (i, painters[at])];
   }
 
   PlacedLabel _centered(TextPainter painter, double x) =>
@@ -376,26 +387,21 @@ final class AxisPlot extends PlotLayout {
   // The names at the left of bars.
 
   /// The bars that have a name: all, or the middle one of every so many.
-  final List<int> _namedBars = [];
+  final List<(int, TextPainter)> _namedBars = [];
 
   double _barLabelWidth(double height) {
     final count = data.categoryCount, every = math.max(1, (look.line * 1.1 * count / math.max(1, height)).ceil());
-    var widest = 0.0;
-    if (size.height < look.line) return widest;
-    for (var i = math.min(count - 1, (every - 1) ~/ 2); i < count && i >= 0; i += every) {
-      _namedBars.add(i);
-      widest = math.max(widest, _barLabel(i).width);
-    }
-    return widest;
+    if (size.height < look.line) return 0;
+    final room = math.min(size.width * 0.35, 220 * look.scale);
+    _namedBars.addAll(
+      _names([for (var i = math.min(count - 1, (every - 1) ~/ 2); i < count && i >= 0; i += every) (i, room)]),
+    );
+    return _namedBars.fold(0, (widest, bar) => math.max(widest, bar.$2.width));
   }
-
-  TextPainter _barLabel(int category) =>
-      _texts.of(data.categoryText(category), look, maxWidth: math.min(size.width * 0.35, 220 * look.scale));
 
   void _barLabels(double right) {
     var end = double.negativeInfinity;
-    for (final i in _namedBars) {
-      final label = _barLabel(i);
+    for (final (i, label) in _namedBars) {
       final y = _within(plot.top + (i + 0.5) * _band - label.height / 2, size.height - label.height);
       if (y < end) continue;
       end = y + label.height;

@@ -37,6 +37,11 @@ List<String> usedFields(VisualChart chart) {
 String? unitOf(VisualData data, VisualMeasure measure) =>
     measure.aggregation.needsNumbers ? data.field(measure.field)?.unit : null;
 
+/// The part of the calendar the groups of [data] are; null when they aren't
+/// dates.
+DateBucket? bucketOf(VisualData data) =>
+    data.field(data.chart.dimension)?.type.isTemporal ?? false ? data.chart.bucket : null;
+
 /// The question the chart of [data] asks. What its kind has no use for, or what
 /// doesn't fit a field any more, is left out and stays in the data.
 ///
@@ -58,7 +63,7 @@ ChartQuery chartQuery(VisualData data, {List<Filter> filters = const [], List<do
     fields: data.fields,
     filters: filters,
     dimension: chart.dimension,
-    bucket: data.field(chart.dimension)?.type.isTemporal ?? false ? chart.bucket : null,
+    bucket: bucketOf(data),
     series: isGrouped || kind == ChartKind.scatter ? chart.series : null,
     measures: [
       for (final measure in measures) Measure(id: measure.id, field: measure.field, aggregation: measure.aggregation),

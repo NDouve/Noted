@@ -12,6 +12,7 @@ import '../data/data_value.dart';
 import '../data/query.dart';
 import '../data/query_result.dart';
 import '../data/report_limits.dart';
+import '../model/shown_value.dart' show groupText, groupTitle;
 import 'chart_format.dart';
 import 'chart_look.dart';
 import 'date_ticks.dart';
@@ -62,12 +63,7 @@ final class ChartWords {
       units[measure.id] ?? (measure.aggregation.needsNumbers ? field?.unit : null);
 
   /// The name of a group. A missing value and empty text are two groups.
-  String groupOf(Object? value, DataField? field, [DateBucket? bucket]) => switch (value) {
-    null => '(no value)',
-    '' => '(empty text)',
-    final DataDate date => bucketText(bucket, date) ?? format(date, field),
-    _ => format(value, field),
-  };
+  String groupOf(Object? value, [DateBucket? bucket]) => value == null ? '(no value)' : groupText(value, bucket);
 
   /// A number with its unit.
   String valueOf(double? value, DataField? field, String? unit) =>
@@ -143,6 +139,8 @@ final class ChartData {
     this.xRange,
     this.xTitle = '',
     this.cutLine,
+    this.top,
+    this.total,
   }) : seriesPoints = [for (final _ in series) <int>[]] {
     var categories = 0;
     for (final (i, point) in points.indexed) {
@@ -183,11 +181,10 @@ final class ChartData {
     final partAt = {for (final (i, value) in parts.indexed) value: i};
 
     final series = <ChartSeries>[];
-    final partField = fieldOf(query, query.series);
     for (final part in parts) {
       for (final measure in measures) {
         final field = fieldOf(query, measure.field), name = words.nameOf(measure, field);
-        final partName = isSplit ? words.groupOf(part, partField) : null;
+        final partName = isSplit ? words.groupOf(part) : null;
         series.add(
           ChartSeries(
             name: partName == null ? name : (measures.length == 1 ? partName : '$partName · $name'),
@@ -213,7 +210,13 @@ final class ChartData {
 
     final units = {for (final one in series) one.unit ?? ''}..remove('');
     final onlyMeasure = measures.length == 1 ? measures.single : null;
+    final top = switch (result.topCut) {
+      final cut? when cut.kept < cut.of => cut.kept,
+      _ => null,
+    };
+    final isRound = query.kind == ChartKind.pie || query.kind == ChartKind.donut;
     final cuts = [
+      if (isRound && top != null) 'Shares of the top ${groupDigits('$top')}.',
       ?ReportLimits.cutLine(categories.length, categoryCount),
       if (ReportLimits.cutLine(series.length, seriesCount) case final line?)
         '${line.substring(0, line.length - 1)} series.',
@@ -229,12 +232,14 @@ final class ChartData {
           ? units.join(', ')
           : _titled(words.nameOf(onlyMeasure, fieldOf(query, onlyMeasure.field)), units.firstOrNull),
       cutLine: cuts.isEmpty ? null : cuts.join(' '),
+      top: top,
+      total: onlyMeasure == null ? null : result.totals[onlyMeasure.id],
     ).._look(rows, firstMeasure);
   }
 
   static ChartData _scatter(ChartQuery query, QueryResult result, ChartWords words, ReportLimits limits) {
     final rows = result.rows, isSplit = result.keys.length > 2;
-    final x = fieldOf(query, query.x), y = fieldOf(query, query.y), partField = fieldOf(query, query.series);
+    final x = fieldOf(query, query.x), y = fieldOf(query, query.y);
     var parts = isSplit ? ({for (final row in rows) row[2]}.toList()..sort(compareValues)) : <Object?>[null];
     final partCount = parts.length;
     if (partCount > limits.drawnGroups) parts = parts.sublist(0, limits.drawnGroups);
@@ -260,7 +265,7 @@ final class ChartData {
       series: [
         for (final (i, part) in parts.indexed)
           ChartSeries(
-            name: isSplit ? words.groupOf(part, partField) : (y?.name ?? ''),
+            name: isSplit ? words.groupOf(part) : (y?.name ?? ''),
             style: SeriesStyle(i),
             field: y,
             unit: y?.unit,
@@ -307,8 +312,15 @@ final class ChartData {
   final String valueTitle;
   final String xTitle;
 
-  /// Says how many of how many are drawn, when it isn't all.
+  /// Says how many of how many are drawn, and of what the shares are, when it
+  /// isn't all.
   final String? cutLine;
+
+  /// How many groups a top list kept; null when it left none out.
+  final int? top;
+
+  /// The only measure over all rows, also of groups that a top list left out.
+  final double? total;
 
   /// The first point of each category, and the number of points.
   final List<int> _starts = [];
@@ -369,7 +381,7 @@ final class ChartData {
     final value => daysOf(value),
   };
 
-  String categoryText(int category) => words.groupOf(categories[category], dimension, query.bucket);
+  String categoryText(int category) => words.groupOf(categories[category], query.bucket);
 
   SeriesStyle styleOf(ChartPoint point) => isRound ? SeriesStyle(point.category) : series[point.series].style;
 
@@ -385,10 +397,16 @@ final class ChartData {
   double shareOf(ChartPoint point) => _whole > 0 ? (point.value ?? 0) / _whole : 0;
 
   /// The sum of the parts, where adding them says something.
-  String? get wholeText {
-    final adds = const {Aggregation.sum, Aggregation.count}.contains(query.measures.single.aggregation);
-    return adds ? words.valueOf(_whole, series.single.field, series.single.unit) : null;
-  }
+  String? get wholeText => _adds ? words.valueOf(_whole, series.single.field, series.single.unit) : null;
+
+  /// What [wholeText] is.
+  String get wholeName => top == null ? 'Total' : 'Top ${groupDigits('$top')}';
+
+  /// What a top list is taken of, for under [wholeText].
+  String? get ofText =>
+      _adds && top != null ? 'of ${words.valueOf(total, series.single.field, series.single.unit)}' : null;
+
+  bool get _adds => const {Aggregation.sum, Aggregation.count}.contains(query.measures.single.aggregation);
 
   // Words.
 
@@ -398,14 +416,19 @@ final class ChartData {
     if (kind == ChartKind.scatter) {
       final x = fieldOf(query, query.x);
       return ChartDetails(series.length > 1 ? one.name : '', [
-        (name: x?.name ?? '', value: words.valueOf(point.x, x, x?.unit)),
+        (
+          name: x?.name ?? '',
+          // As on the axis, where it can be a year.
+          value: point.x!.abs() < 10000 ? withUnit(groupText(point.x), x?.unit) : words.valueOf(point.x, x, x?.unit),
+        ),
         (name: one.field?.name ?? '', value: value),
       ], one.style);
     }
     final skipping = _skipping(point.category);
     return ChartDetails(categoryText(point.category), [
       point.isPlace ? (name: '', value: notShown) : (name: one.name, value: value),
-      if (isRound && point.value != null) (name: 'Share', value: shareText(shareOf(point))),
+      if (isRound && point.value != null)
+        (name: top == null ? 'Share' : 'Share of the top ${groupDigits('$top')}', value: shareText(shareOf(point))),
       for (final name in skipping.take(_mostSkipping)) (name: name, value: noRows),
       if (skipping.length > _mostSkipping)
         (name: '${groupDigits('${skipping.length - _mostSkipping}')} more', value: noRows),
@@ -454,7 +477,6 @@ final class ChartData {
       }
     }
     String named(List<Object?> row, int at) {
-      final split = fieldOf(query, query.series);
       if (kind == ChartKind.scatter) return words.valueOf(row[1] as double?, series.first.field, series.first.unit);
       final measure = query.measures[at - firstMeasure], field = fieldOf(query, measure.field);
       final value = words.valueOf(
@@ -463,8 +485,8 @@ final class ChartData {
         words.unitOf(measure, field),
       );
       return [
-        words.groupOf(row.first, dimension, query.bucket),
-        if (firstMeasure > 1) words.groupOf(row[1], split),
+        words.groupOf(row.first, query.bucket),
+        if (firstMeasure > 1) words.groupOf(row[1]),
         if (query.measures.length > 1) words.nameOf(measure, field),
         value,
       ].join(', ');
@@ -481,7 +503,7 @@ final class ChartData {
     };
     final what = kind == ChartKind.scatter
         ? '$valueTitle by $xTitle'
-        : '${query.measures.length == 1 ? valueTitle : [for (final measure in query.measures) words.nameOf(measure, fieldOf(query, measure.field))].join(', ')} by ${dimension?.name ?? ''}';
+        : '${query.measures.length == 1 ? valueTitle : [for (final measure in query.measures) words.nameOf(measure, fieldOf(query, measure.field))].join(', ')} by ${groupTitle(dimension?.name ?? '', query.bucket)}';
     _summary = shortened(
       [
         '$name, $what',

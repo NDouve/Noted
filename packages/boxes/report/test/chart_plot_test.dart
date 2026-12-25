@@ -582,6 +582,77 @@ void main() {
       );
       expect(labelOf(plot, 'Total'), isNull);
     });
+
+    group('of a top list', () {
+      Future<Asked> askTop(ChartKind kind, {int top = 2}) => ask(kind, [
+        ['a', 'x', 50],
+        ['b', 'x', 30],
+        ['c', 'x', 20],
+      ], top: top);
+
+      test('say what the middle is the sum of', () async {
+        final plot = plotOf<RoundPlot>(await askTop(ChartKind.donut));
+        final [name, sum, rest] = [
+          for (final text in ['Top 2', '80', 'of 100']) labelOf(plot, text)!.rect,
+        ];
+        expect((name.bottom <= sum.top, sum.bottom <= rest.top), (true, true));
+        expect(labelOf(plot, 'Total'), isNull);
+        // A smaller hole has the name, and no hole has the number alone.
+        for (var side = 60.0; side < 300; side += 4) {
+          final small = plotOf<RoundPlot>(await askTop(ChartKind.donut), size: Size.square(side));
+          if (labelOf(small, '80') != null) expect(labelOf(small, 'Top 2'), isNotNull, reason: '$side');
+        }
+      });
+
+      test('say of what each share is', () async {
+        for (final kind in [ChartKind.pie, ChartKind.donut]) {
+          final data = dataOf(await askTop(kind));
+          expect(data.detailsOf(0).lines.last, (name: 'Share of the top 2', value: '63%'));
+          expect(data.spokenRow(1), endsWith('Share of the top 2: 38%'));
+          expect(data.cutLine, 'Shares of the top 2.');
+        }
+      });
+
+      test('that leaves nothing out are of the total', () async {
+        final asked = await askTop(ChartKind.donut, top: 3);
+        expect(labelOf(plotOf(asked), 'Total'), isNotNull);
+        expect(dataOf(asked).detailsOf(0).lines.last.name, 'Share');
+        expect(dataOf(asked).cutLine, isNull);
+        expect(dataOf(await askTop(ChartKind.column)).cutLine, isNull);
+      });
+    });
+  });
+
+  group('a year or a code as a name has no commas', () {
+    const years = [
+      [2023, 'x', 1500],
+      [2024, 'x', 2500],
+      [10115, 'x', 3500],
+    ];
+
+    test('under columns, in details and in words', () async {
+      final asked = await ask(ChartKind.column, years, by: FieldType.number);
+      final data = dataOf(asked);
+      expect(data.detailsOf(1).title, '2024');
+      expect(data.detailsOf(1).lines.single.value, '2,500');
+      expect(data.summary, contains('Highest: 10115, 3,500.'));
+      expect(labelOf(plotOf(asked), '10115'), isNotNull);
+      expect(labelOf(plotOf(asked), '2024'), isNotNull);
+    });
+
+    test('on the scale of a line and under a scatter chart', () async {
+      final line = plotOf(
+        await ask(ChartKind.line, [
+          for (var year = 2020; year < 2026; year++) [year, 'x', 1],
+        ], by: FieldType.number),
+      );
+      expect(labelOf(line, '2022'), isNotNull);
+      final points = await ask(ChartKind.scatter, [
+        for (var year = 2020; year < 2026; year++) ['a', 'x', year, 1],
+      ]);
+      expect(labelOf(plotOf(points), '2022'), isNotNull);
+      expect(dataOf(points).detailsOf(4).lines.first.value, '2024');
+    });
   });
 
   group('axes', () {
@@ -616,7 +687,14 @@ void main() {
       expect(level.map((label) => (label.painter.plainText, label.isTurned)), [
         for (var i = 0; i < 4; i++) ('Name $i', false),
       ]);
-      final short = named(await columns(4, 'A name that is far too long '));
+      final short = named(
+        plotOf<AxisPlot>(
+          await ask(ChartKind.column, [
+            for (final name in ['First', 'Second', 'Third', 'Fourth']) ['$name of the names that are too long', 'x', 1],
+          ]),
+          size: const Size(480, 300),
+        ),
+      );
       expect(short.map((label) => (label.painter.didExceedMaxLines, label.isTurned)), everyElement((true, false)));
       expect(short, hasLength(4));
       final turned = named(await columns(12, 'Category name '));
@@ -624,6 +702,76 @@ void main() {
       expect(turned.map((label) => label.isTurned), everyElement(isTrue));
       final some = named(await columns(150, 'Category '));
       expect(some.length, inInclusiveRange(8, 30));
+    });
+
+    /// What the axis shows of each of [names], which are in the order of text.
+    Future<(List<String>, ChartData)> shown(
+      List<String> names, {
+      ChartKind kind = ChartKind.column,
+      Size size = const Size(480, 300),
+    }) async {
+      final asked = await ask(kind, [
+        for (final (i, name) in names.indexed) [name, 'x', i + 1],
+      ]);
+      final plot = plotOf<AxisPlot>(asked, size: size);
+      final labels = [
+        for (final label in plot.labels)
+          if (kind == ChartKind.bar ? label.rect.right < plot.plot.left : label.at.dy > plot.plot.bottom)
+            // What is seen: a text that is cut shows its start only.
+            label.painter.didExceedMaxLines
+                ? label.painter.plainText.substring(
+                    0,
+                    label.painter.getPositionForOffset(Offset(label.painter.width, 4)).offset - 1,
+                  )
+                : label.painter.plainText,
+      ];
+      return (labels, dataOf(asked));
+    }
+
+    test('names that would be cut to the same text show where they differ', () async {
+      const start = 'Extremely long name of a region in the ';
+      for (final (kind, size) in [
+        (ChartKind.column, const Size(480, 300)),
+        (ChartKind.bar, const Size(300, 300)),
+        // Turned.
+        (ChartKind.column, const Size(240, 400)),
+      ]) {
+        const ends = ['east', 'north', 'south', 'west'];
+        final names = [for (final end in ends) '$start$end'];
+        final (labels, data) = await shown(names, kind: kind, size: size);
+        expect(labels.toSet(), hasLength(4), reason: '$kind $size: $labels');
+        for (final (i, end) in ends.indexed) {
+          expect(labels[i], allOf(startsWith('…'), endsWith(end)));
+          expect(data.detailsOf(i).title, names[i]);
+          expect(data.spokenRow(i), contains(names[i]));
+        }
+      }
+    });
+
+    test('names of two groups stay apart, a name alone keeps its start', () async {
+      final (labels, _) = await shown(
+        [
+          'Another name that is too long',
+          for (final group in ['east', 'west'])
+            for (final n in [1, 2]) 'Extremely long name of the region $group, which has a long part $n',
+        ],
+        kind: ChartKind.bar,
+        size: const Size(300, 300),
+      );
+      expect(labels.first, startsWith('Another'));
+      expect([for (final label in labels.skip(1)) label.substring(0, 5)], ['…east', '…east', '…west', '…west']);
+      final (short, _) = await shown(['North', 'South']);
+      expect(short, ['North', 'South']);
+    });
+
+    test('names of other letters are dropped by whole characters', () async {
+      final (labels, _) = await shown([
+        for (final end in ['a', 'b', 'c']) '${'👩‍👩‍👧' * 30}$end',
+      ]);
+      for (final label in labels) {
+        expect(label.replaceAll('…', ''), matches(RegExp('^(👩‍👩‍👧)*[abc]\$', unicode: true)));
+      }
+      expect(labels.toSet(), hasLength(3));
     });
 
     test('dates have the year below the first one and where it changes', () async {

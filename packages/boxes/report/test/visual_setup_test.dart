@@ -261,6 +261,8 @@ void main() {
     expect(t.widget<TextField>(w.control('range')).controller!.text, 'A1:C2');
     expect((w.saved.source! as SheetRef).range, isNotNull);
     expect(w.snapshot, isNot(contains('South')));
+    expect(w.snapshot, contains('Main, A1:C2'));
+    expect(t.widget<Text>(find.byKey(visualStatusKey)).data, startsWith('Main, A1:C2'));
     final before = w.saved;
     await w.type('range', 'here');
     await t.testTextInput.receiveAction(TextInputAction.done);

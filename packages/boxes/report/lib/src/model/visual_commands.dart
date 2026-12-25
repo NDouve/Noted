@@ -24,8 +24,8 @@ abstract final class VisualCommands {
   ///
   /// A column that has the name of a field takes over its id and unit, so the
   /// chart stays when all the fields it shows are found again; otherwise it is a
-  /// new default chart. A field also keeps a type that still takes the values:
-  /// text, or numbers of which only integers are left.
+  /// new default chart. A field also keeps the type text, and which kind of
+  /// number it is.
   ///
   /// The source the Visual has already, picked again, never changes the chart. A
   /// field it names whose column is gone stays, so that the box says which one.
@@ -47,9 +47,8 @@ abstract final class VisualCommands {
           }),
         );
       } else {
-        final old = data.fields[at].type;
-        final keeps = old == FieldType.text || (old == FieldType.number && types[i].isNumeric);
-        fields.add(changedJson(oldFields[at]! as Map<String, Object?>, {'type': (keeps ? old : types[i]).name}));
+        final type = data.fields[at].type.foundAgain(types[i]);
+        fields.add(changedJson(oldFields[at]! as Map<String, Object?>, {'type': type.name}));
       }
     }
     final keepsAll = data.chart.kind != null && _isReadAgain(data.source, source);

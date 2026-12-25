@@ -47,7 +47,7 @@ void main() {
       ),
     );
     final table = SheetTable.of(data, 'id-Main', header: true)!;
-    final adapter = SheetSourceTable(table, data.sheets.first, null);
+    final adapter = (await SheetSourceTable.read(table, data.sheets.first, null, RunToken()))!;
     expect([for (final column in adapter.columns) column.name], ['T', 'V']);
     expect((adapter.rowCount, adapter.isUntyped), (9, false));
     expect(adapter.valueAt(8, 1), formulaPending);
@@ -89,13 +89,69 @@ void main() {
       ),
     );
     const range = CellRange(0, 1, 1, 2, 2);
-    final adapter = SheetSourceTable(
-      SheetTable.of(data, 'id-Main', range: range, header: true)!,
-      data.sheets.first,
-      range,
-    );
+    final table = SheetTable.of(data, 'id-Main', range: range, header: true)!;
+    final adapter = (await SheetSourceTable.read(table, data.sheets.first, range, RunToken()))!;
     expect([for (final column in adapter.columns) column.name], ['Day', 'N']);
     expect((adapter.rowCount, adapter.valueAt(0, 0), adapter.valueAt(0, 1)), (1, DataDate.of(2024, 2, 29), 2.0));
+  });
+
+  test('a blank row is no row, and one with an error, a formula, a 0 or a no is', () async {
+    final data = dataOf(
+      sheetBox(
+        [
+          ['T', 'V'],
+          [null, null],
+          ['a', null],
+          ['', null],
+          [null, formula('=1/0')],
+          [formula('=""'), null],
+          [null, 0],
+          [],
+          [null, false],
+          [
+            null,
+            {'v': 45351, 's': 0},
+          ],
+        ],
+        styles: [
+          {
+            'n': {'k': 'date'},
+          },
+        ],
+      ),
+    );
+    final table = SheetTable.of(data, 'id-Main', header: true)!;
+    final before = await SheetSourceTable.read(table, data.sheets.first, null, RunToken());
+    expect(before!.rowCount, 6, reason: 'a formula without a result is no blank');
+    await table.calculate();
+    final adapter = (await SheetSourceTable.read(table, data.sheets.first, null, RunToken()))!;
+    expect(
+      [for (var row = 0; row < adapter.rowCount; row++) (adapter.valueAt(row, 0), adapter.valueAt(row, 1))],
+      [
+        ('a', null),
+        (null, const DataFault('#DIV/0!')),
+        (null, 0.0),
+        (null, false),
+        // The style is that of its own row.
+        (null, DataDate.of(2024, 2, 29)),
+      ],
+    );
+  });
+
+  test('blank rows are looked for in slices, and a cancelled run ends', () async {
+    final data = dataOf(
+      sheetBox([
+        ['T', 'V'],
+        for (var row = 0; row < 5000; row++) [],
+        ['a', 1],
+      ]),
+    );
+    final table = SheetTable.of(data, 'id-Main', header: true)!, token = RunToken();
+    expect((await SheetSourceTable.read(table, data.sheets.first, null, token))!.rowCount, 1);
+    expect(token.pauses, 5);
+    final cancelled = RunToken()..cancel();
+    expect(await SheetSourceTable.read(table, data.sheets.first, null, cancelled), isNull);
+    expect(cancelled.pauses, 1);
   });
 
   test('reads the clock: a formula with TODAY or NOW, on any sheet', () {

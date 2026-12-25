@@ -157,4 +157,4 @@ String slicerSnapshot(SlicerData data) {
   return '$text';
 }
 
-String _shown(Object? value) => oneLine(shownValue(value), snapshotCellLength);
+String _shown(Object? value) => oneLine(groupText(value), snapshotCellLength);

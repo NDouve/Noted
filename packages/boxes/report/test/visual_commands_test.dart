@@ -112,6 +112,8 @@ void main() {
       data = VisualCommands.setFieldType(data, idOf(data, 'Day'), _text);
       final next = picked({'Region': _text, 'Amount': FieldType.integer, 'Day': FieldType.integer}, data);
       expect({for (final f in next.fields) f.name: f.type}, {'Region': _text, 'Amount': _number, 'Day': _text});
+      data = VisualCommands.setFieldType(data, idOf(data, 'Amount'), FieldType.integer);
+      expect(picked({'Region': _text, 'Amount': _number}, data, 'other').fields.last.type, FieldType.integer);
     });
   });
 
@@ -361,6 +363,35 @@ void main() {
       });
       expect(slicerOf(other.json), other);
       expect(SlicerCommands.pickSource(data, SheetRef(box: 'x', sheet: 'y')).field, isNull);
+    });
+
+    test('another source keeps the field that is there, and a pick that fits it', () {
+      final to = SheetRef(box: 'x', sheet: 'y');
+      const columns = [TableColumn('Other'), TableColumn('Region')];
+      final moved = SlicerCommands.pickSource(data, to, columns, [_number, _text]);
+      expect(sameSource(moved.source, to), isTrue);
+      expect([moved.json['field'], moved.json['pick']], [data.json['field'], data.json['pick']]);
+      // Text stays text, as in a chart.
+      expect(SlicerCommands.pickSource(data, to, columns, [_number, _number]).json['pick'], data.json['pick']);
+      final gone = SlicerCommands.pickSource(data, to, columnsNamed(['Region', 'Region']), [_text, _text]);
+      expect((gone.field, gone.json['pick']), (null, null));
+
+      SlicerData of(String type, Map<String, Object?> pick) => slicerOf({
+        'v': 1,
+        'field': {'name': 'Region', 'type': type},
+        'pick': pick,
+      });
+      final range = of('integer', {'mode': 'range', 'min': 2});
+      final numbers = SlicerCommands.pickSource(range, to, columns, [_text, _number]);
+      expect([numbers.field!.type, numbers.json['pick']], [FieldType.integer, range.json['pick']]);
+      final days = SlicerCommands.pickSource(range, to, columns, [_text, _date]);
+      expect((days.field!.type, days.json['pick']), (_date, null));
+      // Numbers are shown as a range, where a list would be out of sight.
+      final yes = of('boolean', {
+        'mode': 'values',
+        'values': [null],
+      });
+      expect(SlicerCommands.pickSource(yes, to, columns, [_text, _number]).json['pick'], isNull);
     });
 
     test('picks values, a range, everything or nothing', () {

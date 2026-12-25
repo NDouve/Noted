@@ -635,11 +635,104 @@ void main() {
       ]);
       await world.menu('Change source');
       await world.tap(world.within(find.byType(TextButton)).at(1));
-      await world.tap(world.within(find.widgetWithText(TextButton, 'Region')));
+      // It has the field too.
+      expect((world.slicerData().source! as SheetRef).box, 'other');
+      expect(world.storedPick(), values(['North']));
+      expect(world.chart(), 'sum 10');
+      expect(world.chart('x'), 'sum 4');
+      await world.undo();
+      expect((world.slicerData().source! as SheetRef).box, 's');
+      expect(world.c.canUndo, isFalse);
+    });
+
+    testWidgets('changes the source to one without the field, which is asked for', (t) async {
+      final world = await open(t, [
+        _sheet,
+        sheet(const [
+          ['Place', 'Amount'],
+          ['North', 1],
+        ], id: 'other'),
+        _visual,
+        placed(visual('x', sumJson(source: {...mainSheet, 'box': 'other'})), 340, 340, 200, 100),
+        _slicer(_on('Region', pick: values(['North']))),
+      ]);
+      await world.menu('Change source');
+      await world.tap(world.within(find.byType(TextButton)).at(1));
+      expect((world.slicerData().source! as SheetRef).box, 's');
+      await world.tap(world.within(find.widgetWithText(TextButton, 'Place')));
       expect((world.slicerData().source! as SheetRef).box, 'other');
       expect(world.storedPick(), isNull);
-      expect(world.chart(), 'sum 10');
-      expect(world.chart('x'), 'sum 10');
+    });
+  });
+
+  group('a source that no chart reads', () {
+    const unused = 'No chart on this page uses this data.', again = 'Pick the source again';
+    const range = {'top': 0, 'left': 0, 'bottom': 2, 'right': 1};
+    final onRange = visual('v', sumJson(source: {...mainSheet, 'range': range}));
+
+    testWidgets('of a Sheet says so, and picked again keeps the field and the pick', (t) async {
+      final slicer = _slicer(_on('Region', pick: values(['North'])));
+      final world = await open(t, [_sheet, _visual, slicer]);
+      expect(world.shownText(), isNot(contains(unused)));
+      expect(world.chart(), 'sum 4');
+      await world.replace(onRange);
+      expect(world.chart(), 'sum 3', reason: 'it isn\'t filtered');
+      expect(world.text(unused), findsOneWidget);
+      expect(world.text('North'), findsOneWidget);
+      await world.tap(world.text(again));
+      expect((world.slicerData().source! as SheetRef).range, isNotNull);
+      expect(world.slicerData().field!.name, 'Region');
+      expect(world.storedPick(), values(['North']));
+      expect(world.chart(), 'sum 1');
+      expect(world.shownText(), isNot(contains(unused)));
+      await world.undo();
+      expect((world.slicerData().source! as SheetRef).range, isNull);
+      expect(world.c.canUndo, isFalse);
+    });
+
+    testWidgets('of a file says so, and picked again keeps the field and the pick', (t) async {
+      final rows = _records(['East', 'West']), next = _records(['East', 'North', 'South']);
+      final world = await open(t, [
+        _fileVisual(rows),
+        _slicer(_fileSlicer(rows, pick: values(['East']))),
+      ]);
+      expect(world.chart(), 'sum 1');
+      await world.replace(_fileVisual(next));
+      expect(world.chart(), 'sum 3');
+      expect(world.text(unused), findsOneWidget);
+      await world.tap(world.text(again));
+      expect(world.storedPick(), values(['East']));
+      expect(world.chart(), 'sum 1');
+      expect(world.text('South'), findsOneWidget);
+    });
+
+    testWidgets('has its range under the sentence, and a draft that the button gives up', (t) async {
+      final world = await open(t, [_sheet, onRange, _slicer(_on('Amount', type: 'number'))]);
+      expect(world.text(unused), findsOneWidget);
+      await world.type('slicer-from', '2');
+      await world.tap(world.text(again));
+      expect(world.storedPick(), {'mode': 'all'});
+      expect(typed(world, 'slicer-from'), '');
+      expect(world.shownText(), isNot(contains(unused)));
+    });
+
+    testWidgets('is said on a read-only page, without the button', (t) async {
+      final world = await open(t, [_sheet, onRange, _slicer()], isReadOnly: true);
+      expect(world.text(unused), findsOneWidget);
+      expect(world.text(again), findsNothing);
+    });
+
+    testWidgets('and that is gone says that, with the button for another', (t) async {
+      final world = await open(t, [
+        sheet(_rows, id: 'other'),
+        visual('v', sumJson(source: {...mainSheet, 'box': 'other'})),
+        _slicer(_on('Region', pick: values(['North']))),
+      ]);
+      expect(world.text('The Sheet isn\'t on this page any more.'), findsOneWidget);
+      expect(world.shownText(), isNot(contains(unused)));
+      await world.tap(world.text(again));
+      expect((world.slicerData().source! as SheetRef).box, 'other');
+      expect(world.chart(), 'sum 4');
     });
   });
 
@@ -781,7 +874,8 @@ void main() {
       final world = await open(t, [_fileVisual(rows), _slicer(_fileSlicer(rows))]);
       expect(world.shownText(), contains('East'));
       await world.remove('v');
-      expectOnly(world, 'No chart on this page has the file.');
+      expectOnly(world, 'No chart on this page uses this data.');
+      expect(world.text('Pick the source again'), findsNothing, reason: 'there is none');
     });
 
     testWidgets('a file that is still syncing, and then comes', (t) async {
@@ -1126,9 +1220,7 @@ void main() {
     }, variant: platforms);
 
     testWidgets('of another box is written before a pick from a list', (t) async {
-      final world = await openRange(t, const {'mode': 'all'}, [
-        placed(slicer('g', _on('Region')), 580, 340, 220, 280),
-      ]);
+      final world = await openRange(t, const {'mode': 'all'}, [placed(slicer('g', _on('Region')), 580, 340, 220, 280)]);
       await world.type('slicer-from', '2');
       await click(world, world.text('South', 'g'));
       expect(world.storedPick('g'), values(['South']));
@@ -1155,6 +1247,62 @@ void main() {
       expect((typed(world, 'slicer-from'), typed(world, 'slicer-to')), ('1', '4'));
       await drafts(world);
       expect(world.storedPick(), between(1, 4));
+    }, variant: platforms);
+
+    testWidgets('stays with its focus while a long read calculates', (t) async {
+      List<List<Object?>> many(int first) => [
+        ['Region', 'Amount'],
+        for (var i = 0; i < 2500; i++) ['North', first + i],
+      ];
+      final world = await open(t, [sheet(many(1)), _visual, _slicer(amount(between(2, 3)))], touch: !isMouse());
+      expect(_field(world, 'slicer-from').decoration!.hintText, '1');
+      await world.type('slicer-to', '4');
+      // Each pause of the read takes a second.
+      await runZoned(
+        () async {
+          await world.replace(sheet(many(5)));
+          expect(world.text('Calculating…'), findsOneWidget);
+          expect(typed(world, 'slicer-to'), '4');
+          expect(_field(world, 'slicer-to').focusNode!.hasFocus, isTrue);
+          expect(_field(world, 'slicer-from').decoration!.hintText, '');
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, parent, zone, delay, run) =>
+              parent.createTimer(zone, delay == Duration.zero ? const Duration(seconds: 1) : delay, run),
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        await world.settle();
+      }
+      expect(world.text('Calculating…'), findsNothing);
+      expect(typed(world, 'slicer-to'), '4');
+      expect(_field(world, 'slicer-from').decoration!.hintText, '5');
+      await drafts(world);
+      expect(world.storedPick(), between(2, 4));
+    }, variant: platforms);
+
+    testWidgets('stays when its chart gets another source, which is said above it', (t) async {
+      final world = await openRange(t, between(2, 3), [sheet(_rows, id: 'other')]);
+      await world.type('slicer-to', '4');
+      await world.replace(visual('v', sumJson(source: {...mainSheet, 'box': 'other'})));
+      expect(world.text('No chart on this page uses this data.'), findsOneWidget);
+      expect(typed(world, 'slicer-to'), '4');
+      expect(_field(world, 'slicer-to').focusNode!.hasFocus, isTrue);
+      await drafts(world);
+      expect(world.storedPick(), between(2, 4));
+    }, variant: platforms);
+
+    testWidgets('is not written for a source that changed in the same frame', (t) async {
+      final world = await openRange(t, between(2, 3), [sheet(_rows, id: 'other')]);
+      await world.type('slicer-to', '4');
+      final other = _slicer(
+        regionSlicer(between(1, 2), field: 'Amount', type: 'number', source: {...mainSheet, 'box': 'other'}),
+      );
+      world.c
+        ..applyExternal(world.c.page.replaceNode(other.withBounds(world.c.page.node('f')!.bounds!)))
+        ..commitOpenEditors();
+      await world.settle();
+      expect(world.storedPick(), between(1, 2));
     }, variant: platforms);
 
     testWidgets('is never written against another source', (t) async {

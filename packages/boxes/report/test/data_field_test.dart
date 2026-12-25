@@ -127,7 +127,8 @@ void main() {
     ))!.single;
 
     test('all values have to agree', () async {
-      expect(await typeOf(['1', '2', '-3']), integer);
+      // The next one may have a fraction.
+      expect(await typeOf(['1', '2', '-3']), number);
       expect(await typeOf(['1', '2.5']), number);
       expect(await typeOf(['2.5', '1']), number);
       expect(await typeOf(['1', 'x']), text);
@@ -140,7 +141,7 @@ void main() {
     });
 
     test('missing values and error cells have no say', () async {
-      expect(await typeOf(['', '1', null, const DataFault('#N/A')]), integer);
+      expect(await typeOf(['', '1', null, const DataFault('#N/A')]), number);
       expect(await typeOf(['', null]), text);
       expect(await typeOf([]), text);
     });
@@ -170,7 +171,7 @@ void main() {
         expect(await grouped(['1.234', odd]), number, reason: odd);
         expect(await grouped([odd, '1.234']), number, reason: odd);
       }
-      expect(await grouped(['12', '13']), integer);
+      expect(await grouped(['12', '13']), number);
       expect(await grouped(['12', '1.234.567']), text);
       expect(await typeOf(['1.234', '5.678']), number);
     });
@@ -179,7 +180,7 @@ void main() {
       expect(await typeOf(['12', '13'], isUntyped: false), text);
       expect(await typeOf(['true'], isUntyped: false), text);
       expect(await typeOf(['2024-02-29'], isUntyped: false), date);
-      expect(await typeOf([1.0, 2.0], isUntyped: false), integer);
+      expect(await typeOf([1.0, 2.0], isUntyped: false), number);
       expect(await typeOf([1.0, 2.5], isUntyped: false), number);
       expect(await typeOf([1.0, true], isUntyped: false), text);
       expect(await typeOf([DataDate.of(2024, 2, 29)], isUntyped: false), date);

@@ -9,7 +9,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 
 import '../chart/chart_view.dart';
 import '../data/chart_query.dart';
-import '../model/shown_value.dart' show shownNumber;
+import '../model/shown_value.dart' show shownNumber, unusableText;
 import '../model/visual_data.dart';
 import '../model/visual_query.dart';
 import '../source/visual_state.dart';
@@ -59,7 +59,8 @@ class VisualBody extends StatelessWidget {
       final height = constraints.maxHeight;
       final title = data.title.trim(), status = visualStatus(state);
       final hasTitle = title.isNotEmpty && height >= 5 * line;
-      final hasStatus = (status != null || button != null) && height >= 6 * line;
+      // Values that are left out are said in a smaller box too.
+      final hasStatus = (status != null || button != null) && height >= (status?.hasProblem ?? false ? 4 : 6) * line;
       final state_ = state;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -115,8 +116,11 @@ class VisualBody extends StatelessWidget {
       slicers.length == 1 ? '“${slicers.single.name}”' : '${slicers.length} chart filters';
   String all(List<SlicerName> slicers) => slicers.map((slicer) => '“${slicer.name}”').join(', ');
   final invalid = [
-    for (final (:name, :count) in ready?.invalid ?? const <({String name, int count})>[])
-      '${shownNumber(count.toDouble())} ${count == 1 ? 'value' : 'values'} in “$name” can\'t be used',
+    for (final (:name, :count) in switch (state) {
+      VisualReady(:final invalid) || NothingMatches(:final invalid) => invalid,
+      _ => const <({String name, int count})>[],
+    })
+      unusableText(name, count),
   ];
   List<String> parts(String Function(List<SlicerName> slicers) name) => [
     ?ready?.sourceName,

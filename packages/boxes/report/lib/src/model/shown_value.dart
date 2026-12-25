@@ -4,6 +4,7 @@
 
 import '../data/aggregate.dart' show Aggregation;
 import '../data/data_value.dart';
+import '../data/query.dart' show DateBucket;
 import '../data/query_result.dart';
 import 'visual_data.dart';
 import 'visual_query.dart';
@@ -22,6 +23,28 @@ String shownValue(Object? value) => switch (value) {
   final num number => shownNumber(number.toDouble()),
   _ => '$value',
 };
+
+/// The name of a group of rows, the same wherever one is named: `Mar 2024` or
+/// `Q1 2024` for the [bucket] that begins on a date, another date ISO, also that
+/// of a week. A number has no commas, since it can be a year or a code.
+String groupText(Object? value, [DateBucket? bucket]) => switch (value) {
+  final DataDate date => switch (bucket) {
+    DateBucket.month => '${monthNames[date.parts.month - 1]} ${date.parts.year}',
+    DateBucket.quarter => 'Q${(date.parts.month + 2) ~/ 3} ${date.parts.year}',
+    DateBucket.day || DateBucket.week || null => '$date',
+  },
+  num() => shownValue(value).replaceAll(',', ''),
+  _ => shownValue(value),
+};
+
+/// What the groups themselves are called, the same wherever they are named: the
+/// field, with the [bucket] when its name doesn't say it. `Date (month)`.
+String groupTitle(String field, DateBucket? bucket) =>
+    bucket == null || RegExp('\\b${bucket.name}(s|ly)?\\b', caseSensitive: false).hasMatch(field)
+    ? field
+    : '$field (${bucket.name})';
+
+const List<String> monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /// `1,234.5`: at most two decimals from 100 up, four from 1 up, and six digits
 /// below. Numbers of 16 digits and more, and very small ones, have an exponent.
@@ -43,6 +66,10 @@ final RegExp _thousands = RegExp(r'(?<=\d)(?=(\d{3})+$)');
 /// Without the zeros behind the last decimal.
 String _trimmed(String number) => number.contains('.') ? number.replaceFirst(RegExp(r'\.?0+$'), '') : number;
 
+/// `2 values in “Amount” can't be used`: they aren't of the field's type.
+String unusableText(String field, int count) =>
+    '${shownNumber(count.toDouble())} ${count == 1 ? 'value' : 'values'} in “$field” can\'t be used';
+
 /// What a column of a result holds.
 final class ResultColumn {
   const ResultColumn(this.key, this.label, [this.unit]);
@@ -59,21 +86,20 @@ final class ResultColumn {
 /// The columns of a [result] of [data], in order.
 List<ResultColumn> resultColumns(VisualData data, QueryResult result) {
   final chart = data.chart;
-  ResultColumn ofField(String key, String? id, [String more = '']) {
+  ResultColumn ofField(String key, String? id, {String more = '', DateBucket? bucket}) {
     final field = data.field(id);
-    return ResultColumn(key, '${field?.name ?? ''}$more', field?.unit);
+    return ResultColumn(key, '${groupTitle(field?.name ?? '', bucket)}$more', field?.unit);
   }
 
-  final isBucketed = chart.bucket != null && (data.field(chart.dimension)?.type.isTemporal ?? false);
   return [
     for (final key in result.keys)
       switch (key) {
-        'dimension' => ofField(key, chart.dimension, isBucketed ? ' by ${chart.bucket!.name}' : ''),
+        'dimension' => ofField(key, chart.dimension, bucket: bucketOf(data)),
         'series' => ofField(key, chart.series),
         'x' => ofField(key, chart.x),
         'y' => ofField(key, chart.y),
-        'lower' => ofField(key, chart.x, ' from'),
-        'upper' => ofField(key, chart.x, ' to'),
+        'lower' => ofField(key, chart.x, more: ' from'),
+        'upper' => ofField(key, chart.x, more: ' to'),
         'count' => ResultColumn(key, 'Rows'),
         _ => switch (chart.measures.where((measure) => measure.id == key).firstOrNull) {
           null => ofField(key, key),

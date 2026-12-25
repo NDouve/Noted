@@ -39,8 +39,12 @@ final class SourceGone extends SourceProblem {
   final bool isFile;
 
   @override
-  String get text => isFile ? 'No chart on this page has the file.' : 'The Sheet isn\'t on this page any more.';
+  String get text => isFile ? noChartReads : 'The Sheet isn\'t on this page any more.';
 }
+
+/// What a Slicer says whose source no Visual on the page reads: it filters
+/// nothing.
+const String noChartReads = 'No chart on this page uses this data.';
 
 final class SourceEncrypted extends SourceProblem {
   const SourceEncrypted();
@@ -153,11 +157,18 @@ final class CannotDraw extends VisualState {
   final bool isOfDevice;
 }
 
+List<({String name, int count})> invalidOf(QueryResult result) => [
+  for (final (:field, :count) in result.invalidValues) (name: field.name, count: count),
+];
+
 /// No row passes the slicers, or the source has none.
 final class NothingMatches extends VisualState {
-  const NothingMatches(this.filters);
+  const NothingMatches(this.filters, {this.invalid = const []});
 
   final VisualFilters filters;
+
+  /// See [VisualReady.invalid]. They can be why.
+  final List<({String name, int count})> invalid;
 
   @override
   String get text => 'No rows match.';
@@ -184,6 +195,8 @@ final class VisualReady extends VisualState {
   /// another one than the box holds.
   final VisualData data;
   final QueryResult result;
+
+  /// The name of the file, or of the sheet with its range: `Main, A1:B3`.
   final String sourceName;
   final VisualFilters filters;
 
@@ -192,9 +205,7 @@ final class VisualReady extends VisualState {
   final String? sourceNote;
 
   /// The fields with values that aren't of their type, and how many.
-  List<({String name, int count})> get invalid => [
-    for (final (:field, :count) in result.invalidValues) (name: field.name, count: count),
-  ];
+  List<({String name, int count})> get invalid => invalidOf(result);
 
   @override
   String? get text => null;

@@ -207,11 +207,10 @@ void main() {
       }
     });
 
-    test('have the name of their bucket in full', () {
-      final date = DataDate.of(2024, 4, 1)!;
-      expect(bucketText(DateBucket.month, date), 'Apr 2024');
-      expect(bucketText(DateBucket.quarter, date), 'Q2 2024');
-      expect([bucketText(null, date), bucketText(DateBucket.week, date)], [null, null]);
+    test('that are a name have all their digits', () {
+      expect(tickText(2024, 1, 2030), '2,024');
+      expect(tickText(2024, 1, 2030, isName: true), '2024');
+      expect(tickText(12000, 500, 14000, isName: true), '12000');
     });
   });
 }

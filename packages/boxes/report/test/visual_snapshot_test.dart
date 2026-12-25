@@ -7,6 +7,8 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_report/report_data.dart';
 import 'package:noted_box_report/report_model.dart';
+import 'package:noted_box_report/src/chart/chart_data.dart';
+import 'package:noted_box_report/src/chart/chart_table.dart';
 
 import 'model_test_support.dart';
 import 'report_test_support.dart';
@@ -228,13 +230,51 @@ void main() {
     expect(of(SlicerCommands.pickNone(data)), 'Where\nChart filter (slicer)\nRegion: none');
     expect(of(slicerOf({'v': 1})), 'Chart filter (slicer)');
     final amount = SlicerCommands.pickField(slicerOf({'v': 1}), const TableColumn('N'), number);
-    expect(of(SlicerCommands.pickRange(amount, 1000.0, null)), 'Chart filter (slicer)\nN: from 1,000');
+    // As in its fields: it can be a year.
+    expect(of(SlicerCommands.pickRange(amount, 2024.0, null)), 'Chart filter (slicer)\nN: from 2024');
     expect(of(SlicerCommands.pickRange(amount, null, 5.0)), 'Chart filter (slicer)\nN: to 5');
     expect(of(SlicerCommands.pickRange(amount, 1.0, 5.0)), 'Chart filter (slicer)\nN: 1 to 5');
     final many = of(SlicerCommands.pickValues(data, [for (var i = 0; i < 2000; i++) '€€€€€ $i\t']));
     expect(utf8.encode(many).length, lessThanOrEqualTo(8 * 1024));
     expect(many, endsWith(', …'));
     expect(many, isNot(contains('\t')));
+  });
+
+  test('a part of the calendar has one name everywhere, and its first day in a CSV', () async {
+    for (final (bucket, name, start) in [
+      (DateBucket.month, 'Mar 2024', '2024-03-01'),
+      (DateBucket.quarter, 'Q1 2024', '2024-01-01'),
+      (DateBucket.week, '2024-03-11', '2024-03-11'),
+    ]) {
+      var data = picked({'Day': date, 'N': number});
+      data = VisualCommands.setBucket(data, bucket);
+      final table = MemoryTable(
+        ['Day', 'N'],
+        [
+          [DataDate.of(2024, 3, 14), 1.0],
+        ],
+      );
+      final query = chartQuery(data), result = await answer(query.toQuery(), table);
+      expect(ChartData.of(query, result).detailsOf(0).title, name);
+      expect(ChartTableData(query, result).textAt(0, 0), name);
+      expect(await _snapshot(data, table), endsWith('\n$name\t1'));
+      expect(await _csv(data, table), endsWith('\r\n$start,1\r\n'));
+    }
+  });
+
+  test('a year that names a group has no commas', () async {
+    var data = picked({'Year': number, 'Code': number, 'N': number});
+    data = VisualCommands.setKind(data, ChartKind.column);
+    data = VisualCommands.setDimension(data, idOf(data, 'Year'));
+    data = VisualCommands.setSeries(data, idOf(data, 'Code'));
+    data = VisualCommands.setMeasureField(data, data.chart.measures.single.id, idOf(data, 'N'));
+    final table = MemoryTable(
+      ['Year', 'Code', 'N'],
+      [
+        [2024.0, 1010.0, 1500.0],
+      ],
+    );
+    expect(await _snapshot(data, table), endsWith('\n2024\t1010\t1,500'));
   });
 
   group('CSV', () {
@@ -303,7 +343,18 @@ void main() {
       for (final column in resultColumns(data, await answer(chartQuery(data, bins: [0, 5]).toQuery(), table)))
         column.header,
     ];
-    expect(await headers(data), ['Day by month', 'Region', 'Sum of A (kg)', 'How many']);
+    expect(await headers(data), ['Day (month)', 'Region', 'Sum of A (kg)', 'How many']);
+    expect(
+      [
+        for (final name in ['Date', 'Month', 'birth month', 'Months', 'Monthly', 'Amonth', ''])
+          groupTitle(name, DateBucket.month),
+      ],
+      ['Date (month)', 'Month', 'birth month', 'Months', 'Monthly', 'Amonth (month)', ' (month)'],
+    );
+    expect(groupTitle('Date', null), 'Date');
+    final query = chartQuery(data), result = await answer(query.toQuery(), table);
+    expect(ChartTableData(query, result).columns.first.title, 'Day (month)');
+    expect(ChartData.of(query, result).summary, contains(' by Day (month)'));
     expect(await headers(VisualCommands.setKind(data, ChartKind.scatter)), ['A (kg)', 'B', 'Region']);
     expect(await headers(VisualCommands.setKind(data, ChartKind.histogram)), ['A from (kg)', 'A to (kg)', 'Rows']);
     final rows = VisualCommands.setColumns(VisualCommands.setKind(data, ChartKind.table), [idOf(data, 'A')]);

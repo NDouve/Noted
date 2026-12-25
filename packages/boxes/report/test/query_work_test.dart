@@ -78,7 +78,7 @@ void main() {
 
     test('of a type inference reads each value once', () async {
       final table = _table(_limits.rows), token = RunToken();
-      expect(await inferTypes(table, token: token), [integer, integer, integer]);
+      expect(await inferTypes(table, token: token), [number, number, number]);
       expect(table.reads, 3 * _limits.rows);
       expect(token.pauses, _limits.rows ~/ ReportLimits.rowsPerSlice - 1);
     });
