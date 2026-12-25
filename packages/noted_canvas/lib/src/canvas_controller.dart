@@ -1216,6 +1216,8 @@ class CanvasController extends ChangeNotifier {
       // change is seen.
       final shown = _focusViewId;
       if (shown != null && identical(_page.node(shown), next.node(shown))) _focusViewId = null;
+      // A key typed before the next build is made from the box as it was.
+      _noteReplaced(_page, next);
       _set(next);
     } else if (step.isChangedElsewhere) {
       // The stacks changed (Undo or Redo may now be off): listeners, no save.
@@ -1435,7 +1437,8 @@ class CanvasController extends ChangeNotifier {
 
   // Each resolution below is one undo step and uses the core helper of the
   // same name; [conflict] picks the recorded other version it is about
-  // ([nextBoxConflict] if null).
+  // ([nextBoxConflict] if null). An edit made in the same frame from the box as it
+  // was is merged into what was chosen, not written over it ([_noteReplaced]).
 
   BoxRecord? _boxFor(String id) {
     final box = _page.node(id);
@@ -1462,6 +1465,7 @@ class CanvasController extends ChangeNotifier {
     );
     if (identical(next, _page)) return;
     _history.record(PageChange.replaced(box));
+    _noteReplaced(_page, next);
     _set(next);
   }
 
@@ -1479,6 +1483,7 @@ class CanvasController extends ChangeNotifier {
     );
     if (identical(next, _page)) return;
     _history.record(PageChange.replaced(box));
+    _noteReplaced(_page, next);
     _set(next);
   }
 
@@ -1497,6 +1502,7 @@ class CanvasController extends ChangeNotifier {
           if (!known.contains(n.id)) PageChange.added(n.id),
       ]),
     );
+    _noteReplaced(_page, next);
     _set(next);
   }
 
@@ -1527,6 +1533,7 @@ class CanvasController extends ChangeNotifier {
     );
     if (identical(next, _page)) return false;
     _history.record(PageChange.replaced(box));
+    _noteReplaced(_page, next);
     _set(next);
     return true;
   }

@@ -67,6 +67,61 @@ class _Untold implements BoxEdit {
   (Object?, BoxEdit) apply(Object? data) => throw StateError('untold');
 }
 
+// A box with settings, such as the codes of an AI box, in its data.
+class _SettingsCodec extends BoxCodec<Map<String, Object?>> {
+  const _SettingsCodec();
+  @override
+  String get typeId => 'test.settings';
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  Map<String, Object?> create() => {'text': ''};
+  @override
+  Map<String, Object?> decode(Object? json, int storedVersion) => {...json! as Map<String, Object?>};
+  @override
+  Object? encode(Map<String, Object?> data) => data;
+  @override
+  String snapshotText(Map<String, Object?> data) => '${data['text']}';
+  @override
+  AiExposure aiExposure(Map<String, Object?> data) => AiText(snapshotText(data));
+  @override
+  bool get hasBoxSettings => true;
+  @override
+  Object? boxSettings(Map<String, Object?> data) => settingsOfData(data);
+  @override
+  Map<String, Object?>? withBoxSettings(Map<String, Object?> data, Object? settings) => dataWithSettings(data, settings);
+  @override
+  MergeResult<Map<String, Object?>> merge(
+    Map<String, Object?> base,
+    Map<String, Object?> mine,
+    Map<String, Object?> theirs,
+  ) {
+    final m = mergeDataWithSettings(base, mine, theirs, (b, m, t) => '$b' == '$t' ? m : ('$b' == '$m' ? t : null));
+    return m == null ? const Conflicted() : Merged(m);
+  }
+}
+
+class _SettingsModule extends BoxModule<Map<String, Object?>> {
+  const _SettingsModule();
+  @override
+  BoxCodec<Map<String, Object?>> get codec => const _SettingsCodec();
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<Map<String, Object?>> box) => const SizedBox();
+  @override
+  Widget buildView(BuildContext context, BoxContext<Map<String, Object?>> box) => const SizedBox();
+}
+
+class _SetData implements BoxEdit {
+  const _SetData(this.before);
+  final Object? before;
+  @override
+  (Object?, BoxEdit) apply(Object? data) => (before, _SetData(data));
+}
+
 final Map<String, void Function(String)> _commits = {};
 
 void _commit(String data, [String id = _id]) => _commits[id]!(data);
@@ -114,7 +169,9 @@ void main() {
         NotedPage.create(PageMeta.create(id: 'p', title: 'T', order: 0)),
         (page, box) => page.insertNode(box),
       ),
-      ModuleRegistry()..register(const _Module(), alwaysOn: true, isDefault: true),
+      ModuleRegistry()
+        ..register(const _Module(), alwaysOn: true, isDefault: true)
+        ..register(const _SettingsModule(), alwaysOn: true),
       onChanged: saved.add,
     );
     final canvas = PageCanvas(controller: c);
@@ -576,6 +633,98 @@ void main() {
     }
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
+  });
+
+  group('a conflict settled, and an edit made from the box before, in one frame:', () {
+    final theirs = _box('theirs', 'x');
+    BoxRecord? edit(String before, String data) => c.editBox(_id, data, undo: _SetText(before));
+
+    Future<void> conflicted(WidgetTester t) =>
+        open(t, boxes: [_box('one', 'r1').withConflict(BoxConflict.other(node: theirs.toRaw(), at: 1))]);
+
+    final ways = <String, (void Function(), String)>{
+      'keep theirs': (() => c.resolveKeepTheirs(_id), 'theirs'),
+      'merged content': (
+        () {
+          final source = MergeSource.of(live(), theirs);
+          expect(c.resolveWithData(_id, 'both merged', source: source), isTrue);
+        },
+        'both merged',
+      ),
+      'keep mine': (() => c.resolveKeepMine(_id), 'one'),
+      'place both': (() => c.resolveKeepBoth(_id), 'one'),
+    };
+    ways.forEach((name, way) {
+      final (settle, settled) = way;
+
+      testWidgets('$name: what was settled on is kept', (t) async {
+        await conflicted(t);
+        settle();
+        expect(text(live()), settled);
+        edit('one', 'one typed');
+        await t.pumpAndSettle();
+        final all = [for (final n in c.page.nodes) n.toRaw().text].join();
+        expect(all, allOf(contains('one typed'), contains(settled)));
+        // Nothing but the settled version is recorded again.
+        expect(live().conflicts, hasLength(settled == 'one' ? 0 : 1));
+      });
+
+      testWidgets('$name: with nothing typed there is no new conflict, nor when it is typed after it', (t) async {
+        await conflicted(t);
+        settle();
+        c.commitOpenEditors();
+        await t.pumpAndSettle();
+        expect((text(live()), live().isConflicted), (settled, false));
+        edit(settled, '$settled typed');
+        await t.pumpAndSettle();
+        expect((text(live()), live().isConflicted), ('$settled typed', false));
+      });
+    });
+
+    // The kept box takes the settings of both versions (0239).
+    for (final (name, settle) in [
+      ('keep mine', () => c.resolveKeepMine(_id)),
+      ('place both', () => c.resolveKeepBoth(_id)),
+    ]) {
+      testWidgets('$name: a code revoked in the other version stays revoked', (t) async {
+        const code = '00000000000000a1';
+        final settings = {
+          'v': 1,
+          'access': {
+            'codes': [
+              BoxSettingsCode.entry(
+                id: code,
+                role: AiCodeRole.writer,
+                label: 'L',
+                hash: aiKeyHash('key'),
+                created: DateTime.utc(2026, 12),
+                box: _id,
+                page: 'p',
+              ),
+            ],
+          },
+        };
+        BoxRecord box(String text, Object? settings) => BoxRecord.create(
+          id: _id,
+          typeId: 'test.settings',
+          dataVersion: 1,
+          bounds: const Bounds(50, 50, 200, 60),
+          data: RawJson.encode({'text': text, 'settings': settings}),
+          snapshotText: text,
+          rev: 'r1',
+        );
+        final other = box('theirs', boxSettingsRevoke(settings, [code]));
+        await open(t, boxes: [box('one', settings).withConflict(BoxConflict.other(node: other.toRaw(), at: 1))]);
+        Map<String, Object?> data() => live().data!.decode()! as Map<String, Object?>;
+        final shown = data();
+        settle();
+        c.editBox(_id, {...shown, 'text': 'one typed'}, undo: _SetData(shown));
+        await t.pumpAndSettle();
+        expect(data()['text'], 'one typed');
+        expect('${data()['settings']}', contains('revoked: [$code]'));
+        expect(live().isConflicted, isFalse);
+      });
+    }
   });
 
   // A box with a recorded version this build can't read stays as it is, and
