@@ -72,6 +72,10 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   /// The source picked here, whose field isn't yet.
   ReportSource? _chosen;
 
+  /// Whether [_chosen] becomes the source once it is read, if it has the field.
+  /// What it gets later moves nothing.
+  bool _isMoving = false;
+
   SourceFields? _fields;
 
   /// What [_fields] was read from.
@@ -246,7 +250,8 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
         offers.where((offer) => sameSource(offer.source, wanted)).firstOrNull?.source;
     switch (step) {
       case _Step.source:
-        final source = offered(_chosen) ?? (offers.length == 1 ? offers.single.source : null);
+        // In place of a source that there is, only one the user chose.
+        final source = offered(_chosen) ?? (_step == null && offers.length == 1 ? offers.single.source : null);
         return (step: source == null ? _Step.source : _Step.field, source: source);
       case _Step.field:
         // A file is read through a Visual; without one the reader says so.
@@ -291,10 +296,11 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   // Another source that has the field too needs no choice of one: the field and
   // its pick stay.
   void _keepField(SourceFields fields) {
-    final data = _data;
-    if (_step != _Step.source || fields.problem != null || sameSource(data.source, fields.source)) return;
+    if (!_isMoving || fields.problem != null) return;
+    _isMoving = false;
+    if (sameSource(_data.source, fields.source)) return;
     SlicerData moved(SlicerData data) => SlicerCommands.pickSource(data, fields.source, fields.columns, fields.types);
-    if (moved(data).field != null && _change(moved)) _go(null);
+    if (moved(_data).field != null && _change(moved)) _go(null);
   }
 
   // Edits ------------------------------------------------------------------
@@ -327,9 +333,15 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
 
   void _go(_Step? step, [ReportSource? chosen]) {
     _wantsFirst = _holdFocus();
+    if (step == _Step.source && chosen == null) {
+      // The only one there is now needs no list.
+      final offers = slicerOffers(_canvas!.boxes);
+      if (offers.length == 1) chosen = offers.single.source;
+    }
     _update(() {
       _step = step;
       _chosen = chosen;
+      _isMoving = step == _Step.source && chosen != null;
       _notice = null;
     });
     _schedule();
@@ -581,7 +593,8 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
       padding: EdgeInsets.symmetric(horizontal: NotedMetrics.of(context).space2),
     ),
     onPressed: onPressed,
-    child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+    // What tells two sources apart comes last.
+    child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis),
   );
 
   // Adds what is under the header to [fixed], and what scrolls to [slivers].
@@ -649,10 +662,11 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     if (source == null && !data.isNewer) return say('No field is picked.');
     final why = state is SlicerBlocked ? state.why : null, isCalculating = why is Calculating;
     final isUnused = source != null && !offers.any((offer) => sameSource(offer.source, source));
-    if (why != null && !isCalculating) {
+    final isNoFile = isUnused && why is SourceGone && why.isFile;
+    if (why != null && !isCalculating && !isNoFile) {
       say(_why(why));
     } else if (isUnused) {
-      say(noChartReads);
+      say(_reader?.hasUnreadVisual ?? false ? unreadChartMayRead : noChartReads);
     }
     if (isUnused && _canEdit && offers.isNotEmpty) {
       slivers.add(
@@ -698,9 +712,10 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     final all = <SlicerRow>[
       // Without a list nobody knows whether a value is in the data.
       for (final value in picked)
-        if (!present.contains(value)) (value: value, label: _label(value), isPicked: true, isMissing: choices != null),
+        if (!present.contains(value))
+          (value: value, label: groupText(value), isPicked: true, isMissing: choices != null),
       for (final (:value, rows: _) in choices ?? const <({Object? value, int rows})>[])
-        (value: value, label: _label(value), isPicked: picked.contains(value), isMissing: false),
+        (value: value, label: groupText(value), isPicked: picked.contains(value), isMissing: false),
     ];
     if (data.pick is PickNone) say('Nothing passes.');
     if (!data.isFiltering && all.isNotEmpty) say('Nothing picked: all rows are shown.');
@@ -752,8 +767,6 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
       ),
     );
   }
-
-  static String _label(Object? value) => value == null ? '(blank)' : groupText(value);
 
   /// The column of the source that a range is for, and the draft of it.
   static Object _columnOf(SlicerData data) {

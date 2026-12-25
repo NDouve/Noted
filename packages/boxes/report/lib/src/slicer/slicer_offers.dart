@@ -14,27 +14,55 @@ import '../source/source_label.dart';
 typedef SlicerOffer = ({ReportSource source, String name});
 
 /// The sources of the Visuals in [boxes], each once. The names hold nothing of a
-/// Sheet that can't be read.
+/// Sheet that can't be read, and no two are the same: what tells them apart is
+/// the place of the Sheet, the title of a Visual, or a number.
 List<SlicerOffer> slicerOffers(PageBoxes boxes) {
-  final offers = <SlicerOffer>[];
+  final sources = <ReportSource>[], titles = <String>[];
   for (final box in boxes.ofType(VisualCodec.id)) {
     final data = box.data;
     if (data is! VisualData) continue;
     final source = data.source;
-    if (source == null || offers.any((offer) => sameSource(offer.source, source))) continue;
-    offers.add((source: source, name: _name(boxes, source)));
+    if (source == null) continue;
+    final at = sources.indexWhere((other) => sameSource(other, source));
+    if (at < 0) {
+      sources.add(source);
+      titles.add(data.title.trim());
+    } else if (titles[at].isEmpty) {
+      titles[at] = data.title.trim();
+    }
   }
-  bool isAlone(SlicerOffer offer) => offers.where((other) => other.name == offer.name).length == 1;
-  return [
-    for (final offer in offers)
-      switch (offer.source) {
-        SheetRef(:final box) when !isAlone(offer) && boxes[box] != null => (
-          source: offer.source,
-          name: '${offer.name} · ${sheetBoxPlace(boxes, box)}',
-        ),
-        _ => offer,
-      },
-  ];
+  final names = [for (final source in sources) _name(boxes, source)];
+
+  // Adds [more] of each source to the names that others have too, where it says
+  // something.
+  void tellApart(String Function(int at) more) {
+    final before = [...names];
+    for (final (i, name) in before.indexed) {
+      final alike = [
+        for (final (j, other) in before.indexed)
+          if (other == name) j,
+      ];
+      final own = more(i);
+      if (own.isNotEmpty && alike.any((j) => more(j) != own)) names[i] = '$name · $own';
+    }
+  }
+
+  tellApart(
+    (at) => switch (sources[at]) {
+      SheetRef(:final box) when boxes[box] != null => sheetBoxPlace(boxes, box),
+      _ => '',
+    },
+  );
+  tellApart((at) => titles[at]);
+  final taken = <String>{};
+  for (final (i, name) in names.indexed) {
+    var number = 1;
+    while (!taken.add(number == 1 ? names[i] : '$name ($number)')) {
+      number++;
+    }
+    if (number > 1) names[i] = '$name ($number)';
+  }
+  return [for (final (i, source) in sources.indexed) (source: source, name: names[i])];
 }
 
 String _name(PageBoxes boxes, ReportSource source) {

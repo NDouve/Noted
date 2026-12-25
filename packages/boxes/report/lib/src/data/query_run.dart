@@ -100,7 +100,12 @@ final class _QueryRun {
       for (final filter in _filters) {
         if (!filter.passes(row)) passes = false;
       }
-      if (!passes) continue;
+      if (!passes) {
+        for (final values in _values.values) {
+          values.lookForYears(row);
+        }
+        continue;
+      }
       _matched++;
       use(row);
     }
@@ -130,6 +135,11 @@ final class _QueryRun {
         if (values.invalid > 0) (field: values.field, count: values.invalid),
     ],
     ignoredFilters: _ignored,
+    years: {
+      for (final field in query.fields)
+        if (field.columnIn(table) case final column? when _values[(column, field.type)]?.years.isYears ?? false)
+          field.id,
+    },
   );
 
   // Rows, points and bins.
@@ -472,9 +482,22 @@ final class _FieldValues {
     _run.work++;
     _row = row;
     final value = convertValue(field.type, _table.valueAt(row, _column));
-    if (value is! DataFault) return _value = value;
+    if (value is! DataFault) {
+      if (!years.isRefuted) years.add(value);
+      return _value = value;
+    }
     invalid++;
     return _value = null;
+  }
+
+  final YearCheck years = YearCheck();
+
+  /// Looks at a [row] that a filter leaves out, so that a year is one whatever is
+  /// picked. Over at the first number that isn't.
+  void lookForYears(int row) {
+    if (row == _row || years.isRefuted || !field.type.isNumeric) return;
+    _run.work++;
+    years.add(convertValue(field.type, _table.valueAt(row, _column)));
   }
 }
 

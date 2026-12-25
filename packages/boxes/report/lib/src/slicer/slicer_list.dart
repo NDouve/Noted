@@ -118,8 +118,65 @@ final class _Labels {
       final middle = (low + high + 1) ~/ 2;
       _layOut(cut(middle), width).isCut ? high = middle - 1 : low = middle;
     }
-    return (text: cut(low), isCut: true);
+    final start = '${parts.take(low - low ~/ 2)}', end = '${parts.takeLast(low ~/ 2)}';
+    final twins = {
+      for (final row in rows)
+        if (row.label != label && row.label.startsWith(start) && row.label.endsWith(end)) row.label,
+    };
+    return (text: twins.isEmpty ? cut(low) : _cutToTell(label, twins), isCut: true);
   }
+
+  /// [label] cut to its start and the parts where it differs from [twins], which
+  /// have the same start and the same end.
+  String _cutToTell(String label, Set<String> twins) {
+    final parts = label.characters.toList(), ends = <int>[];
+    var length = 0;
+    for (final part in parts) {
+      ends.add(length += part.length);
+    }
+    final places = <int>{};
+    for (final twin in twins) {
+      var at = 0;
+      while (at < label.length && at < twin.length && label.codeUnitAt(at) == twin.codeUnitAt(at)) {
+        at++;
+      }
+      places.add(math.min(at, label.length - 1));
+    }
+    final differing = [
+      for (final place in (places.toList()..sort()).take(_mostParts)) ends.indexWhere((end) => end > place),
+    ];
+    String cut(int kept) {
+      // A quarter for the start, and a little of what is before each part.
+      final each = math.max(1, (kept - kept ~/ 4) ~/ differing.length);
+      final text = StringBuffer();
+      var shown = 0;
+      void add(int from, int to) {
+        if (from > shown) text.write('…');
+        for (var i = math.max(from, shown); i < to; i++) {
+          text.write(parts[i]);
+        }
+        shown = math.max(shown, to);
+      }
+
+      add(0, kept ~/ 4);
+      for (final place in differing) {
+        final from = math.max(0, place - each ~/ 4);
+        add(from, math.min(from + each, parts.length));
+      }
+      if (shown < parts.length) text.write('…');
+      return '$text';
+    }
+
+    var low = 0, high = math.min(parts.length - 1, 400);
+    while (low < high) {
+      final middle = (low + high + 1) ~/ 2;
+      _layOut(cut(middle), width).isCut ? high = middle - 1 : low = middle;
+    }
+    return cut(low);
+  }
+
+  /// Two lines have room for so many parts of a text.
+  static const int _mostParts = 5;
 
   bool isFor(List<SlicerRow> rows, double width, TextStyle style, TextScaler scaler) =>
       identical(rows, this.rows) && width == this.width && style == this.style && scaler == this.scaler;

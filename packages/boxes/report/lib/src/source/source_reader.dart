@@ -19,14 +19,20 @@ import 'visual_state.dart';
 
 /// The columns of a source and the types of their values, for the setup.
 final class SourceFields {
-  const SourceFields(this.source, this.columns, this.types) : problem = null;
+  const SourceFields(this.source, this.columns, this.types, this.years) : problem = null;
 
-  const SourceFields.failed(this.source, VisualState this.problem) : columns = const [], types = const [];
+  const SourceFields.failed(this.source, VisualState this.problem)
+    : columns = const [],
+      types = const [],
+      years = const {};
 
   /// The source as it is to be stored: with the delimiter that was found.
   final ReportSource source;
   final List<TableColumn> columns;
   final List<FieldType> types;
+
+  /// The places of the columns that read as years.
+  final Set<int> years;
 
   /// Why there are none.
   final VisualState? problem;
@@ -100,10 +106,12 @@ abstract class SourceReader<D extends ReportData, S extends Object> extends Chan
     try {
       final types = await inferTypes(table, token: run, limits: report.limits);
       if (types == null || run.isCancelled) return null;
+      final years = await yearColumns(table, types, token: run);
+      if (years == null || run.isCancelled) return null;
       final stored = ref is FileRef && ref.isCsv
           ? FileRef(file: ref.file, isCsv: true, delimiter: source.delimiter ?? ref.delimiter, header: ref.header)
           : ref;
-      return SourceFields(stored, table.columns, types);
+      return SourceFields(stored, table.columns, types, years);
     } on ReportRefusal catch (refusal) {
       return SourceFields.failed(ref, stateOfRefusal(refusal));
     }

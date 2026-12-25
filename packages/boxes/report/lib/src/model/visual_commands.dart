@@ -29,7 +29,15 @@ abstract final class VisualCommands {
   ///
   /// The source the Visual has already, picked again, never changes the chart. A
   /// field it names whose column is gone stays, so that the box says which one.
-  static VisualData pickSource(VisualData data, ReportSource source, List<TableColumn> columns, List<FieldType> types) {
+  ///
+  /// A default chart never adds up the columns at [years], which read as years.
+  static VisualData pickSource(
+    VisualData data,
+    ReportSource source,
+    List<TableColumn> columns,
+    List<FieldType> types, {
+    Set<int> years = const {},
+  }) {
     if (data.isNewer) return data;
     final before = {for (final (i, field) in data.fields.indexed) (field.name, field.nth, field.of): i};
     final oldFields = data.json['fields'] as List<Object?>? ?? const [];
@@ -64,7 +72,11 @@ abstract final class VisualCommands {
     final ids = {for (final field in next.fields) field.id};
     final shown = usedFields(data.chart);
     final keepsChart = shown.isNotEmpty && ids.containsAll(shown);
-    if (!keepsChart) return _with(next, {'chart': _defaultChart(next.fields)});
+    if (!keepsChart) {
+      // The fields are in the order of the columns.
+      final yearFields = {for (final at in years) next.fields[at].id};
+      return _with(next, {'chart': _defaultChart(next.fields, yearFields)});
+    }
     return _withChart(next, _missingTakenOut(next, ids));
   }
 
@@ -274,11 +286,15 @@ abstract final class VisualCommands {
   /// The first date or text field by the sum of the first number field: a line
   /// for dates, columns otherwise. Only numbers: the sum of the first one. No
   /// numbers: the rows by the first field. Null without fields.
-  static Map<String, Object?>? _defaultChart(List<DataField> fields) {
+  ///
+  /// The fields with the ids [years] aren't numbers here: one is a group when
+  /// there is no date or text.
+  static Map<String, Object?>? _defaultChart(List<DataField> fields, Set<String> years) {
     if (fields.isEmpty) return null;
-    final number = fields.where((field) => field.type.isNumeric).firstOrNull;
-    final dimension = number == null ? fields.first : _defaultDimension(fields);
-    final kind = dimension == null || dimension.type.isNumeric
+    bool isNumber(DataField field) => field.type.isNumeric && !years.contains(field.id);
+    final number = fields.where(isNumber).firstOrNull;
+    final dimension = number == null && years.isEmpty ? fields.first : _defaultDimension(fields, years);
+    final kind = dimension == null || isNumber(dimension)
         ? ChartKind.kpi
         : dimension.type.isTemporal && number != null
         ? ChartKind.line
@@ -292,9 +308,11 @@ abstract final class VisualCommands {
     });
   }
 
-  /// The first date or text field, or the first of another type.
-  static DataField? _defaultDimension(List<DataField> fields) =>
+  /// The first date or text field, or the first one of [years], or the first of
+  /// another type.
+  static DataField? _defaultDimension(List<DataField> fields, [Set<String> years = const {}]) =>
       fields.where((field) => field.type.isTemporal || field.type == FieldType.text).firstOrNull ??
+      fields.where((field) => years.contains(field.id)).firstOrNull ??
       fields.where((field) => !field.type.isNumeric).firstOrNull ??
       fields.firstOrNull;
 

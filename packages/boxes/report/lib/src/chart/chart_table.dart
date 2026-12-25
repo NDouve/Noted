@@ -16,7 +16,7 @@ import '../data/data_field.dart';
 import '../data/query.dart' show DateBucket;
 import '../data/query_result.dart';
 import '../data/report_limits.dart';
-import '../model/shown_value.dart' show groupTitle;
+import '../model/shown_value.dart' show groupTitle, noValueText;
 import 'chart_card.dart';
 import 'chart_data.dart';
 import 'chart_format.dart';
@@ -24,13 +24,15 @@ import 'chart_labels.dart';
 import 'chart_look.dart';
 import 'chart_plot.dart' show CutLine;
 
-/// A column; [isGroup] when it names the groups.
+/// A column; [isGroup] when it names the groups, and [isYears] when its numbers
+/// are years.
 typedef TableColumnData = ({
   String title,
   DataField? field,
   String? unit,
   DateBucket? bucket,
   bool isNumber,
+  bool isYears,
   bool isGroup,
 });
 
@@ -51,6 +53,7 @@ final class ChartTableData {
         unit: field?.unit,
         bucket: bucket,
         isNumber: field?.type.isNumeric ?? false,
+        isYears: result.isYears(id),
         isGroup: isGrouped,
       );
     }
@@ -68,6 +71,7 @@ final class ChartTableData {
                   unit: unit,
                   bucket: null,
                   isNumber: true,
+                  isYears: result.isYears(measure.field, measure.aggregation),
                   isGroup: false,
                 );
               }(),
@@ -91,19 +95,21 @@ final class ChartTableData {
 
   Object? valueAt(int row, int column) => _rows[row][column];
 
-  /// The text of a cell. A missing value has a dash.
+  /// The text of a cell. A missing value has a dash, unless it is that of a group.
   String textAt(int row, int column) {
     final value = _rows[row][column];
-    return value == null ? '—' : (value == '' ? '' : _textOf(value, columns[column]));
+    if (value == null && !columns[column].isGroup) return noValueText;
+    return value == '' ? '' : _textOf(value, columns[column]);
   }
 
-  String _textOf(Object? value, TableColumnData column) =>
-      column.isGroup || value == '' ? words.groupOf(value, column.bucket) : words.format(value, column.field);
+  String _textOf(Object? value, TableColumnData column) => column.isGroup || value == ''
+      ? words.groupOf(value, column.bucket)
+      : words.textOf(value, column.field, isYear: column.isYears);
 
   /// What assistive technology and the details say of a cell.
   String spokenAt(int row, int column) {
     final value = _rows[row][column];
-    if (value == null) return noValue;
+    if (value == null) return columns[column].isGroup ? textAt(row, column) : noValue;
     final text = columns[column].isNumber
         ? withUnit(textAt(row, column), columns[column].unit)
         : _textOf(value, columns[column]);

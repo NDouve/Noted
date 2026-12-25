@@ -101,7 +101,7 @@ void main() {
     final snapshot = await _snapshot(data, table, source: 'Sheet · Region');
     expect(
       snapshot,
-      'Sales\nColumn chart\nSource: Sheet · Region\n\nRegion\tSum of Amount (kg)\nNorth\t1,200\nSouth\t—\n—\t0.5',
+      'Sales\nColumn chart\nSource: Sheet · Region\n\nRegion\tSum of Amount (kg)\nNorth\t1,200\nSouth\t—\n(blank)\t0.5',
     );
     expect((snapshotHasRows(snapshot), snapshotNamesSource(snapshot)), (true, true));
   });
@@ -225,7 +225,7 @@ void main() {
   test('the snapshot of a slicer: title, field and pick', () {
     String of(SlicerData data) => const SlicerCodec().snapshotText(data);
     final data = slicerOf(slicerJson());
-    expect(of(data), 'Where\nChart filter\nRegion: North, —');
+    expect(of(data), 'Where\nChart filter\nRegion: North, (blank)');
     expect(of(SlicerCommands.pickAll(data)), 'Where\nChart filter\nRegion: all');
     expect(of(SlicerCommands.pickNone(data)), 'Where\nChart filter\nRegion: none');
     expect(of(slicerOf({'v': 1})), 'Chart filter');
