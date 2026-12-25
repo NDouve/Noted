@@ -14,6 +14,7 @@ void main() {
   late ValueNotifier<bool> caret;
   late ValueNotifier<bool> sheet;
   late ValueNotifier<bool> plan;
+  late ValueNotifier<bool> collection;
 
   Command cmd(
     String id, {
@@ -36,6 +37,7 @@ void main() {
     caret = ValueNotifier(false);
     sheet = ValueNotifier(false);
     plan = ValueNotifier(false);
+    collection = ValueNotifier(false);
     const view = {
       'canvas.zoomOut',
       'canvas.zoomReset',
@@ -72,6 +74,8 @@ void main() {
                 ? sheet
                 : id.startsWith('noted.plan.') && id != 'noted.plan.insert'
                 ? plan
+                : id.startsWith('noted.collection.') && id != 'noted.collection.insert'
+                ? collection
                 : null,
             readOnly: view.contains(id),
           ),
@@ -85,6 +89,7 @@ void main() {
     caret.dispose();
     sheet.dispose();
     plan.dispose();
+    collection.dispose();
   });
 
   Future<void> pump(
@@ -244,6 +249,31 @@ void main() {
       await t.pump();
       expect(section, findsNothing);
       expect(shown('noted.plan.insert'), isTrue);
+    });
+
+    testWidgets('the Collection tab and section come with a collection that is worked in, and go with it', (t) async {
+      await pump(t, tabbedToolbarLayout);
+      final tab = find.byKey(CommandToolbar.tabKey('collection'));
+      expect(tab, findsNothing);
+      collection.value = true;
+      await t.pump();
+      expect(tab, findsOneWidget);
+      expect(shown('noted.collection.addRecord'), isTrue);
+      collection.value = false;
+      await t.pump();
+      expect(tab, findsNothing);
+
+      await pump(t, contextualToolbarLayout);
+      final section = find.byKey(CommandToolbar.sectionKey('collection'));
+      expect(section, findsNothing);
+      collection.value = true;
+      await t.pump();
+      expect(section, findsOneWidget);
+      expect((shown('noted.collection.addRecord'), shown('noted.collection.insert')), (true, false));
+      collection.value = false;
+      await t.pump();
+      expect(section, findsNothing);
+      expect(shown('noted.collection.insert'), isTrue);
     });
 
     testWidgets('on a read-only page only View is left', (t) async {

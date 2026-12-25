@@ -281,6 +281,7 @@ const ToolbarLayout _insertTools = [
     'noted.flow.makeTracker',
     'noted.sheet.insert',
     'noted.plan.insert',
+    'noted.collection.insert',
     'noted.ai.insertDecisionLog',
     'noted.steward.insert',
     'noted.encrypted.insert',
@@ -376,10 +377,40 @@ const ToolbarLayout planTools = [
   ['noted.plan.zoomOut', 'noted.plan.zoomIn', 'noted.plan.fit'],
 ];
 
+/// The commands that act on the active Collection box: in the toolbar while
+/// there is one, and in its context menu.
+const ToolbarLayout collectionTools = [
+  ['noted.collection.cut', 'noted.collection.copyCells', 'noted.collection.paste', 'noted.collection.clearCells'],
+  [
+    'noted.collection.addRecord',
+    'noted.collection.duplicateRecords',
+    'noted.collection.deleteRecords',
+    'noted.collection.moveRecordUp',
+    'noted.collection.moveRecordDown',
+  ],
+  ['noted.collection.openLink'],
+  ['noted.collection.sortAscending', 'noted.collection.sortDescending', 'noted.collection.clearSort'],
+  [
+    'noted.collection.addField',
+    'noted.collection.renameField',
+    'noted.collection.moveFieldLeft',
+    'noted.collection.moveFieldRight',
+    'noted.collection.hideField',
+    'noted.collection.deleteField',
+  ],
+  [
+    'noted.collection.addView',
+    'noted.collection.renameView',
+    'noted.collection.moveViewLeft',
+    'noted.collection.moveViewRight',
+    'noted.collection.deleteView',
+  ],
+];
+
 /// The commands that act on the box being worked in, for its context menu. A
 /// box gets those of its own type (their ids start with the type's), while any
 /// of them is on.
-const ToolbarLayout boxTools = [...sheetTools, ...planItemTools];
+const ToolbarLayout boxTools = [...sheetTools, ...planItemTools, ...collectionTools];
 
 /// The layering commands (the selected box), for the Draw tab (OneNote keeps
 /// Arrange there) and the Contextual bar.
@@ -391,8 +422,9 @@ const List<String> _layeringTools = [
 ];
 
 /// Tabs (OneNote-style): Home, Insert, Draw and View, Sheet while a Sheet box
-/// is active, and Plan while a Plan box is edited, with Undo and Redo left of the tabs and Search all pages at
-/// the right, always visible.
+/// is active, Plan while a Plan box is edited, and Collection while a
+/// Collection box is active, with Undo and Redo left of the tabs and Search
+/// all pages at the right, always visible.
 const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
   leading: [_undoRedo],
   tabs: [
@@ -418,6 +450,7 @@ const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
     ),
     ToolbarTab(id: 'sheet', label: 'Sheet', whileEnabled: true, groups: sheetTools),
     ToolbarTab(id: 'plan', label: 'Plan', whileEnabled: true, groups: planTools),
+    ToolbarTab(id: 'collection', label: 'Collection', whileEnabled: true, groups: collectionTools),
   ],
   trailing: [
     ['app.search'],
@@ -428,7 +461,8 @@ const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
 /// Search, Fit all, the zoom level and the page background; between them
 /// the pen's colors and widths while the pen is active, the text tools
 /// while the caret is in a note, the sheet tools while a Sheet box is active,
-/// the plan tools while a Plan box is edited, and the insert tools otherwise.
+/// the plan tools while a Plan box is edited, the collection tools while a
+/// Collection box is active, and the insert tools otherwise.
 const ContextualToolbarLayout contextualToolbarLayout = ContextualToolbarLayout(
   leading: [_tools, _undoRedo],
   sections: [
@@ -464,6 +498,7 @@ const ContextualToolbarLayout contextualToolbarLayout = ContextualToolbarLayout(
     ),
     ContextualSection(id: 'sheet', whileEnabled: true, groups: sheetTools),
     ContextualSection(id: 'plan', whileEnabled: true, groups: planTools),
+    ContextualSection(id: 'collection', whileEnabled: true, groups: collectionTools),
     ContextualSection(id: 'insert', groups: [..._insertTools, _layeringTools]),
   ],
   trailing: [
