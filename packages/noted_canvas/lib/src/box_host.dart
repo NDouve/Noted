@@ -237,6 +237,7 @@ class _BoxHostState extends State<BoxHost> {
       if (r is LiveBox && !widget.disallowedTypes.contains(node.typeId)) {
         live = r;
         _shown = node;
+        moduleEditsOf(c).remove(node.id);
         _placed = null;
         module = c.modules.moduleFor(node.typeId);
       }
@@ -914,7 +915,7 @@ class _BoxHostState extends State<BoxHost> {
 
   void _commit(String id, BoxCodec<Object?> codec, Object? data) {
     final c = widget.controller;
-    final base = _shown;
+    final base = moduleEditsOf(c).remove(id) ?? _shown;
     final now = c.page.node(id);
     if (base != null && now is BoxRecord && _replaced(base, now) && !c.readOnly && !c.disallowedTypes.contains(base.typeId)) {
       return _commitOver(c, base, codec, data);

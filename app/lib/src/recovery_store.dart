@@ -507,6 +507,15 @@ class RecoveryListing {
 }
 
 // A parsed entry file.
+/// What one entry file holds, for [EntryGuard].
+typedef HeldPage = ({String folder, String pageId, String page, String? base});
+
+/// Asked before an entry's file goes: whether [going] may be unlinked, replaced
+/// by [by] (null: nothing takes its place) or marked done, which has it deleted
+/// later with no look at the page. [others] reads the page's other entries. The
+/// answer is asked again, synchronously, right before the file goes.
+typedef EntryGuard = Future<bool Function()> Function(HeldPage going, HeldPage? by, List<HeldPage> Function() others);
+
 class _Env {
   _Env(this.folder, this.id, this.time, this.timeOk, this.base, this.text, this.key, this.rawKey, {this.landed, this.path, this.ai, this.consumed});
 
@@ -567,6 +576,51 @@ class RecoveryStore {
   final bool? windows;
   Future<void> Function(String point)? hook;
 
+  /// Every file of this store that holds a page goes only with this guard's yes,
+  /// except one whose page and base another file holds exactly, and a delete the
+  /// user asked for. Null: nothing is asked.
+  EntryGuard? mayGo;
+
+  // [also]: an entry on disk that the index may not have yet.
+  Future<bool Function()> _askMayGo(HeldPage going, String path, [HeldPage? by, HeldPage? also]) async {
+    final guard = mayGo;
+    if (guard == null) return () => true;
+    try {
+      final still = await guard(going, by, () => [..._othersOf(going, path), ?also]);
+      return () {
+        try {
+          return still();
+        } on Object {
+          return false;
+        }
+      };
+    } on Object catch (e) {
+      debugPrint('Asking whether a kept entry may go failed, so it is kept: $e');
+      return () => false;
+    }
+  }
+
+  // What the other entries of the page hold on the disk now.
+  List<HeldPage> _othersOf(HeldPage going, String path) {
+    final out = <HeldPage>[];
+    for (final x in _index) {
+      if (x.pageId != going.pageId || x.file.path == path) continue;
+      try {
+        final e = _parse(x.file.readAsStringSync());
+        if (e.id == going.pageId) out.add((folder: e.folder, pageId: e.id, page: e.text, base: e.base));
+      } on Object {
+        // Gone or unreadable: it holds nothing.
+      }
+    }
+    return out;
+  }
+
+  /// Whether the file of [entry] holds its page right now, read synchronously.
+  bool holdsNow(RecoveryEntry entry) => _entryStillHasText(entry.file.path, entry.pageText);
+
+  static HeldPage _heldBy(_Env e) => (folder: e.folder, pageId: e.id, page: e.text, base: e.base);
+  static HeldPage _heldByEntry(RecoveryEntry e) => (folder: e.folder, pageId: e.pageId, page: e.pageText, base: e.baseText);
+
   static int _tmpCounter = 0;
   static final Map<String, Future<void>> _chains = {};
 
@@ -595,7 +649,8 @@ class RecoveryStore {
   /// Runs [job] after every earlier transaction on this folder (also from
   /// other instances) and before any later one (L2). Inside, [RecoveryTx]
   /// lists, writes and deletes without waiting for the chain again; a job
-  /// must not await the notebook's save chain, a dialog or a page folder.
+  /// must not await the notebook's save chain, a dialog or a page folder (the
+  /// look of [mayGo] at one is time-limited).
   ///
   /// A transaction that times out is fenced: its caller gets the error and
   /// the next transaction runs, but while the abandoned job is still running
@@ -1062,7 +1117,7 @@ class RecoveryStore {
   // it was free). Just before the rename the slot is looked at again, and a
   // writer whose transaction was abandoned stops: it must not publish over a
   // slot that changed since (build: R-1 v5 pre-merge, timed-out transactions).
-  Future<void> _atomic(File f, String text, {bool checkSlot = false, String? selectedGen, RecoveryTx? tx}) async {
+  Future<void> _atomic(File f, String text, {bool checkSlot = false, String? selectedGen, RecoveryTx? tx, bool Function()? mayReplace}) async {
     final tmp = File('${f.path}.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
     try {
       await tmp.writeAsString(text, flush: true);
@@ -1075,7 +1130,7 @@ class RecoveryStore {
     if (checkSlot) {
       final now = await _peek(f);
       final nowGen = now == null ? (await f.exists() ? '?' : null) : _generationOf(now.folder, now.time, now.base, now.text);
-      if ((tx?.abandoned ?? false) || nowGen != selectedGen) {
+      if ((tx?.abandoned ?? false) || nowGen != selectedGen || !(mayReplace?.call() ?? true)) {
         await _tryDelete(tmp);
         if (tx?.abandoned ?? false) throw const RecoveryTimeout();
         throw const RecoveryRefused('the entry changed while it was being written');
@@ -1347,9 +1402,11 @@ class RecoveryStore {
     // another location or page (or one that can't be read) is never replaced.
     final key = _locKey(folder);
     final stored = storedPath(folder, windows: windows);
+    final text = writePage(page);
     File? target;
     String? selectedGen;
     String? replacedGen;
+    bool Function()? mayReplace;
     for (var k = 1; target == null; k++) {
       final f = _slot(folder, page.id, k);
       if (!await f.exists()) {
@@ -1368,16 +1425,22 @@ class RecoveryStore {
         if (replaceable != null && !replaceable.contains(selectedGen)) {
           throw const RecoveryRefused('the recovery folder holds an entry for this page that Noted did not write');
         }
+        // One that holds what this write doesn't stays: the write goes beside it.
+        mayReplace = await _askMayGo(_heldBy(e), f.path, (folder: folder, pageId: page.id, page: text, base: baseText));
+        if (!mayReplace()) {
+          mayReplace = selectedGen = replacedGen = null;
+          continue;
+        }
         target = f;
       }
     }
-    final text = writePage(page);
     await _atomic(
       target,
       _encode(stored, page.id, time.toUtc().toIso8601String(), baseText, text, landed, ai, consumed),
       checkSlot: true,
       selectedGen: selectedGen,
       tx: tx,
+      mayReplace: mayReplace,
     );
     final written = RecoveryEntry._(
       stored,
@@ -1551,6 +1614,16 @@ class RecoveryStore {
     );
   }
 
+  // The base of the entry file at [path], if it has one that can be read.
+  String? _baseOf(String? path) {
+    if (path == null) return null;
+    try {
+      return _parse(File(path).readAsStringSync()).base;
+    } on Object {
+      return null;
+    }
+  }
+
   // Whether the entry file that held a pair's page text still does: read again
   // synchronously, right before the unlink, so a holder replaced or removed
   // after rule H looked keeps the pair. It must parse as an entry of the same
@@ -1707,13 +1780,26 @@ class RecoveryStore {
           }
         }
         await hook?.call('envelope-published');
+        // What the pair holds and the entry that stands for it may not: its base.
+        final heldBase = already || timeSuperseded ? _baseOf(holder) : m.base;
+        final mayGo = await _askMayGo(
+          (folder: m.folder, pageId: m.id, page: text, base: m.base),
+          pageFile.path,
+          null,
+          (folder: m.folder, pageId: m.id, page: text, base: heldBase),
+        );
+        if (tx?.abandoned ?? false) throw const RecoveryTimeout();
+        if (!mayGo()) {
+          debugPrint('The old recovery entry $stem holds a file its page does not, so it is kept');
+          continue;
+        }
         try {
           await _removeLegacy(
             base,
             metaBytes,
             pageBytes,
             pageFirst: !converted,
-            stillRedundant: () => _holderStillHolds(holder, key, m.id, text, timeSuperseded && !already ? null : m.base),
+            stillRedundant: () => _holderStillHolds(holder, key, m.id, text, timeSuperseded && !already ? null : m.base) && mayGo(),
           );
         } finally {
           envs = null; // a delete may have changed the folder
@@ -1813,6 +1899,9 @@ class RecoveryStore {
             final e = await _peek(target);
             if (e == null || e.key != env.key || e.id != env.id || e.ai != env.ai || e.consumed != env.consumed) continue;
             if (_standsFrom(e, env.rawKey, env.text, env.base, env.timeOk ? env.time : null)) {
+              // Older, but it may hold what the entry only refers to: then it
+              // takes the next free name.
+              if (!(await _askMayGo(_heldBy(env), f.path, _heldBy(e)))()) continue;
               await f.delete();
               break;
             }
@@ -1821,6 +1910,7 @@ class RecoveryStore {
             // the temp takes the next free name and is offered.
             if (e.landed?.done ?? false) continue;
             if (e.rawKey == env.rawKey && e.timeOk && env.time.isAfter(e.time)) {
+              if (!(await _askMayGo(_heldBy(e), target.path, _heldBy(env)))()) continue;
               await f.rename(target.path);
               envs = null;
               break;
@@ -2225,7 +2315,14 @@ class RecoveryStore {
   /// only while it still holds the bytes just read. Changes nothing in memory
   /// but the index's copy of the mark.
   Future<LandedMarkOutcome> writeLandedMark(RecoveryEntry entry, RecoveryLanded? mark) =>
-      _serial((tx) async => (await _markNow(entry, mark, tx)).outcome);
+      _serial((tx) => _markGuarded(entry, mark, tx, null));
+
+  // A done entry is deleted later with no look at the page, so the mark asks
+  // [mayGo] as the delete does.
+  Future<LandedMarkOutcome> _markGuarded(RecoveryEntry entry, RecoveryLanded? mark, RecoveryTx tx, bool Function()? stillAllowed) async {
+    final mayGo = (mark?.done ?? false) ? await _askMayGo(_heldByEntry(entry), entry.file.path) : null;
+    return (await _markNow(entry, mark, tx, stillAllowed: () => (stillAllowed?.call() ?? true) && (mayGo?.call() ?? true))).outcome;
+  }
 
   /// Writes [entry]'s merged-copy mark in a transaction of its own: only for a
   /// caller outside any transaction (inside one, [RecoveryTx.markConsumed]). The
@@ -2389,8 +2486,8 @@ class RecoveryStore {
   // beside a slot (a crash, or a delete of the set-aside file that failed) and
   // that holds the same key, id, text and base as a slot is removed against the
   // bytes read. It holds the slot's earlier bytes, so a mark it has that the
-  // slot lacks is carried to the slot first. Other content is never touched
-  // (the listing reports it). Never throws.
+  // slot lacks is carried to the slot first. The slot is read again at the
+  // unlink. Other content is never touched (the listing reports it). Never throws.
   Future<void> _removeLeftovers(RecoveryTx? tx, {bool sweep = true}) async {
     try {
       if (!await directory.exists()) return;
@@ -2431,13 +2528,36 @@ class RecoveryStore {
             if (m.outcome != LandedMarkOutcome.published) continue;
           }
           if (tx?.abandoned ?? false) return;
-          await deleteFileIfUnchanged(l.path, bytes);
+          await deleteFileIfMatches(
+            l.path,
+            bytes: bytes,
+            beforeDelete: () async => await hook?.call('leftover-delete'),
+            stillRedundant: () => _slotStillHolds(slot.env.path, env),
+          );
         } on Object {
           // Kept; the listing reports it.
         }
       }
     } on Object {
       // Never stops a listing.
+    }
+  }
+
+  // Whether the entry file at [path] still holds what [env] does, and a mark if
+  // [env] has one (read synchronously, for the guard of a leftover's delete).
+  bool _slotStillHolds(String? path, _Env env) {
+    if (path == null) return false;
+    try {
+      final e = _parse(File(path).readAsStringSync());
+      return e.key == env.key &&
+          e.id == env.id &&
+          e.text == env.text &&
+          e.base == env.base &&
+          e.ai == env.ai &&
+          (env.landed == null || e.landed != null) &&
+          (env.consumed == null || e.consumed != null || e.landed != null || env.landed != null);
+    } on Object {
+      return false;
     }
   }
 
@@ -2555,9 +2675,9 @@ class RecoveryStore {
   /// [guarded]: the caller set a retire guard ([guardRetire]) and reads the
   /// outcome ([takeRetire]); only then may an entry that is kept (its file can't
   /// be read, or the done mark could not be written) return normally. Without it
-  /// that is a failure.
-  Future<void> delete(RecoveryEntry entry, {bool guarded = false}) =>
-      _serial((tx) => _deleteNow(entry, tx, guarded));
+  /// that is a failure. [byUser]: the user asked for it, so [mayGo] isn't asked.
+  Future<void> delete(RecoveryEntry entry, {bool guarded = false, bool byUser = false}) =>
+      _serial((tx) => _deleteNow(entry, tx, guarded, byUser));
 
   // Page checks for deletes the page justifies, by generation. A caller sets
   // one with [guardRetire] just before its delete and reads the outcome with
@@ -2635,7 +2755,7 @@ class RecoveryStore {
     }
   }
 
-  Future<void> _deleteNow(RecoveryEntry entry, [RecoveryTx? tx, bool guarded = false]) async {
+  Future<void> _deleteNow(RecoveryEntry entry, [RecoveryTx? tx, bool guarded = false, bool byUser = false]) async {
     // An outcome is kept only for a generation that a caller guarded (and will
     // take); an unguarded delete leaves none behind.
     void note(RetireOutcome o) {
@@ -2665,8 +2785,11 @@ class RecoveryStore {
     if (e.text == entry.pageText && e.base == entry.baseText && e.time == entry.time && e.ai == entry.ai) {
       await hook?.call('delete');
       if (tx?.abandoned ?? false) throw const RecoveryTimeout();
+      final mayGo = byUser ? null : await _askMayGo(_heldBy(e), f.path);
+      if (tx?.abandoned ?? false) throw const RecoveryTimeout();
       // The page check, then the unlink, with nothing awaited between.
       bool guardsHold() {
+        if (mayGo != null && !mayGo()) return false;
         final guards = _retireGuards[entry.gen];
         if (guards == null) return true;
         var held = true;
@@ -2679,6 +2802,14 @@ class RecoveryStore {
           if (!held) break;
         }
         return held;
+      }
+
+      // A caller without a retire guard must not take a kept entry for a deleted one.
+      void keptFor() {
+        note(RetireOutcome.kept);
+        if (!guarded && mayGo != null && !mayGo()) {
+          throw FileSystemException('the entry holds a file the page does not, so it is kept', f.path);
+        }
       }
 
       // An entry is never unlinked while a legacy `.canvas` still holds its
@@ -2695,7 +2826,7 @@ class RecoveryStore {
       if (canvasHolds) {
         if (e.landed?.done ?? false) {
           if (!guardsHold()) {
-            note(RetireOutcome.kept);
+            keptFor();
             return;
           }
           note(RetireOutcome.deleted); // done already: stays, listed landed
@@ -2705,7 +2836,7 @@ class RecoveryStore {
         return;
       }
       if (!guardsHold()) {
-        note(RetireOutcome.kept);
+        keptFor();
         return;
       }
       if (e.landed?.done ?? false) {
@@ -2810,7 +2941,15 @@ class RecoveryTx {
   /// that can't be read counts as holding; see [RecoveryStore._legacyCanvasHolds]).
   Future<bool> legacyCanvasHolds(String text) => store._legacyCanvasHolds(text);
 
-  Future<void> delete(RecoveryEntry entry, {bool guarded = false}) => store._deleteNow(entry, this, guarded);
+  Future<void> delete(RecoveryEntry entry, {bool guarded = false, bool byUser = false}) => store._deleteNow(entry, this, guarded, byUser);
+
+  /// What [RecoveryStore.mayGo] says of [entry] now.
+  Future<bool> mayGo(RecoveryEntry entry) async => (await store._askMayGo(RecoveryStore._heldByEntry(entry), entry.file.path))();
+
+  /// As [mayGo], of one version [entry] holds, asked as an entry with no base
+  /// and not as a kept copy; nothing is said for [entry] itself.
+  Future<bool> pageMayGo(RecoveryEntry entry, String page) async =>
+      (await store._askMayGo((folder: entry.folder, pageId: entry.pageId, page: page, base: null), entry.file.path))();
 
   /// Deletes the file of [write] while it still holds exactly what was listed.
   /// False: it changed since, or [stillAllowed] (asked synchronously, last right
@@ -2822,7 +2961,7 @@ class RecoveryTx {
   /// this transaction (see [RecoveryStore.writeLandedMark]). [stillAllowed] is
   /// asked synchronously just before the file is replaced.
   Future<LandedMarkOutcome> mark(RecoveryEntry entry, RecoveryLanded? mark, {bool Function()? stillAllowed}) async =>
-      (await store._markNow(entry, mark, this, stillAllowed: stillAllowed)).outcome;
+      store._markGuarded(entry, mark, this, stillAllowed);
 
   /// Writes [entry]'s merged-copy mark inside this transaction (see
   /// [RecoveryStore.writeConsumedMark]).
@@ -2846,7 +2985,8 @@ class RecoveryTx {
 ///   [mine] hadn't changed it since [base];
 /// - a box that [mine] changed keeps [mine]'s content verbatim, or is
 ///   conflicted (the other version recorded), or was merged by its codec;
-///   what must not happen is that [theirs]'s version silently replaces it.
+///   what must not happen is that [theirs]'s version silently replaces it. One
+///   that differs only by its revision ([sameButRevision]) has no edit to lose.
 String? verifyRecoveredPage({
   required NotedPage base,
   required NotedPage mine,
@@ -2883,7 +3023,27 @@ String? verifyRecoveredPage({
     }
     if (x is BoxRecord && x.isConflicted) continue;
     final t = theirsById[m.id];
-    if (t != null && x.toRaw() == t.toRaw()) return 'the edit of box ${m.id} was lost';
+    if (t == null || x.toRaw() != t.toRaw()) continue;
+    if (sameButRevision(m, x) || b != null && sameButRevision(m, b)) continue;
+    // A box sealed there keeps its own label.
+    if (x is BoxRecord && x.isSealed && m is BoxRecord && sameBoxContent(m, x)) continue;
+    return 'the edit of box ${m.id} was lost';
   }
   return null;
+}
+
+/// Whether [a] and [b] are one box that differs at most in its revision and who
+/// made it when: written twice with the same result, such as a file moved to
+/// the page's folder and back, or moved there on two devices.
+bool sameButRevision(CanvasNode a, CanvasNode b) {
+  if (a is! BoxRecord || b is! BoxRecord) return a.toRaw() == b.toRaw();
+  RawJson rest(BoxRecord x) {
+    var noted = x.noted;
+    for (final k in const ['rev', 'baseRev', 'at', 'device']) {
+      noted = noted.remove(k);
+    }
+    return noted.toRaw();
+  }
+
+  return a.fields.remove('noted').toRaw() == b.fields.remove('noted').toRaw() && rest(a) == rest(b);
 }

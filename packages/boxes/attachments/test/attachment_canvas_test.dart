@@ -1474,6 +1474,26 @@ void main() {
       expect(field(t), shown(box).alt);
     });
 
+    testWidgets('typing on in the frame of a merged change records nothing of its own', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.replaceNode(image('B', rev: 'r-2')), save: false);
+      t.testTextInput.enterText('A2');
+      t.testTextInput.enterText('A23');
+      await t.pump();
+      final kept = [for (final k in now().conflicts) shown(readNode(k.node!, fallbackId: 'img') as BoxRecord).alt];
+      expect((shown(now()).alt, kept.join()), ('A23', 'B'));
+    });
+
+    testWidgets('typing, a change back to the text before it, and typing on, in one frame: both are kept', (t) async {
+      await focusAlt(t);
+      t.testTextInput.enterText('A2');
+      c.applyExternal(c.page.replaceNode(image('A', rev: 'r-2')), save: false);
+      t.testTextInput.enterText('A23');
+      await t.pump();
+      final kept = [for (final k in now().conflicts) shown(readNode(k.node!, fallbackId: 'img') as BoxRecord).alt];
+      expect((shown(now()).alt, kept.join()), ('A23', 'A'));
+    });
+
     testWidgets('the same edit on both sides before the rebuild merges cleanly', (t) async {
       await focusAlt(t);
       c.applyExternal(c.page.replaceNode(image('C', rev: 'r-2')), save: false);
@@ -1502,14 +1522,51 @@ void main() {
       expect({shown(box).ref.hash, shown(other).ref.hash}, {contentHash(blue), contentHash(redPng)});
     });
 
-    testWidgets('a box deleted before the rebuild is not written', (t) async {
+    testWidgets('typing in the frame that deletes the box: it is back with it, flagged', (t) async {
       await focusAlt(t);
       c.applyExternal(c.page.removeNode('img'), save: false);
       saves = 0;
       t.testTextInput.enterText('A2');
+      t.testTextInput.enterText('A23');
       await t.pump();
-      expect(c.page.node('img'), isNull);
-      expect(saves, 0);
+      expect((shown(now()).alt, now().conflicts.single.deleted, field(t)), ('A23', true, 'A23'));
+      expect(saves, greaterThan(0));
+      // The delete ended editing, as in any box: back into the field.
+      await t.tap(alt);
+      await t.pump();
+      t.testTextInput.enterText('A234');
+      await t.pump();
+      expect(shown(now()).alt, 'A234');
+    });
+
+    testWidgets('a box deleted with nothing typed since stays deleted', (t) async {
+      await focusAlt(t);
+      c.applyExternal(c.page.removeNode('img'), save: false);
+      saves = 0;
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await t.pump();
+      expect((c.page.node('img'), saves), (null, 0));
+    });
+
+    testWidgets('typing in the frame that brings a newer data version: that is recorded as it is', (t) async {
+      await focusAlt(t);
+      final theirs = BoxRecord.create(
+        id: 'img',
+        typeId: ImageCodec.id,
+        dataVersion: 9,
+        bounds: const Bounds(40, 40, 120, 148),
+        data: RawJson.parse('{"later":1}'),
+        snapshotText: 'later',
+        rev: 'r-9',
+      );
+      c.applyExternal(c.page.replaceNode(theirs), save: false);
+      saves = 0;
+      t.testTextInput.enterText('A2');
+      t.testTextInput.enterText('A23');
+      await t.pump();
+      expect((shown(now()).alt, field(t)), ('A23', 'A23'));
+      expect(now().conflicts.single.node, theirs.toRaw());
+      expect(saves, greaterThan(0));
     });
 
     testWidgets('Escape and blur keep the committed edit and write nothing more', (t) async {
@@ -1671,15 +1728,21 @@ void main() {
       expect(saves, 0);
     });
 
-    testWidgets('a box sealed before the rebuild: nothing written, the field shows the box (V-5)', (t) async {
+    testWidgets('typing in the frame that seals the box: it stays as certified, with the text recorded once', (t) async {
       await focusAlt(t);
       final b = image('A');
       c.applyExternal(c.page.replaceNode(b.withSeal(BoxSeal(rev: b.rev!, at: 5, by: 'steward'))), save: false);
       saves = 0;
       t.testTextInput.enterText('A2');
-      expect(field(t), 'A');
-      expect(shown(now()).alt, 'A');
-      expect(saves, 0);
+      t.testTextInput.enterText('A23');
+      await t.pump();
+      expect((now().isCertifiedSeal, shown(now()).alt), (true, 'A'));
+      final typed = readNode(now().conflicts.single.node!, fallbackId: 'img') as BoxRecord;
+      expect(shown(typed).alt, 'A23');
+      expect(saves, greaterThan(0));
+      // The box is read-only now, and shows what was certified.
+      expect(alt, findsNothing);
+      expect(find.text('A'), findsOneWidget);
     });
 
     testWidgets('outside a page canvas: a refused write leaves the field showing the box (V-4)', (t) async {

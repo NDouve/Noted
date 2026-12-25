@@ -449,6 +449,7 @@ class CanvasController extends ChangeNotifier {
     final next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
     _mayShrink.add(id);
     _replacedOutside.remove(id);
+    moduleEditsOf(this)[id] = next;
     _page = _page.replaceNode(next);
     _tellChanged();
     return next;
@@ -588,7 +589,8 @@ class CanvasController extends ChangeNotifier {
     var mine = commitBox(base, codec, data, device: deviceName, at: _stampTime);
     if (bounds != null) mine = mine.withBounds(bounds);
     final page = _page;
-    commitOver(this, base, mine, codec, now: now);
+    final copy = commitOver(this, base, mine, codec, now: now);
+    moduleEditsOf(this)[id] = mine;
     // The caller's next edit may be made from this one. The same list, which the
     // end of the frame forgets.
     _replacedOutside[id]!
@@ -597,9 +599,9 @@ class CanvasController extends ChangeNotifier {
     final live = _page.node(id);
     if (live is! BoxRecord) return null;
     if (undo != null && !identical(_page, page) && !live.isSealed && live.typeId == mine.typeId) {
-      _history.record(PageChange.content(id, undo, boundsBefore: bounds == null ? null : base.bounds));
-      // Merged with the other change, the step expects what the box doesn't hold.
-      if (live.data != mine.data) _history.changedElsewhere(page.replaceNode(mine), _page);
+      // Undo takes back this edit only: the box is as the other change left it, or
+      // the copy placed beside it is gone.
+      _history.record(copy == null ? PageChange.replaced(page.node(id)!) : PageChange.added(copy.id));
       _notify();
     }
     return live;
@@ -986,6 +988,7 @@ class CanvasController extends ChangeNotifier {
         ),
       );
     }
+    moduleEditsOf(this)[id] = next;
     _set(_page.replaceNode(next));
     return next;
   }
@@ -994,8 +997,8 @@ class CanvasController extends ChangeNotifier {
   /// step, for example when their attachments are embedded or moved to the
   /// folder. Boxes that are gone, sealed or of a newer data version than their
   /// codec reads are skipped. Returns how many
-  /// changed.
-  int replaceBoxData(Map<String, Object?> dataById) {
+  /// changed. [keepStored]: as in [commitBox].
+  int replaceBoxData(Map<String, Object?> dataById, {bool keepStored = false}) {
     if (_readOnly) return 0;
     var page = _page;
     final before = <PageChange>[];
@@ -1007,7 +1010,7 @@ class CanvasController extends ChangeNotifier {
       // A record from a newer data version stays byte for byte (invariant 2).
       if (box.dataVersion > codec.dataVersion) return;
       before.add(PageChange.replaced(box));
-      page = page.replaceNode(commitBox(box, codec, data, device: deviceName, at: _stampTime));
+      page = page.replaceNode(commitBox(box, codec, data, device: deviceName, at: _stampTime, keepStored: keepStored));
       _mayShrink.add(id);
     });
     if (before.isEmpty) return 0;
@@ -1037,6 +1040,26 @@ class CanvasController extends ChangeNotifier {
     final shown = _reflowed(page);
     _page = shown;
     if (!identical(shown, page)) _tellChanged();
+    _notify();
+    return true;
+  }
+
+  /// Puts [boxes], as the page file holds them after a save embedded their
+  /// files again, in place of the boxes with their ids. Host only. Not an undo
+  /// step, and no step goes stale: it is this window's own unrecorded change, as
+  /// [commit] is (0204). Nothing is left to save, so [onChanged] is not called.
+  /// False when nothing was applied: a read-only page, or no such box.
+  bool putRepairedBoxes(Iterable<BoxRecord> boxes) {
+    if (_readOnly || _disposed) return false;
+    var page = _page;
+    for (final b in boxes) {
+      final now = page.node(b.id);
+      if (now is! BoxRecord || now.isSealed || b.isSealed) continue;
+      page = page.replaceNode(b);
+      _mayShrink.add(b.id);
+    }
+    if (identical(page, _page)) return false;
+    _page = page;
     _notify();
     return true;
   }

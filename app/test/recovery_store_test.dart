@@ -107,6 +107,36 @@ void main() {
       expect(again.problems, isEmpty);
     });
 
+    test('an old entry whose base only it holds goes only with the guard\'s yes, asked again at the unlink', () async {
+      final base = writePage(_page('p1', 'base'));
+      const folder = '/Notes';
+      await store().write(folder: folder, page: _page('p1', 'newer'), baseText: null, time: later);
+      legacy(folder, _page('p1', 'old'), base: base);
+      final asked = <(HeldPage, List<String?>)>[];
+      var yes = 0;
+      final s = store()
+        ..mayGo = (going, by, others) async {
+          asked.add((going, [for (final o in others()) o.base]));
+          return () => yes-- > 0;
+        };
+      Future<void> kept() async {
+        final l = await s.list();
+        expect(l.problems, isEmpty);
+        expect((files('.canvas').length, files('.json').length), (1, 1));
+      }
+
+      await kept();
+      expect((asked.first.$1.pageId, asked.first.$1.page, asked.first.$1.base), ('p1', writePage(_page('p1', 'old')), base));
+      expect(asked.first.$2, isNot(contains(base)), reason: 'no entry holds the base');
+      yes = 1; // yes when asked, no at the unlink
+      final l = await s.list();
+      expect((files('.canvas').length, files('.json').length), (1, 1), reason: '${l.problems}');
+      yes = 1000;
+      await s.list();
+      expect([...files('.canvas'), ...files('.json')], isEmpty);
+      expect(files('.entry'), hasLength(2));
+    });
+
     test('an old entry newer than the existing one of its page is kept beside it', () async {
       const rel = 'relative_notes_folder';
       final abs = File(rel).absolute.path;
@@ -1694,6 +1724,24 @@ void main() {
       final l = await store().list();
       expect(l.entries.where((x) => x.isDone), isEmpty);
       expect(l.problems, isNotEmpty, reason: 'the kept file is reported');
+    });
+
+    test('F: a leftover whose slot changes before the delete is kept', () async {
+      final (_, e) = await one();
+      final stem = e.file.path.split(RegExp(r'[\\/]')).last.replaceFirst('.entry', '');
+      final left = File('${dir.path}/$stem-recovered-0a1b2c3d.entry')..writeAsBytesSync(e.file.readAsBytesSync());
+      final s = store(
+        hook: (p) async {
+          if (p == 'leftover-delete') e.file.writeAsStringSync(jsonEncode(meta()..['page'] = writePage(_page('p1', 'different'))));
+        },
+      );
+      await s.list();
+      final text = writePage(e.page);
+      expect(
+        [for (final f in dir.listSync().whereType<File>()) if ((jsonDecode(f.readAsStringSync()) as Map)['page'] == text) f.path],
+        hasLength(1),
+        reason: 'the only file that holds it (${left.path})',
+      );
     });
 
     test('F: a leftover with other content is kept and reported, never deleted', () async {

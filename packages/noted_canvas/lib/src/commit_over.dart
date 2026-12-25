@@ -6,6 +6,13 @@ import 'package:noted_core/noted_core.dart';
 
 import 'canvas_controller.dart';
 
+final Expando<Map<String, BoxRecord>> _moduleEdits = Expando('moduleEdits');
+
+/// The boxes of [c] whose module wrote them through the controller since they
+/// were built last, by id, each as it was written. The controller tells nobody of
+/// a [CanvasController.commit], so the box host asks here what its module holds.
+Map<String, BoxRecord> moduleEditsOf(CanvasController c) => _moduleEdits[c] ??= {};
+
 /// Puts [mine], an edit of [base], in the page of [c], whose box was replaced
 /// since [base] (a sync, an AI write) by one [mine] doesn't know. It is merged as
 /// another device's change is: both changes, or this one with the replacement
