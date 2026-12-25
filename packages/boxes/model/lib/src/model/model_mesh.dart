@@ -67,7 +67,8 @@ final class ModelMesh {
   final ModelFileUnit? unit;
 
   /// x, y and z of each vertex. Corners of one part at the same place are one
-  /// vertex; two parts never share one.
+  /// vertex. Two parts share one only when they are volumes of one mesh in a
+  /// 3MF, at one place of it in the model.
   final Float64List positions;
 
   /// Three indexes into the vertices for each triangle, seen from outside

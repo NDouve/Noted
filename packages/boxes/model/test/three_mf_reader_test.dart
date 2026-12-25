@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_model/model_model.dart';
 
@@ -374,11 +376,11 @@ void main() {
         more: {'Metadata/Slic3r_PE_model.config': settings},
         limits: smallLimits(triangles: triangles, vertices: vertices),
       );
-      // 48 of 60 triangles, two times. Of the corners at most 36 are the
-      // shelf's, and 40 the rest's.
-      expect(limited(96, 152).triangleCount, 96);
-      expect(() => limited(95, 152), refuses('more than 95 triangles'));
-      expect(() => limited(96, 151), refuses('more than 151 corners'));
+      // 48 of 60 triangles, two times. The corners are those of the mesh, two
+      // times, though those of the support aren't held in the end.
+      expect([limited(96, 80).triangleCount, limited(96, 80).vertexCount], [96, 64]);
+      expect(() => limited(95, 80), refuses('more than 95 triangles'));
+      expect(() => limited(96, 79), refuses('more than 79 corners'));
 
       final many = objectXml(7, meshXml([for (var i = 0; i < 90; i++) ...box(1, 1, 1, 2.0 * i)]));
       String built(int items) => modelXml(resources: many, build: item(7) * items);
@@ -390,6 +392,125 @@ void main() {
       // 1,002 for each: the item and its volumes.
       expect(_read(built(19), more: all).parts, hasLength(38));
       expect(() => _read(built(20), more: all), refuses('has more than 20,000 components'));
+    });
+
+    test('share the corners of their mesh, so any number fits the same caps', () {
+      const kind = 'ModelPart';
+      final limits = smallLimits(triangles: 60, vertices: 40);
+      for (final volumes in [
+        [(0, 59, 'a', kind)],
+        // Cut through the cubes, so that neighbors have corners in common.
+        [(0, 14, 'a', kind), (15, 29, 'b', kind), (30, 44, 'c', kind), (45, 59, 'd', kind)],
+        [(3, 14, 'a', kind), (17, 29, 'b', kind)],
+        [for (var i = 0; i < 60; i++) (i, i, '', kind)],
+      ]) {
+        final mesh = _read(
+          model,
+          more: {'Metadata/Slic3r_PE_model.config': prusaSettings(7, 'Rack', volumes)},
+          limits: limits,
+        );
+        expectWhole(mesh);
+        expect([mesh.triangleCount, mesh.vertexCount], [60, 40], reason: '${volumes.length}');
+      }
+    });
+
+    test('never hold more corners than are counted before', () {
+      final random = math.Random(4);
+      for (var i = 0; i < 150; i++) {
+        final volumes = <(int, int, String, String)>[];
+        var shown = 60;
+        for (var next = random.nextInt(9); next < 60; next += random.nextInt(9)) {
+          final last = math.min(59, next + random.nextInt(12)), isPart = random.nextInt(3) == 0;
+          volumes.add((next, last, '', isPart ? 'ModelPart' : 'SupportBlocker'));
+          if (!isPart) shown -= last + 1 - next;
+          next = last + 1;
+        }
+        if (shown == 0) continue;
+        final counted = math.min(40, 3 * shown);
+        ModelMesh limited(int most) => _read(
+          model,
+          more: {'Metadata/Slic3r_PE_model.config': prusaSettings(7, 'Rack', volumes)},
+          limits: smallLimits(triangles: 60, vertices: most),
+        );
+        expect(limited(counted).vertexCount, lessThanOrEqualTo(counted), reason: '$volumes');
+        expect(() => limited(counted - 1), refuses('more than ${counted - 1} corners'), reason: '$volumes');
+      }
+    });
+
+    test('share no corners with another use of the mesh, also after one without triangles', () {
+      // The last volume is a triangle without an area.
+      final flat = [
+        ...box(1, 1, 1),
+        ...const [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+      ];
+      final mesh = _read(
+        modelXml(resources: objectXml(7, meshXml(flat)), build: item(7) + item(7)),
+        more: {
+          'Metadata/Slic3r_PE_model.config': prusaSettings(7, 'Rack', [
+            (0, 11, 'a', 'ModelPart'),
+            (12, 12, 'b', 'ModelPart'),
+          ]),
+        },
+      );
+      expect([...keysOf(mesh), mesh.vertexCount], ['0.v0', '1.v0', 16]);
+    });
+
+    test('have the edges, corners and snaps they would have alone', () {
+      // Two cubes, one on the other.
+      const kind = 'ModelPart';
+      final cubes = [...box(4, 4, 4), ...box(4, 4, 4, 0, 0, 4)];
+      ModelMesh cut(List<(int, int, String, String)> volumes) => _read(
+        modelXml(resources: objectXml(7, meshXml(cubes)), build: item(7)),
+        more: {'Metadata/Slic3r_PE_model.config': prusaSettings(7, 'Rack', volumes)},
+      );
+      final shared = cut([(0, 11, 'a', kind), (12, 23, 'b', kind)]);
+      expect(shared.vertexCount, 12);
+      final alone = _read(
+        modelXml(
+          resources: objectXml(1, meshXml(box(4, 4, 4))) + objectXml(2, meshXml(box(4, 4, 4, 0, 0, 4))),
+          build: item(1) + item(2),
+        ),
+      );
+      expect(alone.vertexCount, 16);
+      List<Object> lines(ModelMesh mesh) {
+        final edges = sharpEdgesOf(mesh);
+        return [
+          edges.parts,
+          {
+            for (var i = 0; i < edges.length; i++)
+              '${edges.parts[i]} ${([
+                for (final end in [0, 1]) '${pointOfVertex(mesh, edges.ends[2 * i + end])}',
+              ]..sort())}',
+          },
+        ];
+      }
+
+      SnapCorners cornersOf(ModelMesh mesh) => snapCornersOf(mesh, sharpEdgesOf(mesh));
+      Set<String> places(ModelMesh mesh) {
+        final corners = cornersOf(mesh);
+        return {
+          for (var i = 0; i < corners.length; i++) '${corners.parts[i]} ${pointOfVertex(mesh, corners.vertices[i])}',
+        };
+      }
+
+      expect(lines(shared), lines(alone));
+      expect(sharpEdgesOf(shared).length, 24);
+      expect(places(shared), places(alone));
+      expect(cornersOf(shared).parts, [for (var i = 0; i < 16; i++) i ~/ 8]);
+
+      // Each of the two finds the corner they share, alone or with the other.
+      final bounds = boundsOf(shared)!;
+      final camera = ModelCamera.fit(bounds, turn: ModelTurn.corner, width: 200, height: 200);
+      final at = camera.toScreen((x: 4, y: 0, z: 4));
+      for (final shown in [
+        null,
+        {'0.v0'},
+        {'0.v1'},
+      ]) {
+        final hit = snapToCorner(shared, cornersOf(shared), camera, at.x, at.y, radius: 3, shown: shown);
+        expect(hit?.point, (x: 4.0, y: 0.0, z: 4.0), reason: '$shown');
+        expect(hit!.part, shown?.single == '0.v1' ? 1 : 0, reason: '$shown');
+      }
     });
 
     test('and there are at most 1,000 parts', () {
