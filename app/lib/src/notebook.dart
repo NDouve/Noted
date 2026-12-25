@@ -12943,6 +12943,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<String, String> _inboxSeen = {};
   final Map<String, ({DateTime at, Duration delay})> _inboxRetry = {};
   final Map<String, Future<void>> _inboxQueue = {};
+  final Map<String, _InboxTidy> _inboxTidies = {};
 
   /// A seam for tests: called with a step's name between two writes of a filing
   /// or a create; it may throw to stop there, or be async (the step waits for it).
@@ -25363,13 +25364,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The inbox read again when the files it depends on moved on (a tick on
-  // `Inbox.md`, its stub, the binder file or its copies, or a target page). Read
-  // only: no tick or pass ever writes.
+  // `Inbox.md`, its stub, the binder file or its copies, or a target page), then
+  // tidied (the only write of a tick).
   Future<void> _inboxTick() => Future.wait([
     for (final b in binders)
       if (b.available && !b.missing && b.other == null)
         refreshInbox(b.path, onlyIfChanged: true).then<void>((_) {}, onError: (Object e) => debugPrint('The inbox read failed: $e')),
-  ]);
+  ]).then((_) => _inboxTidyAll());
 
   /// One inbox tick, as a test runs it: awaited.
   @visibleForTesting
