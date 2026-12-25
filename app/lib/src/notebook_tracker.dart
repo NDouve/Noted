@@ -557,12 +557,15 @@ extension NotebookTracker on Notebook {
       final cleaned = cleanTrackerProposals(merged.entries, now: now().millisecondsSinceEpoch, appliedAt: have.appliedAt);
       if (_sameRaws(cleaned, fileEntries)) return;
       final files = Object.hashAll([binder.write(), for (final l in copyEntries) for (final e in l) e.raw]);
-      if (!force && _trackerLandRefused[binderPath] == files) return;
-      if (await _trackerLandMerge(s, binderPath, copyEntries, have.appliedAt)) {
+      final records = _trackerOwedMark(cleaned, fileEntries);
+      final refused = _trackerLandRefused[binderPath];
+      if (!force && (refused == files || refused == records)) return;
+      final end = await _trackerLandMerge(s, binderPath, copyEntries, have.appliedAt);
+      if (end.landed) {
         _trackerLandRefused.remove(binderPath);
         await _trackerRefreshNow(binderPath);
       } else {
-        _trackerLandRefused[binderPath] = files;
+        _trackerLandRefused[binderPath] = end.unsure ? records : files;
       }
       return;
     }
@@ -600,11 +603,14 @@ extension NotebookTracker on Notebook {
       // Refused for these very files: not tried again until one changes (F-2),
       // unless the user reads again.
       final files = Object.hashAll([binder.write(), for (final l in copyEntries) for (final e in l) e.raw]);
-      if (force || _trackerLandRefused[binderPath] != files) {
-        if (!await _trackerLandMerge(s, binderPath, copyEntries, appliedAt)) {
-          _trackerLandRefused[binderPath] = files;
-        } else {
+      final records = _trackerOwedMark(cleaned, fileEntries);
+      final refused = _trackerLandRefused[binderPath];
+      if (force || (refused != files && refused != records)) {
+        final end = await _trackerLandMerge(s, binderPath, copyEntries, appliedAt);
+        if (end.landed) {
           _trackerLandRefused.remove(binderPath);
+        } else {
+          _trackerLandRefused[binderPath] = end.unsure ? records : files;
         }
       }
     }
@@ -645,10 +651,11 @@ extension NotebookTracker on Notebook {
   // the file lacks or holds at an earlier state. Nothing else changes, and
   // cleanup runs because trackerProposals is written (30-day rules).
   // Whether it landed (or there was nothing to land): false when the store
-  // refused it. The ids of the copies' records are passed as held by their copy
+  // refused it, unsure when it was published and couldn't be confirmed. The ids
+  // of the copies' records are passed as held by their copy
   // (which stays), so a refused landing leaves no temp (F-2).
-  Future<bool> _trackerLandMerge(BinderSection s, String binderPath, List<List<TrackerProposalEntry>> copies, Map<String, int> applied) async {
-    if (_pullOnly(binderPath) || _isLocked(binderPath)) return false;
+  Future<({bool landed, bool unsure})> _trackerLandMerge(BinderSection s, String binderPath, List<List<TrackerProposalEntry>> copies, Map<String, int> applied) async {
+    if (_pullOnly(binderPath) || _isLocked(binderPath)) return (landed: false, unsure: false);
     final at = now().millisecondsSinceEpoch;
     final ids = <String>{
       for (final l in copies)
@@ -665,11 +672,23 @@ extension NotebookTracker on Notebook {
         if (_sameRaws(cleaned, entries)) return onDisk;
         return onDisk.withTrackerProposals(cleaned);
       }, filed: ids);
-      return res is! BinderRefused;
+      return (landed: res is! BinderRefused, unsure: res is BinderRefused && res.kind == BinderRefusal.unconfirmed);
     } on Object catch (e) {
       debugPrint('Merging the tracker proposals of $binderPath failed: $e');
-      return false;
+      return (landed: false, unsure: false);
     }
+  }
+
+  // The records a merge owes the file, whatever else the files hold: a merge
+  // published in doubt is remembered by these, since it leaves a new copy beside
+  // the file each time and would otherwise be tried again for it.
+  static int _trackerOwedMark(List<TrackerProposalEntry> cleaned, List<TrackerProposalEntry> file) {
+    final held = {for (final e in file) e.raw};
+    return Object.hashAll([
+      BinderRefusal.unconfirmed,
+      for (final e in cleaned)
+        if (!held.contains(e.raw)) e.raw,
+    ]);
   }
 
   static bool _sameRaws(List<TrackerProposalEntry> a, List<TrackerProposalEntry> b) {
@@ -969,6 +988,10 @@ extension NotebookTracker on Notebook {
         return true;
       },
     );
+    // Published by an earlier try: never told as not done.
+    if (res is BinderRefused && res.kind == BinderRefusal.unconfirmed || staleAuth != null && res is BinderUpdated && res.wrote) {
+      return AiLinkResponse.error(AiLinkCode.saveFailed, '$binderUnconfirmedText.');
+    }
     if (staleAuth != null) return AiLinkResponse.error(staleAuth!, 'The steward is no longer allowed to do this.');
     if (res is BinderRefused) {
       if (res.kind == BinderRefusal.denied) return AiLinkResponse.error(denied ?? AiLinkCode.busy, 'The steward is no longer allowed to do this.');

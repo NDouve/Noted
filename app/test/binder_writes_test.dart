@@ -647,6 +647,52 @@ void main() {
       await stop();
     });
 
+    // Area-data-integrity 2026-12-20, R-2.
+    test('a binder file put back while a change is cleaned up: the change is applied to it, and the older one is listed, also after a restart', () async {
+      await start();
+      final older = fileText();
+      // Written on another device: nothing else holds it once sync puts [older] back.
+      binderFile().writeAsStringSync(Binder.parse(older).withOwner('only here').write());
+      await nb.checkBinderFile(binderFile().path);
+      seams.beforeFinalCheck = (path) async {
+        if (!path.contains('.cas-')) return;
+        seams.beforeFinalCheck = null;
+        binderFile().writeAsStringSync(older);
+      };
+      await nb.setBinderBoxType(section.path, 'image', false);
+      await idle();
+      Future<void> check(Notebook n) async {
+        expect(Binder.parse(fileText()).boxTypeChoice('image'), isFalse);
+        final s = n.binders.single;
+        expect(s.available, isTrue);
+        final row = n.binderCopyRows(s).single;
+        expect(Binder.parse(File(row.path).readAsStringSync()).owner, 'only here');
+      }
+
+      await check(nb);
+      final again = makeNotebook();
+      await again.load();
+      await check(again);
+      await again.flush();
+      again.dispose();
+      await stop();
+    });
+
+    test('a setting published in doubt is told as "may have been saved", never as not saved', () async {
+      await start();
+      final older = fileText();
+      seams.beforeFinalCheck = (path) async {
+        if (path.contains('.cas-')) binderFile().writeAsStringSync(older);
+      };
+      await nb.setBinderBoxType(section.path, 'image', false);
+      await idle();
+      await until(() => notices.isNotEmpty, 'the notice');
+      seams.beforeFinalCheck = null;
+      expect(notices.single, contains('may have been saved'));
+      expect(notices.single, isNot(contains("wasn't saved")));
+      await stop();
+    });
+
     test('a Drive-style copy of the binder file is listed, not merged', () async {
       await start();
       final before = binderFile().readAsStringSync();
@@ -849,6 +895,112 @@ void main() {
       seams.failMoves = 0;
       await until(() => textOrEmpty().contains('Added while asking'), 'the kept change to land');
       expect(fileText(), isNot(contains('First')));
+      await stop();
+    });
+
+    // Another writer puts the older file back at each publish; counts the publishes.
+    int Function() putBackAtEachPublish(String older) {
+      var publishes = 0;
+      seams.beforeFinalCheck = (path) async {
+        if (!path.contains('.cas-')) return;
+        publishes++;
+        binderFile().writeAsStringSync(older);
+      };
+      return () => publishes;
+    }
+
+    test('a cover change published in doubt is not written again by the checks that follow', () async {
+      await start();
+      final publishes = putBackAtEachPublish(fileText());
+      expect(await nb.updateBinder(section.path, title: 'Mine'), isFalse);
+      final updates = seams.updates;
+      final published = publishes();
+      expect(updates, 1);
+      expect(published, greaterThan(0));
+      await idle();
+      await nb.checkBinderFile(binderFile().path, force: true);
+      await idle();
+      final files = names();
+      for (var i = 0; i < 10; i++) {
+        await nb.checkBinderFile(binderFile().path, force: i.isEven);
+        await nb.checkFolders();
+        await idle();
+        // no-fixed-wait: a negative check, that nothing more is written
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(seams.updates, updates);
+      expect(publishes(), published);
+      expect(names(), files, reason: 'no more copies in the folder');
+      expect(nb.coverPendingFor(section.path), hasLength(1), reason: 'the change is kept');
+      expect(nb.coverNotSaved(section.path), isTrue);
+      // The app coming back tries it once more, and it lands.
+      seams.beforeFinalCheck = null;
+      nb.retryCovers();
+      await until(() => nb.coverPendingFor(section.path).isEmpty, 'the cover change lands');
+      expect(seams.updates, updates + 1);
+      expect(Binder.parse(fileText()).title, 'Mine');
+      await stop();
+    });
+
+    test('a cover change published in doubt that a later read finds in the file is done, without another write', () async {
+      await start();
+      final older = fileText();
+      putBackAtEachPublish(older);
+      expect(await nb.updateBinder(section.path, title: 'Mine'), isFalse);
+      seams.beforeFinalCheck = null;
+      await idle();
+      await nb.checkBinderFile(binderFile().path, force: true);
+      expect(nb.coverPendingFor(section.path), hasLength(1), reason: 'the file does not hold it');
+      final updates = seams.updates;
+      // Sync brings the published change back, with another device's.
+      final held = Binder.parse(older).withTitle('Mine').withOwner('Them').write();
+      binderFile().writeAsStringSync(held);
+      await nb.checkBinderFile(binderFile().path);
+      await idle();
+      expect(nb.coverPendingFor(section.path), isEmpty);
+      expect(nb.coverNotSaved(section.path), isFalse);
+      expect(section.binder!.title, 'Mine');
+      expect(seams.updates, updates, reason: 'no write');
+      expect(fileText(), held);
+      expect(names().where((n) => n.endsWith('.tmp')), isEmpty);
+      await stop();
+    });
+
+    test('a settled cover change lets the one typed after it be written', () async {
+      await start();
+      final older = fileText();
+      putBackAtEachPublish(older);
+      expect(await nb.updateBinder(section.path, title: 'Mine'), isFalse);
+      expect(await nb.updateBinder(section.path, owner: 'Me'), isFalse);
+      seams.beforeFinalCheck = null;
+      await idle();
+      await nb.checkBinderFile(binderFile().path, force: true);
+      await idle();
+      final updates = seams.updates;
+      binderFile().writeAsStringSync(Binder.parse(older).withTitle('Mine').write());
+      await nb.checkBinderFile(binderFile().path);
+      await until(() => nb.coverPendingFor(section.path).isEmpty, 'both are done');
+      expect(seams.updates, updates + 1, reason: 'one write, for the owner');
+      expect(Binder.parse(fileText()).title, 'Mine');
+      expect(Binder.parse(fileText()).owner, 'Me');
+      await stop();
+    });
+
+    test('a setting published in doubt is not written again', () async {
+      await start();
+      final publishes = putBackAtEachPublish(fileText());
+      await nb.setBinderBoxType(section.path, 'image', false);
+      await idle();
+      final published = publishes();
+      final files = names();
+      for (var i = 0; i < 10; i++) {
+        await nb.checkBinderFile(binderFile().path, force: true);
+        await idle();
+      }
+      expect(seams.updates, 1);
+      expect(publishes(), published);
+      expect(names(), files);
+      seams.beforeFinalCheck = null;
       await stop();
     });
 

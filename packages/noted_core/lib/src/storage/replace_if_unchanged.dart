@@ -102,12 +102,11 @@ enum ReplaceOutcome {
   /// if even that failed, under its set-aside name for [sweepAsideFiles].
   supersededKept,
 
-  /// A page file (`.canvas`) whose new file was published, but the target could
-  /// not be confirmed to hold exactly what was published at the aside's final
-  /// check: replaced again, gone, unreadable, not downloaded, or its identity
-  /// changed or in doubt. (On a volume that gives no identity at all, the
-  /// published bytes confirm it.) The publication may or may not have landed: the
-  /// caller neither counts the write as landed nor as certainly not landed
+  /// The new file was published, but the target could not be confirmed to hold
+  /// exactly what was published at the aside's final check: replaced again,
+  /// gone, unreadable, not downloaded, or its identity changed or in doubt. (On
+  /// a volume that gives no identity at all, the published bytes confirm it.)
+  /// The publication may or may not have landed: the caller neither counts the write as landed nor as certainly not landed
   /// (it reads the target again). The aside is kept as for [supersededKept]
   /// (a changed one as a `-recovered-` copy; null [ReplaceResult.keptPath]
   /// when it vanished).
@@ -362,11 +361,10 @@ String _asideName(String target) =>
 /// gap: between the last check and the unlink (microseconds) a writer that
 /// follows the file to its new name, or writes it in place, is not detected.
 ///
-/// For a page file (a [target] ending in `.canvas`) the length and SHA-256 of
-/// [tmp] are taken before anything is displaced, and the aside is dropped only
-/// if, synchronously before the aside's final read and with the same file
-/// identity before, after and at the unlink, the target still holds exactly
-/// that (R-2). Otherwise the aside is kept and the outcome is
+/// When a file is displaced, the length and SHA-256 of [tmp] are taken before
+/// anything is moved, and the aside is dropped only if, synchronously before the
+/// aside's final read and with the same file identity before, after and at the
+/// unlink, the target still holds exactly that (R-2). Otherwise the aside is kept and the outcome is
 /// [ReplaceOutcome.publishedUnconfirmed]: a later file at the target, even one
 /// that contains this write, is not proof that it landed, nor that it didn't.
 ///
@@ -552,10 +550,10 @@ Future<ReplaceResult> _replaceIfUnchanged(
     }
     return ReplaceResult(ok ? ReplaceOutcome.replaced : ReplaceOutcome.changed);
   }
-  // R-2: what a page file publishes, taken from the finished file before
-  // anything is displaced (a failure here moves nothing). The aside is dropped
-  // only while the target still holds exactly this.
-  final ContentIdentity? publishing = target.endsWith('.canvas') ? ContentIdentity.ofFileSync(tmp.path) : null;
+  // R-2: what is published, taken from the finished file before anything is
+  // displaced (a failure here moves nothing). The aside is dropped only while
+  // the target still holds exactly this.
+  final publishing = ContentIdentity.ofFileSync(tmp.path);
   var aside = File(_asideName(target));
   // The compare and the move aside, tried again from the compare while another
   // process holds the file (nothing has moved yet, so each try starts clean).
@@ -702,9 +700,9 @@ Future<ReplaceResult> _replaceIfUnchanged(
     // R-2: the target must still hold exactly what was published, read
     // synchronously between two identity stamps before the aside's final
     // read; a throw counts as false.
-    publicationHolds: publishing == null ? null : () => ContentIdentity.ofFileSync(target) == publishing,
-    publicationPath: publishing == null ? null : target,
-    stampOf: publishing == null ? null : publicationIdentity,
+    publicationHolds: () => ContentIdentity.ofFileSync(target) == publishing,
+    publicationPath: target,
+    stampOf: publicationIdentity,
   );
   // The publication can't be confirmed (replaced, gone, unreadable, not
   // downloaded): the version set aside may be the only durable copy (0128), so
@@ -1200,6 +1198,39 @@ Future<DeleteResult> deleteFileIfUnchanged(
   afterFinalRead: afterFinalRead,
   expect: expect,
 );
+
+/// Of [kept], the files one run of tries kept beside its target, leaves one per
+/// distinct content: a later one equal to an earlier one is deleted while the
+/// earlier one still holds the same, and its path leaves the list. A file that
+/// can't be read or deleted now stays, and stays listed.
+Future<void> dropEqualKept(List<String> kept, {CoordinationCheck? expect}) async {
+  final first = <ContentIdentity, String>{};
+  for (final path in List.of(kept)) {
+    try {
+      final identity = await ContentIdentity.ofFile(path);
+      final held = first.putIfAbsent(identity, () => path);
+      if (held == path) continue;
+      final r = await deleteFileIfMatches(
+        path,
+        identity: identity,
+        stillRedundant: () {
+          try {
+            return ContentIdentity.ofFileSync(held) == identity;
+          } on Object {
+            return false;
+          }
+        },
+        expect: expect,
+      );
+      if (r.outcome == DeleteOutcome.changed) continue;
+      kept.remove(path);
+      if (r.keptPath != null) kept.add(r.keptPath!);
+      kept.addAll(r.alsoKept);
+    } on FileSystemException {
+      // Kept.
+    }
+  }
+}
 
 /// Deletes the file at [target] (any file: a page or an attachment) only if it
 /// holds exactly [bytes], or has the content [identity], at the moment of

@@ -30,6 +30,9 @@ CloudPlatform cloudPlatformOfThisDevice() =>
 /// The name of `folder-access.json`.
 const String folderAccessFileName = 'folder-access.json';
 
+// An older list a write kept beside it ([replaceIfUnchanged]).
+final RegExp _keptAccessName = RegExp(r'^folder-access-(?:conflict|recovered)-[0-9a-f]{8}\.json$');
+
 /// What the folder rows and the load say (the design's words).
 class CloudFolderTexts {
   const CloudFolderTexts._();
@@ -674,7 +677,11 @@ class IcloudFolders extends ChangeNotifier {
       final reset = _channel.invoke('reset').then<void>((_) {}, onError: (Object e) => debugPrint('Noted: reset failed: $e'));
       coordinator.ready = reset;
       await reset;
-      final read = await _serialized(() => _readList());
+      final read = await _serialized(() async {
+        final r = await _readList();
+        if (r.bytes != null && !r.refused) await _retireKept(r.entries, r.bytes!);
+        return r;
+      });
       _entries = List.of(read.entries);
       final live = <CloudFolderEntry>[];
       for (final e in List.of(_entries)) {
@@ -2075,24 +2082,50 @@ class IcloudFolders extends ChangeNotifier {
 
   /// Applies [change] to the list on disk and writes it with
   /// [replaceIfUnchanged]; false if nothing could be written (unreadable and
-  /// not copied, or a write that failed). With [onlyIfReadable], a list that
-  /// isn't readable is never replaced.
+  /// not copied, or a write that failed), or a list that was written isn't there
+  /// any more. With [onlyIfReadable], a list that isn't readable is never
+  /// replaced.
   Future<bool> _mutate(List<CloudFolderEntry> Function(List<CloudFolderEntry>) change, {bool onlyIfReadable = false}) {
     return _serialized(() async {
       await beforeListWrite?.call();
       _keyCache.clear();
+      // The list a try published without being able to confirm it, the one it was
+      // made from, and the older lists the tries kept.
+      Uint8List? published, from;
+      final kept = <String>[];
+      // Whether the file holds what was published: then the change isn't made
+      // twice, and the list it was made from may go.
+      Future<bool> landed([Uint8List? now]) async {
+        try {
+          final out = published;
+          if (out == null) return false;
+          final bytes = now ?? await file.readAsBytes();
+          final entries = _bytesEqual(bytes, out) ? _parse(bytes) : null;
+          if (entries == null) return false;
+          _entries = entries;
+          await _retireKept(entries, bytes, madeFrom: from);
+          return true;
+        } on FileSystemException {
+          return false;
+        } finally {
+          if (now == null) await dropEqualKept(kept);
+        }
+      }
+
       for (var attempt = 0; attempt < 4; attempt++) {
         final _Read r;
         try {
           r = await _readList(startNew: !onlyIfReadable);
         } on Object catch (e) {
           debugPrint('Noted: reading folder-access.json failed: $e');
-          return false;
+          return landed();
         }
-        if (r.refused) return false;
+        if (r.refused) return landed();
+        if (r.bytes != null && await landed(r.bytes)) return true;
         final next = change(List.of(r.entries));
         if (_sameEntries(next, r.entries) && r.bytes != null) {
           _entries = next;
+          await dropEqualKept(kept);
           return true;
         }
         final bytes = utf8.encode(jsonEncode({'version': 1, 'folders': [for (final x in next) x.toJson()]}));
@@ -2107,6 +2140,12 @@ class IcloudFolders extends ChangeNotifier {
             }
           } else {
             final res = await replaceIfUnchanged(tmp, file.path, r.bytes);
+            if (res.outcome == ReplaceOutcome.publishedUnconfirmed) {
+              published = bytes;
+              from = r.bytes;
+            }
+            kept.addAll([?res.keptPath, ...res.alsoKept]);
+            // Unconfirmed too: read again, the change applied to what is there now.
             if (res.outcome != ReplaceOutcome.replaced) {
               await _dropTemp(tmp, Uint8List.fromList(bytes));
               continue;
@@ -2115,21 +2154,44 @@ class IcloudFolders extends ChangeNotifier {
         } on Object catch (e) {
           debugPrint('Noted: writing folder-access.json failed: $e');
           await _dropTemp(tmp, Uint8List.fromList(bytes));
-          return false;
+          return landed();
         }
         _entries = next;
+        await dropEqualKept(kept);
         return true;
       }
-      return false;
+      return landed();
     });
+  }
+
+  // Deletes the older lists kept beside the file (`folder-access-conflict-*`,
+  // `-recovered-*`) that the list on disk, [entries] in [bytes], makes
+  // redundant: every folder of it is in the list with the same bookmark, or it
+  // is the list [madeFrom] the present one was made from. Any other stays.
+  Future<void> _retireKept(List<CloudFolderEntry> entries, Uint8List bytes, {Uint8List? madeFrom}) async {
+    try {
+      for (final f in await file.parent.list(followLinks: false).toList()) {
+        if (f is! File || !_keptAccessName.hasMatch(f.path.split(RegExp(r'[\\/]')).last)) continue;
+        final old = await f.readAsBytes();
+        final list = _parse(old);
+        final held =
+            (madeFrom != null && _bytesEqual(old, madeFrom)) ||
+            (list != null && list.every((o) => entries.any((e) => e.path == o.path && e.bookmark == o.bookmark)));
+        if (!held) continue;
+        await deleteFileIfMatches(f.path, bytes: old, stillRedundant: () => _bytesEqual(file.readAsBytesSync(), bytes));
+      }
+    } on FileSystemException {
+      // Looked at again at the next start.
+    }
   }
 
   bool _sameEntries(List<CloudFolderEntry> a, List<CloudFolderEntry> b) => jsonEncode([for (final x in a) x.toJson()]) == jsonEncode([for (final x in b) x.toJson()]);
 
   // Reads the list. A missing file is an empty list. An unreadable one is
   // copied to `folder-access-unreadable-<16 hex>.json` (read back equal) and,
-  // with [startNew], a new list is started against its bytes (R5.3).
-  Future<_Read> _readList({bool startNew = true}) async {
+  // with [startNew], a new list is started against its bytes (R5.3). A new list
+  // that can't be confirmed on disk is read back once ([again]).
+  Future<_Read> _readList({bool startNew = true, bool again = false}) async {
     Uint8List bytes;
     try {
       bytes = await file.readAsBytes();
@@ -2163,6 +2225,13 @@ class IcloudFolders extends ChangeNotifier {
     try {
       await t2.writeAsBytes(fresh, flush: true);
       final res = await replaceIfUnchanged(t2, file.path, bytes);
+      // The unreadable list is in [copy]: the ones kept with the same bytes may go.
+      await dropEqualKept([copy.path, ?res.keptPath, ...res.alsoKept]);
+      if (res.outcome == ReplaceOutcome.publishedUnconfirmed && !again) {
+        final now = await _readList(again: true);
+        if (now.bytes != null && _bytesEqual(now.bytes!, fresh)) _listState = CloudListState.restarted;
+        return now;
+      }
       if (res.outcome != ReplaceOutcome.replaced) {
         await _dropTemp(t2, fresh);
         _listState = CloudListState.unavailable;

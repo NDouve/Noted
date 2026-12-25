@@ -5,9 +5,11 @@
 import 'dart:math';
 
 import '../ai/ai_access.dart';
+import '../ai/box_settings.dart' show rawBoxForCopy;
 import '../box_api/codec_registry.dart';
 import '../format/conflict_names.dart';
 import '../format/page_format.dart' show pageReadProblem, writePage;
+import '../json/keep_stored.dart' show jsonValuesEqual;
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/ids.dart';
@@ -524,9 +526,10 @@ bool sameBoxContent(BoxRecord x, BoxRecord y) =>
 /// Checks, on the page read back from disk, that the merge of [copy] into
 /// [original] lost nothing: every node of both sides is there, each matched to
 /// its own node on disk, and for each box both sides have, the saved content is
-/// one side's version and the other is either its ancestor (by revision) or
-/// recorded in the box's `conflicts`. The box that holds a version also holds
-/// its recorded `conflicts`, as written ([holdsConflictRecords]).
+/// one side's version and the other is either its ancestor (by revision; never a
+/// sealed one) or recorded in the box's `conflicts`. The box that holds a
+/// version also holds its recorded `conflicts`, as written
+/// ([holdsConflictRecords]).
 ///
 /// A node Noted doesn't own is matched by its raw text, since its id may be
 /// synthetic (from its position): the original's must be there byte for byte,
@@ -637,7 +640,7 @@ String? verifyConflictCopyMerge(
     bool covered(BoxRecord x) =>
         isVersion(x) ||
         d.conflicts.any((k) => k.node == _recordedForm(x, forRecovery)) ||
-        directlyDescends(d, x);
+        _derivedFrom(d, x);
     // A hold the copy has (held or pinned) must still be a hold in the result
     // (N5): otherwise the copy is kept.
     if ((c.layout == null || c.layout!.pinned) && d.layout != null && !d.layout!.pinned) {
@@ -657,12 +660,18 @@ String? verifyConflictCopyMerge(
 ///
 /// Disk nodes are claimed one to one. Each copy box needs a disk box, found by
 /// its id or, for a box that took a new id, by revision, then by content, that
-/// is the same version, was edited from it (`baseRev`), or records it in its
-/// `conflicts`; in each case the disk box also holds every one of the copy
-/// box's own `conflicts`, and a landed marker when the copy box has one. Each
-/// node Noted doesn't own needs a disk node equal to it but for the id, or a
-/// record in the `conflicts` of the box at its id. The disk's own AI access
-/// must be at least as strict as the copy's ([aiAccessRank] at [topOfChain]).
+/// is the same version, was edited from it (`baseRev`; never enough for a sealed
+/// version, which a later one only names), or records it in its `conflicts`; in
+/// each case the disk box also holds every one of the copy box's own
+/// `conflicts`, and a landed marker when the copy box has one. Each node Noted
+/// doesn't own needs a disk node equal to it but for the id, or a record in the
+/// `conflicts` of the box at its id. The disk's own AI access must be at least
+/// as strict as the copy's ([aiAccessRank] at [topOfChain]).
+///
+/// A copy box whose id is another version's on disk may be held by a box Place
+/// both made of it instead ([_placedFrom]): one with an id the copy doesn't
+/// have, matched one to one. The box at its id must still hold its `conflicts`
+/// and landed marker.
 ///
 /// The nodes whose ids are in [touched], and with [headerTouched] the AI
 /// access, are this app's own changes since the merge and are not checked.
@@ -695,12 +704,16 @@ String? consumedCopyHeld(
     return null;
   }
 
-  String? holds(BoxRecord c, BoxRecord d) {
+  bool holdsVersion(BoxRecord c, BoxRecord d) {
     final same = sameBoxVersion(d, c);
     final end = d.id == c.id ? ownEnds[c.id] : null;
-    final derived = directlyDescends(d, c) || (end != null && d.rev == end.rev && sameBoxContent(d, end));
+    final derived = _derivedFrom(d, c) || (end != null && d.rev == end.rev && sameBoxContent(d, end));
     final recorded = d.conflicts.any((k) => k.node == _recordedForm(c, false) || k.node == _recordedForm(c, true));
-    if (!same && !derived && !recorded) return 'box ${c.id} holds an older version';
+    return same || derived || recorded;
+  }
+
+  String? holds(BoxRecord c, BoxRecord d) {
+    if (!holdsVersion(c, d)) return 'box ${c.id} holds an older version';
     if (!holdsConflictRecords(d, c)) return 'a recorded version of box ${c.id} is missing';
     if (c.landed != null && d.landed == null) return 'the landed marker of box ${c.id} is missing';
     return null;
@@ -711,13 +724,21 @@ String? consumedCopyHeld(
       if (c is BoxRecord && !touched.contains(c.id)) c,
   ];
   final unmatched = <BoxRecord>[];
+  // Copy boxes whose id is another version's on disk.
+  final displaced = <BoxRecord>{};
   for (final c in boxes) {
     final i = claim((d) => d is BoxRecord && d.id == c.id);
     if (i == null) {
       unmatched.add(c);
       continue;
     }
-    final why = holds(c, disk[i] as BoxRecord);
+    final d = disk[i] as BoxRecord;
+    if (!holdsVersion(c, d)) {
+      unmatched.add(c);
+      displaced.add(c);
+      continue;
+    }
+    final why = holds(c, d);
     if (why != null) return why;
   }
   // A box that took a new id: a node of its own with the same version (revision
@@ -731,12 +752,21 @@ String? consumedCopyHeld(
   bool alike(BoxRecord c, CanvasNode d) =>
       d is BoxRecord && (sameBoxVersion(d, c) || (c.rev != null && d.rev == c.rev));
   final matched = _matchNodes(unmatched.length, free.length, (i, j) {
+    final c = unmatched[i];
     final d = disk[free[j]];
-    return alike(unmatched[i], d) && holds(unmatched[i], d as BoxRecord) == null;
+    if (displaced.contains(c)) {
+      final at = onDisk.node(c.id)! as BoxRecord;
+      return d is BoxRecord &&
+          _placedFrom(d, c) &&
+          holdsConflictRecords(at, c) &&
+          (c.landed == null || at.landed != null);
+    }
+    return alike(c, d) && holds(c, d as BoxRecord) == null;
   });
   for (var i = 0; i < unmatched.length; i++) {
     if (matched.containsKey(i)) continue;
     final c = unmatched[i];
+    if (displaced.contains(c)) return 'box ${c.id} holds an older version';
     for (final j in free) {
       final d = disk[j];
       final why = alike(c, d) ? holds(c, d as BoxRecord) : null;
@@ -752,6 +782,22 @@ String? consumedCopyHeld(
     if (claim((d) => _sameModuloId(d, c)) == null) return 'foreign node ${c.id} is missing or changed';
   }
   return null;
+}
+
+/// Whether [d] holds [c]'s content as [placeBoth] puts it in a box of its own:
+/// the same version, or, when that rewrote the settings for a copy, a direct
+/// edit of it whose data is what a copy of [c] keeps ([rawBoxForCopy]).
+bool _placedFrom(BoxRecord d, BoxRecord c) {
+  if (sameBoxVersion(d, c)) return true;
+  final data = d.data;
+  final kept = rawBoxForCopy(c).data;
+  if (d.typeId != c.typeId || d.dataVersion != c.dataVersion || data == null || kept == null) return false;
+  if (!directlyDescends(d, c)) return false;
+  try {
+    return data == kept || jsonValuesEqual(data.decode(), kept.decode());
+  } on FormatException {
+    return false;
+  }
 }
 
 /// The version this app's own edits of a merged copy's box end at, after one

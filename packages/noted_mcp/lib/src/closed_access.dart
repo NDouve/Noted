@@ -1220,7 +1220,8 @@ final class ClosedAccess {
       final now = boxContentRevision(json);
       if (now != expectRevision) return _Deny(AiLinkCode.stale, aiStaleText(now));
     }
-    // Only `document` changes: the box's settings and every other key stay.
+    // Only `document` changes: the box's settings, every other key and every
+    // block the write keeps stay as they are written (invariant 2).
     final aiWrite = AiWrite(connectionId: codeId, content: content, mode: mode);
     // A children field of an unknown shape is kept as it is: refused, not rewritten.
     if (aiWriteRefusal(json, aiWrite) != null) return AiLinkCode.notWritable;
@@ -1231,7 +1232,7 @@ final class ClosedAccess {
       spliced = spliceBoxContent(
         text,
         boxId,
-        data: RawJson.encode(next),
+        data: encodeKeepingStored(next, box.data!),
         dataVersion: aiWriteVersion,
         snapshotText: noteToMarkdown(next, markAi: true),
         newRev: _newRev(),
@@ -1869,7 +1870,7 @@ final class ClosedAccess {
             out = spliceBoxContent(
               text,
               box.id,
-              data: RawJson.encode(now.json),
+              data: encodeKeepingStored(now.json, box.data!),
               dataVersion: stewardInboxVersion,
               snapshotText: stewardInboxSnapshot(now),
               newRev: _newRev(),
@@ -2342,7 +2343,7 @@ final class ClosedAccess {
             out = spliceBoxContent(
               text,
               boxId,
-              data: RawJson.encode(next.data.toJson()),
+              data: encodeKeepingStored(next.data.toJson(), box.data!),
               dataVersion: flowDataVersion,
               snapshotText: flowSnapshot(next.data),
               newRev: _newRev(),
@@ -2384,7 +2385,7 @@ final class ClosedAccess {
           out = spliceBoxContent(
             text,
             boxId,
-            data: RawJson.encode(next),
+            data: encodeKeepingStored(next, box.data!),
             dataVersion: 1,
             snapshotText: noteSnapshotText(next),
             newRev: _newRev(),
