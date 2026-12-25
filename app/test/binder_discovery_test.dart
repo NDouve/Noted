@@ -1249,7 +1249,7 @@ void main() {
     String damagedMsg() =>
         "Noted's binder list (binders.json in ${settingsFile().parent.path}) is damaged, so binders and "
         "extra page folders can't be added or removed. Your binder and page folders are not changed. Put back a "
-        'readable copy of the file, or delete it to start a new list and open your binders again.';
+        'readable copy of the file, or rename it to start a new list and open your binders and page folders again.';
 
     List<String> heldNotes(Notebook nb) => [
       for (final n in nb.discoveryNotes)
