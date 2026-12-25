@@ -12,6 +12,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 
 import 'support/notebook_folder.dart';
 
@@ -26,7 +27,7 @@ void main() {
   tearDown(() => deleteTestFolder(dir));
 
   /// The app started on the profile in [dir].
-  Future<Notebook> start() async {
+  Future<Notebook> start([void Function(Notebook nb)? before]) async {
     final nb = Notebook(
       PageStore(Directory('${dir.path}/pages')..createSync()),
       buildModules(),
@@ -34,6 +35,7 @@ void main() {
       bindersFile: File('${dir.path}/app/binders.json'),
       settings: AppSettings(settingsFile, profileMarker: File('${dir.path}/app/binders.json')),
     );
+    before?.call(nb);
     await nb.loadChecked();
     expect(nb.loadError, isNull);
     return nb;
@@ -109,6 +111,36 @@ void main() {
     nb = await start();
     expect(nb.currentId, last);
     await stop(nb);
+  });
+
+  test('its binder is away: a page elsewhere whose file is no longer downloaded is not tried', () async {
+    var nb = await start();
+    final loose = nb.currentId!;
+    final (_, waiting) = await binderOnly(nb, 'cloud');
+    final waitingFile = Directory('${dir.path}/cloud').listSync(recursive: true).firstWhere((f) => f.path.contains(waiting)).path;
+    final (_, here) = await binderOnly(nb, 'home');
+    final (_, last) = await binderOnly(nb, 'work');
+    await nb.open(last);
+    await nb.delete(loose);
+    await nb.discardPendingDelete();
+    await stop(nb);
+    await Directory('${dir.path}/work').rename('${dir.path}/away');
+    addTearDown(() => debugDatalessPaths = null);
+
+    // Its file goes to the cloud after the page was listed.
+    final read = <String>[];
+    nb = await start((nb) {
+      nb.binderHook = (point, _) async {
+        if (point == 'load-first-page') debugMarkDataless(waitingFile);
+      };
+      nb.syncHook = (point, path) async {
+        if (point == 'open-read') read.add(File(path).uri.pathSegments.last);
+      };
+    });
+    expect(nb.currentId, here);
+    expect(read, ['$here${PageStore.extension}']);
+    await stop(nb);
+    expect(loosePages(), 0);
   });
 
   test('a page that is gone, or whose file is damaged, gives the first page', () async {

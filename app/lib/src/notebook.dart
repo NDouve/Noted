@@ -3656,7 +3656,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await open(_tree.roots.first.id);
     } else if (currentId == null && last != null) {
       // It is in a binder that is away: any page there is comes before a new one.
-      await _openAfterFailed(last, was: null, turn: _openTurn, create: true);
+      await _openAfterFailed(last, was: null, turn: _openTurn, create: true, hereOnly: true);
     } else if (currentId == null) {
       await _createFallbackPage();
     }
@@ -6795,8 +6795,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // else another page of its place if the place is there, else a page of any
   // place that is, else, with [create] (its file is absent or changed), a new
   // page (as [_openFallback] ends). Away binders and folders are skipped: their
-  // other pages would wait for their files just the same.
-  Future<void> _openAfterFailed(String id, {required String? was, required int turn, required bool create}) async {
+  // other pages would wait for their files just the same. [hereOnly] (at start)
+  // skips a page whose own file isn't downloaded too.
+  Future<void> _openAfterFailed(
+    String id, {
+    required String? was,
+    required int turn,
+    required bool create,
+    bool hereOnly = false,
+  }) async {
     bool usable(String l) {
       if (_binders[l] case final b? when !b.available || b.missing) return false;
       if (_folders[l] case final f? when !f.available) return false;
@@ -6826,6 +6833,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!usable(l)) continue;
       for (final r in _treeOf(l).roots) {
         if (!usable(_loc[r.id] ?? l) || !tried.add(r.id)) continue;
+        if (hereOnly && notDownloaded(_storeOf(_loc[r.id] ?? l).pathFor(r.id))) continue;
         if (over()) return;
         try {
           await _openPage(r.id, fallback: true);
