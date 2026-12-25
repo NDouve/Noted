@@ -456,7 +456,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   Widget _header(BuildContext context, SlicerData data) {
     final metrics = NotedMetrics.of(context);
     final type = NotedTypography.of(context);
-    final name = data.field?.name ?? 'Slicer';
+    final name = data.field?.name ?? 'Chart filter';
     final canChange = _canEdit && data.source != null;
     return ConstrainedBox(
       constraints: BoxConstraints(minHeight: metrics.controlSize + metrics.space1),
@@ -500,7 +500,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
             PopupMenuButton<_MenuAction>(
               key: const ValueKey('slicer-menu'),
               iconSize: metrics.icon,
-              tooltip: 'Slicer options',
+              tooltip: 'Chart filter options',
               icon: const Icon(Icons.more_vert_rounded),
               onSelected: (action) => switch (action) {
                 _MenuAction.rename => _rename(),
@@ -558,7 +558,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     switch (choosing.step) {
       case _Step.source:
         if (offers.isEmpty) {
-          say('A slicer filters the charts on this page. Add a chart first.');
+          say('This filters the charts on this page. Add a chart first.');
         } else {
           say('Filter the charts that read');
           slivers.add(
@@ -700,7 +700,7 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
   }
 
   static String _why(VisualState why) =>
-      why is CannotDraw && why.isNewer ? 'A newer version of Noted made this slicer.' : why.text ?? '';
+      why is CannotDraw && why.isNewer ? 'A newer version of Noted made this chart filter.' : why.text ?? '';
 
   // Without a page: what is stored, and no value of the source.
   static String _summary(SlicerData data) => switch (data.pick) {

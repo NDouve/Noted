@@ -434,12 +434,12 @@ void main() {
 
     final locked = [
       boxOf('s', 'noted.sheet', _sealedSheet, isEncrypted: true),
-      slicer('f', regionSlicer(values(['North'])), text: 'Slicer\nRegion: North'),
+      slicer('f', regionSlicer(values(['North'])), text: 'Chart filter (slicer)\nRegion: North'),
     ];
     reportTest('is cleared once when its Sheet is encrypted', locked, (rig) async {
       final written = await settle(rig);
       expect(written.single.json['pick'], {'mode': 'all'});
-      expect(rig.snapshot('f'), 'Slicer\nRegion: all');
+      expect(rig.snapshot('f'), 'Chart filter (slicer)\nRegion: all');
     });
     reportTest('not in a sealed box', locked, (rig) async => expect(await settle(rig, isSealed: true), isEmpty));
     reportTest(
@@ -452,14 +452,14 @@ void main() {
     final ofFile = slicer(
       'f',
       regionSlicer(values(['North']), source: {'kind': 'file', 'hash': file['hash']}),
-      text: 'Slicer\nRegion: North',
+      text: 'Chart filter (slicer)\nRegion: North',
     );
     final owner = visual('v', sumJson(source: {'kind': 'file', 'format': 'csv', 'header': true, 'file': file}));
     final sealedVisual = boxOf('w', 'noted.visual', _sealedSheet, isEncrypted: true);
     reportTest('is cleared when only an encrypted Visual can have its file', [sealedVisual, ofFile], (rig) async {
       final written = await settle(rig);
       expect(written.single.json['pick'], {'mode': 'all'});
-      expect(rig.snapshot('f'), 'Slicer\nRegion: all');
+      expect(rig.snapshot('f'), 'Chart filter (slicer)\nRegion: all');
     });
     reportTest('not while another Visual has the file', [
       sealedVisual,

@@ -95,7 +95,7 @@ final class SlicerData extends ReportData {
   }
 
   /// What a Visual calls the Slicer.
-  String get name => title.trim().isNotEmpty ? title : field?.name ?? 'Slicer';
+  String get name => title.trim().isNotEmpty ? title : field?.name ?? 'Chart filter';
 
   @override
   SlicerData fresh() => SlicerData._(json, source, field, pick, isNewer);
@@ -124,7 +124,8 @@ bool pickFits(FieldType type, FilterPick pick) {
 String slicerSnapshot(SlicerData data) {
   final text = StringBuffer();
   if (data.title.trim().isNotEmpty) text.writeln(oneLine(data.title, snapshotCellLength));
-  text.write('Slicer');
+  // Search finds it by "filter" and by "slicer".
+  text.write('Chart filter (slicer)');
   final field = data.field;
   if (field == null) return '$text';
   text.write('\n${oneLine(field.name, snapshotCellLength)}: ');

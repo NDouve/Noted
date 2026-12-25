@@ -10,8 +10,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_report/noted_box_report.dart';
 import 'package:noted_box_report/src/slicer/slicer_list.dart';
-import 'package:noted_box_report/src/slicer/slicer_module.dart';
-import 'package:noted_box_report/src/slicer/slicer_tools.dart';
 import 'package:noted_box_sheet/sheet_model.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -153,7 +151,7 @@ void main() {
   group('empty', () {
     testWidgets('says that a chart is needed first', (t) async {
       final world = await open(t, [_sheet, _slicer(_empty)]);
-      expect(world.text('A slicer filters the charts on this page. Add a chart first.'), findsOneWidget);
+      expect(world.text('This filters the charts on this page. Add a chart first.'), findsOneWidget);
       expect(world.key('slicer-menu'), findsNothing);
     });
 
@@ -289,7 +287,7 @@ void main() {
       expect(_isChecked(world, 'South'), isFalse);
       await world.pick('South');
       expect(world.chart(), 'sum 6');
-      expect(world.snapshot(), 'Slicer\nRegion: North, South');
+      expect(world.snapshot(), 'Chart filter (slicer)\nRegion: North, South');
       await world.undo();
       expect(world.chart(), 'sum 4');
       expect(_isChecked(world, 'South'), isFalse);
@@ -807,7 +805,7 @@ void main() {
         _visual,
         _slicer(_on('Region', pick: {'mode': 'like'})),
       ]);
-      expectOnly(world, 'A newer version of Noted made this slicer.');
+      expectOnly(world, 'A newer version of Noted made this chart filter.');
       expect(world.key('slicer-menu'), findsNothing);
     });
 

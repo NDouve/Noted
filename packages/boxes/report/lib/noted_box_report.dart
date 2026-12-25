@@ -15,5 +15,7 @@ export 'src/source/source_label.dart';
 export 'src/source/source_reader.dart' show SourceFields, SourceReader;
 export 'src/source/visual_reader.dart';
 export 'src/source/visual_state.dart' hide formulaPending, stateOfRefusal;
+export 'src/slicer/slicer_module.dart';
+export 'src/slicer/slicer_tools.dart' show SlicerCommandIds;
 export 'src/visual/visual_module.dart';
 export 'src/visual/visual_tools.dart' show VisualCommandIds;

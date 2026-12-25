@@ -59,10 +59,6 @@ final class SlicerCodec extends BoxCodec<SlicerData> {
   @override
   String snapshotText(SlicerData data) => slicerSnapshot(data);
 
-  /// Only a box as [create] gives it.
-  @override
-  bool isEmpty(SlicerData data) => data.json.length == 1;
-
   @override
   MergeResult<SlicerData> merge(SlicerData base, SlicerData mine, SlicerData theirs) =>
       mergeReports(base, mine, theirs);
