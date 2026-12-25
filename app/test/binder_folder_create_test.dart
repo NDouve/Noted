@@ -142,9 +142,11 @@ void main() {
     };
   }
 
-  final refusal = throwsA(
-    isA<NotebookException>().having((x) => x.message, 'message', "Kept edits can't be checked right now. Try again."),
-  );
+  Matcher refusedWith(String text) => throwsA(isA<NotebookException>().having((x) => x.message, 'message', startsWith(text)));
+  final refusal = refusedWith("Kept edits can't be checked right now. Try again.");
+  final elsewhere = refusedWith('Noted is already open in another window');
+  final updateNoted = refusedWith('Some kept edits are from a newer version of Noted. Update Noted');
+  final noFolder = refusedWith("Noted can't tell which folder some kept edits are for. Restart Noted");
 
   const lockOnly = 'needs a mandatory file lock (Windows)';
 
@@ -318,7 +320,7 @@ void main() {
       await nb.load();
       final absent = inBinders(nb, 'Work');
       await RecoveryStore(Directory(recDir('c'))).write(folder: absent, page: stray(), baseText: null, time: DateTime.now());
-      await expectLater(nb.createBinder(name: 'Work'), refusal);
+      await expectLater(nb.createBinder(name: 'Work'), elsewhere);
       expect(Directory(absent).existsSync(), isFalse);
       expect(nb.binders, isEmpty);
       lock.elsewhere = false;
@@ -336,7 +338,7 @@ void main() {
       final j = jsonDecode(e.file.readAsStringSync()) as Map<String, dynamic>..['folder'] = bad;
       final f = File('${recDir('c')}$sep${_legacyName(bad, pageId)}.entry')..writeAsStringSync(jsonEncode(j));
       e.file.deleteSync();
-      await expectLater(nb.createBinder(name: 'Work'), refusal);
+      await expectLater(nb.createBinder(name: 'Work'), noFolder);
       expect(Directory(inBinders(nb, 'Work')).existsSync(), isFalse);
       // Discarded as "Discard kept changes" does it: deleted in a recovery
       // transaction.
@@ -392,7 +394,7 @@ void main() {
       final placed = await place(nb);
       final before = snapshot(recDir('c'));
       expect(before.keys, containsAll([for (final f in placed) f.path]));
-      await expectLater(nb.createBinder(name: 'Other'), refusal);
+      await expectLater(nb.createBinder(name: 'Other'), updateNoted);
       expect(Directory(inBinders(nb, 'Other')).existsSync(), isFalse);
       expect(nb.binders, isEmpty);
       expect(snapshot(recDir('c')), before, reason: 'left as they are');

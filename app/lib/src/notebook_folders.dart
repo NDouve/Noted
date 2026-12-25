@@ -36,6 +36,9 @@ final class FolderClaim {
   // What recovery reserved when the name was chosen, for a new name; dropped once
   // the folder holds its binder file, which reserves it from then on.
   FolderReservations? _kept;
+
+  // Why the folder may not become a new binder, when that was known from the start.
+  NotebookException? _refusal;
   final Completer<void> _done = Completer<void>();
 
   // Ends this creation's turn at naming (see [_namingTurn]).
@@ -52,8 +55,11 @@ final class FolderClaim {
     if (!_held || _notebook._disposed) return const NotebookException('Noted no longer holds that folder. Try again.');
     if (_notebook._pullOnly(path)) return NotebookException(_notebook.pullOnlyMessageFor(path));
     if (!_notebook._mayTouch(path)) return NotebookException(_notebook._untestedMessage(path));
+    if (_refusal != null) return _refusal;
     final kept = _kept;
-    if (kept != null && !_notebook._reservationsHold(kept)) return Notebook._keptEditsRefusal;
+    if (kept == null) return null;
+    if (!_notebook._reservationsHold(kept)) return Notebook._keptEditsRefusal;
+    if (kept.reserves(path)) return NotebookFolders._editsKeptThere;
     return null;
   }
 
@@ -61,6 +67,7 @@ final class FolderClaim {
 
   // The binder file is in the folder: what recovery reserves no longer matters.
   void _filled() {
+    _refusal = null;
     _kept = null;
     _endTurn?.call();
   }
@@ -157,6 +164,12 @@ extension NotebookFolders on Notebook {
   static const _beingMade = NotebookException('That folder is being made into a binder. Try again.');
   static const _beingOpened = NotebookException('That folder is being opened. Try again.');
 
+  // A recovery entry names the folder the user picked: replayed, its page would
+  // land in the new binder.
+  static const _editsKeptThere = NotebookException(
+    'Noted keeps unsaved edits for that folder, and a new binder there would take them in. Choose another folder.',
+  );
+
   // Takes the folder [path] for [use], or refuses. An open waits for another one
   // of the same kind, whose caller then finds the folder listed.
   Future<FolderClaim> _takeFolder(String path, _FolderUse use) async {
@@ -170,6 +183,17 @@ extension NotebookFolders on Notebook {
     }
   }
 
+  // Reads what recovery reserves for [claim], a folder the user picked to make a
+  // binder in. A refusal is only for making one: a binder that is there after all
+  // is opened with its own kept edits. The caller has the turn at naming.
+  Future<void> _readKeptFor(FolderClaim claim) async {
+    try {
+      claim._kept = await _reservationsForNames();
+    } on NotebookException catch (e) {
+      claim._refusal = e;
+    }
+  }
+
   // What recovery keeps, for a new folder's name (0300). Null when this
   // notebook has no recovery store. Refused while the recovery lock is not held
   // or when a file can't be read now. Waits for the recovery chain, never under
@@ -177,7 +201,13 @@ extension NotebookFolders on Notebook {
   Future<FolderReservations?> _reservationsForNames() async {
     final rec = _recovery;
     if (rec == null) return null;
-    if (_lockProblem() != null) throw Notebook._keptEditsRefusal;
+    if (_lockProblem() case final problem?) {
+      throw NotebookException(
+        recoveryLock?.error == null
+            ? 'Noted is already open in another window, which keeps the unsaved edits. Do this there, or close it and try again.'
+            : '$problem. Check that Noted can write to it, then try again.',
+      );
+    }
     final FolderReservations r;
     try {
       r = await rec.transaction((tx) => tx.folderReservations());
@@ -185,6 +215,16 @@ extension NotebookFolders on Notebook {
       throw Notebook._keptEditsRefusal;
     } on FileSystemException {
       throw Notebook._keptEditsRefusal;
+    }
+    if (r.newer != null) {
+      throw const NotebookException('Some kept edits are from a newer version of Noted. Update Noted, then try again.');
+    }
+    if (r.unresolved case final file?) {
+      throw NotebookException(
+        isMobilePlatform // its files are out of the user's reach there
+            ? "Noted can't tell which folder some kept edits are for. Restart Noted, then try again."
+            : "Noted can't tell which folder the kept edits in $file are for. Move that file to another folder to keep it, then try again.",
+      );
     }
     if (r.unknown) throw Notebook._keptEditsRefusal;
     return r;
@@ -378,7 +418,10 @@ extension NotebookFolders on Notebook {
           createFolder: false,
           stillAllowed: (_) => !(refused = !claim.valid()),
         );
-        if (r == BinderCreated.created) _emitPublished(store.file.path, identity, binder.write);
+        if (r == BinderCreated.created) {
+          _emitPublished(store.file.path, identity, binder.write);
+          claim._filled();
+        }
         return r;
       } on FileSystemException {
         if (!refused) rethrow;
@@ -410,7 +453,8 @@ extension NotebookFolders on Notebook {
   }
 
   // Whether a page file in [dir] may hold page [id] under whatever name (a sync
-  // rename, a conflict copy): one that can't be read counts, as does a folder
+  // rename, a conflict copy): its own id counts, not a subpage's `parent`. One
+  // that can't be read, or isn't a page now but names the id, counts, as does a folder
   // that can't be listed. Synchronous: asked right before an unlink.
   bool _pageMayBeIn(Directory dir, String id) {
     try {
@@ -418,7 +462,14 @@ extension NotebookFolders on Notebook {
         if (!_folderName(f.path).contains(PageStore.extension)) continue;
         if (f is! File) return true;
         final r = readStoredSync(f.path);
-        if (r is! StoredBytes || utf8.decode(r.bytes, allowMalformed: true).contains(id)) return true;
+        if (stubTargetName(_folderName(f.path)) != null || r is! StoredBytes) return true;
+        final text = utf8.decode(r.bytes, allowMalformed: true);
+        if (!text.contains(id)) continue;
+        try {
+          if (readPage(text).id == id) return true;
+        } on PageFormatException {
+          return true;
+        }
       }
       return false;
     } on Object {
@@ -488,7 +539,7 @@ extension NotebookFolders on Notebook {
     bool create = true,
   }) async {
     await flush();
-    final r = await _queued(() => _listBinder(claim.path, found: false, made: made, create: create));
+    final r = await _queued(() => _listBinder(claim.path, found: false, made: made, making: create ? claim : null));
     if (r == null) throw const NotebookException('Noted is closing.');
     final refused = r.refused;
     if (refused != null) throw NotebookException(refused);

@@ -128,6 +128,97 @@ void main() {
       expect(namesIn(s.path), [binderFileName], reason: 'the kept page of another binder does not land in the new one');
       expect(last(s.path), 'Work 2');
     });
+
+    // A folder the user picks is not named by Noted, but its kept edits would land
+    // in a new binder there all the same.
+    for (final how in ['New binder in another folder…', 'a template']) {
+      Future<BinderSection?> fill(Notebook nb, String path) async {
+        if (how == 'a template') return nb.createBinderFromTemplate(await template(nb), path);
+        pickAnswer = path;
+        return nb.newBinderInFolder();
+      }
+
+      test('$how: a picked folder that recovery keeps an edit for takes no new binder, also after a restart', () async {
+        final nb = make();
+        await nb.load();
+        final late = Directory('${root.path}${sep}Late');
+        await nb.recoveryStoreForTest!.write(folder: late.path, page: stray(), baseText: null, time: DateTime.now());
+        late.createSync();
+        await expectLater(
+          fill(nb, late.path),
+          throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('keeps unsaved edits for that folder'), contains('Choose another folder')))),
+        );
+        await nb.recoverNowForTest();
+        expect(late.listSync(), isEmpty);
+        expect(nb.binders, isEmpty);
+        expect(nb.claimsForTest, 0);
+        expect(nb.recoveryStoreForTest!.indexEntries, hasLength(1), reason: 'the edit is still kept');
+        final other = Directory('${root.path}${sep}Other')..createSync();
+        expect((await fill(nb, other.path))!.available, isTrue);
+        await close(nb);
+        final again = make();
+        await again.load();
+        await again.recoverNowForTest();
+        expect(late.listSync(), isEmpty);
+        expect(again.binders.map((b) => last(b.path)), ['Other']);
+      });
+
+      test('$how: an edit kept right before the binder file is written stops it', () async {
+        final nb = make();
+        await nb.load();
+        final dir = Directory('${root.path}${sep}Late')..createSync();
+        final coordinator = _Swapping(dir.resolveSymbolicLinksSync());
+        registerCoordinator(coordinator.root, coordinator);
+        addTearDown(() => unregisterCoordinator(coordinator.root));
+        coordinator.beforeBody = () {
+          if (dir.listSync().isEmpty) return false; // not yet: the temporary file is written first
+          File('${nb.recoveryStoreForTest!.directory.path}${sep}late.json')
+            ..parent.createSync(recursive: true)
+            ..writeAsStringSync('{}');
+          return true;
+        };
+        await expectLater(fill(nb, dir.path), throwsA(isA<NotebookException>().having((e) => e.message, 'message', startsWith("Kept edits can't be checked right now"))));
+        expect(coordinator.beforeBody, isNull, reason: 'the last moment was reached');
+        expect(dir.listSync(), isEmpty);
+        expect(nb.binders, isEmpty);
+      });
+    }
+
+    test('a folder with a binder is opened with its own kept edits, which land in it', () async {
+      final nb = make();
+      await nb.load();
+      final dir = Directory('${root.path}${sep}Mine')..createSync();
+      File('${dir.path}$sep$binderFileName').writeAsStringSync(Binder.create(title: 'Mine', color: 'blue').write());
+      await nb.recoveryStoreForTest!.write(folder: dir.path, page: stray(), baseText: null, time: DateTime.now());
+      pickAnswer = dir.path;
+      final s = (await nb.newBinderInFolder())!;
+      expect(s.title, 'Mine');
+      await nb.recoverNowForTest();
+      expect(namesIn(dir.path), contains('eeeeeeeeeeeeeeee.canvas'));
+    });
+
+    test('what refuses for good says what to do: an entry of a newer Noted, one with no folder', () async {
+      final nb = make();
+      await nb.load();
+      final store = nb.recoveryStoreForTest!;
+      final e = await store.write(folder: '${root.path}${sep}Away', page: stray(), baseText: null, time: DateTime.now());
+      final newer = e.file.readAsStringSync().replaceFirst('"format":2', '"format":3');
+      for (final (text, said) in [(newer, 'Update Noted'), (null, 'Move that file to another folder to keep it')]) {
+        if (text != null) {
+          e.file.writeAsStringSync(text);
+        } else {
+          e.file.deleteSync();
+          Directory(e.file.path).createSync(); // a folder under an entry's name
+        }
+        await expectLater(
+          nb.createBinder(),
+          throwsA(isA<NotebookException>().having((x) => x.message, 'message', allOf(contains(said), text == null ? contains(e.file.path) : isNot(contains('right now'))))),
+        );
+        expect(nb.binders, isEmpty);
+      }
+      Directory(e.file.path).deleteSync();
+      expect((await nb.createBinder()).available, isTrue);
+    });
   });
 
   // A binder template with one page and one file in that page's attachments.
@@ -213,7 +304,7 @@ void main() {
       await RecoveryStore(Directory('${root.path}/app/recovery')).write(folder: absent, page: stray(), baseText: null, time: DateTime.now());
       await expectLater(
         nb.createBinder(name: 'Work'),
-        throwsA(isA<NotebookException>().having((x) => x.message, 'message', startsWith("Kept edits can't be checked right now"))),
+        throwsA(isA<NotebookException>().having((x) => x.message, 'message', startsWith('Noted is already open in another window'))),
       );
       expect(Directory(absent).existsSync(), isFalse);
       expect(nb.binders, isEmpty);
@@ -598,6 +689,32 @@ void main() {
       await expectLater(nb.createBinderFromTemplateInDefault(t), throwsA(anything));
       expect(File('$made/kept.canvas').existsSync(), isTrue, reason: 'never deleted: it is not the file written');
       expect(File('$made/$pageId.assets/a.bin').readAsBytesSync(), [1, 2, 3], reason: 'a surviving page holds the id, so its files stay');
+      expect(nb.binders, isEmpty);
+    });
+
+    test('a failed template with a subpage takes its files back: the subpage only names its parent', () async {
+      final nb = make();
+      await nb.load();
+      final b = await nb.addBinder((Directory('${root.path}${sep}Src')..createSync()).path);
+      final parent = await nb.createPage(binderPath: b.path);
+      await nb.createPage(parentId: parent);
+      final t = await nb.saveBinderAsTemplate(b.path, name: 'Tpl');
+      await nb.removeBinder(b.path);
+      File('${root.path}/app/templates/${t.id}.assets/${t.pages.first.id}/a.bin')
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync([1, 2, 3]);
+      late String made;
+      nb.binderHook = (point, path) async {
+        if (point != 'recheck') return;
+        made = path;
+        expect(File('$path/${_pageIds(path).firstWhere((id) => Directory('$path/$id.assets').existsSync())}.assets/a.bin').existsSync(), isTrue);
+        throw const FileSystemException('listing failed');
+      };
+      await expectLater(
+        nb.createBinderFromTemplateInDefault(t),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', isNot(contains('changed')))),
+      );
+      expect(Directory(made).existsSync(), isFalse, reason: 'nothing is left, so the folder goes too');
       expect(nb.binders, isEmpty);
     });
 
@@ -1014,3 +1131,9 @@ class _HeldElsewhere extends RecoveryLock {
   @override
   RecoveryLockResult tryOnce() => elsewhere ? RecoveryLockResult.heldByOther : super.tryOnce();
 }
+
+// The ids of the page files in [folder].
+List<String> _pageIds(String folder) => [
+  for (final f in Directory(folder).listSync().whereType<File>())
+    if (f.path.endsWith('.canvas')) f.path.split(RegExp(r'[\\/]')).last.replaceFirst('.canvas', ''),
+];

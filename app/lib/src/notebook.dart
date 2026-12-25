@@ -9934,6 +9934,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!_mayTouch(path) && !await BinderStore(Directory(path)).file.exists()) {
         throw NotebookException(_untestedMessage(path));
       }
+      // Without a binder file one may be made: no other new folder is named meanwhile.
+      if (create && !await BinderStore(Directory(path)).file.exists()) {
+        await flush();
+        claim._endTurn = await _namingTurn();
+      } else {
+        create = false;
+      }
       return await _listClaimed(claim, create: create);
     } finally {
       claim.release();
@@ -9968,13 +9975,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // set-aside files and is listed only if it still is the binder [expectId].
   // [made] is the id of a binder this notebook just put in the folder it made:
   // the same holds for it, and a folder that holds anything else is refused and
-  // left as it is. Without [create], a folder with no binder file is refused.
+  // left as it is. A folder with no binder file is refused, unless its claim
+  // [making] is given: then one is made, if recovery keeps nothing for the folder.
   Future<({BinderSection? section, bool added, bool wasRemoved, String? refused})> _listBinder(
     String path, {
     required bool found,
     String? expectId,
     String? made,
-    bool create = true,
+    FolderClaim? making,
   }) async {
     final key = _key(path);
     final own = made != null;
@@ -10013,13 +10021,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _sweepOff++;
     }
     try {
-      final section = await _openBinder(path, create: create && !only, createFolder: !only, sweep: !only, expectId: want);
+      if (only || read is! BinderMissing) making = null; // a file that goes from here on is not replaced
+      if (making != null) await _readKeptFor(making);
+      final section = await _openBinder(path, making: making, createFolder: !only, sweep: !only, expectId: want);
       final id = section.binder?.id;
       if (only && (!section.available || id != want)) {
         _undoOpen(path);
         return none();
       }
-      if (!create && section.fileMissing) {
+      if (making == null && section.fileMissing) {
         _undoOpen(path);
         return none(refused: 'That folder has no binder. Use "New binder in another folder…" to make one.');
       }
@@ -11110,6 +11120,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     final claim = await _takeFolder(path, _FolderUse.making);
     try {
+      await flush();
+      claim._endTurn = await _namingTurn();
+      await _readKeptFor(claim);
+      if (claim.problem() case final no?) throw no;
       return await _createFromTemplate(template, claim, openCover: openCover);
     } finally {
       claim.release();
@@ -11763,7 +11777,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // id check and C).
   Future<BinderSection> _openBinder(
     String path, {
-    bool create = false,
+    FolderClaim? making,
     bool createFolder = true,
     bool sweep = true,
     String? expectId,
@@ -11792,17 +11806,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final sw = await binders.sweepLeftovers(restore: sweep && _sweepOff == 0 && !_pullOnly(path) && _mayTouch(path));
         var once = await _readBinderFile(binders);
         var made = false;
-        if (once.read is BinderMissing && create && !_pullOnly(path) && _mayTouch(path)) {
+        if (once.read is BinderMissing && making != null && !_pullOnly(path) && _mayTouch(path)) {
           // A complete copy of a binder file is never papered over by a new binder:
           // the user puts it back or deletes it first.
           if (sw.copies.any((c) => c.isTemp && c.binder != null)) {
             return (read: once.read, text: once.text, sweep: sw, refused: true);
           }
+          if (making.problem() case final no?) throw no;
           final fresh = Binder.create(
             title: _folderName(path),
             color: binderPalette[_binders.length % binderPalette.length],
           );
-          if (await binders.create(fresh, createFolder: false, stillAllowed: (_) => _mayTouch(path)) == BinderCreated.created) {
+          final BinderCreated created;
+          var refused = false;
+          try {
+            created = await binders.create(fresh, createFolder: false, stillAllowed: (_) => !(refused = !making.valid()));
+          } on FileSystemException {
+            if (!refused) rethrow;
+            throw making.problem() ?? NotebookFolders._folderChanged(path);
+          }
+          if (created == BinderCreated.created) {
+            making._filled();
             made = true;
             once = (read: BinderFound(fresh), text: fresh.write());
             _emitPublished(binders.file.path, null, () => fresh.write());
@@ -11823,7 +11847,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         );
       }
       if (read is BinderMissing) {
-        if (!create || _pullOnly(path)) {
+        if (making == null || _pullOnly(path)) {
           return unavailable('No $binderFileName in this folder.', copies: got.sweep.copies, fileMissing: true);
         }
         return unavailable('No $binderFileName in this folder.');
