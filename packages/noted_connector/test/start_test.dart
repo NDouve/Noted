@@ -24,9 +24,13 @@ void main() {
   });
   tearDown(() => temp.deleteSync(recursive: true));
 
-  Future<(int, String, String)> run(List<String> arguments) async {
+  // The program that runs these tests isn't noted_connector: stop_test.dart has the
+  // lock check as it is, in the compiled one.
+  Future<bool> isHeld(String path) async => true;
+
+  Future<(int, String, String)> run(List<String> arguments, {Future<bool> Function(String)? isLockHeld}) async {
     final out = StringBuffer(), err = StringBuffer();
-    return (await runConnector(arguments, out: out, err: err), '$out', '$err');
+    return (await runConnector(arguments, out: out, err: err, environment: const {}, isLockHeld: isLockHeld ?? isHeld), '$out', '$err');
   }
 
   T withStore<T>(T Function(ConnectorStore store) use) {
@@ -237,7 +241,7 @@ void main() {
       final key = (await run(['init', '--data-dir', data])).$2.trim();
       final out = StringBuffer(), err = StringBuffer();
       final stop = Completer<void>();
-      final ended = runConnector(start(), out: out, err: err, stop: stop.future);
+      final ended = runConnector(start(), out: out, err: err, stop: stop.future, isLockHeld: isHeld);
       while (!'$err'.contains('Listening')) {
         await Future<void>.delayed(const Duration(milliseconds: 5));
       }
@@ -254,6 +258,56 @@ void main() {
       expect('$out', '');
       expect('$err', isNot(contains(key)));
       DataFolder.open(data).close();
+    });
+
+    test('with OneDrive: starts, with the app id from the environment and without one, and health finds it', () async {
+      await run(['init', '--data-dir', data]);
+      for (final id in ['an-app-id', null]) {
+        final err = StringBuffer(), stop = Completer<void>();
+        final ended = runConnector(
+          start({'binder-root': null, 'storage': 'onedrive'}),
+          out: StringBuffer(), err: err, stop: stop.future, environment: {'NOTED_MS_CLIENT_ID': ?id}, isLockHeld: isHeld, //
+        );
+        while (!'$err'.contains('Listening')) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect('$err', contains('Binders: on OneDrive'));
+        final port = RegExp(r'port (\d+)').firstMatch('$err')![1]!;
+        expect((await run(['health', '--port', port])).$1, 0);
+        stop.complete();
+        expect(await ended, 0);
+        expect((await run(['health', '--port', port])).$1, 1, reason: 'nothing answers there now');
+        DataFolder.open(data).close();
+      }
+      expect((await run(['health', '--port', 'x'])).$1, 64);
+    });
+
+    test('does not start on a disk whose lock keeps nobody out, and asks once, while it holds it', () async {
+      await run(['init', '--data-dir', data]);
+      final before = filesOf(data);
+      final asked = <String>[];
+      final (code, out, err) = await run(
+        start(),
+        isLockHeld: (path) async {
+          expect(() => DataFolder.open(path), throwsA(isA<DataFolderProblem>()), skip: Platform.isWindows ? null : 'a lock of this process');
+          asked.add(path);
+          return false;
+        },
+      );
+      expect((code, out), (1, ''));
+      expect(err, contains('doesn\'t keep a second noted_connector out'));
+      expect(asked, [Directory(data).resolveSymbolicLinksSync()]);
+      expect(filesOf(data), before);
+      DataFolder.open(data).close();
+    });
+
+    test('another process is refused the lock while a server holds it, and gets it after', () async {
+      await run(['init', '--data-dir', data]);
+      Future<int> ask() async => (await Process.run('dart', ['bin/noted_connector.dart', 'is-lock-refused', '--data-dir', data], runInShell: true)).exitCode;
+      final held = DataFolder.open(data);
+      expect(await ask(), 0);
+      held.close();
+      expect(await ask(), 1);
     });
 
     test('without a store it says which command to run, prints no key and makes nothing', () async {
@@ -278,6 +332,9 @@ void main() {
         {'port': '70000'},
         {'port': 'x'},
         {'binder-root': null},
+        {'binder-root': ''},
+        {'storage': 'onedrive'},
+        {'binder-root': null, 'storage': 'dropbox'},
         {'more': 'x'},
       ]) {
         final (code, out, err) = await run(start(changes));

@@ -1,0 +1,568 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_connector/src/data_folder.dart';
+import 'package:noted_connector/src/microsoft.dart';
+import 'package:noted_connector/src/onedrive.dart';
+import 'package:noted_connector/src/store.dart';
+import 'package:noted_core/noted_core_read.dart';
+
+import 'support/bench.dart';
+import 'support/fake_microsoft.dart';
+
+/// A binder's file, as a test's OneDrive holds it.
+List<int> binderBytes(String id, String title, {AiAccess access = AiAccess.open}) =>
+    utf8.encode(Binder.create(id: id, title: title, color: binderPalette.first).withAiAccess(access).write());
+
+List<int> pageBytes(NotedPage p) => utf8.encode(writePage(p));
+
+void main() {
+  late FakeMicrosoft microsoft;
+  late TestClock clock;
+  late Bench bench;
+  late Owner owner;
+  Duration wait = const Duration(seconds: 60);
+
+  OneDriveStorage drive() => bench.used as OneDriveStorage;
+  MicrosoftSignIn signIn() => drive().signIn;
+
+  setUp(() async {
+    wait = const Duration(seconds: 60);
+    microsoft = await FakeMicrosoft.start();
+    clock = TestClock();
+    microsoft.graph
+      ..addFile('Noted/Trips/$binderFileName', binderBytes('b1', 'Trips'))
+      ..addFile('Noted/Trips/$lisbon.canvas', pageBytes(note(lisbon, 'Lisbon', 'The tram is yellow.')))
+      ..addFile('Noted/Taxes/$binderFileName', binderBytes('b2', 'Taxes'))
+      ..addFile('Noted/Taxes/$form.canvas', pageBytes(note(form, 'Form 12', 'Due in March.')))
+      ..addFolder('Photos');
+    bench = await Bench.start(
+      onDrive: (files, store) =>
+          driveOn(microsoft, files: files, choices: StoredOneDrive(store), clock: clock, wait: wait, setupWait: wait),
+    );
+    owner = Owner(bench);
+    await owner.signIn();
+  });
+  tearDown(() async {
+    await bench.dispose();
+    await microsoft.close();
+  });
+
+  Future<void> done(String action, [Map<String, String> fields = const {}]) async {
+    final a = await owner.act(action, fields);
+    expect((a.status, a.header('location')), (303, '/setup#saved'), reason: '$action ${a.status == 303 ? '' : a.body}');
+  }
+
+  Future<void> signInToMicrosoft() async {
+    await done('microsoft-start');
+    microsoft.approve();
+    await clock.poll(signIn());
+    expect(signIn().isSignedIn, isTrue, reason: '${signIn().problem}');
+  }
+
+  Future<void> choose(String path) => done('folder', {'item': microsoft.graph.idOf(path)});
+
+  Future<Client> connected({List<String> folders = const ['Noted/Trips'], List<String> binders = const ['b1']}) async {
+    await done('storage', {'kind': 'onedrive'});
+    await signInToMicrosoft();
+    for (final f in folders) {
+      await choose(f);
+    }
+    for (final b in binders) {
+      await done('default', {'binder': b, 'permission': 'readAndFile'});
+    }
+    final c = Client(bench);
+    await c.connect(owner.browser);
+    return c;
+  }
+
+  Future<(String, String)> read(Client c, [String page = lisbon]) async {
+    final a = await c.send({
+      'id': 7,
+      'method': 'tools/call',
+      'params': {
+        'name': 'read_page',
+        'arguments': {'page_id': page},
+      },
+    });
+    final content = (a.json['result']! as Map<String, Object?>)['content']! as List<Object?>;
+    final all = jsonDecode((content.single! as Map<String, Object?>)['text']! as String) as Map<String, Object?>;
+    return (all['status']! as String, '${all['warning'] ?? ''}\n${all['data']}');
+  }
+
+  Future<void> refused(Client c, String why) async {
+    final (status, data) = await read(c);
+    expect(status, 'storage_unavailable');
+    expect(data, contains(why));
+  }
+
+  List<String> cached() {
+    final at = Directory('${bench.dataPath}/cache');
+    return !at.existsSync() ? [] : [for (final f in at.listSync(recursive: true).whereType<File>()) f.path];
+  }
+
+  void goOffline([int times = 1000]) => microsoft.graph.fail('/v1.0/', lose: true, times: times);
+
+  test('from an empty setup to an AI that reads a binder on OneDrive', () async {
+    final c = await connected();
+    final (status, data) = await read(c);
+    expect(status, 'ok');
+    expect(data, contains('The tram is yellow.'));
+    microsoft.graph.replaceFile('Noted/Trips/$lisbon.canvas', pageBytes(note(lisbon, 'Lisbon', 'The tram is red.')));
+    expect((await read(c)).$2, contains('The tram is red.'), reason: 'an answer begins with what OneDrive holds');
+    expect((await c.call('file_to_inbox', {'text': 'x', 'entry_id': 'e'})).$1, 'not_filed');
+  });
+
+  group('the sign-in', () {
+    setUp(() => done('storage', {'kind': 'onedrive'}));
+
+    test('shows the code and Microsoft\'s address, and no secret', () async {
+      await done('microsoft-start');
+      final page = (await owner.page()).body;
+      expect(page, allOf(contains('ABCD-1234'), contains('https:&#47;&#47;microsoft.com&#47;devicelogin'), isNot(contains('device-secret'))));
+      microsoft.approve();
+      await clock.poll(signIn());
+      final after = (await owner.page()).body;
+      expect(after, allOf(contains('Signed in to Microsoft as account-1@example.com'), isNot(contains('refresh-1')), isNot(contains('ABCD'))));
+      expect(microsoft.forms.first['scope'], 'Files.ReadWrite offline_access openid profile');
+    });
+
+    test('an address that is not Microsoft\'s is not shown', () async {
+      microsoft.verificationUri = 'https://microsoft.com.example.net/';
+      await done('microsoft-start');
+      expect((await owner.page()).body, isNot(anyOf(contains('example.net'), contains('ABCD-1234'))));
+      expect(signIn().pending, isNull);
+    });
+
+    test('waits longer when it is told to', () async {
+      await done('microsoft-start');
+      microsoft.pollError = 'slow_down';
+      await clock.poll(signIn());
+      expect(clock.polls, [const Duration(seconds: 7), const Duration(seconds: 12)]);
+    });
+
+    test('a code that was refused, ran out or was cancelled signs nobody in', () async {
+      for (final error in ['authorization_declined', 'expired_token']) {
+        await done('microsoft-start');
+        microsoft.pollError = error;
+        await clock.poll(signIn());
+        expect((signIn().pending, signIn().isSignedIn), (null, false), reason: error);
+        expect((await owner.page()).body, contains('role="alert"'), reason: error);
+      }
+      await done('microsoft-start');
+      await done('microsoft-cancel');
+      microsoft.approve();
+      await clock.poll(signIn());
+      expect((signIn().pending, signIn().isSignedIn), (null, false));
+      expect(bench.store.state.oneDrive, isNull);
+    });
+
+    test('a cancel while Microsoft answers with tokens signs nobody in', () async {
+      await done('microsoft-start');
+      microsoft
+        ..approve()
+        ..beforeToken = ((_) async => signIn().cancel());
+      await clock.poll(signIn());
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(signIn().isSignedIn, isFalse);
+      expect(bench.store.state.oneDrive, isNull);
+      expect(File('${bench.dataPath}/${FileTokenStore.name}').existsSync(), isFalse);
+    });
+
+    test('without an app id the page says what is missing', () async {
+      await bench.stop();
+      bench.onDrive = (files, store) => driveOn(microsoft, files: files, choices: StoredOneDrive(store), clientId: null, clock: clock);
+      await bench.restart();
+      owner = Owner(bench);
+      await owner.signIn();
+      expect((await owner.page()).body, contains('NOTED_MS_CLIENT_ID'));
+    });
+
+    test('a work account is told that filing is not possible there', () async {
+      microsoft.graph.driveType = 'business';
+      await signInToMicrosoft();
+      expect((await owner.page()).body, contains('filing to an inbox isn&#39;t possible there'));
+    });
+
+    test('microsoft-start, -cancel and -signout need the form\'s value and revision', () async {
+      final before = microsoft.forms.length;
+      for (final action in ['microsoft-start', 'microsoft-cancel', 'microsoft-signout']) {
+        expect((await owner.act(action, const {}, {'csrf': 'x'})).status, 403, reason: action);
+        expect((await owner.act(action, const {}, {'revision': '999'})).status, 409, reason: action);
+        expect((await Browser(bench).post('/setup', {'action': action})).status, 403, reason: action);
+      }
+      expect(microsoft.forms.length, before);
+    });
+  });
+
+  group('rotationCrash', () {
+    test('the new refresh token is in the file before the old one goes, at every step of the write', () async {
+      await connected();
+      expect(File('${bench.dataPath}/${FileTokenStore.name}').readAsStringSync(), contains(microsoft.refresh));
+      final folder = Directory.systemTemp.createTempSync('noted_connector_tokens');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final data = DataFolder.open('${folder.path}/data', create: true);
+      addTearDown(data.close);
+      final whole = StoreFiles(data);
+      await FileTokenStore(whole).write('k', 'old');
+      var i = 0;
+      for (; i < 20; i++) {
+        final files = _Failing(data, i);
+        try {
+          await FileTokenStore(files).write('k', 'new');
+          break;
+        } on FileSystemException {
+          expect(await FileTokenStore(whole).read('k'), 'old', reason: 'step $i');
+        }
+      }
+      expect(i, greaterThanOrEqualTo(3));
+      expect(await FileTokenStore(whole).read('k'), 'new');
+    });
+
+    test('a renewed token that can\'t be kept ends the sign-in, and nothing is served', () async {
+      final c = await connected();
+      clock.time = clock.time.add(const Duration(hours: 2));
+      // Something of another kind is in the way of the new file.
+      File('${bench.dataPath}/${FileTokenStore.name}').deleteSync();
+      Directory('${bench.dataPath}/${FileTokenStore.name}').createSync();
+      await refused(c, OneDriveStorage.signedOut);
+      expect((await owner.page()).body, contains('Sign in to Microsoft again'));
+      Directory('${bench.dataPath}/${FileTokenStore.name}').deleteSync();
+    });
+  });
+
+  group('a refused sign-in', () {
+    test('ends the answers, also after a restart without OneDrive', () async {
+      final c = await connected();
+      expect((await read(c)).$1, 'ok');
+      microsoft.renewError = 'invalid_grant';
+      clock.time = clock.time.add(const Duration(hours: 2));
+      await refused(c, OneDriveStorage.signedOut);
+      expect((await owner.page()).body, contains('Sign in to Microsoft again'));
+      await bench.stop();
+      microsoft.isDown = true;
+      goOffline();
+      await bench.restart();
+      await refused(c, OneDriveStorage.signedOut);
+    });
+
+    test('is over when the owner signs in to the same account: the folders and connections stay', () async {
+      final c = await connected();
+      microsoft.renewError = 'invalid_grant';
+      clock.time = clock.time.add(const Duration(hours: 2));
+      expect((await read(c)).$1, 'storage_unavailable');
+      microsoft.renewError = null;
+      await signInToMicrosoft();
+      expect((await read(c)).$1, 'ok');
+    });
+  });
+
+  test('a sign-out ends the answers at once, deletes the token and the copies, and asks for a new sign-in', () async {
+    final c = await connected();
+    expect((await read(c)).$1, 'ok');
+    expect(cached(), isNotEmpty);
+    await done('microsoft-signout');
+    await refused(c, OneDriveStorage.signedOut);
+    await _until(() => cached().isEmpty);
+    expect(File('${bench.dataPath}/${FileTokenStore.name}').readAsStringSync(), isNot(contains('refresh-')));
+    expect(drive().leftFiles, isEmpty);
+    expect((await owner.act('microsoft-signout')).status, 400);
+  });
+
+  test('accountSwitch: another account gets none of the first one\'s folders, grants or copies', () async {
+    final c = await connected();
+    expect((await read(c)).$1, 'ok');
+    await done('microsoft-signout');
+    microsoft.account = 'account-2';
+    await signInToMicrosoft();
+    expect(bench.store.state.oneDrive!.folders, isEmpty);
+    expect(bench.store.state.defaults, isEmpty);
+    expect((await read(c)).$1, isNot('ok'));
+    await _until(() => cached().isEmpty);
+    // The same folder, but of another account: it has to be given again.
+    await choose('Noted/Trips');
+    expect((await read(c)).$1, isNot('ok'));
+  });
+
+  group('offlineRead', () {
+    test('the copy is served with its age, however old, and says what isn\'t in it', () async {
+      final c = await connected();
+      expect((await read(c)).$1, 'ok');
+      microsoft.graph.replaceFile('Noted/Trips/$lisbon.canvas', pageBytes(note(lisbon, 'Lisbon', 'The tram is red.')));
+      goOffline();
+      clock.time = clock.time.add(const Duration(days: 40));
+      final (status, data) = await read(c);
+      expect(status, 'ok');
+      expect(data, allOf(contains('The tram is yellow.'), contains('40 days ago'), contains('new restrictions included')));
+    });
+
+    test('and after a restart', () async {
+      final c = await connected();
+      expect((await read(c)).$1, 'ok');
+      await bench.stop();
+      goOffline();
+      clock.time = clock.time.add(const Duration(minutes: 50));
+      await bench.restart();
+      final (status, data) = await read(c);
+      expect(status, 'ok');
+      expect(data, allOf(contains('The tram is yellow.'), contains('minutes ago')));
+    });
+
+    test('nothing can be chosen or allowed meanwhile, and the page says why', () async {
+      await connected();
+      goOffline();
+      expect((await owner.page()).body, contains('OneDrive can&#39;t be reached now'));
+      expect((await owner.act('default', {'binder': 'b1', 'permission': 'readAndFile'})).status, 400);
+      final page = await owner.browser.get(Client(bench).target());
+      expect(page.body, allOf(contains('Nothing can be allowed now'), isNot(contains('value="allow"'))));
+    });
+  });
+
+  group('partialRound', () {
+    test('a copy whose last round didn\'t finish is not served, before or after a restart', () async {
+      final c = await connected();
+      expect((await read(c)).$1, 'ok');
+      microsoft.graph
+        ..replaceFile('Noted/Trips/$lisbon.canvas', pageBytes(note(lisbon, 'Lisbon', 'The tram is red.')))
+        ..failDownloads(lose: true, times: 1000);
+      expect((await read(c)).$1, 'storage_unavailable');
+      await bench.stop();
+      goOffline();
+      await bench.restart();
+      expect((await read(c)).$1, 'storage_unavailable');
+    });
+
+    test('a first copy that isn\'t whole says so', () async {
+      final c = await connected();
+      microsoft.graph.failDownloads(lose: true, times: 1000);
+      await done('folder_removed', {'item': microsoft.graph.idOf('Noted/Trips')});
+      await done('folder', {'item': microsoft.graph.idOf('Noted/Trips')});
+      await refused(c, OneDriveStorage.incomplete);
+    });
+  });
+
+  test('guard: a mass removal on OneDrive is taken over, not asked about', () async {
+    for (var i = 0; i < 40; i++) {
+      final id = 'c${'$i'.padLeft(15, '0')}';
+      microsoft.graph.addFile('Noted/Trips/$id.canvas', pageBytes(note(id, 'Day $i', 'x')));
+    }
+    final c = await connected();
+    expect((await read(c, 'c000000000000003')).$1, 'ok');
+    for (var i = 0; i < 40; i++) {
+      microsoft.graph.delete('Noted/Trips/c${'$i'.padLeft(15, '0')}.canvas');
+    }
+    expect((await read(c, 'c000000000000003')).$1, isNot('ok'));
+    expect((await read(c)).$1, 'ok');
+    // The pull waits a while before it deletes, for a move in two steps.
+    clock.time = clock.time.add(const Duration(minutes: 1));
+    expect((await read(c)).$1, 'ok');
+    expect(cached().where((p) => p.contains('c0000000')), isEmpty);
+  });
+
+  test('missingParent: a folder that is gone from OneDrive takes its binder and its copy with it', () async {
+    final c = await connected(folders: ['Noted/Trips', 'Noted/Taxes'], binders: ['b1', 'b2']);
+    expect((await read(c)).$1, 'ok');
+    microsoft.graph.delete('Noted/Trips');
+    expect((await read(c)).$1, isNot(anyOf('ok', 'storage_unavailable')));
+    expect((await read(c, form)).$1, 'ok');
+    await _until(() => !cached().any((p) => p.contains(lisbon)));
+    goOffline();
+    expect((await read(c)).$1, isNot('ok'), reason: 'and it stays away without OneDrive');
+  });
+
+  test('a page that got a restriction on OneDrive is not read any more', () async {
+    final c = await connected();
+    expect((await read(c)).$1, 'ok');
+    microsoft.graph.replaceFile('Noted/Trips/$binderFileName', binderBytes('b1', 'Trips', access: AiAccess.guarded));
+    expect((await read(c)).$1, isNot('ok'));
+  });
+
+  test('a page in two chosen folders is read from none, whatever the AI was given', () async {
+    microsoft.graph.addFile('Noted/Taxes/$lisbon.canvas', pageBytes(note(lisbon, 'Lisbon', 'Another tram.')));
+    final c = await connected(folders: ['Noted/Trips', 'Noted/Taxes']);
+    expect((await read(c)).$1, isNot('ok'));
+  });
+
+  test('two chosen folders with one binder: the page says to remove one from the chosen folders', () async {
+    microsoft.graph.addFile('Copy/$binderFileName', binderBytes('b1', 'Trips'));
+    await done('storage', {'kind': 'onedrive'});
+    await signInToMicrosoft();
+    await choose('Noted/Trips');
+    await choose('Copy');
+    final page = (await owner.page()).body;
+    expect(page, allOf(contains('Two folders hold this binder'), contains('remove the other from the chosen folders')));
+    expect((await owner.act('default', {'binder': 'b1', 'permission': 'read'})).status, 400);
+  });
+
+  test('a file of the copy that was changed here is not read, and the copy is made anew', () async {
+    final c = await connected();
+    expect((await read(c)).$1, 'ok');
+    final at = File(cached().singleWhere((p) => p.endsWith('$lisbon.canvas') && p.contains('work')));
+    at.writeAsBytesSync(pageBytes(note(lisbon, 'Lisbon', 'Written here.')));
+    final (status, data) = await read(c);
+    expect(data, isNot(contains('Written here.')));
+    expect(status, 'ok');
+    expect(data, contains('The tram is yellow.'));
+  });
+
+  test('a file nobody knows in the copy is left there and named on the page', () async {
+    await connected();
+    final work = Directory('${bench.dataPath}/cache').listSync(recursive: true).whereType<Directory>().firstWhere((d) => d.path.endsWith('work'));
+    File('${work.path}/mine.txt').writeAsStringSync('mine');
+    await done('microsoft-signout');
+    await _until(() => drive().leftFiles.isNotEmpty);
+    expect(cached().map((p) => p.split(RegExp(r'[/\\]')).last), ['mine.txt']);
+    expect((await owner.page()).body, contains('mine.txt'));
+  });
+
+  test('a copy that was half made or half deleted when the server ended goes at the next start', () async {
+    final key = 'ab' * 32;
+    await bench.stop();
+    for (final path in ['1/work', '2']) {
+      Directory('${bench.dataPath}/cache/$key/$path').createSync(recursive: true);
+    }
+    await bench.restart();
+    await _until(() => !Directory('${bench.dataPath}/cache/$key').existsSync());
+    expect(drive().leftFiles, isEmpty);
+  });
+
+  test('looking for a folder: only one with a binder can be chosen', () async {
+    await done('storage', {'kind': 'onedrive'});
+    await signInToMicrosoft();
+    final top = (await owner.browser.get('/setup?folder=')).body;
+    expect(top, allOf(contains('Your OneDrive'), contains('Noted'), contains('Photos'), isNot(contains('>Choose<'))));
+    final inside = (await owner.browser.get('/setup?folder=${microsoft.graph.idOf('Noted')}')).body;
+    expect(inside, allOf(contains('Trips'), contains('>Choose<'), contains('>Up<')));
+    expect((await owner.act('folder', {'item': microsoft.graph.idOf('Photos')})).status, 400);
+    expect((await owner.act('folder', {'item': 'nowhere'})).status, 400);
+    await choose('Noted/Trips');
+    expect((await owner.act('folder', {'item': microsoft.graph.idOf('Noted/Trips')})).status, 400, reason: 'chosen already');
+    expect((await owner.page()).body, contains('Folder: Noted&#47;Trips'));
+  });
+
+  test('settings of another storage give nothing until the owner chooses this one', () async {
+    final c = await connected();
+    await bench.stop();
+    final onDrive = bench.onDrive;
+    bench.onDrive = null;
+    await bench.restart();
+    expect((await read(c)).$1, isNot('ok'));
+    owner = Owner(bench);
+    await owner.signIn();
+    expect((await owner.page()).body, contains('The settings you have are for another storage'));
+    expect((await owner.browser.get(Client(bench).target())).body, isNot(contains('value="allow"')));
+    await done('storage', {'kind': 'local'});
+    expect(bench.store.state.defaults, isEmpty);
+    await bench.stop();
+    bench.onDrive = onDrive;
+    await bench.restart();
+    expect((await read(c)).$1, isNot('ok'));
+    // Nothing is chosen on OneDrive any more.
+    await _until(() => cached().isEmpty);
+  });
+
+  test('allowedOrigins, onlyInboxWrites: only the sign-in gets a POST and only Graph gets the token', () async {
+    final elsewhere = await HttpServer.bind('127.0.0.1', 0);
+    addTearDown(() => elsewhere.close(force: true));
+    final c = await connected();
+    expect((await read(c)).$1, 'ok');
+    await owner.browser.get('/setup?folder=');
+    await done('microsoft-signout');
+    final graph = microsoft.graph.requests;
+    expect(graph, isNotEmpty);
+    expect(graph.map((r) => r.method).toSet(), {'GET'});
+    for (final r in graph) {
+      expect(r.authorization == null, !r.path.startsWith('/v1.0/'), reason: r.path);
+    }
+    expect(microsoft.forms.map((f) => f['path']).toSet(), {'/common/oauth2/v2.0/devicecode', '/common/oauth2/v2.0/token'});
+  });
+
+  test('a stop during a round ends it, and nothing is written afterwards', () async {
+    await connected();
+    final reached = Completer<void>(), go = Completer<void>();
+    microsoft.graph
+      ..replaceFile('Noted/Trips/$lisbon.canvas', pageBytes(note(lisbon, 'Lisbon', 'The tram is red.')))
+      ..slow = (path) async {
+        if (!path.endsWith('/content')) return;
+        if (!reached.isCompleted) reached.complete();
+        await go.future;
+      };
+    final running = drive().discover();
+    await reached.future;
+    await bench.stop();
+    final after = {for (final p in cached()) p: File(p).lastModifiedSync()};
+    go.complete();
+    await running;
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect({for (final p in cached()) p: File(p).lastModifiedSync()}, after);
+  });
+
+  test('a call waits no longer than it may, and is told that the copy is on its way', () async {
+    await done('storage', {'kind': 'onedrive'});
+    await signInToMicrosoft();
+    await choose('Noted/Trips');
+    await done('default', {'binder': 'b1', 'permission': 'read'});
+    final c = Client(bench);
+    await c.connect(owner.browser);
+    await done('folder_removed', {'item': microsoft.graph.idOf('Noted/Trips')});
+    await bench.stop();
+    wait = const Duration(milliseconds: 200);
+    await bench.restart();
+    owner = Owner(bench);
+    await owner.signIn();
+    final go = Completer<void>();
+    addTearDown(() => go.isCompleted ? null : go.complete());
+    await choose('Noted/Trips');
+    microsoft.graph.slow = (path) => path.endsWith('/content') ? go.future : Future.value();
+    microsoft.graph.replaceFile('Noted/Trips/$lisbon.canvas', pageBytes(note(lisbon, 'Lisbon', 'The tram is red.')));
+    final (status, _) = await read(c);
+    expect(status, 'storage_unavailable');
+    go.complete();
+    await _until(() => true);
+  });
+}
+
+Future<void> _until(bool Function() isSo) async {
+  final since = Stopwatch()..start();
+  while (!isSo()) {
+    if (since.elapsed > const Duration(seconds: 10)) fail('It didn\'t come about.');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+/// Fails at the [_at]th thing that is done to a file.
+final class _Failing extends StoreFiles {
+  _Failing(super.folder, this._at);
+
+  final int _at;
+  int _done = 0;
+
+  void _next() {
+    if (_done++ == _at) throw const FileSystemException('failed');
+  }
+
+  @override
+  void dropTemporary(String name) {
+    _next();
+    super.dropTemporary(name);
+  }
+
+  @override
+  void create(String name, List<int> bytes) {
+    _next();
+    super.create(name, bytes);
+    _next();
+  }
+
+  @override
+  void replace(String from, String to) {
+    _next();
+    super.replace(from, to);
+  }
+}

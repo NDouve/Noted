@@ -4,6 +4,8 @@
 
 import 'package:noted_mcp/noted_mcp.dart' show Binding, Fallback, Permission;
 
+import 'storage.dart' show OneDriveAccount, OneDriveChoice;
+
 /// An authorization code that was given out: its hash and all it is bound to.
 final class IssuedCode {
   const IssuedCode({required this.hash, required this.challenge, required this.redirectUri, required this.expires});
@@ -165,6 +167,7 @@ final class ConnectorState {
     required this.salt,
     required this.registrationKey,
     this.storage,
+    this.oneDrive,
     this.revision = 0,
     this.folders = const {},
     this.names = const {},
@@ -184,6 +187,10 @@ final class ConnectorState {
 
   /// The kind of storage the owner chose; null before that.
   final String? storage;
+
+  /// The OneDrive account the server was last signed in to, and the folders chosen
+  /// in it.
+  final OneDriveChoice? oneDrive;
 
   /// The number of the last change the setup page shows. Tokens don't count.
   final int revision;
@@ -234,7 +241,36 @@ final class ConnectorState {
       case 'owner':
         return s._with(ownerHash: d['owner']! as String);
       case 'storage':
-        return s._with(storage: d['kind']! as String, revision: seq, touched: (seq, null));
+        final kind = d['kind']! as String;
+        return (s.storage == null || s.storage == kind ? s : s._withoutBinders)._with(storage: kind, revision: seq, touched: (seq, null));
+      case 'account':
+        final account = _account(d), had = s.oneDrive;
+        // The same account goes on with what was chosen. What was allowed in
+        // another one's binders is not allowed in this one's.
+        return had?.account == account
+            ? s._with(oneDrive: OneDriveChoice(account, folders: had!.folders), revision: seq, touched: (seq, null))
+            : (had == null ? s : s._withoutBinders)._with(oneDrive: OneDriveChoice(account), revision: seq, touched: (seq, null));
+      case 'signed_out':
+        final had = s.oneDrive ?? (throw const FormatException('No account.'));
+        return s._with(
+          oneDrive: OneDriveChoice(had.account, isSignedIn: false, folders: had.folders),
+          revision: seq,
+          touched: (seq, null),
+        );
+      case 'folder':
+        final had = s.oneDrive ?? (throw const FormatException('No account.'));
+        return s._with(
+          oneDrive: OneDriveChoice(had.account, isSignedIn: had.isSignedIn, folders: {...had.folders, d['item']! as String: d['name']! as String}),
+          revision: seq,
+          touched: (seq, null),
+        );
+      case 'folder_removed':
+        final had = s.oneDrive ?? (throw const FormatException('No account.'));
+        return s._with(
+          oneDrive: OneDriveChoice(had.account, isSignedIn: had.isSignedIn, folders: {...had.folders}..remove(d['item']! as String)),
+          revision: seq,
+          touched: (seq, null),
+        );
       case 'default':
         final binder = d['binder']! as String;
         // Nothing for new connections; the others keep what they have.
@@ -342,11 +378,20 @@ final class ConnectorState {
     }
   }
 
+  // For another storage or account: whatever was allowed was for the binders of the
+  // one before, and a binder there can have the id of one here.
+  ConnectorState get _withoutBinders => _with(
+    folders: const {},
+    defaults: const {},
+    connections: {for (final c in connections.values) c.id: c._with(grants: const {})},
+  );
+
   // [touched] is the number of a change that every connection granted a binder
   // (or, with no binder, every connection) is changed by.
   ConnectorState _with({
     String? ownerHash,
     String? storage,
+    OneDriveChoice? oneDrive,
     int? revision,
     Map<String, String>? folders,
     Map<String, String>? names,
@@ -362,6 +407,7 @@ final class ConnectorState {
       salt: salt,
       registrationKey: registrationKey,
       storage: storage ?? this.storage,
+      oneDrive: oneDrive ?? this.oneDrive,
       revision: revision ?? this.revision,
       folders: folders ?? this.folders,
       names: names ?? this.names,
@@ -379,6 +425,14 @@ final class ConnectorState {
     'salt': salt,
     'registration': registrationKey,
     'storage': storage,
+    if (oneDrive case final o?)
+      'oneDrive': {
+        'account': o.account.account,
+        'drive': o.account.drive,
+        'personal': o.account.isPersonal,
+        'signedIn': o.isSignedIn,
+        'folders': o.folders,
+      },
     'revision': revision,
     'folders': folders,
     if (names.isNotEmpty) 'names': names,
@@ -393,6 +447,10 @@ final class ConnectorState {
     salt: d['salt']! as String,
     registrationKey: d['registration']! as String,
     storage: d['storage'] as String?,
+    oneDrive: switch (d['oneDrive']) {
+      null => null,
+      final o => _choice(o as Map<String, Object?>),
+    },
     revision: d['revision']! as int,
     folders: {for (final e in (d['folders']! as Map<String, Object?>).entries) e.key: e.value! as String},
     names: {for (final e in (d['names'] as Map<String, Object?>? ?? const {}).entries) e.key: e.value! as String},
@@ -408,6 +466,15 @@ final class ConnectorState {
   /// What a `bind` change holds of [b].
   static Map<String, Object?> bindingJson(Binding b) => {'salt': b.salt, 'hash': b.hash, 'fallback': b.fallback.name};
 }
+
+OneDriveAccount _account(Map<String, Object?> d) =>
+    (account: d['account']! as String, drive: d['drive']! as String, isPersonal: d['personal']! as bool);
+
+OneDriveChoice _choice(Map<String, Object?> d) => OneDriveChoice(
+  _account(d),
+  isSignedIn: d['signedIn']! as bool,
+  folders: {for (final f in (d['folders']! as Map<String, Object?>).entries) f.key: f.value! as String},
+);
 
 Permission _permission(Object? name) =>
     Permission.values.where((p) => p.name == name).firstOrNull ?? (throw const FormatException('Not a permission.'));

@@ -10,6 +10,8 @@ import 'connector.dart';
 import 'data_folder.dart';
 import 'journal.dart' show StoreUnavailable;
 import 'local_storage.dart';
+import 'onedrive.dart';
+import 'storage.dart';
 import 'store.dart';
 
 /// How to start the connector.
@@ -18,15 +20,29 @@ noted_connector --data-dir DIR --binder-root DIR --public-origin ORIGIN [--liste
     Serves the binders in the folder to the AIs the owner allows. ORIGIN is the
     https:// address a proxy or tunnel gives it. It listens on 127.0.0.1:8787
     unless told otherwise.
+noted_connector --data-dir DIR --storage onedrive --public-origin ORIGIN [--listen ADDRESS] [--port PORT]
+    The same with binders on OneDrive. NOTED_MS_CLIENT_ID is the id of your app
+    registration at Microsoft.
 noted_connector init --data-dir DIR
     Makes the data folder and prints the owner key, once.
 noted_connector replace-owner --data-dir DIR
     Prints a new owner key, once. The old one stops working; connections stay.
+noted_connector health [--port PORT]
+    Ends with 0 when a server on this computer answers.
 ''';
 
 /// Runs the command line [arguments]. Standard output gets the owner key from
 /// `init` and `replace-owner` and from nothing else. The server runs until [stop].
-Future<int> runConnector(List<String> arguments, {required StringSink out, required StringSink err, Future<void>? stop}) async {
+///
+/// [isLockHeld] says whether a second process is refused the lock of a data folder.
+Future<int> runConnector(
+  List<String> arguments, {
+  required StringSink out,
+  required StringSink err,
+  Future<void>? stop,
+  Map<String, String>? environment,
+  Future<bool> Function(String dataPath) isLockHeld = _isLockHeld,
+}) async {
   try {
     final first = arguments.firstOrNull;
     final command = first == null || first.startsWith('--') ? null : first;
@@ -36,8 +52,16 @@ Future<int> runConnector(List<String> arguments, {required StringSink out, requi
         final path = options.remove('data-dir');
         if (path == null || path.isEmpty || options.isNotEmpty) throw const _Usage();
         return _ownerCommand(owner, path, out, err);
+      case 'health':
+        final port = int.tryParse(options.remove('port') ?? '8787') ?? 0;
+        if (port < 1 || port > 65535 || options.isNotEmpty) throw const _Usage();
+        return await _isAnswering(port) ? 0 : 1;
+      case _lockCommand:
+        final path = options.remove('data-dir');
+        if (path == null || options.isNotEmpty) throw const _Usage();
+        return DataFolder.isLockRefused(path) ? 0 : 1;
       case null:
-        return await _serve(options, err, stop);
+        return await _serve(options, err, stop, environment ?? Platform.environment, isLockHeld);
       default:
         throw const _Usage();
     }
@@ -56,28 +80,83 @@ Future<int> runConnector(List<String> arguments, {required StringSink out, requi
   return 1;
 }
 
-Future<int> _serve(Map<String, String> options, StringSink err, Future<void>? stop) async {
-  final data = options.remove('data-dir') ?? '', root = options.remove('binder-root') ?? '';
+// Asked by a server of the program it is itself, never by a person.
+const String _lockCommand = 'is-lock-refused';
+
+Future<bool> _isLockHeld(String dataPath) async {
+  if (Platform.isWindows) return DataFolder.isLockRefused(dataPath);
+  final program = Platform.resolvedExecutable, name = program.split('/').last;
+  final ProcessResult result;
+  try {
+    result = await Process.run(program, [
+      // Run from its source, the program is dart's.
+      if (name == 'dart') Platform.script.toFilePath(),
+      _lockCommand, '--data-dir', dataPath, //
+    ]);
+  } on ProcessException {
+    throw const DataFolderProblem('Can\'t start a second noted_connector to check the lock of the data folder.');
+  }
+  return result.exitCode == 0;
+}
+
+// Any answer shows that it runs; a server that can't serve says so with a 5xx.
+Future<bool> _isAnswering(int port) async {
+  final client = HttpClient()
+    ..findProxy = ((_) => 'DIRECT')
+    ..connectionTimeout = const Duration(seconds: 3);
+  try {
+    final answer = await (await client.getUrl(Uri(scheme: 'http', host: '127.0.0.1', port: port, path: '/'))).close().timeout(const Duration(seconds: 3));
+    return answer.statusCode < 500;
+  } on Exception {
+    return false;
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Future<int> _serve(
+  Map<String, String> options,
+  StringSink err,
+  Future<void>? stop,
+  Map<String, String> environment,
+  Future<bool> Function(String dataPath) isLockHeld,
+) async {
+  final data = options.remove('data-dir') ?? '', root = options.remove('binder-root');
+  final kind = options.remove('storage');
   final origin = _originOf(options.remove('public-origin') ?? '');
   final address = InternetAddress.tryParse(options.remove('listen') ?? '127.0.0.1');
   final port = int.tryParse(options.remove('port') ?? '8787') ?? -1;
-  if (data.isEmpty || root.isEmpty || origin == null || address == null || port < 0 || port > 65535 || options.isNotEmpty) {
+  final isOneStorage = root == null ? kind == 'onedrive' : root.isNotEmpty && kind == null;
+  if (data.isEmpty || !isOneStorage || origin == null || address == null || port < 0 || port > 65535 || options.isNotEmpty) {
     throw const _Usage();
   }
-  if (!Directory(root).existsSync()) {
+  if (root != null && !Directory(root).existsSync()) {
     err.writeln('There is no binder folder there.');
     return 1;
   }
-  final binders = Directory(root).resolveSymbolicLinksSync();
+  final binders = root == null ? null : Directory(root).resolveSymbolicLinksSync();
   final folder = DataFolder.open(data, binders: binders);
   final signals = stop == null ? _Signals() : null;
   Connector? connector;
+  ConnectorStorage? storage;
   try {
+    if (!await isLockHeld(folder.path)) {
+      throw const DataFolderProblem('The disk of the data folder doesn\'t keep a second noted_connector out. Put the folder on a disk of this computer.');
+    }
     final files = StoreFiles(folder);
+    final store = ConnectorStore.open(files);
+    if (binders != null) {
+      storage = LocalStorage(binders);
+    } else {
+      final id = (environment['NOTED_MS_CLIENT_ID'] ?? '').trim();
+      final drive = OneDriveStorage(files: files, choices: StoredOneDrive(store), clientId: id.isEmpty ? null : id);
+      storage = drive;
+      await drive.start();
+    }
     connector = await Connector.start(
       files: files,
-      store: ConnectorStore.open(files),
-      storage: LocalStorage(binders),
+      store: store,
+      storage: storage,
       origin: origin,
       problem: (text) => err.writeln(text),
       address: address.address,
@@ -85,13 +164,13 @@ Future<int> _serve(Map<String, String> options, StringSink err, Future<void>? st
     );
     err
       ..writeln('Data folder: ${folder.path}')
-      ..writeln('Binder folder: $binders')
+      ..writeln(binders == null ? 'Binders: on OneDrive' : 'Binder folder: $binders')
       ..writeln('Listening on ${address.address} port ${connector.port}. Set up at $origin/setup');
     await (stop ?? signals!.first);
     return 0;
   } finally {
     try {
-      await connector?.close();
+      await (connector?.close() ?? storage?.close());
     } finally {
       folder.close();
       signals?.cancel();

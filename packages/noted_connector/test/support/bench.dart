@@ -16,6 +16,7 @@ import 'package:noted_connector/src/data_folder.dart';
 import 'package:noted_connector/src/owner_sessions.dart';
 import 'package:noted_connector/src/server.dart';
 import 'package:noted_connector/src/local_storage.dart';
+import 'package:noted_connector/src/onedrive.dart';
 import 'package:noted_connector/src/storage.dart';
 import 'package:noted_connector/src/store.dart';
 import 'package:noted_connector/src/tokens.dart';
@@ -47,13 +48,14 @@ NotedPage note(String id, String title, String text, {String? ai}) =>
 final class Bench {
   Bench._(this.temp, this.ownerKey, this._documents);
 
-  static Future<Bench> start() async {
+  /// With [onDrive] the binders are on OneDrive, which only a OneDriveStorage reads.
+  static Future<Bench> start({ConnectorStorage Function(StoreFiles files, ConnectorStore store)? onDrive}) async {
     final temp = Directory.systemTemp.createTempSync('noted_connector_bench');
     final folder = DataFolder.open('${temp.path}/data', create: true);
     final key = ConnectorStore.create(StoreFiles(folder));
     folder.close();
     final documents = await HttpServer.bind('127.0.0.1', 0);
-    final bench = Bench._(temp, key, documents);
+    final bench = Bench._(temp, key, documents)..onDrive = onDrive;
     documents.listen((r) async {
       bench.fetched.add('${r.headers.host}${r.uri}');
       await bench.serveDocument(r);
@@ -100,6 +102,11 @@ final class Bench {
   final MemoryInboxStore inbox = MemoryInboxStore();
   late TestStorage storage;
 
+  ConnectorStorage Function(StoreFiles files, ConnectorStore store)? onDrive;
+
+  /// What the server was given.
+  late ConnectorStorage used;
+
   /// Runs the server over the folders alone, as the executable does.
   bool shipped = false;
 
@@ -138,10 +145,12 @@ final class Bench {
       dial: (address, port, host) => Socket.connect('127.0.0.1', _documents.port),
     );
     storage = TestStorage(LocalStorage(root), inbox);
+    used = onDrive?.call(files, store) ?? (shipped ? LocalStorage(root) : storage);
+    if (used case final OneDriveStorage drive) await drive.start();
     server = await Connector.start(
       files: files,
       store: store,
-      storage: shipped ? LocalStorage(root) : storage,
+      storage: used,
       origin: origin,
       problem: problems.add,
       metadata: metadata,

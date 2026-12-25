@@ -214,7 +214,7 @@ String binderName(ConnectorState state, String id, String? found, {bool status =
 String twoFolders(BinderPlace place) {
   final two = place.holding.length == 2;
   return '${two ? 'Two' : '${place.holding.length}'} folders hold this binder, so it can&#39;t be given: ${foldersOf(place.holding)}. '
-      'Keep one of them in the storage folder, move the other${two ? '' : 's'} out of it, and load this page again.';
+      '${place.areChosen ? 'Keep one of them and remove the other${two ? '' : 's'} from the chosen folders in setup' : 'Keep one of them in the storage folder, move the other${two ? '' : 's'} out of it'}, and load this page again.';
 }
 
 /// The names of the folders of [binders], as HTML.

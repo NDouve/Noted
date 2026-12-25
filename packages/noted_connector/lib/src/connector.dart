@@ -37,7 +37,7 @@ final class Connector {
   }) async {
     final authority = Authority(store, metadata ?? ClientMetadata(), clock, origin: origin);
     final sessions = OwnerSessions(store, clock);
-    final grants = ConnectionGrants(store);
+    final grants = ConnectionGrants(store, storage.kind);
     final derivations = derive == null ? Derivations() : Derivations(derive);
     final log = AccessLog(files, clock);
     bool mayFile(InboxRequest r) => !files.isStopping && grants.revisionOf(r.connectionId) == r.revision;
@@ -57,11 +57,16 @@ final class Connector {
       log.refused,
       canFile: () => storage.canFile,
     );
+    // What was allowed in another storage's binders isn't in this one's.
+    Future<FoundBinders> discover() async => switch (store.state.storage) {
+      final kind? when kind != storage.kind => const FoundBinders([], settled: false, note: 'The settings are for another storage. Choose this one in setup first.'),
+      _ => storage.discover(),
+    };
     final setup = SetupPages(store, sessions, storage, derivations);
     final server = await ConnectorServer.start(
       store: store,
       authority: authority,
-      consent: ConsentPages(store, authority, sessions, storage.discover, canFile: () => storage.canFile),
+      consent: ConsentPages(store, authority, sessions, discover, canFile: () => storage.canFile),
       mcp: endpoint.handle,
       setup: (show: setup.show, answer: setup.answer),
       problem: problem,

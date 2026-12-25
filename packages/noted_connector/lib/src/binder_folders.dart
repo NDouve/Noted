@@ -37,7 +37,7 @@ final class HeldFolder {
 bool countsAsBinderFile(String name) => name.endsWith('.canvas') || name == binderFileName || isStewardCopyName(name);
 
 /// The binders in [folders], which are all the storage holds.
-FoundBinders foundBinders(List<HeldFolder> folders, {required bool settled, String? note}) {
+FoundBinders foundBinders(List<HeldFolder> folders, {required bool settled, String? note, bool areChosen = false}) {
   final out = <FoundBinder>[];
   for (final f in folders) {
     final binder = f.binder;
@@ -52,7 +52,7 @@ FoundBinders foundBinders(List<HeldFolder> folders, {required bool settled, Stri
     ));
   }
   out.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-  return FoundBinders(out, unreadable: _unreadable(folders), settled: settled, note: note);
+  return FoundBinders(out, unreadable: _unreadable(folders), settled: settled, note: note, areChosen: areChosen);
 }
 
 /// What a connection with [grants] is answered from: a folder for each grant, and

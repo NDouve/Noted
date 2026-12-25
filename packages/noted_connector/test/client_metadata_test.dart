@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/client_metadata.dart';
+import 'package:noted_connector/src/outgoing.dart';
 import 'package:noted_connector/src/clients.dart';
 
 const _id = 'https://client.example.com/oauth/metadata';
