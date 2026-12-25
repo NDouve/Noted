@@ -17,7 +17,7 @@ import 'package:noted_sync/noted_sync.dart';
 
 import 'support/onedrive_world.dart';
 import 'support/notebook_folder.dart';
-import 'support/real_io.dart';
+import 'support/settle_saves.dart';
 
 FakeFolders _tree() {
   final f = FakeFolders();
@@ -33,14 +33,6 @@ FakeFolders _tree() {
 }
 
 void main() {
-  Future<void> io(WidgetTester t, {int turns = 6}) async {
-    for (var i = 0; i < turns; i++) {
-      await t.pump(const Duration(milliseconds: 300));
-      await t.runAsync(() => realIoPause(50));
-    }
-    await t.pumpAndSettle();
-  }
-
   group('the folder browser', () {
     ChosenRoot? result;
     var closed = false;
@@ -192,16 +184,12 @@ void main() {
       await into(t, 'D');
       await into(t, 'N');
       await t.tap(find.byKey(const ValueKey('picker-use')));
-      await io(t, turns: 40);
-      // The first check runs on real IO; on a slow runner it can still be
-      // running after the fixed turns, so wait for it (bounded) before
-      // reading the status.
+      // The first check runs on real IO.
       String? status() => find.byKey(const ValueKey('od-status')).evaluate().isEmpty
           ? null
           : t.widget<Text>(find.byKey(const ValueKey('od-status'))).data;
-      for (var i = 0; i < 120 && !(status()?.startsWith('Up to date') ?? false); i++) {
-        await io(t, turns: 1);
-      }
+      await pumpUntil(t, () => status()?.startsWith('Up to date') ?? false, 'the first check');
+      await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('od-choose')), findsNothing, reason: 'no way to pick another');
       expect(t.widget<Text>(find.byKey(const ValueKey('od-path'))).data, 'Documents/Notes');
       expect(t.widget<Text>(find.byKey(const ValueKey('od-status'))).data, 'Up to date, checked 14:05');
@@ -217,9 +205,7 @@ void main() {
       expect(find.byKey(const ValueKey('od-issues')), findsNothing);
       final before = w.runner.rounds;
       await t.tap(find.byKey(const ValueKey('od-check-now')));
-      await t.pump();
-      await t.runAsync(() => realIoPause(20));
-      await t.pump();
+      await pumpUntil(t, () => w.runner.rounds > before && w.sync.inFlightForTest == null, 'the round asked for');
       expect(w.runner.rounds, before + 1);
 
       w.runner.issues = [
@@ -292,15 +278,14 @@ void main() {
         await w.sync.start();
       });
       await t.pumpWidget(oneDriveApp(w.sync, Home(notebook: w.nb)));
-      await io(t);
+      await pumpUntil(t, () => w.sync.inFlightForTest == null, 'the sync to be idle');
+      await settleIdle(t, [w.nb], step: const Duration(milliseconds: 300));
+      await t.pumpAndSettle();
     }
 
     Future<void> finish(WidgetTester t) async {
       await t.pumpWidget(const SizedBox());
-      for (var i = 0; i < 4; i++) {
-        await t.pump(const Duration(milliseconds: 100));
-        await t.runAsync(() => realIoPause(30));
-      }
+      await settleIdle(t, [w.nb], turns: 4);
       w.sync.dispose();
       await t.runAsync(() async {
         w.nb.dispose();

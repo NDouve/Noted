@@ -16,7 +16,6 @@ import 'package:noted/src/page_tree_view.dart';
 import 'package:noted/src/sidebar_palette.dart';
 import 'package:noted/src/sidebar_tree_rows.dart';
 import 'package:noted_core/noted_core.dart';
-import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/notebook_folder.dart';
 
@@ -32,11 +31,7 @@ void main() {
   String? pickAnswer;
 
   Future<void> settle(WidgetTester tester) async {
-    // A write started in the test's fake zone needs a pump for each step of its file IO.
-    for (var i = 0; i < 8 || (nb.unsavedDescription != null && i < 200); i++) {
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.runAsync(() => realIoPause(50));
-    }
+    await settleIdle(tester, [nb], turns: 8, step: const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
   }
 
@@ -75,10 +70,7 @@ void main() {
   Future<void> finish(WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox());
     // Work started from the widgets hops between the test clock and real IO.
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.runAsync(() => realIoPause(30));
-    }
+    await settleIdle(tester, [nb]);
     await settleSaves(tester, nb);
     await tester.runAsync(() async {
       nb.dispose();
@@ -86,14 +78,10 @@ void main() {
     });
   }
 
-  /// Alternates the test clock and real IO until [done] (at most about 9 s
-  /// of real time, for a slow CI runner), then settles. [done] should cover
-  /// everything the test then checks, not just the first step.
+  /// Alternates the test clock and real IO until [done], then settles. [done]
+  /// should cover everything the test then checks, not just the first step.
   Future<void> until(WidgetTester tester, bool Function() done) async {
-    for (var i = 0; i < 300 && !done(); i++) {
-      await tester.pump(const Duration(milliseconds: 50));
-      await tester.runAsync(() => realIoPause(30));
-    }
+    await pumpUntil(tester, done, 'the condition of the test');
     await settle(tester);
   }
 
@@ -241,6 +229,7 @@ void main() {
     await tester.runAsync(() => tester.tap(find.text('Open binder…')));
     await until(tester, () => nb.binders.isNotEmpty || find.textContaining('has no binder').evaluate().isNotEmpty);
     expect(find.textContaining('has no binder'), findsOneWidget);
+    await settleLong(tester, [nb]);
     expect(nb.binders, hasLength(1));
     await finish(tester);
   });
@@ -250,7 +239,8 @@ void main() {
     await tester.runAsync(() => tester.tap(find.byKey(ValueKey('binder-menu-${binder.path}'))));
     await tester.pumpAndSettle();
     await tester.runAsync(() => tester.tap(find.text('New page').last));
-    await settle(tester);
+    await until(tester, () => binder.tree.roots.length > 1);
+    await settleLong(tester, [nb]);
     expect(binder.tree.roots, hasLength(2));
     expect(folder.listSync().where((f) => f.path.endsWith('.canvas')), hasLength(2));
     await finish(tester);
@@ -264,7 +254,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Remove binder from sidebar?'), findsOneWidget);
     await tester.runAsync(() => tester.tap(find.text('Remove')));
-    await settle(tester);
+    await until(tester, () => nb.binders.isEmpty);
+    await settleLong(tester, [nb]);
     expect(nb.binders, isEmpty);
     expect(find.text('Work'), findsNothing);
     expect(File('${folder.path}/$inBinder.canvas').existsSync(), isTrue);

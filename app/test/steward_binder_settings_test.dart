@@ -21,6 +21,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/raw_fields.dart';
 import 'support/real_io.dart';
+import 'support/settle_saves.dart';
 
 // The steward in Binder settings through the running app (curator stage 1;
 // design 2026-12-08-02 task 4, revision 3): migration, Connect and Revoke in
@@ -974,10 +975,7 @@ void main() {
           findsOneWidget,
         );
         await t.pumpWidget(const SizedBox());
-        for (var i = 0; i < 8; i++) {
-          await t.runAsync(() => realIoPause(50));
-          await t.pump(const Duration(milliseconds: 50));
-        }
+        await settleIdle(t, [nb], turns: 8, step: const Duration(milliseconds: 50));
       },
     );
 
@@ -1023,10 +1021,7 @@ void main() {
         expect(code, isNotEmpty);
         // The page's reads run on real IO between frames.
         await t.pumpWidget(const SizedBox());
-        for (var i = 0; i < 8; i++) {
-          await t.runAsync(() => realIoPause(50));
-          await t.pump(const Duration(milliseconds: 50));
-        }
+        await settleIdle(t, [nb], turns: 8, step: const Duration(milliseconds: 50));
       },
     );
 
@@ -1044,10 +1039,7 @@ void main() {
         expect(find.text('Layout'), findsNothing);
         expect(find.text('Managed'), findsNothing);
         await t.pumpWidget(const SizedBox());
-        for (var i = 0; i < 8; i++) {
-          await t.runAsync(() => realIoPause(50));
-          await t.pump(const Duration(milliseconds: 50));
-        }
+        await settleIdle(t, [nb], turns: 8, step: const Duration(milliseconds: 50));
       },
     );
 
@@ -1117,10 +1109,7 @@ void main() {
       expect(e.extra['asked'], 'Organize in Work');
       expect(service.log.entries(), hasLength(3), reason: 'nothing else changed');
       await t.pumpWidget(const SizedBox());
-      for (var i = 0; i < 8; i++) {
-        await t.runAsync(() => realIoPause(50));
-        await t.pump(const Duration(milliseconds: 50));
-      }
+      await settleIdle(t, [nb], turns: 8, step: const Duration(milliseconds: 50));
     });
 
     testWidgets('the badge counts missed approvals with the entries, and its tooltip says so', (t) async {

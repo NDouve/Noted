@@ -96,7 +96,8 @@ void expectSettled(Iterable<Notebook> notebooks, {String what = 'now'}) {
 /// test's fake-time zone needs that zone pumped: pass the [tester], which is
 /// pumped past the autosave delay between short real delays so the file IO
 /// can complete. Without it only real time passes. Bounded: after [limit]
-/// (scaled by [realIoScale]) the test fails and names what was running.
+/// (scaled by [realIoScale]) the test fails and names what was running. The
+/// delays are not scaled: a slow machine takes more turns, not longer ones.
 Future<void> settleNotebooks({
   WidgetTester? tester,
   Iterable<Notebook>? notebooks,
@@ -108,6 +109,7 @@ Future<void> settleNotebooks({
   final scaled = limit * realIoScale;
   final clock = Stopwatch()..start();
   var quiet = 0;
+  Future<void> turn(bool busy) => Future<void>.delayed(Duration(milliseconds: busy ? 30 : 10));
   while (true) {
     final list = notebooks?.toList() ?? notebooksIn(under!);
     final busy = inFlightOf(list, under == null ? const [] : syncsIn(under));
@@ -121,9 +123,9 @@ Future<void> settleNotebooks({
       final delay = [for (final n in list) n.saveDelay].fold(Duration.zero, (a, b) => a > b ? a : b);
       // Runs the timer of a save scheduled in the fake zone.
       await tester.pump(delay + const Duration(milliseconds: 1));
-      await tester.runAsync(() => realIoPause(busy == null ? 10 : 30));
+      await tester.runAsync(() => turn(busy != null));
     } else {
-      await realIoPause(busy == null ? 10 : 30);
+      await turn(busy != null);
     }
   }
 }

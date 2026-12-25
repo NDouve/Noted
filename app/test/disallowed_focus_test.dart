@@ -33,10 +33,7 @@ void main() {
   late NotedPage before;
 
   Future<void> settle(WidgetTester t) async {
-    for (var i = 0; i < 8; i++) {
-      await t.pump(const Duration(milliseconds: 100));
-      await t.runAsync(() => realIoPause(30));
-    }
+    await settleIdle(t, [nb], turns: 8);
   }
 
   /// The binder page is open, an empty `test.ai` box on it is being edited
@@ -114,10 +111,7 @@ void main() {
 
   Future<void> finish(WidgetTester t) async {
     await t.pumpWidget(const SizedBox());
-    for (var i = 0; i < 6; i++) {
-      await t.pump(const Duration(milliseconds: 100));
-      await t.runAsync(() => realIoPause(30));
-    }
+    await settleIdle(t, [nb]);
     await settleSaves(t, nb);
     await t.runAsync(() async {
       nb.dispose();

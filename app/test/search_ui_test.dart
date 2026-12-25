@@ -16,7 +16,6 @@ import 'package:noted/src/search_panel.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
-import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
@@ -74,17 +73,11 @@ void main() {
   late Notebook nb;
 
   Future<void> settle(WidgetTester t) async {
-    for (var i = 0; i < 6; i++) {
-      await t.pump(const Duration(milliseconds: 100));
-      await t.runAsync(() => realIoPause(30));
-    }
+    await settleIdle(t, [nb]);
   }
 
-  Future<void> until(WidgetTester t, bool Function() done) async {
-    for (var i = 0; i < 100 && !done(); i++) {
-      await t.pump(const Duration(milliseconds: 50));
-      await t.runAsync(() => realIoPause(30));
-    }
+  Future<void> until(WidgetTester t, bool Function() done, String what) async {
+    await pumpUntil(t, done, what);
     await t.pump(const Duration(milliseconds: 50));
   }
 
@@ -156,10 +149,13 @@ void main() {
 
   Future<void> search(WidgetTester t, String text) async {
     await t.enterText(find.byKey(const ValueKey('search-field')), text);
-    for (var i = 0; i < 6; i++) {
-      await settle(t);
-    }
-    await settle(t);
+    // The index reads the page files itself, so the notebook does not report it.
+    final view = find.byType(SearchResultsView);
+    await pumpUntil(
+      t,
+      () => view.evaluate().isNotEmpty && !t.widget<SearchResultsView>(view).search.busy,
+      'the search to end',
+    );
     await settle(t);
   }
 
@@ -221,7 +217,7 @@ void main() {
     await start(t);
     await search(t, 'budget');
     await t.tap(find.byKey(const ValueKey('search-result-plan-plan-b0')));
-    await until(t, () => nb.currentId == 'plan');
+    await until(t, () => nb.currentId == 'plan', 'the page to open');
     await settle(t);
     expect(nb.currentId, 'plan');
     // The find bar is open with the search text, and the match is current.
@@ -260,7 +256,7 @@ void main() {
     await search(t, 'final');
     await t.tap(find.byKey(const ValueKey('search-field')));
     await t.sendKeyEvent(LogicalKeyboardKey.enter);
-    await until(t, () => nb.currentId == 'gamma');
+    await until(t, () => nb.currentId == 'gamma', 'the page to open');
     expect(nb.currentId, 'gamma');
     await settle(t);
     await t.tap(find.byKey(const ValueKey('search-field')));
@@ -326,7 +322,7 @@ void main() {
     expect(find.byKey(const ValueKey('search-result-gamma-gamma-b0')), findsOneWidget);
 
     await t.tap(find.byKey(const ValueKey('search-page-title-gamma')));
-    await until(t, () => nb.currentId == 'gamma');
+    await until(t, () => nb.currentId == 'gamma', 'the page to open');
     await settle(t);
     expect(nb.currentId, 'gamma');
     expect(titleMarks(t), ['Budget']);
@@ -345,10 +341,10 @@ void main() {
 
     // Opening another page and coming back does not bring it back.
     unawaited(nb.open('alpha'));
-    await until(t, () => nb.currentId == 'alpha');
+    await until(t, () => nb.currentId == 'alpha', 'the page to open');
     await settle(t);
     unawaited(nb.open('gamma'));
-    await until(t, () => nb.currentId == 'gamma');
+    await until(t, () => nb.currentId == 'gamma', 'the page to open');
     await settle(t);
     expect(titleMarks(t), isEmpty);
     await finish(t);
@@ -383,7 +379,7 @@ void main() {
     await search(t, 'beta');
     await t.tap(find.byKey(const ValueKey('search-field')));
     await t.sendKeyEvent(LogicalKeyboardKey.enter);
-    await until(t, () => nb.currentId == 'beta');
+    await until(t, () => nb.currentId == 'beta', 'the page to open');
     await settle(t);
     expect(titleMarks(t), ['Beta']);
     await t.tap(find.byKey(const ValueKey('search-clear')));
@@ -397,18 +393,17 @@ void main() {
     await search(t, 'zebra');
     expect(find.byKey(const ValueKey('search-empty')), findsOneWidget);
     await t.runAsync(() => nb.rename('beta', 'Zebra notes'));
-    await settle(t);
-    await settle(t);
-    expect(find.byKey(const ValueKey('search-title-hit-beta')), findsOneWidget);
+    final beta = find.byKey(const ValueKey('search-title-hit-beta'));
+    await until(t, () => beta.evaluate().isNotEmpty, 'the renamed page to be a result');
+    expect(beta, findsOneWidget);
     // The open page, renamed through its controller.
     await t.runAsync(() => nb.rename('alpha', 'Zebra alpha'));
-    await settle(t);
-    await settle(t);
-    expect(find.byKey(const ValueKey('search-title-hit-alpha')), findsOneWidget);
+    final alpha = find.byKey(const ValueKey('search-title-hit-alpha'));
+    await until(t, () => alpha.evaluate().isNotEmpty, 'the open page to be a result');
+    expect(alpha, findsOneWidget);
     await t.runAsync(() => nb.rename('beta', 'Lion notes'));
-    await settle(t);
-    await settle(t);
-    expect(find.byKey(const ValueKey('search-title-hit-beta')), findsNothing);
+    await until(t, () => beta.evaluate().isEmpty, 'the renamed page to leave the results');
+    expect(beta, findsNothing);
     await finish(t);
   });
 

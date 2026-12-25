@@ -23,10 +23,7 @@ void main() {
   late String b;
 
   Future<void> settle(WidgetTester tester) async {
-    for (var i = 0; i < 8; i++) {
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.runAsync(() => realIoPause(50));
-    }
+    await settleIdle(tester, [nb], turns: 8, step: const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
   }
 
