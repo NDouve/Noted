@@ -145,15 +145,11 @@ Future<void> _insertMathBlock(
   final replace = inCell || replaceLine || (node.delta?.isEmpty ?? false);
   final at = replace ? path : path.next;
   final tx = editor.transaction;
+  // The line is deleted last: a transaction moves the paths of its later steps
+  // up for an earlier deletion, which put the equation above the line before.
+  tx.insertNodes(at, [mathBlockNode(), if (!inCell) paragraphNode()]);
   if (replace) tx.deleteNode(node);
-  tx.insertNode(at, mathBlockNode());
-  if (inCell) {
-    tx.afterSelection = Selection.collapsed(Position(path: at));
-  } else {
-    tx
-      ..insertNode(at.next, paragraphNode())
-      ..afterSelection = Selection.collapsed(Position(path: at.next));
-  }
+  tx.afterSelection = Selection.collapsed(Position(path: inCell ? at : at.next));
   await editor.apply(tx);
   final inserted = editor.getNodeAtPath(at);
   if (inserted != null && dialogContext.mounted) {

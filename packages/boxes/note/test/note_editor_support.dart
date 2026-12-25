@@ -5,6 +5,7 @@
 // A page with one note on a real canvas, and a stand-in for the platform's
 // text input that reads what the editor sends it late.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
@@ -139,6 +140,12 @@ class NotePage {
     AppFlowyClipboard.mockSetData(AppFlowyClipboardData(text: text));
     addTearDown(() => AppFlowyClipboard.mockSetData(null));
     await key(LogicalKeyboardKey.keyV, ctrl: true);
+  }
+
+  /// Runs the command [id], as the toolbar does.
+  Future<void> command(String id) async {
+    unawaited(t.state<PageCanvasState>(find.byType(PageCanvas)).commands.invoke(id));
+    await frames();
   }
 
   /// The note's text as saved, a line per block.

@@ -254,8 +254,8 @@ Future<void> editMathBlock(
     final path = node.path;
     await editor.apply(
       editor.transaction
-        ..deleteNode(node)
         ..insertNode(path, paragraphNode())
+        ..deleteNode(node)
         ..afterSelection = Selection.collapsed(Position(path: path)),
     );
     return;

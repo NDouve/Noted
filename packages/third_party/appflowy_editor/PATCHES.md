@@ -166,3 +166,17 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   or image is highlighted.
 - Why: a click beside a table's cells selected the whole table without showing
   it. A paste then deleted the table, and typing was thrown away.
+
+## 12. A line's stored text holds only inserts
+
+- Files: `selection_menu_widget.dart` (`SelectionMenuItem.insertAtCaret`,
+  `_deleteSlash`), `lib/src/core/transform/transaction.dart` (`compose`),
+  `lib/src/core/document/node.dart` (`delta`).
+- What: a slash-menu item deletes nothing when the line has no `/`, and
+  `insertAtCaret` runs it for a command, where no `/` was typed. A transaction
+  stores only the inserts of a line's text. `Node.delta` skips a delete or a
+  retain that is stored already; the attribute stays as it is until the line is
+  edited.
+- Why: Insert > Table deleted from index -1 on a line without a `/`. The range
+  checks are asserts, so the release build saved `{"delete":1}`; on a line
+  with a `/` it deleted the words after it.

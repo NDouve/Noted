@@ -397,10 +397,11 @@ final class _NoMenu implements SelectionMenuService {
   (double?, double?, double?, double?) getPosition() => (null, null, null, null);
 }
 
-/// Runs the slash menu's Table item at [editor]'s caret.
+/// Runs the slash menu's Table item at [editor]'s caret. No `/` was typed for
+/// it, so none is deleted.
 void insertTableAtCaret(EditorState editor, BuildContext context) =>
-    tableMenuItem.handler(editor, const _NoMenu(), context);
+    tableMenuItem.insertAtCaret(editor, const _NoMenu(), context);
 
 /// Runs the slash menu's Equation item at [editor]'s caret.
 void insertEquationAtCaret(EditorState editor, BuildContext context) =>
-    mathMenuItem.handler(editor, const _NoMenu(), context);
+    mathMenuItem.insertAtCaret(editor, const _NoMenu(), context);
