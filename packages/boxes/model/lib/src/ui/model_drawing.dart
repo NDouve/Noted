@@ -323,7 +323,7 @@ class ModelDrawing extends StatelessWidget {
     builder: (context, _) {
       final viewport = control.viewport;
       final data = control.data;
-      if (viewport.place == null && data.view == null || viewport.isKept(data)) return const SizedBox.shrink();
+      if (viewport.place == null && data.view == null || viewport.isKept(data, isTooDense: control.isTooDense(data))) return const SizedBox.shrink();
       return ConstrainedBox(
         constraints: BoxConstraints(maxWidth: width * 0.4),
         child: FittedBox(

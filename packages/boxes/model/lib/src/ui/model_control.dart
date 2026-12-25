@@ -163,8 +163,26 @@ final class ModelControl extends ChangeNotifier {
   Future<ModelPicture?> _picture(ModelRenderer renderer, ModelDescription description, ModelData after) {
     final bounds = canvas?.page.node(boxId)?.bounds;
     if (bounds == null) return Future.value();
-    return makeBoxPicture(renderer, description, after, Size(bounds.width, bounds.height), isBrowser: module.isBrowser);
+    return makeBoxPicture(
+      renderer,
+      description,
+      after,
+      Size(bounds.width, bounds.height),
+      isBrowser: module.isBrowser,
+      onTooDense: () {
+        _denseLook = after.look;
+        if (!_saidDense) say(ModelText.tooDenseForPicture);
+        _saidDense = true;
+      },
+    );
   }
+
+  ModelLook? _denseLook;
+  bool _saidDense = false;
+
+  /// Whether the picture of [data] as it looks was refused for its density: its
+  /// view is then as kept as it can be.
+  bool isTooDense(ModelData data) => data.look == _denseLook;
 
   void setTitle(String title) => _edit((c, _) => c.setTitle(title));
   void setUnits(ModelUnits units) => _edit((c, _) => c.setUnits(units));
@@ -290,6 +308,9 @@ final class ModelControl extends ChangeNotifier {
 
   // Adding a file ------------------------------------------------------------
 
+  /// The renderer that reads a file being added, until the box has it.
+  ModelRenderer? _adding;
+
   /// Asks for a file and puts it in the box. A file that is refused says why
   /// and changes nothing.
   Future<void> addFile() async {
@@ -298,7 +319,6 @@ final class ModelControl extends ChangeNotifier {
     notice = null;
     isAdding = true;
     _tell();
-    ModelRenderer? made;
     var isHandedOn = false;
     try {
       final offered = await pick();
@@ -319,7 +339,7 @@ final class ModelControl extends ChangeNotifier {
         bytes = await offered.read();
         checkFileLength(bytes.length, cap);
         if (_isDisposed) return;
-        made = module.renderer();
+        final made = _adding = module.renderer();
         description = await made.load(bytes, format, module.limits);
       } on ImportException catch (e) {
         return say('$name ${e.reason}.');
@@ -336,7 +356,7 @@ final class ModelControl extends ChangeNotifier {
       final ref = await storeIncomingOrNotify(IncomingFile(offered.name, bytes), store);
       if (ref == null || _isDisposed) return;
       final file = NewModelFile(file: ref.toJson(), format: format, unit: unit, summary: modelSummaryOf(description));
-      final renderer = made;
+      final renderer = _adding!;
       isHandedOn = true;
       edits!.add(
         (c, picture) => c.addFile(file, picture: picture),
@@ -353,7 +373,8 @@ final class ModelControl extends ChangeNotifier {
       debugPrint('Noted: adding a model failed: ${e.runtimeType}');
       say('The file couldn\'t be added.');
     } finally {
-      if (!isHandedOn && made != null) unawaited(made.dispose());
+      if (!isHandedOn) unawaited(_adding?.dispose());
+      _adding = null;
       isAdding = false;
       _tell();
     }
@@ -362,6 +383,8 @@ final class ModelControl extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    // A page that is left ends the reading.
+    unawaited(_adding?.dispose());
     module.removeLive(this);
     _drafting?.removeEditorCommit(commitLink);
     _titling?.removeEditorCommit(commitTitle);

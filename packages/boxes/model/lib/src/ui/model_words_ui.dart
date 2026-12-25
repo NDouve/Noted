@@ -30,6 +30,7 @@ abstract final class ModelText {
   static const String replacedWhileExporting = 'The file was replaced. Nothing was exported.';
   static const String noMemoryToExport = 'Other models are using the memory. Nothing was exported.';
   static const String notDrawn = 'The picture couldn\'t be drawn. Nothing was exported.';
+  static const String tooDenseForPicture = 'Too dense for a picture';
   static const String tooDense = 'Too dense to draw at this size. Choose a smaller one. Nothing was exported.';
   static String keptAs(String copy) => '$damaged. A copy is kept as "$copy" in the page\'s folder.';
   static const String keptCopy = 'A copy is kept in the page\'s folder.';
