@@ -1178,6 +1178,7 @@ void main() {
       await tester.enterText(find.byKey(const ValueKey('template-name')), 'Bound plan');
       await tapAsync(tester, find.text('Save'));
       await untilCount(tester, Directory('${binderDir.path}/templates'), 1);
+      await settleLong(tester, [nb]);
       expect(tplFiles(appTemplates()), hasLength(1));
 
       await tester.tap(find.byTooltip('Page options').last);
@@ -1211,7 +1212,7 @@ void main() {
         () => pages.listSync().where((f) => f.path.endsWith('.canvas')).length > before,
         'the new page file',
       );
-      await settle(tester);
+      await settleLong(tester, [nb]);
       expect(find.text('Where should this page be stored?'), findsNothing);
       expect(pages.listSync().where((f) => f.path.endsWith('.canvas')), hasLength(before + 1));
       final page = await tester.runAsync(() => loadPage(nb, nb.currentId!));
@@ -1233,9 +1234,11 @@ void main() {
       await tapAsync(tester, find.text('Delete').last);
       // Only the built-in template is left (it has no delete button).
       await untilCount(tester, appTemplates(), 0);
-      for (var i = 0; i < 10 && find.text('Alpha template').evaluate().isNotEmpty; i++) {
-        await settle(tester);
-      }
+      await pumpUntil(
+        tester,
+        () => find.text('Built in').evaluate().isNotEmpty && find.text('Alpha template').evaluate().isEmpty,
+        'the list without the deleted template',
+      );
       expect(find.text('Built in'), findsOneWidget);
       expect(find.text('Alpha template'), findsNothing);
       expect(find.byTooltip('Delete template'), findsNothing);
@@ -1249,6 +1252,7 @@ void main() {
       await tapAsync(tester, find.text('Again'));
       // Making the page reads and writes files: wait for it.
       await pumpUntil(tester, () => nb.tree.childrenOf(parent).isNotEmpty, 'the new subpage');
+      await settleLong(tester, [nb]);
       expect(nb.tree.childrenOf(parent), hasLength(1));
       await finish(tester);
     });
@@ -1291,7 +1295,7 @@ void main() {
           () => nb.binders.length >= expected && nb.cover?.path == nb.binders.last.path,
           'the new binder and its cover',
         );
-        await settle(tester);
+        await settleLong(tester, [nb]);
       }
 
       await fromTemplate(2);

@@ -469,7 +469,8 @@ void main() {
     await settle(tester);
     await tester.tap(find.widgetWithText(OutlinedButton, 'Delete'));
     await tester.pump();
-    await until(tester, () => find.text('Undo').evaluate().isNotEmpty);
+    // The bar of an earlier delete can still be up.
+    await until(tester, () => nb.tree[id] == null && find.text('Undo').evaluate().isNotEmpty);
   }
 
   testWidgets('saveBeforeExit (the exit handler) drops a pending delete and its set-aside attachments',

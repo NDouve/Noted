@@ -229,6 +229,7 @@ void main() {
     await tester.runAsync(() => tester.tap(find.text('Open binder…')));
     await until(tester, () => nb.binders.isNotEmpty || find.textContaining('has no binder').evaluate().isNotEmpty);
     expect(find.textContaining('has no binder'), findsOneWidget);
+    await settleLong(tester, [nb]);
     expect(nb.binders, hasLength(1));
     await finish(tester);
   });
@@ -238,7 +239,8 @@ void main() {
     await tester.runAsync(() => tester.tap(find.byKey(ValueKey('binder-menu-${binder.path}'))));
     await tester.pumpAndSettle();
     await tester.runAsync(() => tester.tap(find.text('New page').last));
-    await settle(tester);
+    await until(tester, () => binder.tree.roots.length > 1);
+    await settleLong(tester, [nb]);
     expect(binder.tree.roots, hasLength(2));
     expect(folder.listSync().where((f) => f.path.endsWith('.canvas')), hasLength(2));
     await finish(tester);
@@ -252,7 +254,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Remove binder from sidebar?'), findsOneWidget);
     await tester.runAsync(() => tester.tap(find.text('Remove')));
-    await settle(tester);
+    await until(tester, () => nb.binders.isEmpty);
+    await settleLong(tester, [nb]);
     expect(nb.binders, isEmpty);
     expect(find.text('Work'), findsNothing);
     expect(File('${folder.path}/$inBinder.canvas').existsSync(), isTrue);

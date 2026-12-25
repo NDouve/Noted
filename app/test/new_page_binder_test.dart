@@ -411,6 +411,7 @@ void main() {
       final before = nb.tree.roots.length;
       await tester.runAsync(() => tester.tap(find.byTooltip('New page')));
       await until(tester, () => nb.tree.roots.length > before);
+      await settleLong(tester, [nb]);
       expect(find.byType(AlertDialog), findsNothing);
       expect(canvasFiles(pages), hasLength(before + 1));
       expect(titleFocused(tester), isTrue);
@@ -432,6 +433,7 @@ void main() {
       expect(find.text('Ctrl+N'), findsOneWidget);
       await tester.runAsync(() => tester.tap(find.text('New page').last));
       await until(tester, () => nb.tree.roots.length > before);
+      await settleLong(tester, [nb]);
       expect(find.byType(AlertDialog), findsNothing);
       expect(titleFocused(tester), isTrue);
       await finish(tester);
@@ -444,6 +446,7 @@ void main() {
       final before = nb.tree.roots.length;
       await ctrlN(tester);
       await until(tester, () => nb.tree.roots.length > before);
+      await settleLong(tester, [nb]);
       expect(canvasFiles(pages), hasLength(before + 1));
       expect(titleFocused(tester), isTrue);
       await finish(tester);
@@ -459,6 +462,7 @@ void main() {
       final before = nb.tree.roots.length;
       await ctrlN(tester);
       await until(tester, () => nb.tree.roots.length > before);
+      await settleLong(tester, [nb]);
       expect(nb.tree.roots.length, before + 1);
       expect(titleFocused(tester), isTrue);
       await finish(tester);
@@ -480,6 +484,7 @@ void main() {
       await start(tester);
       await tester.runAsync(() => tester.tap(find.byTooltip('New binder')));
       await until(tester, () => nb.binders.isNotEmpty);
+      await settleLong(tester, [nb]);
       expect(find.byType(AlertDialog), findsNothing);
       expect(picks, 0);
       expect(find.text('Binder cover'), findsOneWidget);
@@ -523,6 +528,7 @@ void main() {
       final before = canvasFiles(extra).length;
       await tester.runAsync(() => tester.tap(find.byTooltip('New page')));
       await until(tester, () => canvasFiles(extra).length > before);
+      await settleLong(tester, [nb]);
       expect(canvasFiles(extra), hasLength(before + 1));
 
       // The binder folder, the same way.

@@ -82,23 +82,19 @@ void main() {
   void writeInbox(List<String> entries) =>
       File('$binderPath${sep}Inbox.md').writeAsStringSync('$inboxHeaderLine\n\n${entries.join('\n')}');
 
-  // The notebook does not report a read of the inbox, but the page shows it.
-  Future<void> settle(WidgetTester t) async {
+  // The notebook does not report a read of the inbox, and the page's buttons are
+  // off while its own runs. The reads of a binder run in turn, so one asked for
+  // here (which reads nothing when no file changed) ends after the page's.
+  Future<void> settle(WidgetTester t, {String? path}) async {
     await settleIdle(t, [nb], turns: 25);
-    await pumpUntil(t, () => find.text('Reading the inbox…').evaluate().isEmpty, 'the inbox to be read');
+    var read = false;
+    unawaited(nb.refreshInbox(path ?? binderPath, onlyIfChanged: true).whenComplete(() => read = true));
+    await pumpUntil(t, () => read, 'the page to have read the inbox');
+    await t.pump();
   }
 
   Future<void> untilShown(WidgetTester t, String key) =>
       pumpUntil(t, () => find.byKey(ValueKey(key)).evaluate().isNotEmpty, key);
-
-  // For a check that something did not happen: nothing says when a read or a
-  // filing that should not run is over, so it gets real time.
-  Future<void> settleLong(WidgetTester t) async {
-    for (var i = 0; i < 25; i++) {
-      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
-      await t.pump(const Duration(milliseconds: 100));
-    }
-  }
 
   Future<void> show(WidgetTester t) async {
     t.view.physicalSize = const Size(1000, 3000);
@@ -108,7 +104,7 @@ void main() {
     await t.pumpWidget(MaterialApp(home: Scaffold(body: InboxPage(notebook: nb, binderPath: binderPath))));
     addTearDown(() async {
       await t.pumpWidget(const SizedBox());
-      await t.runAsync(() => settleNotebooks(notebooks: [nb]));
+      await settleNotebooks(tester: t, notebooks: [nb]);
     });
     await settle(t);
   }
@@ -170,7 +166,7 @@ void main() {
     await settle(t);
     expect(find.byKey(ValueKey('inbox-page-pick-$pageId')), findsOneWidget);
     await t.tap(find.byKey(const ValueKey('inbox-page-pick-cancel')));
-    await settleLong(t);
+    await settleLong(t, [nb]);
     expect(find.byKey(const ValueKey('inbox-page-pick-cancel')), findsNothing);
     final p = readPage(File('$binderPath$sep$pageId.canvas').readAsStringSync());
     expect(p.nodes.whereType<BoxRecord>(), isEmpty);
@@ -361,7 +357,7 @@ void main() {
     await settle(t);
     expect(find.byType(InboxPage), findsNothing);
     await t.tap(find.byKey(ValueKey('inbox-page-pick-$pageId')));
-    await settleLong(t);
+    await settleLong(t, [nb]);
     expect(t.takeException(), isNull);
     final p = readPage(File('$binderPath$sep$pageId.canvas').readAsStringSync());
     expect(p.nodes.whereType<BoxRecord>(), isEmpty, reason: 'the page was left: nothing is filed');
@@ -403,7 +399,7 @@ void main() {
     });
     expect(nb.binders.map((b) => b.path), [moved]);
     await io(t, () => nb.refreshInbox(moved));
-    await settle(t);
+    await settle(t, path: moved);
     expect(find.text('Reading the inbox…'), findsNothing);
     expect(find.byKey(ValueKey('inbox-entry-${idOf(entry('2026-12-15T09:00:00Z', 'A', 'followed text'))}')), findsOneWidget);
   });
@@ -447,7 +443,7 @@ void main() {
       await nb.discoveryIdle;
     });
     await io(t, () => nb.refreshInbox(moved));
-    await settle(t);
+    await settle(t, path: moved);
     await untilShown(t, 'steward-entry-$stewardId');
     expect(find.byKey(ValueKey('steward-entry-$stewardId')), findsOneWidget, reason: 'the steward section follows the binder to its new path');
   });
@@ -485,9 +481,9 @@ void main() {
     await show(t);
     final before = inboxReadCountForTest;
     await t.tap(find.byKey(ValueKey('inbox-dismiss-${idOf(a)}')));
-    await settleLong(t);
-    await settleLong(t);
-    await settleLong(t);
+    await settleLong(t, [nb]);
+    await settleLong(t, [nb]);
+    await settleLong(t, [nb]);
     expect(find.byKey(ValueKey('inbox-entry-${idOf(a)}')), findsNothing);
     // The action's own check read and the one refresh that ends its job; the
     // dialog adds none.

@@ -238,6 +238,10 @@ void main() {
   }
 
   Future<void> finish(WidgetTester t) async {
+    // A decision ends with a reading, then a 500 ms guard against a second
+    // click: both are over before the box goes.
+    await settleNotebooks(tester: t, notebooks: [nb]);
+    await t.pump(const Duration(milliseconds: 600));
     await t.pumpWidget(const SizedBox());
     await settleNotebooks(tester: t, notebooks: [nb]);
     await t.runAsync(() async {

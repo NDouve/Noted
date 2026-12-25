@@ -286,7 +286,8 @@ void main() {
       await start(tester);
       final before = canvasFiles(pages).length;
       await tester.runAsync(() => tester.tap(find.byTooltip('New page')));
-      await settle(tester);
+      await until(tester, () => canvasFiles(pages).length > before);
+      await settleLong(tester, [nb]);
       expect(find.byType(AlertDialog), findsNothing);
       expect(canvasFiles(pages), hasLength(before + 1));
       expect(nb.standaloneFolders, isEmpty);

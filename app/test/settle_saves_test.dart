@@ -163,4 +163,13 @@ void main() {
     }
     expect(message, contains('the impossible'));
   });
+
+  testWidgets('settleLong shows a job nobody reports that ends a second later', (t) async {
+    var done = false;
+    unawaited(Zone.root.run(() => Future<void>.delayed(const Duration(seconds: 1))).then((_) => done = true));
+    await settleIdle(t, const []);
+    expect(done, isFalse, reason: 'settleIdle cannot see it');
+    await settleLong(t, const []);
+    expect(done, isTrue);
+  });
 }

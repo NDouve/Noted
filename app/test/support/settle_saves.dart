@@ -31,8 +31,10 @@ const Duration _turn = Duration(milliseconds: 5);
 /// Moves the test clock [turns] times by [step], with a short real turn after
 /// each, then pumps until none of [notebooks] has work in flight for three
 /// turns in a row. Fails after [limit] (scaled by [realIoScale]) naming the
-/// work. It does not see work the notebook does not report (a search, a
-/// dialog's own reads): use [pumpUntil] with what the test needs for those.
+/// work. It does not see work the notebook does not report (a new page or
+/// binder folder, a template, the inbox, a search, a dialog's own reads): use
+/// [pumpUntil] with what the test needs for those, and [settleLong] before a
+/// check that something did not happen.
 Future<void> settleIdle(
   WidgetTester tester,
   Iterable<Notebook> notebooks, {
@@ -54,6 +56,22 @@ Future<void> settleIdle(
     await tester.pump(const Duration(milliseconds: 10));
     await tester.runAsync(() => Future<void>.delayed(_turn));
   }
+}
+
+/// Pumps for [real] time, then until [notebooks] are idle. For a check that
+/// something did not happen: nothing says when a job that should not run is
+/// over, so a late one gets this long to show itself.
+Future<void> settleLong(
+  WidgetTester tester,
+  Iterable<Notebook> notebooks, {
+  Duration real = const Duration(milliseconds: 1500),
+}) async {
+  final clock = Stopwatch()..start();
+  while (clock.elapsed < real) {
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+  }
+  await settleIdle(tester, notebooks, turns: 0);
 }
 
 /// Pumps until [done]: each turn moves the test clock by [step] and gives real
