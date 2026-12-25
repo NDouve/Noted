@@ -9,32 +9,49 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:noted_auth/noted_auth.dart';
+import 'package:noted_connector/src/data_folder.dart' show DataFolderProblem;
+import 'package:noted_connector/src/journal.dart' show StoreUnavailable;
 import 'package:noted_connector/src/microsoft.dart';
-import 'package:noted_core/noted_core.dart' show inboxFileName, inboxNewFileBytes;
+import 'package:noted_connector/src/storage.dart' show OneDriveAccount;
+import 'package:noted_core/noted_core.dart' show contentHash, inboxFileName, inboxNewFileBytes;
 import 'package:noted_sync/noted_sync.dart';
+
+import 'store.dart' show readAccount;
 
 // Checks on a real personal OneDrive what filing relies on and Microsoft doesn't
 // document. Run by a person who signs in, on a scratch folder; nothing else runs it,
 // and it isn't in the container's image.
 
 const String probeUsage = '''
-dart run tool/graph_probe.dart FOLDER
+dart run tool/graph_probe.dart [--data-dir DIR] FOLDER
 
 Checks how OneDrive answers the writes of --onedrive-filing. FOLDER is a scratch
 folder of a personal OneDrive, such as "Noted probe", without an Inbox.md. It writes
 only that Inbox.md, and only over what it wrote there itself. It can't delete or
 rename a file: near the end it asks you to do that. It stops at the first check that
 fails. Nothing is kept on this computer. NOTED_MS_CLIENT_ID is the id of your app
-registration at Microsoft.
+registration at Microsoft. With --data-dir it goes on only with the account the
+connector of that data folder is signed in to; nothing there is changed.
 ''';
 
 Future<void> main(List<String> arguments) async {
   final http = MicrosoftHttp(MicrosoftAddresses());
-  exitCode = await runProbe(arguments, http, clientId: Platform.environment['NOTED_MS_CLIENT_ID'], out: stdout);
+  final (dir, rest) = switch (arguments) {
+    ['--data-dir', final dir, ...final rest] => (dir, rest),
+    _ => (null, arguments),
+  };
+  exitCode = await runProbe(
+    rest,
+    http,
+    clientId: Platform.environment['NOTED_MS_CLIENT_ID'],
+    out: stdout,
+    acceptAccount: dir == null ? null : (a) => a == readAccount(dir),
+  );
   http.close();
 }
 
-/// Signs in and does every check. Returns 0 when all of them passed.
+/// Signs in and does every check. Returns 0 when all of them passed. Nothing is written
+/// for an account [acceptAccount] doesn't take.
 Future<int> runProbe(
   List<String> arguments,
   MicrosoftHttp http, {
@@ -42,18 +59,28 @@ Future<int> runProbe(
   required StringSink out,
   Clock clock = const SystemClock(),
   Duration timeout = const Duration(seconds: 60),
+  bool Function(OneDriveAccount account)? acceptAccount,
 }) async {
   if (arguments.length != 1 || arguments.single.startsWith('-') || clientId == null || clientId.trim().isEmpty) {
     out.write(probeUsage);
     return 64;
   }
   try {
-    final token = await _signIn(TokenClient(AuthConfig(clientId: clientId.trim(), authority: '${http.addresses.authority}'), client: http), out, clock);
-    final graph = GraphClient(token: ({forceRefresh = false}) async => token, origin: http.addresses.graph, client: http, clock: clock, timeout: timeout);
+    final tokens = await _signIn(TokenClient(AuthConfig(clientId: clientId.trim(), authority: '${http.addresses.authority}'), client: http), out, clock);
+    final graph = GraphClient(token: ({forceRefresh = false}) async => tokens.accessToken, origin: http.addresses.graph, client: http, clock: clock, timeout: timeout);
     final drive = await graph.myDrive();
     if (drive.type != 'personal') {
       out.writeln('This isn\'t a personal OneDrive. Nothing was written.');
       return 1;
+    }
+    if (acceptAccount != null) {
+      final id = tokens.idToken;
+      // As MicrosoftSignIn names it.
+      final account = id == null ? null : contentHash(utf8.encode(IdClaims.fromIdToken(id).accountKey));
+      if (account == null || !acceptAccount((account: account, drive: drive.id, isPersonal: true))) {
+        out.writeln('This isn\'t the account the connector is signed in to. Nothing was written.');
+        return 1;
+      }
     }
     final folder = await _folder(graph, drive.id, arguments.single);
     if (folder == null) {
@@ -71,6 +98,10 @@ Future<int> runProbe(
     return isGood ? 0 : 1;
   } on AuthException catch (e) {
     out.writeln(e.message);
+  } on DataFolderProblem catch (e) {
+    out.writeln(e.message);
+  } on StoreUnavailable catch (e) {
+    out.writeln(e.message);
   } on Exception catch (e) {
     // The messages of GraphClient hold no address and no token.
     out.writeln('$e');
@@ -78,8 +109,8 @@ Future<int> runProbe(
   return 1;
 }
 
-// The token is in memory only, and the one that renews it is dropped.
-Future<String> _signIn(TokenClient tokens, StringSink out, Clock clock) async {
+// The tokens are in memory only, and the one that renews them isn't used.
+Future<TokenResponse> _signIn(TokenClient tokens, StringSink out, Clock clock) async {
   final code = await tokens.startDeviceCode();
   out.writeln('Open ${code.verificationUri} and enter ${code.userCode}');
   final ends = clock.now().add(code.expiresIn);
@@ -88,7 +119,7 @@ Future<String> _signIn(TokenClient tokens, StringSink out, Clock clock) async {
     await clock.delay(every);
     final poll = await tokens.pollDeviceCode(code.deviceCode);
     if (poll.slowDown) every += const Duration(seconds: 5);
-    if (poll.tokens case final t?) return t.accessToken;
+    if (poll.tokens case final t?) return t;
   }
   throw const AuthException(AuthErrorKind.rejected, 'The sign-in code ran out before it was used.');
 }

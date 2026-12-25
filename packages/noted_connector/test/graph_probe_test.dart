@@ -7,10 +7,13 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/microsoft.dart';
+import 'package:noted_connector/src/onedrive.dart';
 import 'package:noted_sync/noted_sync.dart';
 
 import '../../noted_sync/test/fake_graph.dart';
 import '../tool/graph_probe.dart';
+import '../tool/store.dart' show readAccount;
+import 'support/bench.dart';
 import 'support/fake_microsoft.dart';
 
 void main() {
@@ -53,9 +56,18 @@ void main() {
     void Function()? onDelay,
     Clock? clock,
     Duration timeout = const Duration(seconds: 60),
+    String? dataDir,
   }) async {
     out.clear();
-    final code = await runProbe(args, client, clientId: id, out: out, clock: clock ?? _NoWait(onDelay ?? person), timeout: timeout);
+    final code = await runProbe(
+      args,
+      client,
+      clientId: id,
+      out: out,
+      clock: clock ?? _NoWait(onDelay ?? person),
+      timeout: timeout,
+      acceptAccount: dataDir == null ? null : (a) => a == readAccount(dataDir),
+    );
     for (final secret in [graph.expectedToken, 'device-secret', 'refresh-', 'tempauth', '/upload/']) {
       expect('$out', isNot(contains(secret)));
     }
@@ -234,6 +246,32 @@ void main() {
     graph.driveType = 'business';
     expect((await probe()).$2.last, contains('isn\'t a personal OneDrive'));
     expect(graph.writes(), isEmpty);
+  });
+
+  test('with a data folder it goes on only with the account the connector is signed in to', () async {
+    final time = TestClock();
+    final bench = await Bench.start(onDrive: (files, store) => driveOn(microsoft, files: files, store: store, clock: time));
+    addTearDown(bench.dispose);
+    const refusal = 'This isn\'t the account the connector is signed in to. Nothing was written.';
+    expect((await probe(dataDir: bench.dataPath)).$2.last, refusal, reason: 'it isn\'t signed in');
+
+    final owner = Owner(bench);
+    await owner.signIn();
+    await owner.act('storage', {'kind': 'onedrive'});
+    await owner.act('microsoft-start');
+    microsoft.approve();
+    await time.poll((bench.used as OneDriveStorage).signIn);
+    expect((await probe(dataDir: bench.dataPath)).$1, 0);
+
+    final written = graph.writes().length;
+    microsoft.account = 'account-2';
+    final (code, lines) = await probe(dataDir: bench.dataPath);
+    expect(code, 1);
+    expect(lines.last, refusal);
+    expect(graph.writes(), hasLength(written));
+
+    expect((await probe(dataDir: '${bench.temp.path}/none')).$2.last, 'There is no store in this folder.');
+    expect(graph.writes(), hasLength(written));
   });
 
   test('asks nobody without a folder and an app id', () async {
