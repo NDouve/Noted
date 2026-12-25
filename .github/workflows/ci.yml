@@ -160,6 +160,7 @@ jobs:
           dart .github/scripts/test/quarantine_test.dart
           dart .github/scripts/test/ci_base_test.dart
           bash .github/scripts/test/retry_test.sh
+          bash .github/scripts/test/retry_cancelled_mac_test.sh
 
       # The PowerShell scripts that package the app and register the MCP
       # server. Windows PowerShell 5.1 with the Pester 3 it ships.
