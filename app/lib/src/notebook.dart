@@ -22,6 +22,7 @@ import 'ai/ai_merge_service.dart';
 import 'ai/approval_attention.dart';
 import 'app_settings.dart';
 import 'attachment_copy.dart';
+import 'autosave_timer.dart';
 import 'device_storage.dart';
 import 'export/exclusive_create.dart';
 import 'icloud_folders.dart';
@@ -1106,6 +1107,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     this.store,
     this.modules, {
     this.saveDelay = const Duration(milliseconds: 500),
+    this.longestSaveWait = const Duration(seconds: 5),
     this.bindersFile,
     this.pickFolder,
     this.storeFactory = PageStore.new,
@@ -2755,6 +2757,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final ModuleRegistry modules;
   final Duration saveDelay;
 
+  /// How long an unsaved change waits for its autosave at most, while typing
+  /// never pauses for [saveDelay] (never less than that).
+  final Duration longestSaveWait;
+
   /// Where the list of binder folders is kept; null keeps it in memory only.
   final File? bindersFile;
 
@@ -2973,7 +2979,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   NotedPage? _pendingSave;
   int _pendingSeq = 0;
-  Timer? _saveTimer;
+  AutosaveTimer? _saveTimer;
   final List<String> _unfinished = []; // queued writes not yet done, for unsavedDescription
   DeletedPages? _lastDeleted;
 
@@ -17324,9 +17330,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _rebuildTree();
     }
     _setConflict(page.id, hasConflicts(page));
-    _saveTimer?.cancel();
     // Made outside any job that changed the page: the job doesn't wait for it.
-    _saveTimer = _spawnOutside(() => Timer(saveDelay, () => unawaited(flush())));
+    _spawnOutside(() {
+      final t = _saveTimer;
+      if (t != null) return t.changed();
+      _saveTimer = AutosaveTimer(pause: saveDelay, longest: longestSaveWait, onDue: () => unawaited(_autosave()));
+    });
+  }
+
+  // The autosave is due. It waits for the jobs running now, so saves slower than
+  // the typing never pile up: one save takes all that was typed meanwhile.
+  Future<void> _autosave() async {
+    if (!_chain.isIdle) await _chain.idle;
+    if (!_disposed) await flush();
   }
 
   /// A test seam (tracing only): told, for each save, how it was queued and
