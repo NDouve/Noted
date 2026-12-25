@@ -52,14 +52,25 @@ void main() {
       ]);
     });
 
-    test('blank lines are skipped, except in a table of one column', () async {
+    test('a row whose fields are all empty is skipped', () async {
       expect((await csv('\n\na,b\n\n1,2\n\n')).rowCount, 1);
-      expect(cellsOf(await csv('a\n1\n\n2\n')), [
+      final table = await csv(';\nn;v\na;1\nb;2\n;\n"";""\n;\n');
+      expect(namesOf(table), ['n', 'v']);
+      expect(cellsOf(table), [
+        ['a', '1'],
+        ['b', '2'],
+      ]);
+      // A skipped row doesn't widen the table.
+      expect((await csv('a,b\n1,2\n,,,\n')).columns, hasLength(2));
+      expect((await csv('a,b\n ,\n,0')).rowCount, 2);
+    });
+
+    test('in one column a blank line is skipped, and a quoted empty field is a row', () async {
+      expect(cellsOf(await csv('a\n1\n\n""\n2\n\n')), [
         ['1'],
         [''],
         ['2'],
       ]);
-      expect((await csv('a,b\n""\n1,2')).rowCount, 2);
     });
 
     test('a header can repeat, be blank or be missing', () async {
@@ -80,7 +91,7 @@ void main() {
     test('an empty file is an empty table', () async {
       for (final content in ['', '\uFEFF', '\n\n']) {
         final table = await csv(content);
-        expect((table.columns.length, table.rowCount, table.delimiter), (0, 0, ','));
+        expect((table.columns.length, table.rowCount, table.delimiter), (0, 0, DelimitedTable.noDelimiter));
       }
       expect((await csv('a,b\n')).rowCount, 0);
     });
@@ -91,7 +102,39 @@ void main() {
       expect((await csv('a,b\n1,2')).delimiter, ',');
       expect((await csv('a;b\n1;2')).delimiter, ';');
       expect((await csv('a\tb\n1\t2')).delimiter, '\t');
-      expect((await csv('a\n1')).delimiter, ',');
+    });
+
+    test('that isn\'t there leaves one column, whatever its values hold', () async {
+      const contents = {
+        'Betrag\n1,5\n2,25\n': ['1,5', '2,25'],
+        '"a,b"\n"1,5"\n"x;y"\n': ['1,5', 'x;y'],
+        'a\n1': ['1'],
+      };
+      for (final MapEntry(key: content, value: cells) in contents.entries) {
+        final found = await csv(content);
+        expect(found.delimiter, DelimitedTable.noDelimiter, reason: content);
+        // What is stored reads the same table.
+        for (final table in [found, await csv(content, delimiter: found.delimiter)]) {
+          expect(table.columns, hasLength(1), reason: content);
+          expect(cellsOf(table), [
+            for (final cell in cells) [cell],
+          ]);
+        }
+      }
+      expect(await inferTypes(await csv('Betrag\n1,5\n2,25\n')), [text]);
+    });
+
+    test('of a damaged file is still found, so that the file is refused', () async {
+      await expectLater(csv('a,"b\n1,2'), refuses(NoteCode.badFile, contains('never closed')));
+      await expectLater(csv('a,b\n1,"2\n3,4'), refuses(NoteCode.badFile, contains('never closed')));
+      expect(cellsOf(await csv('x;y,z\n"1",2')), [
+        ['1', '2'],
+      ]);
+    });
+
+    test('says whether a point can group thousands', () async {
+      expect(await inferTypes(await csv('a;b\n1.234;1.234\n5.678;1.5')), [text, number]);
+      expect(await inferTypes(await csv('a,b\n1.234,1\n5.678,2')), [number, integer]);
     });
 
     test('a decimal comma doesn\'t pass for one', () async {
@@ -179,11 +222,15 @@ void main() {
 
     test('a table at the caps is read; its header is no row', () async {
       expect((await csv('a,b\n1,2\n1,2\n1,2', limits: small)).rowCount, 3);
+      expect((await csv('a,b\n1,2\n1,2\n1,2\n,\n,', limits: small)).rowCount, 3);
       expect((await csv('a,b,c,d\n1,2,3,4\n1,2,3,4', limits: small)).columns, hasLength(4));
     });
 
     test('one long row makes all rows long', () async {
-      await expectLater(csv('a\n1\n1\n1,2,3', limits: small), refuses(NoteCode.tooLarge, contains('8 cells')));
+      await expectLater(
+        csv('a\n1\n1\n1,2,3', delimiter: ',', limits: small),
+        refuses(NoteCode.tooLarge, contains('8 cells')),
+      );
     });
 
     test('the file is refused before a byte of it is read', () async {

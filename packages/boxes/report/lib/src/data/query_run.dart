@@ -37,10 +37,11 @@ Future<QueryResult?> runQuery(
 }
 
 final class _QueryRun {
-  _QueryRun(this.query, this.table, this.run, this.limits);
+  _QueryRun(this.query, this.table, this.run, this.limits) : rowCount = table.rowCount;
 
   final Query query;
   final SourceTable table;
+  final int rowCount;
   final RunToken run;
   final ReportLimits limits;
 
@@ -51,7 +52,7 @@ final class _QueryRun {
   int _matched = 0;
 
   Future<QueryResult?> answer() {
-    limits.checkTable(table.rowCount, table.columns.length);
+    limits.checkTable(rowCount, table.columns.length);
     for (final filter in query.filters) {
       final column = filter.isCompatible ? filter.field.columnIn(table) : null;
       if (column == null) {
@@ -93,8 +94,7 @@ final class _QueryRun {
   /// Calls [use] with each row that passes the filters. False when the run was
   /// cancelled.
   Future<bool> _eachMatch(void Function(int row) use) async {
-    final rows = table.rowCount;
-    for (var row = 0; row < rows; row++) {
+    for (var row = 0; row < rowCount; row++) {
       if (row > 0 && row % ReportLimits.rowsPerSlice == 0 && !await run.pause()) return false;
       var passes = true;
       for (final filter in _filters) {
@@ -137,7 +137,7 @@ final class _QueryRun {
   Future<QueryResult?> _rows(RowQuery query) async {
     if (query.columns.isEmpty) throw const ReportRefusal.query('A table needs at least one field.');
     final columns = [for (final id in query.columns) _field(id)];
-    limits.checkTable(table.rowCount, columns.length);
+    limits.checkTable(rowCount, columns.length);
     final sort = query.sort;
     final sortValues = sort == null ? null : _field(_required(sort.by, 'Pick the field to sort by.'));
     final rows = <List<Object?>>[], sortKeys = <Object?>[];
@@ -251,7 +251,7 @@ final class _QueryRun {
         return seriesValues.length - 1;
       }();
       // Neither place reaches the number of rows, so the key stays exact.
-      return groupAt[place * (table.rowCount + 1) + seriesPlace] ??= () {
+      return groupAt[place * (rowCount + 1) + seriesPlace] ??= () {
         limits.checkGroups(groups.length + 1);
         final group = _Group(dimensions[place], seriesValue, _startAll(measures));
         groups.add(group);
@@ -285,6 +285,7 @@ final class _QueryRun {
       }
     }
     final totalValues = _finish(totals, measures);
+    if (query.isWhole) _checkWhole(groups);
 
     final (kept, cut) = top == null ? (groups, null) : await _best(top.count, rankBy!, dimensions, groups);
     if (kept == null) return null;
@@ -307,7 +308,6 @@ final class _QueryRun {
     final order = await sortInSlices([for (var i = 0; i < kept.length; i++) i], compare, run);
     if (order == null) return null;
     final shown = [for (final index in order) kept[index]];
-    if (query.isWhole) _checkWhole(shown);
     return _result(
       [if (dimension != null) 'dimension', if (series != null) 'series', for (final measure in measures) measure.id],
       [

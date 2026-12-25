@@ -50,6 +50,20 @@ GroupQuery _group({
   valueAxes: valueAxes,
 );
 
+/// A table that breaks its promise: it has one more row each time it is asked.
+final class _GrowingTable implements SourceTable {
+  int asked = 0;
+
+  @override
+  final List<TableColumn> columns = columnsNamed(['g', 'v']);
+  @override
+  int get rowCount => ++asked;
+  @override
+  bool get isUntyped => false;
+  @override
+  Object? valueAt(int row, int column) => column == 0 ? 'A' : 1.0;
+}
+
 /// The rows of the answer, dates as text.
 Future<List<List<Object?>>> _rowsOf(Query query, List<Map<String, Object?>> records) async {
   final result = await answer(query, _table(records));
@@ -444,8 +458,9 @@ void main() {
       final result = await answer(
         _group(
           filters: [
-            filter('v', const PickRange(1, 2)),
             filter('g', const PickValues(['A'])),
+            // Takes the rows without a number, which the sum then reads too.
+            filter('v', const PickValues([1, null])),
           ],
         ),
         _table([
@@ -454,7 +469,7 @@ void main() {
           {'g': 'B', 'v': 'x'},
         ]),
       );
-      expect(result.matchedRows, 1);
+      expect(result.matchedRows, 2);
       expect(result.invalidValues.single.count, 2);
     });
   });
@@ -523,9 +538,16 @@ void main() {
       expect(await notes([0, null]), [NoteCode.missingAggregate, NoteCode.zeroPieTotal]);
     });
 
-    test('are judged after the top is taken', () async {
-      expect(await notes([1, -1], top: const TopGroups(1, 'm')), isEmpty);
+    test('are judged before the top is taken', () async {
+      expect(await notes([1, -1], top: const TopGroups(1, 'm')), [NoteCode.negativePie]);
+      expect(await notes([1, 0], top: const TopGroups(1, 'm')), isEmpty);
     });
+  });
+
+  test('a query asks for the number of rows once', () async {
+    final table = _GrowingTable();
+    final result = await answer(_group(), table);
+    expect((table.asked, result.matchedRows), (1, 1));
   });
 
   group('points and bins', () {

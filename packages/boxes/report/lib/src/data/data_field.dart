@@ -82,7 +82,8 @@ Object? convertValue(FieldType type, Object? value) {
 ///
 /// Text counts as a number only in a table that [SourceTable.isUntyped], and
 /// not with a leading zero or plus sign: those are identifiers, and would lose
-/// it.
+/// it. Neither does a column where every value can be grouped thousands, such
+/// as `1.234`, in a table that [PointsMayGroup]: it could be 1.234 or 1234.
 Future<List<FieldType>?> inferTypes(
   SourceTable table, {
   RunToken? token,
@@ -92,7 +93,8 @@ Future<List<FieldType>?> inferTypes(
   final width = table.columns.length, rows = table.rowCount;
   limits.checkTable(rows, width);
   if (run.isCancelled) return null;
-  final guesses = [for (var i = 0; i < width; i++) _Guess(table.isUntyped)];
+  final pointsMayGroup = table is PointsMayGroup && (table as PointsMayGroup).pointsMayGroup;
+  final guesses = [for (var i = 0; i < width; i++) _Guess(table.isUntyped, pointsMayGroup)];
   for (var row = 0; row < rows; row++) {
     if (row > 0 && row % ReportLimits.rowsPerSlice == 0 && !await run.pause()) return null;
     for (var column = 0; column < width; column++) {
@@ -107,17 +109,25 @@ const DataFault _misfit = DataFault('type');
 
 /// The types that every value so far fits.
 final class _Guess {
-  _Guess(this.untyped);
+  _Guess(this.untyped, this.pointsMayGroup);
 
   final bool untyped;
+  final bool pointsMayGroup;
   FieldType? _type;
 
-  FieldType get type => _type ?? FieldType.text;
+  /// Whether a number came by that can't be grouped thousands.
+  bool _hasPlainNumber = false;
+
+  FieldType get type {
+    final type = _type ?? FieldType.text;
+    return type.isNumeric && pointsMayGroup && !_hasPlainNumber ? FieldType.text : type;
+  }
 
   void add(Object? value) {
     final before = _type;
     if (before == FieldType.text || value == null || value == '' || value is DataFault) return;
     final next = _typeOf(value);
+    if (pointsMayGroup && next.isNumeric && !_grouped.hasMatch('$value')) _hasPlainNumber = true;
     if (before == null || before == next) {
       _type = next;
     } else {
@@ -144,6 +154,9 @@ final class _Guess {
   }
 
   static final RegExp _identifier = RegExp(r'^ *(?:\+|-?0[0-9])');
+
+  /// `1.234` and `12.500.000`, but not `0.500`: no grouped number starts with 0.
+  static final RegExp _grouped = RegExp(r'^ *-?[1-9][0-9]{0,2}(?:\.[0-9]{3})+ *$');
   static final RegExp _wholeDigits = RegExp(r'^ *-?[0-9]+ *$');
 }
 

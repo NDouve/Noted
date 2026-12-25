@@ -74,7 +74,8 @@ final class GroupQuery extends Query {
   /// the measure over all its rows. Otherwise each group is sorted by itself.
   final bool keepsDimensions;
 
-  /// Whether the groups are parts of a whole, which can't be negative.
+  /// Whether the groups are parts of a whole. None can be negative, also one
+  /// outside the top.
   final bool isWhole;
 
   /// The value axes, two at most.

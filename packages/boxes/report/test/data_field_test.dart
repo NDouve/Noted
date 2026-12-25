@@ -9,6 +9,24 @@ import 'report_test_support.dart';
 
 final Matcher _misfit = isA<DataFault>();
 
+/// One column of text in which points may separate thousands.
+final class _GroupingTable implements SourceTable, PointsMayGroup {
+  _GroupingTable(this.values);
+
+  final List<String?> values;
+
+  @override
+  final List<TableColumn> columns = columnsNamed(['a']);
+  @override
+  int get rowCount => values.length;
+  @override
+  bool get isUntyped => true;
+  @override
+  bool get pointsMayGroup => true;
+  @override
+  Object? valueAt(int row, int column) => values[row];
+}
+
 void main() {
   group('conversion', () {
     test('numbers follow fixed rules', () {
@@ -133,6 +151,24 @@ void main() {
       expect(await typeOf(['+4912345']), text);
       expect(await typeOf(['9007199254740993']), text);
       expect(await typeOf(['0', '0.5', '-0.5', '10']), number);
+    });
+
+    test('numbers that can all be grouped thousands stay text where points may group', () async {
+      Future<FieldType> grouped(List<String?> values) async => (await inferTypes(_GroupingTable(values)))!.single;
+      for (final values in [
+        ['1.234'],
+        ['1.234', '12.500.000'],
+        ['-1.234', '', null, ' 999.000 '],
+      ]) {
+        expect(await grouped(values), text, reason: '$values');
+      }
+      for (final odd in ['1.5', '12', '1234.567', '0.500', '1.2345', '1.234e2']) {
+        expect(await grouped(['1.234', odd]), number, reason: odd);
+        expect(await grouped([odd, '1.234']), number, reason: odd);
+      }
+      expect(await grouped(['12', '13']), integer);
+      expect(await grouped(['12', '1.234.567']), text);
+      expect(await typeOf(['1.234', '5.678']), number);
     });
 
     test('typed text is text, unless it is a date', () async {

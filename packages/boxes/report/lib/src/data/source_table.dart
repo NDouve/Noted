@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-/// A table of values, wherever it came from.
+/// A table of values, wherever it came from. It is a snapshot: its columns,
+/// its rows and their values never change. A changed source is another table.
 abstract interface class SourceTable {
   List<TableColumn> get columns;
 
@@ -15,6 +16,12 @@ abstract interface class SourceTable {
   /// The value of a cell: null, a [String], a [double], a [bool], a
   /// `DataDate`, a `DataTime` or a `DataFault`.
   Object? valueAt(int row, int column);
+}
+
+/// A table whose text can have points that separate thousands.
+abstract interface class PointsMayGroup {
+  /// Whether `1.234` can stand for 1234 here.
+  bool get pointsMayGroup;
 }
 
 /// What a column is found by.

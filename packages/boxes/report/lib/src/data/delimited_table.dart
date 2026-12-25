@@ -12,19 +12,23 @@ import 'report_limits.dart';
 import 'run_token.dart';
 
 /// A CSV file. Every value is text; a cell that its row doesn't have is null.
-final class DelimitedTable implements SourceTable {
+final class DelimitedTable implements SourceTable, PointsMayGroup {
   DelimitedTable._(this.columns, this.delimiter, this._cells, this._starts);
 
+  /// The delimiter of a file that is one column.
+  static const String noDelimiter = '';
+
   /// The delimiters a file can have.
-  static const List<String> delimiters = [',', ';', '\t'];
+  static const List<String> delimiters = [',', ';', '\t', noDelimiter];
 
   /// Reads UTF-8 text, with or without a byte order mark.
   ///
   /// The [delimiter] is found when it isn't given, and then in
   /// [DelimitedTable.delimiter]. The first row names the columns when
-  /// [hasHeader]; a column beyond it has an empty name. Blank lines are
-  /// skipped, unless the table has one column. A quote that isn't closed or has
-  /// text behind it is refused, since the rest of the file can't be trusted.
+  /// [hasHeader]; a column beyond it has an empty name. A row whose fields are
+  /// all empty is skipped, except for a quoted one in a table of one column. A
+  /// quote that isn't closed or has text behind it is refused, since the rest of
+  /// the file can't be trusted.
   ///
   /// Throws a [ReportRefusal]. Null when the run was cancelled.
   static Future<DelimitedTable?> parse(
@@ -39,27 +43,30 @@ final class DelimitedTable implements SourceTable {
     final run = token ?? RunToken();
     if (run.isCancelled) return null;
     final used = delimiter ?? _findDelimiter(bytes);
-    final reader = _FieldReader(bytes, textStart(bytes), bytes.length, used.codeUnitAt(0));
+    final reader = _FieldReader(bytes, textStart(bytes), bytes.length, used);
 
-    List<String>? header;
+    var needsHeader = hasHeader;
     final cells = <String>[], starts = <int>[0], names = <String>[];
     var width = 0, column = 0, worked = 0;
+    var isEmptyRow = true;
     while (reader.next()) {
-      final isBlankLine = column == 0 && reader.isBlankLine && width != 1;
-      if (!isBlankLine) {
-        final inHeader = hasHeader && header == null;
-        limits.checkTable(inHeader ? 0 : starts.length, math.max(width, column + 1));
-        (inHeader ? names : cells).add(reader.text);
-        column++;
-        if (reader.endsRow) {
-          if (inHeader) {
-            header = names;
-          } else {
-            starts.add(cells.length);
-          }
+      column++;
+      // The rows are checked at the end of the row, which may be skipped.
+      limits.checkTable(0, column);
+      (needsHeader ? names : cells).add(reader.text);
+      if (!reader.isEmpty) isEmptyRow = false;
+      if (reader.endsRow) {
+        final isQuotedEmpty = column == 1 && width <= 1 && reader.isQuoted;
+        if (isEmptyRow && !isQuotedEmpty) {
+          needsHeader ? names.clear() : cells.length = starts.last;
+        } else {
           width = math.max(width, column);
-          column = 0;
+          limits.checkTable(needsHeader ? 0 : starts.length, width);
+          if (!needsHeader) starts.add(cells.length);
+          needsHeader = false;
         }
+        column = 0;
+        isEmptyRow = true;
       }
       if (reader.position - worked >= ReportLimits.bytesPerSlice) {
         run.work += reader.position - worked;
@@ -78,7 +85,7 @@ final class DelimitedTable implements SourceTable {
   @override
   final List<TableColumn> columns;
 
-  /// The delimiter of the file.
+  /// The delimiter of the file, or [noDelimiter].
   final String delimiter;
 
   final List<String> _cells;
@@ -91,6 +98,10 @@ final class DelimitedTable implements SourceTable {
 
   @override
   bool get isUntyped => true;
+
+  /// A semicolon is used where the comma is the decimal mark.
+  @override
+  bool get pointsMayGroup => delimiter == ';';
 
   @override
   String? valueAt(int row, int column) {
@@ -105,47 +116,54 @@ const int _sampleRows = 50;
 
 /// The delimiter that splits most of the first rows into as many fields as the
 /// very first. When two do so equally, the comma loses: it is also a decimal
-/// mark. A file with one column has a comma.
+/// mark. When none splits the first row, the file is one column.
 String _findDelimiter(Uint8List bytes) {
-  var best = ',', bestShare = 0.0;
+  var best = DelimitedTable.noDelimiter, bestShare = 0.0;
   for (final candidate in const ['\t', ';', ',']) {
-    final share = _evenShare(bytes, candidate.codeUnitAt(0));
+    final share = _evenShare(bytes, candidate);
     if (share > bestShare) (best, bestShare) = (candidate, share);
   }
   return best;
 }
 
 /// The share of the first rows that are as wide as the first one, or 0 when
-/// that has one field.
-double _evenShare(Uint8List bytes, int delimiter) {
+/// that has one field. A row that can't be read ends the count as an uneven one,
+/// so that a damaged file is still read with its delimiter, and refused.
+double _evenShare(Uint8List bytes, String delimiter) {
   final end = math.min(bytes.length, _sampleBytes);
   final reader = _FieldReader(bytes, textStart(bytes), end, delimiter);
   final widths = <int>[];
-  var width = 0;
+  var width = 0, unread = 0;
+  var isEmptyRow = true;
   try {
     while (widths.length < _sampleRows && reader.next()) {
-      if (width == 0 && reader.isBlankLine) continue;
       width++;
+      if (!reader.isEmpty) isEmptyRow = false;
       if (!reader.endsRow) continue;
       // The sample can end inside a row.
       final isCut = reader.position == end && end < bytes.length;
-      if (!isCut || widths.isEmpty) widths.add(width);
+      if (isCut ? widths.isEmpty : !isEmptyRow) widths.add(width);
       width = 0;
+      isEmptyRow = true;
     }
   } on ReportRefusal {
-    return 0;
+    unread = 1;
+    if (widths.isEmpty) widths.add(width + 1);
   }
   if (widths.isEmpty || widths.first < 2) return 0;
-  return widths.where((width) => width == widths.first).length / widths.length;
+  return widths.where((width) => width == widths.first).length / (widths.length + unread);
 }
 
 /// Finds the fields of a delimited file one by one, before they are decoded.
 /// UTF-8 keeps the bytes of ASCII characters for themselves.
 final class _FieldReader {
-  _FieldReader(this.bytes, this.position, this.end, this.delimiter);
+  _FieldReader(this.bytes, this.position, this.end, String delimiter)
+    : delimiter = delimiter.isEmpty ? -1 : delimiter.codeUnitAt(0);
 
   final Uint8List bytes;
   final int end;
+
+  /// The byte between two fields, or -1, which no byte is.
   final int delimiter;
 
   /// The first byte that isn't read.
@@ -155,10 +173,12 @@ final class _FieldReader {
   bool endsRow = true;
 
   int _start = 0, _end = 0;
-  bool _isQuoted = false, _hasQuotes = false;
+  bool _hasQuotes = false;
 
-  /// Whether the field is all there is on its line.
-  bool get isBlankLine => endsRow && _start == _end && !_isQuoted;
+  /// Whether the field stands in quotation marks.
+  bool isQuoted = false;
+
+  bool get isEmpty => _start == _end;
 
   String get text {
     final text = decodeText(bytes, _start, _end);
@@ -168,9 +188,9 @@ final class _FieldReader {
   /// Moves to the next field. False at the end.
   bool next() {
     if (position >= end && endsRow) return false;
-    _isQuoted = position < end && bytes[position] == _quote;
+    isQuoted = position < end && bytes[position] == _quote;
     _hasQuotes = false;
-    if (_isQuoted) {
+    if (isQuoted) {
       final opened = position++;
       _start = position;
       while (true) {
