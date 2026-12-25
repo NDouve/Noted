@@ -1,0 +1,217 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'model_mesh.dart';
+
+/// A place in the model, in the file's own unit and axes.
+typedef ModelPoint = ({double x, double y, double z});
+
+/// The box around a model or some of its parts.
+final class ModelBounds {
+  const ModelBounds(this.min, this.max);
+
+  final ModelPoint min;
+  final ModelPoint max;
+
+  /// Along X, Y and Z.
+  double get width => max.x - min.x;
+  double get depth => max.y - min.y;
+  double get height => max.z - min.z;
+
+  ModelPoint get center => (x: min.x + width / 2, y: min.y + depth / 2, z: min.z + height / 2);
+  double get diagonal => math.sqrt(width * width + depth * depth + height * height);
+
+  @override
+  bool operator ==(Object other) => other is ModelBounds && other.min == min && other.max == max;
+
+  @override
+  int get hashCode => Object.hash(min, max);
+
+  @override
+  String toString() => 'ModelBounds($min, $max)';
+}
+
+/// The bounds of the triangles of the parts whose keys are in [shown], or of
+/// all without it. Null when there are none.
+ModelBounds? boundsOf(ModelMesh mesh, {Set<String>? shown}) {
+  final positions = mesh.positions, corners = mesh.corners;
+  var minX = double.infinity, minY = double.infinity, minZ = double.infinity;
+  var maxX = double.negativeInfinity, maxY = double.negativeInfinity, maxZ = double.negativeInfinity;
+  for (final part in shownParts(mesh, shown)) {
+    final end = 3 * (part.firstTriangle + part.triangles);
+    for (var i = 3 * part.firstTriangle; i < end; i++) {
+      final at = 3 * corners[i];
+      final x = positions[at], y = positions[at + 1], z = positions[at + 2];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+  }
+  if (minX > maxX) return null;
+  return ModelBounds((x: minX, y: minY, z: minZ), (x: maxX, y: maxY, z: maxZ));
+}
+
+/// The parts of [mesh] whose keys are in [shown], or all without it.
+Iterable<ModelPart> shownParts(ModelMesh mesh, Set<String>? shown) =>
+    shown == null ? mesh.parts : mesh.parts.where((part) => shown.contains(part.key));
+
+ModelPoint pointOfVertex(ModelMesh mesh, int vertex) =>
+    (x: mesh.positions[3 * vertex], y: mesh.positions[3 * vertex + 1], z: mesh.positions[3 * vertex + 2]);
+
+/// The edges of a mesh that are drawn as lines: those with one triangle, with
+/// more than two, or with two whose planes meet at 30 degrees or more.
+final class SharpEdges {
+  const SharpEdges({required this.ends, required this.parts});
+
+  /// Two vertices for each edge. The edges of a part follow each other.
+  final Uint32List ends;
+
+  /// The index of each edge's part.
+  final Uint32List parts;
+
+  int get length => parts.length;
+}
+
+/// The cosine of 30 degrees, and a little for rounding, so that an edge of just
+/// 30 degrees is sharp.
+const double _sharp = 0.8660254037844387 + 1e-9;
+
+/// Finds the sharp edges of [mesh]. The work and memory grow only with the
+/// number of triangles, whatever the shape: edges are sorted by counting.
+SharpEdges sharpEdgesOf(ModelMesh mesh) {
+  final corners = mesh.corners;
+  // The edge of a corner goes to the next corner of its triangle.
+  int next(int corner) => corner % 3 == 2 ? corner - 2 : corner + 1;
+  int low(int corner) => math.min(corners[corner], corners[next(corner)]);
+  int high(int corner) => math.max(corners[corner], corners[next(corner)]);
+
+  // Sorted by one end, then by the other in the same order.
+  final byHigh = _sorted(corners.length, mesh.vertexCount, high, (i) => i);
+  final sorted = _sorted(corners.length, mesh.vertexCount, low, (i) => byHigh[i]);
+
+  final partOf = _partsOfVertices(mesh);
+  final ends = Uint32List(2 * sorted.length), parts = Uint32List(sorted.length);
+  final a = Float64List(3), b = Float64List(3);
+  var count = 0;
+  for (var from = 0, to = 0; from < sorted.length; from = to) {
+    final first = sorted[from], from1 = low(first), from2 = high(first);
+    for (to = from + 1; to < sorted.length && low(sorted[to]) == from1 && high(sorted[to]) == from2; to++) {}
+    if (to - from == 2) {
+      final second = sorted[from + 1];
+      _normal(mesh, first ~/ 3, a);
+      _normal(mesh, second ~/ 3, b);
+      // Neighbors that are turned the same way run along their edge in
+      // opposite directions.
+      final way = corners[first] == corners[second] ? -1 : 1;
+      if (way * (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) > _sharp) continue;
+    }
+    ends[2 * count] = from1;
+    ends[2 * count + 1] = from2;
+    parts[count++] = partOf[from1];
+  }
+  return SharpEdges(ends: ends.sublist(0, 2 * count), parts: parts.sublist(0, count));
+}
+
+/// The items `itemAt(0)` to `itemAt(length - 1)` by their [key], which is below
+/// [keys]; items with one key stay in their order.
+Uint32List _sorted(int length, int keys, int Function(int item) key, int Function(int index) itemAt) {
+  final starts = Uint32List(keys + 1);
+  for (var i = 0; i < length; i++) {
+    starts[key(i) + 1]++;
+  }
+  for (var i = 0; i < keys; i++) {
+    starts[i + 1] += starts[i];
+  }
+  final out = Uint32List(length);
+  for (var i = 0; i < length; i++) {
+    final item = itemAt(i);
+    out[starts[key(item)]++] = item;
+  }
+  return out;
+}
+
+/// The index of the part of each vertex.
+Uint32List _partsOfVertices(ModelMesh mesh) {
+  final out = Uint32List(mesh.vertexCount);
+  for (final (i, part) in mesh.parts.indexed) {
+    final end = 3 * (part.firstTriangle + part.triangles);
+    for (var corner = 3 * part.firstTriangle; corner < end; corner++) {
+      out[mesh.corners[corner]] = i;
+    }
+  }
+  return out;
+}
+
+/// The direction [triangle] faces, of length 1.
+void _normal(ModelMesh mesh, int triangle, Float64List out) {
+  final p = mesh.positions;
+  final a = 3 * mesh.corners[3 * triangle], b = 3 * mesh.corners[3 * triangle + 1];
+  final c = 3 * mesh.corners[3 * triangle + 2];
+  final ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+  final vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+  final x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+  final length = math.sqrt(x * x + y * y + z * z);
+  out[0] = x / length;
+  out[1] = y / length;
+  out[2] = z / length;
+}
+
+/// The sine of the turn below which two edges are in line, about 0.1 degrees:
+/// more than the rounding in a file, less than the finest round shape.
+const double _inLine = 0.002;
+
+/// The vertices a measurement snaps to.
+final class SnapCorners {
+  const SnapCorners({required this.vertices, required this.parts});
+
+  final Uint32List vertices;
+
+  /// The index of each one's part.
+  final Uint32List parts;
+
+  int get length => vertices.length;
+}
+
+/// The corners of [mesh], in their order: the vertices where three or more of
+/// its sharp [edges] meet, or two that aren't in line.
+SnapCorners snapCornersOf(ModelMesh mesh, SharpEdges edges) {
+  final count = Uint32List(mesh.vertexCount);
+  // The other ends of the first two edges at each vertex.
+  final others = Uint32List(2 * mesh.vertexCount);
+  void meet(int vertex, int other) {
+    if (count[vertex] < 2) others[2 * vertex + count[vertex]] = other;
+    count[vertex]++;
+  }
+
+  for (var i = 0; i < edges.ends.length; i += 2) {
+    meet(edges.ends[i], edges.ends[i + 1]);
+    meet(edges.ends[i + 1], edges.ends[i]);
+  }
+  bool isCorner(int vertex) =>
+      count[vertex] > 2 ||
+      (count[vertex] == 2 && !_areInLine(mesh, vertex, others[2 * vertex], others[2 * vertex + 1]));
+  final vertices = Uint32List.fromList([
+    for (var vertex = 0; vertex < mesh.vertexCount; vertex++)
+      if (isCorner(vertex)) vertex,
+  ]);
+  final partOf = _partsOfVertices(mesh);
+  return SnapCorners(vertices: vertices, parts: Uint32List.fromList([for (final vertex in vertices) partOf[vertex]]));
+}
+
+/// Whether the way from [a] over [vertex] to [b] is straight.
+bool _areInLine(ModelMesh mesh, int vertex, int a, int b) {
+  final p = mesh.positions;
+  final ux = p[3 * a] - p[3 * vertex], uy = p[3 * a + 1] - p[3 * vertex + 1], uz = p[3 * a + 2] - p[3 * vertex + 2];
+  final vx = p[3 * b] - p[3 * vertex], vy = p[3 * b + 1] - p[3 * vertex + 1], vz = p[3 * b + 2] - p[3 * vertex + 2];
+  if (ux * vx + uy * vy + uz * vz >= 0) return false;
+  final x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+  final lengths = math.sqrt(ux * ux + uy * uy + uz * uz) * math.sqrt(vx * vx + vy * vy + vz * vz);
+  return math.sqrt(x * x + y * y + z * z) < _inLine * lengths;
+}

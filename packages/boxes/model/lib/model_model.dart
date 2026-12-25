@@ -5,6 +5,14 @@
 /// The pure Dart part of the Model box: its data, and the readers of its files.
 library;
 
+export 'src/model/model_camera.dart';
 export 'src/model/model_file_unit.dart';
+export 'src/model/model_geometry.dart';
 export 'src/model/model_limits.dart';
 export 'src/model/model_mesh.dart';
+export 'src/model/model_pick.dart';
+export 'src/model/model_read_meter.dart';
+export 'src/model/model_reader.dart';
+export 'src/model/model_words.dart' show checkFileLength, shownName;
+export 'src/model/stl_reader.dart';
+export 'src/model/three_mf_reader.dart';
