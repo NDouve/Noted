@@ -173,6 +173,27 @@ void main() {
       expect(find.text("Inbox-PC.md has 1 entry that isn't in Inbox.md yet."), findsOneWidget);
       await t.pumpWidget(const SizedBox());
     });
+
+    testWidgets('the lines about files stand apart from each other and from the last card', (t) async {
+      late List<String> lines;
+      await t.runAsync(() async {
+        main().writeAsStringSync(inboxText([a]));
+        at('Inbox-PC.md').writeAsStringSync(inboxText([a, b]));
+        at('Inbox-LAPTOP.md').writeAsStringSync(inboxText([a, b]));
+        lines = (await nb.refreshInbox(binderPath)).copyLines;
+        await nb.stewardView(binderPath);
+      });
+      expect(lines, hasLength(2));
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: InboxPage(notebook: nb, binderPath: binderPath))));
+      await t.pump();
+      expect(find.byKey(const ValueKey('inbox-total')), findsNothing, reason: 'the first line follows the card');
+      final first = t.getRect(find.byKey(ValueKey('inbox-copy-${lines[0]}')).hitTestable().first);
+      final second = t.getRect(find.byKey(ValueKey('inbox-copy-${lines[1]}')));
+      final card = t.getRect(find.ancestor(of: find.text('File to page…'), matching: find.byType(DecoratedBox)).first);
+      expect(first.top - card.bottom, greaterThanOrEqualTo(8));
+      expect(second.top - first.bottom, 8);
+      await t.pumpWidget(const SizedBox());
+    });
   });
   // Ticks until tidy has had every wait it may ask for, moving only the clock.
   Future<void> settle({Notebook? n, int rounds = 6, Duration step = const Duration(minutes: 2)}) async {

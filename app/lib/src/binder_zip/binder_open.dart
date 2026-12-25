@@ -258,7 +258,7 @@ class BinderZipOpen {
     try {
       names = await notebook.folderNamesIn(parent);
     } on NotebookException catch (e) {
-      throw folderNotMade(_plain(e.message));
+      throw BinderZipException(e.message); // a full sentence of its own
     }
     for (var n = 1; n <= 99; n++) {
       final claim = names.claim(n == 1 ? name : '$name ($n)');
@@ -284,7 +284,7 @@ class BinderZipOpen {
           } on Object catch (e) {
             if (readBackFailed) throw zipRefused('its binder file changed while it was opened');
             final l = lost;
-            if (l != null) throw folderNotMade(_plain(l.message));
+            if (l != null) throw BinderZipException(l.message);
             if (e is! FileSystemException) rethrow;
             debugPrint('Renaming the staging folder failed: $e');
             throw folderNotMade("it couldn't be renamed");
@@ -310,7 +310,7 @@ class BinderZipOpen {
         if (!moved) claim.release();
       }
     }
-    throw folderNotMade('every name for it is taken');
+    throw folderNotMade('every name for it is taken. Choose another folder, then try again');
   }
 
   // Step 7: the add, with the Guarded backstop.
@@ -327,13 +327,11 @@ class BinderZipOpen {
       added = r.added;
       wasRemoved = r.wasRemoved;
     } on NotebookException catch (e) {
-      throw BinderZipException("The binder is in $folder, but Noted couldn't open it: ${_plain(e.message)}.");
+      throw _notOpened(folder, e.message);
     }
     if (!section.available) {
       if (added) await _takeOut(section.path, recordRemoved: wasRemoved);
-      throw BinderZipException(
-        "The binder is in $folder, but Noted couldn't open it: ${_plain(section.reason ?? "it can't be read")}.",
-      );
+      throw _notOpened(folder, section.reason ?? "It can't be read.");
     }
     // Backstop: another writer changed the file after the rename.
     if ((section.binder?.aiAccess ?? defaultAiAccess) != AiAccess.guarded) {
@@ -377,7 +375,14 @@ class BinderZipOpen {
     }
   }
 
-  static String _plain(String message) => message.endsWith('.') ? message.substring(0, message.length - 1) : message;
+  // Why the binder in [folder] wasn't opened: [why] may be a sentence of its own, and
+  // may name the folder itself.
+  static BinderZipException _notOpened(String folder, String why) {
+    if (why.contains(folder)) return BinderZipException(why);
+    final sentence = why.startsWith(RegExp('[A-Z"]'));
+    final end = why.endsWith('.') || why.endsWith('…') ? '' : '.';
+    return BinderZipException("The binder is in $folder, but Noted couldn't open it${sentence ? '.' : ':'} $why$end");
+  }
 
   // Step 8: every created file through deleteFileIfMatches(identity:), then
   // the folders, deepest first, only while empty. True when anything stays.

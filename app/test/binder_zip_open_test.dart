@@ -368,7 +368,7 @@ void main() {
       );
       await expectLater(
         open().run(),
-        throwsA(isA<BinderZipException>().having((e) => e.message, 'message', contains("Kept edits can't be checked"))),
+        throwsA(isA<BinderZipException>().having((e) => e.message, 'message', allOf(startsWith("Kept edits can't be checked"), isNot(contains("Couldn't make"))))),
       );
       expect(parent.listSync(), isEmpty, reason: 'rolled back');
       final r = await open().run();
@@ -468,7 +468,7 @@ void main() {
       expect(b.path, '$first (2)', reason: 'A\'s claim makes the first name taken');
       expect(nb.claimsForTest, 1, reason: 'B released its own claim; A\'s is held');
       resume.complete();
-      await expectLater(a, throwsA(isA<BinderZipException>().having((e) => e.message, 'message', contains("couldn't open it"))));
+      await expectLater(a, throwsA(isA<BinderZipException>().having((e) => e.message, 'message', allOf(contains(first), isNot(matches(RegExp(r': [A-Z][a-z]')))))));
       expect(nb.claimsForTest, 0, reason: 'A released its own claim');
       expect(File('$first$sep$binderFileName').readAsStringSync(), contains('fedcba9876543210'), reason: 'the other writer\'s bytes are kept');
       expect(File('$first$sep$_pageA.canvas').existsSync(), isTrue, reason: 'A\'s folder is left as it is');

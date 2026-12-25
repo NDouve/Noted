@@ -351,7 +351,7 @@ extension NotebookFolders on Notebook {
         rethrow;
       }
     }
-    throw const NotebookException('Could not create the binder: every name for its folder is taken.');
+    throw NotebookException('Could not create the binder: every name for its folder is taken. Rename or move some of the folders in $root, then try again.');
   }
 
   // Removes the folder [claim]'s caller made, only while it is that folder and
@@ -372,7 +372,7 @@ extension NotebookFolders on Notebook {
   }
 
   static NotebookException _folderChanged(String path) =>
-      NotebookException("The new binder's folder changed before it was filled; it is left in $path.");
+      NotebookException("The new binder's folder changed before it was filled; it is left in $path. If there is a binder in it, use Open binder…");
 
   // Publishes [binder] as the first file in the folder [claim]'s caller made,
   // which must still be that folder and empty: checked in the turn, and again
@@ -1007,7 +1007,8 @@ extension NotebookFolders on Notebook {
   Future<void>? _renameEnd({String? page, String? path}) {
     final r = _renaming;
     if (r == null) return null;
-    return r.pages.contains(page) || (path != null && Notebook._key(_normalizePath(path)) == Notebook._key(r.from)) ? r.done.future : null;
+    final key = path == null ? null : Notebook._key(_normalizePath(path));
+    return r.pages.contains(page) || key == Notebook._key(r.from) || key == Notebook._key(r.to) ? r.done.future : null;
   }
 
   // Whether the folder name [folder] is the one for [title], with or without a
@@ -1214,7 +1215,7 @@ extension NotebookFolders on Notebook {
         claim.release();
       }
     }
-    return const (reason: 'Every name for it is taken.', again: false);
+    return const (reason: 'Every name for it is taken. Change the title, then try again.', again: false);
   }
 
   // Moves the folder of [section] to the one of [claim] and lists it there. Null
@@ -1225,7 +1226,7 @@ extension NotebookFolders on Notebook {
     final from = section.path, to = claim.path;
     if (_renameBlocker(section) case final why?) return (reason: why, again: true);
     final places = _placesIn(from);
-    final r = _renaming = _FolderRename(from, {
+    final r = _renaming = _FolderRename(from, to, {
       for (final e in _loc.entries)
         if (e.value == from) e.key,
     });
@@ -1387,9 +1388,9 @@ typedef _RenameEnd = ({String? reason, bool again});
 
 // The rename that runs now.
 class _FolderRename {
-  _FolderRename(this.from, this.pages);
+  _FolderRename(this.from, this.to, this.pages);
 
-  final String from;
+  final String from, to;
 
   // The binder's pages: they are not listed for a moment.
   final Set<String> pages;

@@ -257,7 +257,10 @@ void main() {
         dropped = true;
         file = File('$path/$binderFileName')..writeAsStringSync(foreign.write());
       };
-      await expectLater(nb.createBinder(), throwsA(isA<NotebookException>()));
+      await expectLater(
+        nb.createBinder(),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', endsWith('use Open binder…'))),
+      );
       expect(file.readAsStringSync(), foreign.write());
       expect(nb.binders, isEmpty);
     });
@@ -352,7 +355,7 @@ void main() {
       ]);
       await expectLater(
         nb.createBinder(),
-        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('every name for its folder is taken'))),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('every name for its folder is taken'), endsWith('then try again.')))),
       );
       var calls = 0;
       nb.folderSeams.list = (d) {
@@ -596,7 +599,7 @@ void main() {
       };
       await expectLater(
         nb.createBinder(),
-        throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('changed before it was listed'), contains('left in')))),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('changed before it was listed'), contains('left in'), endsWith('use Open binder…')))),
       );
       expect(nb.binders, isEmpty);
       expect(File('${binderRoot().path}/New binder/$binderFileName').readAsStringSync(), foreign.write());
@@ -941,7 +944,7 @@ void main() {
       };
       await expectLater(
         nb.createBinderFromTemplateInDefault(t),
-        throwsA(isA<NotebookException>().having((e) => e.message, 'message', startsWith('The binder was created, but a later step failed.'))),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(startsWith('The binder was created and is in the sidebar, but a later step failed'), endsWith('start Noted again.')))),
       );
       final pageId = nb.binders.single.tree.roots.single.id;
       expect(nb.binders.single.path, made, reason: 'still listed');

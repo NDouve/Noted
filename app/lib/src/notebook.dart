@@ -10040,7 +10040,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           section: null,
           added: false,
           wasRemoved: false,
-          refused: refused ?? (own ? "The new binder's folder changed before it was listed; it is left in $path." : null),
+          refused: refused ?? (own ? "The new binder's folder changed before it was listed; it is left in $path. If there is a binder in it, use Open binder…" : null),
         );
     // Already there, or a copy of a binder listed from another folder.
     final listedHere = _binders.values.where((b) => _key(b.path) == key).firstOrNull;
@@ -11299,7 +11299,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (_binders[path]?.binder?.id == made.binder.id) {
         debugPrint('The new binder is listed; a later step failed: $e');
         if (e is NotebookException) rethrow;
-        throw NotebookException('The binder was created, but a later step failed.${_osReason(e)}');
+        throw NotebookException('The binder was created and is in the sidebar, but a later step failed${_osReason(e)}. If something is missing from it, start Noted again.');
       }
       // Only what was published here goes, and only while it still holds what
       // was written; anything that changed since is kept. A page's copied files go
