@@ -204,6 +204,8 @@ void main() {
       await prepare(open: true);
       nb.current!.editBox(boxId, DrawingData(strokes: [s0, s1]));
       final mine = boxOf(nb.current!.page);
+      // Saved first, with the type still allowed: that save may read the box.
+      await nb.flush();
       SpyCalls.reset();
       final r = await nb.mergeRemote(pathIn(dir, id), bytes(base), bytes(theirsPage));
       expect(r.outcome, RemoteMergeOutcome.merged, reason: '$r');
@@ -297,7 +299,7 @@ void main() {
   // future codec merge).
 
   for (final open in [true, false]) {
-    test('6 (guard) a conflict copy merged into the ${open ? 'open' : 'closed'} page makes no codec call', () async {
+    test('6 (guard) a conflict copy merged into the ${open ? 'open' : 'closed'} page merges nothing through a codec', () async {
       await start();
       final id = nb.currentId!;
       nb.current!.insertBox(spyDrawingBox(boxId, [s0]));
@@ -317,7 +319,9 @@ void main() {
       SpyCalls.reset();
       await nb.checkFile(copyPath);
       await pump();
-      expect(SpyCalls.total(spyDrawing), 0);
+      // Not no decode: the page allows the type, and its write looks for files
+      // that only the replaced version embeds.
+      expect(SpyCalls.of(spyDrawing, 'merge'), 0);
     });
   }
 

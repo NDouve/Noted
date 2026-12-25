@@ -616,13 +616,7 @@ class RecoveryStore {
   }
 
   /// Whether the file of [entry] holds its page right now, read synchronously.
-  bool holdsNow(RecoveryEntry entry) {
-    try {
-      return _parse(entry.file.readAsStringSync()).text == entry.pageText;
-    } on Object {
-      return false;
-    }
-  }
+  bool holdsNow(RecoveryEntry entry) => _entryStillHasText(entry.file.path, entry.pageText);
 
   static HeldPage _heldBy(_Env e) => (folder: e.folder, pageId: e.id, page: e.text, base: e.base);
   static HeldPage _heldByEntry(RecoveryEntry e) => (folder: e.folder, pageId: e.pageId, page: e.pageText, base: e.baseText);
