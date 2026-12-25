@@ -24,6 +24,9 @@ One entry per project term, with the decisions that define it. Use these terms i
 - **Layout mode (flow box):** Auto or Manual, how a flow box's Flowchart is placed. Not a page's managed layout (0255).
 - **Roadmap:** the flow box view with one column per top-level item (a phase) and its subtree as rows; each header rolls up the column's leaves. (0243)
 - **AI box:** a box type (`noted.ai`) where one AI writes and the conversation with it happens. An AI writes only into its own AI boxes. (0008, 0104)
+- **Visual:** a box type (`noted.visual`), "Chart" on the screen: a number, table or chart drawn from a source, which it follows when the data changes. (lane reports design)
+- **Source (Visual):** what a Visual reads: a Sheet box on the same page, or a CSV or JSON file kept with the page. (lane reports design)
+- **Slicer:** a box type (`noted.slicer`), "Chart filter" on the screen: picks values or a range of one field and filters every Visual on the same page that reads the same source. (lane reports design)
 - **Sharebox:** *decided, not built.* An inert container shared between pages: nothing writes to it, the boxes inside keep their home page's permissions, membership is an explicit list, and adding or removing a box asks first. Within one binder first, then across binders.
 
 ## AI access

@@ -93,5 +93,5 @@ final class VisualCodec extends BoxCodec<VisualData> {
       mergeReports(base, mine, theirs);
 
   @override
-  AiExposure aiExposure(VisualData data) => const AiPlaceholder('Visual box');
+  AiExposure aiExposure(VisualData data) => const AiPlaceholder('Chart');
 }

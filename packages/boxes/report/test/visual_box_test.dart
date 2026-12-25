@@ -278,7 +278,7 @@ void main() {
         sheetAt(_odd),
         slicer('f', regionSlicer(values(['West']))),
       ],
-      'No rows match. Pick something else in a slicer.',
+      'No rows match. Pick something else in a chart filter.',
       null,
     ),
     (
@@ -360,7 +360,7 @@ void main() {
     await w.pump();
     final line = t.widget<Text>(find.byKey(visualStatusKey));
     const full = 'Main · Filtered by “Region”, “More” · Not filtered by “Other”: no such column · Top 1 of 2';
-    expect(line.data, 'Main · Filtered by 2 slicers · Not filtered by “Other”: no such column · Top 1 of 2');
+    expect(line.data, 'Main · Filtered by 2 chart filters · Not filtered by “Other”: no such column · Top 1 of 2');
     expect(line.semanticsLabel, full);
     expect(find.byTooltip(full), findsOneWidget);
     expect(find.byTooltip(('A title that goes on and on ' * 8).trim()), findsOneWidget);

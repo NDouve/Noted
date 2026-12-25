@@ -112,7 +112,7 @@ class VisualBody extends StatelessWidget {
   if (filters == null) return null;
   final ready = state is VisualReady ? state : null, cut = ready?.result.topCut;
   String named(List<SlicerName> slicers) =>
-      slicers.length == 1 ? '“${slicers.single.name}”' : '${slicers.length} slicers';
+      slicers.length == 1 ? '“${slicers.single.name}”' : '${slicers.length} chart filters';
   String all(List<SlicerName> slicers) => slicers.map((slicer) => '“${slicer.name}”').join(', ');
   final invalid = [
     for (final (:name, :count) in ready?.invalid ?? const <({String name, int count})>[])
@@ -273,7 +273,7 @@ class VisualSentence extends StatelessWidget {
     SourceSyncing() => ('The chart shows when it is here.', null),
     CannotDraw(isNewer: true) => ('Update Noted to see it.', null),
     FieldMissing() || CannotDraw() => (null, _Action.setUp),
-    NothingMatches(:final filters) when filters.active.isNotEmpty => ('Pick something else in a slicer.', null),
+    NothingMatches(:final filters) when filters.active.isNotEmpty => ('Pick something else in a chart filter.', null),
     NothingMatches() => ('The source has no rows.', _Action.replace),
     NoSource() || ReadingFailed() || Calculating() || VisualReady() => (null, null),
   };

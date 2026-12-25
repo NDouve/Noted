@@ -64,5 +64,5 @@ final class SlicerCodec extends BoxCodec<SlicerData> {
       mergeReports(base, mine, theirs);
 
   @override
-  AiExposure aiExposure(SlicerData data) => const AiPlaceholder('Slicer box');
+  AiExposure aiExposure(SlicerData data) => const AiPlaceholder('Chart filter');
 }
