@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_collection/noted_box_collection.dart';
 import 'package:noted_box_collection/src/ui/collection_box_view.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/shell_world.dart';
@@ -274,6 +275,19 @@ void main() {
     final file = await t.runAsync(() => File('${w.dir.path}/pages/${w.first}.canvas').readAsString());
     final box = readPage(file!).nodes.whereType<BoxRecord>().single;
     expect(codec.decode(box.data!.decode(), 1).records, hasLength(3), reason: 'it is saved');
+    await w.close(t);
+  });
+
+  testWidgets('no other command of the app has the key of the search', (t) async {
+    final w = await ShellWorld.open(t);
+    final all = w.canvas(t).commands.commands;
+    expect(all.map((command) => command.id), containsAll(['app.search', 'canvas.find']));
+    final key = shortcutLabel(w.canvas(t).commands[CollectionTool.search.id]!.shortcut!);
+    expect([
+      for (final command in all)
+        for (final each in [?command.shortcut, ...command.alternateShortcuts])
+          if (shortcutLabel(each) == key) command.id,
+    ], [CollectionTool.search.id]);
     await w.close(t);
   });
 }

@@ -27,6 +27,14 @@ void main() {
     return field.evaluate().isNotEmpty && w.t.widget<TextField>(field).focusNode!.hasPrimaryFocus;
   }
 
+  bool hasKeyboard() => find
+      .ancestor(
+        of: find.byElementPredicate((element) => element == FocusManager.instance.primaryFocus?.context),
+        matching: find.byType(CollectionBoxView),
+      )
+      .evaluate()
+      .isNotEmpty;
+
   Future<void> search(String text) async {
     await w.key(LogicalKeyboardKey.keyL, ctrl: true, shift: true);
     expect(isSearching(), isTrue);
@@ -97,10 +105,12 @@ void main() {
     expect((text.text, text.selection), ('lamp', const TextSelection(baseOffset: 0, extentOffset: 4)));
   });
 
-  testWidgets('a new box has nothing to search', (t) async {
+  testWidgets('a new box that has the keyboard has nothing to search', (t) async {
     await open(t, data: codec.create());
-    w.c.select(w.id);
-    await t.pump();
+    for (var i = 0; i < 10 && !hasKeyboard(); i++) {
+      await w.key(LogicalKeyboardKey.tab);
+    }
+    expect(hasKeyboard(), isTrue);
     expect(w.enabled(CollectionTool.search), isFalse);
   });
 

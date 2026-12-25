@@ -202,11 +202,7 @@ void main() {
     t,
   ) async {
     final w = await ShellWorld.open(t);
-    final newer = {
-      ..._stored,
-      'v': 2,
-      'records': {'not': 'a list'},
-    };
+    final newer = {..._stored, 'since': 'a later version'};
     final box = _box(newer, version: 2);
     w.nb.current!.insertBox(box);
     await w.settle(t);
