@@ -14,6 +14,7 @@ import 'package:noted/src/inbox_view.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
+import 'package:noted_mcp/src/inbox_append.dart';
 
 import 'support/notebook_folder.dart';
 
@@ -67,6 +68,7 @@ void main() {
 
   File at(String name) => File('$binderPath$sep$name');
   File main() => at(inboxFileName);
+  Map<String, int> counts(File f) => InboxFile.parse(f.readAsBytesSync()).counts;
   Set<String> names() => {
     for (final e in Directory(binderPath).listSync())
       if (e.uri.pathSegments.last.startsWith('Inbox')) e.uri.pathSegments.last,
@@ -169,6 +171,284 @@ void main() {
       await t.pump();
       expect(find.text("Inbox-PC.md has 1 entry that isn't in Inbox.md yet."), findsOneWidget);
       await t.pumpWidget(const SizedBox());
+    });
+  });
+  // Ticks until tidy has had every wait it may ask for, moving only the clock.
+  Future<void> settle({Notebook? n, int rounds = 6, Duration step = const Duration(minutes: 2)}) async {
+    for (var i = 0; i < rounds; i++) {
+      await (n ?? nb).inboxTickForTest();
+      clock = clock.add(step);
+    }
+  }
+
+  // Runs [act] once, when tidy reaches [step].
+  void atStep(String step, void Function() act, {Notebook? n}) {
+    var done = false;
+    (n ?? nb).inboxSeamForTest = (s) {
+      if (s != step || done) return null;
+      done = true;
+      act();
+    };
+    addTearDown(() => (n ?? nb).inboxSeamForTest = null);
+  }
+
+  // What an outside tool does: reads the file, adds an entry, saves it whole.
+  void outsideAppend(String text) {
+    final f = main();
+    final cur = f.existsSync() ? f.readAsStringSync() : '$inboxHeaderLine\n';
+    f.writeAsStringSync('$cur\n$text');
+  }
+
+  Iterable<File> asides() => Directory(binderPath).listSync().whereType<File>().where((f) => f.path.contains('.cas-'));
+
+  group('the merge', () {
+    const explicit = 'Inbox-conflict-00000001.md';
+    final e = entry('2026-01-05T00:00:00Z', 'e');
+
+    test('T1 T12 an untouched folder: the copy is merged at the second look, main first, and stays; nothing follows', () async {
+      main().writeAsStringSync(inboxText([a, b]));
+      at(explicit).writeAsStringSync(inboxText([b, c, c]));
+      final before = main().readAsBytesSync(), copy = sha256Of(at(explicit)), state = sha256Of(at(binderFileName));
+      await nb.inboxTickForTest();
+      expect(main().readAsBytesSync(), before, reason: 'not quiet for two minutes yet');
+      clock = clock.add(inboxTidyQuiet - const Duration(seconds: 1));
+      await nb.inboxTickForTest();
+      expect(main().readAsBytesSync(), before);
+      clock = clock.add(const Duration(seconds: 1));
+      await nb.inboxTickForTest();
+      expect(main().readAsBytesSync().sublist(0, before.length), before);
+      expect(counts(main()), {hashOf(a): 1, hashOf(b): 1, hashOf(c): 2});
+      final after = sha256Of(main());
+      await settle();
+      expect(sha256Of(main()), after);
+      expect(sha256Of(at(explicit)), copy);
+      expect(sha256Of(at(binderFileName)), state, reason: 'tidy writes no state');
+      expect(names(), {inboxFileName, explicit});
+      expect((await nb.refreshInbox(binderPath)).copyLines, isEmpty);
+    });
+
+    test('T2 a likely copy is merged with a shared entry, another one and an unlike name never', () async {
+      main().writeAsStringSync(inboxText([a]));
+      at('Inbox-PC.md').writeAsStringSync(inboxText([a, b]));
+      at('Inbox (1).md').writeAsStringSync(inboxText([c]));
+      at('Inbox-Archive.md').writeAsStringSync(inboxText([a, e]));
+      await settle();
+      expect(counts(main()), {hashOf(a): 1, hashOf(b): 1});
+      expect(names(), {inboxFileName, 'Inbox-PC.md', 'Inbox (1).md', 'Inbox-Archive.md'});
+      expect((await nb.refreshInbox(binderPath)).copyLines, contains('Everything in Inbox-PC.md is in Inbox.md or handled. You can delete Inbox-PC.md.'));
+    });
+
+    test('T11 a pull-only folder, a missing, headerless, newer, dataless or oversized Inbox.md: nothing is written', () async {
+      at(explicit).writeAsStringSync(inboxText([a, b]));
+      Future<void> untouched(String why) async {
+        final before = {for (final n in names()) n: sha256Of(at(n))};
+        await settle(rounds: 4);
+        expect({for (final n in names()) n: sha256Of(at(n))}, before, reason: why);
+      }
+
+      await untouched('missing');
+      main().writeAsStringSync('mine\n');
+      await untouched('headerless');
+      main().writeAsStringSync('<!-- noted-inbox 2: x -->\n\n$a');
+      await untouched('newer');
+      main().writeAsBytesSync(Uint8List(inboxFileMaxBytes + 1));
+      await untouched('oversized');
+      main().writeAsStringSync(inboxText([a]));
+      debugMarkDataless(main().path);
+      try {
+        await untouched('not downloaded');
+      } finally {
+        debugUnmarkDataless(main().path);
+      }
+      final phone = await make('P', readOnlyRoots: [binderPath]);
+      await phone.load();
+      await phone.addBinder(binderPath);
+      final before = sha256Of(main());
+      await settle(n: phone);
+      expect(sha256Of(main()), before, reason: 'pull-only');
+      phone.dispose();
+      await settle();
+      expect(counts(main()), {hashOf(a): 1, hashOf(b): 1}, reason: 'the same files, once the folder may be written');
+    });
+
+    // Every point tidy's publish can be overtaken at.
+    const steps = ['tidy-temp-written', 'tidy-before-aside', 'tidy-aside-read', 'tidy-before-publish', 'tidy-published', 'tidy-before-drop', 'tidy-drop-read'];
+
+    for (final step in steps) {
+      test('T4 $step: an append is kept', () async {
+        main().writeAsStringSync(inboxText([a, b, b]));
+        at(explicit).writeAsStringSync(inboxText([b, c]));
+        var ran = false;
+        atStep(step, () {
+          ran = true;
+          outsideAppend(e);
+        });
+        await settle(rounds: 8);
+        expect(ran, isTrue);
+        final all = counts(main());
+        for (final n in names()) {
+          for (final x in counts(at(n)).entries) {
+            if (x.value > (all[x.key] ?? 0)) all[x.key] = x.value;
+          }
+        }
+        expect(all, {hashOf(a): 1, hashOf(b): 2, hashOf(c): 1, hashOf(e): 1});
+        if (InboxFile.parse(main().readAsBytesSync()).hasHeader) expect(counts(main()), all);
+      });
+
+      test('T4 $step: an older version that arrives loses nothing Noted took away', () async {
+        main().writeAsStringSync(inboxText([a, b]));
+        at(explicit).writeAsStringSync(inboxText([c]));
+        atStep(step, () => main().writeAsStringSync(inboxText([a])));
+        await settle(rounds: 45);
+        // Before the move aside it is the other writer that drops b.
+        final kept = steps.indexOf(step) > steps.indexOf('tidy-before-aside');
+        expect(counts(main()), {hashOf(a): 1, if (kept) hashOf(b): 1, hashOf(c): 1});
+      });
+
+      test('T4 $step: a write in place into the set-aside file is kept', () async {
+        main().writeAsStringSync(inboxText([a, b]));
+        at(explicit).writeAsStringSync(inboxText([c]));
+        var wrote = false;
+        atStep(step, () {
+          for (final f in asides()) {
+            f.writeAsStringSync('\n$e', mode: FileMode.append);
+            wrote = true;
+          }
+        });
+        await settle(rounds: 8);
+        expect(wrote, steps.indexOf(step) > steps.indexOf('tidy-before-aside'));
+        expect(counts(main()), {hashOf(a): 1, hashOf(b): 1, hashOf(c): 1, if (wrote) hashOf(e): 1});
+      });
+
+      test('T8 $step: another binder in the folder, or a notebook disposed: nothing is lost and nothing more is written', () async {
+        main().writeAsStringSync(inboxText([a, b]));
+        at(explicit).writeAsStringSync(inboxText([c]));
+        final other = Directory('${root.path}/Other')..createSync();
+        final otherPath = (await nb.addBinder(other.path)).path;
+        final foreign = File('$otherPath$sep$binderFileName').readAsBytesSync();
+        atStep(step, () => at(binderFileName).writeAsBytesSync(foreign));
+        await settle(rounds: 4);
+        final held = <String, int>{};
+        for (final f in Directory(binderPath).listSync().whereType<File>()) {
+          if (!f.uri.pathSegments.last.startsWith('Inbox')) continue;
+          held.addAll(counts(f));
+        }
+        expect(held.keys, containsAll([hashOf(a), hashOf(b), hashOf(c)]));
+        if (steps.indexOf(step) <= steps.indexOf('tidy-before-publish')) {
+          expect(counts(main()), {hashOf(a): 1, hashOf(b): 1}, reason: 'not written for a binder that is not ours');
+        }
+      });
+    }
+
+    test('T4 a writer that held the old text saves it after the merge: the copy gives its entry again', () async {
+      main().writeAsStringSync(inboxText([a]));
+      at(explicit).writeAsStringSync(inboxText([c]));
+      await settle();
+      expect(counts(main()), {hashOf(a): 1, hashOf(c): 1});
+      main().writeAsStringSync(inboxText([a, e]));
+      await settle(rounds: 3);
+      expect(counts(main()), {hashOf(a): 1, hashOf(e): 1}, reason: 'not again within the hour');
+      await settle(rounds: 35);
+      expect(counts(main()), {hashOf(a): 1, hashOf(e): 1, hashOf(c): 1});
+    });
+
+    test('T12 after a crash: set aside with no Inbox.md goes back; beside a new one it is a copy; a young one is left', () async {
+      at('Inbox.md.1-a-b.cas-old').writeAsStringSync(inboxText([a, b]));
+      await nb.inboxTickForTest();
+      expect(main().existsSync(), isFalse, reason: 'the call that made it may still run');
+      clock = clock.add(inboxTidyQuiet);
+      await nb.inboxTickForTest();
+      expect(counts(main()), {hashOf(a): 1, hashOf(b): 1});
+      expect(asides(), isEmpty);
+      at('Inbox.md.1-a-c.cas-verified').writeAsStringSync(inboxText([c]));
+      at('Inbox-Archive.md.1-a-c.cas-verified').writeAsStringSync(inboxText([e]));
+      await settle();
+      expect(counts(main()), {hashOf(a): 1, hashOf(b): 1, hashOf(c): 1});
+      expect(asides().single.uri.pathSegments.last, 'Inbox-Archive.md.1-a-c.cas-verified', reason: 'never one of ours');
+    });
+
+    test('T8 tidy holds one turn of the folder lock: a job queued during it runs after it', () async {
+      main().writeAsStringSync(inboxText([a]));
+      at(explicit).writeAsStringSync(inboxText([c]));
+      final order = <String>[];
+      Future<void>? job;
+      nb.inboxSeamForTest = (s) {
+        if (s == 'tidy-temp-written') {
+          job = nb.folderLocks.run(Directory(binderPath), () async => order.add('job ${counts(main()).length}'));
+        }
+        if (s.startsWith('tidy')) order.add(s);
+        return null;
+      };
+      await settle(rounds: 2);
+      await job!.timeout(const Duration(seconds: 10));
+      nb.inboxSeamForTest = null;
+      expect(order.last, 'job 2');
+      expect(order.where((o) => o.startsWith('job')), hasLength(1));
+    });
+
+    test('T8 the notebook disposed before the publish: Inbox.md is as it was', () async {
+      main().writeAsStringSync(inboxText([a]));
+      at(explicit).writeAsStringSync(inboxText([c]));
+      final two = await make('B');
+      await two.load();
+      await two.addBinder(binderPath);
+      atStep('tidy-before-publish', two.dispose, n: two);
+      final before = main().readAsBytesSync();
+      await two.inboxTickForTest();
+      clock = clock.add(inboxTidyQuiet);
+      await two.inboxTickForTest();
+      expect(main().readAsBytesSync(), before);
+      expect(counts(at(explicit)), {hashOf(c): 1});
+    });
+
+    test('a union over 16 MB: the copy that does not fit waits, the others are merged', () async {
+      final big = entry('2026-01-06T00:00:00Z', 'x' * (inboxFileMaxBytes - 2000));
+      main().writeAsStringSync(inboxText([big]));
+      at(explicit).writeAsStringSync(inboxText([entry('2026-01-07T00:00:00Z', 'y' * 3000)]));
+      at('Inbox-conflict-00000002.md').writeAsStringSync(inboxText([c]));
+      await settle();
+      expect(counts(main()), {hashOf(big): 1, hashOf(c): 1});
+      expect((await nb.refreshInbox(binderPath)).copyLines, ["Inbox.md would be too large with $explicit, so $explicit isn't merged."]);
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test('T7 a connector filing that lands while tidy runs is there once, and its retry says so', () async {
+      main().writeAsStringSync(inboxText([a]));
+      at(explicit).writeAsStringSync(inboxText([c]));
+      final request = InboxRequest(connectionId: 'c1', binderId: 'b', folderId: 'f', revision: '1', entryId: 'x', label: 'Chat', text: 'filed');
+      InboxContents read() => (bytes: main().readAsBytesSync(), version: sha256Of(main()));
+      InboxStep next(InboxReceipt? receipt) =>
+          nextInboxStep(request, receipt: receipt, others: const [], current: read(), now: DateTime.utc(2026, 2));
+      final stale = next(null) as InboxWrite;
+      late InboxWrite landed;
+      atStep('tidy-temp-written', () {
+        landed = next(null) as InboxWrite;
+        main().writeAsBytesSync(landed.bytes);
+      });
+      await settle(rounds: 8);
+      final own = inboxEntryHash(landed.receipt.entry);
+      expect(counts(main()), {hashOf(a): 1, own: 1, hashOf(c): 1});
+      // No answer came for that write: the retry finds the entry.
+      expect((next(landed.receipt) as InboxDone).outcome, InboxOutcome.alreadyFiled);
+      // A write decided before tidy is refused by its version and decided again.
+      expect(stale.receipt.version, isNot(read().version));
+      expect((next(stale.ifRefused) as InboxWrite).bytes.sublist(0, main().lengthSync()), main().readAsBytesSync());
+    });
+
+    test('T9 Dismiss queued behind tidy reads the file tidy left', () async {
+      main().writeAsStringSync(inboxText([a]));
+      at(explicit).writeAsStringSync(inboxText([a, a]));
+      await nb.inboxTickForTest();
+      clock = clock.add(inboxTidyQuiet);
+      Future<void>? dismissed;
+      nb.inboxSeamForTest = (s) {
+        if (s == 'tidy-temp-written') dismissed = nb.inboxDismiss(binderPath, hashOf(a));
+        return null;
+      };
+      await nb.inboxTickForTest();
+      await dismissed!;
+      nb.inboxSeamForTest = null;
+      expect(counts(main()), {hashOf(a): 2});
+      expect(Binder.parse(at(binderFileName).readAsStringSync()).inboxState.entries[hashOf(a)]!.dismissedN, 2);
     });
   });
 }

@@ -8,12 +8,12 @@ part of 'notebook.dart';
 // the read for the Inbox page, Create Inbox.md, Use Inbox.md as the inbox,
 // File to page… and Dismiss.
 //
-// After its one exclusive create, Noted never writes, rewrites, appends to or
-// deletes `Inbox.md`. Part 1 writes only on the user's click: opening a binder,
-// a timer, a sync round or a crash resume never writes. The binder file's
-// `inboxState` goes through [_binderMemberUpdate] (0165); a filed entry's box
-// through the page's normal publish, never an undo step. No `inboxState` record
-// is the only copy of anything: losing one can only reopen an entry.
+// `Inbox.md` is made once, by the user's Create, and changed only by [_inboxTidy]
+// (design lane-binder-files-inbox): it merges the file's conflict copies at a
+// quiet moment. The binder file's `inboxState` is written only on the user's
+// click, through [_binderMemberUpdate] (0165); a filed entry's box goes through
+// the page's normal publish, never an undo step. No `inboxState` record is the
+// only copy of anything: losing one can only reopen an entry.
 
 /// A header-only temp younger than this belongs to a Create that may still be
 /// running (here or on another device sharing the folder): step 1 leaves it.
@@ -24,6 +24,17 @@ const Duration inboxLiveTempAge = Duration(minutes: 10);
 /// once.
 const Duration inboxRetryFirst = Duration(seconds: 30);
 const Duration inboxRetryLongest = Duration(minutes: 5);
+
+/// How long `Inbox.md` and its copies must have been unchanged before tidy uses
+/// them, and how long a set-aside file is left to the call that may still own it.
+const Duration inboxTidyQuiet = Duration(minutes: 2);
+
+/// How long after merging a copy's bytes they may be merged again, so that two
+/// devices whose records differ don't rewrite the file in turns.
+const Duration inboxTidyRemerge = Duration(hours: 1);
+
+/// When tidy looks again with nothing to wait for.
+const Duration inboxTidyIdle = Duration(hours: 1);
 
 /// Test seams: the clock the retry schedule uses, and the count of reads.
 DateTime Function() inboxNowForTest = DateTime.now;
@@ -216,6 +227,23 @@ final class InboxPageData {
   int get openCount => items.length;
 }
 
+// What tidy remembers of a binder in this session; losing it only makes waits
+// start again.
+final class _InboxTidy {
+  bool running = false;
+
+  // The inbox signature of the last pass, and when to look again whatever it says.
+  String? signature;
+  DateTime? nextAt;
+  Duration? failure;
+
+  // Since when each file has had its stamp.
+  final Map<String, ({String stamp, DateTime at})> since = {};
+
+  // When a copy's bytes were last merged, by their hash.
+  final Map<String, DateTime> merged = {};
+}
+
 // [busy] is unjudged because the read was inconclusive (a lock, a busy or
 // not downloaded file): the verdict must not be cached, the next tick asks again.
 // [downloading] is the same for a target page whose file is not downloaded (0190):
@@ -292,6 +320,7 @@ extension NotebookInbox on Notebook {
     _inboxSeen.remove(path);
     _inboxRetry.remove(path);
     _inboxQueue.remove(path);
+    _inboxTidies.remove(path);
     // The steward's reading of that path goes too, so a binder added at the same
     // path never shows (or counts) the old one's entries.
     _stewardViews.remove(path);
@@ -301,26 +330,27 @@ extension NotebookInbox on Notebook {
     _stewardRefreshTimers.remove('defer:$path')?.cancel();
   }
 
+  static String _inboxStamp(String path) {
+    final s = fileStamp(path);
+    if (s != null) return '${s.size}:${s.modifiedNs}:${s.fileId}';
+    // No stamp (a file system that gives no file id, a missing file): size and
+    // modified time stand in for it; a file that can't even be stat'ed is
+    // "unstamped" (only a read can say, on the retry schedule).
+    try {
+      final st = File(path).statSync();
+      if (st.type == FileSystemEntityType.notFound) return '-';
+      return 'stat:${st.size}:${st.modified.microsecondsSinceEpoch}';
+    } on FileSystemException {
+      return '=unstamped';
+    }
+  }
+
   // What the page data depends on, by file stamps (no reads): `Inbox.md`, its
   // stub, the binder file and its copies, and the pages of every target of every
   // record in the merged state.
   String _inboxSignature(String binderPath, Set<String> targetPages) {
     final parts = <String>[];
-    String stamp(String path) {
-      final s = fileStamp(path);
-      if (s != null) return '${s.size}:${s.modifiedNs}:${s.fileId}';
-      // No stamp (a file system that gives no file id, a missing file): size and
-      // modified time stand in for it; a file that can't even be stat'ed is
-      // "unstamped" (only a read can say, on the retry schedule).
-      try {
-        final st = File(path).statSync();
-        if (st.type == FileSystemEntityType.notFound) return '-';
-        return 'stat:${st.size}:${st.modified.microsecondsSinceEpoch}';
-      } on FileSystemException {
-        return '=unstamped';
-      }
-    }
-
+    const stamp = _inboxStamp;
     try {
       // One listing, used for the names and for the copy index below.
       final files = _inboxFolderFiles(binderPath);
@@ -1259,7 +1289,7 @@ extension NotebookInbox on Notebook {
         }
         if (!same) {
           out.add(
-            '$name: a leftover of Create with other content; Noted keeps it',
+            '$name: a leftover of Noted with other content; Noted keeps it',
           );
         }
       }
@@ -1364,30 +1394,71 @@ extension NotebookInbox on Notebook {
     return r is StoredBytes && _sameBytes(r.bytes, want);
   }
 
+  // Synchronous and nonthrowing: the job's binder is still listed and available,
+  // nothing locked it or made it pull-only, and the coordination it decided under
+  // still holds.
+  bool _inboxAllowed(
+    String binderPath,
+    String id,
+    CoordinationCheck check,
+    BinderSection? section,
+  ) {
+    try {
+      return !_disposed &&
+          section != null &&
+          identical(_binders[binderPath], section) &&
+          section.available &&
+          _inboxBinderId(binderPath) == id &&
+          !_removedBinders.contains(id) &&
+          !_isLocked(binderPath) &&
+          !_pullOnly(binderPath) &&
+          check.holds();
+    } on Object {
+      return false;
+    }
+  }
+
+  // An exclusive temp beside `Inbox.md` holding [bytes], under a name drawn at
+  // random; a taken name draws another, up to five times. No existing file is
+  // ever opened for writing.
+  Future<File> _inboxTemp(
+    String binderPath,
+    List<int> bytes,
+    void Function() requireAllowed,
+  ) async {
+    File? drawn;
+    for (var i = 0; i < 5 && drawn == null; i++) {
+      final hex = [
+        for (var k = 0; k < 8; k++)
+          inboxRandom.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      ].join();
+      final candidate = File('${_inboxPath(binderPath)}.$hex.noted-tmp');
+      try {
+        candidate.createSync(exclusive: true);
+        drawn = candidate;
+      } on FileSystemException {
+        if (FileSystemEntity.typeSync(candidate.path, followLinks: false) ==
+            FileSystemEntityType.notFound) {
+          rethrow;
+        }
+      }
+    }
+    if (drawn == null) {
+      throw const NotebookException("The inbox can't be written now.");
+    }
+    final tmp = drawn;
+    requireAllowed();
+    await tmp.writeAsBytes(bytes, flush: true);
+    return tmp;
+  }
+
   Future<void> _inboxCreateJob(
     String binderPath,
     String id,
     CoordinationCheck check,
     BinderSection? section,
   ) async {
-    // Synchronous and nonthrowing: the click's binder is still listed and
-    // available, nothing locked it or made it pull-only, and the coordination it
-    // decided under still holds.
-    bool allowed() {
-      try {
-        return !_disposed &&
-            section != null &&
-            identical(_binders[binderPath], section) &&
-            section.available &&
-            _inboxBinderId(binderPath) == id &&
-            !_removedBinders.contains(id) &&
-            !_isLocked(binderPath) &&
-            !_pullOnly(binderPath) &&
-            check.holds();
-      } on Object {
-        return false;
-      }
-    }
+    bool allowed() => _inboxAllowed(binderPath, id, check, section);
 
     // What [allowed] refused for.
     NotebookException whyNot() {
@@ -1466,31 +1537,8 @@ extension NotebookInbox on Notebook {
           }
         }
         requireAllowed();
-        // 2. An exclusive temp under a name drawn at random; a taken name draws
-        // another, up to five times. No existing file is ever opened for writing.
-        File? drawn;
-        for (var i = 0; i < 5 && drawn == null; i++) {
-          final hex = [
-            for (var k = 0; k < 8; k++)
-              inboxRandom.nextInt(256).toRadixString(16).padLeft(2, '0'),
-          ].join();
-          final candidate = File('$path.$hex.noted-tmp');
-          try {
-            candidate.createSync(exclusive: true);
-            drawn = candidate;
-          } on FileSystemException {
-            if (FileSystemEntity.typeSync(candidate.path, followLinks: false) ==
-                FileSystemEntityType.notFound) {
-              rethrow;
-            }
-          }
-        }
-        if (drawn == null) {
-          throw const NotebookException("The inbox can't be written now.");
-        }
-        final tmp = drawn;
-        requireAllowed();
-        await tmp.writeAsBytes(bytes, flush: true);
+        // 2. The temp.
+        final tmp = await _inboxTemp(binderPath, bytes, requireAllowed);
         await _inboxSeam('create-temp-written');
         // 3. Published only when nothing is at the name; the result is checked. A
         // temp that is gone is a lost publish (another writer removed it), not a
@@ -1868,4 +1916,304 @@ extension NotebookInbox on Notebook {
       await _inboxRefreshJob(binderPath, id);
     },
   );
+
+  // Tidy ----------------------------------------------------------------------
+
+  // Tidies the inbox of every binder this device may write, one at a time.
+  Future<void> _inboxTidyAll() async {
+    for (final b in binders.toList()) {
+      if (_disposed) return;
+      if (!b.available || b.missing || b.other != null || _isLocked(b.path)) {
+        continue;
+      }
+      await _inboxTidy(b.path);
+    }
+  }
+
+  // One look at the binder's inbox: a pass when something in the folder changed or
+  // the time the last pass set has come. It never throws; a pass that failed is
+  // tried again on a doubling schedule.
+  Future<void> _inboxTidy(String binderPath) async {
+    final seen = _inboxSeen[binderPath];
+    if (seen == null) return;
+    final mem = _inboxTidies[binderPath] ??= _InboxTidy();
+    if (mem.running) return;
+    final next = mem.nextAt;
+    if (seen == mem.signature && next != null && now().isBefore(next)) return;
+    mem.running = true;
+    try {
+      mem.signature = seen;
+      final wait = _inboxTidyIdleNow(binderPath)
+          ? inboxTidyIdle
+          : await _inboxSerial(binderPath, (id) {
+              final check = captureCoordinationCheck([binderPath]);
+              final section = _binders[binderPath];
+              return _lockRun(
+                Directory(binderPath),
+                () => _inboxTidyTurn(binderPath, id, check, section, mem),
+              );
+            });
+      mem.failure = null;
+      mem.nextAt = now().add(wait);
+    } on Object catch (e) {
+      // Busy, held, gone or refused: nothing was lost, and it is looked at again.
+      if (!_disposed) debugPrint('The inbox was not tidied: $e');
+      final last = mem.failure;
+      final delay = last == null
+          ? inboxRetryFirst
+          : (last * 2 > inboxRetryLongest ? inboxRetryLongest : last * 2);
+      mem.failure = delay;
+      mem.nextAt = now().add(delay);
+    } finally {
+      mem.running = false;
+    }
+  }
+
+  // Whether the folder gives tidy nothing to do: no copy and nothing set aside.
+  bool _inboxTidyIdleNow(String binderPath) {
+    final files = _inboxFolderFiles(binderPath);
+    return !_inboxAsides(files).isNotEmpty &&
+        !_inboxCopyNames(files).any((n) => inboxCopyKindOf(n) != InboxCopyKind.other);
+  }
+
+  static List<String> _inboxAsides(Iterable<FileSystemEntity> files) => [
+    for (final e in files)
+      if (e is File)
+        if (e.path.split(RegExp(r'[\\/]')).last case final n
+            when _inboxAsideTarget(n) != null)
+          n,
+  ];
+
+  // One pass, in one turn of the folder's lock (the binder file's id was read at
+  // its start). Returns how long to wait before the next look. It writes no
+  // state and takes no other turn.
+  Future<Duration> _inboxTidyTurn(
+    String binderPath,
+    String id,
+    CoordinationCheck check,
+    BinderSection? section,
+    _InboxTidy mem,
+  ) async {
+    bool allowed() => _inboxAllowed(binderPath, id, check, section);
+    void requireAllowed() {
+      if (!allowed()) {
+        throw StorageBusy(StorageBusyReason.coordination, [binderPath], 'The inbox may not be tidied now');
+      }
+    }
+
+    requireAllowed();
+    var wait = inboxTidyIdle;
+    void waitFor(Duration d) {
+      if (d < wait) wait = d;
+    }
+
+    final files = _inboxFolderFiles(binderPath);
+    // How much longer [name], with [stamp], must stay as it is.
+    Duration unquiet(String name, String stamp) {
+      final was = mem.since[name];
+      if (was == null || was.stamp != stamp || now().isBefore(was.at)) {
+        mem.since[name] = (stamp: stamp, at: now());
+        return inboxTidyQuiet;
+      }
+      final left = inboxTidyQuiet - now().difference(was.at);
+      return left.isNegative ? Duration.zero : left;
+    }
+
+    // 1. What a crashed or refused call left set aside goes back, never over
+    // anything: a taken name makes it a copy.
+    final asides = _inboxAsides(files);
+    final copyNames = [
+      for (final n in _inboxCopyNames(files))
+        if (inboxCopyKindOf(n) != InboxCopyKind.other) n,
+    ];
+    mem.since.removeWhere((n, _) => n != inboxFileName && !asides.contains(n) && !copyNames.contains(n));
+    if (asides.isNotEmpty) {
+      var left = Duration.zero;
+      for (final n in asides) {
+        final d = unquiet(n, '');
+        if (d > left) left = d;
+      }
+      if (left > Duration.zero) return left;
+      await sweepAsideFiles(
+        Directory(binderPath),
+        extension: '.md',
+        only: _inboxAsideName,
+        expect: check,
+        stillAllowed: allowed,
+      );
+      return inboxTidyQuiet;
+    }
+
+    // 2. The files as they are now.
+    final states = await _inboxBinderStates(binderPath, files: files);
+    final binder = states.main;
+    if (binder == null) return inboxRetryLongest;
+    if (_inboxStateRefusal(binder) != null) return wait;
+    final state = binder.inboxState;
+    final path = _inboxPath(binderPath);
+    final mainStamp = _inboxStamp(path);
+    final main = _inboxMainNow(binderPath, state);
+    if (main == null) return inboxRetryLongest;
+    if (main.file.problem != null || (main.file.hasHeader && main.file.version != inboxFormatVersion)) return wait;
+    final left = unquiet(inboxFileName, mainStamp);
+    if (left > Duration.zero) waitFor(left);
+    final copies = <_InboxCopy>[];
+    for (final name in copyNames) {
+      final stamp = _inboxStamp(_inboxPath(binderPath, name));
+      final read = _inboxCopyRead(binderPath, name);
+      if (read.retry) waitFor(inboxRetryLongest);
+      final file = read.file;
+      if (file == null) continue;
+      final verdict = judgeInboxCopy(
+        kind: inboxCopyKindOf(name)!,
+        copy: file,
+        main: main.file,
+        state: state,
+        mixedFolder: states.mixed,
+      );
+      if (verdict != InboxCopyVerdict.mergeable) continue;
+      final copyLeft = unquiet(name, stamp);
+      if (copyLeft > Duration.zero) {
+        waitFor(copyLeft);
+        continue;
+      }
+      copies.add((name: name, bytes: read.bytes!, file: file, hash: contentHash(read.bytes!)));
+    }
+    if (left > Duration.zero) return wait;
+
+    // 3. The one new text.
+    final withheld = {for (final c in copies) ..._inboxAged(c.file, state)};
+    final adding = <_InboxCopy>[];
+    for (final c in copies) {
+      if (inboxMissingCount(main: main.file, copy: c.file, withheld: withheld) == 0) continue;
+      final last = mem.merged[c.hash];
+      final again = last == null ? Duration.zero : inboxTidyRemerge - now().difference(last);
+      if (again > Duration.zero && again <= inboxTidyRemerge) {
+        waitFor(again);
+      } else {
+        adding.add(c);
+      }
+    }
+    InboxTidyPlan? planOf(List<_InboxCopy> with_) => planInboxTidy(
+      main: main.bytes,
+      copies: [for (final c in with_) c.bytes],
+      due: const {},
+      withheld: withheld,
+      adopted: state.adopted,
+    );
+    var used = adding;
+    var plan = planOf(used);
+    if (plan == null) {
+      // Too large with all of them: as many as fit, in order.
+      used = [];
+      for (final c in adding) {
+        final p = planOf([...used, c]);
+        if (p == null) continue;
+        used = [...used, c];
+        plan = p;
+      }
+    }
+    if (plan != null && plan.changes) {
+      if (await _inboxTidyPublish(binderPath, id, check, requireAllowed, allowed, main, plan)) {
+        for (final c in used) {
+          mem.merged[c.hash] = now();
+        }
+      }
+      return inboxTidyQuiet;
+    }
+    return wait;
+  }
+
+  // The only write of `Inbox.md` after Create: [plan] over the bytes [main] was
+  // read with, if they are still there. Returns whether it landed.
+  Future<bool> _inboxTidyPublish(
+    String binderPath,
+    String id,
+    CoordinationCheck check,
+    void Function() requireAllowed,
+    bool Function() allowed,
+    _InboxMain main,
+    InboxTidyPlan plan,
+  ) async {
+    final path = _inboxPath(binderPath);
+    final tmp = await _inboxTemp(binderPath, plan.bytes, requireAllowed);
+    try {
+      await _inboxSeam('tidy-temp-written');
+      requireAllowed();
+      final r = await replaceIfUnchanged(
+        tmp,
+        path,
+        main.bytes,
+        expect: check,
+        beforeMoveAside: () => inboxSeamForTest?.call('tidy-before-aside'),
+        afterRead: () => inboxSeamForTest?.call('tidy-aside-read'),
+        beforePublish: () => inboxSeamForTest?.call('tidy-before-publish'),
+        beforeRestore: () => inboxSeamForTest?.call('tidy-before-restore'),
+        beforeAsideDelete: (_) => _inboxSeam('tidy-published'),
+        beforeFinalCheck: (_) => _inboxSeam('tidy-before-drop'),
+        afterFinalRead: (_) => _inboxSeam('tidy-drop-read'),
+        // Right before the OS publish: this binder, still ours to write.
+        stillAllowed: () =>
+            allowed() && _inboxStateNow(binderPath, id) != null,
+        // Right before the old bytes go: everything in them is in the file now.
+        // Otherwise they stay as a `-recovered-` copy, merged later.
+        stillRedundant: () => _inboxAccounted(binderPath, id, main.file),
+      );
+      return r.outcome == ReplaceOutcome.replaced;
+    } finally {
+      // Not published: what it holds is in `Inbox.md`, set aside, or in a copy.
+      try {
+        if (tmp.existsSync()) {
+          await deleteFileIfMatches(tmp.path, bytes: plan.bytes, expect: check, stillRedundant: allowed);
+        }
+      } on FileSystemException catch (e) {
+        debugPrint('A temp of Inbox.md stays: ${e.message}');
+      }
+    }
+  }
+
+  // The binder file's state as it is now, or null when the file isn't this
+  // binder's, can't be read or can't be used by this build. Synchronous.
+  InboxState? _inboxStateNow(String binderPath, String id) {
+    try {
+      final r = _readSync(_inboxPath(binderPath, binderFileName));
+      if (r is! StoredBytes) return null;
+      final b = Binder.parse(r.text);
+      return b.id != id || _inboxStateRefusal(b) != null ? null : b.inboxState;
+    } on Object {
+      return null;
+    }
+  }
+
+  // `Inbox.md` as it is now, or null when it isn't there or can't be read.
+  // Synchronous.
+  _InboxMain? _inboxMainNow(String binderPath, InboxState state) {
+    final path = _inboxPath(binderPath);
+    try {
+      if (isDataless(path) || hasStub(path)) return null;
+      if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return null;
+      if (File(path).lengthSync() > inboxFileMaxBytes) return null;
+      final r = _readSync(path);
+      if (r is! StoredBytes) return null;
+      return (bytes: r.bytes, file: InboxFile.parse(r.bytes, adopted: state.adopted));
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  // Whether every entry of [destroyed], the file whose bytes are about to go, is
+  // accounted for by `Inbox.md` as it is now ([inboxHolds]). Any doubt is a no.
+  // Synchronous: the caller deletes with nothing awaited after it.
+  bool _inboxAccounted(String binderPath, String id, InboxFile destroyed) {
+    try {
+      final state = _inboxStateNow(binderPath, id);
+      final main = state == null ? null : _inboxMainNow(binderPath, state);
+      return main != null && inboxHolds(now: main.file, destroyed: destroyed, due: const {});
+    } on Object {
+      return false;
+    }
+  }
 }
+
+typedef _InboxMain = ({Uint8List bytes, InboxFile file});
+typedef _InboxCopy = ({String name, Uint8List bytes, InboxFile file, String hash});
