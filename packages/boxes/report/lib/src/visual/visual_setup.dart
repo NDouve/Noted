@@ -107,6 +107,17 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
                 ),
               ),
               Divider(height: 1, thickness: 1, color: scheme.outline),
+              // In view wherever the rest is scrolled to.
+              ListenableBuilder(
+                listenable: _edits,
+                builder: (context, _) => switch (_edits.problem) {
+                  final problem? when !_isReplacing => Padding(
+                    padding: EdgeInsets.symmetric(horizontal: metrics.space3),
+                    child: Semantics(liveRegion: true, child: SetupText(problem, isProblem: true)),
+                  ),
+                  _ => const SizedBox.shrink(),
+                },
+              ),
               Expanded(
                 // Its own group: what is scrolled away isn't above the button.
                 child: FocusTraversalGroup(
@@ -134,15 +145,14 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
   }
 
   List<Widget> _content(BuildContext context) => [
-    if (!_isReplacing)
-      if (_edits.problem case final problem?) Semantics(liveRegion: true, child: SetupText(problem, isProblem: true)),
     const SetupHeading('Source'),
     ..._source(context),
     if (_data.fields.isNotEmpty) ...[
       const SetupHeading('Chart'),
       KindPicker(kinds: ChartKind.values.where(canDraw).toList(), value: _chart.kind, onChosen: _setKind),
+      SizedBox(height: NotedMetrics.of(context).space2),
       if (_chart.kind case final kind?) ..._fields(kind),
-      const SetupHeading('Title'),
+      const SetupHeading('Title and units'),
       SetupField(
         name: 'title',
         label: 'Title',
@@ -154,7 +164,6 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
           return null;
         },
       ),
-      const SetupHeading('Units and types'),
       ..._units(),
     ],
   ];
@@ -495,7 +504,7 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
           key: setupKey('direction'),
           label: 'Direction',
           value: sort?.descending ?? false,
-          choices: const {false: 'Lowest first', true: 'Highest first'},
+          choices: const {false: 'Ascending', true: 'Descending'},
           onChosen: (value) =>
               _edits.change((now) => VisualCommands.setSort(now, by: now.chart.sort?.by, descending: value)),
         ),

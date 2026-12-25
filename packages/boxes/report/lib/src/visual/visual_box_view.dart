@@ -269,6 +269,8 @@ class _VisualBoxViewState extends State<VisualBoxView> {
     focusNode: _root,
     canRequestFocus: _inFocusView,
     skipTraversal: true,
+    // Read aloud, it is what the canvas has around the box.
+    includeSemantics: false,
     // On the page the canvas's keys act on the box, so nothing in it takes the
     // focus.
     descendantsAreFocusable: _inFocusView,

@@ -96,7 +96,12 @@ final class VisualEdits extends ChangeNotifier {
     if (columns == null || !jsonEquals(data.source?.json, _lookedAt?.json)) return data;
     if (data != _offeredFor) {
       _offeredFor = data;
-      _offered = VisualCommands.pickSource(data, columns.source, columns.columns, columns.types);
+      // A field that is there already keeps the type the user gave it.
+      final types = {for (final field in data.fields) (field.name, field.nth, field.of): field.type};
+      _offered = VisualCommands.pickSource(data, columns.source, columns.columns, [
+        for (final (i, column) in columns.columns.indexed)
+          types[(column.name, column.nth, column.of)] ?? columns.types[i],
+      ]);
     }
     return _offered!;
   }

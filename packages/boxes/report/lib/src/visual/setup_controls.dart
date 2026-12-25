@@ -281,8 +281,10 @@ class _SetupFieldState extends State<SetupField> {
     OutlineInputBorder border(Color color, [double width = 1]) => OutlineInputBorder(
       borderRadius: metrics.borderMd,
       borderSide: BorderSide(color: color, width: width),
+      // The text stands where that of a menu does.
+      gapPadding: 0,
     );
-    final style = NotedTypography.of(context).body;
+    final style = NotedTypography.of(context).body.copyWith(letterSpacing: 0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -422,7 +424,14 @@ class SetupSwitch extends StatelessWidget {
             child: Row(
               children: [
                 Expanded(
-                  child: ExcludeSemantics(child: Text(label, style: NotedTypography.of(context).body)),
+                  child: ExcludeSemantics(
+                    child: Text(
+                      label,
+                      style: NotedTypography.of(
+                        context,
+                      ).body.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+                    ),
+                  ),
                 ),
                 _FocusRing(
                   child: Switch(
@@ -513,8 +522,10 @@ class KindPicker extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final least = MediaQuery.textScalerOf(context).scale(76), width = constraints.maxWidth;
-        final across = math.max(1, (width + metrics.space1) ~/ (least + metrics.space1));
+        final least = MediaQuery.textScalerOf(context).scale(60), width = constraints.maxWidth;
+        final fit = math.max(1, (width + metrics.space1) ~/ (least + metrics.space1));
+        // Not one alone in the last line.
+        final across = fit < kinds.length && fit > 1 && kinds.length % fit == 1 ? math.max(2, fit - 1) : fit;
         return Wrap(
           spacing: metrics.space1,
           runSpacing: metrics.space1,
@@ -522,32 +533,36 @@ class KindPicker extends StatelessWidget {
             for (final kind in kinds)
               SizedBox(
                 width: (width - metrics.space1 * (across - 1)) / across - 0.01,
-                child: Semantics(
-                  label: kindName(kind),
-                  inMutuallyExclusiveGroup: true,
-                  selected: kind == value,
-                  child: OutlinedButton(
-                    key: setupKey('kind-${kind.name}'),
-                    onPressed: () {
-                      if (kind != value) onChosen(kind);
-                    },
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: Size(0, metrics.controlSize),
-                      padding: EdgeInsets.symmetric(vertical: metrics.space2, horizontal: metrics.space1),
-                      textStyle: kind == value ? type.small.copyWith(fontWeight: FontWeight.w600) : type.small,
-                      shape: RoundedRectangleBorder(borderRadius: metrics.borderMd),
-                      side: BorderSide(color: kind == value ? scheme.primary : NotedColors.of(context).outlineControl),
-                      backgroundColor: kind == value ? scheme.primaryContainer : null,
-                      foregroundColor: kind == value ? scheme.primary : scheme.onSurface,
-                    ),
-                    child: ExcludeSemantics(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(kindIcon(kind), size: metrics.icon),
-                          SizedBox(height: metrics.space1),
-                          Text(kindName(kind).replaceFirst(' chart', ''), maxLines: 1, softWrap: false),
-                        ],
+                child: MergeSemantics(
+                  child: Semantics(
+                    label: kindName(kind),
+                    inMutuallyExclusiveGroup: true,
+                    selected: kind == value,
+                    child: OutlinedButton(
+                      key: setupKey('kind-${kind.name}'),
+                      onPressed: () {
+                        if (kind != value) onChosen(kind);
+                      },
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: Size(0, metrics.controlSize),
+                        padding: EdgeInsets.symmetric(vertical: metrics.space2, horizontal: metrics.space1),
+                        textStyle: kind == value ? type.small.copyWith(fontWeight: FontWeight.w600) : type.small,
+                        shape: RoundedRectangleBorder(borderRadius: metrics.borderMd),
+                        side: BorderSide(
+                          color: kind == value ? scheme.primary : NotedColors.of(context).outlineControl,
+                        ),
+                        backgroundColor: kind == value ? scheme.primaryContainer : null,
+                        foregroundColor: kind == value ? scheme.primary : scheme.onSurface,
+                      ),
+                      child: ExcludeSemantics(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(kindIcon(kind), size: metrics.icon),
+                            SizedBox(height: metrics.space1),
+                            Text(kindName(kind).replaceFirst(' chart', ''), maxLines: 1, softWrap: false),
+                          ],
+                        ),
                       ),
                     ),
                   ),
