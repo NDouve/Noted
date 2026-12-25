@@ -160,7 +160,7 @@ final class CollectionEditor extends ChangeNotifier {
           _notice = (text: message, isProblem: true);
         case CollectionUnchanged():
           _notice = null;
-        case CollectionChanged(:final data, :final undo, :final records, :final kept):
+        case CollectionChanged(:final data, :final undo, :final records):
           final record = canvas.editBox(boxId, data, undo: undo);
           if (record == null) {
             _notice = (text: collectionBlockedNotice, isProblem: true);
@@ -170,14 +170,8 @@ final class CollectionEditor extends ChangeNotifier {
           _data = data;
           _beforeSearch = null;
           _noticeOf = undo;
-          _notice = kept == 0
-              ? null
-              : (
-                  text: kept == 1
-                      ? "1 value doesn't fit its field. It is kept as text."
-                      : "$kept values don't fit their fields. They are kept as text.",
-                  isProblem: false,
-                );
+          final said = _saidOf(outcome);
+          _notice = said.isEmpty ? null : (text: said, isProblem: false);
           if (isNewOrder) {
             _staying = const {};
           } else if (records.isNotEmpty) {
@@ -190,6 +184,18 @@ final class CollectionEditor extends ChangeNotifier {
       _writing = false;
       notifyListeners();
     }
+  }
+
+  // The choices a paste made, and the texts it kept.
+  static String _saidOf(CollectionChanged change) {
+    final kept = change.kept, choices = change.newChoices;
+    final made = choices.values.fold(0, (sum, count) => sum + count);
+    final to = choices.length == 1 ? change.data.field(choices.keys.single)!.name : '${choices.length} fields';
+    return [
+      if (made > 0) 'Added $made ${made == 1 ? 'choice' : 'choices'} to $to.',
+      if (kept == 1) "1 value doesn't fit its field. It is kept as text.",
+      if (kept > 1) "$kept values don't fit their fields. They are kept as text.",
+    ].join(' ');
   }
 
   /// [write] for a dialog, which can outlive the box: what to say there when

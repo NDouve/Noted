@@ -736,6 +736,30 @@ void main() {
       expect((w.cell('r1', 'text'), w.notice), ('theirs', 'Something else.'));
     });
 
+    testWidgets('says which choices a paste adds, with what it keeps as text', (t) async {
+      final two = changed(on(small).addField('State', CollectionFieldType.choices)).data;
+      final w = await open(t, two);
+      Future<void> paste(String field, String text) async {
+        await w.click('r1', field);
+        w.clipboard = text;
+        await w.key(LogicalKeyboardKey.keyV, ctrl: true);
+        await w.settle();
+      }
+
+      await paste('choice', 'Plane\r\nSaw\r\nplane');
+      expect(w.notice, 'Added 1 choice to The choice.');
+      expect(find.text(w.notice!), findsOneWidget);
+      await paste('choice', 'Rasp\r\nFile');
+      expect(w.notice, 'Added 2 choices to The choice.');
+      await paste('number', 'about 12\tyes\tHammer\tnew; old');
+      expect(w.notice, "Added 3 choices to 2 fields. 1 value doesn't fit its field. It is kept as text.");
+      w.c.undo();
+      await w.settle();
+      expect(w.notice, isNull);
+      await paste('choice', 'Lamp');
+      expect(w.notice, isNull, reason: 'it was there');
+    });
+
     testWidgets('what a new box says of its pasted rows goes with them', (t) async {
       final w = await open(t, codec.create());
       w.clipboard = 'Tool\tPower\r\nJigsaw\t650\r\n\t\r\nDrill\t800\r\n';

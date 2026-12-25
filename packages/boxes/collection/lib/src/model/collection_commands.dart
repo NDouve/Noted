@@ -22,7 +22,14 @@ sealed class CollectionOutcome {
 
 /// The changed box and the edit that takes the change back: one undo step.
 final class CollectionChanged extends CollectionOutcome {
-  const CollectionChanged(this.data, this.undo, {this.records = const [], this.item, this.kept = 0});
+  const CollectionChanged(
+    this.data,
+    this.undo, {
+    this.records = const [],
+    this.item,
+    this.kept = 0,
+    this.newChoices = const {},
+  });
 
   final CollectionData data;
   final CollectionEdit undo;
@@ -36,6 +43,9 @@ final class CollectionChanged extends CollectionOutcome {
 
   /// How many pasted texts didn't fit their field and became kept texts.
   final int kept;
+
+  /// How many choices a paste made, by the id of their field.
+  final Map<String, int> newChoices;
 }
 
 /// There was nothing to change.
@@ -91,6 +101,7 @@ final class CollectionCommands {
     List<String> records = const [],
     String? item,
     int kept = 0,
+    Map<String, int> newChoices = const {},
   }) {
     if (steps.isEmpty) return const CollectionUnchanged();
     // The view that is only shown so far is written with the first edit.
@@ -102,7 +113,7 @@ final class CollectionCommands {
       final reason = overCap(writesView ? first.apply(data).$1 : data, after, limits);
       if (reason != null) return _refused(reason);
     }
-    return CollectionChanged(after, undo, records: records, item: item, kept: kept);
+    return CollectionChanged(after, undo, records: records, item: item, kept: kept, newChoices: newChoices);
   }
 
   /// [items] at the end of a list, in order.
@@ -363,6 +374,10 @@ final class CollectionCommands {
       ],
       records: worked,
       kept: kept,
+      newChoices: {
+        for (final reader in readers)
+          if (reader.made.isNotEmpty) reader.field.id: reader.made.length,
+      },
     );
   }
 
