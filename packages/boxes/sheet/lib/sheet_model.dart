@@ -30,5 +30,6 @@ export 'src/model/sheet_names.dart' show isSheetName;
 export 'src/model/sheet_rows.dart' show SheetRow;
 export 'src/model/sheet_snapshot.dart' show keepResults;
 export 'src/model/sheet_style.dart';
+export 'src/model/sheet_table.dart' show SheetTable;
 export 'src/model/typed_input.dart' show editTextOf, readImported;
 export 'src/model/xlsx_writer.dart' show columnUnits, isExcelDateFormat, sheetToXlsx;
