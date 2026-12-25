@@ -239,6 +239,7 @@ const Map<String, _Allowed> _allowed = {
   // The field of a record: which copy of a folder an answer comes from.
   'packages/noted_connector/lib/src/onedrive.dart::OneDriveStorage._read::copy': (count: 5, reason: _notFile),
   'packages/boxes/plan/lib/src/ui/active_plan.dart::ActivePlan.openLink::open': (count: 1, reason: _notFile),
+  'packages/boxes/map/lib/src/ui/map_active.dart::ActiveMap.openPinLink::open': (count: 1, reason: _notFile),
 
 };
 
