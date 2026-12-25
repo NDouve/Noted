@@ -16,13 +16,15 @@ RUN sed -i '/^dev_dependencies:/,$d' packages/*/pubspec.yaml \
       for p in packages/*; do printf '  - %s\n' "$p"; done; } > pubspec.yaml \
  && dart pub get \
  && dart compile exe packages/noted_connector/bin/noted_connector.dart -o /noted_connector \
- && mkdir -m 0700 /data
+ && mkdir /image && mkdir -m 0700 /image/data && chown 10001:10001 /image/data
 
 FROM scratch
 COPY --from=build /runtime/ /
 COPY --from=build /noted_connector /noted_connector
 COPY LICENSE /LICENSE
-COPY --from=build --chown=10001:10001 /data /data
+# What is in a folder is copied with its rights and owner, the folder itself isn't: so
+# the one that holds /data, for its owner only. A new volume takes over all of that.
+COPY --from=build /image/ /
 USER 10001:10001
 VOLUME /data
 EXPOSE 8787

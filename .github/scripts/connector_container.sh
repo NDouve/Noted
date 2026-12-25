@@ -114,5 +114,5 @@ client offline /work/token || fail "The client failed after the restart."
 stop
 
 if docker logs "$NAME" 2>&1 | grep -F -f <(cat "$WORK/owner.key" "$WORK/token"; echo; echo device-secret; echo refresh-); then fail "The log has a secret."; fi
-if docker logs "$NAME" 2>&1 | grep -qi 'tram\|tempauth'; then fail "The log has a filed text or an upload address."; fi
+if docker logs "$NAME" 2>&1 | grep -i 'tram\|tempauth'; then fail "The log has a filed text or an upload address."; fi
 echo "NOTED_CONTAINER_OK"
