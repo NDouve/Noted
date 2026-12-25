@@ -743,7 +743,8 @@ extension NotebookFolders on Notebook {
   // delete that isn't settled, a page being opened, moved or put back, a pass over
   // its inbox, or the open page's edits that aren't saved or not even in it. Then the binder's folder
   // stays the one listed. With [pageOpen] the open page and its edits do not count.
-  bool _tiedTo(String path, {bool pageOpen = false}) {
+  // With [kept] edits that could not be saved do not count once recovery keeps them.
+  bool _tiedTo(String path, {bool pageOpen = false, bool kept = false}) {
     bool of(DeletedPages d) => d._location == path || d._locations.containsValue(path);
     final last = _lastDeleted;
     if ((last != null && of(last)) || _held.any(of) || _undoRuns.values.any(of) || _undoing.keys.any(of)) return true;
@@ -752,19 +753,25 @@ extension NotebookFolders on Notebook {
     if (pageOpen) return false;
     final open = _openIn(path);
     return open != null &&
-        (_draftIn(path) || _preview != null || _pendingSave != null || (_saveTimer?.isActive ?? false) || (_trouble.isTrouble && _trouble.pageId == open));
+        (_draftIn(path) || _preview != null || _pendingSave != null || (_saveTimer?.isActive ?? false) || (_trouble.isTrouble && _trouble.pageId == open && !(kept && _trouble.kind == TroubleKind.failing && _openKept(path))));
   }
 
   // Whether the open page, one of the folder [path], has text that would be lost with it:
   // typed in an editor that has not given it to the page (a cell of a flow box, the page's
-  // title), or in the page but not in what was last read or saved ([_base]).
+  // title), or in the page but neither in what was last read or saved ([_base]) nor kept.
   bool _draftIn(String path) {
     final open = _openIn(path);
     if (open == null) return false;
     final c = _current!, b = _base;
     return c.hasOpenEditorCommits ||
         (_titleTypingPage == open && (_titleTyping?.call() ?? false)) ||
-        (!identical(b, c.page) && (b == null || _baseWritten(b) != writePage(c.page)));
+        (!identical(b, c.page) && (b == null || _baseWritten(b) != writePage(c.page)) && !_openKept(path));
+  }
+
+  // Whether recovery keeps the open page, one of the folder [path], as it is now.
+  bool _openKept(String path) {
+    final text = writePage(_current!.page);
+    return _recovery?.entriesFor(path, _current!.page.id).any((e) => e.pageText == text) ?? false;
   }
 
   // A missing binder waits for the draft on its open page: looked for again when
@@ -913,13 +920,14 @@ extension NotebookFolders on Notebook {
         _settingsHeld == null &&
         id != null &&
         section.missing &&
-        section._hold == null &&
+        // A file that went before its folder left a hold that nothing lifts once the folder is gone.
+        (section._hold == null || (section._hold == BinderHold.missing && !_holdRuns.containsKey(Notebook._key(from)))) &&
         section.pending.isEmpty &&
         !_pullOnly(from) &&
         identical(_binders[from], section) &&
         _binderIds[Notebook._key(from)] == id &&
-        !_editKeptFor(from) &&
-        !_tiedTo(from) &&
+        !(_keyedOnlyHere(from) && _editKeptFor(from)) && // an edit kept for a folder without its binder file lands only there (0184)
+        !_tiedTo(from, kept: true) &&
         !Directory(from).existsSync();
     // A draft on its open page, there already or begun during the look: looked for again after it.
     bool may() {
@@ -950,24 +958,33 @@ extension NotebookFolders on Notebook {
       final recovery = await _keptNow();
       if (recovery == null) return;
       await _binderSeam('find-kept-read', to);
-      if (await _lockRunUngated(Directory(to), () => _idOnDisk(Directory(to))) != id || !may()) return;
+      var kept = recovery.kept;
+      var carried = const <_Rekey>[];
+      if (kept != null && (kept.reserves(from) || kept.reserves(to))) {
+        final both = await _carryKept(kept, from, to, chosen);
+        if (both == null) {
+          section._findWait = wait(kept: _reservationsHold(kept) ? kept : null);
+          return;
+        }
+        (keys: carried, kept: kept) = both;
+      }
+      final same = await _lockRunUngated(Directory(to), () => _idOnDisk(Directory(to))) == id;
       // From here to the end of [_listAt] nothing is awaited: an edit kept for [to], or
       // for a folder in it, may be another binder's, and would land in this one.
-      final kept = recovery.kept;
-      if (kept != null && (kept.reserves(from) || kept.reserves(to))) {
-        section._findWait = wait(kept: kept);
+      if (!same || !may() || (kept != null && !_reservationsHold(kept))) {
+        await _settleRekeys(carried, const {});
         return;
       }
-      if (kept != null && !_reservationsHold(kept)) return;
       final open = _openIn(from);
       final places = _placesIn(from);
-      if (open != null) _disposeCurrent(); // it has no edits; it is opened again below
+      if (open != null) _disposeCurrent(); // it has no edits but kept ones; it is opened again below
       _listAt(section, to, id, chosen: chosen);
       _syncReadOnly();
       _rebuildTree();
       _syncWatchers();
       await icloud?.bookmarkCreated(to);
       await _saveSettings();
+      await _settleRekeys(carried, {for (final k in carried) k.id});
       await _binderBack(to);
       _holdPlaces(places, to);
       _cloudReleased(from);
@@ -976,6 +993,105 @@ extension NotebookFolders on Notebook {
       claim.release();
     }
     if (!_disposed) notifyListeners();
+  }
+
+  // Whether [x] and [y] keep the same edit, whatever folder each is for.
+  static bool _sameEdit(RecoveryEntry x, RecoveryEntry y) =>
+      x.pageId == y.pageId && x.pageText == y.pageText && x.baseText == y.baseText && x.ai == y.ai;
+
+  // Writes what recovery keeps for the folder [from] again for [to], where the binder is
+  // now, as a move does with a page's entries (0277): each new entry is read back, and the old
+  // one goes only once the binder is listed in [to] ([_settleRekeys]). Only when all of it is
+  // for pages whose files are in [to] ([chosen]: the files chosen for some), and nothing is kept
+  // for [to] but the exact copies that a try which was stopped left: those are made again.
+  // Null when it waits; then nothing new stays for [to]. The caller checks the returned
+  // reservations in the step that lists the binder.
+  Future<({List<_Rekey> keys, FolderReservations kept})?> _carryKept(
+    FolderReservations kept,
+    String from,
+    String to,
+    Map<String, String> chosen,
+  ) async {
+    final rec = _recovery;
+    if (rec == null || _namers > 0 || reservationKey(from) == reservationKey(to)) return null;
+    List<RecoveryEntry> of(String folder) => [
+      for (final e in rec.indexEntries)
+        if (FolderReservations.within(e.folder, folder)) e,
+    ];
+    // Exactly the files of [entries] are kept for [folder]: none that couldn't be read as an entry.
+    bool only(FolderReservations r, String folder, List<RecoveryEntry> entries) =>
+        setEquals(r.filesFor(folder), {for (final e in entries) e.file.path});
+
+    return inNamingTurn(() async {
+      final entries = of(from), copies = of(to);
+      if (entries.isEmpty || !_reservationsHold(kept) || !only(kept, from, entries) || !only(kept, to, copies)) return null;
+      if (entries.any((e) => Notebook._key(e.folder) != Notebook._key(from) || _superseded.containsKey(e.gen) || _unadoptable.contains(e.gen))) {
+        return null;
+      }
+      if (rec.damagedAiWrites.any((d) => FolderReservations.within(d.folder, from) || FolderReservations.within(d.folder, to))) return null;
+      if (copies.any((c) => Notebook._key(c.folder) != Notebook._key(to) || !entries.any((e) => _sameEdit(c, e)))) return null;
+      final pages = {for (final e in entries) e.pageId};
+      final there = PageStore(Directory(to));
+      for (final page in pages) {
+        final read = await _read(chosen[page] ?? there.pathFor(page));
+        try {
+          if (read is! StoredBytes || readPage(read.pageText).id != page) return null;
+        } on Object {
+          return null;
+        }
+      }
+      for (final c in copies) {
+        final e = entries.firstWhere((e) => _sameEdit(c, e));
+        if (!await rec.transaction((tx) => tx.verify(e))) return null;
+        await _deleteEntry(rec, c);
+      }
+      if (of(to).isNotEmpty || _disposed) return null;
+      final List<_Rekey> keys;
+      try {
+        keys = await _rekeyBegin([...pages], PageStore(Directory(from)), there, from, to);
+      } on NotebookException catch (e) {
+        debugPrint('Carrying the edits kept for a renamed binder folder failed: ${e.message}');
+        return null;
+      }
+      await _binderSeam('find-kept-carried', to);
+      try {
+        final now = await _reservationsForNames();
+        final old = of(from);
+        if (now != null &&
+            _reservationsHold(now) &&
+            only(now, from, old) &&
+            only(now, to, of(to)) &&
+            setEquals({for (final e in old) e.gen}, {for (final k in keys) k.old.gen}) &&
+            setEquals({for (final e in of(to)) e.gen}, {for (final k in keys) k.freshGen})) {
+          return (keys: keys, kept: now);
+        }
+      } on NotebookException catch (e) {
+        debugPrint('Reading what recovery keeps failed: ${e.message}');
+      }
+      await _settleRekeys(keys, const {});
+      return null;
+    });
+  }
+
+  // Deletes [e], kept for a folder that is neither listed nor there, when the folder its page is
+  // listed in keeps an exact copy: a stop between the two halves of [_carryKept] left both, and the
+  // edit would hold the old folder's name for ever. True when it is gone. The caller holds the page.
+  Future<bool> _dropCarried(RecoveryStore rec, RecoveryEntry e) async {
+    try {
+      final listed = _loc[e.pageId];
+      if (listed == null || _isLocked(listed) || _locOfFolder(e.folder) != null || Directory(e.folder).existsSync()) return false;
+      final copies = [
+        for (final o in rec.entriesFor(_normalizePath(_storeOf(listed).directory.path), e.pageId))
+          if (_sameEdit(o, e)) o,
+      ];
+      // A copy marked as landed is only waiting to be deleted: it may be one that was taken back.
+      if (copies.isEmpty || copies.any((o) => rec.isLanded(o.gen) || o.isDone)) return false;
+      if (!await rec.transaction((tx) => tx.verify(copies.first)) || _loc[e.pageId] != listed || _locOfFolder(e.folder) != null) return false;
+      return await _twoKeys(rec, e, e.folder) ?? false;
+    } on Object catch (ex) {
+      debugPrint('Deleting a carried recovery entry failed: $ex');
+      return false;
+    }
   }
 
   // Opens [page] in the folder [path], where it is now, or another page when that

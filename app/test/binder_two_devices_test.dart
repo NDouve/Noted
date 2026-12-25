@@ -9,6 +9,7 @@ library;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/notebook.dart' show BinderHold;
 
 import 'support/two_devices.dart';
 
@@ -34,8 +35,6 @@ import 'support/two_devices.dart';
 //  - with a client that knows files by path only, a rename while the other device
 //    changed the binder or renamed it to something else: files stay at the old
 //    name, or there are two folders;
-//  - typing in an open page after its folder got another name and before the next
-//    look: the text is kept in recovery and holds the binder at "not found";
 //  - an open page that another device deleted keeps its row until the next start.
 void main() {
   late Directory root;
@@ -94,6 +93,33 @@ void main() {
           if (join != Join.paths && x == 'title' && (join == Join.share || y != 'newBinder')) pair(join, y, x, seed: ++seed);
         }
       }
+    });
+  }
+
+  test('the binder file is deleted first, and the folder is looked at while the rest is still there', () async {
+    final w = TwoDevices(root, Join.paths, order: Order.deletesFirst);
+    await holds('deleted first', w, () async {
+      await w.act(w.a, 'title', same: true);
+      for (var i = 0; i < 3; i++) {
+        w.step(w.a);
+      }
+      w.step(w.b);
+      await w.b.look();
+      expect(w.b.binder(w.binderId)!.hold, BinderHold.missing);
+    });
+  });
+
+  for (final join in [Join.ids, Join.share]) {
+    test('${join.name}: typing in an open page after its folder got another name and before the next look', () async {
+      final w = TwoDevices(root, join);
+      await holds('typing as it is renamed', w, () async {
+        await w.act(w.b, 'editOpen');
+        await w.act(w.a, 'title', same: true);
+        w.step(w.a);
+        while (w.step(w.b)) {}
+        await w.act(w.b, 'editOpen');
+        expect(w.typed, hasLength(4), reason: 'B could type');
+      });
     });
   }
 

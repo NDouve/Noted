@@ -18494,6 +18494,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final id = e.pageId;
         if (_isBusy(id) || _deleteHolds(id) || _isEditableOpen(id)) continue; // a held page replays after the hold (B10)
         final loc = _locOfFolder(e.folder);
+        if (loc == null && _loc.containsKey(id)) {
+          _busy[id] = _busyReplaying;
+          try {
+            await _dropCarried(rec, e);
+          } finally {
+            _free(id, _busyReplaying);
+          }
+        }
         if (loc == null || _isLocked(loc) || (onlyLoc != null && loc != onlyLoc)) continue;
         if (_noteUnadoptable(e)) continue;
         if (_superseded.containsKey(e.gen)) {
@@ -18522,6 +18530,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (rec == null) return true;
     if (_lockProblem() != null) return false;
     var all = true;
+    // First what a stop left of carrying an entry: it goes while its copy is still there.
+    for (final e in [...rec.entriesOfPage(id)]) {
+      if (_locOfFolder(e.folder) == null) await _dropCarried(rec, e);
+    }
     for (final e in [...rec.entriesOfPage(id)]) {
       if (rec.isLanded(e.gen)) continue;
       final loc = _locOfFolder(e.folder);
