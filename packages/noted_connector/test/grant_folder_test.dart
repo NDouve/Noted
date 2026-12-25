@@ -107,7 +107,14 @@ void main() {
     test('with a copy in the first folder each connection is served from its own, and a page in both from neither', () async {
       final second = await connected();
       await done('grant', {'connection': second.connectionId, 'binder': 'b1', 'permission': 'readAndFile'});
-      bench.putBinder('b1', 'Trips');
+      const inTrips = 'a000000000000003', inMoved = 'a000000000000004';
+      final both = note(lisbon, 'Lisbon', 'The tram is yellow.');
+      bench
+        ..putBinder('b1', 'Trips', folder: 'Moved', pages: [both, note(inMoved, 'Porto', 'x')])
+        ..putBinder('b1', 'Trips', pages: [both, note(inTrips, 'Faro', 'x')]);
+      Future<List<String>> reads(Client c) async => [for (final p in [lisbon, inTrips, inMoved]) await read(c, p)];
+      expect(await reads(first), ['no_such_page', 'ok', 'no_such_page']);
+      expect(await reads(second), ['no_such_page', 'no_such_page', 'ok']);
       expect(await file(first, 'Trips'), ['filed', ['b1/Trips']]);
       expect(await file(second, 'Trips'), ['filed', ['b1/Moved']]);
     });
