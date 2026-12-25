@@ -10,7 +10,7 @@ part of 'notebook.dart';
 //
 // `Inbox.md` is made once, by the user's Create, and changed only by [_inboxTidy]
 // (design lane-binder-files-inbox): it merges the file's conflict copies at a
-// quiet moment. The binder file's `inboxState` is written only on the user's
+// quiet moment, and later removes a copy it has merged. The binder file's `inboxState` is written only on the user's
 // click, through [_binderMemberUpdate] (0165); a filed entry's box goes through
 // the page's normal publish, never an undo step. No `inboxState` record is the
 // only copy of anything: losing one can only reopen an entry.
@@ -32,6 +32,11 @@ const Duration inboxTidyQuiet = Duration(minutes: 2);
 /// How long after merging a copy's bytes they may be merged again, so that two
 /// devices whose records differ don't rewrite the file in turns.
 const Duration inboxTidyRemerge = Duration(hours: 1);
+
+/// How old `Inbox.md` must be, by its modified time, and how long this session
+/// must have seen the same bytes in it, before a merged copy is removed.
+const Duration inboxTidyCopyAge = Duration(hours: 24);
+const Duration inboxTidyReread = Duration(minutes: 10);
 
 /// When tidy looks again with nothing to wait for.
 const Duration inboxTidyIdle = Duration(hours: 1);
@@ -239,6 +244,9 @@ final class _InboxTidy {
 
   // Since when each file has had its stamp.
   final Map<String, ({String stamp, DateTime at})> since = {};
+
+  // Since when `Inbox.md` has held the same bytes, by their hash.
+  ({String hash, DateTime at})? main;
 
   // When a copy's bytes were last merged, by their hash.
   final Map<String, DateTime> merged = {};
@@ -2121,7 +2129,62 @@ extension NotebookInbox on Notebook {
       }
       return inboxTidyQuiet;
     }
+
+    // 4. The copies nothing is needed of any more, only of names no user gives a
+    // file. A later look than the one that merged them: `Inbox.md` has held their
+    // entries for a day (0183).
+    final hash = contentHash(main.bytes);
+    final sinceMain = mem.main;
+    if (sinceMain == null || sinceMain.hash != hash || now().isBefore(sinceMain.at)) {
+      mem.main = (hash: hash, at: now());
+    }
+    final reread = inboxTidyReread - now().difference(mem.main!.at);
+    for (final c in copies) {
+      if (inboxCopyKindOf(c.name) != InboxCopyKind.explicit) continue;
+      if (!_inboxAccounted(binderPath, id, c.file)) continue;
+      final age = _inboxAge(path);
+      if (age == null) continue;
+      if (reread > Duration.zero || age < inboxTidyCopyAge) {
+        if (reread > Duration.zero) waitFor(reread);
+        if (age < inboxTidyCopyAge) waitFor(inboxTidyCopyAge - age);
+        continue;
+      }
+      requireAllowed();
+      await deleteFileIfMatches(
+        _inboxPath(binderPath, c.name),
+        bytes: c.bytes,
+        expect: check,
+        beforeMoveAside: () => inboxSeamForTest?.call('tidy-copy-before-aside'),
+        afterRead: () => inboxSeamForTest?.call('tidy-copy-read'),
+        beforeDelete: () => _inboxSeam('tidy-copy-before-delete'),
+        beforeFinalCheck: (_) => _inboxSeam('tidy-copy-before-drop'),
+        afterFinalRead: (_) => _inboxSeam('tidy-copy-drop-read'),
+        // Asked again right before the unlink: everything in the copy is in the
+        // file as it is now.
+        stillRedundant: () {
+          final old = _inboxAge(path);
+          return allowed() &&
+              old != null &&
+              old >= inboxTidyCopyAge &&
+              _inboxAccounted(binderPath, id, c.file);
+        },
+      );
+      waitFor(inboxTidyQuiet);
+    }
     return wait;
+  }
+
+  // How long ago the file at [path] was modified, or null when that can't be said
+  // or is in the future.
+  Duration? _inboxAge(String path) {
+    try {
+      final st = File(path).statSync();
+      if (st.type != FileSystemEntityType.file) return null;
+      final age = now().difference(st.modified);
+      return age.isNegative ? null : age;
+    } on FileSystemException {
+      return null;
+    }
   }
 
   // The only write of `Inbox.md` after Create: [plan] over the bytes [main] was

@@ -451,6 +451,106 @@ void main() {
       expect(Binder.parse(at(binderFileName).readAsStringSync()).inboxState.entries[hashOf(a)]!.dismissedN, 2);
     });
   });
+  group('the removal of a merged copy', () {
+    const explicit = 'Inbox-conflict-00000001.md';
+    const steps = ['tidy-copy-before-aside', 'tidy-copy-read', 'tidy-copy-before-delete', 'tidy-copy-before-drop', 'tidy-copy-drop-read'];
+
+    // Inbox.md holds what the copy has, as of a day ago.
+    void merged() {
+      main().writeAsStringSync(inboxText([a, c]));
+      main().setLastModifiedSync(clock.subtract(const Duration(hours: 24)));
+      at(explicit).writeAsStringSync(inboxText([a, c]));
+    }
+
+    test('T12 an untouched folder: merged, and gone a day later; a likely one stays', () async {
+      main().writeAsStringSync(inboxText([a]));
+      at(explicit).writeAsStringSync(inboxText([c]));
+      at('Inbox-PC.md').writeAsStringSync(inboxText([a, b]));
+      await settle();
+      expect(counts(main()), {hashOf(a): 1, hashOf(b): 1, hashOf(c): 1});
+      final modified = main().lastModifiedSync();
+      clock = modified.add(inboxTidyCopyAge - const Duration(seconds: 1));
+      await nb.inboxTickForTest();
+      expect(names(), {inboxFileName, explicit, 'Inbox-PC.md'}, reason: 'a second short of a day');
+      clock = clock.add(const Duration(seconds: 1));
+      await nb.inboxTickForTest();
+      expect(names(), {inboxFileName, 'Inbox-PC.md'});
+      expect(asides(), isEmpty);
+      await settle(step: const Duration(days: 1));
+      expect(names(), {inboxFileName, 'Inbox-PC.md'});
+      expect(counts(main()), {hashOf(a): 1, hashOf(b): 1, hashOf(c): 1});
+    });
+
+    test('a file that kept an old modified time: the same bytes are seen for ten minutes first', () async {
+      merged();
+      await nb.inboxTickForTest();
+      clock = clock.add(inboxTidyQuiet);
+      await nb.inboxTickForTest();
+      clock = clock.add(inboxTidyReread - const Duration(seconds: 1));
+      await nb.inboxTickForTest();
+      expect(names(), {inboxFileName, explicit});
+      clock = clock.add(const Duration(seconds: 1));
+      await nb.inboxTickForTest();
+      expect(names(), {inboxFileName});
+    });
+
+    test('a modified time in the future removes nothing', () async {
+      merged();
+      main().setLastModifiedSync(clock.add(const Duration(days: 9)));
+      await settle(step: const Duration(hours: 5), rounds: 12);
+      expect(names(), {inboxFileName, explicit});
+    });
+
+    test('T5 a copy Noted would not merge is never removed', () async {
+      merged();
+      at('Inbox-conflict-00000002.md').writeAsStringSync(a);
+      at('Inbox-conflict-00000003.md').writeAsStringSync('$inboxHeaderLine\n\nloose\n\n$a');
+      at('Inbox-conflict-00000004.md').writeAsStringSync('<!-- noted-inbox 2: x -->\n\n$a');
+      at('Inbox-conflict-00000005.md').writeAsBytesSync([...utf8.encode(inboxText([a])), 0xFF]);
+      final held = names()..remove(explicit);
+      await settle(rounds: 12);
+      expect(names(), held);
+    });
+
+    for (final step in steps) {
+      test('T5 $step: Inbox.md loses the entry: the copy is put back', () async {
+        merged();
+        var ran = false;
+        atStep(step, () {
+          ran = true;
+          main().writeAsStringSync(inboxText([a]));
+        });
+        await settle(rounds: 45);
+        expect(ran, isTrue);
+        expect(counts(main()), {hashOf(a): 1, hashOf(c): 1});
+      });
+
+      test('T5 $step: another binder in the folder: the copy is put back', () async {
+        merged();
+        final other = Directory('${root.path}/Other')..createSync();
+        final otherPath = (await nb.addBinder(other.path)).path;
+        final foreign = File('$otherPath$sep$binderFileName').readAsBytesSync();
+        var ran = false;
+        atStep(step, () {
+          ran = true;
+          at(binderFileName).writeAsBytesSync(foreign);
+        });
+        await settle(rounds: 12);
+        expect(ran, isTrue);
+        expect(counts(at(explicit)), {hashOf(a): 1, hashOf(c): 1});
+      });
+    }
+
+    test('T12 a crash while the copy was set aside: it goes back, and is removed later', () async {
+      main().writeAsStringSync(inboxText([a, c]));
+      main().setLastModifiedSync(clock.subtract(const Duration(hours: 24)));
+      at('$explicit.1-a-b.cas-old').writeAsStringSync(inboxText([c]));
+      await settle(rounds: 3);
+      expect(names(), {inboxFileName, explicit});
+      await settle(rounds: 12);
+      expect(names(), {inboxFileName});
+    });
+  });
 }
 
 String sha256Of(File f) => ContentIdentity.ofBytes(f.readAsBytesSync()).sha256;
