@@ -392,7 +392,10 @@ class ModelWorld {
   Offset get middle => t.getCenter(surface);
   BoxRecord get record => c.page.node(id)! as BoxRecord;
   ModelData get saved => module.codec.decode(record.data!.decode(), 1);
-  String get status => t.widget<Text>(find.byKey(modelStatusKey)).data!;
+  String get status => [
+    for (final text in t.widgetList<Text>(find.descendant(of: find.byKey(modelStatusKey), matching: find.byType(Text))))
+      text.data!,
+  ].join();
 
   Future<void> tap(Finder finder) async {
     await t.ensureVisible(finder);
@@ -433,3 +436,17 @@ OfferedFile offered(String name, Uint8List bytes, {int? length, List<String>? re
     return bytes;
   },
 );
+
+/// The app's fonts, for what is looked at.
+Future<void> loadFonts() async {
+  final loader = FontLoader('Inter');
+  for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+    final file = File('../../../app/assets/fonts/Inter/Inter-$weight.ttf');
+    loader.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
+  }
+  await loader.load();
+  final icons = File(
+    '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+  );
+  await (FontLoader('MaterialIcons')..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync())))).load();
+}

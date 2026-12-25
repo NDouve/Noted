@@ -439,7 +439,7 @@ const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
     ToolbarTab(id: 'sheet', label: 'Sheet', whileEnabled: true, groups: sheetTools),
     ToolbarTab(id: 'plan', label: 'Plan', whileEnabled: true, groups: planTools),
     ToolbarTab(id: 'map', label: 'Map', whileEnabled: true, groups: mapTools),
-    ToolbarTab(id: 'model', label: 'Model', whileEnabled: true, groups: modelTools),
+    ToolbarTab(id: 'model', label: '3D model', whileEnabled: true, groups: modelTools),
   ],
   trailing: [
     ['app.search'],

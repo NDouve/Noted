@@ -74,7 +74,7 @@ class ModelDrawing extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(child: _area(context)),
-            if (hasStatus) SizedBox(height: line, child: _status(context)),
+            if (hasStatus) SizedBox(height: line, child: _status(context, constraints.maxWidth)),
           ],
         );
       },
@@ -141,7 +141,11 @@ class ModelDrawing extends StatelessWidget {
         Semantics(
           container: true,
           explicitChildNodes: true,
-          label: ['3D model: ${modelName(data)}', ?size, ?state].join(', '),
+          label: [
+            modelName(data) == ModelText.name ? ModelText.name : '${ModelText.name}: ${modelName(data)}',
+            ?size,
+            ?state,
+          ].join(', '),
           child: Focus(
             focusNode: surfaceFocus,
             onKeyEvent: (node, event) => control.isInFocusView
@@ -192,6 +196,9 @@ class ModelDrawing extends StatelessWidget {
     final metrics = NotedMetrics.of(context);
     final busy = control.isAdding || loader.state == ModelLoad.loading;
     final addable = data.file == null && control.canEdit && control.module.pickFile != null;
+    // Without a picture there is nothing to see until the box is selected.
+    final unseen =
+        data.file != null && data.pictureBytes == null && !isLive && control.canvas != null && loader.message == null;
     final empty = data.file != null
         ? null
         : !control.canEdit
@@ -218,7 +225,7 @@ class ModelDrawing extends StatelessWidget {
         top: metrics.space1,
         bottom: 0,
         child: Align(
-          alignment: empty != null ? Alignment.center : Alignment.bottomCenter,
+          alignment: empty != null || unseen ? Alignment.center : Alignment.bottomCenter,
           child: SingleChildScrollView(
             primary: false,
             physics: control.isInFocusView ? null : const NeverScrollableScrollPhysics(),
@@ -231,6 +238,10 @@ class ModelDrawing extends StatelessWidget {
                     action: addable && isLive
                         ? ModelTextButton(label: ModelText.addFile, onPressed: control.addFile)
                         : null,
+                  ),
+                if (unseen)
+                  IgnorePointer(
+                    child: ModelCard(text: [modelName(data), ?modelSizeWords(data), ModelText.selectToShow].join('\n')),
                   ),
                 if (busy)
                   IgnorePointer(child: ModelCard(text: control.isAdding ? ModelText.adding : ModelText.loading)),
@@ -256,10 +267,27 @@ class ModelDrawing extends StatelessWidget {
     ];
   }
 
-  Widget _status(BuildContext context) {
+  /// On the page, once the model is seen another way than the box keeps.
+  Widget _keep(BuildContext context, double width) => ListenableBuilder(
+    listenable: control.viewport,
+    builder: (context, _) {
+      final viewport = control.viewport;
+      if (viewport.place == null || viewport.isKept(control.data.view)) return const SizedBox.shrink();
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: width * 0.4),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: ModelTextButton(label: ModelText.keepView, isOutlined: true, onPressed: control.keepView),
+        ),
+      );
+    },
+  );
+
+  Widget _status(BuildContext context, double boxWidth) {
     final data = control.data, metrics = NotedMetrics.of(context), colors = Theme.of(context).colorScheme;
     final style = NotedTypography.of(context).small.copyWith(color: colors.onSurfaceVariant);
-    final words = [if (data.file != null || data.title.isNotEmpty) modelName(data), ?modelSizeWords(data)].join(' · ');
+    final named = data.file != null || data.title.isNotEmpty ? modelName(data) : null, size = modelSizeWords(data);
+    final words = [?named, ?size].join(' · ');
     return DecoratedBox(
       decoration: BoxDecoration(
         color: colors.surface,
@@ -273,9 +301,29 @@ class ModelDrawing extends StatelessWidget {
               child: Tooltip(
                 message: words,
                 excludeFromSemantics: true,
-                child: Text(words, key: modelStatusKey, style: style, maxLines: 1, overflow: TextOverflow.ellipsis),
+                // The size keeps its room: the name is what is cut.
+                child: LayoutBuilder(
+                  key: modelStatusKey,
+                  builder: (context, constraints) => Row(
+                    children: [
+                      Flexible(child: Text(named ?? '', style: style, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      if (size != null)
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: constraints.maxWidth),
+                          child: Text(
+                            named == null ? size : ' · $size',
+                            style: style,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
+            if (!control.isInFocusView && isLive && control.canEdit && control.hasModel) _keep(context, boxWidth),
             if (onOpen != null)
               ModelIconButton(label: ModelText.openLabel, icon: Icons.open_in_full_rounded, onPressed: onOpen),
             if (control.isInFocusView) ...[

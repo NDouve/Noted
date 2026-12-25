@@ -8,27 +8,12 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'model_ui_support.dart';
 
-/// The app's fonts, for what is looked at.
-Future<void> _loadFonts() async {
-  final loader = FontLoader('Inter');
-  for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
-    final file = File('../../../app/assets/fonts/Inter/Inter-$weight.ttf');
-    loader.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
-  }
-  await loader.load();
-  final icons = File(
-    '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
-  );
-  await (FontLoader('MaterialIcons')..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync())))).load();
-}
-
 void main() {
-  setUpAll(_loadFonts);
+  setUpAll(loadFonts);
   final skip = !Platform.isLinux;
 
   for (final brightness in Brightness.values) {

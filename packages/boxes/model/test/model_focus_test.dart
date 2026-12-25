@@ -219,7 +219,7 @@ void main() {
     for (final line in ['Width 40 mm', 'Depth 30 mm', 'Height 15 mm', '2 parts']) {
       expect(find.text(line), findsOneWidget, reason: line);
     }
-    expect(find.textContaining('Shown:'), findsNothing);
+    expect(find.textContaining('Shown:').hitTestable(), findsNothing);
     await _scroll(t, w, find.byTooltip('Hide Lid'));
     await w.tap(find.byTooltip('Hide Lid'));
     expect(w.saved.hidden, {'1'});
@@ -233,7 +233,7 @@ void main() {
     await _scroll(t, w, find.text('Show all'));
     await w.tap(find.text('Show all'));
     expect(w.saved.hidden, isEmpty);
-    expect(find.textContaining('Shown:'), findsNothing);
+    expect(find.textContaining('Shown:').hitTestable(), findsNothing);
   });
 
   testWidgets('Only this hides the others as one step', (t) async {
@@ -267,6 +267,8 @@ void main() {
     );
     await w.tap(find.widgetWithText(ChoiceChip, 'Theme'));
     expect(w.saved.background, isNull);
+    await t.drag(find.byKey(modelPanelKey), const Offset(0, 2000));
+    await w.settle();
     await t.enterText(find.byType(TextField), 'Bracket');
     await w.settle();
     expect(w.saved.title, isEmpty);

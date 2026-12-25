@@ -12,7 +12,8 @@ import '../../model_model.dart';
 import '../render/model_renderer.dart';
 
 /// Where the user looks from.
-typedef ModelPlace = ({ModelTurn turn, ModelPoint center, double span});
+/// [fitted] while nothing has zoomed or panned since everything was last fitted.
+typedef ModelPlace = ({ModelTurn turn, ModelPoint center, double span, bool fitted});
 
 /// How far the pointer travels for half a turn, in logical pixels.
 const double _halfTurnDrag = 360;
@@ -49,6 +50,7 @@ final class ModelViewport extends ChangeNotifier {
   ModelRenderer? _renderer;
   ModelDescription? _description;
   Set<String> _hidden = const {};
+  bool _hasView = false;
   (ModelRenderer, ModelCamera, double, bool, String)? _asked;
   Timer? _rest;
   (Size, double)? _sized;
@@ -75,6 +77,7 @@ final class ModelViewport extends ChangeNotifier {
     }
     _description = description;
     _hidden = data.hidden;
+    _hasView = data.view != null;
     if (renderer == null || description == null || size.isEmpty) {
       camera = null;
       return;
@@ -161,8 +164,24 @@ final class ModelViewport extends ChangeNotifier {
 
   // Moves --------------------------------------------------------------------
 
-  void _move(ModelTurn turn, ModelPoint center, double span, {required bool resting}) {
-    place = (turn: turn, center: center, span: span);
+  /// Whether a turn may widen the view to keep everything in it.
+  bool get _isFitted => place?.fitted ?? !_hasView;
+
+  /// Whether what the box keeps as its view is what is seen.
+  bool isKept(ModelView? view) {
+    if (view == null) return false;
+    final at = place;
+    if (at == null) return true;
+    final a = at.turn, b = view.turn, near = view.span * 1e-6;
+    return (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w).abs() > 1 - 1e-9 &&
+        (at.center.x - view.center.x).abs() <= near &&
+        (at.center.y - view.center.y).abs() <= near &&
+        (at.center.z - view.center.z).abs() <= near &&
+        (at.span - view.span).abs() <= near;
+  }
+
+  void _move(ModelTurn turn, ModelPoint center, double span, {required bool resting, required bool fitted}) {
+    place = (turn: turn, center: center, span: span, fitted: fitted);
     onMoved?.call(place);
     final now = camera!;
     camera = ModelCamera(turn: turn, center: center, span: span, width: now.width, height: now.height);
@@ -186,7 +205,20 @@ final class ModelViewport extends ChangeNotifier {
     final now = camera;
     if (now == null) return;
     final turn = turnedBy(now.turn, right, down);
-    _move(turn, now.center, now.span, resting: resting);
+    final fitted = _isFitted, description = _description;
+    var center = now.center, span = now.span;
+    if (fitted && description != null) {
+      final all = ModelCamera.fit(
+        description.boundsWithout(_hidden) ?? description.bounds,
+        turn: turn,
+        width: now.width,
+        height: now.height,
+      );
+      // Wider when something would leave the view, never narrower.
+      center = all.center;
+      span = math.max(span, all.span);
+    }
+    _move(turn, center, span, resting: resting, fitted: fitted);
   }
 
   /// A drag of [by] logical pixels that turns.
@@ -206,6 +238,7 @@ final class ModelViewport extends ChangeNotifier {
       ),
       now.span,
       resting: resting,
+      fitted: false,
     );
   }
 
@@ -227,6 +260,7 @@ final class ModelViewport extends ChangeNotifier {
       ),
       span,
       resting: resting,
+      fitted: false,
     );
   }
 
@@ -240,7 +274,7 @@ final class ModelViewport extends ChangeNotifier {
       width: now.width,
       height: now.height,
     );
-    _move(all.turn, all.center, all.span, resting: false);
+    _move(all.turn, all.center, all.span, resting: false, fitted: true);
     settle();
   }
 
@@ -251,7 +285,7 @@ final class ModelViewport extends ChangeNotifier {
     try {
       final hit = await renderer.pick(ModelPickRequest(camera: now, x: at.dx, y: at.dy, hidden: _hidden));
       if (hit == null || _isDisposed || !identical(renderer, _renderer) || camera == null) return;
-      _move(camera!.turn, hit.point, camera!.span, resting: false);
+      _move(camera!.turn, hit.point, camera!.span, resting: false, fitted: false);
       settle();
     } on ModelStopped catch (e) {
       if (e.hasFailed) onFailed?.call(renderer);

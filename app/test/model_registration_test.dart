@@ -158,9 +158,9 @@ void main() {
       );
       await t.pump();
       final row = find.byKey(const ValueKey('settings-type-noted.model'));
-      expect(find.descendant(of: row, matching: find.text('Models')), findsOneWidget);
+      expect(find.descendant(of: row, matching: find.text('3D models')), findsOneWidget);
       expect(find.text('Search finds only the first 50 part names of a model.'), findsOneWidget);
-      expect((boxTypeName(ModelCodec.id), boxTypeSingularName(ModelCodec.id)), ('Models', '3D model'));
+      expect((boxTypeName(ModelCodec.id), boxTypeSingularName(ModelCodec.id)), ('3D models', '3D model'));
     });
   });
 
