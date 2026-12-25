@@ -2350,6 +2350,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return !(e.ai != null && there.isNotEmpty && there.every(_isHeldAi));
   }
 
+  // Schedules another try if one of the entries [which] picks was kept though it
+  // could have gone: the look that would have told may have had no answer.
+  void _tryKeptAgain(RecoveryStore rec, bool Function(RecoveryEntry e) which) {
+    if (!_disposed && rec.indexEntries.any((e) => which(e) && _keepsBackoff(rec, e))) _backoff.schedule();
+  }
+
   // A re-keyed entry keeps what is known of it: the refusal replay recorded and
   // the user's approval.
   void _carryAi(String from, String to) {
@@ -18687,6 +18693,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await rec.delete(e);
     } on Object catch (ex) {
       debugPrint('A kept copy stays: $ex');
+      _tryKeptAgain(rec, (x) => x.gen == e.gen);
     }
   }
 
@@ -19173,6 +19180,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         session?.own.remove(g);
       }
     }
+    if (entries.isEmpty) return;
+    final tried = {for (final e in entries) e.gen};
+    final pages = {for (final e in entries) e.pageId};
+    _tryKeptAgain(rec, (x) => tried.contains(x.gen) || pages.contains(x.pageId) && _isKeptCopy(x));
   }
 
   String? _locOfFolder(String folder) {
@@ -19220,6 +19231,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object catch (e) {
       // The index keeps what it knew; the next tick lists again.
       debugPrint('Listing recovery failed: $e');
+      if (!_disposed) _backoff.schedule();
       return;
     }
     _recoveryProblems = listing.problems;
@@ -19401,6 +19413,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object catch (ex) {
       debugPrint('Retiring a superseded kept generation failed: $ex');
     }
+    _tryKeptAgain(rec, (x) => x.gen == e.gen);
   }
 
   // Deletes the entry of a replay that landed, by its exact generation; one
@@ -19441,6 +19454,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!guarded) {
       _superseded.remove(e.gen);
       _forgetAi(e.gen);
+      _tryKeptAgain(rec, (x) => x.gen == e.gen || x.pageId == e.pageId && _isKeptCopy(x));
       return true;
     }
     if (outcome != RetireOutcome.deleted &&
@@ -20254,7 +20268,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The two-key rule (3.7): a page that is listed in a place other than its
   // entry's is not recreated; the entry is re-keyed to where the page is
   // listed, or dropped when an identical entry is already there. A page
-  // listed nowhere waits while another key for it exists. Returns whether the
+  // listed nowhere waits while another key for it exists (tried again by the
+  // backoff). Returns whether the
   // entry is dealt with (true); false: wait; null: the page is where the entry
   // is, so replay goes on.
   Future<bool?> _twoKeys(RecoveryStore rec, RecoveryEntry e, String loc) async {
@@ -20265,8 +20280,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final listed = _loc[id];
     if (listed == loc) return null;
     if (listed == null) {
-      final other = rec.entriesOfPage(id).any((o) => o.gen != e.gen && _key(o.folder) != _key(e.folder));
-      return other ? false : null;
+      // A kept copy is no other key: it holds no edit and never makes a page.
+      final other = rec.entriesOfPage(id).any((o) => o.gen != e.gen && _key(o.folder) != _key(e.folder) && !_isKeptCopy(o));
+      if (!other) return null;
+      // Nothing tells when the page is listed again or the other entry goes.
+      if (!_disposed) _backoff.schedule();
+      return false;
     }
     final PageStore toSt;
     try {
