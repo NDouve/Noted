@@ -86,6 +86,7 @@ final class ClientMetadata {
   Future<ClientInfo?> read(String clientId) async {
     final uri = addressOf(clientId);
     if (uri == null) return null;
+    final since = Stopwatch()..start();
     final client = HttpClient()
       ..findProxy = ((_) => 'DIRECT')
       ..userAgent = null
@@ -95,7 +96,7 @@ final class ClientMetadata {
         if (target.host != uri.host || proxyHost != null || addresses.isEmpty || !addresses.every(isPublicAddress)) {
           throw const SocketException('Not a public address.');
         }
-        final socket = _dial(addresses.first, 443, uri.host);
+        final socket = _dialInTurn(addresses, uri.host, since);
         return ConnectionTask.fromSocket(socket, () => unawaited(socket.then((s) => s.destroy(), onError: (_) {})));
       };
     try {
@@ -105,6 +106,22 @@ final class ClientMetadata {
     } finally {
       client.close(force: true);
     }
+  }
+
+  // The first of [addresses], all checked, that answers. Each gets its share of
+  // the time left, so one that never answers doesn't use up the others'.
+  Future<Socket> _dialInTurn(List<InternetAddress> addresses, String host, Stopwatch since) async {
+    for (final (i, address) in addresses.indexed) {
+      final left = timeLimit - since.elapsed;
+      if (left <= Duration.zero) break;
+      final dialled = _dial(address, 443, host);
+      try {
+        return await dialled.timeout(left ~/ (addresses.length - i));
+      } on Object {
+        unawaited(dialled.then((s) => s.destroy(), onError: (_) {}));
+      }
+    }
+    throw const SocketException('No address answered.');
   }
 
   Future<ClientInfo?> _read(HttpClient client, Uri uri, String clientId) async {

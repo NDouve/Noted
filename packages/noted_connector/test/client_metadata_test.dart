@@ -106,6 +106,51 @@ void main() {
     expect((asked, dialled.single.address), (1, '93.184.216.34'));
   });
 
+  test('an address that refuses, fails its certificate or never answers gives way to the next, within the time for all', () async {
+    const hosts = ['2606:4700::1', '2606:4700::2', '2606:4700::3', '93.184.216.34'];
+    final late = Completer<Socket>();
+    Future<Socket> dial(InternetAddress address, int port, String host) {
+      dialled.add(address);
+      return switch (dialled.length) {
+        1 => Future.error(const SocketException('refused')),
+        2 => Future.error(const HandshakeException('not its certificate')),
+        3 => late.future,
+        _ => Socket.connect('127.0.0.1', documents.port),
+      };
+    }
+
+    ClientMetadata reader(List<String> addresses) => ClientMetadata(
+      lookUp: (_) async => [for (final a in addresses) InternetAddress(a)],
+      dial: dial,
+      timeLimit: const Duration(seconds: 2),
+    );
+    expect((await reader(hosts).read(_id))?.name, 'Claude');
+    expect([for (final a in dialled) a.address], hosts);
+
+    // One that connects after its turn is let go.
+    final server = await ServerSocket.bind('127.0.0.1', 0);
+    addTearDown(server.close);
+    final closed = server.first.then((s) => s.drain<void>().catchError((Object _) {}));
+    late.complete(Socket.connect('127.0.0.1', server.port));
+    await closed.timeout(const Duration(seconds: 10));
+
+    // None answers: given up at the limit, each asked once.
+    dialled.clear();
+    final since = Stopwatch()..start();
+    final silent = ClientMetadata(
+      lookUp: (_) async => [for (final a in hosts) InternetAddress(a)],
+      dial: (address, _, _) {
+        dialled.add(address);
+        return Completer<Socket>().future;
+      },
+      timeLimit: const Duration(milliseconds: 400),
+    );
+    expect(await silent.read(_id), isNull);
+    expect(since.elapsed, lessThan(const Duration(seconds: 5)));
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect([for (final a in dialled) a.address], hosts);
+  });
+
   test('a redirect is not followed, wherever it leads', () async {
     final whole = serve;
     for (final to in ['http://127.0.0.1/x', 'https://client.example.com/other', 'https://10.0.0.1/']) {
