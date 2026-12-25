@@ -9,6 +9,7 @@ import 'dart:async';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_note/src/math_blocks.dart';
@@ -317,6 +318,60 @@ void main() {
       expect(_lines(live()), ['theirs']);
     });
 
+    for (final how in ['minimised', 'locked and unlocked']) {
+      testWidgets('Cancel after the page was $how puts the equation back as it was', (t) async {
+        await block(t, 'x^2');
+        if (how == 'minimised') {
+          c.commitOpenEditors();
+        } else {
+          c.readOnly = true;
+          await t.pumpAndSettle();
+          c.readOnly = false;
+        }
+        await t.pumpAndSettle();
+        expect(formula(), 'x^2');
+        await t.enterText(source, 'x^3');
+        await press(t, 'Cancel');
+        expect(formula(), 'a');
+        expect((saved.last.node('n')! as BoxRecord).toRaw(), live().toRaw());
+        expect(find.byType(SnackBar), findsNothing);
+        expect(t.takeException(), isNull);
+      });
+    }
+
+    testWidgets('Escape after a draft was stored puts the equation back too', (t) async {
+      await block(t, 'x^2');
+      c.commitOpenEditors();
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect((source.evaluate().isEmpty, formula()), (true, 'a'));
+    });
+
+    testWidgets('Cancel after another device changed the note leaves it, and says so', (t) async {
+      await block(t, 'x^2');
+      c.commitOpenEditors();
+      final json = live().data!.text.replaceFirst('one', 'theirs');
+      final theirs = commitBox(live(), const NoteCodec(), const NoteCodec().decode(RawJson.parse(json).decode(), 1));
+      c.applyExternal(c.page.replaceNode(theirs), save: false);
+      await t.pumpAndSettle();
+      await press(t, 'Cancel');
+      expect((live().rev, live().data), (theirs.rev, theirs.data));
+      expect(find.text('This note was changed elsewhere, so the equation you cancelled is still in the note: x^2'), findsOneWidget);
+    });
+
+    testWidgets('while the page is locked, Done and Cancel say it is locked', (t) async {
+      await block(t, 'x^2');
+      c.readOnly = true;
+      await t.pumpAndSettle();
+      await t.enterText(source, 'x^3');
+      await press(t, 'Done');
+      expect(t.widget<Text>(find.byKey(const ValueKey('math-refused'))).data, contains('This page was locked'));
+      expect(t.widget<TextField>(source).controller!.text, 'x^3');
+      await press(t, 'Cancel');
+      expect(formula(), 'x^2');
+      expect(find.text('This page is locked, so the equation you cancelled is still in the note: x^2'), findsOneWidget);
+    });
+
     String? inline() {
       final delta = ((live().data!.decode()! as Map)['document'] as Map)['children'][0]['data']['delta'] as List;
       // Two of one formula side by side are one run of two characters.
@@ -350,6 +405,38 @@ void main() {
       expect(inline(), 'y^2');
       await press(t, 'Done');
       expect(inline(), 'y^2');
+      expect(editor.selection, Selection.collapsed(Position(path: [0], offset: 4)));
+    });
+
+    testWidgets('inline: Cancel puts back the equation, or takes a new one out', (t) async {
+      final editor = await open(t, ['one']);
+      final node = editor.getNodeAtPath([0])!;
+      final context = t.element(find.byType(AppFlowyEditor));
+      await editor.apply(editor.transaction..insertText(node, 3, NoteFormat.inlineMathChar, attributes: {'formula': 'a'}));
+      unawaited(editMathInline(context, editor, node, 3));
+      await t.pumpAndSettle();
+      await t.enterText(source, 'y^2');
+      c.commitOpenEditors();
+      expect(inline(), 'y^2');
+      await press(t, 'Cancel');
+      expect(inline(), 'a');
+      unawaited(insertMathInline(editor, node, 0, context));
+      await t.pumpAndSettle();
+      await t.enterText(source, 'z');
+      c.commitOpenEditors();
+      expect(inline(), 'z,a');
+      await press(t, 'Cancel');
+      expect(inline(), 'a');
+      // Emptied and Done: nothing is inserted either.
+      unawaited(insertMathInline(editor, node, 0, context));
+      await t.pumpAndSettle();
+      await t.enterText(source, 'z');
+      c.commitOpenEditors();
+      await t.enterText(source, '');
+      await press(t, 'Done');
+      expect(inline(), 'a');
+      expect(_lines(live()), ['one${NoteFormat.inlineMathChar}']);
+      expect(t.takeException(), isNull);
     });
   });
 }

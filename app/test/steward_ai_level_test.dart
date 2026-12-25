@@ -26,6 +26,7 @@ import 'support/trouble_world.dart' show until;
 // the one core helper (stewardLevelFor) that caps a level on it.
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late Directory root;
   late Directory data;
   late Notebook nb;
