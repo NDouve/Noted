@@ -17,6 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/binder_zip/binder_zip_flow.dart';
+import 'package:noted/src/export/export_flow.dart';
 import 'package:noted/src/export/export_write.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/settings_panel.dart';
@@ -408,4 +409,51 @@ void main() {
     expect(launched, hasLength(1));
     await w.close(t);
   });
+
+  testWidgets('Export writes the original byte for byte and a picture of the chosen size', (t) async {
+    final out = Directory.systemTemp.createTempSync('noted_model_export');
+    final picker = exportFormatPicker, save = exportSavePicker;
+    var format = ExportFormat.original;
+    final offered = <ExportFormat>[], names = <String>[];
+    exportFormatPicker = (context, label, formats) async {
+      offered
+        ..clear()
+        ..addAll(formats);
+      return format;
+    };
+    exportSavePicker = (name, format) async {
+      names.add(name);
+      return '${out.path}/$name';
+    };
+    addTearDown(() {
+      exportFormatPicker = picker;
+      exportSavePicker = save;
+      out.deleteSync(recursive: true);
+    });
+    final w = await ShellWorld.open(t, size: const Size(1440, 900), picker: ({required imagesOnly}) async => []);
+    await _addWedge(t, w);
+    w.nb.current!.select(_box(w.nb.current!.page).id);
+    await w.settle(t);
+
+    Future<Uint8List> export(ExportFormat as) async {
+      format = as;
+      final before = names.length;
+      w.canvas(t).commands[CanvasCommands.exportBox]!.run();
+      await _until(t, () => names.length > before && File('${out.path}/${names.last}').existsSync(), 'the file');
+      await w.settle(t);
+      return File('${out.path}/${names.last}').readAsBytesSync();
+    }
+
+    expect(await export(ExportFormat.original), _bytes);
+    expect(offered, [ExportFormat.png, ExportFormat.jpeg, ExportFormat.pdf, ExportFormat.original]);
+    expect(names.last, 'wedge.stl');
+
+    final png = await export(ExportFormat.png);
+    expect(names.last, endsWith('.png'));
+    final image = (await t.runAsync(() => decodeToRgba(png, 'x')))!;
+    final view = t.getSize(find.byKey(modelSurfaceKey));
+    expect((image.width, image.height), (2048, (2048 * view.height / view.width).round()), reason: 'as shown');
+    await w.close(t);
+  });
 }
+

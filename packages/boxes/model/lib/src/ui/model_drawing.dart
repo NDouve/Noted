@@ -86,6 +86,7 @@ class ModelDrawing extends StatelessWidget {
     final data = control.data, loader = control.loader, viewport = control.viewport;
     final theme = Theme.of(context).colorScheme, own = _colorsOf(data.background);
     final back = own?.surface ?? theme.surface;
+    control.look = (back: back, ink: _inkOf(context, own));
     final size = modelSizeWords(data);
     final state = loader.state == ModelLoad.loading ? ModelText.loading : loader.message;
     Widget drawing = LayoutBuilder(
@@ -103,7 +104,7 @@ class ModelDrawing extends StatelessWidget {
           navigation
             ..canTurn = isLive && viewport.camera != null
             ..isFocus = control.isInFocusView;
-          return _picture(context, back, _inkOf(context, own));
+          return _picture(context, back, control.look!.ink);
         },
       ),
     );

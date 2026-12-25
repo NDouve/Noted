@@ -9,6 +9,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import '../../model_model.dart';
 import 'model_control.dart';
 import 'model_controls.dart';
+import 'model_export.dart';
 import 'model_link_section.dart';
 import 'model_measure_painter.dart';
 import 'model_title_field.dart';
@@ -183,6 +184,32 @@ class ModelPanel extends StatelessWidget {
       if (data.file != null) ...[
         heading(modelCount(triangles, 'triangle', 'triangles')),
         for (final note in notes) Text(note, style: muted),
+        ListenableBuilder(
+          listenable: control.module.exports,
+          builder: (context, _) {
+            final exports = control.module.exports;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                heading('Image export'),
+                _choice<int>(
+                  context,
+                  values: modelExportSides,
+                  selected: exports.side,
+                  label: (side) => '${grouped(side)} px',
+                  onSelected: exports.setSide,
+                ),
+                _choice<bool>(
+                  context,
+                  values: const [false, true],
+                  selected: exports.isTransparent,
+                  label: (value) => value ? 'Transparent' : 'With background',
+                  onSelected: exports.setTransparent,
+                ),
+              ],
+            );
+          },
+        ),
       ],
     ];
     Widget part(({String key, String name, int triangles}) part, int index) {

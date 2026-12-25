@@ -6,6 +6,8 @@ import 'dart:async';
 import 'dart:io' show FileSystemException;
 import 'dart:ui' show Size;
 
+import 'dart:ui' show Color;
+
 import 'package:flutter/foundation.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -16,6 +18,7 @@ import '../render/model_renderer.dart';
 import 'model_edits.dart';
 import 'model_loader.dart';
 import 'model_measure.dart';
+import 'model_measure_painter.dart';
 import 'model_module.dart';
 import 'model_picture_maker.dart';
 import 'model_viewport.dart';
@@ -35,6 +38,7 @@ final class ModelControl extends ChangeNotifier {
     required this._store,
     required this.askUnit,
   }) {
+    module.addLive(this);
     viewport = ModelViewport(
       onMoved: (place) {
         if (isInFocusView) module.keepPlace(boxId, place);
@@ -91,6 +95,9 @@ final class ModelControl extends ChangeNotifier {
   String? notice;
 
   ModelData get data => _data();
+
+  /// What the drawing was last shown with, for an export of it.
+  ({Color back, ModelInk ink})? look;
 
   bool get canEdit => !isReadOnly && edits != null;
 
@@ -303,6 +310,7 @@ final class ModelControl extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    module.removeLive(this);
     _drafting?.removeEditorCommit(commitLink);
     edits?.dispose();
     loader.dispose();

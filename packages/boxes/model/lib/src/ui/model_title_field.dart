@@ -24,10 +24,18 @@ class ModelTitleField extends StatefulWidget {
 class _ModelTitleFieldState extends State<ModelTitleField> {
   late final TextEditingController _text = TextEditingController(text: widget.control.data.title);
   late final FocusNode _focus = FocusNode(debugLabel: 'Model title')..addListener(_focusChanged);
-  late String _start = _text.text;
+  // Both set when the field is made, not when first read: by then it holds what
+  // was typed.
+  late String _start;
   // The box's title as it was last seen: a title that waits isn't in it yet.
-  late String _seen = _start;
+  late String _seen;
   CanvasController? _registered;
+
+  @override
+  void initState() {
+    super.initState();
+    _start = _seen = _text.text;
+  }
 
   @override
   void didUpdateWidget(ModelTitleField oldWidget) {

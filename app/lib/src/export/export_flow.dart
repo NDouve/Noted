@@ -9,6 +9,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
+import 'package:noted_box_model/model_model.dart' show ModelData;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -138,6 +139,7 @@ Future<String?> _fileProblem(AttachmentRef ref, AttachmentStore? store) async {
 String? _originalName(Object? data) => switch (data) {
   ImageData(:final ref) => ref.name,
   FileData(:final ref) => ref.name,
+  ModelData(:final fileName) => fileName,
   _ => null,
 };
 

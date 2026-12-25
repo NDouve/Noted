@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:convert' show base64Encode;
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -15,6 +16,7 @@ import '../../model_model.dart';
 import '../model/model_budget.dart';
 import '../render/create_model_renderer.dart';
 import 'model_box_view.dart';
+import 'model_export.dart';
 import 'model_control.dart';
 import 'model_tools.dart';
 import 'model_viewport.dart';
@@ -127,6 +129,31 @@ final class ModelModule extends BoxModule<ModelData> {
     }
   }
 
+  /// The boxes on a screen now.
+  final Set<ModelControl> live = Set.identity();
+
+  final _Told _liveChanges = _Told();
+
+  /// Tells when one of [live] goes.
+  Listenable get liveChanges => _liveChanges;
+
+  void addLive(ModelControl control) => live.add(control);
+
+  void removeLive(ModelControl control) {
+    live.remove(control);
+    // Not while the tree is taken down.
+    scheduleMicrotask(_liveChanges.tell);
+  }
+
+  final ModelExportSettings exports = ModelExportSettings();
+
+  @override
+  List<ExportFormat> exportFormats(ModelData data) => modelExportFormats(data);
+
+  @override
+  Future<ExportedFile?> export(ModelData data, ExportFormat format, ExportContext context) =>
+      exportModel(this, data, format, context);
+
   @override
   List<Command> commands(CommandHost host) => modelCommands(this, host);
 
@@ -192,4 +219,8 @@ final class ModelModule extends BoxModule<ModelData> {
     final size = current * share;
     return Size(math.max(size.width, minTemplateSize.width), math.max(size.height, minTemplateSize.height));
   }
+}
+
+final class _Told extends ChangeNotifier {
+  void tell() => notifyListeners();
 }

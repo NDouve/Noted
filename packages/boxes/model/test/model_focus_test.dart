@@ -279,6 +279,18 @@ void main() {
     expect(w.saved.title, 'Bracket');
   });
 
+  testWidgets('a title typed into a field that was never rebuilt is kept', (t) async {
+    final w = await _open(t);
+    w.module.panel.toggle();
+    await w.settle();
+    w.module.panel.toggle();
+    await t.pump();
+    await t.enterText(find.byType(TextField), 'Bracket');
+    w.c.commitOpenEditors();
+    await w.settle();
+    expect(w.saved.title, 'Bracket');
+  });
+
   testWidgets('a 3MF has no file unit to choose', (t) async {
     final folder = ModelFolder();
     final w = ModelWorld(

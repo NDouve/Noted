@@ -1,0 +1,199 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+/// A model's export: its view as a PNG, and the file it was made from.
+library;
+
+import 'dart:async';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:noted_box_attachments/noted_box_attachments.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+
+import '../../model_model.dart';
+import '../render/model_renderer.dart';
+import 'model_loader.dart';
+import 'model_measure_painter.dart';
+import 'model_module.dart';
+import 'model_viewport.dart';
+import 'model_words_ui.dart';
+
+/// The longest sides a picture can be exported with, in pixels.
+const List<int> modelExportSides = [1024, 2048, 4096];
+
+/// What a pixel of an export takes while it is made: its depth and shade, the
+/// frame, its copy and the two images.
+const int _pixelBytes = 20;
+
+/// How the next pictures are exported, chosen in the panel. For this session
+/// only.
+final class ModelExportSettings extends ChangeNotifier {
+  int side = 2048;
+  bool isTransparent = false;
+
+  void setSide(int pixels) {
+    side = pixels;
+    notifyListeners();
+  }
+
+  void setTransparent(bool value) {
+    isTransparent = value;
+    notifyListeners();
+  }
+}
+
+/// The formats of [data]: none without a file.
+List<ExportFormat> modelExportFormats(ModelData data) => [
+  if (data.file != null) ...[ExportFormat.png, ExportFormat.original],
+];
+
+/// The file of [format]; null when nothing can be made, or the box went away
+/// meanwhile. Refuses with the reason.
+Future<ExportedFile?> exportModel(ModelModule module, ModelData data, ExportFormat format, ExportContext context) async {
+  if (!modelExportFormats(data).contains(format)) return null;
+  return format == ExportFormat.original ? _original(data, context.attachments) : _picture(module, data, context);
+}
+
+// The exact bytes, whether or not they can be read as a model.
+Future<ExportedFile> _original(ModelData data, AttachmentStore? store) async {
+  final ref = AttachmentRef.fromJson(data.file);
+  if (ref == null) throw const ExportRefused('${ModelText.unavailable}. Nothing was exported.');
+  final read = await readAttachment(ref, store);
+  final bytes = read.bytes;
+  if (read.state != AttachmentState.ok || bytes == null) {
+    final why = read.state == AttachmentState.damaged ? ModelText.damaged : ModelText.syncing;
+    throw ExportRefused('$why. Nothing was exported.');
+  }
+  return ExportedFile(ref.name, bytes);
+}
+
+Future<ExportedFile?> _picture(ModelModule module, ModelData data, ExportContext context) async {
+  // The views that show this box now, the one in Focus view first. The host
+  // decodes the box anew, so they are known by what it holds. When the last of
+  // them goes, so does what asked for the export: a page was left, or the box
+  // deleted.
+  final views = [
+    for (final control in [?module.active.value, ...module.live])
+      if (_isSame(control.data.json, data.json)) control,
+  ];
+  bool isStopped() => views.isNotEmpty && !views.any(module.live.contains);
+  final live = views.where((control) => control.viewport.camera != null).firstOrNull;
+  final shown = live?.viewport.camera;
+  final look = live?.look;
+  final side = module.exports.side, isTransparent = module.exports.isTransparent;
+
+  // The loader and the budget of a view: the same caps and words.
+  final loader = ModelLoader(
+    budget: module.budget,
+    limits: module.limits,
+    maker: module.renderer,
+    isBrowser: module.isBrowser,
+  );
+  final done = Completer<void>();
+  void check() {
+    if (!done.isCompleted && (isStopped() || loader.state != ModelLoad.loading)) done.complete();
+  }
+
+  // A box that goes is heard of from the module: nothing else may come.
+  module.liveChanges.addListener(check);
+  loader
+    ..addListener(check)
+    ..update(data, context.attachments, wanted: true);
+  check();
+  try {
+    await done.future;
+    if (isStopped()) return null;
+    final renderer = loader.renderer, description = loader.description;
+    if (renderer == null || description == null) {
+      throw ExportRefused(_sentence(loader.message ?? ModelText.unavailable));
+    }
+    final camera = shown ?? modelCamera(description, data, context.size);
+    final ratio = side / (camera.width > camera.height ? camera.width : camera.height);
+    final width = (camera.width * ratio).round().clamp(1, side), height = (camera.height * ratio).round().clamp(1, side);
+    final bytes = description.heldBytes + _pixelBytes * width * height;
+    if (bytes > module.limits.heldBytes) {
+      throw const ExportRefused('${ModelText.tooLarge}. Choose a smaller size.');
+    }
+    if (!loader.share.take(bytes)) throw const ExportRefused(ModelText.noMemoryToExport);
+    final frame = await renderer.draw(
+      ModelDrawRequest(camera: camera, pixelRatio: ratio, hidden: data.hidden, isFullSize: true),
+    );
+    if (frame == null || isStopped()) return null;
+    final png = await _compose(
+      frame,
+      camera,
+      data,
+      back: isTransparent ? null : look?.back ?? _colorsOf(data).surface,
+      ink: look?.ink ?? _inkOf(data),
+    );
+    return isStopped() || png == null ? null : ExportedFile('', png);
+  } on ModelStopped {
+    if (isStopped()) return null;
+    throw const ExportRefused('${ModelText.stopped}. Nothing was exported.');
+  } finally {
+    module.liveChanges.removeListener(check);
+    loader.dispose();
+  }
+}
+
+bool _isSame(Object? a, Object? b) => switch ((a, b)) {
+  (final Map<Object?, Object?> a, final Map<Object?, Object?> b) =>
+    a.length == b.length && a.keys.every((key) => b.containsKey(key) && _isSame(a[key], b[key])),
+  (final List<Object?> a, final List<Object?> b) =>
+    a.length == b.length && Iterable<int>.generate(a.length).every((i) => _isSame(a[i], b[i])),
+  _ => a == b,
+};
+
+String _sentence(String words) => words.endsWith('.') ? '$words Nothing was exported.' : '$words. Nothing was exported.';
+
+// The host draws in the light theme.
+DesignColors _colorsOf(ModelData data) =>
+    data.background == ModelBackground.dark ? DesignColors.dark : DesignColors.light;
+
+ModelInk _inkOf(ModelData data) {
+  final colors = _colorsOf(data);
+  return (
+    line: colors.accent,
+    around: colors.surface,
+    words: colors.text,
+    text: const TextStyle(fontFamily: 'Inter', fontSize: 12),
+  );
+}
+
+// The frame, on its background if it has one, with the measurements over it as
+// large against the model as on the screen. The engine encodes away from the
+// page's thread.
+Future<Uint8List?> _compose(
+  ModelFrame frame,
+  ModelCamera camera,
+  ModelData data, {
+  required Color? back,
+  required ModelInk ink,
+}) async {
+  final pixels = Completer<ui.Image>();
+  ui.decodeImageFromPixels(frame.rgba, frame.width, frame.height, ui.PixelFormat.rgba8888, pixels.complete);
+  final drawn = await pixels.future;
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  if (back != null) canvas.drawColor(back, BlendMode.src);
+  canvas
+    ..drawImage(drawn, Offset.zero, Paint())
+    ..scale(frame.width / camera.width, frame.height / camera.height);
+  paintModelMeasurements(canvas, camera, data, ink);
+  final picture = recorder.endRecording();
+  try {
+    final image = await picture.toImage(frame.width, frame.height);
+    try {
+      final png = await image.toByteData(format: ui.ImageByteFormat.png);
+      return png?.buffer.asUint8List();
+    } finally {
+      image.dispose();
+    }
+  } finally {
+    picture.dispose();
+    drawn.dispose();
+  }
+}
