@@ -9,6 +9,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:noted_core/noted_core.dart' show inboxFileMaxBytes;
 import 'package:noted_sync/noted_sync.dart';
 
@@ -24,13 +25,10 @@ void main() {
   late GraphInbox inbox;
   late String folder;
   var refreshes = 0;
-  setUp(() async {
-    fake = await FakeGraph.start();
-    folder = fake.addFolder('Noted/Trips');
-    refreshes = 0;
-    final client = http.Client();
+
+  GraphInbox over(http.Client client) {
     addTearDown(client.close);
-    inbox = GraphInbox(
+    return GraphInbox(
       GraphClient(
         origin: fake.origin,
         client: client,
@@ -47,6 +45,13 @@ void main() {
       FakeGraph.driveId,
       client: client,
     );
+  }
+
+  setUp(() async {
+    fake = await FakeGraph.start();
+    folder = fake.addFolder('Noted/Trips');
+    refreshes = 0;
+    inbox = over(http.Client());
   });
   tearDown(() => fake.close());
 
@@ -204,6 +209,39 @@ void main() {
         (end: RemoteWriteEnd.stopped, wasSent: false),
       );
       expect(fake.writes(), hasLength(step.index));
+      expect(now(), 'one');
+    });
+  }
+
+  for (final step in WriteStep.values) {
+    test('while the ${step.name} waits for its connection: it doesn\'t go once '
+        'it may not, or once nobody waits', () async {
+      fake.addFile(at, text('one'));
+      final slow = _Slow();
+      final writer = over(slow);
+      final f = await found();
+      var isAllowed = true;
+      slow.beforeConnected = (nth) async {
+        if (nth == step.index) isAllowed = false;
+      };
+      expect(
+        await writer.replace(folder, f, text('two'), () => isAllowed),
+        (end: RemoteWriteEnd.stopped, wasSent: false),
+      );
+      expect(fake.writes(), hasLength(step.index));
+
+      slow.connections = 0;
+      final late = Completer<void>();
+      slow.beforeConnected = (nth) async {
+        if (nth == step.index) await late.future;
+      };
+      await expectLater(
+        writer.replace(folder, f, text('two'), go),
+        throwsA(isA<RemoteTransport>()),
+      );
+      late.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(fake.writes(), hasLength(2 * step.index));
       expect(now(), 'one');
     });
   }
@@ -375,4 +413,31 @@ void main() {
     await (await r.close()).drain<void>();
     await expectLater(other.close(), throwsStateError);
   });
+}
+
+/// A client with a new connection for each request, which waits for
+/// [beforeConnected] before it is there.
+final class _Slow extends http.BaseClient {
+  _Slow() {
+    _io.connectionFactory = (to, _, _) async {
+      final nth = connections++;
+      final socket = await Socket.connect(to.host, to.port);
+      return ConnectionTask.fromSocket(
+        beforeConnected(nth).then((_) => socket),
+        socket.destroy,
+      );
+    };
+  }
+
+  final HttpClient _io = HttpClient();
+  late final http.Client _client = IOClient(_io);
+  int connections = 0;
+  Future<void> Function(int nth) beforeConnected = (_) async {};
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) =>
+      _client.send(request..persistentConnection = false);
+
+  @override
+  void close() => _io.close(force: true);
 }

@@ -17,8 +17,8 @@ abstract interface class RemoteInbox {
 
   /// Makes the inbox with [bytes], if there is still none.
   ///
-  /// [mayGo] is asked before each request, in the same uninterrupted step as it
-  /// is sent; once it says no, nothing more goes out.
+  /// [mayGo] is asked before each request, once its connection is there and in the
+  /// same uninterrupted step as it is sent; once it says no, nothing more goes out.
   Future<RemoteWrite> create(
     String folderId,
     Uint8List bytes,

@@ -22,7 +22,8 @@ import 'remote_item.dart';
 /// gets no token), and a commit under the file's name. The session and the
 /// commit carry the version that was read as `If-Match`, or `fail` for a name
 /// that is taken. No request is repeated, except one for a session that was
-/// refused for an old token.
+/// refused for an old token. Whether one may go is asked when its connection is
+/// there, with nothing between the question and its first byte.
 final class GraphInbox implements RemoteInbox {
   /// [graph] reads, and gives the token; [client] sends the writes and must not
   /// repeat a request by itself.
@@ -133,15 +134,15 @@ final class GraphInbox implements RemoteInbox {
     _Answer? made;
     for (final refresh in [false, true]) {
       final token = await _graph.token(forceRefresh: refresh);
-      if (!mayGo()) return stopped;
       made = await _before(
-        _request('POST', session, token: token, ifMatch: version)
+        _request('POST', session, mayGo, token: token, ifMatch: version)
           ..headers['Content-Type'] = 'application/json'
           ..body = jsonEncode({
             'item': {_behavior: behavior, 'name': inboxFileName},
             'deferCommit': true,
           }),
       );
+      if (made == null) return stopped;
       if (made.status != 401) break;
     }
     if (made!.status != 200 && made.status != 201) {
@@ -150,13 +151,13 @@ final class GraphInbox implements RemoteInbox {
     final upload = _uploadAddress(made.json['uploadUrl']);
 
     // 2. The bytes. They are published by the commit only.
-    if (!mayGo()) return stopped;
     final sent = await _before(
-      _request('PUT', upload)
+      _request('PUT', upload, mayGo)
         ..headers['Content-Range'] =
             'bytes 0-${bytes.length - 1}/${bytes.length}'
         ..bodyBytes = bytes,
     );
+    if (sent == null) return stopped;
     if (sent.status < 200 || sent.status > 299) {
       return (end: _refusal(sent), wasSent: false);
     }
@@ -168,19 +169,20 @@ final class GraphInbox implements RemoteInbox {
 
     // 3. The commit, sent once whatever the answer is.
     final token = await _graph.token();
-    if (!mayGo()) return stopped;
+    final commit = _request('PUT', _named(folderId), mayGo, token: token, ifMatch: version)
+      ..headers['Content-Type'] = 'application/json'
+      ..body = jsonEncode({
+        'name': inboxFileName,
+        _behavior: behavior,
+        '@microsoft.graph.sourceUrl': '$upload',
+      });
     final _Answer done;
     try {
-      done = await _send(
-        _request('PUT', _named(folderId), token: token, ifMatch: version)
-          ..headers['Content-Type'] = 'application/json'
-          ..body = jsonEncode({
-            'name': inboxFileName,
-            _behavior: behavior,
-            '@microsoft.graph.sourceUrl': '$upload',
-          }),
-      );
-    } on Exception {
+      done = await _send(commit);
+    } on _NotSent {
+      return stopped;
+    } on Exception catch (e) {
+      if (!commit.hasGone) throw GraphTransportException(e);
       return (end: RemoteWriteEnd.unanswered, wasSent: true);
     }
     final end = switch (done.status) {
@@ -217,30 +219,40 @@ final class GraphInbox implements RemoteInbox {
     return uri.isScheme('https') ? uri : _graph.checkLink(uri);
   }
 
-  http.Request _request(
+  _Request _request(
     String method,
-    Uri uri, {
+    Uri uri,
+    bool Function() mayGo, {
     String? token,
     String? ifMatch,
   }) {
-    final r = http.Request(method, uri)..followRedirects = false;
+    final r = _Request(method, uri, mayGo)..followRedirects = false;
     if (token != null) r.headers['Authorization'] = 'Bearer $token';
     if (ifMatch != null) r.headers['If-Match'] = ifMatch;
     return r;
   }
 
-  // A request before the commit: without an answer nothing has changed.
-  Future<_Answer> _before(http.Request request) async {
+  // A request before the commit: without an answer nothing has changed. Null when
+  // it might not go.
+  Future<_Answer?> _before(_Request request) async {
     try {
       return await _send(request);
+    } on _NotSent {
+      return null;
     } on Exception catch (e) {
       // It can hold the address.
       throw GraphTransportException(e);
     }
   }
 
-  Future<_Answer> _send(http.Request request) async {
-    final r = await _client.send(request).timeout(_graph.timeout);
+  Future<_Answer> _send(_Request request) async {
+    final http.StreamedResponse r;
+    try {
+      r = await _client.send(request).timeout(_graph.timeout);
+    } on TimeoutException {
+      request.isGivenUp = true;
+      rethrow;
+    }
     final body = <int>[];
     try {
       await for (final part in r.stream.timeout(_graph.timeout)) {
@@ -263,6 +275,55 @@ final class GraphInbox implements RemoteInbox {
   }
 
   static const int _maxAnswer = 1024 * 1024;
+}
+
+/// A write that asks whether it may go when a client starts to take its body,
+/// which it does once it is connected and before it sends the headers.
+final class _Request extends http.Request {
+  _Request(super.method, super.url, this._mayGo);
+
+  final bool Function() _mayGo;
+
+  /// Whether nobody waits for it any more: it doesn't go when a connection comes
+  /// late.
+  bool isGivenUp = false;
+
+  /// Whether any of it may have been sent.
+  bool hasGone = false;
+
+  @override
+  http.ByteStream finalize() => http.ByteStream(_Body(super.finalize(), this));
+
+  void _go() {
+    if (isGivenUp || !_mayGo()) throw const _NotSent();
+    hasGone = true;
+  }
+}
+
+final class _Body extends StreamView<List<int>> {
+  const _Body(super.stream, this._request);
+
+  final _Request _request;
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> value)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    _request._go();
+    return super.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
+}
+
+final class _NotSent implements Exception {
+  const _NotSent();
 }
 
 final class _Answer {
