@@ -219,3 +219,15 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Why: a note the light view can't draw (a nested list, a table that was
   edited) stays an editor while it is idle. Its right-click put a hidden caret
   in the note, and the box menu never opened (decisions 0168, 0173).
+
+## 17. Ctrl+Home and Ctrl+End move the caret
+
+- Files: `home_command.dart`, `end_command.dart`, `arrow_up_command.dart`,
+  `arrow_down_command.dart`, `editor_scroll_controller.dart`.
+- What: outside macOS Ctrl+Home and Ctrl+End do what Ctrl+Up and Ctrl+Down do:
+  the caret goes to the start or end of the document (into the first cell of a
+  table), and with Shift the selection is extended to there. Where the editor
+  does not scroll itself (a note on the canvas) the jump to the top or bottom
+  does nothing, as `jumpTo` already did.
+- Why: they only scrolled, so what was typed next landed at the old place, and
+  Ctrl+Up and Ctrl+Down threw in a note.
