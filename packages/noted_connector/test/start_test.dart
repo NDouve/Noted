@@ -75,10 +75,13 @@ void main() {
   });
 
   test('replace-owner without a store says which command to run and makes nothing', () async {
-    final (code, out, err) = await run(['replace-owner', '--data-dir', data]);
-    expect((code, out), (1, ''));
-    expect(err, contains('noted_connector init'));
-    expect(Directory(data).existsSync(), isFalse);
+    for (final made in [false, true]) {
+      if (made) Directory(data).createSync();
+      final (code, out, err) = await run(['replace-owner', '--data-dir', data]);
+      expect((code, out), (1, ''));
+      expect(err, contains('Run "noted_connector init" first.'));
+      expect(made ? filesOf(data) : Directory(data).existsSync(), made ? isEmpty : isFalse);
+    }
   });
 
   test('both commands are refused while a server holds the folder', () async {
