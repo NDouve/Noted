@@ -272,8 +272,9 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       rows.add(_binderHeader(context, b, headerOf[b.path], look));
       if (b.other != null) rows.add(_otherBinderRow(context, b));
       if (b.available && !b.missing && b.other == null) rows.add(_inboxRow(context, b));
-      // A held folder's unsaved edits are kept in recovery: said under its reason.
-      final kept = b.hold == null ? 0 : _nb.heldPagesFor(b.path);
+      // The unsaved edits of a folder that is held or away are kept in recovery: said
+      // under its reason (after a restart a folder that is away has no hold).
+      final kept = b.hold == null && b.available ? 0 : _nb.heldPagesFor(b.path);
       if (kept > 0) rows.add(_keptRow(context, b, kept));
       copies.addAll([for (final r in _nb.binderCopyRows(b)) (b, r)]);
       // A binder whose folder is away keeps its pages listed, greyed.
