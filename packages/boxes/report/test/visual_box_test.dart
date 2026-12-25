@@ -191,6 +191,13 @@ void main() {
     expect(isOn(keys[2]), isTrue);
     await w.key(LogicalKeyboardKey.tab, isShift: true);
     expect(isOn(keys[1]), isTrue);
+    // Out of the box and in again.
+    await w.key(LogicalKeyboardKey.tab, isShift: true);
+    await w.key(LogicalKeyboardKey.tab, isShift: true);
+    expect(keys.where(isOn), isEmpty);
+    await w.key(LogicalKeyboardKey.tab);
+    await w.key(LogicalKeyboardKey.tab);
+    expect(isOn(keys[1]), isTrue);
     await w.key(LogicalKeyboardKey.enter);
     final data = const VisualCodec().decode(w.record(id)!.data!.decode(), 1);
     expect((data.source! as SheetRef).box, 't');
