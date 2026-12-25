@@ -13,6 +13,9 @@ class SpyAiCodec extends BoxCodec<AiBoxData> {
   static const _real = AiCodec();
   var decodes = 0;
 
+  /// While true, taking a box's settings out fails: a module's own error.
+  var failSettings = false;
+
   @override
   String get typeId => _real.typeId;
   @override
@@ -46,7 +49,8 @@ class SpyAiCodec extends BoxCodec<AiBoxData> {
   @override
   bool get hasBoxSettings => _real.hasBoxSettings;
   @override
-  AiBoxData? withBoxSettings(AiBoxData data, Object? settings) => _real.withBoxSettings(data, settings);
+  AiBoxData? withBoxSettings(AiBoxData data, Object? settings) =>
+      failSettings ? throw StateError('settings') : _real.withBoxSettings(data, settings);
   @override
   MergeResult<AiBoxData> merge(AiBoxData base, AiBoxData mine, AiBoxData theirs) => _real.merge(base, mine, theirs);
   @override

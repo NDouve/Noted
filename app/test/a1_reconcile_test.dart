@@ -673,6 +673,51 @@ void main() {
       }
     });
 
+    // R-5 of the 2026-12-20 data-integrity review.
+    for (final open in [false, true]) {
+      test('${open ? 'open' : 'closed'} page: a merge the page reader could not read back is refused: dropsData, not tried again', () async {
+        final s = await closedWithCopy();
+        final original = writePage(s.base.insertNode(nestedBox('deep', 'r-1', depth: 1)));
+        File(pathOf(s.id)).writeAsStringSync(original);
+        await nb.checkFile(pathOf(s.id));
+        File(s.copy).writeAsStringSync(writePage(s.base.insertNode(nestedBox('deep', 'r-2'))));
+        if (open) await nb.open(s.id);
+        var merges = 0;
+        nb.conflictMergeHook = (p) {
+          merges++;
+          return p;
+        };
+        await nb.checkFile(s.copy);
+        final p = only();
+        expect(p.kind, PendingKind.permanent);
+        expect(p.cause, PendingCause.dropsData);
+        expect(p.reason, contains('could not be read back'));
+        await nb.checkFolders();
+        await nb.flush();
+        expect(merges, 1, reason: 'the same files give the same answer');
+        expect(File(pathOf(s.id)).readAsStringSync(), original);
+        expect(File(s.copy).existsSync(), isTrue);
+      });
+    }
+
+    test('a redo the page reader could not read back is refused: three rounds, then parked, the entry kept', () async {
+      final s = await closedWithCopy();
+      File(s.copy).writeAsStringSync(writePage(s.base.insertNode(nestedBox('deep', 'r-2'))));
+      await nb.checkFile(s.copy);
+      expect(File(s.copy).existsSync(), isFalse);
+      // Another writer's file holds its own version of the box.
+      final theirs = writePage(s.base.insertNode(nestedBox('deep', 'r-1', depth: 1)));
+      File(pathOf(s.id)).writeAsStringSync(theirs);
+      for (var i = 0; i < 3; i++) {
+        await nb.recheckConsumedCopiesForTest();
+      }
+      expect(nb.consumedCopiesForTest.values, [true], reason: 'parked');
+      expect(File(pathOf(s.id)).readAsStringSync(), theirs);
+      final kept = (await nb.recoveryStoreForTest!.list()).entries.single;
+      expect((kept.page.node('deep')! as BoxRecord).rev, 'r-2');
+      expect(nb.recoveryProblems.single, endsWith("can't be combined safely with the page; the page is unchanged, and the copy's changes are kept in recovery"));
+    });
+
     test(
       'open page: a merge that would drop data is refused: dropsData',
       () async {

@@ -4388,6 +4388,67 @@ void main() {
         });
       }
 
+      // 2026-12-23 run-diff R-3: the same text, base and time under another authority is not what was confirmed.
+      void otherAuthority(File f, bool present) {
+        final json = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+        final ai = json.remove('ai') as Map<String, dynamic>;
+        if (present) json['ai'] = {...ai, 'code': 'another'};
+        f.writeAsStringSync(jsonEncode(json));
+      }
+
+      for (final present in [true, false]) {
+        test('Delete on a withdrawn write whose entry ${present ? 'holds another authority' : 'lost its authority'} meanwhile: its content is kept, and the user is told', () async {
+          final t = await kept();
+          await service.revoke(t.codeId);
+          await folderBack(t.nb, t.file, t.bytes);
+          await t.nb.recoverNowForTest();
+          final entry = entryFiles().single;
+          t.nb.questioner = (q, title) async {
+            otherAuthority(entry, present);
+            return true;
+          };
+
+          await expectLater(
+            t.nb.deleteHeldAiWrite(t.nb.heldAiWrites.single.gen),
+            throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('has changed'))),
+          );
+
+          if (present) {
+            expect(jsonDecode(entryFiles().single.readAsStringSync())['ai']['code'], 'another');
+          } else {
+            await replayAll(t.nb); // an ordinary kept edit now: it lands
+            expect(textIn(t.file.readAsBytesSync()), 'new');
+          }
+        });
+      }
+
+      for (final relisted in [false, true]) {
+        test('deleting a page whose withdrawn write holds another authority since it was agreed to${relisted ? ', and was listed again' : ''}: it is kept', () async {
+          final t = await kept();
+          final entry = entryFiles().single;
+          await service.revoke(t.codeId);
+          await folderBack(t.nb, t.file, t.bytes);
+          await t.nb.recoverNowForTest();
+          late List<int> bytes;
+          var asked = 0;
+          t.nb.questioner = (q, title) async {
+            if (++asked > 1) return false;
+            otherAuthority(entry, true);
+            bytes = entry.readAsBytesSync();
+            if (relisted) await t.nb.recoverNowForTest();
+            return true;
+          };
+
+          if (relisted) {
+            await expectLater(t.nb.delete(t.a), throwsA(isA<LeaveCancelled>()));
+            expect(asked, 2, reason: 'asked about what is there now');
+          } else {
+            await t.nb.delete(t.a);
+          }
+
+          expect(entry.readAsBytesSync(), bytes);
+        });
+      }
       for (final marker in [false, true]) {
         test('deleting a page whose ${marker ? 'damaged' : 'withdrawn'} write changed since it was agreed to: it is kept, and the user is told', () async {
           final t = await kept();
@@ -4944,6 +5005,38 @@ void main() {
       expect(json(r)['revision'], savedRevision(t.a), reason: 'the revision of the file, after the flush');
       expect(json(r)['revision'], isNot(matches(RegExp(r'^\s*$'))));
     });
+
+    // A merged conflict copy is retired once the file holds its boxes, or this
+    // app's own edits of them, an AI write among them (R-6 of 2026-12-23).
+    for (final closed in [false, true]) {
+      test('${closed ? 'closed' : 'open'} page: two replaces of a box a merged copy brought: the copy retires, no conflict', () async {
+        final nb = make(recovery: Directory('${root.path}/rec-copy')..createSync());
+        await nb.load();
+        final a = nb.currentId!;
+        nb.current!.insertBox(box('bb', text: 'other'));
+        await nb.flush();
+        final away = await nb.createPage();
+        final copy = File('${pages.path}/$a-DESKTOP-ABC.canvas')
+          ..writeAsStringSync(writePage(readPage(fileOf(a).readAsStringSync()).insertNode(box('ba', text: 'old'))));
+        await nb.checkFile(copy.path);
+        expect(savedText(a), 'old');
+        expect(nb.consumedCopiesForTest, hasLength(1));
+        final code = await issue('ba');
+        if (!closed) await nb.open(a);
+        for (final text in ['one', 'two']) {
+          final r = await write(nb, code, 'replace', text, expect: savedRevision(a));
+          expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+        }
+        await nb.flush();
+        if (!closed) await nb.open(away);
+        final file = fileOf(a).readAsStringSync();
+        await until(() => !nb.isBusy(a), what: 'the page to be free');
+        expect(await nb.recheckConsumedCopiesForTest(), isEmpty);
+        expect(savedText(a), 'two');
+        expect(fileOf(a).readAsStringSync(), file, reason: 'the page is not written again');
+        expect(nb.consumedCopiesForTest, isEmpty);
+      });
+    }
 
     test('open page: a replace and a replace_ai after an append the AI never saw are stale, and write nothing', () async {
       final t = await withBox();

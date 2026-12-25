@@ -31,6 +31,7 @@ import 'package:noted_box_encrypted/src/seal.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_note/src/math_blocks.dart' show MathView;
 import 'package:noted_box_note/src/note_commands.dart' show NoteCommandFocus;
+import 'package:noted_box_note/src/note_link.dart' show linkMenuDelay;
 import 'package:noted_canvas/noted_canvas.dart';
 
 import 'support.dart';
@@ -577,6 +578,55 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     await expectReleased(t, weak, 'lock during the click wait', held: false);
     expect(k('link-address'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  // The clock stays inside the click's 200 ms wait: what is checked is that the
+  // end of the box lets go at once, not that the wait has run out.
+  Future<void> expectReleasedInWait(WidgetTester t, WeakReference<EditorState> weak, DateTime clicked) async {
+    for (var i = 0; i < 6; i++) {
+      await t.pump(const Duration(milliseconds: 10));
+    }
+    expect(find.byType(AppFlowyEditor), findsNothing);
+    await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
+    if (weak.target != null && const bool.fromEnvironment('paths')) {
+      HttpOverrides.global = null;
+      debugPrint('Retaining path [click wait]: ${await t.runAsync(() => formattedRetainingPath(weak))}');
+    }
+    expect(t.binding.clock.now().difference(clicked), lessThan(linkMenuDelay));
+    expect(weak.target, isNull, reason: 'something still holds the editor state during the click wait');
+  }
+
+  ends.forEach((how, end) {
+    testWidgets('released inside the 200 ms wait after a click on a link: $how', (t) async {
+      final c = await open(t);
+      final weak = WeakReference<EditorState>(ed(t));
+      final clicked = t.binding.clock.now();
+      await t.tapAt(t.getTopLeft(find.textContaining('SECRETLINK', findRichText: true).last) + const Offset(20, 8));
+      await t.pump(const Duration(milliseconds: 50));
+      await end(t, c);
+      await expectReleasedInWait(t, weak, clicked);
+      await t.pump(const Duration(milliseconds: 400));
+      expect(k('link-address'), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  });
+
+  testWidgets('released while a link opened from the box is still opening', (t) async {
+    final gate = Completer<void>();
+    final before = linkOpener;
+    linkOpener = (_) => gate.future;
+    addTearDown(() => linkOpener = before);
+    await open(t);
+    final weak = WeakReference<EditorState>(ed(t));
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.tapAt(t.getTopLeft(find.textContaining('SECRETLINK', findRichText: true).last) + const Offset(20, 8));
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pump(const Duration(milliseconds: 50));
+    access.lockAllNow();
+    await expectReleased(t, weak, 'lock while a link opens', held: false);
+    gate.complete();
+    await frames(t);
     expect(t.takeException(), isNull);
   });
 }

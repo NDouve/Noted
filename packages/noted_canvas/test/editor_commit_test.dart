@@ -120,6 +120,15 @@ void main() {
       expect(c.focusViewId, isNull);
     });
 
+    test('that merges into a box replaced under its editor tells only the merged page too', () {
+      open();
+      // The box host commits this way when the box changed since its build.
+      c.addEditorCommit(() => c.commitMerged(c.page.replaceNode(tbox('b', type, const Bounds(0, 100, 100, 40), 'merged b'))), boxId: 'b');
+      c.applyExternal(c.page.removeNode('b'));
+      expect(c.page.node('b'), isNotNull);
+      expect(saved, hasLength(1), reason: 'the page in between is not told');
+    });
+
     test('two boxes deleted at once are both kept', () {
       open();
       c.applyExternal(c.page.removeNode('a').removeNode('o'), save: false);

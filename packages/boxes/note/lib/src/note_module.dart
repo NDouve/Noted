@@ -518,6 +518,8 @@ class _NoteEditorState extends State<_NoteEditor>
     // A Cut still waiting for its copy deletes nothing (R1): nothing may be
     // applied to the document after the generation ended, so no history is made.
     editor.revokeCuts();
+    // A click on a link that still waits for its menu holds the editor.
+    cancelLinkClick(editor);
     editor.undoManager.undoStack.clear();
     editor.undoManager.redoStack.clear();
   }
@@ -525,6 +527,7 @@ class _NoteEditorState extends State<_NoteEditor>
   void _disposeEditor() {
     final editor = _editor;
     if (editor == null) return;
+    cancelLinkClick(editor);
     editor.selectionNotifier.removeListener(_scheduleReveal);
     editor.selectionNotifier.removeListener(_selectionChanged);
     editor.toggledStyleNotifier.removeListener(_selectionChanged);
