@@ -274,6 +274,17 @@ Future<bool> showTroubleQuestion(
       'The AI write held back for "$title" will be deleted. This can\'t be undone.',
       'Delete the AI write',
     ),
+    UserQuestion.openWithKeptEdits => (
+      'Open this binder?',
+      '$title When the binder opens, they are put back into it. '
+          'Noted can\'t tell whether they were made in this binder.',
+      'Open binder',
+    ),
+    UserQuestion.discardFolderEdits => (
+      'Discard the kept edits?',
+      '$title will be deleted, and the binder is added without them. This can\'t be undone.',
+      'Discard kept edits',
+    ),
   };
   final answer = await showDialog<bool>(
     context: context,

@@ -361,7 +361,7 @@ final List<Site> renameSites = [
   ),
   (
     'app/lib/src/page_title_field.dart',
-    'await _nb.rename(widget.pageId, t);',
+    'await nb.rename(id, t);',
     1,
     _rename,
   ),

@@ -262,6 +262,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       ..._nb.discoveryNotes,
     ];
     final held = _nb.heldAiWrites;
+    final keptHolds = _nb.keptEditsHolds;
     final copies = <(BinderSection, BinderCopyRow)>[];
     var firstBinder = true;
     for (final b in _nb.binders) {
@@ -367,10 +368,11 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
                         for (final u in cantOpen) _cantOpenRow(context, u),
                       ]),
                     ),
-                  if (copies.isNotEmpty || held.isNotEmpty)
+                  if (copies.isNotEmpty || held.isNotEmpty || keptHolds.isNotEmpty)
                     SliverList(
                       delegate: SliverChildListDelegate([
                         if (cantOpen.isEmpty) SidebarGroupHeader(title: "Can't open", disabled: true),
+                        for (final h in keptHolds) _keptHoldRow(context, h),
                         for (final (b, r) in copies) _copyRow(context, b, r),
                         for (final h in held) _heldAiRow(context, h),
                       ]),
@@ -951,6 +953,57 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
           ),
         ],
       ),
+    );
+  }
+
+  // A binder found in a folder recovery keeps edits for: said here, with the two ways out.
+  Widget _keptHoldRow(BuildContext context, KeptEditsHold h) {
+    final m = NotedMetrics.of(context);
+    final pad = EdgeInsets.symmetric(horizontal: m.space2);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SidebarRow(
+          key: ValueKey('kept-hold-${h.path}'),
+          titleLines: 2,
+          title: 'Binder not added: "${h.title}"',
+          disabled: true,
+          leading: Icon(Icons.block_rounded, size: m.icon, color: NotedColors.of(context).textDisabled),
+        ),
+        Tooltip(
+          message: h.path,
+          child: Padding(
+            padding: pad,
+            child: Text(
+              h.reason,
+              key: ValueKey('kept-hold-reason-${h.path}'),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+          ),
+        ),
+        // The actions sit below the text, so two of them fit a narrow sidebar.
+        FocusTraversalGroup(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              children: [
+                TextButton(
+                  key: ValueKey('kept-hold-open-${h.path}'),
+                  onPressed: () => _guard(() => _nb.openHeldBinder(h.path)),
+                  child: const Text('Open it…'),
+                ),
+                if (h.pages > 0)
+                  TextButton(
+                    key: ValueKey('kept-hold-discard-${h.path}'),
+                    onPressed: () => _guard(() => _nb.discardFolderEdits(h.path)),
+                    child: const Text('Discard kept edits…'),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 

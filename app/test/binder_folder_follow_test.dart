@@ -6,6 +6,7 @@
 @Timeout(Duration(minutes: 5))
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -15,6 +16,7 @@ import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 import 'package:noted_mcp/noted_mcp.dart' show NotedLibrary;
@@ -111,6 +113,114 @@ void main() {
     File('${d.path}$sep$binderFileName').writeAsStringSync(Binder.create(id: id, title: name, color: 'blue').write());
     return d;
   }
+
+  test('a renamed folder looked for while a new binder is being named is looked for again after it', () async {
+    final t = await started();
+    final go = Completer<void>();
+    final naming = t.nb.inNamingTurn(() => go.future);
+    renameOnDisk('Old', 'New');
+    await t.nb.checkFolders();
+    expect(byId(t.nb, t.id).missing, isTrue);
+    go.complete();
+    await naming;
+    await realIoUntil(() => last(byId(t.nb, t.id).path) == 'New' && byId(t.nb, t.id).available, 'the look after the naming');
+  });
+
+  // A title typed while the page's folder is away belongs to that page of that binder.
+  group('a title kept for a page whose folder is away', () {
+    Future<({Notebook nb, String page, String sub, String id})> kept() async {
+      final t = await started();
+      renameOnDisk('Old', 'gone');
+      Directory(at('gone')).renameSync('${root.path}${sep}gone');
+      await t.nb.checkFolders();
+      expect(t.nb.holdTitle(t.page, 'Typed', t.nb.pageTitleOf(t.page)!), isTrue);
+      expect(t.nb.heldTitleOf(t.page), 'Typed');
+      return t;
+    }
+
+    String? titleIn(String folder, String page) => readPage(File('$folder$sep$page.canvas').readAsStringSync()).meta.title;
+
+    test('it is given to it when the folder is back, and goes with the binder when that is removed', () async {
+      final t = await kept();
+      Directory('${root.path}${sep}gone').renameSync(at('Old'));
+      await t.nb.checkFolders();
+      await realIoUntil(() => t.nb.pageTitleOf(t.page) == 'Typed', 'the title');
+      Directory(at('Old')).renameSync('${root.path}${sep}gone');
+      await t.nb.checkFolders();
+      expect(t.nb.holdTitle(t.page, 'Again', 'Typed'), isTrue);
+      await t.nb.removeBinder(at('Old'));
+      Directory('${root.path}${sep}gone').renameSync(at('Copy'));
+      await t.nb.addBinder(at('Copy'));
+      expect(t.nb.heldTitleOf(t.page), isNull);
+      await t.nb.checkFolders();
+      // no-fixed-wait: nothing may give the title in this time either
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await t.nb.flush();
+      expect(titleIn(at('Copy'), t.page), 'Typed');
+    });
+
+    test('another binder that holds a page of the same id does not get it', () async {
+      final t = await kept();
+      final other = Directory(at('Other'))..createSync();
+      for (final f in Directory('${root.path}${sep}gone').listSync().whereType<File>()) {
+        f.copySync('${other.path}$sep${last(f.path)}');
+      }
+      File('${other.path}$sep$binderFileName').writeAsStringSync(Binder.create(id: 'cccccccccccccccc', title: 'Other', color: 'red').write());
+      final was = titleIn(other.path, t.page);
+      await t.nb.removeBinder(at('Old'));
+      await t.nb.addBinder(other.path);
+      await t.nb.checkFolders();
+      // no-fixed-wait: nothing may give the title in this time either
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await t.nb.flush();
+      expect(t.nb.binderOfPage(t.page), other.path);
+      expect(titleIn(other.path, t.page), was);
+      expect(t.nb.heldTitleOf(t.page), isNull);
+    });
+
+    for (final late in [true, false]) {
+      test(late ? "it waits for a page's file that arrives after its folder" : "it stays while its page's file is there and can't be read", () async {
+        final t = await kept();
+        final file = File('${root.path}${sep}gone$sep${t.page}.canvas');
+        final text = file.readAsStringSync();
+        late ? file.deleteSync() : file.writeAsStringSync('no page');
+        Directory('${root.path}${sep}gone').renameSync(at('Old'));
+        await t.nb.checkFolders();
+        await realIoUntil(() => byId(t.nb, t.id).available, 'the folder');
+        await t.nb.checkFolders();
+        expect(t.nb.binderOfPage(t.page), isNull);
+        final asked = <String>[];
+        t.nb.questioner = (q, title) async {
+          asked.add(title);
+          return false;
+        };
+        expect(await t.nb.prepareToExit(), isFalse);
+        expect(asked, ['Typed']);
+        if (!late) return;
+        final arrived = File('${at('Old')}$sep${t.page}.canvas')..writeAsStringSync(text);
+        await t.nb.filesChanged({arrived.path});
+        await realIoUntil(() => t.nb.binderOfPage(t.page) != null, 'the page');
+        await t.nb.checkFolders();
+        await realIoUntil(() => t.nb.pageTitleOf(t.page) == 'Typed', 'the title');
+        await t.nb.flush();
+        expect(titleIn(at('Old'), t.page), 'Typed');
+      });
+    }
+
+    test('closing Noted asks before it is lost', () async {
+      final t = await kept();
+      final asked = <(UserQuestion, String)>[];
+      var answer = false;
+      t.nb.questioner = (q, title) async {
+        asked.add((q, title));
+        return answer;
+      };
+      expect(await t.nb.prepareToExit(), isFalse);
+      expect(asked, [(UserQuestion.leaveAndLose, 'Typed')]);
+      answer = true;
+      expect(await t.nb.prepareToExit(), isTrue);
+    });
+  });
 
   group('another device renames the folder', () {
     test('while Noted runs: the binder keeps its place, its pages and the open page, and the list is saved', () async {

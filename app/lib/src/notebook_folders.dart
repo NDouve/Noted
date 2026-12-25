@@ -181,6 +181,7 @@ extension NotebookFolders on Notebook {
       final other = _claims[_claimKey(path)];
       if (other == null || other._use == _FolderUse.name || other._use == _FolderUse.making) throw _beingMade;
       if (other._use != use) throw _beingOpened;
+      assert(guardHolds(!_insideCheckJob, 'a check-queue job waits for a folder that is claimed'));
       await other._done.future;
     }
   }
@@ -236,6 +237,8 @@ extension NotebookFolders on Notebook {
   // its binder file (the reading itself is a recovery transaction, and would make
   // the other's stale). The returned call ends the turn.
   Future<void Function()> _namingTurn() async {
+    // One order everywhere: a turn at naming, then the check queue. The other way round both wait for ever.
+    assert(guardHolds(_namers == 0 || !_insideCheckJob, 'a check-queue job waits for a turn at naming'));
     final before = _naming;
     final mine = Completer<void>();
     _naming = mine.future;
@@ -710,6 +713,7 @@ extension NotebookFolders on Notebook {
     } on Object catch (e) {
       debugPrint('Looking for renamed binder folders failed: $e');
     }
+    if (_heldTitles.isNotEmpty) _spawnOutside(() => unawaited(_giveHeldTitles()));
   }
 
   // Whether something only this session knows is tied to the folder [path]: a
@@ -758,15 +762,96 @@ extension NotebookFolders on Notebook {
 
   /// The title field of page [page] says with [typing] whether it holds text that
   /// is not the page's title yet.
-  void registerTitleTyping(String page, bool Function() typing) {
+  /// [take] commits it as leaving the field does (see [_takeTitleTyping]).
+  void registerTitleTyping(String page, bool Function() typing, void Function() take) {
     _titleTypingPage = page;
     _titleTyping = typing;
+    _titleTake = take;
   }
 
   void unregisterTitleTyping(bool Function() typing) {
     if (_titleTyping != typing) return;
     _titleTypingPage = null;
     _titleTyping = null;
+    _titleTake = null;
+  }
+
+  // Takes what the title field has typed and not sent, which it sends only when it is left.
+  void _takeTitleTyping() {
+    if (_titleTyping?.call() ?? false) _titleTake?.call();
+  }
+
+  /// Keeps [title], typed for the page [page] while it was called [was], when it can't be
+  /// given to it because its folder is away: [_giveHeldTitles] does once it is back. False
+  /// when the folder isn't away, and nothing is kept. With [awayIn] ([titleAwayIn] while the
+  /// title was typed) it is kept either way, and given or dropped by a folder check now: a
+  /// binder that was just found has no pages for a moment. Not for a binder that was removed.
+  bool holdTitle(String page, String title, String was, {String? awayIn}) {
+    final away = titleAwayIn(page);
+    final at = away ?? awayIn;
+    if (at == null || (away == null && _placeOf(at) == null)) return false;
+    final key = (at, page);
+    _heldTitles[key] = (title: title, was: _heldTitles[key]?.was ?? was);
+    if (away == null) _spawnOutside(() => unawaited(checkFolders()));
+    return true;
+  }
+
+  /// The title kept for [page] (see [holdTitle]), or null.
+  String? heldTitleOf(String page) {
+    final loc = _locShown(page);
+    return loc == null ? null : _heldTitles[(binderKeyOf(loc), page)]?.title;
+  }
+
+  /// Whether Esc gives up the title typed for [page]: its folder is away, or one is kept for it.
+  bool titleWaits(String page) => titleAwayIn(page) != null || heldTitleOf(page) != null;
+
+  /// The binder or folder of [page] (see [binderKeyOf]) when it is away, so a title can't be
+  /// given to the page now, or null.
+  String? titleAwayIn(String page) {
+    final loc = _locShown(page);
+    return loc != null && _titleAway(loc) ? binderKeyOf(loc) : null;
+  }
+
+  // The listed binder or folder whose key (see [binderKeyOf]) is [key], or null.
+  String? _placeOf(String key) =>
+      [..._binders.keys, ..._folders.keys, _standalone].where((loc) => binderKeyOf(loc) == key).firstOrNull;
+
+  // Where [page] is, also while it is only on screen.
+  String? _locShown(String page) => _loc[page] ?? (currentId == page ? _orphanLoc : null);
+
+  bool _titleAway(String? loc) => loc == _standalone ? _defaultGone : (_binders[loc]?.missing ?? _folders[loc]?.missing ?? false);
+
+  /// Forgets the title kept for [page].
+  void dropHeldTitle(String page) {
+    if (_locShown(page) case final loc?) _heldTitles.remove((binderKeyOf(loc), page));
+  }
+
+  // Gives the titles kept by [holdTitle] to their pages that can be written again. A page
+  // that was renamed meanwhile keeps its newer title, and that is said. The title of a page
+  // that isn't listed waits: a folder that arrives through sync can be there before its pages.
+  Future<void> _giveHeldTitles() async {
+    for (final MapEntry(key: key, value: held) in _heldTitles.entries.toList()) {
+      final (at, page) = key;
+      final loc = _loc[page];
+      final open = currentId == page ? _current : null;
+      if (_disposed || loc == null || binderKeyOf(loc) != at || _isLocked(loc) || (open?.readOnly ?? false)) continue;
+      if (_heldTitles[key] != held) continue;
+      _heldTitles.remove(key);
+      final now = open?.page.meta.title ?? _metas[page]?.title;
+      if (now != held.was) {
+        if (now != held.title && !_notices.isClosed) {
+          _notices.add('The title "${held.title}" wasn\'t used: the page was renamed to "$now" meanwhile.');
+        }
+        notifyListeners();
+        continue;
+      }
+      try {
+        await rename(page, held.title);
+      } on Object catch (e) {
+        debugPrint('Giving page $page the title typed for it failed: $e');
+        if (!_disposed) _heldTitles.putIfAbsent(key, () => held);
+      }
+    }
   }
 
   // The open page, when it is one of the folder [path], also while that is away.
@@ -871,14 +956,175 @@ extension NotebookFolders on Notebook {
 
   // What recovery keeps, or null when that can't be told now. Not told while a new folder is
   // being named: reading would make what that one read stale, and waiting for it
-  // here, inside a queued job, could wait for ever.
+  // here, inside a queued job, could wait for ever: missing binders are looked for again after it.
   Future<({FolderReservations? kept})?> _keptNow() async {
-    if (_namers > 0) return null;
+    if (_namers > 0) {
+      final named = _naming;
+      _spawnOutside(() => unawaited(named.then((_) => _findMissing())));
+      return null;
+    }
     try {
       return (kept: await inNamingTurn(_reservationsForNames));
     } on NotebookException {
       return null;
     }
+  }
+
+  // Discovery and what recovery keeps (option B of the refused binder) ---------
+
+  /// The binders discovery found and didn't list, because recovery keeps edits for their
+  /// folder or a folder in it, or can't be read: an entry names a folder, not a binder, so
+  /// listed by itself a binder that just arrived there would take in another one's edits.
+  List<KeptEditsHold> get keptEditsHolds => [
+    for (final h in _keptHolds.values)
+      if (!_binders.keys.any((p) => Notebook._key(p) == Notebook._key(h.path)) && !_removedBinders.contains(h.id))
+        KeptEditsHold._(h.path, h.title.trim().isEmpty ? _folderName(h.path) : h.title.trim(), NotebookFolders._pagesOf(_editsKeptIn(h.path)), h.why),
+  ];
+
+  // The edits kept for the folder [path] and those in it, but for one that is listed on its
+  // own: that one's are its own to replay.
+  List<RecoveryEntry> _editsKeptIn(String path) => [
+    for (final e in _recovery?.indexEntries ?? const <RecoveryEntry>[])
+      if (FolderReservations.within(e.folder, path) && _locOfFolder(e.folder) == null) e,
+  ];
+
+  static int _pagesOf(List<RecoveryEntry> entries) => {for (final e in entries) (Notebook._key(e.folder), e.pageId)}.length;
+
+  static String _pagesText(int n) => n == 1 ? '1 page' : '$n pages';
+
+  void _setKeptHold(String path, ({String id, String path, String title, String? why})? hold) {
+    final key = Notebook._key(path);
+    if (_keptHolds[key] == hold) return;
+    hold == null ? _keptHolds.remove(key) : _keptHolds[key] = hold;
+    if (!_disposed) notifyListeners();
+  }
+
+  // Lists the binder [id] that discovery found in [path], unless recovery keeps something for
+  // the folder: asked first, and again in the step that lists it. The caller has the folder's
+  // claim and runs in the check queue.
+  Future<void> _listFound(String id, String path) async {
+    String? why;
+    for (var n = 0; n < 3; n++) {
+      if (_namers > 0) {
+        // A new folder is being named, and its caller waits for this queue: never waited for
+        // here. The binder is looked at again after it.
+        final named = _naming;
+        _spawnOutside(() {
+          // Not the pass itself: that waits for these jobs.
+          final job = named.then((_) {
+            unawaited(discoverBinders());
+          });
+          _discoveryJobs.add(job);
+          unawaited(job.whenComplete(() => _discoveryJobs.remove(job)));
+        });
+        return;
+      }
+      why = null;
+      final FolderReservations? kept;
+      try {
+        kept = await inNamingTurn(_reservationsForNames);
+      } on NotebookException catch (e) {
+        why = e.message;
+        break;
+      }
+      if (_disposed) return;
+      if (kept?.reserves(path) ?? false) break;
+      await _binderSeam('found-kept-read', path);
+      var changed = false;
+      final r = await _listBinder(
+        path,
+        found: true,
+        expectId: id,
+        mayList: () => !(changed = kept != null && !_reservationsHold(kept)),
+      );
+      if (!changed) {
+        if (r.refused != null) debugPrint('Found binder in $path not added: ${r.refused}');
+        return _setKeptHold(path, null);
+      }
+      why = Notebook._keptEditsRefusal.message; // recovery changed meanwhile: asked again
+    }
+    if (_disposed) return;
+    final read = _candidateReads['$path${Platform.pathSeparator}$binderFileName']?.read;
+    _setKeptHold(path, (id: id, path: path, title: read?.title ?? '', why: why));
+  }
+
+  KeptEditsHold _holdAt(String path) =>
+      keptEditsHolds.where((h) => Notebook._key(h.path) == Notebook._key(path)).firstOrNull ??
+      (throw const NotebookException('That binder is not there any more.'));
+
+  /// Opens the binder held at [path] (see [keptEditsHolds]) as Open binder… does, which puts
+  /// what is kept for the folder back into it: asks first.
+  Future<void> openHeldBinder(String path) async {
+    final hold = _holdAt(path);
+    final id = _keptHolds[Notebook._key(path)]!.id;
+    final says = hold.pages > 0
+        ? 'Noted keeps unsaved edits for ${_pagesText(hold.pages)} of ${hold.place}.'
+        : 'Noted may keep unsaved edits for ${hold.place}.';
+    if (!await _ask(UserQuestion.openWithKeptEdits, says) || _disposed) return;
+    if ((await _readCandidate('$path${Platform.pathSeparator}$binderFileName')).id != id) {
+      _spawnOutside(() => unawaited(discoverBinders()));
+      throw const NotebookException("The binder in that folder has changed or can't be read now. Try again.");
+    }
+    final section = await addBinderChecked(path, create: false);
+    _setKeptHold(path, null);
+    if (section.section.available) showCover(section.section.path);
+  }
+
+  /// Deletes the edits kept for the folder of the binder held at [path], after asking: exactly
+  /// those there when it asked. The binder is listed by the look that follows.
+  Future<void> discardFolderEdits(String path) async {
+    final hold = _holdAt(path);
+    final rec = _recovery;
+    final entries = _editsKeptIn(path);
+    if (rec == null || entries.isEmpty) {
+      throw const NotebookException("The edits kept for this folder can't be read now, so they can't be discarded.");
+    }
+    const busy = NotebookException('Noted is still working on a page of this folder. Try again in a moment.');
+    final pages = {for (final e in entries) e.pageId};
+    if (pages.any((p) => _isBusy(p))) throw busy;
+    final what = entries.any((e) => e.ai != null) ? 'The unsaved edits and AI writes' : 'The unsaved edits';
+    if (!await _ask(
+      UserQuestion.discardFolderEdits,
+      '$what Noted keeps for ${_pagesText(_pagesOf(entries))} of ${hold.place}',
+    )) {
+      return;
+    }
+    if (_disposed) return;
+    if (pages.any((p) => _isBusy(p))) throw busy;
+    for (final p in pages) {
+      _busy[p] = Notebook._busyDiscarding;
+    }
+    var left = false;
+    final deleted = <RecoveryEntry>[];
+    try {
+      if (_lockProblem() case final problem?) throw NotebookException("Couldn't discard the kept edits: $problem");
+      await rec.transaction((tx) async {
+        for (final e in entries) {
+          // Listed since the question was asked: they are that binder's now.
+          if (_disposed || _locOfFolder(e.folder) != null || !await _deleteExactly(rec, tx, e)) {
+            left = true;
+          } else {
+            deleted.add(e);
+          }
+        }
+      });
+    } on NotebookException {
+      rethrow;
+    } on Object catch (e) {
+      throw NotebookException("Couldn't discard the kept edits: ${describeError(e)}", needsAction: true);
+    } finally {
+      for (final p in pages) {
+        _free(p, Notebook._busyDiscarding);
+      }
+      for (final e in deleted) {
+        _forgetAi(e.gen);
+        _replayProblems.remove(Notebook._entryKey(e));
+      }
+    }
+    if (_disposed) return;
+    await _recoverPending(); // the list follows the files as they are now
+    if (!_disposed) await discoverBinders();
+    if (left) throw const NotebookException("Some of the kept edits have changed or can't be read now, so they were kept.");
   }
 
   // The one folder beside [from] that holds the binder [id], or null: none, more
@@ -985,10 +1231,17 @@ extension NotebookFolders on Notebook {
     return now ?? (throw const NotebookException('That binder is not available.'));
   }
 
+  // The end of a rename comes at the end of its check-queue job, which waits for the save
+  // chain and for folder turns: a job of either never waits for it.
+  void _assertMayAwaitRename() {
+    assert(guardHolds(!_insideCheckJob && !_chain.insideJob, "a queued job waits for a binder folder's rename"));
+  }
+
   // Until no binder's folder is being renamed. Never awaited in a save-chain or
   // folder job, which the end of the rename may wait for.
   Future<void> _noRename() async {
     while (_renaming != null) {
+      _assertMayAwaitRename();
       await _renaming!.done.future;
     }
   }
@@ -1015,7 +1268,9 @@ extension NotebookFolders on Notebook {
     final r = _renaming;
     if (r == null) return null;
     final key = path == null ? null : Notebook._key(_normalizePath(path));
-    return r.pages.contains(page) || key == Notebook._key(r.from) || key == Notebook._key(r.to) ? r.done.future : null;
+    if (!r.pages.contains(page) && key != Notebook._key(r.from) && key != Notebook._key(r.to)) return null;
+    _assertMayAwaitRename();
+    return r.done.future;
   }
 
   // Whether the folder name [folder] is the one for [title], with or without a
@@ -1385,6 +1640,10 @@ extension NotebookFolders on Notebook {
   @visibleForTesting
   String? savedBinderIdForTest(String path) => _savedIds[Notebook._key(_normalizePath(path))];
 
+  /// How many turns at naming are asked for and not ended.
+  @visibleForTesting
+  int get namersForTest => _namers;
+
   /// Whether a binder's folder is being renamed, or about to be.
   @visibleForTesting
   bool get renamingForTest => _renaming != null || _renameRuns.isNotEmpty;
@@ -1405,4 +1664,31 @@ class _FolderRename {
 
   // Past the move: the folder may be watched again.
   bool over = false;
+}
+
+/// A binder discovery found and didn't list (see [NotebookFolders.keptEditsHolds]).
+class KeptEditsHold {
+  const KeptEditsHold._(this.path, this.title, this.pages, this._why);
+
+  final String path;
+  final String title;
+
+  /// How many pages of the folder have edits kept; 0 when that can't be told.
+  final int pages;
+
+  // Why recovery couldn't be asked, or null.
+  final String? _why;
+
+  /// The folder and the binder in it, for a question.
+  String get place => 'the folder "${Notebook._baseName(path)}"${title.isEmpty ? '' : ' (binder "$title")'}';
+
+  /// Why the binder wasn't added, for its row, which has the whole [path] in its tooltip.
+  String get reason {
+    final at = path.split(RegExp(r'[\\/]')).where((s) => s.isNotEmpty).toList();
+    final short = at.skip(at.length > 2 ? at.length - 2 : 0).join(Platform.pathSeparator);
+    final why = _why;
+    if (why != null) return "The binder in $short wasn't added by itself. $why";
+    final what = pages == 0 ? 'edits for this folder' : 'edits for ${NotebookFolders._pagesText(pages)} of this folder';
+    return "Noted keeps unsaved $what, so the binder in $short wasn't added by itself. Noted can't tell whether they were made in this binder.";
+  }
 }
