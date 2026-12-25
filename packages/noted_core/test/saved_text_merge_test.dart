@@ -45,7 +45,7 @@ NotedPage _page(BoxRecord box) => NotedPage.fromParts(
 );
 
 PageMerge _copy(BoxRecord original, BoxRecord copy) =>
-    mergeConflictCopy(_page(original), _page(copy), CodecRegistry(), copyTime: 9, topOfChain: true);
+    mergeConflictCopy(_page(original), _page(copy), _derived(), copyTime: 9, topOfChain: true);
 
 BoxRecord _boxOf(PageMerge merge) => merge.page.node('v')! as BoxRecord;
 
@@ -70,9 +70,9 @@ void main() {
     test('passes the checks of the merged file, and merging again changes nothing', () {
       for (final (o, c) in [(a, b), (b, a)]) {
         final merged = _copy(o, c).page;
-        expect(verifyConflictCopyMerge(merged, _page(o), _page(c), topOfChain: true), isNull);
-        expect(consumedCopyHeld(merged, _page(c), topOfChain: true), isNull);
-        final again = mergeConflictCopy(merged, _page(c), CodecRegistry(), copyTime: 10, topOfChain: true);
+        expect(verifyConflictCopyMerge(merged, _page(o), _page(c), topOfChain: true, codecs: _derived()), isNull);
+        expect(consumedCopyHeld(merged, _page(c), topOfChain: true, codecs: _derived()), isNull);
+        final again = mergeConflictCopy(merged, _page(c), _derived(), copyTime: 10, topOfChain: true);
         expect(again.conflictedIds, isEmpty);
         expect(again.page.node('v')!.toRaw(), merged.node('v')!.toRaw());
       }
@@ -81,7 +81,17 @@ void main() {
     test('the later check still finds it after the box was moved', () {
       final merged = _copy(a, b).page;
       final moved = _page((merged.node('v')! as BoxRecord).withBounds(const Bounds(5, 5, 100, 50)));
-      expect(consumedCopyHeld(moved, _page(b), topOfChain: true), isNull);
+      expect(consumedCopyHeld(moved, _page(b), topOfChain: true, codecs: _derived()), isNull);
+    });
+
+    test('the checks excuse the text only with codecs that say it is derived', () {
+      final merged = _copy(a, b).page;
+      final disallowed = merged.withMeta(merged.meta.withBoxType('test.chart', false));
+      for (final codecs in [null, CodecRegistry(), CodecRegistry()..register(const _Chart())]) {
+        expect(verifyConflictCopyMerge(merged, _page(a), _page(b), topOfChain: true, codecs: codecs), isNotNull);
+        expect(consumedCopyHeld(merged, _page(b), topOfChain: true, codecs: codecs), isNotNull);
+      }
+      expect(consumedCopyHeld(disallowed, _page(b), topOfChain: true, codecs: _derived()), isNotNull);
     });
 
     test('anything else that differs is recorded as before', () {
@@ -107,6 +117,38 @@ void main() {
     test('a sealed box is recorded as before', () {
       final merge = _copy(_with(a, 'seal', '{}'), _with(b, 'seal', '{}'));
       expect(merge.conflictedIds, {'v'});
+    });
+  });
+
+  group('a text difference stays a conflict', () {
+    final a = _wrote('rows of A', 'rA', at: 2);
+    final b = _wrote('rows of B', 'rB', at: 1);
+    PageMerge merge(CodecRegistry codecs, {NotedPage? original, NotedPage? copy, BoxRecord? x, BoxRecord? y}) =>
+        mergeConflictCopy(original ?? _page(x ?? a), copy ?? _page(y ?? b), codecs, copyTime: 9, topOfChain: true);
+    NotedPage off(BoxRecord box) {
+      final page = _page(box);
+      return page.withMeta(page.meta.withBoxType('test.chart', false));
+    }
+
+    test('for an unknown type', () => expect(merge(CodecRegistry()).conflictedIds, {'v'}));
+    test('for a type whose text is not derived', () {
+      expect(merge(CodecRegistry()..register(const _Chart())).conflictedIds, {'v'});
+    });
+    test('for a module that is off', () {
+      expect(merge(CodecRegistry()..register(const _Derived(), enabled: false)).conflictedIds, {'v'});
+    });
+    test('for a newer data version on either side', () {
+      final newer = _wrote('rows of B', 'rB', version: 2), same = _wrote('rows of A', 'rA', version: 2);
+      expect(merge(_derived(), x: same, y: newer).conflictedIds, {'v'});
+    });
+    test('for a type either page disallows', () {
+      expect(merge(_derived(), original: off(a)).conflictedIds, {'v'});
+      expect(merge(_derived(), copy: off(b)).conflictedIds, {'v'});
+    });
+    test('for an encrypted or sealed box', () {
+      for (final key in ['encrypted', 'cipher', 'seal']) {
+        expect(merge(_derived(), x: _with(a, key, '{}'), y: _with(b, key, '{}')).conflictedIds, {'v'}, reason: key);
+      }
     });
   });
 
@@ -191,4 +233,14 @@ class _Chart extends BoxCodec<Map<String, Object?>> {
     if (m == b) return Merged(theirs);
     return Merged({...mine, ...theirs});
   }
+}
+
+CodecRegistry _derived() => CodecRegistry()..register(const _Derived());
+
+/// A [_Chart] that says its saved text is derived.
+class _Derived extends _Chart {
+  const _Derived();
+
+  @override
+  bool get savedTextIsDerived => true;
 }

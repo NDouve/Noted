@@ -28,7 +28,16 @@ void main() {
           final at = name == 'mergePage' ? 3 : 2;
           final where = '${f.path}: $name(${args.join(', ')})';
           expect(args.length, greaterThan(at), reason: where);
-          final registry = args[at].trim();
+          var registry = args[at].trim();
+          // A merge whose checks take the same registry holds it in a local:
+          // then the nearest declaration of that name before the call counts.
+          final local = RegExp(r'^(\w+)!?$').firstMatch(registry)?.group(1);
+          if (local != null) {
+            final declared = RegExp('\\bfinal $local = ([^;]*);').allMatches(src.substring(0, m.start));
+            expect(declared, isNotEmpty, reason: where);
+            final value = declared.last.group(1)!;
+            registry = value.substring(value.indexOf('_mergeCodecs(').clamp(0, value.length));
+          }
           expect(registry, startsWith('_mergeCodecs('), reason: where);
           final list = RegExp(r'_mergeCodecs\([^,]+,\s*\[([^\]]*)\]').firstMatch(registry);
           expect(list, isNotNull, reason: 'a list of versions: $where');
