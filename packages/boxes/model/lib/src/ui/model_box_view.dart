@@ -256,7 +256,7 @@ class ModelBoxViewState extends State<ModelBoxView> {
         : isWide
         ? Size(size.width - metrics.detailsWidth, size.height)
         : Size(size.width, (size.height * 0.5).floorToDouble());
-    Widget drawing = ModelDrawing(
+    final drawing = ModelDrawing(
       control: control,
       navigation: _navigation!,
       surfaceFocus: _surface,

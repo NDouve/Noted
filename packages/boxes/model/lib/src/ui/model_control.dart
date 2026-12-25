@@ -30,11 +30,10 @@ final class ModelControl extends ChangeNotifier {
     required this.module,
     required this.boxId,
     required this.canvas,
-    required ModelData Function() data,
-    required AttachmentStore? Function() store,
+    required this._data,
+    required this._store,
     required this.askUnit,
-  }) : _data = data,
-       _store = store {
+  }) {
     viewport = ModelViewport(
       onMoved: (place) {
         if (isInFocusView) module.keepPlace(boxId, place);
@@ -48,8 +47,14 @@ final class ModelControl extends ChangeNotifier {
       isBrowser: module.isBrowser,
     )..addListener(_tell);
     if (canvas case final canvas?) {
-      edits = ModelEdits(canvas: canvas, boxId: boxId, codec: module.codec, say: say, notify: _notify)
-        ..addListener(_tell);
+      edits = ModelEdits(
+        canvas: canvas,
+        boxId: boxId,
+        codec: module.codec,
+        say: say,
+        notify: _notify,
+        isReadOnly: () => isReadOnly,
+      )..addListener(_tell);
     }
   }
 

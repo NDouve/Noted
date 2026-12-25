@@ -34,7 +34,17 @@ final class _Waiting {
 /// commit is registered, so undo, a save, a page switch, leaving Focus view and
 /// closing put all of it in at once, without pictures.
 final class ModelEdits extends ChangeNotifier {
-  ModelEdits({required this.canvas, required this.boxId, required this.codec, required this.say, required this.notify});
+  ModelEdits({
+    required this.canvas,
+    required this.boxId,
+    required this.codec,
+    required this.say,
+    required this.notify,
+    required this.isReadOnly,
+  });
+
+  /// Whether the box as it is shown takes no edit.
+  final bool Function() isReadOnly;
 
   final CanvasController canvas;
   final String boxId;
@@ -58,6 +68,7 @@ final class ModelEdits extends ChangeNotifier {
   ModelData? get current {
     final node = canvas.page.node(boxId);
     if (canvas.readOnly ||
+        isReadOnly() ||
         node is! BoxRecord ||
         node.isSealed ||
         node.typeId != codec.typeId ||

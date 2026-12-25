@@ -282,6 +282,7 @@ const ToolbarLayout _insertTools = [
     'noted.sheet.insert',
     'noted.plan.insert',
     'noted.map.insert',
+    'noted.model.insert',
     'noted.ai.insertDecisionLog',
     'noted.steward.insert',
     'noted.encrypted.insert',
@@ -386,6 +387,14 @@ const ToolbarLayout mapTools = [
   ['noted.map.showOnPage', 'noted.map.fitOnPage', 'noted.map.units', 'noted.map.panel'],
 ];
 
+/// The commands of the Model box that is in Focus view: in the toolbar while
+/// there is one.
+const ToolbarLayout modelTools = [
+  ['noted.model.zoomOut', 'noted.model.zoomIn', 'noted.model.fit', 'noted.model.views'],
+  ['noted.model.keepView', 'noted.model.fitOnPage', 'noted.model.showAll'],
+  ['noted.model.addFile', 'noted.model.units', 'noted.model.panel'],
+];
+
 /// The commands that act on the box being worked in, for its context menu. A
 /// box gets those of its own type (their ids start with the type's), while any
 /// of them is on.
@@ -401,7 +410,7 @@ const List<String> _layeringTools = [
 ];
 
 /// Tabs (OneNote-style): Home, Insert, Draw and View, Sheet while a Sheet box
-/// is active, Plan while a Plan box is edited and Map while a Map box is, with
+/// is active, Plan, Map or Model while such a box is edited, with
 /// Undo and Redo left of the tabs and Search all pages at the right, always
 /// visible.
 const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
@@ -430,6 +439,7 @@ const TabbedToolbarLayout tabbedToolbarLayout = TabbedToolbarLayout(
     ToolbarTab(id: 'sheet', label: 'Sheet', whileEnabled: true, groups: sheetTools),
     ToolbarTab(id: 'plan', label: 'Plan', whileEnabled: true, groups: planTools),
     ToolbarTab(id: 'map', label: 'Map', whileEnabled: true, groups: mapTools),
+    ToolbarTab(id: 'model', label: 'Model', whileEnabled: true, groups: modelTools),
   ],
   trailing: [
     ['app.search'],
@@ -478,6 +488,7 @@ const ContextualToolbarLayout contextualToolbarLayout = ContextualToolbarLayout(
     ContextualSection(id: 'sheet', whileEnabled: true, groups: sheetTools),
     ContextualSection(id: 'plan', whileEnabled: true, groups: planTools),
     ContextualSection(id: 'map', whileEnabled: true, groups: mapTools),
+    ContextualSection(id: 'model', whileEnabled: true, groups: modelTools),
     ContextualSection(id: 'insert', groups: [..._insertTools, _layeringTools]),
   ],
   trailing: [
