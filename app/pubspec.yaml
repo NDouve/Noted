@@ -24,6 +24,8 @@ dependencies:
     path: ../packages/boxes/sheet
   noted_box_plan:
     path: ../packages/boxes/plan
+  noted_box_collection:
+    path: ../packages/boxes/collection
   noted_box_template:
     path: ../packages/boxes/template
   noted_box_note:
