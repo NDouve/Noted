@@ -17,6 +17,8 @@ import 'package:noted/src/export/export_names.dart';
 import 'package:noted/src/export/export_write.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/held_file.dart';
+
 Uint8List b(String s) => Uint8List.fromList(s.codeUnits);
 
 void main() {
@@ -168,6 +170,21 @@ void main() {
       expect(longest, lessThan(whole ~/ 2));
     });
 
+    for (final (what, times, message, files) in [
+      ('for a moment', 1, 'Exported out.txt.', ['new']),
+      ('for longer', 5, 'Exported out.txt.', ['new']),
+      ('all the time', 1000, 'out.txt may have been exported, but another app changed it or has it open.', ['new', 'old']),
+    ]) {
+      test('one held $what right after it was replaced: $message', () async {
+        final file = File(target)..writeAsStringSync('old');
+        var left = times;
+        bool fails() => left > 0 && file.existsSync() && file.readAsStringSync() == 'new' && left-- > 0;
+        final r = await withHeldFile(target, fails, () => write(writer(), 'new'));
+        expect(r.message, startsWith(message));
+        expect([for (final n in names()) File(path(n)).readAsStringSync()], unorderedEquals(files));
+      });
+    }
+
     test('one replaced by a file of the same length while the prompt was open is not replaced either', () async {
       File(target).writeAsStringSync('old!');
       onReplaceAsk = () async => File(target).writeAsStringSync('NEW!');
@@ -251,7 +268,7 @@ void main() {
       expect(r.kind, ExportWriteKind.failed);
       expect(
         r.message,
-        'out.txt may have been exported, but another app changed it meanwhile. Check it before exporting again. '
+        'out.txt may have been exported, but another app changed it or has it open. Check it before exporting again. '
         'Your previous out.txt is kept as kept.txt.',
       );
     });

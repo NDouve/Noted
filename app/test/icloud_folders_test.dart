@@ -18,6 +18,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/fake_cloud_folder_channel.dart';
+import 'support/held_file.dart';
 import 'support/notebook_folder.dart';
 
 void main() {
@@ -377,6 +378,46 @@ void main() {
           expect({for (final e in entries()) e['path']}, {real(a), real(b), real(dir('C'))});
         }
         expect(publishes, same ? 1 : 2);
+      });
+    }
+
+    for (final step in ['before the read', 'compared', 'moved', 'published']) {
+      test('a list replaced once, $step: the other folders of the newer list stay', () async {
+        final f = make();
+        final a = dir('A'), b = dir('B'), c = dir('C');
+        await f.pick(pickDirectory: () async => a.path);
+        final newer = listOf({real(a): 'newer a', real(b): 'newer b', real(c): 'newer c'});
+        var times = 0;
+        void replace(String now) {
+          if (now == step && times++ == 0) access.writeAsStringSync(newer);
+        }
+
+        addTearDown(() => debugBeforeCompare = debugAfterMoveAside = null);
+        f.beforeListWrite = () async => replace('before the read');
+        debugBeforeCompare = (t) => t == access.path ? replace('compared') : null;
+        debugAfterMoveAside = (t) async => t == access.path ? replace('moved') : null;
+        f.beforeListFinalCheck = (_) async => replace('published');
+        await f.pick(pickDirectory: () async => b.path);
+        debugBeforeCompare = debugAfterMoveAside = null;
+        expect(times, greaterThan(0), reason: 'the step was reached');
+        final now = {for (final e in entries()) e['path']: e['bookmark']};
+        expect(now.keys, unorderedEquals([real(a), real(b), real(c)]));
+        expect((now[real(a)], now[real(c)]), ('newer a', 'newer c'));
+        // This pick is the later one, unless the newer list came after its publish.
+        expect(now[real(b)], step == 'published' ? 'newer b' : isNot('newer b'));
+      });
+    }
+
+    for (final (what, times) in [('for a moment', 1), ('for longer', 5)]) {
+      test('a list held $what right after its publish: recorded, no copy left', () async {
+        final f = make();
+        final a = dir('A'), b = dir('B');
+        await f.pick(pickDirectory: () async => a.path);
+        var left = 0;
+        f.beforeListFinalCheck = (_) async => left = times;
+        await withHeldFile(access.path, () => left > 0 && left-- > 0, () => f.pick(pickDirectory: () async => b.path));
+        expect({for (final e in entries()) e['path']}, {real(a), real(b)});
+        expect(keptLists(), isEmpty);
       });
     }
 

@@ -276,10 +276,11 @@ Future<void> _dropLeftoverLink(
 /// (for a delete) the copy [stillRedundant] speaks for still does. On any doubt
 /// the file is kept.
 ///
-/// With [readInTurns], what was published at [publicationPath], both full reads
-/// are made asynchronously before the last check, which then only asks whether
-/// each file still has the identity, size and time it was read with. A file that
-/// hasn't, or a volume that gives no identity, is read whole there as always.
+/// With [readInTurns] (and [identity]), the full reads of the aside and of the
+/// file at [publicationPath], which must hold [publishing], are made
+/// asynchronously before the last check, which then only asks whether each still
+/// has the identity, size and time it was read with. A file that hasn't, or a
+/// volume that gives no identity, is read whole there as always.
 Future<DropResult> _dropAside(
   File aside,
   String target, {
@@ -294,16 +295,25 @@ Future<DropResult> _dropAside(
   bool Function()? publicationHolds,
   String? publicationPath,
   Object? Function(String path)? stampOf,
-  ContentIdentity? readInTurns,
+  bool readInTurns = false,
+  ContentIdentity? publishing,
 }) {
   Object? published, dropped;
+  FileSystemException? busy; // why the published file couldn't be read in turns
   bool still(String path, Object? read) => read != null && publicationIdentity(path) == read;
   return dropVerified(
     aside,
     _dropName(target),
     (f) async {
-      if (readInTurns != null) {
-        published = await _stampHolding(publicationPath!, readInTurns);
+      if (readInTurns) {
+        published = busy = null;
+        try {
+          if (publishing != null) published = await _stampHolding(publicationPath!, publishing);
+        } on StorageBusy {
+          // Not downloaded: the last check says so.
+        } on FileSystemException catch (e) {
+          busy = e;
+        }
         dropped = await _stampHolding(f.path, identity!);
         if (dropped != null) return true;
       }
@@ -314,7 +324,15 @@ Future<DropResult> _dropAside(
     stillAllowed: stillAllowed,
     publicationHolds: publicationHolds == null
         ? null
-        : () => publicationPath != null && still(publicationPath, published) || publicationHolds(),
+        : () {
+            if (publicationPath != null && still(publicationPath, published)) return true;
+            if (busy != null) throw busy!;
+            try {
+              return publicationHolds();
+            } on StorageBusy {
+              return false; // not downloaded
+            }
+          },
     publicationPath: publicationPath,
     stampOf: stampOf,
     beforeRename: beforeAsideDelete,
@@ -327,14 +345,10 @@ Future<DropResult> _dropAside(
 // The stamp of the file at [path] when it was the same before and after a read
 // that found [content]; null otherwise, and where there are no stamps.
 Future<Object?> _stampHolding(String path, ContentIdentity content) async {
-  try {
-    final before = publicationIdentity(path);
-    if (before == null || before == noStampsHere) return null;
-    if (await ContentIdentity.ofFile(path) != content) return null;
-    return publicationIdentity(path) == before ? before : null;
-  } on FileSystemException {
-    return null;
-  }
+  final before = publicationIdentity(path);
+  if (before == null || before == noStampsHere) return null;
+  if (await ContentIdentity.ofFile(path) != content) return null;
+  return publicationIdentity(path) == before ? before : null;
 }
 
 /// A fresh name for a verified file about to be dropped. It ends in
@@ -742,11 +756,12 @@ Future<ReplaceResult> _replaceIfUnchanged(
           },
     // R-2: the target must still hold exactly what was published, read
     // synchronously between two identity stamps before the aside's final
-    // read; a throw counts as false.
+    // read; a read that fails is tried again for a moment.
     publicationHolds: () => ContentIdentity.ofFileSync(target) == publishing,
     publicationPath: target,
     stampOf: publicationIdentity,
-    readInTurns: readInTurns ? publishing : null,
+    readInTurns: readInTurns,
+    publishing: publishing,
   );
   // The publication can't be confirmed (replaced, gone, unreadable, not
   // downloaded): the version set aside may be the only durable copy (0128), so
@@ -1319,6 +1334,9 @@ Future<void> dropEqualKept(List<String> kept, {CoordinationCheck? expect}) async
 /// [beforeRestore], and [beforeAsideDelete], [beforeFinalCheck] and
 /// [afterFinalRead], as in [replaceIfUnchanged].
 ///
+/// [readInTurns] is that of [replaceIfUnchanged]: for a file that may be very
+/// large and is neither a page, a binder file nor a recovery file.
+///
 /// It is one coordinated call: a write on the target's folder and a delete of
 /// the target. A [StorageBusy] means nothing was written.
 Future<DeleteResult> deleteFileIfMatches(
@@ -1334,10 +1352,12 @@ Future<DeleteResult> deleteFileIfMatches(
   Future<void> Function(String path)? beforeFinalCheck,
   Future<void> Function(String path)? afterFinalRead,
   CoordinationCheck? expect,
+  bool readInTurns = false,
 }) async {
   if ((bytes == null) == (identity == null)) {
     throw ArgumentError('give exactly one of bytes and identity');
   }
+  if (readInTurns && identity == null) throw ArgumentError('readInTurns needs an identity');
   return coordinated(
     CoordinatedWrite([
       CoordinationIntent(folderOf(target), CoordinationKind.write),
@@ -1356,6 +1376,7 @@ Future<DeleteResult> deleteFileIfMatches(
       beforeFinalCheck,
       afterFinalRead,
       expect,
+      readInTurns,
     ),
     expect: expect,
   );
@@ -1374,6 +1395,7 @@ Future<DeleteResult> _deleteFileIfMatches(
   Future<void> Function(String path)? beforeFinalCheck,
   Future<void> Function(String path)? afterFinalRead,
   CoordinationCheck? expect,
+  bool readInTurns,
 ) async {
   // R-10, as in the replace.
   beforeRestore = _hookAndCheck(beforeRestore, expect);
@@ -1450,6 +1472,7 @@ Future<DeleteResult> _deleteFileIfMatches(
     beforeAsideDelete: beforeAsideDelete,
     beforeFinalCheck: beforeFinalCheck,
     afterFinalRead: afterFinalRead,
+    readInTurns: readInTurns,
   );
   if (drop.kind == DropKind.failed) {
     // A file that arrived at the old name is newer data: it goes back first.
