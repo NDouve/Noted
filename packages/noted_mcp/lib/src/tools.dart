@@ -5,7 +5,7 @@
 import 'dart:convert';
 
 import 'package:noted_core/noted_core_read.dart';
-import 'package:noted_core/sheet.dart' show SheetAiText, SheetSearchTexts, WorkBudget, sheetAiText, sheetSearchPlaces, sheetTextTooLarge, sheetTextWork;
+import 'package:noted_core/sheet.dart' show SheetAiText, SheetSearchTexts, WorkBudget, sheetAiText, sheetSearchCharacters, sheetSearchPlaces, sheetTextTooLarge, sheetTextWork;
 
 import 'connection.dart' show Permission;
 import 'library.dart';
@@ -43,6 +43,11 @@ const int sheetReadMaxLength = 4 * 1024 * 1024;
 /// The most UTF-16 units of Sheet box data that one search decodes. A sheet it
 /// has no room for is searched by its stored snapshot.
 const int sheetSearchMaxLength = 32 * 1024 * 1024;
+
+/// The most characters of cells that one search looks at in all its sheets. One
+/// that may take [sheetSearchCharacters] and has no room for them is searched by
+/// its stored snapshot too.
+const int sheetSearchMaxCharacters = 64 * 1024 * 1024;
 
 /// The box types the server can render, by type id. Any other box
 /// (unsupported, or from a newer module) is a placeholder.
@@ -171,6 +176,7 @@ final class NotedTools {
 
   final WorkBudget _sheetWork = WorkBudget(sheetTextWork);
   int _sheetsSearched = 0; // UTF-16 units
+  int _sheetCharacters = 0;
 
   bool _canRead(LibraryPage p) {
     if (p.locked) return false;
@@ -695,7 +701,9 @@ final class NotedTools {
   List<String> _sheetMatches(BoxRecord box, SearchQuery q) {
     final length = box.data?.length ?? 0;
     SheetSearchTexts? texts;
-    if (!_isLongSheet(box) && _sheetsSearched + length <= sheetSearchMaxLength) {
+    if (!_isLongSheet(box) &&
+        _sheetsSearched + length <= sheetSearchMaxLength &&
+        _sheetCharacters + sheetSearchCharacters <= sheetSearchMaxCharacters) {
       _sheetsSearched += length;
       texts = sheetSearchPlaces(_decodeSafe(box), budget: _sheetWork, filter: _withoutHiddenAddresses);
       if (texts == null) return const [];
@@ -707,12 +715,18 @@ final class NotedTools {
       return ranges == null ? const [] : ['box ${box.id} (sheet): ${snippetOf(text, ranges).text}'];
     }
     final places = sheetPlaces(q, texts);
-    if (places == null) return const [];
+    _sheetCharacters += texts.characters;
+    // Said without a match too: there may be one in the rest.
+    final cut = [
+      if (texts.stoppedAt case final place?) 'box ${box.id} (sheet): nothing from $place on was searched, the cells hold too much text',
+    ];
+    if (places == null) return cut;
     final unfinished = texts.unfinished;
     return [
       ..._placeEntries(box.id, 'sheet', places),
       if (unfinished > 0)
         'box ${box.id} (sheet): the ${unfinished == 1 ? 'result of 1 formula was' : 'results of $unfinished formulas were'} not searched, they take too much work',
+      ...cut,
     ];
   }
 

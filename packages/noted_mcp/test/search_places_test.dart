@@ -266,6 +266,34 @@ void main() {
       ]);
     });
 
+    test('copies of a long text are searched up to 16 Mi characters a sheet and 64 Mi a search, and the rest is told', () async {
+      final long = 'okapi ${'x' * 32494}';
+      BoxRecord copies(int i) => _sheet('s$i', {
+        'A': [
+          ['gnu$i', long],
+          for (var i = 0; i < 20000; i++) [_formula('=B1')],
+          ['zebu'],
+        ],
+      }, row: i, snapshot: 'okapi gnu$i');
+      const rest = 'nothing from A!A517 on was searched, the cells hold too much text';
+      put([copies(0)]);
+      final watch = Stopwatch()..start();
+      expect(await find('gnu0'), ['box s0 (sheet, A!A1): gnu0', 'box s0 (sheet): $rest']);
+      expect(await find('okapi'), [
+        for (final at in ['B1', 'A2', 'A3']) startsWith('box s0 (sheet, A!$at): okapi xx'),
+        'box s0 (sheet): and 513 more',
+        'box s0 (sheet): $rest',
+      ]);
+      expect(await find('zebu'), ['box s0 (sheet): $rest'], reason: 'it is there, so it isn\'t left unsaid');
+      put([for (var i = 0; i < 6; i++) copies(i)]);
+      final found = await find('gnu9 gnu5');
+      expect(found.take(4), [for (var i = 0; i < 4; i++) 'box s$i (sheet): $rest']);
+      expect(found, hasLength(4));
+      expect((await find('gnu5')).last, 'box s5 (sheet): okapi gnu5', reason: 'by its snapshot');
+      // It took 40 seconds for each search of one sheet.
+      expect(watch.elapsed, lessThan(const Duration(seconds: 20)));
+    });
+
     test('one too large to read is searched by its snapshot, filtered and without a place', () async {
       const gone = 'noted:page/${Ids.hidden}';
       const snapshot = 'okapi\t[diary]($gone) $gone end';

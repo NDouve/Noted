@@ -101,6 +101,45 @@ void main() {
     expect(all.rows.elementAt(1).cells.last.value, '');
   });
 
+  test('the rows end where the cells hold more characters than asked for', () {
+    final copies = boxOf([
+      sheetOf('One', [
+        ['x' * 100],
+        for (var i = 0; i < 9; i++) [i, formula('=A1')],
+        ['last'],
+      ]),
+      sheetOf('Two', []),
+    ]);
+    // 100, then 1 + 3 + 100 for each row: the third formula doesn't fit.
+    SheetSearchTexts most(int characters) => sheetSearchPlaces(copies, clock: testClock, characters: characters)!;
+    final cut = most(411);
+    expect([for (final row in cut.rows) row.place], ['One!A1:B11', 'One!A1', 'One!A2:B2', 'One!A3:B3', 'One!A4']);
+    expect((cut.stoppedAt, cut.characters), ('One!B4', 309));
+    expect(cut.rows, hasLength(5));
+    expect((cut.stoppedAt, cut.characters), ('One!B4', 309), reason: 'counted once');
+    final whole = most(100 + 9 * 104 + 4);
+    expect([for (final row in whole.rows) row.place].last, 'Two!A1');
+    expect((whole.stoppedAt, whole.characters), (null, 1040));
+  });
+
+  test('a long text many cells show is filtered once, in a search and in an answer', () {
+    final long = 'okapi ' * 50;
+    final copies = mainOf([
+      [long],
+      for (var i = 0; i < 1000; i++) [formula('=A1')],
+    ]);
+    var filtered = 0;
+    String filter(String text) {
+      if (text == long) filtered++;
+      return text == long ? '' : text;
+    }
+
+    expect(texts(copies, filter: filter).rows, hasLength(1002));
+    expect(filtered, 1);
+    textOf(copies, filter: filter);
+    expect(filtered, 2);
+  });
+
   test('a search that stops early reads no further', () {
     final long = mainOf([
       for (var row = 0; row < 500; row++) [formula('=$row+1')],

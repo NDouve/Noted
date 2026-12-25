@@ -60,6 +60,15 @@ const int sheetTextSheets = 200;
 const int sheetTextCells = 480000;
 const int sheetTextRowBlocks = 120000;
 
+/// The most characters of values and formulas a search looks at in one box. A
+/// formula can show another cell's text again for a few bytes of data. A full
+/// 2 MiB box has room for 280 characters in each result of the 50,000 formulas
+/// a calculation takes, next to all its own text.
+const int sheetSearchCharacters = 16 * 1024 * 1024;
+
+/// A text this long is filtered and cleaned once, however many cells show it.
+const int _longText = 64;
+
 /// The answer for data over one of these limits.
 const String sheetTextTooLarge = '[sheet too large to read]';
 
@@ -98,10 +107,12 @@ SheetAiText? sheetAiText(
 
 /// The texts of a Sheet box's saved data [json] for a search, or null when it
 /// isn't version 1 data. [filter] and [budget] are as for [sheetAiText]. Data
-/// with too much in it gives no rows, and [SheetSearchTexts.tooLarge].
+/// with too much in it gives no rows, and [SheetSearchTexts.tooLarge]. The rows
+/// end where the cells hold more than [characters]: [SheetSearchTexts.stoppedAt].
 SheetSearchTexts? sheetSearchPlaces(
   Object? json, {
   WorkBudget? budget,
+  int characters = sheetSearchCharacters,
   DateTime Function() clock = DateTime.now,
   String Function(String text)? filter,
 }) {
@@ -112,16 +123,17 @@ SheetSearchTexts? sheetSearchPlaces(
     CellEvaluator(data, clock: clock, budget: budget ?? WorkBudget(sheetTextWork)),
     filter ?? (text) => text,
   );
-  return SheetSearchTexts._(data, _shownNames(data), cells, tooLarge: tooLarge);
+  return SheetSearchTexts._(data, _shownNames(data), cells, characters, tooLarge: tooLarge);
 }
 
 /// The texts of a whole Sheet box, row by row.
 final class SheetSearchTexts {
-  SheetSearchTexts._(this._data, this._names, this._cells, {required this.tooLarge});
+  SheetSearchTexts._(this._data, this._names, this._cells, this._most, {required this.tooLarge});
 
   final SheetData _data;
   final List<String> _names;
   final _CellTexts _cells;
+  final int _most;
 
   /// Whether the data has too much in it to be read, so [rows] is empty and
   /// only the box's snapshot can be searched.
@@ -138,8 +150,19 @@ final class SheetSearchTexts {
   int get unfinished => _unfinished;
   int _unfinished = 0;
 
+  /// How many characters of values and formulas were read so far.
+  int get characters => _characters;
+  int _characters = 0;
+
+  /// The first cell that was left out because the cells hold too much text, such
+  /// as `Budget!B17`. Nothing from there on is in [rows]. Null when nothing is
+  /// left out, or [rows] hasn't been read that far.
+  String? get stoppedAt => _stoppedAt;
+  String? _stoppedAt;
+
   Iterable<SheetSearchRow> _rows() sync* {
-    _unfinished = 0;
+    _unfinished = _characters = 0;
+    _stoppedAt = null;
     for (var sheet = 0; sheet < _data.sheets.length; sheet++) {
       final used = _filledIn(_data, CellRange(sheet, 0, 0, maxRows - 1, maxColumns - 1));
       final name = quoteSheetName(_names[sheet]);
@@ -161,20 +184,29 @@ final class SheetSearchTexts {
           if (!cell.isFilled) continue;
           final column = stored.columnAt(i);
           final (:value, :formula, imported: _, :pending) = _cells.read(cell, CellAddress(sheet, row, column));
+          final place = '$name!${columnLetters(column)}${row + 1}';
+          final length = value.length + (formula?.length ?? 0);
+          if (_characters + length > _most) {
+            _stoppedAt = place;
+            break;
+          }
+          _characters += length;
           if (pending) _unfinished++;
           cells.add(
             SheetSearchCell._(
-              '$name!${columnLetters(column)}${row + 1}',
-              pending ? '' : _oneLine(value),
-              formula == null ? null : _oneLine(formula),
+              place,
+              pending ? '' : _cells.oneLine(value),
+              formula == null ? null : _cells.oneLine(formula),
             ),
           );
         }
+        if (cells.isEmpty) return;
         final first = cells.first.place;
         yield SheetSearchRow._(
-          cells.length == 1 ? first : '$first:${columnLetters(stored.lastFilled)}${row + 1}',
+          cells.length == 1 ? first : '$first:${cells.last.place.substring(name.length + 1)}',
           cells,
         );
+        if (_stoppedAt != null) return;
       }
     }
   }
@@ -372,10 +404,17 @@ CellRange? _filledIn(SheetData data, CellRange range) {
 
 /// What the cells hold, as text.
 final class _CellTexts {
-  _CellTexts(this._evaluator, this._filter);
+  _CellTexts(this._evaluator, this._filterOf);
 
   final CellEvaluator _evaluator;
-  final String Function(String text) _filter;
+  final String Function(String text) _filterOf;
+
+  /// The long texts done so far. Many cells can show one text.
+  final Map<String, String> _filtered = {}, _onOneLine = {};
+
+  String _filter(String text) => text.length < _longText ? _filterOf(text) : _filtered[text] ??= _filterOf(text);
+
+  String oneLine(String text) => text.length < _longText ? _oneLine(text) : _onOneLine[text] ??= _oneLine(text);
 
   /// The whole text [cell] shows and its formula, filtered. `imported` is a
   /// value from the file the box was made of, and `pending` a formula without

@@ -36,25 +36,21 @@ SearchPlaces placesIn(SearchQuery q, Iterable<PlacedText> parts) {
 
 /// Where the words of [q] are in a Sheet box, or null when the box doesn't hold
 /// all of them: the cells that hold every word, else the rows that do, else the
-/// cells that hold one. It reads every row, so [SheetSearchTexts.unfinished] is
-/// final after it.
+/// cells that hold one. It reads every row, so [SheetSearchTexts.unfinished] and
+/// [SheetSearchTexts.stoppedAt] are final after it.
 SearchPlaces? sheetPlaces(SearchQuery q, SheetSearchTexts texts) {
   final cells = _First<SheetSearchCell>(), rows = _First<SheetSearchRow>(), any = _First<SheetSearchCell>();
   final words = q.terms.length;
+  final held = _HeldTerms(q);
   final inBox = <int>{};
   for (final row in texts.rows) {
     final inRow = <int>{};
     for (final cell in row.cells) {
-      final folded = foldString(cell.text);
-      var held = 0;
-      for (var i = 0; i < words; i++) {
-        if (!q.terms[i].occursIn(folded)) continue;
-        held++;
-        inRow.add(i);
-      }
-      if (held == words) {
+      final inCell = held.of(cell);
+      inRow.addAll(inCell);
+      if (inCell.length == words) {
         cells.add(cell);
-      } else if (held > 0) {
+      } else if (inCell.isNotEmpty) {
         any.add(cell);
       }
     }
@@ -63,7 +59,7 @@ SearchPlaces? sheetPlaces(SearchQuery q, SheetSearchTexts texts) {
   }
   if (inBox.length < words) return null;
   if (cells.count == 0 && rows.count > 0) {
-    return (shown: [for (final row in rows.items) (place: row.place, snippet: _rowSnippet(q, row))], more: rows.more);
+    return (shown: [for (final row in rows.items) (place: row.place, snippet: _rowSnippet(q, held, row))], more: rows.more);
   }
   final found = cells.count > 0 ? cells : any;
   return (shown: [for (final cell in found.items) (place: cell.place, snippet: _snippet(q, cell.text))], more: found.more);
@@ -116,17 +112,41 @@ String? fencedText(String text) {
 String _snippet(SearchQuery q, String text) => snippetOf(text, q.termRangesIn(text)).text.trim();
 
 // The snippets of the first cell with each word.
-String _rowSnippet(SearchQuery q, SheetSearchRow row) {
-  final left = {...q.terms};
+String _rowSnippet(SearchQuery q, _HeldTerms held, SheetSearchRow row) {
+  final left = {for (var i = 0; i < q.terms.length; i++) i};
   final out = <String>[];
   for (final cell in row.cells) {
-    final folded = foldString(cell.text);
     final before = left.length;
-    left.removeWhere((t) => t.occursIn(folded));
+    left.removeAll(held.of(cell));
     if (left.length < before) out.add(_snippet(q, cell.text));
     if (left.isEmpty) break;
   }
   return out.join(' … ');
+}
+
+/// Which terms of a query, by index, a cell holds. A term never runs over a line
+/// break, so its value and its formula are looked at one by one, and a long text
+/// that many cells show only once.
+final class _HeldTerms {
+  _HeldTerms(this._query);
+
+  final SearchQuery _query;
+  final Map<String, Set<int>> _ofText = {};
+
+  Set<int> of(SheetSearchCell cell) => switch (cell.formula) {
+    null => _of(cell.value),
+    final formula => {..._of(cell.value), ..._of(formula)},
+  };
+
+  Set<int> _of(String text) => text.length < 64 ? _find(text) : _ofText[text] ??= _find(text);
+
+  Set<int> _find(String text) {
+    final folded = foldString(text);
+    return {
+      for (final (i, term) in _query.terms.indexed)
+        if (term.occursIn(folded)) i,
+    };
+  }
 }
 
 final class _First<T> {
