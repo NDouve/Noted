@@ -22,8 +22,9 @@ enum CollectionOperator {
   on('on', 'is on'),
   before('before', 'is before'),
   after('after', 'is after'),
-  nextDays('nextDays', 'is in the next days'),
-  pastDays('pastDays', 'is in the past days'),
+  // A number follows, then "days".
+  nextDays('nextDays', 'is in the next'),
+  pastDays('pastDays', 'is in the past'),
   isOn('isOn', 'is on'),
   isOff('isOff', 'is off'),
   anyOf('anyOf', 'is any of'),

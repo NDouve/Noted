@@ -134,7 +134,7 @@ void main() {
       await t.tap(find.text('OK'));
       await t.pumpAndSettle();
       expect(t.matching, '1 of 3 records match');
-      await t.pick('rule-operator-0', 'is in the next days');
+      await t.pick('rule-operator-0', 'is in the next');
       expect(t.widget<TextField>(_key('rule-value-0')).controller!.text, '', reason: 'days, not a date');
       await t.fill('rule-value-0', '7');
       expect(t.matching, '1 of 3 records match');

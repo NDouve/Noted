@@ -477,10 +477,13 @@ class _FilterDialogState extends State<_FilterDialog> {
       },
       decoration: InputDecoration(
         labelText: switch (kind) {
-          _ValueKind.days => 'Days',
+          _ValueKind.days => 'Number',
           _ValueKind.number when field?.unit != null => 'Value (${field!.unit})',
           _ => 'Value',
         },
+        // It shows without the focus only while the label is out of its way.
+        floatingLabelBehavior: kind == _ValueKind.days ? FloatingLabelBehavior.always : null,
+        suffixText: kind == _ValueKind.days ? 'days' : null,
         errorText: draft.problem,
         errorMaxLines: 3,
         suffixIcon: kind != _ValueKind.date
