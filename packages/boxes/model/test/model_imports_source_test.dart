@@ -24,9 +24,7 @@ void main() {
       for (final match in directive.allMatches(file.readAsStringSync())) {
         final uri = match[1]!;
         expect(
-          allowed.contains(uri) ||
-              (isPngWriter && uri == 'dart:io') ||
-              RegExp(r'^\w+\.dart$').hasMatch(uri),
+          allowed.contains(uri) || (isPngWriter && uri == 'dart:io') || RegExp(r'^\w+\.dart$').hasMatch(uri),
           isTrue,
           reason: '${file.path}: $uri',
         );

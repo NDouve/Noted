@@ -180,7 +180,11 @@ void main() {
 
   testWidgets('a format this version doesn\'t know needs a newer one', (t) async {
     final folder = ModelFolder();
-    final w = await _selected(t, folder: folder, data: modelData(folder, rackStl(), more: const {'format': 'step'}));
+    final w = await _selected(
+      t,
+      folder: folder,
+      data: modelData(folder, rackStl(), more: const {'format': 'step'}),
+    );
     _shows(w, 'This file needs a newer version of Noted');
   });
 
@@ -231,7 +235,8 @@ void main() {
   group('the budget', () {
     late ModelBudget budget;
     final said = <String>[];
-    ModelShare share(String name) => budget.share(onEvicted: () => said.add('$name evicted'), onRoom: () => said.add('$name room'));
+    ModelShare share(String name) =>
+        budget.share(onEvicted: () => said.add('$name evicted'), onRoom: () => said.add('$name room'));
 
     setUp(() {
       budget = ModelBudget(1000);

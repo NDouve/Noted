@@ -30,6 +30,7 @@ export 'package:noted_box_model/src/render/model_renderer.dart';
 export 'package:noted_box_model/src/ui/model_box_view.dart';
 export 'package:noted_box_model/src/ui/model_drawing.dart';
 export 'package:noted_box_model/src/ui/model_panel.dart';
+
 export 'model_files.dart';
 
 /// A page's folder in memory that tells lengths.
@@ -101,8 +102,7 @@ Uint8List rackStl() => binaryStl([for (final (_, solid) in rack) ...solid]);
 Uint8List partsStl() => bytesOf(textStl([('Base', box(40, 30, 10)), ('Lid', box(20, 30, 5, 10, 0, 10))]));
 
 /// A picture that can be told from any other.
-Uint8List testPng([int shade = 40]) =>
-    encodeShades(Uint8List(48 * 36)..fillRange(0, 48 * 36, shade), 48, 36);
+Uint8List testPng([int shade = 40]) => encodeShades(Uint8List(48 * 36)..fillRange(0, 48 * 36, shade), 48, 36);
 
 ModelPicture testPicture([int shade = 40]) => ModelPicture.tryOf(testPng(shade))!;
 
@@ -116,7 +116,9 @@ ModelData modelData(
 }) {
   ModelSummary summary;
   try {
-    summary = ModelSummary.of(readModel(bytes, name.endsWith('3mf') ? ModelFormat.threeMf : ModelFormat.stl, ModelLimits.desktop));
+    summary = ModelSummary.of(
+      readModel(bytes, name.endsWith('3mf') ? ModelFormat.threeMf : ModelFormat.stl, ModelLimits.desktop),
+    );
   } on Object {
     summary = ModelSummary();
   }
@@ -154,8 +156,18 @@ class FakeWorker implements ModelWorker {
     fileUnit: null,
     bounds: bounds,
     parts: const [
-      ModelPartDescription(key: '0', name: 'Base', triangles: 12, bounds: ModelBounds((x: 0, y: 0, z: 0), (x: 40, y: 30, z: 10))),
-      ModelPartDescription(key: '1', name: 'Lid', triangles: 12, bounds: ModelBounds((x: 10, y: 0, z: 10), (x: 30, y: 30, z: 15))),
+      ModelPartDescription(
+        key: '0',
+        name: 'Base',
+        triangles: 12,
+        bounds: ModelBounds((x: 0, y: 0, z: 0), (x: 40, y: 30, z: 10)),
+      ),
+      ModelPartDescription(
+        key: '1',
+        name: 'Lid',
+        triangles: 12,
+        bounds: ModelBounds((x: 10, y: 0, z: 10), (x: 30, y: 30, z: 15)),
+      ),
     ],
     triangles: 24,
     skipped: all.skipped,
@@ -174,7 +186,9 @@ class FakeWorker implements ModelWorker {
   ModelFrame frameFor(ModelDrawRequest request) => ModelFrame(
     width: 2,
     height: 2,
-    rgba: Uint8List.fromList([for (var i = 0; i < 4; i++) ...[120, 120, 120, 255]]),
+    rgba: Uint8List.fromList([
+      for (var i = 0; i < 4; i++) ...[120, 120, 120, 255],
+    ]),
     camera: request.camera,
     moving: request.moving,
     isComplete: all.isComplete,
@@ -239,8 +253,10 @@ class FakeRenderers {
   int get live => made.where((worker) => !worker.isStopped).length;
 
   /// Answers the picture asked for last that waits.
-  void finishPicture([int shade = 90]) =>
-      made.expand((worker) => worker.pictures).lastWhere((picture) => !picture.isCompleted).complete(testPicture(shade));
+  void finishPicture([int shade = 90]) => made
+      .expand((worker) => worker.pictures)
+      .lastWhere((picture) => !picture.isCompleted)
+      .complete(testPicture(shade));
 }
 
 /// The real renderer on this thread.
@@ -361,7 +377,8 @@ class ModelWorld {
     await settle();
   }
 
-  ModelBoxViewState state([int index = 0]) => t.stateList<ModelBoxViewState>(find.byType(ModelBoxView)).elementAt(index);
+  ModelBoxViewState state([int index = 0]) =>
+      t.stateList<ModelBoxViewState>(find.byType(ModelBoxView)).elementAt(index);
   ModelControl get control => state().control;
   Finder get surface => find.byKey(modelSurfaceKey);
   Offset get middle => t.getCenter(surface);
@@ -378,7 +395,12 @@ class ModelWorld {
   }
 
   /// A press that travels [by] in two steps.
-  Future<void> drag(Offset by, {Offset? from, int buttons = kPrimaryButton, PointerDeviceKind kind = PointerDeviceKind.mouse}) async {
+  Future<void> drag(
+    Offset by, {
+    Offset? from,
+    int buttons = kPrimaryButton,
+    PointerDeviceKind kind = PointerDeviceKind.mouse,
+  }) async {
     final gesture = await t.startGesture(from ?? middle, buttons: buttons, kind: kind);
     await gesture.moveBy(by / 2);
     await t.pump();

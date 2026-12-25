@@ -18,7 +18,12 @@ import 'model_ui_support.dart';
 /// A box in Focus view whose pictures wait to be let through.
 Future<(ModelWorld, FakeRenderers)> _waiting(WidgetTester t, {Map<String, Object?> more = const {}}) async {
   final folder = ModelFolder(), fake = FakeRenderers()..holdsPictures = true;
-  final w = ModelWorld(t, folder: folder, fake: fake, data: modelData(folder, rackStl(), more: more));
+  final w = ModelWorld(
+    t,
+    folder: folder,
+    fake: fake,
+    data: modelData(folder, rackStl(), more: more),
+  );
   await w.pump();
   await w.enter();
   w.control.setHidden(['1'], hidden: true);
@@ -162,7 +167,9 @@ void main() {
   testWidgets('when the look changes meanwhile the picture is made once more', (t) async {
     final (w, fake) = await _waiting(t);
     Future<void> outside(String key) async {
-      final data = w.saved.change({'hidden': [key]});
+      final data = w.saved.change({
+        'hidden': [key],
+      });
       w.c.applyExternal(w.c.page.replaceNode(commitBox(w.record, w.module.codec, data)), save: false);
       await w.settle();
     }
@@ -180,7 +187,9 @@ void main() {
   testWidgets('after a second change it goes in without a picture, and the old one is removed', (t) async {
     final (w, fake) = await _waiting(t);
     for (final key in ['7', '8']) {
-      final data = w.saved.change({'hidden': [key]});
+      final data = w.saved.change({
+        'hidden': [key],
+      });
       w.c.applyExternal(w.c.page.replaceNode(commitBox(w.record, w.module.codec, data)), save: false);
       fake.finishPicture();
       await w.settle();
@@ -221,12 +230,10 @@ void main() {
     w.control.setTitle('Rack');
     w.control.setBackground(ModelBackground.dark);
     w.control.setFileUnit(ModelFileUnit.cm);
-    expect((w.saved.units, w.saved.title, w.saved.background, w.saved.fileUnit), (
-      ModelUnits.inch,
-      'Rack',
-      ModelBackground.dark,
-      ModelFileUnit.cm,
-    ));
+    expect(
+      (w.saved.units, w.saved.title, w.saved.background, w.saved.fileUnit),
+      (ModelUnits.inch, 'Rack', ModelBackground.dark, ModelFileUnit.cm),
+    );
     expect(w.c.hasOpenEditorCommits, isFalse);
     expect(w.saved.picture, isNotNull);
   });
@@ -250,7 +257,10 @@ void main() {
     testWidgets('an STL asks its unit once, millimeters chosen, then keeps the file with its picture', (t) async {
       final (w, fake) = await open(t, () async => offered('rack.stl', rackStl()));
       expect(find.byKey(modelUnitDialogKey), findsOneWidget);
-      expect(t.widget<DropdownButton<ModelFileUnit>>(find.byType(DropdownButton<ModelFileUnit>)).value, ModelFileUnit.mm);
+      expect(
+        t.widget<DropdownButton<ModelFileUnit>>(find.byType(DropdownButton<ModelFileUnit>)).value,
+        ModelFileUnit.mm,
+      );
       expect(w.folder.files, isEmpty, reason: 'nothing before the answer');
       await w.tap(find.widgetWithText(FilledButton, 'Add'));
       expect((w.saved.fileName, w.saved.format, w.saved.fileUnit), ('rack.stl', ModelFormat.stl, ModelFileUnit.mm));
