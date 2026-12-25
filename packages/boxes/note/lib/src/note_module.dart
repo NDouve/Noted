@@ -693,18 +693,14 @@ class _NoteEditorState extends State<_NoteEditor>
     }
     // Data changed outside this editor (for example a reload): start over.
     if (!identical(widget.box.data, _shown)) {
-      // The host can rebuild with data older than what this editor has
-      // committed: it only hears of a commit when something else changes the
-      // page, so a rebuild for another reason (the pointer entering or
-      // leaving the box, which a table's menu causes) hands over the node it
-      // was last given. That is the data it gave last time, not a change
-      // from outside; starting over from it would drop the editor's undo
-      // history and its latest edits.
-      if (identical(widget.box.data, oldWidget.box.data) ||
-          jsonEncode(widget.box.data.document) ==
-              jsonEncode(oldWidget.box.data.document)) {
-        return;
-      }
+      // The host caches the object it hands over: after a commit it is the
+      // editor's own ([_shown]), so a rebuild for another reason (the pointer
+      // entering or leaving the box, which a table's menu causes) doesn't get
+      // here. The object of the last build again means the host took no commit
+      // and nothing came from outside: the editor keeps its edits and its undo
+      // history. Another object with the last build's content is a change: the
+      // box was put back to it after a commit the last build doesn't have.
+      if (identical(widget.box.data, oldWidget.box.data)) return;
       // The same content in another object (the host decoded it again): the
       // editor already shows it.
       // A change to the other keys only (the box's settings) leaves the

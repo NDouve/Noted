@@ -5,6 +5,8 @@
 // A change from outside reaches the page at once and the editor a frame later.
 // What is typed in between is merged with it (0051): neither is lost.
 
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -163,6 +165,52 @@ void main() {
     editor.undoManager.undo();
     await frames(t);
     expect(_lines(live()), ['onexy']);
+  });
+
+  testWidgets('an outside change back to what the editor was built with is shown, not typed over', (t) async {
+    final editor = await open(t, ['one']);
+    // A commit doesn't rebuild the box, so its last build still has 'one'.
+    await type(editor, 0, 3, 'x');
+    expect(_lines(live()), ['onex']);
+    outside(['one']);
+    await frames(t);
+    expect(_lines(live()), ['one']);
+    final now = ed(t);
+    expect(now.getNodeAtPath([0])!.delta!.toPlainText(), 'one');
+    await type(now, 0, 3, '!');
+    expect(_lines(live()), ['one!']);
+    await frames(t);
+    expect(_lines(live()), ['one!']);
+    expect(live().isConflicted, isFalse);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('the pointer entering and leaving the box keeps the editor, its edits and its undo history', (t) async {
+    final editor = await open(t, ['one']);
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: const Offset(1100, 700));
+    addTearDown(mouse.removePointer);
+    await frames(t);
+    NoteData shown() => (t
+        .widgetList(find.byWidgetPredicate((w) => '${w.runtimeType}' == '_NoteEditor'))
+        .single as dynamic).box.data as NoteData;
+    final inside = t.getCenter(find.byType(AppFlowyEditor));
+    var text = 'one';
+    for (final to in [inside, const Offset(1100, 700)]) {
+      await type(editor, 0, text.length, 'x');
+      text += 'x';
+      final before = shown();
+      await mouse.moveTo(to);
+      await frames(t);
+      expect(identical(shown(), before), isFalse, reason: 'the box was built again, with the typed note');
+      expect(identical(ed(t), editor), isTrue);
+      expect(editor.getNodeAtPath([0])!.delta!.toPlainText(), text);
+      expect(_lines(live()), [text]);
+    }
+    expect(editor.undoManager.undoStack.isNonEmpty, isTrue);
+    editor.undoManager.undo();
+    await frames(t);
+    expect(_lines(live()), isNot([text]));
   });
 
   testWidgets('a recorded version this build cannot read stays, with the typed note beside it', (t) async {
