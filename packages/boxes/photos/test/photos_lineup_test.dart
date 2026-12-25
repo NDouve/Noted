@@ -161,12 +161,14 @@ void main() {
 
   testWidgets('the name of a photo takes no point away from it', (t) async {
     final w = await _open(t);
-    final at = t.getCenter(find.byKey(photosSideKey(_before)));
-    await t.tapAt(at, kind: _mouse);
-    await w.settle();
-    final pane = w.active.paneOf(_before)!;
-    final isOnPhoto = pane.photo.contains(pane.toPhoto(at - t.getTopLeft(w.surface)));
-    expect(w.input.lineUp!.before.length, isOnPhoto ? 1 : 0);
+    // There the name is on the photo.
+    await w.pump(window: const Size(390, 740));
+    final at = t.getCenter(find.byKey(photosSideKey(_before))), pane = w.active.paneOf(_before)!;
+    final point = pane.toPhoto(at - t.getTopLeft(w.surface));
+    expect(pane.photo.contains(point), isTrue);
+    await w.click(at);
+    expect(w.input.lineUp?.before.single, isNotNull);
+    _near(w.input.lineUp!.before.single, point.x, point.y);
     expect(w.active.photo!.id, 'three', reason: 'it works on no other photo');
   });
 
