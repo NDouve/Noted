@@ -299,10 +299,7 @@ final class _MarkPainter extends CustomPainter {
         ..drawPath(ring, line(plot.look.accent, 2));
     }
     if (focus.hasFocus) {
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(plot.frame, const Radius.circular(4)),
-        line(plot.look.accent, 2),
-      );
+      canvas.drawRRect(RRect.fromRectAndRadius(plot.frame, const Radius.circular(4)), line(plot.look.accent, 2));
     }
   }
 

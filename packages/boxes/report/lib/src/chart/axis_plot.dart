@@ -155,7 +155,7 @@ final class AxisPlot extends PlotLayout {
     }
     plot = Rect.fromLTRB(left, top, math.max(left + 1, right), math.max(top + 1, bottom));
     for (final label in below) {
-      labels.add(PlacedLabel(label.painter, label.at + Offset(0, plot.bottom + gap),isTurned: label.isTurned));
+      labels.add(PlacedLabel(label.painter, label.at + Offset(0, plot.bottom + gap), isTurned: label.isTurned));
     }
 
     if (tickLabels.isNotEmpty) {

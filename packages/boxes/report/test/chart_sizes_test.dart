@@ -156,7 +156,8 @@ void main() {
   }
 
   testWidgets('the names of bars are apart at every height', (t) async {
-    for (final count in [2, 3, 5, 8, 13, 30]) {
+    // Of 43 bars the last is named in some heights, and moved up to fit.
+    for (final count in [2, 5, 13, 30, 43]) {
       final asked = (await t.runAsync(
         () => ask(ChartKind.bar, [
           for (var i = 0; i < count; i++) ['Name $i', 'x', i],
