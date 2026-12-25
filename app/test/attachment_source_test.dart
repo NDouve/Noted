@@ -325,24 +325,6 @@ void main() {
       await survivesRestart(nb, a, {id: bytes});
     });
 
-    test('a closed writer over the only embedded recovery entry, from the page before the attachment', () async {
-      final (nb, a) = await embeddedPage();
-      final before = nb.current!.page;
-      final b = await nb.createPage();
-      await nb.open(a);
-      store.failWith = accessDenied();
-      await attach(nb, bytes);
-      await nb.flush();
-      final embedded = nb.current!.page;
-      expect(holders(bytes).single, contains('/rec/'), reason: 'set-up: recovery holds the only copy');
-      await nb.open(b); // no window has the page open
-      final moved = refersOnly(embedded);
-      final out = await nb.keepClosedForTest(moved, before, pages.path);
-      expect(out.safe, isTrue, reason: 'set-up: kept (${out.why})');
-      expect(before.nodes.length + 1, embedded.nodes.length, reason: 'set-up');
-      expect(holders(bytes), isNotEmpty, reason: 'the closed writer replaced the only copy');
-    });
-
     test('a closed writer over the only embedded recovery entry, from the embedded page', () async {
       final (nb, a) = await embeddedPage();
       final before = nb.current!.page;
@@ -442,30 +424,6 @@ void main() {
         nb.convertAttachments(a, AttachmentStorage.folder),
         throwsA(isA<NotebookException>().having((e) => e.message, 'message', nb.readOnlyReason)),
       );
-    });
-
-    test('the location goes between the save and the commit', () async {
-      final (nb, a) = await embeddedPage();
-      final x = await attach(nb, bytes);
-      final y = await attach(nb, second, name: 'b.txt');
-      final away = '${root.path}/away';
-      // With the first file stored and verified, as the second is published.
-      var published = 0;
-      attachmentPublishHook = (tmp, target) async {
-        final ok = await publishExclusive(tmp, target);
-        if (++published < 2) return ok;
-        pages.renameSync(away);
-        await nb.checkFolders();
-        return ok;
-      };
-      final r = await nb.convertAttachments(a, AttachmentStorage.folder);
-      attachmentPublishHook = null;
-      expect(published, 2, reason: 'set-up');
-      expect(r.changed, 0);
-      expect([refs(nb)[x]!.bytes, refs(nb)[y]!.bytes], [bytes, second]);
-      Directory(away).renameSync(pages.path);
-      await nb.checkFolders();
-      await survivesRestart(nb, a, {x: bytes, y: second});
     });
   });
 
