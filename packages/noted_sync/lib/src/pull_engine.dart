@@ -343,6 +343,7 @@ class PullEngine {
     if (!await workingCopy.exists()) {
       throw _PauseRound('the $_name folder is missing on this device');
     }
+    if (binderRoot) _checkState();
     await _start();
     final j = _journal!;
     final rootGone = SyncStatus(
@@ -460,6 +461,17 @@ class PullEngine {
   Future<void> _save() => _store.save(_journal!);
 
   // --- Start ---------------------------------------------------------------
+
+  // The engine writes and deletes in these, so none may lead elsewhere.
+  void _checkState() {
+    for (final dir in [stateDir, _tmpDir, _blobs.dir, _keep.dir]) {
+      final type = FileSystemEntity.typeSync(dir.path, followLinks: false);
+      if (type != FileSystemEntityType.directory &&
+          type != FileSystemEntityType.notFound) {
+        throw JournalUnreadable('a folder of the sync state is not a folder');
+      }
+    }
+  }
 
   Future<void> _start() async {
     if (_started) return;

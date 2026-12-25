@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_sync/noted_sync.dart';
 
 import 'harness.dart';
 
@@ -247,6 +248,43 @@ void main() {
     await h.round();
     expect(h.engine.binderCopy!.name, 'Journeys');
   });
+
+  for (final name in ['tmp', 'base', 'keep']) {
+    for (final hasRun in [false, true]) {
+      test('nothing is written or deleted behind a link at $name '
+          '${hasRun ? 'between two rounds' : 'at the start'}', () async {
+        final elsewhere = Directory('${h.base.path}/elsewhere')..createSync();
+        File('${elsewhere.path}/mine.txt').writeAsStringSync('mine');
+        h.fake.addFile('Trips/a.canvas', b('a'));
+        final at = Directory('${h.state.path}/$name');
+        if (hasRun) {
+          await h.round();
+          if (at.existsSync()) at.deleteSync(recursive: true);
+          h.fake.replaceFile('Trips/a.canvas', b('two'));
+        }
+        h.state.createSync(recursive: true);
+        if (Platform.isWindows) {
+          String windows(String path) => path.replaceAll('/', r'\');
+          final made = Process.runSync('cmd', [
+            '/c',
+            'mklink',
+            '/J',
+            windows(at.path),
+            windows(elsewhere.path),
+          ]);
+          expect(made.exitCode, 0, reason: '${made.stderr}');
+        } else {
+          Link(at.path).createSync(elsewhere.path);
+        }
+        addTearDown(() => Link(at.path).deleteSync());
+        final asked = h.fake.requestCount;
+        await h.round();
+        expect(h.engine.status.state, SyncState.journalUnreadable);
+        expect(h.fake.requestCount, asked);
+        expect(elsewhere.listSync().single.path, endsWith('mine.txt'));
+      });
+    }
+  }
 
   test('without the option the journal has none of its fields, and there is no '
       'copy to ask for', () async {
