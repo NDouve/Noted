@@ -295,6 +295,23 @@ extension SelectionTransform on EditorState {
       return;
     }
 
+    // Noted patch: Home and End stay in their line: the caret's, when text is
+    // selected.
+    if (range == SelectionMoveRange.line) {
+      final node = getNodeAtPath(this.selection!.end.path);
+      final position = direction == SelectionMoveDirection.forward
+          ? node?.selectable?.start()
+          : node?.selectable?.end();
+      if (position != null) {
+        updateSelectionWithReason(
+          Selection.collapsed(position),
+          reason: SelectionUpdateReason.uiEvent,
+        );
+      }
+
+      return;
+    }
+
     final node = getNodeAtPath(selection.start.path);
     if (node == null) {
       return;
@@ -392,24 +409,6 @@ extension SelectionTransform on EditorState {
           throw UnimplementedError();
         }
 
-        break;
-
-      case SelectionMoveRange.line:
-        if (delta != null) {
-          // move the cursor to the left or right by one line
-          updateSelectionWithReason(
-            Selection.collapsed(
-              selection.start.copyWith(
-                offset: direction == SelectionMoveDirection.forward
-                    ? 0
-                    : delta.length,
-              ),
-            ),
-            reason: SelectionUpdateReason.uiEvent,
-          );
-        } else {
-          throw UnimplementedError();
-        }
         break;
 
       default:

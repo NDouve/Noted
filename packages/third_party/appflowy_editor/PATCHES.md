@@ -180,3 +180,12 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Why: Insert > Table deleted from index -1 on a line without a `/`. The range
   checks are asserts, so the release build saved `{"delete":1}`; on a line
   with a `/` it deleted the words after it.
+
+## 13. Home and End stay in the line
+
+- Files: `lib/src/editor/command/selection_commands.dart` (`moveCursor`).
+- What: a move by line goes to the start or end of the caret's block, whatever
+  is selected, and never to a neighbour.
+- Why: at the end of a line End went to the start of the next one, as the right
+  arrow does, and Home to the end of the line before: what was typed next
+  landed there.
