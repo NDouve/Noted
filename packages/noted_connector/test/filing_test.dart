@@ -617,7 +617,7 @@ void main() {
       expect(await d.file('Ours', 'e'), ('not_filed', 'Filing is switched off on this server.'));
       expect(steps(), isEmpty);
       expect(d.receipt('e'), isNull);
-      expect((await d.owner.page()).body, contains('Starting the server with --onedrive-filing switches it on.'));
+      expect((await d.owner.page()).body, contains('Starting the server with <code>--onedrive-filing</code> switches it on.'));
       expect((await d.owner.browser.get(Client(d.bench).target())).body, contains('but this server can&#39;t do that now.'));
     });
 
