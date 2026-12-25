@@ -82,8 +82,9 @@ Object? convertValue(FieldType type, Object? value) {
 ///
 /// Text counts as a number only in a table that [SourceTable.isUntyped], and
 /// not with a leading zero or plus sign: those are identifiers, and would lose
-/// it. Neither does a column where every value can be grouped thousands, such
-/// as `1.234`, in a table that [PointsMayGroup]: it could be 1.234 or 1234.
+/// it. In a table that [PointsMayGroup], `1.234` could be 1.234 or 1234, so its
+/// column is text unless a value such as `1.5` or `1e3` proves that the point is
+/// a decimal mark. An integer proves nothing.
 Future<List<FieldType>?> inferTypes(
   SourceTable table, {
   RunToken? token,
@@ -115,19 +116,20 @@ final class _Guess {
   final bool pointsMayGroup;
   FieldType? _type;
 
-  /// Whether a number came by that can't be grouped thousands.
-  bool _hasPlainNumber = false;
+  /// Whether a number with a point or an exponent came by that can't be grouped
+  /// thousands.
+  bool _provesPoint = false;
 
   FieldType get type {
     final type = _type ?? FieldType.text;
-    return type.isNumeric && pointsMayGroup && !_hasPlainNumber ? FieldType.text : type;
+    return type == FieldType.number && pointsMayGroup && !_provesPoint ? FieldType.text : type;
   }
 
   void add(Object? value) {
     final before = _type;
     if (before == FieldType.text || value == null || value == '' || value is DataFault) return;
     final next = _typeOf(value);
-    if (pointsMayGroup && next.isNumeric && !_grouped.hasMatch('$value')) _hasPlainNumber = true;
+    if (pointsMayGroup && next == FieldType.number && !_grouped.hasMatch('$value')) _provesPoint = true;
     if (before == null || before == next) {
       _type = next;
     } else {

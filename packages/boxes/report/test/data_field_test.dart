@@ -159,10 +159,14 @@ void main() {
         ['1.234'],
         ['1.234', '12.500.000'],
         ['-1.234', '', null, ' 999.000 '],
+        // An integer says nothing about the point.
+        ['1.234', '12'],
+        ['950', '1.200'],
+        ['0', '1.200', '2.500'],
       ]) {
         expect(await grouped(values), text, reason: '$values');
       }
-      for (final odd in ['1.5', '12', '1234.567', '0.500', '1.2345', '1.234e2']) {
+      for (final odd in ['1.5', '1.25', '1234.567', '0.500', '1.2345', '1e3', '1.234e2']) {
         expect(await grouped(['1.234', odd]), number, reason: odd);
         expect(await grouped([odd, '1.234']), number, reason: odd);
       }
