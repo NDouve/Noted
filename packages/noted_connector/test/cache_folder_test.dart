@@ -57,6 +57,37 @@ void main() {
     expect(File('${cache.folders(other, 1).work.path}/a').existsSync(), isTrue);
   });
 
+  test('a copy made beside another is used only once it is settled, also after a restart', () async {
+    final copies = Copies(cache, () => false);
+    expect(copies.make(key), 1);
+    expect(copies.makeBeside(key), 2);
+    expect(copies.of(key), 1);
+    copies.end(key, butLast: true);
+    await copies.idle;
+    expect(cache.copies(), {key: [1, 2]}, reason: 'both are in use');
+
+    final later = Copies(cache, () => false);
+    expect(later.of(key), 1);
+    later.end(key, butLast: true);
+    await later.idle;
+    expect(cache.copies(), {key: [1]}, reason: 'nobody goes on with the second');
+    final number = later.makeBeside(key);
+    expect(number, greaterThan(2));
+    later.settle(key, number);
+    expect(later.of(key), number);
+    expect(Copies(cache, () => false).of(key), number);
+    await later.idle;
+    expect(cache.copies(), {key: [number]});
+
+    // Everything of a key goes, whatever it was made for.
+    later
+      ..makeBeside(key)
+      ..end(key);
+    await later.idle;
+    expect(Directory('$root/$key').existsSync(), isFalse);
+    expect(later.left, isEmpty);
+  });
+
   for (final (what, at, target) in [
     ('the cache', '', ''),
     ('a key\'s folder', '/$key', '/$key'),

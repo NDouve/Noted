@@ -393,6 +393,9 @@ class FakeGraph implements RemoteFake {
     );
   }
 
+  /// Ends what [fail] and [failDownloads] asked for.
+  void failNoMore() => _faults.clear();
+
   Map<String, dynamic> _json(FakeItem i, {bool? hashes}) => {
     'id': i.id,
     'name': i.name,

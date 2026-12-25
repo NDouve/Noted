@@ -14,16 +14,27 @@ import 'binder_folders.dart';
 import 'data_folder.dart';
 
 /// The copies on this computer's disk, by the key of what each copies. One of a key
-/// is used, the last one made. The others are ended: from then on no answer comes
-/// from them, and their files are deleted when nothing uses them.
+/// is used, the last one made that isn't beside another. The others are ended: from
+/// then on no answer comes from them, and their files are deleted when nothing uses
+/// them.
 final class Copies {
-  Copies(this._cache, this._isStopping) : _numbers = _cache.copies();
+  Copies(this._cache, this._isStopping) {
+    for (final MapEntry(:key, value: all) in _cache.copies().entries) {
+      if (all.isEmpty) continue;
+      _last[key] = all.last;
+      for (final n in all) {
+        final isUsable = _cache.isThere(key, n) && !_cache.isBeside(key, n);
+        ((isUsable ? _numbers : _halfMade)[key] ??= []).add(n);
+      }
+    }
+  }
 
   final CacheFolder _cache;
   final bool Function() _isStopping;
 
-  // Those that are not ended.
-  final Map<String, List<int>> _numbers;
+  // Those that are not ended, those of them that are not whole yet, and what an
+  // earlier run of the server left half made or half deleted.
+  final Map<String, List<int>> _numbers = {}, _beside = {}, _halfMade = {};
   final Map<String, int> _last = {};
   Future<void> _ending = Future.value();
 
@@ -31,7 +42,7 @@ final class Copies {
   /// be deleted.
   final Set<String> left = {};
 
-  Set<String> get keys => {..._numbers.keys};
+  Set<String> get keys => {..._numbers.keys, ..._beside.keys, ..._halfMade.keys};
 
   /// The copy of [key] that is used, when it is there.
   int? of(String key) => switch (_numbers[key]?.lastOrNull) {
@@ -43,8 +54,7 @@ final class Copies {
 
   /// Starts a new copy of [key], and ends those there were.
   int make(String key) {
-    final before = _numbers[key] ?? const <int>[];
-    final number = [_last[key] ?? 0, ...before].reduce((a, b) => a > b ? a : b) + 1;
+    final number = (_last[key] ?? 0) + 1;
     _cache.make(key, number);
     end(key);
     _last[key] = number;
@@ -52,15 +62,43 @@ final class Copies {
     return number;
   }
 
+  /// Starts a new copy of [key] beside the one that is used, which stays so until
+  /// [settle], over a restart too.
+  int makeBeside(String key) {
+    final number = (_last[key] ?? 0) + 1;
+    _cache.make(key, number, isBeside: true);
+    _last[key] = number;
+    (_beside[key] ??= []).add(number);
+    return number;
+  }
+
+  /// Whether the copy [number] made beside another can still take its place.
+  bool isBeside(String key, int number) => _cache.isThere(key, number) && _cache.isBeside(key, number);
+
+  /// Ends the copy [number], which was made beside another.
+  void drop(String key, int number) {
+    if (_beside[key]?.remove(number) ?? false) _ending = _ending.then((_) => _delete(key, [number]));
+  }
+
+  /// Uses the copy [number], made beside the others, and ends those.
+  void settle(String key, int number) {
+    _cache.settle(key, number);
+    _beside[key]!.remove(number);
+    end(key);
+    _numbers[key] = [number];
+  }
+
   /// Ends the copies of [key]: all of them, or with [butLast] those before the one
   /// that is used. [unused] completes when nothing reads or writes them any more.
   void end(String key, {bool butLast = false, Future<void>? unused}) {
     final all = _numbers.remove(key) ?? const <int>[];
-    if (all.isEmpty) return;
-    _last[key] = all.last;
-    if (butLast) _numbers[key] = [all.last];
-    final ended = butLast ? all.sublist(0, all.length - 1) : all;
-    _ending = _ending.then((_) => unused).then((_) => _delete(key, ended));
+    if (butLast && all.isNotEmpty) _numbers[key] = [all.last];
+    final ended = [
+      ...?_halfMade.remove(key),
+      ...butLast && all.isNotEmpty ? all.take(all.length - 1) : all,
+      if (!butLast) ...?_beside.remove(key),
+    ];
+    if (ended.isNotEmpty) _ending = _ending.then((_) => unused).then((_) => _delete(key, ended));
   }
 
   // Never throws. What isn't done is done at the next start.
@@ -89,6 +127,14 @@ final class FolderMirror {
   FolderMirror({required this.item, required this.key, required this._label, required this._driveId, required this._graph, required this._copies, required this._clock}) {
     if (_copies.of(key) case final number?) _use(number);
   }
+
+  // Whether the copy is made anew; until the new one, [_next], is whole, the old one
+  // is served as it was, but for its damaged files.
+  bool _isRenewing = false;
+  ({PullEngine engine, int number})? _next;
+
+  // Whether a round works on the copy that is served.
+  bool _isChanging = false;
 
   /// The folder's id in the drive, and what stands for it here.
   final String item;
@@ -149,13 +195,36 @@ final class FolderMirror {
     wasRefused = false;
     try {
       final asked = _clock.now();
-      if (_engine == null || _isDamaged || _copies.of(key) != _number) _renew();
-      await _round();
-      if (_engine!.status.state == SyncState.journalUnreadable && !_stopped) {
-        _renew();
-        await _round();
+      if (_engine == null || _copies.of(key) != _number) _renew();
+      if (_isDamaged) {
+        _isRenewing = true;
+        _isDamaged = false;
       }
-      switch (_engine!.status.state) {
+      var engine = _engine!;
+      if (!_isRenewing) {
+        _isChanging = true;
+        await _round(engine);
+        _isChanging = false;
+        _isRenewing = engine.status.state == SyncState.journalUnreadable;
+      }
+      if (_isRenewing && !_stopped) {
+        if (_next case (engine: final next, :final number)
+            when next.status.state == SyncState.journalUnreadable || !_copies.isBeside(key, number)) {
+          next.dispose();
+          _next = null;
+          _copies.drop(key, number);
+        }
+        final (engine: next, :number) = _next ??= _makeBeside();
+        engine = next;
+        await _round(engine);
+        final isWhole = _listed && !(engine.binderCopy?.files.any((f) => f.isAwaited && countsAsBinderFile(f.name)) ?? true);
+        if (isWhole && !_stopped) {
+          _copies.settle(key, number);
+          _engine?.dispose();
+          _use(number, engine);
+        }
+      }
+      switch (engine.status.state) {
         case SyncState.signedOut:
           wasRefused = true;
         case SyncState.rootGone when !_stopped:
@@ -164,7 +233,7 @@ final class FolderMirror {
           // What was in it isn't served any more, now or after a restart.
           _renew();
         default:
-          if (_listed && _engine!.binderCopy != null) {
+          if (_listed && engine == _engine && engine.binderCopy != null) {
             _gone = null;
             freshAt = number;
           }
@@ -172,6 +241,7 @@ final class FolderMirror {
     } on FileSystemException {
       // The disk: the copy stays as it is, or isn't there.
     } finally {
+      _isChanging = false;
       triedAt = number;
       _rounds++;
     }
@@ -179,8 +249,7 @@ final class FolderMirror {
 
   // One round, and with it the answer to what the engine asks before it removes
   // many files: they are only copies, so they go.
-  Future<void> _round() async {
-    final engine = _engine!;
+  Future<void> _round(PullEngine engine) async {
     _listed = false;
     await engine.runRound();
     for (var i = 0; i < 10 && !_stopped; i++) {
@@ -189,17 +258,31 @@ final class FolderMirror {
     }
   }
 
+  // Starts from nothing: what was here isn't served any more, now or after a restart.
   void _renew() {
     if (_stopped) return;
-    _use(_copies.make(key));
+    final number = _copies.make(key);
+    _engine?.dispose();
+    _use(number);
   }
 
-  void _use(int number) {
-    _number = number;
+  ({PullEngine engine, int number}) _makeBeside() {
+    final number = _copies.makeBeside(key);
+    return (engine: _engineOf(number), number: number);
+  }
+
+  void _use(int number, [PullEngine? engine]) {
+    if (engine == null) _next?.engine.dispose();
+    _next = null;
+    _isRenewing = false;
     _isDamaged = false;
+    _number = number;
+    _engine = engine ?? _engineOf(number);
+  }
+
+  PullEngine _engineOf(int number) {
     final (:work, :state) = _copies.folders(key, number);
-    _engine?.dispose();
-    _engine = PullEngine(
+    return PullEngine(
       workingCopy: work,
       stateDir: state,
       locks: FolderLocks(),
@@ -217,13 +300,15 @@ final class FolderMirror {
 
   /// The files of [copy] that count, each null when it can't be read. Null when one
   /// isn't what was put there, or was listed and isn't here yet: the next refresh
-  /// tries again, and makes the copy anew when that didn't help.
+  /// tries again, and makes the copy anew when that didn't help. While a round runs on
+  /// the copy, a file that changed says nothing about it.
   Future<Map<String, List<int>?>?> read(BinderCopy copy) async {
     final before = _rounds;
     final awaited = {
       for (final f in copy.files)
         if (f.isAwaited && countsAsBinderFile(f.name)) (f.name, f.version): _awaited[(f.name, f.version)] ?? triedAt,
     };
+    if (awaited.isNotEmpty && _isChanging) return null;
     _awaited = awaited;
     if (awaited.isNotEmpty) {
       for (final MapEntry(key: file, value: at) in awaited.entries) {
@@ -238,7 +323,7 @@ final class FolderMirror {
       final read = path == null ? null : await readStored(path);
       final bytes = read is StoredBytes ? read.bytes : null;
       if (path != null && (bytes == null || ContentIdentity.ofBytes(bytes) != f.identity)) {
-        if (_rounds != before) return null;
+        if (_rounds != before || _isChanging) return null;
         if (_damagedOnce.add((f.name, f.version))) {
           _isDamaged = true;
           return null;
@@ -257,5 +342,6 @@ final class FolderMirror {
     _rounds++;
     await _running;
     _engine?.dispose();
+    _next?.engine.dispose();
   }
 }

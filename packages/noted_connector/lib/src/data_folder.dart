@@ -284,7 +284,8 @@ class StoreFiles {
 
 /// Where the copies of a cloud's folders are: `cache` in the data folder. Each copy
 /// has a numbered folder below the key of what it copies, with its files (`work`)
-/// and what the pull keeps about them (`state`). This makes and removes folders
+/// and what the pull keeps about them (`state`). A key has a second copy while a new one
+/// is on its way to take the place of a damaged one. This makes and removes folders
 /// only, and goes through no link.
 final class CacheFolder {
   CacheFolder(this._files);
@@ -292,6 +293,9 @@ final class CacheFolder {
   final StoreFiles _files;
 
   static final RegExp _key = RegExp(r'^[0-9a-f]{64}$'), _number = RegExp(r'^[1-9][0-9]{0,8}$');
+
+  // An empty folder in a copy's, as long as that isn't whole and another one is used.
+  static const String _beside = 'beside';
 
   String get _root => _files.folder.file(DataFolder.cacheName).path;
   String _at(String key, int number) => '$_root/$key/$number';
@@ -314,13 +318,26 @@ final class CacheFolder {
   bool isThere(String key, int number) =>
       [_root, '$_root/$key', _at(key, number), '${_at(key, number)}/work', '${_at(key, number)}/state'].every(_isFolder);
 
-  /// Makes the empty folders of a new copy.
-  void make(String key, int number) {
+  /// Makes the empty folders of a new copy. One that is [isBeside] another says so from
+  /// its first moment, until [settle].
+  void make(String key, int number, {bool isBeside = false}) {
     _files._write();
-    for (final path in [_root, '$_root/$key', _at(key, number), '${_at(key, number)}/work', '${_at(key, number)}/state']) {
+    final at = _at(key, number);
+    for (final path in [_root, '$_root/$key', at, if (isBeside) '$at/$_beside', '$at/work', '$at/state']) {
       if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) Directory(path).createSync();
       if (!_isFolder(path)) throw FileSystemException('Not a folder', path);
     }
+  }
+
+  /// Whether a copy was made beside another and isn't to be used in its place yet.
+  bool isBeside(String key, int number) =>
+      FileSystemEntity.typeSync('${_at(key, number)}/$_beside', followLinks: false) != FileSystemEntityType.notFound;
+
+  /// Has a copy made beside another be used from now on, also after a restart.
+  void settle(String key, int number) {
+    _files._write();
+    if (!isThere(key, number)) throw FileSystemException('Not a folder', _at(key, number));
+    Directory('${_at(key, number)}/$_beside').deleteSync();
   }
 
   /// Removes the empty folders of a copy, and its key's when that is empty then.
@@ -328,7 +345,7 @@ final class CacheFolder {
   bool dropEmpty(String key, int number) {
     _files._write();
     final at = _at(key, number), above = [_root, '$_root/$key'];
-    for (final path in ['$at/work', '$at/state', at, '$_root/$key']) {
+    for (final path in ['$at/work', '$at/state', '$at/$_beside', at, '$_root/$key']) {
       final isReached = above.every(_isFolder) && (path.length <= at.length || _isFolder(at));
       if (isReached && _isFolder(path) && Directory(path).listSync(followLinks: false).isEmpty) Directory(path).deleteSync();
     }

@@ -152,7 +152,7 @@ void main() {
     expect(count('folder.createSync('), 1);
     expect(count('.createSync('), 3, reason: 'the data folder, a file in it, a folder of a copy');
     expect(count('.renameSync('), 1);
-    expect(count('.deleteSync('), 2, reason: 'a temporary file, an empty folder of a copy');
+    expect(count('.deleteSync('), 3, reason: 'a temporary file, an empty folder of a copy, the empty one in a copy that isn\'t used yet');
     expect(count('.writeFromSync('), 1);
     expect(src, matches(RegExp(r'f\.writeFromSync\(bytes\);\s+f\.flushSync\(\);')), reason: 'no write is answered before it is flushed');
     expect(count('FileMode.append'), 3, reason: 'the lock, the question whether it holds, a write');

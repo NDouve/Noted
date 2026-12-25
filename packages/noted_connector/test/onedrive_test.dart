@@ -9,10 +9,13 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_connector/src/data_folder.dart';
 import 'package:noted_connector/src/microsoft.dart';
+import 'package:noted_connector/src/mirror.dart';
 import 'package:noted_connector/src/onedrive.dart';
 import 'package:noted_core/noted_core.dart' show noFileStampsForTest;
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_sync/noted_sync.dart' show GraphClient;
 
+import '../../noted_sync/test/fake_graph.dart';
 import 'support/bench.dart';
 import 'support/fake_microsoft.dart';
 
@@ -433,6 +436,131 @@ void main() {
       expect(status, 'ok');
       expect(data, contains('The tram is yellow.'));
     }
+  });
+
+  group('a damaged copy', () {
+    // The page the damage isn't in, and the folders of the copies on the disk.
+    late Client c;
+    late String key;
+    Future<void> damaged() async {
+      microsoft.graph.addFile('Noted/Trips/$form.canvas', pageBytes(note(form, 'Form 12', 'Due in March.')));
+      c = await connected();
+      expect((await read(c)).$1, 'ok');
+      final at = File(cached().singleWhere((p) => p.endsWith('$lisbon.canvas') && p.contains('work')));
+      key = '${bench.dataPath}/cache/${at.path.split(RegExp(r'[/\\]')).reversed.skip(3).first}';
+      at.writeAsBytesSync(pageBytes(note(lisbon, 'Lisbon', 'Written here.')));
+    }
+
+    List<String> copies() => [for (final e in Directory(key).listSync()) e.path.split(RegExp(r'[/\\]')).last]..sort();
+
+    Future<void> isKept() async {
+      for (var i = 0; i < 3; i++) {
+        await read(c, form);
+        final (status, data) = await read(c, form);
+        expect(status, 'ok');
+        expect(data, allOf(contains('Due in March.'), contains('OneDrive can\'t be reached now')));
+      }
+      expect((await read(c)).$2, isNot(contains('Written here.')));
+    }
+
+    for (final isCut in [false, true]) {
+      test('is kept while a new one ${isCut ? 'doesn\'t get all its files' : 'can\'t reach OneDrive'}, also after a restart', () async {
+        await damaged();
+        isCut ? microsoft.graph.failDownloads(lose: true, times: 1000) : goOffline();
+        await isKept();
+        expect(copies(), ['1', '2']);
+        await bench.restart();
+        await isKept();
+        microsoft.graph.failNoMore();
+        final (status, data) = await read(c);
+        expect(status, 'ok');
+        expect(data, allOf(contains('The tram is yellow.'), isNot(contains('can\'t be reached'))));
+        // Of the old one nothing stays but the file that isn't the server's own, and
+        // the journal that tells so.
+        await _until(() => drive().leftFiles.isNotEmpty);
+        expect(drive().leftFiles, unorderedEquals([endsWith('journal.json'), endsWith('$lisbon.canvas')]));
+        expect(copies(), hasLength(2));
+        // The whole one is used from now on.
+        goOffline();
+        expect((await read(c)).$2, contains('The tram is yellow.'));
+        await bench.restart();
+        expect((await read(c)).$2, contains('The tram is yellow.'));
+      });
+    }
+
+    for (final (what, spoil) in <(String, void Function(String))>[
+      ('is removed', (at) => Directory(at).deleteSync(recursive: true)),
+      ('has a journal nobody can read', (at) => File('$at/state/journal.json').writeAsStringSync('{')),
+    ]) {
+      test('is replaced also when the new one $what on its way', () async {
+        await damaged();
+        microsoft.graph.failDownloads(lose: true, times: 1000);
+        await isKept();
+        spoil('$key/2');
+        await isKept();
+        microsoft.graph.failNoMore();
+        await read(c);
+        expect((await read(c)).$2, contains('The tram is yellow.'));
+      });
+    }
+
+    test('goes at once when the folder is gone from OneDrive', () async {
+      await damaged();
+      goOffline();
+      await isKept();
+      microsoft.graph
+        ..failNoMore()
+        ..delete('Noted/Trips');
+      expect((await read(c, form)).$1, isNot(anyOf('ok', 'storage_unavailable')));
+      goOffline();
+      await bench.restart();
+      expect((await read(c, form)).$1, isNot('ok'));
+    });
+  });
+
+  test('a file that a running round has just replaced isn\'t taken for damage', () async {
+    final graph = microsoft.graph..addFile('Noted/Trips/$form.canvas', pageBytes(note(form, 'Form 12', 'Due in March.')));
+    await connected();
+    await bench.stop();
+    final folder = DataFolder.open(bench.dataPath);
+    final copies = Copies(CacheFolder(StoreFiles(folder)), () => false);
+    final mirror = FolderMirror(
+      item: graph.idOf('Noted/Trips'),
+      key: 'ab' * 32,
+      label: 'Trips',
+      driveId: FakeGraph.driveId,
+      graph: GraphClient(token: ({bool forceRefresh = false}) async => graph.expectedToken, origin: graph.origin),
+      copies: copies,
+      clock: clock,
+    );
+    addTearDown(() async {
+      await mirror.stop();
+      folder.close();
+    });
+    await mirror.refresh(1);
+    final copy = mirror.copy!;
+    expect(await mirror.read(copy), hasLength(3));
+
+    // The round has replaced the first page and waits for the second.
+    graph
+      ..replaceFile('Noted/Trips/$lisbon.canvas', pageBytes(note(lisbon, 'Lisbon', 'The tram is red.')))
+      ..replaceFile('Noted/Trips/$form.canvas', pageBytes(note(form, 'Form 12', 'Due in May.')));
+    final reached = Completer<void>(), go = Completer<void>();
+    var asked = 0;
+    graph.slow = (path) async {
+      if (!path.endsWith('/content') || ++asked < 2) return;
+      if (!reached.isCompleted) reached.complete();
+      await go.future;
+    };
+    final running = mirror.refresh(2);
+    await reached.future;
+    expect(await mirror.read(copy), isNull);
+    go.complete();
+    await running;
+    expect(mirror.copy, isNotNull, reason: 'the copy is whole again');
+    graph.fail('/v1.0/', lose: true, times: 1000);
+    await mirror.refresh(3);
+    expect(await mirror.read(mirror.copy!), hasLength(3), reason: 'and still there without OneDrive');
   });
 
   test('a folder that is removed while it is copied is not copied to its end', () async {
