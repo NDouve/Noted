@@ -234,4 +234,110 @@ void main() {
     expect(saved(c, id).itemsById['a']!.title, 'Design');
     expect(c.canUndo, isFalse);
   });
+
+  testWidgets('another device deletes the box while a cell draft is open: the box is kept with it', (t) async {
+    final (c, id) = await pump(t, sampleFlow());
+    await doubleTap(
+      t,
+      t.getCenter(find.byKey(const ValueKey('flow-cell-a-title'))),
+    );
+    await t.enterText(
+      find.byKey(const ValueKey('flow-cell-editor')),
+      'Typed draft',
+    );
+    c.applyExternal(c.page.removeNode(id), save: false);
+    await t.pump();
+    expect((c.page.node(id)! as BoxRecord).conflicts.single.deleted, isTrue);
+    expect(saved(c, id).itemsById['a']!.title, 'Typed draft');
+  });
+
+  // Another device applies [ops] to the box.
+  Future<void> outside(WidgetTester t, CanvasController c, String id, List<FlowOp> ops) async {
+    final r = applyFlowOps(saved(c, id), ops) as FlowOpsApplied;
+    c.applyExternal(c.page.replaceNode(commitBox(c.page.node(id)! as BoxRecord, codec, r.data)), save: false);
+    await t.pump();
+    await t.pump();
+  }
+
+  group('another device deletes the item while a draft is open in it:', () {
+    Future<(CanvasController, String)> typeCell(WidgetTester t, String cell, String text) async {
+      final (c, id) = await pump(t, sampleFlow());
+      await doubleTap(t, t.getCenter(find.byKey(ValueKey('flow-cell-$cell'))));
+      await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), text);
+      return (c, id);
+    }
+
+    testWidgets('a timeline title: the item is back with it, its other fields kept, as one undo step', (t) async {
+      final (c, id) = await typeCell(t, 'a-title', 'Typed draft');
+      await outside(t, c, id, [FlowWireOp.removeItem('a')]);
+      expect(saved(c, id).itemsById['a']!.fields, {...sampleFlow().itemsById['a']!.fields, 'title': 'Typed draft'});
+      expect(find.byKey(const ValueKey('flow-cell-editor')), findsNothing);
+      expect(c.hasOpenEditorCommits, isFalse);
+      c.undo();
+      expect(saved(c, id).itemsById.containsKey('a'), isFalse);
+    });
+
+    testWidgets('an unchanged title: the item stays deleted', (t) async {
+      final (c, id) = await typeCell(t, 'a-title', 'Design');
+      await outside(t, c, id, [FlowWireOp.removeItem('a')]);
+      expect(saved(c, id).itemsById.containsKey('a'), isFalse);
+      expect(c.hasOpenEditorCommits, isFalse);
+    });
+
+    testWidgets('its status is deleted too: a new item with the title goes where it was', (t) async {
+      final (c, id) = await typeCell(t, 'b-title', 'Typed draft');
+      await outside(t, c, id, [
+        FlowWireOp.removeItem('b'),
+        FlowWireOp('updateItem', {'id': 'c', 'fields': {'status': 'doing'}}),
+        FlowWireOp('removeStatus', {'id': 'todo', 'reassignTo': 'doing'}),
+      ]);
+      final d = saved(c, id);
+      expect(d.itemsById.containsKey('b'), isFalse);
+      expect([for (final i in d.items) i.title], ['Design', 'Typed draft', 'Review']);
+    });
+
+    testWidgets('a value the column can not take: said, with what was typed', (t) async {
+      final (c, id) = await typeCell(t, 'a-progress', 'half');
+      await outside(t, c, id, [FlowWireOp.removeItem('a')]);
+      expect(saved(c, id).itemsById.containsKey('a'), isFalse);
+      expect(find.textContaining("what you typed isn't saved: half"), findsOneWidget);
+    });
+
+    testWidgets('a flowchart title: the item is back with it', (t) async {
+      final (c, id) = await pump(t, sampleFlow().withTop({'view': 'flow'}));
+      final s = t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+      final chart = t.renderObject<RenderBox>(find.byKey(const ValueKey('flow-flowchart')));
+      await doubleTap(t, chart.localToGlobal(s.flowchart.nodes['a']!.center - s.flowchartScroll));
+      await t.enterText(find.byKey(const ValueKey('flow-node-editor')), 'Typed node');
+      await outside(t, c, id, [FlowWireOp.removeItem('a')]);
+      expect(saved(c, id).itemsById['a']!.title, 'Typed node');
+      expect(c.hasOpenEditorCommits, isFalse);
+    });
+
+    Future<(CanvasController, String, RoadmapViewState)> roadmap(WidgetTester t, Offset Function(RoadmapViewState s) at, {bool twice = false}) async {
+      final (c, id) = await pump(t, roadmapFlow());
+      final s = t.state<RoadmapViewState>(find.byType(RoadmapView));
+      final chart = t.renderObject<RenderBox>(find.byKey(const ValueKey('flow-roadmap')));
+      final p = chart.localToGlobal(s.contentToLocal(at(s)));
+      await (twice ? doubleTap(t, p) : t.tapAt(p));
+      await t.pump(const Duration(milliseconds: 400));
+      await t.enterText(find.byKey(const ValueKey('flow-roadmap-editor')), 'Typed step');
+      return (c, id, s);
+    }
+
+    testWidgets('a Roadmap title: the step is back with it', (t) async {
+      final (c, id, _) = await roadmap(t, (s) => s.layout.byRow['s3']!.$2.rect.center, twice: true);
+      await outside(t, c, id, [FlowWireOp.removeItem('s3')]);
+      expect((saved(c, id).itemsById['s3']!.title, saved(c, id).itemsById['s3']!.parent), ('Typed step', 'p2'));
+      expect(c.hasOpenEditorCommits, isFalse);
+    });
+
+    testWidgets('a Roadmap step typed in a phase that is deleted: the phase is back with it', (t) async {
+      final (c, id, _) = await roadmap(t, (s) => s.layout.byPhase['p2']!.addRow.center);
+      await outside(t, c, id, [FlowWireOp.removeItem('s3'), FlowWireOp.removeItem('p2')]);
+      expect(saved(c, id).itemsById['p2']!.title, 'Steward');
+      expect([for (final i in saved(c, id).items) if (i.parent == 'p2') i.title], ['Typed step']);
+      expect(c.hasOpenEditorCommits, isFalse);
+    });
+  });
 }

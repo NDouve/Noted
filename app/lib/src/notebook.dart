@@ -1182,6 +1182,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } else {
       _untestedRoots.add(k);
     }
+    if (_disposed) return;
+    // The open page turns read-only or editable with its place. An open draft
+    // goes in the page first and is queued: its save is refused while the place
+    // is locked, and kept in recovery.
+    _syncReadOnly();
+    // What was kept so is saved in its place again.
+    final c = _current;
+    if (writable && c != null && (_session?.own.isNotEmpty ?? false)) _pageChanged(c.page);
     _notifyLoad();
   }
 
@@ -11678,10 +11686,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _coverTyping = null;
   }
 
-  /// The app is being hidden (on a phone, the last chance): takes what the open
-  /// cover has typed, tries each pending cover change once, then writes
-  /// unsaved edits as [flush] does.
+  /// The app is being hidden (on a phone, the last chance): commits the open
+  /// drafts of the page, takes what the open cover has typed, tries each pending
+  /// cover change once, then writes unsaved edits as [flush] does.
   Future<void> coverHidden() async {
+    _current?.commitOpenEditors();
     _takeCoverTyping();
     _queueCoverTries(force: true);
     await flush();
@@ -11857,6 +11866,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  // When [file] was last changed; null when that can't be read, as while another
+  // program's save has the file set aside.
+  static Future<DateTime?> _modifiedOrNull(File file) async {
+    try {
+      return await file.lastModified();
+    } on FileSystemException {
+      return null;
+    }
+  }
+
   // What a folder holds as its binder, read in one locked job (S, the read, the
   // id check and C).
   Future<BinderSection> _openBinder(
@@ -11960,7 +11979,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         other = heldOther;
         binder = null;
       }
-      var latest = (await binders.file.lastModified());
+      var latest = await _modifiedOrNull(binders.file);
       final bad = <UnreadablePage>[...entries.whereType<UnreadablePage>()];
       // Conflict copies are merged by writing, which a damaged binder forbids.
       _takeCopies(path, entries, bad, merge: binder != null);
@@ -12008,8 +12027,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _pathId[_key(e.path)] = e.meta.id;
         _recordStamp(_key(e.path), e.stamp);
         if (e.conflicted) _conflicts.add(e.meta.id);
-        final m = await File(e.path).lastModified();
-        if (m.isAfter(latest)) latest = m;
+        final m = await _modifiedOrNull(File(e.path));
+        if (m != null && (latest == null || m.isAfter(latest))) latest = m;
       }
       section.lastEdited = latest;
       return section;
@@ -17364,7 +17383,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!_applyingOutside) _noteOwnRevisions(page.id, from, page);
     }
     final loc = _loc[page.id];
-    if (loc != null && _isLocked(loc)) return; // a read-only page is never saved
+    if (loc != null && _pullOnly(loc)) return; // never saved, nor kept
+    // Any other locked place: the save is refused and the page kept in recovery.
     if (_preview != null) return; // a preview is never saved
     final s = _session;
     if (s != null && s.pageId == page.id) s.seq++;
@@ -22943,14 +22963,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (c == null || c.page.id != openId) return true;
     // An open draft goes in the page first, so it is kept with the edits.
     c.commitOpenEditors();
+    final kept = c.page;
     final known = _known[key];
-    final text = pageFileText(c.page, known);
+    final text = pageFileText(kept, known);
     // Already blocked: the page is read-only, so its entry is still current.
     // (A pull-only page has no edits to keep.)
     if (_diskBlockId != openId && text != known && !_pullOnly(loc)) {
       final st = _storeOf(loc);
       final s = _session;
-      final keep = _blockKeep = await _keepForRecovery(loc, st, c.page, session: s, seq: s?.seq ?? 0);
+      final keep = _blockKeep = await _keepForRecovery(loc, st, kept, session: s, seq: s?.seq ?? 0);
       // A recovery write that failed is the loud state, so leaving asks.
       if (s != null && identical(s, _session) && !keep.safe) {
         _troubleFrom(s, c.page, keep, reason: why == _downloadingWhy ? 'the page file is still downloading' : "its file couldn't be read", folderGone: false);
@@ -22958,18 +22979,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     if (_disposed) return true;
     if (_current?.page.id != openId) return true;
-    // A draft opened while that was kept is kept as well.
-    final before = c.page;
+    // What was typed while that was kept, in the page or in a draft, is kept as
+    // well: the page now is the one that must be in recovery.
     c.commitOpenEditors();
-    if (!identical(c.page, before)) return _blockOpen(loc, key, why, openId);
+    if (!identical(c.page, kept)) return _blockOpen(loc, key, why, openId);
     _diskBlockId = openId;
     _diskBlockWhy = why;
-    final kept = _blockKeep?.safe ?? true;
+    final safe = _blockKeep?.safe ?? true;
     _diskBlockReason = why == _downloadingWhy
-        ? (kept
+        ? (safe
               ? 'This page is read-only while its file downloads. Your edits are kept in recovery.'
               : 'This page is read-only while its file downloads. Your edits could not be kept in recovery, so they exist only on screen. Use Save a copy elsewhere or Copy page text.')
-        : kept
+        : safe
         ? 'This page is read-only: its file was replaced and $why. '
               'Your edits are kept in recovery. Put back a readable version, or open another page.'
         : 'This page is read-only: its file was replaced and $why. '

@@ -5,6 +5,7 @@
 // A change from outside reaches the page at once and the editor a frame later.
 // What is typed in between is merged with it (0051): neither is lost.
 
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -217,12 +218,32 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('a box deleted from the page is not brought back by typing', (t) async {
+  testWidgets('a box deleted here is not brought back by typing', (t) async {
     final editor = await open(t, ['one']);
-    c.applyExternal(c.page.removeNode('n'), save: false);
+    c.delete('n');
     await type(editor, 0, 3, 'x');
     expect(c.page.node('n'), isNull);
     await frames(t);
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('an outside change back to what the box was built with is shown, not typed over', (t) async {
+    final editor = await open(t, ['one']);
+    await type(editor, 0, 3, 'x');
+    expect(_lines(live()), ['onex']);
+    outside(['one']); // no build in between
+    await frames(t);
+    await type(ed(t), 0, 0, 'y');
+    expect(_lines(live()), ['yone']);
+  });
+
+  testWidgets('typed in the frame after another device deleted the box: it is kept', (t) async {
+    final editor = await open(t, ['one']);
+    c.applyExternal(c.page.removeNode('n'), save: false);
+    await type(editor, 0, 3, 'x');
+    await frames(t);
+    expect([for (final n in c.page.nodes) ..._lines(n as BoxRecord)], ['onex']);
+    expect(live().conflicts.single.deleted, isTrue);
+    expect(_lines(saved.last.node('n')! as BoxRecord), ['onex']);
   });
 }
