@@ -128,6 +128,23 @@ void main() {
     expect(files, containsPair(stub, null), reason: 'a page is there that can\'t be read');
   });
 
+  test('a file that leaves this computer between its two reads is not fetched again', () async {
+    put('One', 'b1', pages: [page(page1, 'Page')]);
+    final path = '$root/One/$page1.canvas';
+    var reads = 0;
+    storage = LocalStorage(
+      root,
+      afterRead: (read) {
+        if (!read.endsWith('.canvas')) return;
+        reads++;
+        debugMarkDataless(path);
+      },
+    );
+    addTearDown(() => debugUnmarkDataless(path));
+    expect((await one('One', 'b1')).files, containsPair('$page1.canvas', null));
+    expect(reads, 1);
+  });
+
   test('a file that changes while it is read is read again', () async {
     put('One', 'b1', pages: [page(page1, 'Old')]);
     var changed = false;

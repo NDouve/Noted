@@ -8,7 +8,9 @@ import 'dart:typed_data';
 import 'package:noted_core/noted_core_read.dart' show AiAccess, Binder, binderFileName, isStewardCopyName;
 // Not exported by noted_core_read.dart, as in noted_mcp's library.dart.
 // ignore: implementation_imports
-import 'package:noted_core/src/storage/dataless.dart' show isDataless, stubTargetName;
+import 'package:noted_core/src/storage/dataless.dart' show stubTargetName;
+// ignore: implementation_imports
+import 'package:noted_core/src/storage/stored_read.dart' show StoredBytes, StoredNotDownloaded, readStored;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'storage.dart';
@@ -149,16 +151,15 @@ final class LocalStorage implements ConnectorStorage {
 
   // The bytes of a file that was the same twice, or null.
   Future<List<int>?> _readFile(String path) async {
-    if (isDataless(path)) return null;
     for (var i = 0; i < _tries; i++) {
-      try {
-        final first = await File(path).readAsBytes();
-        afterRead?.call(path);
-        final second = await File(path).readAsBytes();
-        if (_same(first, second)) return second;
-      } on FileSystemException {
-        // Being replaced, or not ours to read.
-      }
+      final first = await readStored(path);
+      if (first is StoredNotDownloaded) return null;
+      // Being replaced, or not ours to read.
+      if (first is! StoredBytes) continue;
+      afterRead?.call(path);
+      final second = await readStored(path);
+      if (second is StoredNotDownloaded) return null;
+      if (second is StoredBytes && _same(first.bytes, second.bytes)) return second.bytes;
     }
     return null;
   }

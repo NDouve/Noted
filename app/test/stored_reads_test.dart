@@ -80,6 +80,10 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/recovery_store.dart::RecoveryStore._settleTmps::readAsString': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore.indexReadOnly::readAsBytes': (count: 1, reason: _appState),
 
+  // The remote server's own data folder (its journal and access log), held by its lock.
+  'packages/noted_connector/lib/src/data_folder.dart::StoreFiles.read::readAsBytesSync': (count: 1, reason: _appState),
+  'packages/noted_connector/lib/src/data_folder.dart::StoreFiles.tail::openSync': (count: 1, reason: _appState),
+
   // A temp this same call wrote.
   'app/lib/src/icloud_folders.dart::IcloudFolders._landLocked::readAsBytes': (count: 1, reason: _ownTemp),
   'app/lib/src/icloud_folders.dart::IcloudFolders._stage::readAsBytes': (count: 1, reason: _ownTemp),
@@ -142,6 +146,8 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/recovery_lock.dart::RecoveryLock._tryOnce::openSync': (count: 1, reason: _writeOnly),
   'packages/noted_core/lib/src/ai/locked_file.dart::withFileLock::openSync': (count: 1, reason: _writeOnly),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.appendLog::open': (count: 1, reason: _writeOnly),
+  'packages/noted_connector/lib/src/data_folder.dart::DataFolder.DataFolder.open::openSync': (count: 1, reason: _writeOnly), // the lock file
+  'packages/noted_connector/lib/src/data_folder.dart::StoreFiles.append::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/attachment_copy.dart::_streamCopy::open': (count: 1, reason: _writeOnly),
   'app/lib/src/attachment_copy.dart::_createExclusive::open': (count: 1, reason: _writeOnly),
   'app/lib/src/working_copies.dart::WorkingCopies.create::open': (count: 1, reason: _writeOnly),
@@ -185,6 +191,16 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_mcp/lib/src/tools.dart::NotedTools._canRead::open': (count: 1, reason: _notFile),
   'app/lib/src/notebook_link_host.dart::NotebookLinkHost._show::open': (count: 1, reason: _notFile),
   'packages/noted_canvas/lib/src/noted_link_host.dart::openNotedLink::open': (count: 1, reason: _notFile),
+  // The remote server's data folder, store and journal, whose files are read and
+  // opened in data_folder.dart alone (above).
+  'packages/noted_connector/lib/src/command_line.dart::_ownerCommand::open': (count: 2, reason: _notFile),
+  'packages/noted_connector/lib/src/command_line.dart::_serve::open': (count: 2, reason: _notFile),
+  'packages/noted_connector/lib/src/store.dart::ConnectorStore.open::open': (count: 1, reason: _notFile),
+  // The name of the constructor `DataFolder.open`, under the declaration before it.
+  'packages/noted_connector/lib/src/data_folder.dart::DataFolderProblem.toString::open': (count: 1, reason: _notFile),
+  // An owner session, opened with the owner key.
+  'packages/noted_connector/lib/src/consent.dart::ConsentPages.answer::open': (count: 1, reason: _notFile),
+  'packages/noted_connector/lib/src/setup.dart::SetupPages.answer::open': (count: 1, reason: _notFile),
 
 };
 

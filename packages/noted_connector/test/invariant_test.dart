@@ -77,8 +77,8 @@ void main() {
         for (final lib in graph)
           if (lib.startsWith('package:noted_core/src/storage/')) lib.split('/').last,
       },
-      {'exclusive_publish.dart', 'drop_verified.dart', 'coordination.dart', 'dataless.dart'},
-      reason: 'what noted_mcp reaches, and no more',
+      {'exclusive_publish.dart', 'drop_verified.dart', 'coordination.dart', 'dataless.dart', 'stored_read.dart'},
+      reason: 'what noted_mcp reaches and the routed read of binder files, and no more',
     );
   });
 
