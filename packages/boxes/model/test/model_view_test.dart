@@ -5,6 +5,8 @@
 // The box on the page: what it shows, when it reads its file, what a drag does,
 // and when it lets go.
 
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -170,6 +172,46 @@ void main() {
     await w.pump();
     await w.tap(find.byTooltip('Open'));
     expect(w.c.focusViewId, w.id);
+  });
+
+  testWidgets('a size that keeps changing is drawn as a move, then in full', (t) async {
+    final folder = ModelFolder(), fake = FakeRenderers();
+    final w = ModelWorld(t, folder: folder, fake: fake, data: modelData(folder, rackStl()));
+    await w.pump();
+    await w.enter();
+    final from = fake.last.drawn.length;
+    for (final width in [1000.0, 900.0]) {
+      t.view.physicalSize = Size(width, 800);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(fake.last.drawn.skip(from).map((request) => request.moving), [true, true]);
+    await w.settle();
+    expect(fake.last.drawn.last.moving, isFalse);
+    expect(fake.last.drawn.skip(from), hasLength(3));
+  });
+
+  testWidgets('a frame dropped for another asker is asked for again', (t) async {
+    final folder = ModelFolder(), fake = FakeRenderers();
+    final w = ModelWorld(t, folder: folder, fake: fake, data: modelData(folder, rackStl()));
+    await w.pump();
+    await w.select();
+    final renderer = w.control.loader.renderer!;
+    final other = ModelDrawRequest(
+      camera: ModelCamera(turn: ModelTurn.top, center: const (x: 0, y: 0, z: 0), span: 10, width: 5, height: 5),
+      pixelRatio: 1,
+    );
+    fake.holdsDrawing = true;
+    unawaited(renderer.draw(other));
+    w.control.viewport.turnBy(0.5, 0, resting: false);
+    await t.pump();
+    unawaited(renderer.draw(other));
+    fake.holdsDrawing = false;
+    for (final frame in fake.last.held) {
+      frame.complete(fake.last.frameFor(other));
+    }
+    await w.settle();
+    expect(fake.last.drawn.map((request) => request.camera.turn), contains(w.control.viewport.camera!.turn));
   });
 
   testWidgets('the real renderer draws the file it reads, and makes the picture of a kept view', (t) async {

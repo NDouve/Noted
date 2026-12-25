@@ -51,6 +51,8 @@ final class ModelViewport extends ChangeNotifier {
   Set<String> _hidden = const {};
   (ModelRenderer, ModelCamera, double, bool, String)? _asked;
   Timer? _rest;
+  (Size, double)? _sized;
+  int _lost = 0;
   bool _isDisposed = false;
 
   /// Takes what is to be seen now, at [size], and asks for a frame if it isn't
@@ -68,6 +70,7 @@ final class ModelViewport extends ChangeNotifier {
     if (!identical(renderer, _renderer)) {
       _renderer = renderer;
       _asked = null;
+      _sized = null;
       if (renderer == null) _clear();
     }
     _description = description;
@@ -78,6 +81,14 @@ final class ModelViewport extends ChangeNotifier {
     }
     camera = _cameraFor(description, data, size);
     if (!visible) return;
+    // A newer request drops an unfinished view at rest, so sizes that may keep
+    // coming are a move, drawn in full when they stop.
+    if (_sized != null && _sized != (size, pixelRatio) && (!isMoving || (_rest?.isActive ?? false))) {
+      isMoving = true;
+      _rest?.cancel();
+      _rest = Timer(modelRestAfter, settle);
+    }
+    _sized = (size, pixelRatio);
     final asked = (renderer, camera!, pixelRatio, isMoving, (data.hidden.toList()..sort()).join(' '));
     if (asked == _asked) return;
     _asked = asked;
@@ -102,8 +113,18 @@ final class ModelViewport extends ChangeNotifier {
   Future<void> _draw(ModelRenderer renderer, ModelDrawRequest request) async {
     draws++;
     try {
+      final asked = _asked;
       final frame = await renderer.draw(request);
-      if (frame == null || _isDisposed || !identical(renderer, _renderer)) return;
+      if (_isDisposed || !identical(renderer, _renderer)) return;
+      if (frame == null) {
+        // Dropped for another's request, as a picture's: asked for again.
+        if (asked == _asked && ++_lost <= 8) {
+          _asked = null;
+          notifyListeners();
+        }
+        return;
+      }
+      _lost = 0;
       final done = Completer<ui.Image>();
       ui.decodeImageFromPixels(frame.rgba, frame.width, frame.height, ui.PixelFormat.rgba8888, done.complete);
       final next = await done.future;
