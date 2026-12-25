@@ -363,6 +363,22 @@ void main() {
       expect(await export(t, w, 'a', 'text'), 'Exported Alpha - Note.txt.');
       await w.close(t);
     });
+
+    testWidgets('a note so long that its text is too small to read says so', (t) async {
+      const tiny = 'The text in the picture is too small to read: the box is too large.';
+      final w = await open(t);
+      await insert(t, w, _box(const NoteCodec(), 'a', table(2, 200), const Bounds(100, 100, 400, 200)));
+      expect(await export(t, w, 'a', 'png'), 'Exported Alpha - Note.png. $tiny');
+      expect(await export(t, w, 'a', 'jpeg'), 'Exported Alpha - Note.jpg. $tiny');
+      expect(await export(t, w, 'a', 'pdf'), 'Exported Alpha - Note.pdf. $tiny');
+      expect(await export(t, w, 'a', 'text'), 'Exported Alpha - Note.txt.');
+      exported('Alpha - Note.png').deleteSync();
+      // Longer than 4,096 too: smaller than on the page, and readable.
+      await insert(t, w, _box(const NoteCodec(), 'b', table(2, 120), const Bounds(600, 100, 400, 200)));
+      expect(w.nb.current!.page.node('b')!.bounds!.height, inInclusiveRange(4200, 6000));
+      expect(await export(t, w, 'b', 'png'), 'Exported Alpha - Note.png.');
+      await w.close(t);
+    });
   });
 
   group('a module\'s notice about its file', () {

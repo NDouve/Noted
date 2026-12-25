@@ -59,6 +59,9 @@ const String exportBoxRemoved = 'Box removed. Nothing was exported.';
 /// Said of a picture that doesn't hold the whole box.
 const String exportPictureCut = 'Part of the box is not in the picture: it is too large.';
 
+/// Said of a picture whose text can't be read.
+const String exportPictureTiny = 'The text in the picture is too small to read: the box is too large.';
+
 /// Shown when the page changed while an export was under way.
 const String exportPageChanged = 'Export stopped: the page changed.';
 
@@ -347,7 +350,11 @@ Future<({Uint8List bytes, String notice})?> _makeBytes(
   );
   final file = await box.module.hostExport(box.data, raw ? ExportFormat.png : format, ctx);
   if (file == null) return null;
-  final notice = [?file.notice, if (picture?.isCut ?? false) exportPictureCut].join(' ');
+  final notice = [
+    ?file.notice,
+    if (picture?.isCut ?? false) exportPictureCut,
+    if (picture?.isTiny ?? false) exportPictureTiny,
+  ].join(' ');
   if (!raw) return (bytes: file.bytes, notice: notice);
   final bytes = await derivePngExport(
     png: file.bytes,

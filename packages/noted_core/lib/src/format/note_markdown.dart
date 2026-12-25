@@ -26,8 +26,9 @@ import 'export_links.dart';
 /// characters are percent-encoded), and code runs, equations and formula
 /// values are written as code, not escaped: adjacent ones are joined into one
 /// span (grouped by their link), fenced with more backticks than the longest
-/// run inside, and every line ending inside becomes a space. [markAi] is not
-/// used with it.
+/// run inside, and every line ending inside becomes a space. What is nested in
+/// a list item starts under that item's text, as CommonMark asks; without
+/// [export] it is two spaces in. [markAi] is not used with it.
 String noteToMarkdown(
   Object? data, {
   String? Function(String href)? linkTarget,
@@ -38,7 +39,7 @@ String noteToMarkdown(
   final doc = data['document'];
   if (doc is! Map) return '';
   final out = _Writer(linkTarget ?? (h) => h, markAi && !export, export);
-  out.blocks(_children(doc), 0);
+  out.blocks(_children(doc), 0, '');
   return out.result();
 }
 
@@ -81,7 +82,9 @@ final class _Writer {
     if (_lines.last.isNotEmpty) _lines.add('');
   }
 
-  void blocks(List<Map<Object?, Object?>> nodes, int depth) {
+  /// Writes [nodes], which are [depth] levels in, their lines beginning with
+  /// [indent].
+  void blocks(List<Map<Object?, Object?>> nodes, int depth, String indent) {
     var number = 0;
     var inAiRun = false;
     for (final node in nodes) {
@@ -94,7 +97,7 @@ final class _Writer {
       }
       final type = node['type'];
       number = type == 'numbered_list' ? number + 1 : 0;
-      block(node, depth, number);
+      block(node, depth, indent, number);
     }
     if (inAiRun) _tag('</ai-written>');
   }
@@ -112,10 +115,9 @@ final class _Writer {
     _inList = false;
   }
 
-  void block(Map<Object?, Object?> node, int depth, int number) {
+  void block(Map<Object?, Object?> node, int depth, String indent, int number) {
     final type = node['type'];
     final data = _data(node);
-    final indent = '  ' * depth;
     switch (type) {
       case 'bulleted_list' || 'numbered_list' || 'todo_list':
         _gap(listItem: true);
@@ -126,7 +128,9 @@ final class _Writer {
         };
         _lines.add('$indent$marker ${inline(data['delta'])}'.trimRight());
         _inList = true;
-        blocks(_children(node), depth + 1);
+        // The box of a check item is part of its text.
+        final width = export && type == 'numbered_list' ? marker.length + 1 : 2;
+        blocks(_children(node), depth + 1, indent + ' ' * width);
         _inList = true;
         return;
       case 'heading':
@@ -166,7 +170,7 @@ final class _Writer {
     _inList = false;
     // Children of a block that isn't a list item (rare) follow it indented.
     final kids = _children(node);
-    if (kids.isNotEmpty && type != 'table') blocks(kids, depth + 1);
+    if (kids.isNotEmpty && type != 'table') blocks(kids, depth + 1, '$indent  ');
   }
 
   /// A text run list (`delta`) as inline markdown.

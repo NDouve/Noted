@@ -45,7 +45,7 @@ ConvertedNotes convertToNotesNow(ImportFormat format, String name, Uint8List byt
       case ImportFormat.text:
         result = txtToBlocks(bytes, name);
       case ImportFormat.markdown:
-        final (:text, :malformed) = decodeImportText(bytes);
+        final (:text, :notice) = decodeImportText(name, bytes);
         final MarkdownFileBlocks(:blocks, :left) = markdownFileToNoteBlocks(text);
         if (blocks.isEmpty) throw const ImportException('has no text to import');
         // A table over the note limits is cut by rows, header repeated (0191).
@@ -54,7 +54,7 @@ ConvertedNotes convertToNotesNow(ImportFormat format, String name, Uint8List byt
             ...splitNoteTable(b, maxCells: limits.noteCells, maxBytes: limits.noteBytes),
         ], [
           if (left.isNotEmpty) leftOutNotice(name, left),
-          if (malformed) notUtf8Notice(name),
+          ?notice,
         ]);
       case ImportFormat.word:
         result = docxToBlocks(bytes, limits, name);
@@ -117,14 +117,14 @@ Future<ConvertedSheets> convertToSheets(
 ConvertedSheets convertToSheetsNow(ImportFormat format, String name, Uint8List bytes, ImportLimits limits) {
   try {
     final List<SheetData> all;
-    var malformed = false;
+    String? encoding;
     String? split;
     switch (format) {
       case ImportFormat.sheet:
         all = xlsxSheets(bytes, limits, allFormats: true);
       case ImportFormat.csv:
-        final decoded = decodeImportText(bytes);
-        malformed = decoded.malformed;
+        final decoded = decodeImportText(name, bytes);
+        encoding = decoded.notice;
         final delimiter = csvDelimiters(name, bytes).first;
         split = delimiterNotice(name, bytes);
         all = [csvSheet(decoded.text, limits, delimiter.character)];
@@ -167,7 +167,7 @@ ConvertedSheets convertToSheetsNow(ImportFormat format, String name, Uint8List b
         if (long) '"$name": long cells were shortened.',
         ?plainFormatsNotice(name, all),
         ?split,
-        if (malformed) notUtf8Notice(name),
+        ?encoding,
       ],
     );
   } on ImportException catch (e) {

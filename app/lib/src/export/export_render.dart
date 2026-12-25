@@ -14,9 +14,14 @@ import 'package:noted_canvas/noted_canvas.dart';
 
 import '../app_theme.dart';
 
-/// A box's picture, the [size] its view was laid out at, and whether some of
-/// the box is outside it ([isCut]).
-typedef BoxPicture = ({Uint8List png, Size size, bool isCut});
+/// A box's picture, the [size] its view was laid out at, whether some of the
+/// box is outside it ([isCut]), and whether its text is too small to read
+/// ([isTiny]).
+typedef BoxPicture = ({Uint8List png, Size size, bool isCut, bool isTiny});
+
+/// The fewest pixels a page unit takes in a picture with text one can read:
+/// a note's text is then about ten pixels high.
+const double _readableScale = 2 / 3;
 
 /// The host's PNG of a box's read-only view (design: rendering): [module]'s
 /// `hostBuild` with a read-only [BoxBinding] (commit and requestBounds do
@@ -118,7 +123,8 @@ Future<BoxPicture?> renderBoxPng({
     }
     final boundary = key.currentContext?.findRenderObject();
     if (boundary is! RenderRepaintBoundary) return null;
-    final image = await boundary.toImage(pixelRatio: exportRasterSize(laidOut, pixelRatio).scale);
+    final scale = exportRasterSize(laidOut, pixelRatio).scale;
+    final image = await boundary.toImage(pixelRatio: scale);
     try {
       final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
       if (bytes == null) return null;
@@ -126,6 +132,7 @@ Future<BoxPicture?> renderBoxPng({
         png: bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
         size: laidOut,
         isCut: over != Offset.zero,
+        isTiny: scale < _readableScale,
       );
     } finally {
       image.dispose();

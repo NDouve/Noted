@@ -323,6 +323,19 @@ void main() {
       await w.close(t);
     });
 
+    testWidgets('a CSV that isn\'t UTF-8 is read as Western European, and that is said', (t) async {
+      final w = await open(t);
+      start(t, w, {'a.csv': latin1.encode('José,Málaga\n')});
+      await choose(t, 'a.csv');
+      await until(t, done);
+      expect(find.byKey(const ValueKey('sheet-report')), findsNothing);
+      final data = dataIn(boxes(w).single);
+      expect(sheetContent(data, 'A1'), const TextValue('José'));
+      expect(sheetContent(data, 'B1'), const TextValue('Málaga'));
+      expect(notices.join(' '), contains('"a.csv" isn\'t UTF-8: read as Western European. Check the accents.'));
+      await w.close(t);
+    });
+
     testWidgets('a file over a cap makes no box and says the limit; the next one goes on', (t) async {
       final w = await open(t);
       start(t, w, {'big.csv': utf8.encode('1\n' * 120001), 'ok.csv': utf8.encode('1\n')});

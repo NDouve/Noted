@@ -16,12 +16,12 @@ import 'sheet_blocks.dart';
 /// cell may hold a newline (kept as a line break inside the cell). The same
 /// row and column limits as a sheet.
 BlocksResult csvToBlocks(Uint8List bytes, ImportLimits limits, String fileName, {required CsvDelimiter delimiter}) {
-  final (:text, :malformed) = decodeImportText(bytes);
+  final (:text, :notice) = decodeImportText(fileName, bytes);
   final made = sheetsToBlocks([csvSheet(text, limits, delimiter.character)], limits, fileName);
   return BlocksResult(made.blocks, [
     ...made.notices,
     ?delimiterNotice(fileName, bytes),
-    if (malformed) notUtf8Notice(fileName),
+    ?notice,
   ]);
 }
 

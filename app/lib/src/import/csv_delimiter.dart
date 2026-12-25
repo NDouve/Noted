@@ -2,8 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:convert';
 import 'dart:typed_data';
+
+import 'import_text.dart';
 
 /// What separates the columns of a CSV file.
 enum CsvDelimiter {
@@ -50,9 +51,7 @@ const double _nearTie = 0.1;
 ({List<CsvDelimiter> fitting, bool isSure}) _split(String name, Uint8List bytes) {
   final own = name.toLowerCase().endsWith('.tsv') ? CsvDelimiter.tab : CsvDelimiter.comma;
   final cut = bytes.length > csvDelimiterReadBytes;
-  final lines = _counts(
-    utf8.decode(cut ? Uint8List.sublistView(bytes, 0, csvDelimiterReadBytes) : bytes, allowMalformed: true),
-  );
+  final lines = _counts(decodeImportHead(bytes, csvDelimiterReadBytes));
   // The last line may go on past what was read.
   if (cut && lines.length > 1) lines.removeLast();
   if (lines.isEmpty) return (fitting: [own], isSure: true);
