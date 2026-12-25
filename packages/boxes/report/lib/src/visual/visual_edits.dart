@@ -48,8 +48,17 @@ final class VisualEdits extends ChangeNotifier {
   int _asked = 0;
   int _picks = 0;
 
-  // That source while it is being read, and how it is kept with the page.
-  (ReportSource, Future<ReportSource?> Function())? _pending;
+  // That source while it is being read, how it is kept with the page, and the
+  // source that the page had when it was asked for.
+  ({ReportSource ref, Future<ReportSource?> Function() keep, ReportSource? instead})? _pending;
+
+  /// [_pending], unless the page got another source since, from another device or
+  /// an undo: the pick was made for the old one.
+  ({ReportSource ref, Future<ReportSource?> Function() keep, ReportSource? instead})? get _reading {
+    final pending = _pending, now = live;
+    if (pending == null || now == null) return pending;
+    return jsonEquals(now.source?.json, pending.instead?.json) ? pending : null;
+  }
 
   /// Why the last thing the user did changed nothing; null when it did.
   String? get problem => _problem;
@@ -132,7 +141,7 @@ final class VisualEdits extends ChangeNotifier {
 
   /// The source the user asked for last: one that is still being read, or else
   /// that of the page.
-  ReportSource? get asked => _pending?.$1 ?? live?.source;
+  ReportSource? get asked => _reading?.ref ?? live?.source;
 
   /// Reads [ref] and makes it the source, with what its columns are named and
   /// hold. The sheet it is already keeps its range and header row.
@@ -149,7 +158,7 @@ final class VisualEdits extends ChangeNotifier {
     final now = asked;
     if (now == null) return false;
     final next = option(now);
-    return _pick(next, _pending?.$2 ?? () async => next);
+    return _pick(next, _reading?.keep ?? () async => next);
   }
 
   /// Asks for a CSV or JSON file, keeps it with the page and makes it the
@@ -157,9 +166,9 @@ final class VisualEdits extends ChangeNotifier {
   Future<bool> pickFile() async {
     final store = files();
     if (store == null) return _refuse('This page can\'t keep files.');
-    final asked = ++_asked;
+    // What is being read goes on until a file is chosen.
     final picked = await store.pick(imagesOnly: false);
-    if (_isDisposed || asked != _asked || picked.isEmpty) return false;
+    if (_isDisposed || picked.isEmpty) return false;
     final file = picked.first;
     final isCsv = switch (file.extension) {
       'csv' || 'tsv' || 'txt' => true,
@@ -178,7 +187,7 @@ final class VisualEdits extends ChangeNotifier {
     // read again.
     final read = AttachmentRef(name: file.name, size: file.bytes.length, hash: contentHash(file.bytes));
     // The file it is already keeps how it is read.
-    final now = this.asked;
+    final now = asked;
     final same = now is FileRef && now.hash == read.hash && now.isCsv == isCsv ? now : null;
     final ref = FileRef(
       file: {...read.toJson(), 'data': base64Encode(file.bytes)},
@@ -199,7 +208,7 @@ final class VisualEdits extends ChangeNotifier {
 
   Future<bool> _pick(ReportSource ref, Future<ReportSource?> Function() keep) async {
     final asked = ++_asked;
-    _pending = (ref, keep);
+    _pending = (ref: ref, keep: keep, instead: live?.source);
     _tell();
     try {
       return await _read(ref, keep, asked);
@@ -221,7 +230,7 @@ final class VisualEdits extends ChangeNotifier {
     } finally {
       _picks--;
     }
-    if (fields == null || _isDisposed || asked != _asked) return false;
+    if (fields == null || _isDisposed || asked != _asked || _reading == null) return false;
     if (fields.problem case final problem?) return _refuse(problem.text ?? '');
     if (fields.columns.isEmpty) return _refuse('There is nothing in it yet.');
     final ReportSource? kept;
@@ -231,7 +240,7 @@ final class VisualEdits extends ChangeNotifier {
       debugPrint('Noted: keeping the file of a visual failed: ${e.runtimeType}');
       return !_isDisposed && _refuse('The file couldn\'t be kept with the page.');
     }
-    if (kept == null || _isDisposed || asked != _asked) return false;
+    if (kept == null || _isDisposed || asked != _asked || _reading == null) return false;
     final source = switch ((kept, fields.source)) {
       (final FileRef kept, final FileRef read) => FileRef(
         file: kept.file,
@@ -249,7 +258,7 @@ final class VisualEdits extends ChangeNotifier {
   /// any more is named by the box. What is being read already goes on, with the
   /// range.
   void pickRangeUnread(SheetArea? range) {
-    final source = live?.source;
+    final source = live?.source, reading = _reading?.ref;
     if (source is! SheetRef) return;
     if (source.range != range) {
       change(
@@ -261,8 +270,8 @@ final class VisualEdits extends ChangeNotifier {
         ),
       );
     }
-    if (_pending?.$1 case final SheetRef pending when pending.box == source.box && pending.sheet == source.sheet) {
-      unawaited(pickOption((_) => pending.having(range: range, header: pending.header)));
+    if (reading is SheetRef && reading.box == source.box && reading.sheet == source.sheet) {
+      unawaited(pickOption((_) => reading.having(range: range, header: reading.header)));
     }
   }
 
