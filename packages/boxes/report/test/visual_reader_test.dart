@@ -1,0 +1,662 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_report/noted_box_report.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'page_test_support.dart';
+
+const _header = ['Region', 'Amount'];
+
+const _sums = [
+  ['North', 4.0],
+  ['South', 2.0],
+];
+
+/// A visual of a file.
+Map<String, Object?> _fileChart(Map<String, Object?> file, {String format = 'csv', bool header = true}) => sumJson(
+  source: {
+    'kind': 'file',
+    'format': format,
+    if (format == 'csv') ...{'delimiter': ',', 'header': header},
+    'file': file,
+  },
+);
+
+const _csv = 'Region,Amount\nNorth,1\nSouth,2\nNorth,3\n';
+
+void main() {
+  reportTest('a chart of a Sheet', [sheet(regions), visual('v', sumJson())], (rig) async {
+    final reader = rig.read('v');
+    expect((reader.state, reader.settled), (null, null));
+    await rig.wait();
+    expect(rowsOf(reader.state), _sums);
+    expect(reader.settled, same(reader.state));
+    expect((reader.state! as VisualReady).sourceName, 'Box · cells');
+  });
+
+  reportTest('it works without a frame, and asks for none', [sheet(regions), visual('v', sumJson())], (rig) async {
+    final reader = rig.read('v');
+    await rig.wait();
+    rig.editSheet([
+      _header,
+      ['North', 7],
+    ]);
+    await rig.wait();
+    expect(rowsOf(reader.state).single, ['North', 7.0]);
+    expect(SchedulerBinding.instance.hasScheduledFrame, isFalse);
+  });
+
+  group('work is done once:', () {
+    reportTest(
+      'three visuals and a slicer read a source once, and each asks one question',
+      [
+        sheet(regions),
+        for (final id in ['a', 'b', 'c']) visual(id, sumJson()),
+        slicer('f', regionSlicer({'mode': 'all'})),
+      ],
+      (rig) async {
+        final readers = [rig.read('a'), rig.read('b'), rig.read('c')], choices = rig.readSlicer('f');
+        await rig.wait();
+        for (final reader in readers) {
+          expect(rowsOf(reader.state), _sums);
+        }
+        expect(choices.state, isA<SlicerReady>());
+        expect((rig.report.loads, rig.report.queries, rig.sheets.decodes), (1, 4, 1));
+
+        rig.replace(sheet([_header], id: 's', rev: 'r2'));
+        await rig.wait();
+        expect((rig.report.loads, rig.sheets.decodes), (2, 2));
+      },
+    );
+
+    reportTest(
+      'nothing is read or worked out while nothing it reads changes',
+      [sheet(regions), visual('v', sumJson()), sheet(regions, id: 'other')],
+      (rig) async {
+        final reader = rig.read('v');
+        await rig.wait();
+        final counts = (rig.report.loads, rig.report.queries, rig.sheets.decodes);
+        var told = 0;
+        reader.addListener(() => told++);
+        for (var i = 0; i < 3; i++) {
+          rig.replace(sheet([_header], id: 'other', rev: 'x$i'));
+          await rig.wait();
+          reader.show(rig.visualData('v'), attachments: rig.files);
+          await rig.wait();
+        }
+        rig.files.stir();
+        await rig.wait(5000);
+        expect((rig.report.loads, rig.report.queries, rig.sheets.decodes), counts);
+        expect(told, 0);
+      },
+    );
+
+    reportTest('the changes of a frame are one', [sheet(regions), visual('v', sumJson())], (rig) async {
+      final reader = rig.read('v');
+      await rig.wait();
+      for (var i = 0; i < 10; i++) {
+        rig.editSheet([
+          _header,
+          ['North', i],
+        ]);
+        await rig.wait(1);
+      }
+      await rig.wait();
+      expect(rowsOf(reader.state).single, ['North', 9.0]);
+      expect(rig.report.loads, 3);
+    });
+
+    reportTest('a new title asks nothing again', [sheet(regions), visual('v', sumJson())], (rig) async {
+      final reader = rig.read('v');
+      await rig.wait();
+      rig.edit<VisualData>('v', (data) => VisualCommands.setTitle(data, 'New'));
+      reader.show(rig.visualData('v'), attachments: rig.files);
+      expect((reader.settled! as VisualReady).data.title, 'New');
+      await rig.wait();
+      expect(rig.report.queries, 1);
+    });
+
+    reportTest('a source nobody shows any more is let go', [sheet(regions), visual('v', sumJson())], (rig) async {
+      final first = VisualReader(rig.report)..show(rig.visualData('v'), attachments: rig.files);
+      await rig.wait();
+      first.dispose();
+      rig.editSheet([_header]);
+      await rig.wait();
+      expect(rig.report.loads, 1);
+      final reader = rig.read('v');
+      await rig.wait();
+      expect(reader.state, isA<NothingMatches>());
+      expect(rig.report.loads, 2);
+    });
+  });
+
+  group('while the next result is worked out', () {
+    final file = fileJson(_csv);
+    final page = [sheet(regions), visual('v', sumJson()), visual('f', _fileChart(file))];
+    void aggregate(ReportRig rig, VisualReader reader, Aggregation aggregation) {
+      final data = VisualCommands.setAggregation(rig.visualData('f'), 'm', aggregation);
+      reader.show(data, attachments: rig.files);
+    }
+
+    reportTest('the last one stays, for 300 ms', page, (rig) async {
+      rig.files.folder[file['file']! as String] = bytesOf(_csv);
+      final reader = rig.read('v');
+      await rig.wait();
+      final old = reader.state;
+      rig.files.gate = Completer();
+      reader.show(rig.visualData('f'), attachments: rig.files);
+      await rig.wait(290);
+      expect(reader.state, same(old));
+      expect(reader.settled, isNull);
+      await rig.wait(20);
+      expect(reader.state, isA<Calculating>());
+      expect(reader.settled, isNull);
+      rig.files.gate!.complete();
+      await rig.wait();
+      expect(rowsOf(reader.state), _sums);
+    });
+
+    reportTest('changes that keep coming do not keep the last one longer', page, (rig) async {
+      final reader = rig.read('v');
+      await rig.wait();
+      rig.files.gate = Completer();
+      for (var i = 0; i < 7; i++) {
+        aggregate(rig, reader, Aggregation.values[i % 2]);
+        await rig.wait(50);
+      }
+      expect(reader.state, isA<Calculating>());
+      rig.files.gate!.complete();
+      await rig.wait();
+    });
+
+    reportTest('the answer to an old question is thrown away', page, (rig) async {
+      rig.files.folder[file['file']! as String] = bytesOf(_csv);
+      final reader = rig.read('f');
+      final seen = <VisualState?>[];
+      reader.addListener(() => seen.add(reader.state));
+      rig.files.gate = Completer();
+      await rig.wait(20);
+      aggregate(rig, reader, Aggregation.max);
+      reader.show(rig.visualData('v'), attachments: rig.files);
+      rig.files.gate!.complete();
+      await rig.wait();
+      expect(seen, [isA<VisualReady>().having((ready) => ready.sourceName, 'source', 'Box · cells')]);
+    });
+
+    reportTest('a question that changes while it is answered is answered once, as it is now', page, (rig) async {
+      final reader = rig.read('v');
+      final seen = <VisualState?>[];
+      reader.addListener(() => seen.add(reader.state));
+      await Future<void>.value();
+      reader.show(VisualCommands.setAggregation(rig.visualData('v'), 'm', Aggregation.max), attachments: rig.files);
+      await rig.wait();
+      expect(rowsOf(seen.single).first, ['North', 3.0]);
+    });
+
+    reportTest('a source that can not be read any more shows nothing of it at once', page, (rig) async {
+      final reader = rig.read('v');
+      await rig.wait();
+      final states = <VisualState?>[];
+      reader.addListener(() => states.add(reader.state));
+      rig.remove('s');
+      await rig.wait(0);
+      expect(states, [isA<SourceGone>()]);
+      expect(rig.report.loads, 1);
+    });
+  });
+
+  group('says why there is no chart:', () {
+    void says<T extends VisualState>(
+      String name,
+      List<BoxRecord> boxes, {
+      String? text,
+      void Function(ReportRig rig)? before,
+    }) => reportTest(name, boxes, (rig) async {
+      before?.call(rig);
+      final reader = rig.read('v');
+      await rig.wait();
+      expect(reader.settled, isA<T>());
+      expect(reader.settled!.text, text ?? isNotEmpty);
+    });
+    final chart = visual('v', sumJson());
+
+    says<NoSource>('no source', [
+      visual('v', {'v': 1}),
+    ]);
+    says<SourceGone>('no such box', [chart]);
+    says<SourceGone>('a box of another type', [
+      visual('s', {'v': 1}),
+      chart,
+    ]);
+    says<SourceGone>('no such sheet', [
+      sheet(regions),
+      visual('v', sumJson(source: {...mainSheet, 'sheet': 'other'})),
+    ]);
+    says<SourceEncrypted>('an encrypted Sheet', [boxOf('s', 'noted.sheet', 'secret', isEncrypted: true), chart]);
+    says<SourceUnreadable>('an unreadable Sheet', [boxOf('s', 'noted.sheet', 3), chart]);
+    says<SourceNotAllowed>('Sheets not allowed on the page', [
+      sheet(regions),
+      chart,
+    ], before: (rig) => rig.controller.fileDisallowedTypes = {'noted.sheet'});
+    says<SourceOff>('Sheets switched off', [
+      sheet(regions),
+      chart,
+    ], before: (rig) => rig.modules.setEnabled('noted.sheet', false));
+    says<FieldMissing>('a column that is gone', [
+      sheet([
+        ['Area', 'Amount'],
+        ['North', 1],
+      ]),
+      chart,
+    ], text: 'The source has no column “Region” any more.');
+    says<CannotDraw>('a chart from a newer version', [
+      sheet(regions),
+      visual('v', sumJson(chart: {'kind': 'radar'})),
+    ], text: 'A newer version of Noted made this chart.');
+    says<CannotDraw>('a chart without a field to group by', [
+      sheet(regions),
+      visual('v', sumJson(chart: {'dimension': null})),
+    ]);
+    says<CannotDraw>('a chart of a field it does not have', [
+      sheet(regions),
+      visual('v', sumJson(chart: {'dimension': 'zz'})),
+    ]);
+    for (final (amount, text) in [
+      (-1, 'A value is below zero, so it has no slice. Pick another chart.'),
+      (0, 'The values add up to zero.'),
+    ]) {
+      says<CannotDraw>('a pie of $amount', [
+        sheet([
+          _header,
+          ['North', amount],
+        ]),
+        visual('v', sumJson(chart: {'kind': 'pie'})),
+      ], text: text);
+    }
+    says<NothingMatches>('no rows', [
+      sheet([_header]),
+      chart,
+    ]);
+    says<TooLarge>(
+      'a Sheet over a limit',
+      [sheet(regions), chart],
+      text: 'The source has more than 2 rows.',
+      before: (rig) => rig.report.limits = const ReportLimits(rows: 2),
+    );
+
+    reportTest('each when it happens, and the chart when it is over', [sheet(regions), chart], (rig) async {
+      final reader = rig.read('v');
+      await rig.wait();
+      rig.controller.fileDisallowedTypes = {'noted.sheet'};
+      await rig.wait();
+      expect(reader.settled, isA<SourceNotAllowed>());
+      rig.controller.fileDisallowedTypes = {};
+      await rig.wait();
+      expect(rowsOf(reader.settled), _sums);
+      rig.replace(boxOf('s', 'noted.sheet', 'secret', isEncrypted: true, rev: 'r2'));
+      await rig.wait();
+      expect(reader.settled, isA<SourceEncrypted>());
+    });
+  });
+
+  reportTest(
+    'a histogram without bins gets round ones',
+    [
+      sheet([
+        _header,
+        for (var i = 0; i < 40; i++) ['x', i],
+      ]),
+      visual('v', sumJson(chart: {'kind': 'histogram', 'x': 'a'})),
+    ],
+    (rig) async {
+      final reader = rig.read('v');
+      await rig.wait();
+      final rows = rowsOf(reader.state);
+      expect(rows.length, greaterThan(2));
+      expect(rows.fold<double>(0, (sum, row) => sum + (row.last! as double)), 40);
+      expect(rig.visualData('v').chart.bins, isEmpty);
+    },
+  );
+
+  group('formulas', () {
+    Object? invalid(VisualReader reader) => (reader.state! as VisualReady).invalid;
+
+    reportTest(
+      'their results are read, and an error is counted, not taken as 0',
+      [
+        sheet([
+          _header,
+          ['North', formula('=1+1')],
+          ['South', formula('=1/0')],
+        ]),
+        visual('v', sumJson()),
+      ],
+      (rig) async {
+        final reader = rig.read('v');
+        await rig.wait();
+        expect(rowsOf(reader.state), [
+          ['North', 2.0],
+          ['South', null],
+        ]);
+        expect(invalid(reader), [(name: 'Amount', count: 1)]);
+        expect((reader.state! as VisualReady).sourceNote, isNull);
+      },
+    );
+
+    reportTest(
+      'over the limit of a Sheet none has a value, and the user is told',
+      [
+        sheet([
+          _header,
+          ['North', formula('=1'), for (var i = 0; i < 100; i++) formula('=2')],
+          for (var row = 0; row < 500; row++) [null, null, for (var i = 0; i < 100; i++) formula('=2')],
+        ]),
+        visual('v', sumJson()),
+      ],
+      (rig) async {
+        final reader = rig.read('v');
+        await rig.wait(2000);
+        expect(rowsOf(reader.state).first, ['North', null]);
+        expect(invalid(reader), [(name: 'Amount', count: 1)]);
+        expect(filterNotice(reader.state! as VisualReady), contains('too many calculations'));
+      },
+    );
+
+    final today = [
+      sheet([
+        _header,
+        ['North', formula('=DAY(TODAY())')],
+      ]),
+      visual('v', sumJson()),
+    ];
+    reportTest('TODAY is worked out again at the first change or read of another day', today, (rig) async {
+      var now = DateTime(2024, 3, 5, 12);
+      rig.report.clock = () => now;
+      final reader = rig.read('v');
+      await rig.wait();
+      expect(rowsOf(reader.state).single.last, 5.0);
+
+      now = DateTime(2024, 3, 5, 23, 59);
+      rig.edit<VisualData>('v', (data) => VisualCommands.setTitle(data, 'a'));
+      await rig.wait();
+      expect(rig.report.loads, 1);
+
+      now = DateTime(2024, 3, 6);
+      rig.edit<VisualData>('v', (data) => VisualCommands.setTitle(data, 'b'));
+      await rig.wait();
+      expect(rowsOf(reader.state).single.last, 6.0);
+      expect(rig.report.loads, 2);
+
+      now = DateTime(2024, 3, 7);
+      final other = rig.read('v');
+      await rig.wait();
+      expect(rowsOf(other.state).single.last, 7.0);
+      expect(rowsOf(reader.state).single.last, 7.0);
+      expect(rig.report.loads, 3);
+    });
+
+    reportTest('without it a Sheet is not read again on another day', [sheet(regions), visual('v', sumJson())], (
+      rig,
+    ) async {
+      var now = DateTime(2024, 3, 5);
+      rig.report.clock = () => now;
+      rig.read('v');
+      await rig.wait();
+      now = DateTime(2024, 3, 6);
+      rig.edit<VisualData>('v', (data) => VisualCommands.setTitle(data, 'a'));
+      await rig.wait();
+      expect(rig.report.loads, 1);
+    });
+  });
+
+  group('a file', () {
+    final file = fileJson(_csv), name = file['file']! as String;
+    final bytes = bytesOf(_csv);
+
+    reportTest(
+      'in the folder is read once for two charts, by its hash',
+      [
+        visual('v', _fileChart(file)),
+        visual('w', _fileChart({...file, 'name': 'copy.csv'})),
+      ],
+      (rig) async {
+        rig.files.folder[name] = bytes;
+        final readers = [rig.read('v'), rig.read('w')];
+        await rig.wait();
+        for (final reader in readers) {
+          expect(rowsOf(reader.state), _sums);
+        }
+        expect((rig.report.loads, rig.files.reads), (1, 1));
+        expect((readers.first.state! as VisualReady).sourceName, 'data.csv');
+      },
+    );
+
+    reportTest(
+      'read another way is another source',
+      [visual('v', _fileChart(file)), visual('w', _fileChart(file, header: false))],
+      (rig) async {
+        rig.files.folder[name] = bytes;
+        final reader = rig.read('v'), other = rig.read('w');
+        await rig.wait();
+        expect(reader.state, isA<VisualReady>());
+        expect(other.state, isA<FieldMissing>());
+      },
+    );
+
+    reportTest(
+      'of JSON is read as JSON',
+      [
+        visual(
+          'v',
+          _fileChart(
+            fileJson('[{"Region":"North","Amount":4},{"Region":"South","Amount":2}]', isEmbedded: true),
+            format: 'json',
+          ),
+        ),
+      ],
+      (rig) async {
+        final reader = rig.read('v');
+        await rig.wait();
+        expect(rowsOf(reader.state), _sums);
+      },
+    );
+
+    reportTest('that is not there yet is syncing, and is read when it comes', [visual('v', _fileChart(file))], (
+      rig,
+    ) async {
+      final reader = rig.read('v');
+      await rig.wait();
+      expect(reader.settled, isA<SourceSyncing>());
+      rig.files.arrive(name, bytes.sublist(0, 5));
+      await rig.wait();
+      expect(reader.settled, isA<SourceSyncing>());
+      rig.files.arrive(name, bytes);
+      await rig.wait();
+      expect(rowsOf(reader.settled), _sums);
+      expect(rig.report.loads, 3);
+    });
+
+    reportTest('that comes while it is looked for is found', [visual('v', _fileChart(file))], (rig) async {
+      rig.files.gate = Completer();
+      final reader = rig.read('v');
+      await rig.wait();
+      rig.files.arrive(name, bytes);
+      rig.files.gate!.complete();
+      await rig.wait();
+      expect(rowsOf(reader.state), _sums);
+    });
+
+    reportTest(
+      'with another content is damaged, also once it is gone, until the right one comes',
+      [visual('v', _fileChart(file))],
+      (rig) async {
+        rig.files.folder[name] = bytesOf(_csv.replaceAll('3', '4'));
+        final reader = rig.read('v');
+        await rig.wait();
+        expect(reader.settled, isA<SourceDamaged>());
+        rig.files.folder.remove(name);
+        rig.files.stir();
+        await rig.wait();
+        expect(reader.settled, isA<SourceDamaged>());
+        rig.files.arrive(name, bytes);
+        await rig.wait();
+        expect(rowsOf(reader.settled), _sums);
+      },
+    );
+
+    reportTest(
+      'embedded with another content is damaged',
+      [
+        visual('v', _fileChart({...fileJson(_csv, isEmbedded: true), 'hash': file['hash']! as String, 'data': 'QUFB'})),
+      ],
+      (rig) async {
+        final reader = rig.read('v');
+        await rig.wait();
+        expect(reader.settled, isA<SourceDamaged>());
+      },
+    );
+
+    reportTest(
+      'another box has is taken from there',
+      [visual('v', _fileChart(file)), visual('w', _fileChart(fileJson(_csv, isEmbedded: true)))],
+      (rig) async {
+        final reader = rig.read('v');
+        await rig.wait();
+        expect(reader.settled, isA<SourceSyncing>());
+        rig.read('w');
+        await rig.wait();
+        expect(rowsOf(reader.settled), _sums);
+      },
+    );
+
+    for (final (what, large) in [
+      ('in the folder', {...file, 'size': 5 * ReportLimits.megabyte}),
+      ('embedded', {'name': 'a', 'size': 1, 'hash': file['hash'], 'data': 'A' * (5 * ReportLimits.megabyte)}),
+    ]) {
+      reportTest('over the limit is not read, $what', [visual('v', _fileChart(large))], (rig) async {
+        rig.report.limits = const ReportLimits(fileBytes: 2 * ReportLimits.megabyte);
+        final reader = rig.read('v');
+        await rig.wait();
+        expect(reader.settled, isA<TooLarge>());
+        expect(reader.settled!.text, 'The file is larger than 2 MB.');
+        expect(rig.files.reads, 0);
+      });
+    }
+
+    reportTest(
+      'with a name this app does not write is never looked for',
+      [
+        visual('v', _fileChart({...file, 'file': '../secret.csv'})),
+      ],
+      (rig) async {
+        rig.files.folder['../secret.csv'] = bytes;
+        final reader = rig.read('v');
+        await rig.wait();
+        expect(reader.settled, isA<BadFile>());
+        expect(rig.files.reads, 0);
+      },
+    );
+
+    reportTest(
+      'that is not JSON says so',
+      [visual('v', _fileChart(fileJson('[1', isEmbedded: true), format: 'json'))],
+      (rig) async {
+        final reader = rig.read('v');
+        await rig.wait();
+        expect(reader.settled, isA<BadFile>());
+        expect(reader.settled!.text, isNotEmpty);
+      },
+    );
+  });
+
+  group('the columns of a source that is being picked', () {
+    reportTest(
+      'come with their types and the delimiter, and the pick reads nothing again',
+      [
+        visual('v', {'v': 1}),
+      ],
+      (rig) async {
+        final reader = rig.read('v');
+        final ref = FileRef(file: fileJson(_csv.replaceAll(',', ';'), isEmbedded: true), isCsv: true, header: true);
+        final asked = reader.readFields(ref, attachments: rig.files);
+        await rig.wait();
+        final fields = (await asked)!;
+        expect([for (final column in fields.columns) column.name], ['Region', 'Amount']);
+        expect(fields.types, [FieldType.text, FieldType.integer]);
+        expect((fields.source as FileRef).delimiter, ';');
+        expect(reader.state, isA<NoSource>());
+        final data = VisualCommands.pickSource(rig.visualData('v'), fields.source, fields.columns, fields.types);
+        reader.show(data, attachments: rig.files);
+        await rig.wait();
+        expect(rowsOf(reader.state), _sums);
+        expect(rig.report.loads, 1);
+      },
+    );
+
+    reportTest(
+      'or why there are none; nothing for one that was replaced, or once the box is gone',
+      [
+        sheet(regions),
+        visual('v', {'v': 1}),
+      ],
+      (rig) async {
+        final reader = VisualReader(rig.report)..show(rig.visualData('v'), attachments: rig.files);
+        final gone = reader.readFields(SheetRef(box: 'x', sheet: 'y'));
+        await rig.wait();
+        expect((await gone)!.problem, isA<SourceGone>());
+        final first = reader.readFields(SheetRef(box: 's', sheet: 'id-Main'));
+        final second = reader.readFields(SheetRef(box: 's', sheet: 'id-Main', header: true));
+        await rig.wait();
+        expect(await first, isNull);
+        expect((await second)!.columns, hasLength(2));
+        final third = reader.readFields(FileRef(file: fileJson(_csv), isCsv: true));
+        reader.dispose();
+        await rig.wait();
+        expect(await third, isNull);
+      },
+    );
+  });
+
+  group('a result for an export', () {
+    reportTest(
+      'is the final state, and leaves nothing running',
+      [
+        sheet(regions),
+        visual('v', sumJson()),
+        slicer('f', regionSlicer(values(['South']))),
+      ],
+      (rig) async {
+        final asked = resultFor(rig.visualData('v'), rig.controller.boxes, rig.files);
+        await rig.wait();
+        expect(rowsOf(await asked).single, ['South', 2.0]);
+        rig.editSheet([_header]);
+        await rig.wait();
+        expect(rig.report.loads, 1);
+      },
+    );
+
+    reportTest(
+      'without a page is one of a file, and never of a Sheet',
+      [
+        visual('v', _fileChart(fileJson(_csv, isEmbedded: true))),
+        visual('w', sumJson()),
+        visual('x', {'v': 1}),
+      ],
+      (rig) async {
+        final states = [
+          for (final id in ['v', 'w', 'x']) resultFor(rig.visualData(id), null, null),
+        ];
+        await rig.wait();
+        expect(rowsOf(await states[0]), _sums);
+        expect(await states[1], isA<SourceGone>());
+        expect(await states[2], isA<NoSource>());
+      },
+    );
+  });
+}
