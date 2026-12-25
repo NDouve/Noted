@@ -113,8 +113,8 @@ const Map<String, (int, String)> _callers = {
   ),
   // --- noted_canvas --------------------------------------------------------
   'packages/noted_canvas/lib/src/canvas_controller.dart|commitBox': (
-    4,
-    'commit, editBox, replaceBoxData and commitBoxSettings return before it for a sealed record',
+    6,
+    'commit, editBox, replaceBoxData and commitBoxSettings return before it for a sealed record; so does _commitRemoved (two calls), for a box an outside change removed',
   ),
   'packages/noted_canvas/lib/src/canvas_controller.dart|withLabel': (
     1,
