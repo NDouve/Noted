@@ -615,6 +615,22 @@ void main() {
       expect(meter.steps, lessThan(ringStepsFor(ring.length) + 100000));
     });
 
+    test('is given up on where it is cut in more places than a phone can hold', () {
+      // On and back along a line, each time a little further, so that each edge
+      // is cut by those beside it.
+      final ring = [
+        for (var i = 0; i < 300000; i++) (_lon + ((i ~/ 2) + (i.isEven ? 0 : 3.37)) * 1e-6, _lat),
+        (_lon + 0.16, _lat + 1),
+        (_lon, _lat + 1),
+        (_lon, _lat),
+      ];
+      final (coordinates, partStarts) = _laid([ring]);
+      final meter = MapReadMeter();
+      expect(ringCrossesItself(coordinates, partStarts, 0, meter), isNull);
+      // Before the steps ran out.
+      expect(meter.steps, lessThan(ringStepsFor(ring.length) - 1000000));
+    });
+
     test('of a million vertices is told in a few steps for each', () {
       _Ring circle(int vertices) => [
         for (var i = 0; i <= vertices; i++)

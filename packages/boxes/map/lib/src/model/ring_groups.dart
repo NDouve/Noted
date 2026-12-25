@@ -372,11 +372,7 @@ final class _Ring {
     double east(int v) => math.max(xy[2 * v], xy[2 * _after(v)]);
     double south(int v) => math.min(xy[2 * v + 1], xy[2 * _after(v) + 1]);
 
-    /// Where on each edge that meets another it does.
-    final met = <int, List<double>>{};
-    // Where along each edge another starts and stops running: how much more or
-    // less of it the ring goes from there, one way less the other.
-    final runs = <int, List<(double, int)>>{};
+    final met = _Meetings(from.length);
     // Each strip swept from west to east, so only edges near one another meet.
     for (final (at, strip) in _strips.indexed) {
       final here = [
@@ -391,30 +387,38 @@ final class _Ring {
           final w = here[j];
           // Once: in the first strip that holds both.
           if (_stripOf(math.max(south(v), south(w)) - ringTolerance) != at) continue;
-          if (_meet(from, edgeAt[v], edgeAt[w], met, runs, meter)) return true;
+          if (_meet(from, edgeAt[v], edgeAt[w], met, meter)) return true;
+          if (met.isFull) return null;
         }
         if (meter.steps > limit) return null;
       }
     }
-    if (met.isEmpty || isClosedByPole) return false;
+    if (!met.isAny || isClosedByPole) return false;
 
     var isLeft = false, isRight = false;
-    for (final MapEntry(key: e, value: cuts) in met.entries) {
+    var order = Int32List(16);
+    for (var e = 0; e < from.length; e++) {
+      if (met.last[e] == _Meetings.apart) continue;
+      var n = 0;
+      for (var i = met.last[e]; i >= 0; i = met.before[i]) {
+        if (n == order.length) order = Int32List(2 * n)..setAll(0, order);
+        order[n++] = i;
+      }
+      Int32List.sublistView(order, 0, n).sort((a, b) => met.at[a].compareTo(met.at[b]));
+      meter.steps += n + 2;
       final v = from[e], next = _after(v);
       final ax = xy[2 * v], ay = xy[2 * v + 1], dx = xy[2 * next] - ax, dy = xy[2 * next + 1] - ay;
       final length = math.sqrt(dx * dx + dy * dy);
-      cuts
-        ..add(0)
-        ..add(1)
-        ..sort();
-      final along = (runs[e] ?? [])..sort((a, b) => a.$1.compareTo(b.$1));
-      meter.steps += cuts.length;
-      var times = 1, passed = 0;
-      for (var i = 0; i + 1 < cuts.length; i++) {
-        if ((cuts[i + 1] - cuts[i]) * length <= 2 * ringTolerance) continue;
-        final t = (cuts[i] + cuts[i + 1]) / 2;
-        while (passed < along.length && along[passed].$1 < t) {
-          times += along[passed++].$2;
+      var times = met.times[e], passed = 0;
+      var stop = 0.0;
+      // The pieces between one cut and the next.
+      for (var i = 0; i <= n; i++) {
+        final start = stop;
+        stop = i < n ? met.at[order[i]] : 1;
+        if ((stop - start) * length <= 2 * ringTolerance) continue;
+        final t = (start + stop) / 2;
+        while (passed < n && met.at[order[passed]] < t) {
+          times += met.way[order[passed++]];
         }
         // Run as often back as out: the same ground on both sides of it, which
         // the edges round that ground tell.
@@ -438,21 +442,13 @@ final class _Ring {
     return false;
   }
 
-  /// What two edges that meet count as, so that no more are noted than fit in
-  /// memory.
+  /// What two edges that meet count as.
   static const int _meetingSteps = 100;
 
-  /// Notes in [met], under each, where edges [e] and [f] of [from] meet, and in
-  /// [runs] where one runs along the other. Whether that settles it: two that
-  /// cross, in a ring whose turns can't be counted.
-  bool _meet(
-    List<int> from,
-    int e,
-    int f,
-    Map<int, List<double>> met,
-    Map<int, List<(double, int)>> runs,
-    MapReadMeter meter,
-  ) {
+  /// Notes in [met] where edges [e] and [f] of [from] meet, and where one runs
+  /// along the other. Whether that settles it: two that cross, in a ring whose
+  /// turns can't be counted.
+  bool _meet(List<int> from, int e, int f, _Meetings met, MapReadMeter meter) {
     final a = from[e], b = _after(a), c = from[f], d = _after(c);
     final ax = xy[2 * a], ay = xy[2 * a + 1], bx = xy[2 * b], by = xy[2 * b + 1];
     final cx = xy[2 * c], cy = xy[2 * c + 1], dx = xy[2 * d], dy = xy[2 * d + 1];
@@ -470,8 +466,11 @@ final class _Ring {
       if (first * second < 0 && third * fourth < 0) {
         if (isClosedByPole) return true;
         final rx = bx - ax, ry = by - ay, sx = dx - cx, sy = dy - cy, turn = rx * sy - ry * sx;
-        met.putIfAbsent(e, () => []).add(((cx - ax) * sy - (cy - ay) * sx) / turn);
-        met.putIfAbsent(f, () => []).add(((cx - ax) * ry - (cy - ay) * rx) / turn);
+        met
+          ..meet(e)
+          ..meet(f)
+          ..cut(e, ((cx - ax) * sy - (cy - ay) * sx) / turn)
+          ..cut(f, ((cx - ax) * ry - (cy - ay) * rx) / turn);
         meter.steps += _meetingSteps;
         return false;
       }
@@ -479,9 +478,13 @@ final class _Ring {
     var isMet = false;
     void note(double x, double y, int on, int of, double px, double py, double qx, double qy) {
       if (!_isOn(x, y, px, py, qx, qy)) return;
-      final rx = qx - px, ry = qy - py;
-      met.putIfAbsent(on, () => []).add(((x - px) * rx + (y - py) * ry) / (rx * rx + ry * ry));
-      met.putIfAbsent(of, () => []);
+      final rx = qx - px, ry = qy - py, length = rx * rx + ry * ry;
+      final t = ((x - px) * rx + (y - py) * ry) / length;
+      met
+        ..meet(on)
+        ..meet(of);
+      // At an end of the edge it cuts nothing off.
+      if (math.min(t, 1 - t) * math.sqrt(length) > 2 * ringTolerance) met.cut(on, t);
       isMet = true;
     }
 
@@ -498,12 +501,15 @@ final class _Ring {
       final start = math.max(0.0, math.min(r, s)), stop = math.min(1.0, math.max(r, s));
       if ((stop - start) * math.sqrt(length) <= 2 * ringTolerance) return;
       final way = s > r ? 1 : -1;
-      runs.putIfAbsent(on, () => [])
-        ..add((start, way))
-        ..add((stop, -way));
-      met.putIfAbsent(on, () => [])
-        ..add(start)
-        ..add(stop);
+      met.meet(on);
+      // A run from end to end, which each half of a retraced path is, takes no
+      // room.
+      if (start * math.sqrt(length) <= 2 * ringTolerance) {
+        met.times[on] += way;
+      } else {
+        met.cut(on, start, way);
+      }
+      if ((1 - stop) * math.sqrt(length) > 2 * ringTolerance) met.cut(on, stop, -way);
       isMet = true;
     }
 
@@ -528,6 +534,58 @@ final class _Ring {
       if ((ay > y) != (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay)) turns += by > y ? 1 : -1;
     }
     return turns;
+  }
+}
+
+/// Where the edges of a ring meet others, in typed lists that a phone can hold:
+/// for each edge, the places between its ends where it is cut.
+final class _Meetings {
+  _Meetings(int edges)
+    : last = Int32List(edges)..fillRange(0, edges, apart),
+      times = Int32List(edges)..fillRange(0, edges, 1);
+
+  /// In [last]: the edge meets no other; or meets one, and nothing cuts it.
+  static const int apart = -2, _whole = -1;
+
+  /// The most cuts held, about 15 MB; past it the ring is too complex.
+  static const int most = 1 << 20;
+
+  /// The cut last noted of each edge, else [apart] or [_whole].
+  final Int32List last;
+
+  /// How often the ring runs each edge at its start, one way less the other.
+  final Int32List times;
+
+  /// Of each cut: where on its edge, how much [times] changes there, and the
+  /// cut of the same edge noted before it, or negative.
+  Float64List at = Float64List(16);
+  Int8List way = Int8List(16);
+  Int32List before = Int32List(16);
+
+  int _cuts = 0;
+  bool isAny = false;
+  bool isFull = false;
+
+  void meet(int e) {
+    if (last[e] == apart) last[e] = _whole;
+    isAny = true;
+  }
+
+  /// Cuts edge [e], which [meet] has had, at [t].
+  void cut(int e, double t, [int by = 0]) {
+    if (_cuts == most) {
+      isFull = true;
+      return;
+    }
+    if (_cuts == at.length) {
+      at = Float64List(2 * _cuts)..setAll(0, at);
+      way = Int8List(2 * _cuts)..setAll(0, way);
+      before = Int32List(2 * _cuts)..setAll(0, before);
+    }
+    at[_cuts] = t;
+    way[_cuts] = by;
+    before[_cuts] = last[e];
+    last[e] = _cuts++;
   }
 }
 
