@@ -648,7 +648,7 @@ void main() {
       // The other writer's file is not deleted and stays at the name; the good
       // bytes go to a .kept- copy beside it.
       expect(asset(name).readAsBytesSync(), bad);
-      final kept = Directory('${pages.path}/p.assets').listSync().map((e) => e.path.split(RegExp(r'[\/]')).last).where((n) => n.contains('.kept-'));
+      final kept = Directory('${pages.path}/p.assets').listSync().map((e) => e.path.split(RegExp(r'[\\/]')).last).where((n) => n.contains('.kept-'));
       expect(kept, isNotEmpty);
     });
   });

@@ -164,7 +164,7 @@ class Harness {
   List<String> stateFiles(String sub) {
     final d = Directory('${state.path}/$sub');
     if (!d.existsSync()) return [];
-    return [for (final e in d.listSync()) e.path.split(RegExp(r'[\/]')).last]
+    return [for (final e in d.listSync()) e.path.split(RegExp(r'[\\/]')).last]
       ..sort();
   }
 
