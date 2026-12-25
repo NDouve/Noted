@@ -68,7 +68,7 @@ typedef TableSizes = ({
   double heading,
 
   /// That button; 0 for none.
-  double open,
+  double recordButton,
 
   /// The menu button of a heading, the open button of a cell, and "Add field".
   double button,
@@ -212,7 +212,7 @@ final class TableWindow {
     }
     final row = ((point.dy - sizes.row + scroll.dy) / sizes.row).floor();
     if (row >= rows) return canAdd && row == rows ? const AddRecordHit() : const NothingHit();
-    if (point.dx < sizes.heading) return RowHeadingHit(row, isOpen: point.dx >= sizes.heading - sizes.open);
+    if (point.dx < sizes.heading) return RowHeadingHit(row, isOpen: point.dx >= sizes.heading - sizes.recordButton);
     if (!inColumns) return const NothingHit();
     return CellHit(
       row,

@@ -141,11 +141,11 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
     super.didChangeDependencies();
     final metrics = NotedMetrics.of(context), scaler = MediaQuery.textScalerOf(context);
     final target = metrics.touch ? metrics.touchTarget : 0.0;
-    final open = widget.isPicture ? 0.0 : math.max(collectionOpenWidth, target);
+    final recordButton = widget.isPicture ? 0.0 : math.max(collectionOpenWidth, target);
     _sizes = (
       row: math.max(math.max(28, target), scaler.scale(18) + 10).ceilToDouble(),
-      heading: math.max(3, '${_editor.data.records.length}'.length) * scaler.scale(8) + 16 + open,
-      open: open,
+      heading: math.max(3, '${_editor.data.records.length}'.length) * scaler.scale(8) + 16 + recordButton,
+      recordButton: recordButton,
       button: math.max(24, target),
     );
   }
@@ -757,7 +757,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
       excludeSemantics: true,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          border: Border(right: _sizes.open == 0 ? line : BorderSide.none, bottom: line),
+          border: Border(right: _sizes.recordButton == 0 ? line : BorderSide.none, bottom: line),
         ),
         child: Center(
           child: Text(
@@ -775,7 +775,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
     final number = problem == null
         ? heading
         : Tooltip(message: problem, triggerMode: TooltipTriggerMode.manual, child: heading);
-    if (_sizes.open == 0) return number;
+    if (_sizes.recordButton == 0) return number;
     final id = _editor.records[row];
     return Row(
       children: [
@@ -791,7 +791,7 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
             onTap: () => _actions.openRecord(id),
             child: Container(
               key: ValueKey('collection-open-$id'),
-              width: _sizes.open,
+              width: _sizes.recordButton,
               height: _sizes.row,
               decoration: BoxDecoration(border: Border(right: line, bottom: line)),
               child: Icon(Icons.open_in_full_rounded, size: 12, color: scheme.onSurfaceVariant),
