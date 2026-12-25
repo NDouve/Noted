@@ -51,6 +51,27 @@ void main() {
     expect(w.pageFile(id).readAsStringSync(), text);
   });
 
+  test('they land once the page file no longer changes at every try', () async {
+    final store = w.storeFor(w.pages);
+    store.failWith = null;
+    var changes = 0;
+    store.onAttempt = () {
+      final f = w.pageFile(id);
+      final now = readPage(f.readAsStringSync());
+      f.writeAsStringSync(writePage(now.withMeta(now.meta.withTitle('changed ${++changes}'))));
+    };
+    final nb = await restart();
+    expect(changes, greaterThanOrEqualTo(5), reason: 'control: every try');
+    expect(nb.recoveryProblems.single, contains('keeps changing'));
+    store.onAttempt = null;
+    await Future<void>.delayed(const Duration(seconds: 2));
+    final page = readPage(w.pageFile(id).readAsStringSync());
+    expect(page.nodes, hasLength(1), reason: 'landed');
+    expect(page.meta.title, 'changed $changes');
+    expect(w.recFiles(), isEmpty);
+    expect(nb.recoveryProblems, isEmpty);
+  });
+
   test('while the folder stays read-only the waits grow to the longest', () async {
     final nb = await restart();
     final store = w.storeFor(w.pages);

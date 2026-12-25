@@ -19752,6 +19752,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         throw _ReplayFailure(
           'the saved file of $label keeps changing',
           detail: 'the page file changed on every attempt to merge into it',
+          transient: true,
         );
       }
       final result = _readForReplay(back, 'the saved file of $label');
@@ -19773,6 +19774,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     throw _ReplayFailure(
       'the saved file of $label keeps changing',
       detail: 'the page file changed on every attempt to merge into it',
+      transient: true,
     );
   }
 
