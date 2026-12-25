@@ -222,6 +222,8 @@ class _NameFieldState extends State<_NameField> {
         key: sheetNameFieldKey,
         controller: widget.text,
         focusNode: _focus,
+        // What was typed before it had the keyboard stays unselected.
+        selectAllOnFocus: false,
         style: NotedTypography.of(context).small.copyWith(color: Theme.of(context).colorScheme.onSurface),
         decoration: const InputDecoration(isCollapsed: true, contentPadding: EdgeInsets.all(6)),
         onEditingComplete: () => _end(write: true),

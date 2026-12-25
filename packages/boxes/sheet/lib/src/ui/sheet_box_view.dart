@@ -628,6 +628,7 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
     final command = _mac ? keys.isMetaPressed : keys.isControlPressed;
     if (_cellField.hasPrimaryFocus || _barField.hasPrimaryFocus) return _draftKey(event, keys);
     if (!_grid.hasPrimaryFocus) return KeyEventResult.ignored;
+    if (_renaming != null) return _nameKey(event, keys);
     // The cell's field has the keyboard only some time after its draft opens.
     if (_draft != null && !_inBar) return _earlyKey(event, keys);
     if (_gridKey(event.logicalKey, keys.isShiftPressed, command)) return KeyEventResult.handled;
@@ -652,15 +653,38 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
   // cell's field.
   KeyEventResult _earlyKey(KeyEvent event, HardwareKeyboard keys) {
     if (_draftKey(event, keys) == KeyEventResult.handled) return KeyEventResult.handled;
-    final value = _text.value, selection = value.selection, text = value.text;
+    return _editEarly(_text, event, keys);
+  }
+
+  // The same for a sheet's name, whose field gets the keyboard as late. Tab
+  // leaves that field, which writes the name.
+  KeyEventResult _nameKey(KeyEvent event, HardwareKeyboard keys) {
+    final key = event.logicalKey;
+    // Enter and the arrows are the input method's while it composes.
+    if (_name.value.composing.isValid) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.escape) {
+      _renamed(write: false);
+    } else if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.tab) {
+      _renamed(write: true);
+    } else {
+      return _editEarly(_name, event, keys);
+    }
+    return KeyEventResult.handled;
+  }
+
+  // Does in [field] what [event] would do there.
+  KeyEventResult _editEarly(TextEditingController field, KeyEvent event, HardwareKeyboard keys) {
+    final value = field.value, selection = value.selection, text = value.text;
     final at = selection.extentOffset, shift = keys.isShiftPressed;
     final command = _mac ? keys.isMetaPressed : keys.isControlPressed;
-    void replace(int start, int end, String by) => _text.value = TextEditingValue(
+    void replace(int start, int end, String by) => field.value = TextEditingValue(
       text: text.replaceRange(start, end, by),
       selection: TextSelection.collapsed(offset: start + by.length),
     );
     void moveTo(int to) =>
-        _text.selection = TextSelection(baseOffset: shift ? selection.baseOffset : to, extentOffset: to);
+        field.selection = TextSelection(baseOffset: shift ? selection.baseOffset : to, extentOffset: to);
     int before() => at == 0 ? 0 : at - text.substring(0, at).characters.last.length;
     int after() => at == text.length ? at : at + text.substring(at).characters.first.length;
     if (_characterOf(event, keys) case final typed?) {
@@ -686,8 +710,8 @@ class SheetBoxViewState extends State<SheetBoxView> with SingleTickerProviderSta
         final end = text.indexOf('\n', at);
         moveTo(end < 0 ? text.length : end);
       case LogicalKeyboardKey.keyA when command:
-        _text.selection = TextSelection(baseOffset: 0, extentOffset: text.length);
-      // Not for the cells or the page while a cell is typed in.
+        field.selection = TextSelection(baseOffset: 0, extentOffset: text.length);
+      // Not for the cells or the page while a cell or a name is typed in.
       case LogicalKeyboardKey.keyC ||
               LogicalKeyboardKey.keyX ||
               LogicalKeyboardKey.keyV ||
