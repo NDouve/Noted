@@ -328,11 +328,14 @@ void main() {
     test('a closed writer over the only embedded recovery entry, from the page before the attachment', () async {
       final (nb, a) = await embeddedPage();
       final before = nb.current!.page;
+      final b = await nb.createPage();
+      await nb.open(a);
       store.failWith = accessDenied();
       await attach(nb, bytes);
       await nb.flush();
       final embedded = nb.current!.page;
       expect(holders(bytes).single, contains('/rec/'), reason: 'set-up: recovery holds the only copy');
+      await nb.open(b); // no window has the page open
       final moved = refersOnly(embedded);
       final out = await nb.keepClosedForTest(moved, before, pages.path);
       expect(out.safe, isTrue, reason: 'set-up: kept (${out.why})');
@@ -343,16 +346,28 @@ void main() {
     test('a closed writer over the only embedded recovery entry, from the embedded page', () async {
       final (nb, a) = await embeddedPage();
       final before = nb.current!.page;
+      final b = await nb.createPage();
+      await nb.open(a);
       store.failWith = accessDenied();
       await attach(nb, bytes);
       await nb.flush();
       final embedded = nb.current!.page;
       expect(holders(bytes).single, contains('/rec/'), reason: 'set-up: recovery holds the only copy');
+      await nb.open(b); // no window has the page open
       final moved = refersOnly(embedded);
       final out = await nb.keepClosedForTest(moved, embedded, pages.path);
       expect(out.safe, isTrue, reason: 'set-up: kept (${out.why})');
       expect(before.nodes.length + 1, embedded.nodes.length, reason: 'set-up');
       expect(holders(bytes), isNotEmpty, reason: 'the closed writer replaced the only copy');
+      // Only the base it is merged over holds them: the replay gives them back.
+      store.failWith = null;
+      final id = embedded.nodes.whereType<BoxRecord>().single.id;
+      final again = make();
+      await again.load();
+      await again.open(a);
+      await again.recoverNowForTest();
+      await realIoUntil(() => refs(again)[id]?.bytes != null, 'the page to embed it again');
+      await survivesRestart(again, a, {id: bytes});
     });
 
     test('the re-check of a merged embedded copy retires the only copy', () async {
