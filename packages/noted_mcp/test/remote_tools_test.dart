@@ -93,6 +93,14 @@ final class _Folders implements FolderSource {
   }
 }
 
+final class _Copies extends _Folders implements CopiedFolderSource {
+  _Copies(super.world, this.warning);
+  final String? warning;
+
+  @override
+  Future<({List<BinderFolder> folders, String? warning})> readCopy(List<Grant> grants) async => (folders: await read(grants), warning: warning);
+}
+
 final class _Audit implements AuditSink {
   _Audit(this.world);
   final _World world;
@@ -1019,6 +1027,34 @@ void main() {
       );
       expect((await tools.call('c1', 'read_page', {'page_id': _page, 'project_key': _phrase})).text, startsWith('{"status":"ok"'));
       expect(asked, ['c1']);
+    });
+
+    test('a storage that can\'t be reached is told as such, a filing as not filed, and both are logged', () async {
+      final a = _Served(_binder('A'), [_note(_page, 'Pa', _box, _word)]);
+      final w = _World([a])..onFolders = () => throw const StorageUnavailable('A fixed sentence.');
+      w.grants = [w.grant(a, Permission.readAndFile)];
+      expect((await w.raw('read_page', {'page_id': _page})).text, '{"status":"storage_unavailable","data":"A fixed sentence."}');
+      final filed = await w.raw('file_to_inbox', {'text': 'x', 'entry_id': '6f9d1f0e-0000-4000-8000-000000000001'});
+      expect(filed.text, '{"status":"not_filed","data":"A fixed sentence."}');
+      expect(filed.isError, isTrue);
+      expect([for (final e in w.log) (e.op, e.result)], [('read_page', 'storage_unavailable'), ('file_to_inbox', 'not_filed')]);
+    });
+
+    test('an answer from an earlier copy carries its warning beside the status; one that isn\'t has none', () async {
+      final a = _Served(_binder('A'), [_note(_page, 'Pa', _box, _word)]);
+      final w = _World([a]);
+      w.grants = [w.grant(a, Permission.readAndFile)];
+      Future<Map<String, Object?>> call(String? warning, String tool, Map<String, Object?> args) async {
+        final tools = RemoteTools(_Grants(w), _Copies(w, warning), w.inbox, _Audit(w));
+        return jsonDecode((await tools.call('c1', tool, args)).text) as Map<String, Object?>;
+      }
+
+      final read = await call('Old.', 'read_page', {'page_id': _page});
+      expect(read.keys, ['status', 'warning', 'data']);
+      expect(read['warning'], 'Old.');
+      expect(await call('Old.', 'read_page', {'page_id': 'gone'}), containsPair('warning', 'Old.'));
+      expect((await call(null, 'read_page', {'page_id': _page})).keys, ['status', 'data']);
+      expect((await call('Old.', 'file_to_inbox', {'text': 'x', 'entry_id': '6f9d1f0e-0000-4000-8000-000000000001'})).keys, ['status']);
     });
 
     test('is in no answer, error, log line or filed entry', () async {

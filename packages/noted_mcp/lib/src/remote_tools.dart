@@ -195,7 +195,16 @@ final class RemoteTools {
     if (problem != null) return _refused(connectionId, tool, 'invalid_arguments', problem);
 
     final permissions = await _permissions(snapshot, key as String?);
-    final read = await folders.read(snapshot.grants);
+    final List<BinderFolder> read;
+    final String? warning;
+    try {
+      final source = folders;
+      (folders: read, :warning) = source is CopiedFolderSource
+          ? await source.readCopy(snapshot.grants)
+          : (folders: await source.read(snapshot.grants), warning: null);
+    } on StorageUnavailable catch (e) {
+      return _refused(connectionId, tool, tool == 'file_to_inbox' ? InboxOutcome.notFiled.wire : 'storage_unavailable', e.message);
+    }
     if (!_answers(read, snapshot.grants)) return _refused(connectionId, tool, 'unavailable');
     final library = NotedLibrary.fromFolders(read);
     // A locked binder, or one whose file can't be used, is as a hidden one.
@@ -215,7 +224,8 @@ final class RemoteTools {
     if (!result.sent && !await _stillGranted(snapshot)) return _answer('try_again');
     // What can't be logged isn't answered, except the outcome of a filing that
     // was sent.
-    return logged || result.sent ? _answer(result.status, result.data, result.boxes) : _answer('unavailable');
+    if (!logged && !result.sent) return _answer('unavailable');
+    return _answer(result.status, result.data, result.boxes, tool == 'file_to_inbox' ? null : warning);
   }
 
   Future<GrantSnapshot?> _grantsOf(String connectionId) async {
@@ -385,8 +395,8 @@ final class RemoteTools {
     }
   }
 
-  static RemoteOutput _answer(String status, [Object? data, List<RenderedBox> boxes = const []]) =>
-      (text: jsonEncode({'status': status, 'data': ?data}), isError: !remoteOkStatuses.contains(status), boxes: boxes);
+  static RemoteOutput _answer(String status, [Object? data, List<RenderedBox> boxes = const [], String? warning]) =>
+      (text: jsonEncode({'status': status, 'warning': ?warning, 'data': ?data}), isError: !remoteOkStatuses.contains(status), boxes: boxes);
 }
 
 /// What a call reached, and the id of the binder it was read from.

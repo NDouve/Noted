@@ -121,7 +121,28 @@ abstract interface class FolderSource {
   /// The folder of each of [grants] (one that is gone as [FolderState.absent]),
   /// and every other binder the connector serves, not [BinderFolder.granted].
   /// A link in a folder is given as a file that can't be read.
+  ///
+  /// Throws a [StorageUnavailable] when the storage can't be reached and there is
+  /// nothing whole to answer from.
   Future<List<BinderFolder>> read(List<Grant> grants);
+}
+
+/// A [FolderSource] that may answer from an earlier copy of the storage.
+abstract interface class CopiedFolderSource implements FolderSource {
+  /// As [read], and what a reader has to know about the copy's age: null when
+  /// the folders were read now.
+  Future<({List<BinderFolder> folders, String? warning})> readCopy(List<Grant> grants);
+}
+
+/// Why there are no folders to answer from: [message] is a fixed sentence, told
+/// to the AI.
+final class StorageUnavailable implements Exception {
+  const StorageUnavailable(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'StorageUnavailable: $message';
 }
 
 /// Where a connector logs its calls, in the format of the local server's log.

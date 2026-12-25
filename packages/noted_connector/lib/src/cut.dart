@@ -18,12 +18,12 @@ String cutAnswer(String tool, RemoteOutput output) {
   final json = jsonDecode(answer) as Map<String, Object?>;
   final data = json['data'];
   String made(Object? part, String note, [List<String>? boxes]) =>
-      jsonEncode({'status': json['status'], 'note': note, 'boxes': ?boxes, 'data': part});
+      jsonEncode({'status': json['status'], 'warning': ?json['warning'], 'note': note, 'boxes': ?boxes, 'data': part});
   if (data is List<Object?>) {
     const note = 'Cut: only the first entries are here. Use search with more words to find the others.';
     return made(data.sublist(0, _most(data.length, (n) => made(data.sublist(0, n), note))), note);
   }
-  if (data is! String) return jsonEncode({'status': json['status'], 'note': 'Cut: the answer is too long to give.'});
+  if (data is! String) return jsonEncode({'status': json['status'], 'warning': ?json['warning'], 'note': 'Cut: the answer is too long to give.'});
   if (tool != 'read_page') {
     const note = 'Cut: this is the start of the box. The rest is too long to read here; the user can open it in Noted.';
     return made(data.substring(0, _most(data.length, (n) => made(data.substring(0, n), note))), note);
