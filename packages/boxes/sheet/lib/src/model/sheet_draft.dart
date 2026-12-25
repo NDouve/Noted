@@ -39,6 +39,17 @@ final class SheetDraft {
   /// The text of the cell when the draft was begun.
   final String startText;
 
+  /// [data], a new box, with [text] as it was typed in the first cell of its
+  /// sheet, which is named [recoveredSheetName].
+  static SheetData recovered(SheetData data, String text) =>
+      data.withSheets([_sheetOf(text, data.sheets.first.id, recoveredSheetName)]);
+
+  static Worksheet _sheetOf(String text, String id, String name) => Worksheet(
+    id: id,
+    name: name,
+    chunks: ChunkBuilder.change(const [], {0: SheetCell.of(content: TextValue(text))}),
+  );
+
   /// The draft's cell in [data]: the one it was begun on if its row is the
   /// same, else that column of the only row with the same cells. Null when
   /// there is none, so the draft never goes over a cell it wasn't typed over.
@@ -71,12 +82,8 @@ final class SheetDraft {
     if (locate(data) case final at?) return commands.commitText(at, text, forced: forced);
     // An emptied cell leaves no text to keep.
     if (text.isEmpty) return const SheetUnchanged();
-    final cell = SheetCell.of(content: TextValue(text));
-    final recovered = Worksheet(
-      id: newId(),
-      name: freeSheetName(recoveredSheetName, data.sheets.map((sheet) => sheet.name)),
-      chunks: ChunkBuilder.change(const [], {0: cell}),
-    );
+    final name = freeSheetName(recoveredSheetName, data.sheets.map((sheet) => sheet.name));
+    final recovered = _sheetOf(text, newId(), name);
     final (after, undo) = SheetEdit([PutSheet(data.sheets.length, recovered)]).applyTo(data);
     return SheetChanged(after, undo, at: CellAddress(data.sheets.length, 0, 0));
   }

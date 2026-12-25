@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_sheet/noted_box_sheet.dart';
+import 'package:noted_core/noted_core.dart';
 
 import 'model_test_support.dart';
 import 'sheet_ui_support.dart';
@@ -187,6 +188,62 @@ void main() {
       await t.pump();
       expect(find.text(sheetChangedNotice), findsOneWidget);
       expect(w.shown('A3'), 'again');
+    });
+  });
+
+  group('and a box from sync that can\'t be written:', () {
+    void outside(SheetWorld w, int version, Object? data) => w.c.applyExternal(
+      w.c.page.replaceNode(
+        w.record.withContent(
+          device: 'other',
+          at: 1900000000000,
+          data: RawJson.encode(data),
+          dataVersion: version,
+          snapshotText: 'theirs',
+          newRev: newId(),
+        ),
+      ),
+      save: false,
+    );
+
+    const newer = {'v': 99, 'cells': 'x'}, unreadable = {'v': 1, 'sheets': 'x'};
+    for (final (name, version, data) in [('a newer version', 99, newer), ('unreadable', 1, unreadable)]) {
+      testWidgets('$name: the text goes to a new box below it', (t) async {
+        final w = await typing(t, text: '=1+2');
+        outside(w, version, data);
+        await t.pump();
+        await t.pump();
+        expect((w.record.dataVersion, w.record.data), (version, RawJson.encode(data)), reason: 'it stays as it came');
+        final added = w.c.page.nodes.last as BoxRecord;
+        expect(w.c.page.nodes, hasLength(2));
+        expect(added.bounds.y, greaterThan(w.record.bounds.bottom));
+        final kept = const SheetCodec().decode(added.data!.decode(), added.dataVersion);
+        expect(kept.sheets.single.name, 'Recovered text');
+        expect(contentAt(kept, 'A1'), 'TextValue(=1+2)');
+        w.c.undo();
+        expect(w.c.page.nodes, hasLength(1));
+      });
+    }
+
+    testWidgets('a sheet name that is typed is kept too', (t) async {
+      final w = SheetWorld(t, start);
+      await w.pump();
+      await w.click('B2');
+      await w.run(SheetTool.renameSheet.id);
+      await t.enterText(find.byKey(const ValueKey('sheet-name-field')), 'Costs');
+      outside(w, 99, newer);
+      await t.pump();
+      await t.pump();
+      final added = w.c.page.nodes.last as BoxRecord;
+      expect(contentAt(const SheetCodec().decode(added.data!.decode(), 1), 'A1'), 'TextValue(Costs)');
+    });
+
+    testWidgets('a draft that changed nothing adds no box', (t) async {
+      final w = await typing(t, text: 'e');
+      outside(w, 99, newer);
+      await t.pump();
+      await t.pump();
+      expect(w.c.page.nodes, hasLength(1));
     });
   });
 
