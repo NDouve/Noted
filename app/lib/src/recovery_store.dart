@@ -724,6 +724,9 @@ class RecoveryStore {
   /// own writes and deletes stop at their last check (it must not rename or
   /// delete over a slot that changed since it chose it).
   ///
+  /// A kept copy that was given up ([RecoveryTx.copying]) counts as such a job,
+  /// but not for [edits]: it only adds a file of its own, and never over another.
+  ///
   /// [edits]: [job] writes new edits, which wait for no look at a page folder:
   /// until it starts, the transactions before it take none.
   Future<T> transaction<T>(Future<T> Function(RecoveryTx tx) job, {Duration? limit, bool edits = false}) {
@@ -739,11 +742,13 @@ class RecoveryStore {
       // Every transaction that starts makes earlier folder reservations stale,
       // also one that fails at once.
       _revisions[k] = (_revisions[k] ?? 0) + 1;
-      if ((_outstanding[k] ?? 0) > 0) {
+      final lateCopies = _lateCopies[k] ?? 0;
+      if ((_outstanding[k] ?? 0) > 0 || lateCopies > 0 && !edits) {
         c.completeError(const RecoveryTimeout());
         return;
       }
       final tx = _running[k] = RecoveryTx._(this, limit ?? transactionLimit, uptime);
+      if (lateCopies > 0) tx.endCopying();
       if ((_editsWaiting[k] ?? 0) > 0) tx.looks.end();
       final over = Completer<void>();
       final timer = timerFactory(limit ?? transactionLimit, () {
@@ -786,9 +791,21 @@ class RecoveryStore {
   // Abandoned (timed out, still running) transactions, by folder.
   static final Map<String, int> _outstanding = {};
 
-  /// Whether a transaction that timed out is still running on this folder.
-  bool get hasAbandonedJob =>
-      (_outstanding[recoveryLocationKey(directory.path, windows: windows)] ?? 0) > 0;
+  // Kept copies that were given up and are still being written, by folder.
+  static final Map<String, int> _lateCopies = {};
+
+  void _countLateCopy(Future<void> job) {
+    final k = recoveryLocationKey(directory.path, windows: windows);
+    _lateCopies[k] = (_lateCopies[k] ?? 0) + 1;
+    unawaited(job.whenComplete(() => _lateCopies[k] = _lateCopies[k]! - 1));
+  }
+
+  /// Whether a transaction that timed out, or a kept copy that was given up
+  /// ([RecoveryTx.copying]), is still running on this folder.
+  bool get hasAbandonedJob {
+    final k = recoveryLocationKey(directory.path, windows: windows);
+    return (_outstanding[k] ?? 0) > 0 || (_lateCopies[k] ?? 0) > 0;
+  }
 
   Future<T> _serial<T>(Future<T> Function(RecoveryTx tx) f) => transaction(f);
 
@@ -1222,7 +1239,8 @@ class RecoveryStore {
 
   // Writes [text] to a unique tmp and publishes it at the free slot [f] without
   // replacing anything. False if a file is at [f] now (the tmp is removed).
-  Future<bool> _atomicNew(File f, String text) async {
+  // [stillWanted]: asked right before the publish; false counts as such a file.
+  Future<bool> _atomicNew(File f, String text, {bool Function()? stillWanted}) async {
     final tmp = File('${f.path}.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
     try {
       await tmp.writeAsString(text, flush: true);
@@ -1234,7 +1252,7 @@ class RecoveryStore {
     await hook?.call('tmp-written');
     var published = false;
     try {
-      published = await _moveToFree(tmp, f);
+      published = (stillWanted?.call() ?? true) && await _moveToFree(tmp, f);
       return published;
     } finally {
       // A refused or failed publish leaves no tmp behind.
@@ -1466,15 +1484,25 @@ class RecoveryStore {
     RecoveryTx? tx,
     bool Function()? stillWanted,
   }) async {
+    // Asked before each step of a kept copy that changes the folder: it may go on
+    // after it was given up ([RecoveryTx.copying]).
+    void fence() {
+      if (!(stillWanted?.call() ?? true)) throw const RecoveryRefused('it is not wanted any more');
+    }
+
     await hook?.call('write');
+    fence();
     await directory.create(recursive: true);
     try {
       // An entry of the old layout for this page is converted first, so the
       // new generation replaces it, not sits beside it. A file a crashed
-      // checked delete set aside is put back first, so no pair is split.
-      await sweepAsideFiles(directory, extension: '.canvas');
-      await sweepAsideFiles(directory, extension: '.json');
-      await _migrate([], [], tx, null);
+      // checked delete set aside is put back first, so no pair is split. A kept
+      // copy replaces nothing, and leaves them to the next write.
+      if (stillWanted == null) {
+        await sweepAsideFiles(directory, extension: '.canvas');
+        await sweepAsideFiles(directory, extension: '.json');
+        await _migrate([], [], tx, null);
+      }
     } on Object {
       // Never let it stop the edit from being kept.
     }
@@ -1515,15 +1543,15 @@ class RecoveryStore {
         target = f;
       }
     }
-    if (!(stillWanted?.call() ?? true)) throw const RecoveryRefused('it is not wanted any more');
-    await _atomic(
-      target,
-      _encode(stored, page.id, time.toUtc().toIso8601String(), baseText, text, landed, ai, consumed),
-      checkSlot: true,
-      selectedGen: selectedGen,
-      tx: tx,
-      mayReplace: () => (stillWanted?.call() ?? true) && (mayReplace?.call() ?? true),
-    );
+    final content = _encode(stored, page.id, time.toUtc().toIso8601String(), baseText, text, landed, ai, consumed);
+    if (stillWanted != null) {
+      // Without replacing: new edits may take the slot meanwhile.
+      fence();
+      if (!await _atomicNew(target, content, stillWanted: stillWanted)) throw const RecoveryRefused('its place was taken, or it is not wanted any more');
+      fence();
+    } else {
+      await _atomic(target, content, checkSlot: true, selectedGen: selectedGen, tx: tx, mayReplace: mayReplace);
+    }
     final written = RecoveryEntry._(
       stored,
       resolveStoredPath(stored, windows: windows),
@@ -3003,20 +3031,26 @@ class RecoveryTx {
 
   /// Runs [write], which writes kept copies, each with the [stillWanted] it is
   /// given. Throws when one fails, or they take too long: a write that is still
-  /// running then removes what it wrote.
+  /// running then is counted as abandoned, changes nothing but its own unfinished
+  /// file, and removes that.
   Future<void> copying(Future<void> Function(bool Function() stillWanted) write) async {
     Object? why;
-    final done = await _copying.soon('', _limit, () async {
+    var ended = false;
+    Future<bool>? job;
+    final done = await _copying.soon('', _limit, () => job = () async {
       try {
         await write(() => _copying.mayAsk('') && !abandoned);
+        return true;
       } on Object catch (e) {
         why = e;
-        rethrow;
+        return false;
+      } finally {
+        ended = true;
       }
-      return true;
-    });
-    if (done != null) return;
+    }());
+    if (done ?? false) return;
     _copying.end();
+    if (job != null && !ended) store._countLateCopy(job!);
     throw why ?? const FileSystemException('writing the kept copies took too long');
   }
 

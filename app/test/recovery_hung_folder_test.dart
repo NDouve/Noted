@@ -334,7 +334,10 @@ void main() {
     expect(disk.hung, 1, reason: 'one copy is tried');
     expect(holds('typed words'), isTrue);
     expect(clock.now, lessThan(const Duration(seconds: 5)));
-    await expectStoreWorks(nb);
+    // Later edits are kept meanwhile.
+    nb.current!.insertBox(words('typed more'));
+    await nb.flush();
+    expect((holds('typed more'), disk.hung), (true, 1));
     // Its slot is free again when the write goes on.
     for (final f in w.rec.listSync().whereType<File>()) {
       if (f.path.endsWith('.entry') && f.readAsStringSync().contains('typed words')) f.deleteSync();
@@ -343,6 +346,7 @@ void main() {
     await realIoUntil(() => w.rec.listSync().every((f) => !f.path.endsWith('.tmp')), 'the late copy to go');
     expect(kept(), hasLength(1), reason: 'the older entry');
     expectFilesKeptOf(nb.currentId!, 2);
+    await expectStoreWorks(nb);
   }));
 
   test('an entry of the same page in another folder does not let the last holder go', () => inHungWorld(() async {

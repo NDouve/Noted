@@ -13,6 +13,7 @@ import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugUnmarkDataless;
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 NotedPage _page(String id, String title) =>
     NotedPage.create(PageMeta.create(id: id, title: title, order: 0));
@@ -128,6 +129,59 @@ void main() {
       expect(await a, isNull);
       expect(looks.mayAsk('/a'), isFalse);
     });
+  });
+
+  group('a kept copy that is written too slowly', () {
+    // [point]: where the write of the copy stops until it is let go on.
+    for (final point in ['write', 'tmp-written']) {
+      test('stops the next transactions but not new edits, and changes nothing late (at $point)', () async {
+        const folder = '/Notes';
+        final late = Completer<void>();
+        final limits = <void Function()>[];
+        var stopped = false;
+        final s = store()
+          ..timerFactory = (d, f) {
+            if (d < const Duration(seconds: 3)) limits.add(f);
+            return Timer(Duration.zero, () {})..cancel();
+          };
+        final first = await s.write(folder: folder, page: _page('p1', 'first'), baseText: null, time: t);
+        s.hook = (p) async {
+          if (p != point || stopped) return;
+          stopped = true;
+          scheduleMicrotask(() => limits.last());
+          await late.future;
+        };
+        final copy = writePage(_page('p1', 'copy'));
+        await s.transaction(edits: true, (tx) async {
+          await expectLater(
+            tx.copying((wanted) => tx.write(folder: folder, page: readPage(copy), baseText: copy, time: t, freshSlot: true, stillWanted: wanted)),
+            throwsA(isA<FileSystemException>()),
+          );
+          await tx.write(folder: folder, page: _page('p1', 'edits'), baseText: null, time: later, replaceable: {first.gen});
+        });
+        expect(stopped, isTrue, reason: 'set-up');
+        expect(s.hasAbandonedJob, isTrue);
+        await expectLater(s.list(), throwsA(isA<RecoveryTimeout>()));
+        await s.transaction(edits: true, (tx) async {
+          await tx.write(folder: folder, page: _page('p2', 'more edits'), baseText: null, time: later);
+          var tried = false;
+          await expectLater(tx.copying((_) async => tried = true), throwsA(isA<FileSystemException>()));
+          expect(tried, isFalse, reason: 'no other copy while one is still being written');
+        });
+
+        legacy(folder, _page('p1', 'old'), base: writePage(_page('p1', 'base')));
+        Map<String, String> now() => {
+          for (final f in dir.listSync().whereType<File>())
+            if (!f.path.endsWith('.tmp')) f.path: f.readAsStringSync(),
+        };
+        final was = now();
+        late.complete();
+        await realIoUntil(() => !s.hasAbandonedJob, 'the copy to end');
+        expect(now(), was);
+        expect(files('.tmp'), isEmpty);
+        expect((await s.list()).entries.map((e) => e.page.meta.title), containsAll(['edits', 'more edits']));
+      });
+    }
   });
 
   group('R-5 location identity', () {
