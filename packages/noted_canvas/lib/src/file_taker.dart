@@ -14,7 +14,10 @@ import 'attachment_store.dart';
 /// the topmost box under the point; only while the page can be changed and the
 /// box isn't sealed, its module is on, its type is allowed and its data version
 /// is one the codec reads.
-abstract interface class FileTaker {
+///
+/// Mix it in (`with FileTaker`) to get the default [maxBatchBytes]. A question
+/// that throws counts as a no, and the file goes on as if there were no taker.
+abstract mixin class FileTaker {
   /// Whether this box takes a file called [name]. Asked before the file is
   /// read (a pasted file is in memory already). A file it declines goes on as
   /// if there were no taker.
@@ -24,9 +27,15 @@ abstract interface class FileTaker {
   /// named in [FileBatch.tooLarge].
   int get maxFileBytes;
 
+  /// The most bytes one batch holds together: it is in memory whole. The first
+  /// file that would pass it, and every file it takes after that one, isn't
+  /// read; they are named in [FileBatch.overTotal].
+  int get maxBatchBytes => 500 * 1024 * 1024;
+
   /// Gets every file of one drop, paste, pick or import that [takesFile] said
   /// yes to, in one call. The host doesn't wait for what it starts: after each
-  /// wait of its own the taker checks that its box can still be changed.
+  /// wait of its own the taker checks that its box can still be changed, and it
+  /// handles its own later failures.
   void takeFiles(FileBatch batch);
 }
 
@@ -34,13 +43,17 @@ abstract interface class FileTaker {
 /// that the box can say so. The host shows no notice for them.
 @immutable
 final class FileBatch {
-  const FileBatch(this.files, {this.tooLarge = const [], this.unreadable = const []});
+  const FileBatch(this.files, {this.tooLarge = const [], this.overTotal = const [], this.unreadable = const []});
 
   /// The files that were read, in the order they came.
   final List<IncomingFile> files;
 
   /// The files over [FileTaker.maxFileBytes], with their size in bytes.
   final List<({String name, int bytes})> tooLarge;
+
+  /// The files left out because the batch was full ([FileTaker.maxBatchBytes]),
+  /// with their size in bytes: they can be added in a second go.
+  final List<({String name, int bytes})> overTotal;
 
   /// The names of the files that couldn't be read.
   final List<String> unreadable;

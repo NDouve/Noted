@@ -386,29 +386,42 @@ class PageCanvasState extends State<PageCanvas>
   /// returns the others. They are in memory, so there is nothing to wait for.
   List<IncomingFile> _handOver(_PasteTarget target, List<IncomingFile> files) {
     final taker = target.taker?.taker;
-    if (taker == null) return files;
-    final limit = taker.maxFileBytes;
-    final taken = <IncomingFile>[];
-    final tooLarge = <({String name, int bytes})>[];
+    final batch = taker == null ? null : _BatchMaker.of(taker);
+    if (taker == null || batch == null) return files;
     final rest = <IncomingFile>[];
     for (final f in files) {
-      if (!taker.takesFile(f.name)) {
-        rest.add(f);
-      } else if (f.bytes.length > limit) {
-        tooLarge.add((name: f.name, bytes: f.bytes.length));
-      } else {
-        taken.add(f);
-      }
+      _takesFile(taker, f.name) ? batch.add(f) : rest.add(f);
     }
-    if (rest.length < files.length) taker.takeFiles(FileBatch(taken, tooLarge: tooLarge));
+    if (rest.length < files.length) _giveBatch(target, taker, batch);
     return rest;
+  }
+
+  /// Whether [taker] takes a file called [name]; one that throws doesn't.
+  bool _takesFile(FileTaker taker, String name) {
+    try {
+      return taker.takesFile(name);
+    } on Object catch (e) {
+      debugPrint('A file taker failed: ${e.runtimeType}');
+      return false;
+    }
+  }
+
+  /// Hands [batch] over. A taker that throws doesn't stop the files it
+  /// declined; the user is told once.
+  void _giveBatch(_PasteTarget target, FileTaker taker, _BatchMaker batch) {
+    try {
+      taker.takeFiles(batch.batch);
+    } on Object catch (e) {
+      debugPrint('A file taker failed: ${e.runtimeType}');
+      target.store.notify('The files could not be added to the box.');
+    }
   }
 
   /// Host only. Offers [files] to the file taker of the box [target] was
   /// captured for, before an import, and returns those to import as usual: the
   /// ones it declined, or all of them if there is no taker. Each name is asked
   /// for first; a file it takes is read only if its size is within the taker's
-  /// limit.
+  /// limits.
   ///
   /// The target, the box and the taker are checked after every wait. If they no
   /// longer hold, nothing is handed over, the user is told once and nothing is
@@ -424,35 +437,30 @@ class PageCanvasState extends State<PageCanvas>
 
     // The command's open dialog was a wait too.
     if (!_takerHolds(paste)) return stop();
-    final limit = taker.maxFileBytes;
+    final batch = _BatchMaker.of(taker);
+    if (batch == null) return files;
     final accepted = <T>[];
     final rest = <T>[];
     for (final f in files) {
-      (taker.takesFile(f.name) ? accepted : rest).add(f);
+      (_takesFile(taker, f.name) ? accepted : rest).add(f);
     }
     if (accepted.isEmpty) return rest;
-    final taken = <IncomingFile>[];
-    final tooLarge = <({String name, int bytes})>[];
-    final unreadable = <String>[];
     for (final f in accepted) {
       try {
-        var size = await f.length();
+        final size = await f.length();
         if (!_takerHolds(paste)) return stop();
-        if (size <= limit) {
-          final bytes = await f.read();
-          if (!_takerHolds(paste)) return stop();
-          // The file may have grown since its size was asked.
-          size = bytes.length;
-          if (size <= limit) taken.add(IncomingFile(f.name, bytes));
-        }
-        if (size > limit) tooLarge.add((name: f.name, bytes: size));
-      } on FileSystemException catch (e) {
-        debugPrint('Reading ${f.name} failed: $e');
+        if (!batch.admits(f.name, size)) continue;
+        final bytes = await f.read();
         if (!_takerHolds(paste)) return stop();
-        unreadable.add(f.name);
+        // Checked again: the file may have grown since its size was asked.
+        batch.add(IncomingFile(f.name, bytes));
+      } on Object catch (e) {
+        debugPrint('Reading a file for a box failed: ${e.runtimeType}');
+        if (!_takerHolds(paste)) return stop();
+        batch.unreadable.add(f.name);
       }
     }
-    taker.takeFiles(FileBatch(taken, tooLarge: tooLarge, unreadable: unreadable));
+    _giveBatch(paste, taker, batch);
     return rest;
   }
 
@@ -2935,6 +2943,51 @@ class _PasteTarget {
 }
 
 typedef _BoxTaker = ({String boxId, FileTaker taker});
+
+/// Collects the files for one [FileTaker.takeFiles] call within its limits.
+class _BatchMaker {
+  _BatchMaker._(this.maxFile, this.maxTotal);
+
+  /// For [taker]'s limits, or null if it throws when asked for them.
+  static _BatchMaker? of(FileTaker taker) {
+    try {
+      return _BatchMaker._(taker.maxFileBytes, taker.maxBatchBytes);
+    } on Object catch (e) {
+      debugPrint('A file taker failed: ${e.runtimeType}');
+      return null;
+    }
+  }
+
+  final int maxFile;
+  final int maxTotal;
+  final List<IncomingFile> files = [];
+  final List<({String name, int bytes})> tooLarge = [];
+  final List<({String name, int bytes})> overTotal = [];
+  final List<String> unreadable = [];
+  int _total = 0;
+
+  /// Whether the file [name] of [bytes] fits; one that doesn't is noted. Once
+  /// a file would pass the total, no later one fits.
+  bool admits(String name, int bytes) {
+    if (bytes > maxFile) {
+      tooLarge.add((name: name, bytes: bytes));
+    } else if (overTotal.isNotEmpty || _total + bytes > maxTotal) {
+      overTotal.add((name: name, bytes: bytes));
+    } else {
+      return true;
+    }
+    return false;
+  }
+
+  void add(IncomingFile f) {
+    if (!admits(f.name, f.bytes.length)) return;
+    _total += f.bytes.length;
+    files.add(f);
+  }
+
+  FileBatch get batch =>
+      FileBatch(files, tooLarge: tooLarge, overTotal: overTotal, unreadable: unreadable);
+}
 
 /// What the open context menu was made for: the canvas objects, the page, the
 /// point, and for a box its id, kind, type and whether the page disallows it.

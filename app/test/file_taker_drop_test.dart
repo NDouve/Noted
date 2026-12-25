@@ -72,7 +72,7 @@ class _TakerBox extends StatefulWidget {
   State<_TakerBox> createState() => _TakerBoxState();
 }
 
-class _TakerBoxState extends State<_TakerBox> implements FileTaker {
+class _TakerBoxState extends State<_TakerBox> with FileTaker {
   CanvasController? _canvas;
 
   @override

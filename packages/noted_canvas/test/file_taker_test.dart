@@ -22,6 +22,8 @@ const _pasteStopped = 'The paste stopped; nothing was added to another page.';
 class _Taker implements FileTaker {
   @override
   int maxFileBytes = 10;
+  @override
+  int maxBatchBytes = 100;
   final List<String> asked = [];
   final List<FileBatch> batches = [];
 
@@ -37,9 +39,35 @@ class _Taker implements FileTaker {
   List<String> get names => [for (final f in batches.single.files) f.name];
 }
 
+/// Throws at one of its members.
+class _Broken extends _Taker {
+  _Broken(this.at);
+  final String at;
+
+  Never _throw() => throw StateError('secret.png');
+  @override
+  bool takesFile(String name) => at == 'takesFile' ? _throw() : super.takesFile(name);
+  @override
+  int get maxFileBytes => at == 'maxFileBytes' ? _throw() : super.maxFileBytes;
+  @override
+  int get maxBatchBytes => at == 'maxBatchBytes' ? _throw() : super.maxBatchBytes;
+  @override
+  void takeFiles(FileBatch batch) => at == 'takeFiles' ? _throw() : super.takeFiles(batch);
+}
+
+/// A taker that leaves [maxBatchBytes] as it is.
+class _Default with FileTaker {
+  @override
+  bool takesFile(String name) => true;
+  @override
+  int get maxFileBytes => 1;
+  @override
+  void takeFiles(FileBatch batch) {}
+}
+
 /// A file on offer that records whether its size was asked and it was read.
 class _Offer implements OfferedFile {
-  _Offer(this.name, {this.size = 1, this.grownTo, this.lengthGate, this.readGate, this.fails = false});
+  _Offer(this.name, {this.size = 1, this.grownTo, this.lengthGate, this.readGate, this.fails = false, this.error, this.lengthError});
 
   @override
   final String name;
@@ -48,6 +76,8 @@ class _Offer implements OfferedFile {
   final Completer<void>? lengthGate;
   final Completer<void>? readGate;
   final bool fails;
+  final Object? error;
+  final Object? lengthError;
   int lengths = 0;
   int reads = 0;
 
@@ -55,6 +85,7 @@ class _Offer implements OfferedFile {
   Future<int> Function() get length => () async {
     lengths++;
     await lengthGate?.future;
+    if (lengthError case final e?) throw e;
     return size;
   };
 
@@ -63,6 +94,7 @@ class _Offer implements OfferedFile {
     reads++;
     await readGate?.future;
     if (fails) throw const FileSystemException('gone');
+    if (error case final e?) throw e;
     return Uint8List(grownTo ?? size);
   };
 }
@@ -127,8 +159,9 @@ void main() {
 
     testWidgets('a box with a taker that is not the one in Focus view gets nothing', (t) async {
       await setUp(t);
+      final onC = w.at(overlapPoint); // where the page's view shows c
       await focus(t, 'a');
-      await w.state.dropFiles([_file('1.png')], w.at(overlapPoint));
+      await w.state.dropFiles([_file('1.png')], onC);
       expect(taker.asked, isEmpty);
       expect(made(), ['test.image']);
     });
@@ -304,6 +337,113 @@ void main() {
       expect(await w.state.offerFiles(w.state.captureImportTarget(overlapPoint)!, [f]), [f]);
       expect(taker.batches, isEmpty);
       expect(made(), ['test.file']);
+    });
+  });
+
+  group('the total', () {
+    testWidgets('the first file past it and every later one are not read, and are named', (t) async {
+      await setUp(t);
+      taker.maxBatchBytes = 12;
+      final files = [
+        _Offer('a.png', size: 10),
+        _Offer('huge.png', size: 11),
+        _Offer('b.png', size: 3),
+        _Offer('c.png', size: 2),
+      ];
+      await w.state.offerFiles(w.state.captureImportTarget(overlapPoint)!, files);
+      expect([for (final f in files) f.reads], [1, 0, 0, 0]);
+      expect(taker.names, ['a.png']);
+      expect(taker.batches.single.tooLarge, [(name: 'huge.png', bytes: 11)]);
+      expect(taker.batches.single.overTotal, [(name: 'b.png', bytes: 3), (name: 'c.png', bytes: 2)]);
+    });
+
+    testWidgets('files that fill it exactly go in, and one that failed takes no room', (t) async {
+      await setUp(t);
+      taker.maxBatchBytes = 12;
+      await w.state.offerFiles(w.state.captureImportTarget(overlapPoint)!, [
+        _Offer('x.png', size: 10, fails: true),
+        _Offer('a.png', size: 10),
+        _Offer('b.png', size: 2),
+      ]);
+      expect(taker.names, ['a.png', 'b.png']);
+      expect(taker.batches.single.overTotal, isEmpty);
+    });
+
+    testWidgets('files in memory are held to it at handover', (t) async {
+      await setUp(t);
+      taker.maxBatchBytes = 12;
+      await focus(t, 'c');
+      clipboard(() async => [_file('a.png', 10), _file('b.png', 3), _file('c.png', 2)]);
+      expect(await w.state.pasteFiles(), isTrue);
+      expect(taker.names, ['a.png']);
+      expect(taker.batches.single.overTotal, [(name: 'b.png', bytes: 3), (name: 'c.png', bytes: 2)]);
+      expect(made(), isEmpty);
+    });
+
+    test('is 500 MB unless the taker says otherwise', () {
+      expect(_Default().maxBatchBytes, 500 * 1024 * 1024);
+    });
+  });
+
+  group('something throws', () {
+    late List<String> logged;
+
+    /// Runs [body] with what is logged in [logged].
+    Future<void> logging(Future<void> Function() body) async {
+      logged = [];
+      final before = debugPrint;
+      debugPrint = (m, {wrapWidth}) => logged.add(m ?? '');
+      try {
+        await body();
+      } finally {
+        debugPrint = before;
+      }
+      expect(logged, isNotEmpty);
+      expect(logged.join(), isNot(contains('.png')), reason: 'no file name in the log');
+    }
+
+    for (final at in ['takesFile', 'maxFileBytes', 'maxBatchBytes']) {
+      testWidgets('$at: the files are declined and go on', (t) async {
+        await setUp(t);
+        final broken = _Broken(at);
+        w.c.addFileTaker('c', broken);
+        final files = [_Offer('a.png'), _Offer('b.pdf')];
+        await logging(() async {
+          expect(await w.state.offerFiles(w.state.captureImportTarget(overlapPoint)!, files), files);
+          await w.state.dropFiles([_file('a.png'), _file('b.txt')], w.at(overlapPoint));
+        });
+        expect(broken.batches, isEmpty);
+        expect(made(), ['test.image', 'test.file']);
+        expect(w.store!.notices, isEmpty);
+      });
+    }
+
+    testWidgets('takeFiles: the user is told once and the declined files go on', (t) async {
+      await setUp(t);
+      w.c.addFileTaker('c', _Broken('takeFiles'));
+      final pdf = _Offer('b.pdf');
+      await logging(() async {
+        expect(await w.state.offerFiles(w.state.captureImportTarget(overlapPoint)!, [_Offer('a.png'), pdf]), [pdf]);
+      });
+      expect(w.store!.notices, ['The files could not be added to the box.']);
+      w.store!.notices.clear();
+      await logging(() => w.state.dropFiles([_file('a.png'), _file('b.txt')], w.at(overlapPoint)));
+      expect(w.store!.notices, ['The files could not be added to the box.']);
+      expect(made(), ['test.file']);
+    });
+
+    testWidgets('length or read, with any error: the file is unreadable and the others go in', (t) async {
+      await setUp(t);
+      await logging(
+        () => w.state.offerFiles(w.state.captureImportTarget(overlapPoint)!, [
+          _Offer('x.png', lengthError: StateError('x.png')),
+          _Offer('y.png', error: ArgumentError('y.png')),
+          _Offer('z.png', error: const FileSystemException('gone', 'z.png')),
+          _Offer('a.png'),
+        ]),
+      );
+      expect(taker.batches.single.unreadable, ['x.png', 'y.png', 'z.png']);
+      expect(taker.names, ['a.png']);
     });
   });
 
