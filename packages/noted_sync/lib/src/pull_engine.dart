@@ -67,12 +67,17 @@ class _Made {
 }
 
 /// A folder found to be a binder's by its binder file: the folder, and that
-/// file's path and bytes.
+/// file's path and bytes. As with [_Made], its folder records reach the journal
+/// only with its first verified file.
 class _Recognised {
-  _Recognised(this.folder, this.file, this.identity);
+  _Recognised(String name, this.folder, this.file, this.identity) : pending = {foldKey(name): name};
   final MadeFolder folder;
   final String file;
   final ContentIdentity identity;
+
+  /// Folder records (as in [Journal.folders]) with no verified file yet, the
+  /// binder's own first.
+  final Map<String, String> pending;
 }
 
 enum _Local { absent, aside, same, differs, notFile }
@@ -613,7 +618,7 @@ class PullEngine {
       final identity = await ContentIdentity.ofFile(abs);
       final same = await _equalsRemote(abs, identity, own, rel);
       if (same ?? false) {
-        _recognised[foldKey(name)] = _Recognised(folder, abs, identity);
+        _recognised[foldKey(name)] = _Recognised(name, folder, abs, identity);
       }
       return same;
     } on FileSystemException {
@@ -639,25 +644,26 @@ class PullEngine {
     return true;
   }
 
-  /// [_enter] for the row or re-path of [d]. In a folder this round made, the
-  /// binder's own file is published and recorded before anything else, so an
-  /// interruption later leaves a folder that [_recognise] knows; without it
-  /// nothing is published there. A binder file that is itself moving here still
-  /// comes last, after the pages of its old folder (0154).
+  /// [_enter] for the row or re-path of [d]. In a folder this round made or
+  /// recognised, the binder's own file is recorded before anything else (after
+  /// it is published, in a made one, so an interruption later leaves a folder
+  /// that [_recognise] knows); without it nothing is published there. A binder
+  /// file that is itself moving here still comes last, after the pages of its
+  /// old folder (0154).
   Future<bool> _ready(DesiredFile d, RemoteView view) async {
     if (d.segs.length < 2) return true;
     if (!await _enter(d.segs.first)) return false;
     final k = foldKey(d.segs.first);
-    final m = _made[k];
-    if (m == null || m.recorded) return true;
+    bool unrecorded() => _guarded(k) && !_ownsTopFolder(k);
+    if (!unrecorded()) return true;
     final own = view.desired['$k/$binderFileName'];
     final j = _journal!;
-    if (own == null || own.key == d.key) return true;
+    if (own == null) return true;
     if (j.files.values.any((r) => r.itemId == own.item.id && !r.retained)) return true;
     _changedThisRow = false;
     await _rowNew(own, null);
     if (!_changedThisRow) _changedMeanwhile.remove(own.key);
-    if (!m.recorded) _hold(d.segs.first);
+    if (unrecorded()) _hold(d.segs.first);
     return _tops[k] != _Top.held;
   }
 
@@ -805,22 +811,37 @@ class PullEngine {
     }
   }
 
+  /// The folder records that wait for a verified file, in the binder folder of
+  /// key [k] that this round made or recognised. Null for any other folder.
+  Map<String, String>? _pendingOf(String k) => _made[k]?.pending ?? _recognised[k]?.pending;
+
+  /// Records the folder [local] under [key]: the only place that does, besides
+  /// [_record]. In a folder this round made or recognised the record waits for
+  /// [_record], so no journal, in memory or on disk, has a folder there before a
+  /// verified file under it. True when the journal changed.
+  bool _trackFolder(String key, String local) {
+    final pending = _pendingOf(key.split(_sep).first);
+    (pending ?? _journal!.folders)[key] = local;
+    return pending == null;
+  }
+
   /// Applies [put] (what a row records for the verified file at [rel]) and
-  /// saves the journal. In a folder this round made, the records of the folders
-  /// above the file are saved with it, never sooner. False, with nothing
-  /// recorded, when that folder isn't the one made any more. When the save
+  /// saves the journal. In a folder this round made or recognised, the records of
+  /// the folders above the file are saved with it, never sooner. False, with
+  /// nothing recorded, when that folder isn't the same any more. When the save
   /// fails, what it would have recorded is taken out of memory too ([takeBack]).
   Future<bool> _record(String rel, void Function() put, void Function() takeBack) async {
-    final m = _madeOver(rel);
     if (!_stillMade(rel)) return false;
-    if (m == null) {
+    final m = _madeOver(rel);
+    final pending = _pendingOf(foldKey(rel.split(_sep).first));
+    if (pending == null) {
       put();
       await _save();
       return true;
     }
     final folders = _journal!.folders;
     final added = {
-      for (final p in m.pending.entries)
+      for (final p in pending.entries)
         if (rel.startsWith('${p.value}$_sep')) p.key: p.value,
     };
     folders.addAll(added);
@@ -830,11 +851,38 @@ class PullEngine {
     } on Object {
       added.keys.forEach(folders.remove);
       takeBack();
+      if (m == null) _hold(rel);
       rethrow;
     }
-    added.keys.forEach(m.pending.remove);
-    m.files.add(rel);
+    added.keys.forEach(pending.remove);
+    m?.files.add(rel);
     return true;
+  }
+
+  /// Takes the records of the folders this round recognised and then held (one
+  /// changed or was exchanged meanwhile, or a save failed) out of the journal
+  /// again: all of them are this round's, and the next one looks at the folder
+  /// afresh.
+  Future<void> _disown() async {
+    final j = _journal!;
+    var changed = false;
+    for (final k in _recognised.keys) {
+      if (_tops[k] != _Top.held) continue;
+      bool under(String key, Object _) {
+        final mine = key == k || key.startsWith('$k$_sep');
+        changed = changed || mine;
+        return mine;
+      }
+
+      j.folders.removeWhere(under);
+      j.files.removeWhere(under);
+    }
+    if (!changed) return;
+    try {
+      await _save();
+    } on FileSystemException {
+      // Gone from memory; the next save that works writes it.
+    }
   }
 
   /// Deletes the file this round just published at [rel] (holding [identity])
@@ -868,6 +916,7 @@ class PullEngine {
   Future<void> _leaveMade() async {
     final all = _made.values.toList();
     try {
+      await _disown();
       for (final m in all) {
         final below = m.pending.values.where((p) => p.contains(_sep)).toList()
           ..sort((a, b) => b.length.compareTo(a.length));
@@ -913,7 +962,7 @@ class PullEngine {
       final key = segs.take(i + 1).map(foldKey).join('/');
       local =
           j.folders[key] ??
-          _made[foldKey(segs.first)]?.pending[key] ??
+          _pendingOf(foldKey(segs.first))?[key] ??
           (local.isEmpty ? segs[i] : '$local$_sep${segs[i]}');
     }
     return local.isEmpty ? segs.last : '$local$_sep${segs.last}';
@@ -1881,7 +1930,7 @@ class PullEngine {
     var changed = false;
     for (var i = 0; i < segs.length - 1; i++) {
       final key = segs.take(i + 1).map(foldKey).join('/');
-      final tracked = j.folders[key] ?? made?.pending[key];
+      final tracked = j.folders[key] ?? _pendingOf(foldKey(segs.first))?[key];
       if (tracked != null) {
         local = tracked;
         if (!Directory(_abs(local)).existsSync()) {
@@ -1922,8 +1971,7 @@ class PullEngine {
           return false;
         }
       }
-      j.folders[key] = local;
-      changed = true;
+      if (_trackFolder(key, local)) changed = true;
     }
     if (changed) await _save();
     return true;
@@ -1941,7 +1989,7 @@ class PullEngine {
       switch (r.outcome) {
         case CreateOutcome.created:
           made.folders[local] = r.folder!;
-          made.pending[key] = local;
+          _trackFolder(key, local);
           return true;
         case CreateOutcome.exists:
           _foreign(local);
@@ -2264,7 +2312,8 @@ class PullEngine {
       _foreign(newRel);
       return;
     }
-    if (_exists(newAbs) &&
+    if (!_guarded(newRel) &&
+        _exists(newAbs) &&
         FileSystemEntity.typeSync(newAbs, followLinks: false) ==
             FileSystemEntityType.file &&
         await FileSystemEntity.identical(oldAbs, newAbs)) {
