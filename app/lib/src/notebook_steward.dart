@@ -186,17 +186,25 @@ extension NotebookSteward on Notebook {
     Map<String, ({String path, Set<String> registered})>? shown,
   }) async {
     final seen = shown ?? {};
+    // One identity and one spelling per file: a drive root already ends in a
+    // separator, and a page made there is registered with a second one.
+    final folder = s.path.endsWith('/') || s.path.endsWith(Platform.pathSeparator) ? s.path : '${s.path}${Platform.pathSeparator}';
+    String keyOf(String path) => Notebook._key(path).replaceFirst(RegExp(r'(?<=[^/])//+(?=[^/]*$)'), '/');
+    Set<String> registeredAt(String key) {
+      final cut = key.lastIndexOf('/');
+      return {?_pathId[key], ?_pathId['${key.substring(0, cut)}/${key.substring(cut)}']};
+    }
+
     void note(String name) {
-      final path = '${s.path}${Platform.pathSeparator}$name';
-      final key = Notebook._key(path);
-      final entry = seen[key] ??= (path: path, registered: <String>{});
-      if (_pathId[key] case final id?) entry.registered.add(id);
+      final path = '$folder$name';
+      final entry = seen[keyOf(path)] ??= (path: path, registered: <String>{});
+      entry.registered.addAll(registeredAt(keyOf(path)));
     }
 
     bool mayDrop(String path) {
-      final key = Notebook._key(path);
+      final key = keyOf(path);
       return !_stewardOwnPageFile.hasMatch(path.split(RegExp(r'[\\/]')).last) &&
-          !_pathId.containsKey(key) &&
+          registeredAt(key).isEmpty &&
           (seen[key]?.registered.isEmpty ?? true);
     }
 
@@ -204,8 +212,8 @@ extension NotebookSteward on Notebook {
     // registered at it. A name without an id stays "any page".
     Set<String> mayBe(String path) {
       final named = _stewardIdInName.firstMatch(path.split(RegExp(r'[\\/]')).last)?.group(1);
-      final key = Notebook._key(path);
-      return named == null ? const {} : {named, ...?seen[key]?.registered, ?_pathId[key]};
+      final key = keyOf(path);
+      return named == null ? const {} : {named, ...?seen[key]?.registered, ...registeredAt(key)};
     }
 
     final out = <StewardPageFile>[];
@@ -237,7 +245,7 @@ extension NotebookSteward on Notebook {
       final m = _stewardIdInName.firstMatch(name);
       out.add(
         StewardPageFile.unreadable(
-          '${s.path}${Platform.pathSeparator}$name',
+          '$folder$name',
           mayBe: {?m?.group(1)},
         ),
       );
@@ -251,7 +259,7 @@ extension NotebookSteward on Notebook {
         final m = _stewardIdInName.firstMatch(stub);
         out.add(
           StewardPageFile.unreadable(
-            '${s.path}${Platform.pathSeparator}$stub',
+            '$folder$stub',
             mayBe: {?m?.group(1)},
           ),
         );
@@ -290,7 +298,7 @@ extension NotebookSteward on Notebook {
       }
     }
     // Shown by an earlier listing and not by the last one.
-    final held = {for (final f in out) Notebook._key(f.path)};
+    final held = {for (final f in out) keyOf(f.path)};
     for (final MapEntry(:key, value: (:path, registered: _)) in seen.entries) {
       if (held.contains(key) || mayDrop(path)) continue;
       out.add(StewardPageFile.unreadable(path, mayBe: mayBe(path)));
