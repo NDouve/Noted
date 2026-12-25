@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_report/noted_box_report.dart';
 import 'package:noted_box_report/src/chart/chart_view.dart' show canDraw;
 import 'package:noted_box_report/src/visual/setup_controls.dart' show SetupMenu, SetupSwitch;
+import 'package:noted_box_report/src/visual/visual_setup.dart' show VisualSetupPanel;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -392,6 +393,61 @@ void main() {
     await w.press(w.control('replace'));
     await w.press(find.byKey(sheetOfferKey('s', 'id-Main')));
     expect((w.saved.source! as SheetRef).header, isFalse);
+  });
+
+  testWidgets('a file pick that is cancelled leaves the option that is being read', (t) async {
+    final w = await open(t, files: PageFiles());
+    final edits = t.widget<VisualSetupPanel>(find.byType(VisualSetupPanel)).edits;
+    setHeader(w, false);
+    final cancelled = edits.pickFile();
+    await w.settle();
+    expect(await cancelled, isFalse);
+    expect((w.saved.source! as SheetRef).header, isFalse);
+    expect(edits.asked?.json, w.saved.source!.json);
+    expect(t.widget<SetupSwitch>(w.control('header')).value, isFalse);
+  });
+
+  testWidgets('an option that is being read is dropped when another device changes the source', (t) async {
+    final w = await open(t);
+    final theirs = boxOf('v', 'noted.visual', {
+      ..._json(),
+      'source': {
+        ...mainSheet,
+        'range': {'top': 0, 'left': 0, 'bottom': 2, 'right': 3},
+      },
+    }, rev: 'r2');
+    setHeader(w, false);
+    w.c.applyExternal(w.c.page.replaceNode(placed(theirs)), save: false);
+    await t.pump();
+    // The switch shows what the page has, and the next option starts from it.
+    expect(t.widget<SetupSwitch>(w.control('header')).value, isTrue);
+    await w.settle();
+    final range = (top: 0, left: 0, bottom: 2, right: 3);
+    var source = w.saved.source! as SheetRef;
+    expect((source.range, source.header), (range, true));
+
+    setHeader(w, false);
+    await w.settle();
+    source = w.saved.source! as SheetRef;
+    expect((source.range, source.header), (range, false));
+  });
+
+  testWidgets('text that isn\'t taken isn\'t spoken of once its chart is gone', (t) async {
+    final files = PageFiles();
+    final w = await open(t, files: files);
+    await w.type('range', 'here');
+    w.c.delete('v');
+    await w.settle();
+    expect((w.record(), files.notices.length), (null, 0));
+    w.c.undo();
+    await w.settle();
+    // Another device deletes it: the text is asked for just before.
+    await w.enter();
+    await w.type('range', 'here');
+    w.c.applyExternal(w.c.page.removeNode('v'), save: false);
+    await w.settle();
+    expect((w.record(), files.notices.length), (null, 0));
+    expect(t.takeException(), isNull);
   });
 
   // Typing -------------------------------------------------------------------

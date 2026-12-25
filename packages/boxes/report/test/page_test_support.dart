@@ -252,7 +252,10 @@ final class ReportRig {
   }
 
   SlicerReader readSlicer(String id) {
-    final reader = SlicerReader(report);
+    final reader = SlicerReader(
+      report,
+      isConflicted: (id) => controller.conflictedBoxes.any((box) => box.id == id),
+    );
     _readers.add(reader);
     return reader..show(slicerData(id), attachments: files);
   }

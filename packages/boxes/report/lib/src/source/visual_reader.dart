@@ -37,12 +37,11 @@ final class VisualReader extends SourceReader<VisualData, VisualState> {
   VisualState blocked(VisualState why) => why;
 
   @override
-  VisualState? blockedBy(VisualData data) => switch (data.chart.kind) {
-    _ when data.isNewer => const CannotDraw.newer(),
-    _ when data.source == null => const NoSource(),
-    final kind? when !isDrawn(kind) => const CannotDraw.notYet(),
-    _ => null,
-  };
+  VisualState? blockedBy(VisualData data) => data.isNewer
+      ? const CannotDraw.newer()
+      : data.source == null
+      ? const NoSource()
+      : null;
 
   @override
   ReportSource? targetOf(VisualData data) => data.source;
@@ -92,6 +91,9 @@ final class VisualReader extends SourceReader<VisualData, VisualState> {
       if (field == null) return const CannotDraw('The chart shows a field that it doesn\'t have.');
       if (field.columnIn(table) == null) return FieldMissing.of(field, table);
     }
+    // Only now: the stored rows stay for it, and those of a source that can't be
+    // read any more mustn't.
+    if (data.chart.kind case final kind? when !isDrawn(kind)) return const CannotDraw.notYet();
     List<double> bins = const [];
     if (data.chart.kind == ChartKind.histogram && data.chart.bins.isEmpty) {
       final field = data.field(data.chart.x);
