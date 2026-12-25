@@ -601,7 +601,7 @@ extension NotebookUnfinishedSaves on Notebook {
         }
       } on UnsupportedPageFormatException {
         throw const NotebookException(
-          "This page is from a newer version of Noted, so the unfinished save was left as it is.",
+          'This page is from a newer version of Noted, so the unfinished save was left as it is.',
         );
       } on Object {
         // Damaged.
