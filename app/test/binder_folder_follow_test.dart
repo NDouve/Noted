@@ -332,6 +332,23 @@ void main() {
       expect(t.nb.binderOfPage(t.page), at('New'));
     });
 
+    test('an editor opened while the binder is looked at: the page stays, and the binder is found once it is left', () async {
+      final t = await started();
+      await t.nb.open(t.page);
+      final open = t.nb.current!;
+      void commit() {}
+      t.nb.binderHook = (point, _) async {
+        if (point == 'find-kept-read' && !open.hasOpenEditorCommits) open.addEditorCommit(commit);
+      };
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      stillAway(t.nb, t.id, 'a draft');
+      expect(t.nb.current, same(open));
+      t.nb.binderHook = null;
+      await t.nb.open(standalone(t.nb));
+      await realIoUntil(() => last(byId(t.nb, t.id).path) == 'New' && byId(t.nb, t.id).available, 'the look after the draft');
+    });
+
     test('a page typed in after the folder went: what is typed stays, and lands when the folder is named back', () async {
       final t = await started();
       await t.nb.open(t.page);

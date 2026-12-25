@@ -780,7 +780,7 @@ extension NotebookFolders on Notebook {
   Future<void> _findRenamed(BinderSection section) async {
     final from = section.path;
     final id = _binderIds[Notebook._key(from)];
-    bool may() =>
+    bool free() =>
         !_disposed &&
         !_exiting &&
         _settingsHeld == null &&
@@ -794,10 +794,13 @@ extension NotebookFolders on Notebook {
         !_editKeptFor(from) &&
         !_tiedTo(from) &&
         !Directory(from).existsSync();
-    if (!may()) {
-      if (section.missing && _draftIn(from)) _waitForDraft();
-      return;
+    // A draft on its open page, there already or begun during the look: looked for again after it.
+    bool may() {
+      if (!_disposed && section.missing && _draftIn(from)) _waitForDraft();
+      return free();
     }
+
+    if (!may()) return;
     final to = await _folderWithId(id!, from);
     if (to == null || !may() || _pullOnly(to) || _nameKeptByList(to)) return;
     final claim = _claimFolder(to, _FolderUse.adding);
