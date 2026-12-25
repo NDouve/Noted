@@ -1173,6 +1173,21 @@ void main() {
 
       int copies() => rec.existsSync() ? rec.listSync().where((f) => f.path.endsWith('.entry')).length : 0;
 
+      test('an entry whose own page disallowed the type lands, and goes', () async {
+        final x = await forms();
+        asset(x.page, bytes)
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(bytes);
+        pageFile(x.page).writeAsStringSync(writePage(x.f));
+        await keep(off(x.f.withMeta(x.f.meta.withTitle('Edited'))), off(x.e));
+        for (var i = 0; i < 3; i++) {
+          final page = readPage(await start(x));
+          expect(page.meta.title, 'Edited');
+          expect((page.node(x.box)! as BoxRecord).data, (x.f.node(x.box)! as BoxRecord).data);
+        }
+        expect(copies(), 0);
+      });
+
       test('a deleted one leaves no copy', () async {
         final (nb, a) = await embeddedPage();
         final id = await attach(nb, bytes);

@@ -326,6 +326,31 @@ void main() {
   }
 
   // ------------------------------------------------------------------------
+  // 7. Whether a kept entry may go is asked without decoding a type that its own
+  // page, or another entry's that is still to land, disallows (0166).
+
+  for (final own in [true, false]) {
+    test('7 a kept entry is judged with no codec call when ${own ? 'its own page' : 'a waiting entry'} disallows the type', () async {
+      await start();
+      nb.current!.insertBox(spyDrawingBox(boxId, [s0]));
+      await nb.flush();
+      final now = readFile(pathIn(dir, nb.currentId!));
+      final was = now.replaceNode(withStrokes(boxOf(now), [s1]));
+      String off(NotedPage p) => writePage(p.withMeta(p.meta.withBoxType(spyDrawing, false)));
+      final entry = (folder: dir.path, pageId: now.id, page: off(was), base: null);
+      // A kept copy is read by the page's header, not its own.
+      final copy = (folder: dir.path, pageId: now.id, page: off(was), base: off(was));
+      final waiting = (folder: dir.path, pageId: now.id, page: off(now.replaceNode(withStrokes(boxOf(now), [s2]))), base: null);
+      // What takes its place: nothing is given back to the page, which may read it.
+      final by = (folder: dir.path, pageId: now.id, page: writePage(now), base: null);
+      SpyCalls.reset();
+      await nb.recoveryStoreForTest!.mayGo!(own ? entry : copy, by, () => [if (!own) waiting]);
+      await pump();
+      expect(SpyCalls.total(spyDrawing), 0);
+    });
+  }
+
+  // ------------------------------------------------------------------------
   // 14. The notebook is the one pusher of the controller's set: with no canvas
   // mounted, it is current before the notebook's own listeners run.
 

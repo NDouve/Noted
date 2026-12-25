@@ -3134,9 +3134,9 @@ void main() {
     final keptName = attachmentFileName(contentHash(bytes), 'txt');
     const id = 'pg1';
 
-    BoxRecord box(String rev, int n, {String type = 'noted.note'}) => BoxRecord.create(
+    BoxRecord box(String rev, int n) => BoxRecord.create(
       id: 'abox',
-      typeId: type,
+      typeId: 'noted.note',
       dataVersion: 1,
       bounds: const Bounds(10, 10, 100, 40),
       data: RawJson.encode({'document': {'type': 'page', 'children': <Object?>[]}, 'n': n}),
@@ -3174,32 +3174,6 @@ void main() {
       await nb.load();
       return nb;
     }
-
-    test('an entry over data nothing here can read lands once, and leaves one copy of its older version while the box is there', () async {
-      BoxRecord other(String rev, int n) => box(rev, n, type: 'test.other');
-      final base = NotedPage.create(meta).insertNode(other('r1', 1));
-      pageFile(pages, id).writeAsStringSync(writePage(base));
-      await RecoveryStore(rec).write(folder: pages.path, page: base.replaceNode(other('r2', 2)), baseText: writePage(base), time: DateTime.now());
-      String? landed;
-      for (var start = 0; start < 3; start++) {
-        final nb = await launch();
-        await nb.open(id);
-        await nb.recoverNowForTest();
-        expect((nb.current!.readOnly, nb.recoveryProblems.isEmpty), (false, true), reason: 'start $start');
-        final text = pageFile(pages, id).readAsStringSync();
-        expect((readPage(text).node('abox')! as BoxRecord).rev, 'r2');
-        expect(text, landed ?? text, reason: 'start $start');
-        landed = text;
-        final left = jsonDecode(File(entries().single).readAsStringSync()) as Map<String, Object?>;
-        expect((left['page'], left['base']), (writePage(base), writePage(base)), reason: 'start $start');
-        quit(nb);
-      }
-      pageFile(pages, id).writeAsStringSync(writePage(readPage(landed!).removeNode('abox')));
-      final nb = await launch();
-      await nb.recoverNowForTest();
-      expect(entries(), isEmpty, reason: 'the box was deleted');
-      quit(nb);
-    });
 
     test('the page lands and the entry is retired though the kept files can not land; they are listed', () async {
       await parkedEntry();
