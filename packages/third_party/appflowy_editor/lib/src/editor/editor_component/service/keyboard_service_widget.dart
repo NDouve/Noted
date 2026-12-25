@@ -308,6 +308,14 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       );
     }
 
+    // Noted patch: on a block without text the input stays open with an empty
+    // line, so what is typed arrives (see onInsert).
+    if (editorState.getNodeAtPath(selection.start.path) != null) {
+      return const TextEditingValue(
+        selection: TextSelection.collapsed(offset: 0),
+      );
+    }
+
     return null;
   }
 

@@ -150,3 +150,19 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   Keys it had already taken arrive as edits of the old text. Upstream compared
   them with the new text, and the next value then deleted them again: "- order"
   typed fast was saved as "rder".
+
+## 11. Clicks, typing and pastes on a block without text lose nothing
+
+- Files: `table_block_component.dart`, `image_block_component.dart`,
+  `desktop_selection_service.dart`, `selection_commands.dart`
+  (`insertLineAfterSelectedBlock`, `insertLineAtCaretIfNone`,
+  `deleteSelection`), `delta_input_on_insert_impl.dart`,
+  `copy_paste_extension.dart`, `keyboard_service_widget.dart`.
+- What: a click on a table's padding goes to the nearest cell. Text typed or
+  pasted while only a table, divider, equation or image is selected goes on a
+  new line below it, and the block stays; Delete and Backspace still remove it.
+  A deletion that starts at such a block keeps the unselected end of the last
+  line, and typing or pasting over it gets a line to go into. A selected table
+  or image is highlighted.
+- Why: a click beside a table's cells selected the whole table without showing
+  it. A paste then deleted the table, and typing was thrown away.

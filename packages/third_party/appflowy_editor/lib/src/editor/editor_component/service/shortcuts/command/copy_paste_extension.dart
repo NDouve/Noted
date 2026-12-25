@@ -128,9 +128,16 @@ extension EditorCopyPaste on EditorState {
       return null;
     }
 
+    // Noted patch: a paste on a selected block (a divider, an equation) goes on
+    // a line below it; it deleted the block and had no line to go into.
+    if (await insertLineAfterSelectedBlock()) {
+      return this.selection;
+    }
+
     // delete the selection first.
     if (!selection.isCollapsed) {
       await deleteSelection(selection);
+      await insertLineAtCaretIfNone();
     }
 
     // fetch selection again.selection = editorState.selection;

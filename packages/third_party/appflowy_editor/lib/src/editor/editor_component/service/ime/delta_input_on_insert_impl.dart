@@ -13,6 +13,12 @@ Future<void> onInsert(
 
   final textInserted = insertion.textInserted;
 
+  // Noted patch: text typed on a selected block goes on a line below it.
+  if (await editorState.insertLineAfterSelectedBlock() &&
+      textInserted == '\n') {
+    return;
+  }
+
   /// On mobile devices, the "/" is context-sensitive,which means it can't be
   /// recognized as a standalone character. This requires special handling.
   final isMobileSlash =
@@ -43,6 +49,7 @@ Future<void> onInsert(
 
   if (!selection.isCollapsed) {
     await editorState.deleteSelection(selection);
+    await editorState.insertLineAtCaretIfNone();
   }
 
   selection = editorState.selection?.normalized;

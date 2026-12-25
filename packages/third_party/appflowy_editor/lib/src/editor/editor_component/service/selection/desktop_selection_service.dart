@@ -296,7 +296,9 @@ class _DesktopSelectionServiceWidgetState
     if (HardwareKeyboard.instance.isShiftPressed && _panStartPosition != null) {
       selection = Selection(start: _panStartPosition!, end: position);
     } else {
-      selection = selectable.cursorStyle == CursorStyle.verticalLine
+      // Noted patch: or a position in a block inside this one (a table's cell).
+      selection = selectable.cursorStyle == CursorStyle.verticalLine ||
+              !position.path.equals(node!.path)
           ? Selection.collapsed(position)
           : Selection(start: selectable.start(), end: selectable.end());
 

@@ -35,7 +35,13 @@ Map<String, Object?> block(String type, {String? text, List<Object?>? children, 
 /// A table block with [rows] of cell texts, not measured yet.
 Map<String, Object?> tableBlock(List<List<String>> rows) => block(
   'table',
-  data: {'colsLen': rows.first.length, 'rowsLen': rows.length},
+  data: {
+    'colsLen': rows.first.length,
+    'rowsLen': rows.length,
+    'colDefaultWidth': 160.0,
+    'rowDefaultHeight': 40.0,
+    'colMinimumWidth': 40.0,
+  },
   children: [
     for (var col = 0; col < rows.first.length; col++)
       for (var row = 0; row < rows.length; row++)
