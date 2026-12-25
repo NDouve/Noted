@@ -70,7 +70,7 @@ void main() {
       expect(syncing, findsOneWidget);
       // B arrives.
       store.arrive(nameOf(b), b);
-      await settleReal(t);
+      await settleReal(t, until: picture);
       expect(picture, findsOneWidget);
     });
 
@@ -86,29 +86,39 @@ void main() {
       expect(picture, findsNothing);
       expect(store.reads, [nameOf(a), nameOf(b)]);
       store.gates[nameOf(b)]!.complete();
-      await settleReal(t);
+      await settleReal(t, until: picture);
       expect(picture, findsOneWidget);
     });
 
     testWidgets('a picture already shown goes at once when B is synced', (t) async {
       store.folder[nameOf(a)] = a;
       await open(t, inFolder(a));
-      await settleReal(t);
+      await settleReal(t, until: picture);
       expect(picture, findsOneWidget);
       await sync(t, inFolder(b));
       expect(picture, findsNothing);
       expect(syncing, findsOneWidget);
     });
 
+    // A busy machine (Windows CI) takes longer than settleReal's fixed rounds.
+    testWidgets('a read that takes long is waited for', (t) async {
+      store.folder[nameOf(a)] = a;
+      final gate = store.gates[nameOf(a)] = Completer();
+      await open(t, inFolder(a));
+      await t.runAsync(() async => Timer(const Duration(seconds: 1), gate.complete));
+      await settleReal(t, until: picture);
+      expect(picture, findsOneWidget);
+    });
+
     testWidgets('the same hash under another file name keeps the picture', (t) async {
       store.folder[nameOf(a)] = a;
       await open(t, inFolder(a));
-      await settleReal(t);
+      await settleReal(t, until: picture);
       expect(picture, findsOneWidget);
       Directory('${store.cacheDirectory.path}${Platform.pathSeparator}images').deleteSync(recursive: true);
       await sync(t, inFolder(a, file: '${contentHash(a)}.jpg'));
       expect(picture, findsOneWidget);
-      await settleReal(t);
+      await settleReal(t, until: picture);
       expect(picture, findsOneWidget);
       expect(store.reads, [nameOf(a)]);
     });
@@ -118,10 +128,10 @@ void main() {
         t,
         AttachmentRef(name: 'x.png', size: a.length, hash: contentHash(a), damagedData: base64Encode([1, 2, 3])),
       );
-      await settleReal(t);
+      await settleReal(t, until: find.text('This image is damaged'));
       expect(find.text('This image is damaged'), findsOneWidget);
       await sync(t, AttachmentRef(name: 'x.png', size: a.length, hash: contentHash(a), bytes: a));
-      await settleReal(t);
+      await settleReal(t, until: picture);
       expect(picture, findsOneWidget);
     });
 
@@ -134,7 +144,7 @@ void main() {
       await settleReal(t);
       await sync(t, inFolder(b));
       store.gates[nameOf(a)]!.complete();
-      await settleReal(t);
+      await settleReal(t, until: picture);
       expect(errors.single, isA<FileSystemException>());
       expect(picture, findsOneWidget);
     });
