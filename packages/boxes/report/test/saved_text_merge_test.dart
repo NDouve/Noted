@@ -64,4 +64,12 @@ void main() {
     expect(merged.conflictedIds, isEmpty);
   });
 
+  testWidgets('a three-way merge keeps the rows of the chart', (tester) async {
+    final (base, a, b) = await _twoDevices(tester, editA, editB);
+    expect(_text(a), contains('North'));
+    expect(_text(b), contains('North'));
+    final merged = mergePage(base, a, b, _codecs(), theirsTime: 9);
+    expect(merged.conflictedIds, isEmpty);
+    expect(_text(merged.page), contains('North'));
+  });
 }

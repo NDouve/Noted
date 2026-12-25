@@ -139,10 +139,11 @@ bool differOnlyInSavedText(BoxRecord a, BoxRecord b, {bool asVersion = false}) {
 
 /// Of two boxes with the same `data` and other saved text, the one whose text
 /// every device keeps, whichever side it has it on: the later written, then the
-/// greater `rev`, then the greater text.
+/// greater text, then the greater `rev` (last, so that a merge's new one
+/// doesn't change the choice when it is merged again).
 BoxRecord laterSavedText(BoxRecord a, BoxRecord b) {
   var order = (a.editedAt ?? 0).compareTo(b.editedAt ?? 0);
-  if (order == 0) order = (a.rev ?? '').compareTo(b.rev ?? '');
   if (order == 0) order = a.snapshotText.compareTo(b.snapshotText);
+  if (order == 0) order = (a.rev ?? '').compareTo(b.rev ?? '');
   return order < 0 ? b : a;
 }

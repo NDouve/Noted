@@ -109,4 +109,86 @@ void main() {
       expect(merge.conflictedIds, {'v'});
     });
   });
+
+  group('a three-way merge whose data is a side\'s', () {
+    final codecs = CodecRegistry()..register(const _Chart());
+    PageMerge three(BoxRecord mine, BoxRecord theirs) =>
+        mergePage(_page(_base), _page(mine), _page(theirs), codecs, theirsTime: 9);
+    const line = RawJson.trusted('{"kind":"line"}');
+
+    test('keeps that side\'s saved text, whichever side it is', () {
+      final edited = _wrote('rows of the line', 'rA', at: 1, data: line);
+      final rewritten = _wrote('other rows', 'rB', at: 2);
+      for (final merge in [three(edited, rewritten), three(rewritten, edited)]) {
+        expect(merge.conflictedIds, isEmpty);
+        final box = _boxOf(merge);
+        expect(box.data, line);
+        expect((box.snapshotText, box.device, box.editedAt), ('rows of the line', 'device-rA', 1));
+      }
+    });
+
+    test('of two such sides keeps the later text, and merging again keeps it', () {
+      final a = _wrote('rows of A', 'rA', at: 2);
+      final b = _wrote('rows of B', 'rB', at: 1);
+      for (final (m, t) in [(a, b), (b, a)]) {
+        final box = _boxOf(three(m, t));
+        expect(box.snapshotText, 'rows of A');
+        for (final again in [three(box, t), three(box, m), three(t, box)]) {
+          expect(again.conflictedIds, isEmpty);
+          expect(_boxOf(again).snapshotText, 'rows of A');
+        }
+      }
+    });
+
+    test('without times keeps the same text, also when merged again', () {
+      final a = _wrote('rows of A', 'rA'), b = _wrote('rows of B', 'rB');
+      for (final (m, t) in [(a, b), (b, a)]) {
+        final box = _boxOf(three(m, t));
+        expect(box.snapshotText, 'rows of B');
+        expect(_boxOf(three(box, a)).snapshotText, 'rows of B');
+      }
+    });
+
+    test('builds the saved text of data neither side has', () {
+      final merged = three(_wrote('rows of A', 'rA', data: line), _wrote('rows of B', 'rB', data: const RawJson.trusted('{"title":1}')));
+      expect(_boxOf(merged).snapshotText, 'Chart');
+    });
+  });
+}
+
+/// A chart whose saved text, built from the data alone, has no rows. Data that
+/// both sides changed differently merges into a third value.
+class _Chart extends BoxCodec<Map<String, Object?>> {
+  const _Chart();
+
+  @override
+  String get typeId => 'test.chart';
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  Map<String, Object?> create() => {};
+  @override
+  Map<String, Object?> decode(Object? json, int storedVersion) => (json! as Map).cast();
+  @override
+  Object? encode(Map<String, Object?> data) => data;
+  @override
+  String snapshotText(Map<String, Object?> data) => 'Chart';
+  @override
+  AiExposure aiExposure(Map<String, Object?> data) => const AiHidden();
+
+  @override
+  MergeResult<Map<String, Object?>> merge(
+    Map<String, Object?> base,
+    Map<String, Object?> mine,
+    Map<String, Object?> theirs,
+  ) {
+    final b = '$base', m = '$mine', t = '$theirs';
+    if (m == t || t == b) return Merged(mine);
+    if (m == b) return Merged(theirs);
+    return Merged({...mine, ...theirs});
+  }
 }
