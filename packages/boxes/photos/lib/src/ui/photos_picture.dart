@@ -38,8 +38,7 @@ final class PhotosSubject {
   /// none.
   static PhotosSubject? comparisonOf(PhotosSession session, PhotosData data) {
     final pair = session.pairOf(data);
-    final isThere =
-        pair != null && PhotoSide.values.every((side) => pair[side].id == session.sides[side]);
+    final isThere = pair != null && PhotoSide.values.every((side) => pair[side].id == session.sides[side]);
     return isThere ? PhotosSubject.comparison(pair, session) : null;
   }
 
@@ -146,10 +145,7 @@ List<PhotosPictureLine> photosPictureLegend(PhotosData data, PhotosSubject subje
     lines.add((
       text:
           '$name: '
-          '${[
-            for (final side in PhotoSide.values) '${side.label} ${length(side) == null ? '—' : lengthTag(length(side)!, unit)}',
-            if (first != null && last != null) 'change ${unit.change(last - first)}',
-          ].join(', ')}',
+          '${[for (final side in PhotoSide.values) '${side.label} ${length(side) == null ? '—' : lengthTag(length(side)!, unit)}', if (first != null && last != null) 'change ${unit.change(last - first)}'].join(', ')}',
       colors: {for (final mark in marks.values) ?mark?.color}.toList(),
     ));
   }
@@ -513,12 +509,7 @@ class _PhotosPictureState extends State<PhotosPicture> {
 /// One sentence with what the picture of [subject] in a box of [size] leaves
 /// out, or null. [missing] says why a photo has no picture, by its id. It names a
 /// photo by its date alone, never by what the user wrote.
-String? photosPictureNotice(
-  PhotosData data,
-  PhotosSubject subject,
-  Size size,
-  Map<String, PhotoPictureState> missing,
-) {
+String? photosPictureNotice(PhotosData data, PhotosSubject subject, Size size, Map<String, PhotoPictureState> missing) {
   final layout = PhotosPictureLayout(data, subject, size, PhotosLook.ofPicture(notedThemeData(Brightness.light)))
     ..dispose();
   final parts = [

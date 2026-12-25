@@ -13,9 +13,7 @@ final class PhotosLineUp {
   /// A place on one photo waits for its match before the next one is taken.
   static const int most = 3;
 
-  final Map<PhotoSide, List<PhotoPoint>> _points = {
-    for (final side in PhotoSide.values) side: [],
-  };
+  final Map<PhotoSide, List<PhotoPoint>> _points = {for (final side in PhotoSide.values) side: []};
 
   List<PhotoPoint> get before => _points[PhotoSide.before]!;
   List<PhotoPoint> get after => _points[PhotoSide.after]!;

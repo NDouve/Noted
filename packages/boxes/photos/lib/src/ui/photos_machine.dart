@@ -436,7 +436,7 @@ final class PhotosMachine extends ChangeNotifier {
       // A hold asks for a menu, on what is under it. In another tool it is a
       // slow tap.
       suspend();
-      _selectUnder(at, press.aim);
+      if (_goTo(press.side)) _selectUnder(at, press.aim);
     } else {
       _press = null;
       _tap(press, at, event.timeStamp);

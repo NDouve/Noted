@@ -106,7 +106,9 @@ final class PhotoViewController extends ChangeNotifier {
   void layout(Size size) {
     final now = _viewport;
     if (now != null && now.size == size) return;
-    final place = now == null ? _start ?? _placeAt(_startShare, size) : (center: now.center, scale: now.scale);
+    // A share is of the size the view gets, not of the one it had for another
+    // photo.
+    final place = _placeAt(_startShare, size) ?? (now == null ? _start : (center: now.center, scale: now.scale));
     _viewport = _isMoved && place != null
         ? PhotoViewport(size: size, center: place.center, scale: place.scale)
         : _fitted(size);
@@ -134,6 +136,7 @@ final class PhotoViewController extends ChangeNotifier {
   /// nobody.
   void follow(PhotoShareInView? share, Size size) {
     final place = _placeAt(share, size);
+    _startShare = null;
     _isMoved = place != null;
     _viewport = place == null ? _fitted(size) : PhotoViewport(size: size, center: place.center, scale: place.scale);
   }
@@ -159,6 +162,7 @@ final class PhotoViewController extends ChangeNotifier {
 
   /// Shows the whole surface.
   void fit() {
+    _startShare = null;
     _isMoved = false;
     final next = _fitted(viewport.size);
     if (next == _viewport) return;
@@ -190,6 +194,7 @@ final class PhotoViewController extends ChangeNotifier {
       scale: scale,
     );
     if (next == _viewport) return;
+    _startShare = null;
     _isMoved = true;
     _viewport = next;
     onMoved?.call((center: next.center, scale: next.scale));

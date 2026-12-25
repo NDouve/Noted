@@ -660,7 +660,7 @@ void main() {
       expect((high.height, high.width), (640, 320));
       expect((wide.height, wide.width), (240, 480));
       expect(module.templateSize(boxOf(), newPhotosBoxSize), isNull);
-      expect(module.exportFormats(_three()), isEmpty);
+      expect(module.exportFormats(_three()), [ExportFormat.png]);
     });
 
     test('its files are converted', () async {

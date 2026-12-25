@@ -81,9 +81,7 @@ class PhotosSideLabel extends StatelessWidget {
               tapTargetSize: metrics.touch ? MaterialTapTargetSize.padded : MaterialTapTargetSize.shrinkWrap,
               visualDensity: VisualDensity.standard,
               padding: EdgeInsets.symmetric(horizontal: metrics.space2, vertical: metrics.space1),
-              backgroundColor: isChosen
-                  ? Color.alphaBlend(colors.primaryContainer, colors.surface)
-                  : colors.surface,
+              backgroundColor: isChosen ? Color.alphaBlend(colors.primaryContainer, colors.surface) : colors.surface,
               foregroundColor: color,
               disabledForegroundColor: color,
               textStyle: NotedTypography.of(context).small.copyWith(fontWeight: isChosen ? FontWeight.w600 : null),
@@ -322,7 +320,10 @@ class PhotosLineUpBar extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(lineUp.textFor(isTouch: box.isTouch), style: type.bodyStrong.copyWith(color: colors.onSurface)),
+                  Text(
+                    lineUp.textFor(isTouch: box.isTouch),
+                    style: type.bodyStrong.copyWith(color: colors.onSurface),
+                  ),
                   if (fit != null) Text(fit, style: type.small.copyWith(color: colors.onSurfaceVariant)),
                 ],
               ),
@@ -347,11 +348,14 @@ class PhotosLineUpBar extends StatelessWidget {
             );
             return LayoutBuilder(
               builder: (context, constraints) => constraints.maxWidth < MediaQuery.textScalerOf(context).scale(480)
-                  ? Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                      Align(alignment: AlignmentDirectional.centerStart, child: words),
-                      SizedBox(height: metrics.space1),
-                      buttons,
-                    ])
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Align(alignment: AlignmentDirectional.centerStart, child: words),
+                        SizedBox(height: metrics.space1),
+                        buttons,
+                      ],
+                    )
                   : Row(
                       children: [
                         Expanded(child: words),
