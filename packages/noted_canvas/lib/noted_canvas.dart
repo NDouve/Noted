@@ -53,3 +53,4 @@ export 'src/read_only_banner.dart';
 export 'src/scroll_cue.dart';
 export 'src/toolbar_layout.dart';
 export 'src/toolbar_placeholders.dart';
+export 'src/typed_text_notice.dart';

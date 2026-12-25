@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/real_io.dart';
@@ -28,7 +29,7 @@ void main() {
 
   File binderFile() => File('${folder.path}$sep$binderFileName');
 
-  Future<void> start(WidgetTester tester) async {
+  Future<void> start(WidgetTester tester, {void Function(ScaffoldMessengerState messenger)? before}) async {
     tester.view.physicalSize = const Size(1200, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -53,7 +54,9 @@ void main() {
       await nb.flush();
       original = binderFile().readAsStringSync();
     });
-    await tester.pumpWidget(MaterialApp(home: Home(notebook: nb)));
+    await tester.pumpWidget(MaterialApp(builder: (_, child) => NotedMessenger(child: child!), home: Home(notebook: nb)));
+    await tester.pump();
+    before?.call(ScaffoldMessenger.of(tester.element(find.byType(Scaffold).first)));
     await tester.pump();
     await tester.runAsync(() async {
       nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
@@ -107,6 +110,24 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byKey(const ValueKey('kept-notice')), findsNothing);
+    await finish(tester);
+  });
+
+  testWidgets('it shows ahead of two notices about typed text, and they come back once the edit lands', (tester) async {
+    await start(
+      tester,
+      before: (messenger) {
+        showTypedTextNotice(messenger, message: 'Not saved.', text: 'one');
+        showTypedTextNotice(messenger, message: 'Not saved.', text: 'two');
+      },
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const ValueKey('kept-notice')), findsOneWidget);
+    expect(find.byKey(const ValueKey('typed-text-notice')), findsNothing);
+    await land();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const ValueKey('kept-notice')), findsNothing);
+    expect(find.text('one'), findsOneWidget);
     await finish(tester);
   });
 

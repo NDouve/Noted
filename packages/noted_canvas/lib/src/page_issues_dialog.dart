@@ -13,6 +13,7 @@ import 'canvas_controller.dart';
 import 'noted_colors.dart';
 import 'noted_theme.dart';
 import 'page_ai_merge.dart';
+import 'typed_text_notice.dart';
 
 /// Formats [ms] (since the epoch) as local `YYYY-MM-DD HH:MM`.
 String formatConflictTime(int ms) {
@@ -287,8 +288,8 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
   String? _damagedNote(BoxRecord box, PageIssue issue) {
     final d = _damaged;
     if (d == null || d.issue != issue || !d.identity.matches(box)) return null;
-    return '${d.keepTheirs ? 'The other version' : 'This version'} is damaged. Both versions are kept.'
-        '${issue.otherPlaceable ? ' Place both to settle this.' : ''}';
+    return '${d.keepTheirs ? 'The other version' : 'This version'} is damaged. Both versions are kept. '
+        '${issue.otherPlaceable ? 'Place both to settle this.' : 'If you need neither, delete the box from the page.'}';
   }
 
   void _keepOne({
@@ -486,7 +487,12 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
           ),
           content: SizedBox(
             width: (showProposal ? 900.0 : 640.0).clamp(280.0, width < 280 ? 280.0 : width),
-            child: SingleChildScrollView(child: _body(context, box, issue, showProposal)),
+            // What a choice couldn't do is said above the buttons, never scrolled away.
+            child: DialogBodyWithNotice(
+              notice: _note ?? _damagedNote(box, issue),
+              noticeKey: const ValueKey('conflict-keep-note'),
+              child: _body(context, box, issue, showProposal),
+            ),
           ),
           actions: [
             TextButton(
@@ -569,7 +575,6 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
       );
     }
 
-    final note = _note ?? _damagedNote(box, issue);
     final deleted = issue.kind == PageIssueKind.deleteConflict;
     // Delete it only once the deletion is the last record and every recorded
     // entry is readable: it would drop anything else (0120, storage R-2).
@@ -633,6 +638,9 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               : deleted
               ? '${otherName ?? 'The other side'} deleted this box while it was '
                     'edited here. ${canDelete ? 'Keep it, or delete it too.' : 'Keep it to settle this record.'}'
+              : !placeable
+              ? 'This box was changed on both sides. The other version isn’t a Noted box, '
+                    'so it can’t be shown, merged or placed here.'
               : encrypted
               ? 'Both versions are encrypted, so they can’t be shown or merged here. '
                     'Place both to compare them unlocked, then delete the one you don’t want.'
@@ -838,14 +846,6 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               _settleBlocked,
               key: const ValueKey('conflict-settle-blocked'),
               style: theme.textTheme.bodySmall,
-            ),
-          ),
-        if (note != null)
-          Padding(
-            padding: EdgeInsets.only(top: metrics.space2),
-            child: Semantics(
-              liveRegion: true,
-              child: Text(note, key: const ValueKey('conflict-keep-note'), style: theme.textTheme.bodySmall),
             ),
           ),
         if (blockedReason != null)

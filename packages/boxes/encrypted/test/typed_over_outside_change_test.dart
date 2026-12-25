@@ -10,6 +10,7 @@ import 'dart:convert';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_encrypted/src/seal.dart';
@@ -132,5 +133,29 @@ void main() {
     await t.pump();
     expect(identical(c.page, before), isTrue);
     reread();
+  });
+
+  // An outside change or a lock closes the dialog with the box, so the note loses
+  // the equation while the box stays unlocked.
+  testWidgets('an equation cancelled after the note lost it is never in a notice, nor on the clipboard (invariant 3)', (t) async {
+    final copied = <Object?>[];
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied.add(call.arguments);
+      return null;
+    });
+    await open(t);
+    await editor.apply(editor.transaction..insertNode([1], Node(type: 'math_equation', attributes: {'formula': 'a'})));
+    unawaited(editMathBlock(t.element(find.byType(AppFlowyEditor)), editor, editor.getNodeAtPath([1])!));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const ValueKey('math-source')), 'TYPED');
+    c.commitOpenEditors();
+    await t.pumpAndSettle();
+    await editor.apply(editor.transaction..deleteNode(editor.getNodeAtPath([1])!));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.textContaining('TYPED'), findsNothing);
+    expect(copied, isEmpty);
   });
 }

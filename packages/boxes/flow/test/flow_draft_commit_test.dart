@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -296,11 +297,32 @@ void main() {
       expect([for (final i in d.items) i.title], ['Design', 'Typed draft', 'Review']);
     });
 
-    testWidgets('a value the column can not take: said, with what was typed', (t) async {
-      final (c, id) = await typeCell(t, 'a-progress', 'half');
+    testWidgets('a value the column can not take: said with the item, until it is copied whole', (t) async {
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+        return null;
+      });
+      final typed = 'half ' * 200;
+      final (c, id) = await typeCell(t, 'a-progress', typed);
       await outside(t, c, id, [FlowWireOp.removeItem('a')]);
       expect(saved(c, id).itemsById.containsKey('a'), isFalse);
-      expect(find.textContaining("what you typed isn't saved: half"), findsOneWidget);
+      t.view.physicalSize = const Size(390, 844);
+      await t.pump(const Duration(minutes: 5));
+      await t.pumpAndSettle();
+      expect(find.textContaining('"Design" was deleted elsewhere, so what you typed in it isn\'t saved. ').hitTestable(), findsOneWidget);
+      final shown = find.textContaining('half half');
+      expect(t.widget<Text>(shown).data!.length, lessThan(typed.length));
+      expect(t.getRect(find.byType(SnackBar)).height, lessThan(400));
+      await t.tap(find.text('Copy'));
+      await t.pumpAndSettle();
+      expect((copied, find.byType(SnackBar).evaluate().length), (typed, 0));
+    });
+
+    testWidgets('why it is not saved is said without the name of the op', (t) async {
+      final (c, id) = await typeCell(t, 'a-start', 'soon');
+      await outside(t, c, id, [FlowWireOp.removeItem('a')]);
+      expect(find.text('"Design" was deleted elsewhere, so what you typed in it isn\'t saved. "start" is not a date (yyyy-mm-dd).'), findsOneWidget);
     });
 
     testWidgets('a flowchart title: the item is back with it', (t) async {
@@ -339,6 +361,71 @@ void main() {
       expect([for (final i in saved(c, id).items) if (i.parent == 'p2') i.title], ['Typed step']);
       expect(c.hasOpenEditorCommits, isFalse);
     });
+  });
+
+  group('a refused edit is said until it is closed, with what was typed:', () {
+    Future<void> expectKept(WidgetTester t, String reason, String text) async {
+      await t.pump(const Duration(minutes: 5));
+      await t.pumpAndSettle();
+      expect(find.text("What you typed isn't saved. $reason"), findsOneWidget);
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+        return null;
+      });
+      await t.tap(find.text('Copy'));
+      await t.pumpAndSettle();
+      expect(copied, text);
+    }
+
+    const date = '"start" is not a date (yyyy-mm-dd).';
+    const long = '"title" is longer than ${FlowLimits.title} characters.';
+    final title = 'Typed ' * FlowLimits.title;
+
+    testWidgets('a timeline cell', (t) async {
+      final (c, _) = await pump(t, sampleFlow());
+      await doubleTap(t, t.getCenter(find.byKey(const ValueKey('flow-cell-a-start'))));
+      await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'soon');
+      c.commitOpenEditors();
+      await expectKept(t, date, 'soon');
+    });
+
+    testWidgets('a timeline cell whose view is taken away', (t) async {
+      await pump(t, sampleFlow());
+      await doubleTap(t, t.getCenter(find.byKey(const ValueKey('flow-cell-a-start'))));
+      await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'soon');
+      await t.pumpWidget(const MaterialApp(home: Scaffold()));
+      await expectKept(t, date, 'soon');
+    });
+
+    testWidgets('a flowchart title', (t) async {
+      final (c, _) = await pump(t, sampleFlow().withTop({'view': 'flow'}));
+      final s = t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+      final chart = t.renderObject<RenderBox>(find.byKey(const ValueKey('flow-flowchart')));
+      await doubleTap(t, chart.localToGlobal(s.flowchart.nodes['a']!.center - s.flowchartScroll));
+      await t.enterText(find.byKey(const ValueKey('flow-node-editor')), title);
+      c.commitOpenEditors();
+      await expectKept(t, long, title);
+    });
+
+    for (final what in ['title', 'step', 'phase']) {
+      testWidgets('a Roadmap $what', (t) async {
+        final (c, _) = await pump(t, roadmapFlow());
+        final s = t.state<RoadmapViewState>(find.byType(RoadmapView));
+        final chart = t.renderObject<RenderBox>(find.byKey(const ValueKey('flow-roadmap')));
+        final at = switch (what) {
+          'title' => s.layout.byRow['s3']!.$2.rect.center,
+          'step' => s.layout.byPhase['p2']!.addRow.center,
+          _ => s.layout.addPhase.center,
+        };
+        final p = chart.localToGlobal(s.contentToLocal(at));
+        await (what == 'title' ? doubleTap(t, p) : t.tapAt(p));
+        await t.pump(const Duration(milliseconds: 400));
+        await t.enterText(find.byKey(const ValueKey('flow-roadmap-editor')), title);
+        c.commitOpenEditors();
+        await expectKept(t, long, title);
+      });
+    }
   });
 
   group('typed in the frame of a change made elsewhere:', () {
