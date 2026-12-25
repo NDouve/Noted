@@ -140,6 +140,50 @@ void main() {
     },
   );
 
+  test('a note of which every line was replaced is compared within one budget', () {
+    // No line has three letters in a row of another.
+    Node note(int n, int first, int step) => pageNode(
+      children: [
+        for (var i = 0; i < n; i++)
+          paragraphNode(
+            text: String.fromCharCodes([
+              for (var k = 0; k < 60; k++) first + (i * 7 + k * step) % 2000,
+            ]),
+          ),
+      ],
+    );
+    for (final n in [40, 400]) {
+      final carried = CarriedSelection(
+        note(n, 0x4E00, 3),
+        Selection.collapsed(Position(path: [n ~/ 2], offset: 5)),
+      );
+      carried.into(note(n, 0x6000, 11));
+      expect(carried.cells, greaterThan(n * n), reason: 'control');
+      expect(carried.cells, lessThanOrEqualTo(CarriedSelection.budget));
+    }
+  });
+
+  test('the budget goes to the lines nearest the caret', () {
+    // Line 300, right below the caret's, is now in the middle of another text;
+    // only a deep comparison sees it.
+    String line(int i, int first) => String.fromCharCodes([
+      for (var k = 0; k < 60; k++) first + (i * 61 + k * 7) % 3000,
+    ]);
+    final old = [for (var i = 0; i < 600; i++) line(i, 0x4E00)];
+    final now = [for (var i = 0; i < 100; i++) line(i, 0x6000)];
+    now[50] = 'XXXXX${old[300]}YYYYY';
+    Node note(List<String> lines) =>
+        pageNode(children: [for (final l in lines) paragraphNode(text: l)]);
+    final carried = CarriedSelection(
+      note(old),
+      Selection.collapsed(Position(path: [299], offset: 5)),
+    );
+    expect(
+      carried.into(note(now)),
+      Selection.collapsed(Position(path: [50], offset: 0)),
+    );
+  });
+
   // Text that arrives is in capitals here.
   test('whatever arrives, no caret is inside it and no selection covers it', () {
     final r = Random(11);

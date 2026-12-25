@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'note_codec.dart' show NoteFormat;
 
@@ -26,6 +27,7 @@ final class CarriedSelection {
   Selection into(Node root) {
     final after = _blocksOf(root);
     if (after.isEmpty) return Selection.collapsed(Position(path: [0]));
+    cells = 0;
     final same = _sameBlocks(_before, after);
     _found.clear();
     final end = _carry(selection.end, after, same);
@@ -40,7 +42,7 @@ final class CarriedSelection {
   }
 
   // The index in [b] of each block of [a] that is still there unchanged.
-  static Map<int, int> _sameBlocks(List<_Block> a, List<_Block> b) {
+  Map<int, int> _sameBlocks(List<_Block> a, List<_Block> b) {
     final out = <int, int>{};
     var from = 0;
     while (from < a.length && from < b.length && a[from].like(b[from])) {
@@ -55,7 +57,7 @@ final class CarriedSelection {
     // Between the two: the most blocks that are in both in the same order.
     final rows = toA - from;
     final columns = toB - from;
-    if (rows * columns <= _budget) {
+    if (_spend(rows * columns)) {
       final most = [
         for (var i = 0; i <= rows; i++) List.filled(columns + 1, 0),
       ];
@@ -107,14 +109,13 @@ final class CarriedSelection {
     final best = old.isBlank ? null : _changed(at, after, same);
     if (best == null) {
       // None is surely it, so it went: beside it, in a block that was there
-      // before, changed or not, never in one that arrived.
-      for (var i = at - 1; i >= 0; i--) {
-        final to = same[i] ?? _changed(i, after, same);
-        if (to != null) return _end(after[to]);
-      }
-      for (var i = at + 1; i < _before.length; i++) {
-        final to = same[i] ?? _changed(i, after, same);
-        if (to != null) return _in(after[to], 0);
+      // before, changed or not, never in one that arrived. The nearest first.
+      for (var d = 1; d < _before.length; d++) {
+        for (final i in [at - d, at + d]) {
+          if (i < 0 || i >= _before.length) continue;
+          final to = same[i] ?? _changed(i, after, same);
+          if (to != null) return i < at ? _end(after[to]) : _in(after[to], 0);
+        }
       }
       // Nothing of the old note is surely left: on a line of its own, else after
       // the block most like it or one beside it.
@@ -141,11 +142,11 @@ final class CarriedSelection {
     if (_found.containsKey(at)) return _found[at];
     final old = _before[at].text;
     final taken = same.values.toSet();
-    var budget = _budget;
-    final (to, most) = _most(after, (b) {
-      budget -= old.length * b.text.length;
-      return _share(old, b.text, deep: budget >= 0);
-    }, but: taken);
+    final (to, most) = _most(
+      after,
+      (b) => _share(old, b.text, deep: _spend(old.length * b.text.length)),
+      but: taken,
+    );
     return _found[at] = most > 0 ? to : null;
   }
 
@@ -271,8 +272,21 @@ final class CarriedSelection {
     return true;
   }
 
-  // The most cells a comparison may take, so a huge change is quick too.
-  static const int _budget = 4000000;
+  /// The most cells the comparisons of one [into] may take together, so a huge
+  /// change is quick too.
+  @visibleForTesting
+  static const int budget = 4000000;
+
+  /// How many the last [into] took.
+  @visibleForTesting
+  int cells = 0;
+
+  // Whether [more] cells are left, which are then taken.
+  bool _spend(int more) {
+    if (cells + more > budget) return false;
+    cells += more;
+    return true;
+  }
 
   // The place in [b] with the most of the characters around [offset] in [a], the
   // one closest to [near] of equals; null when too few are there. ([_moved] gives
