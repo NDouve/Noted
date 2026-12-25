@@ -681,7 +681,8 @@ class RecordTableState extends State<RecordTable> with SingleTickerProviderState
       field: field,
       isSelected: showSelection && column >= s.left && column <= s.right,
       sort: _editor.view!.sort.where((sort) => sort.field == field.id).firstOrNull,
-      menuWidth: widget.isEditing && w.geometry.widthOf(column) >= 2 * _sizes.button ? _sizes.button : 0,
+      menuWidth: w.hasMenu(column) ? _sizes.button : 0,
+      hasIcon: w.geometry.widthOf(column) >= 2 * _sizes.button + 48,
       onSelect: widget.isEditing
           ? () {
               widget.grid.requestFocus();

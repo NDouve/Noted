@@ -261,6 +261,12 @@ final class CollectionWorld {
     await t.pump(const Duration(milliseconds: 400));
   }
 
+  Future<void> wheel(Offset at, Offset delta) async {
+    final mouse = TestPointer(1, PointerDeviceKind.mouse)..hover(at);
+    await t.sendEventToBinding(mouse.scroll(delta));
+    await t.pump();
+  }
+
   Future<void> settle() async {
     await t.pump();
     await t.pump(const Duration(milliseconds: 400));

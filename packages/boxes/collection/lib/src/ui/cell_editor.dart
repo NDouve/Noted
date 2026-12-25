@@ -138,7 +138,7 @@ class CollectionValueEditor extends StatelessWidget {
 }
 
 /// The choices of a field under the text that filters them.
-class ChoiceList extends StatelessWidget {
+class ChoiceList extends StatefulWidget {
   const ChoiceList({
     super.key,
     required this.field,
@@ -167,11 +167,45 @@ class ChoiceList extends StatelessWidget {
   }
 
   @override
+  State<ChoiceList> createState() => _ChoiceListState();
+}
+
+class _ChoiceListState extends State<ChoiceList> {
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.highlight.addListener(_show);
+  }
+
+  @override
+  void dispose() {
+    widget.highlight.removeListener(_show);
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  // The arrows go past the end of what shows.
+  void _show() {
+    final at = widget.highlight.value;
+    if (at < 0 || !_scroll.hasClients) return;
+    final height = ChoiceList.rowHeight(context), position = _scroll.position;
+    final top = at * height, bottom = top + height - position.viewportDimension;
+    if (position.pixels > top) {
+      _scroll.jumpTo(top);
+    } else if (position.pixels < bottom) {
+      _scroll.jumpTo(bottom);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final ChoiceList(:field, :text, :highlight, :chosen, :onPick, :onCreate) = widget;
     final scheme = Theme.of(context).colorScheme;
     final metrics = NotedMetrics.of(context);
     final style = collectionCellStyle(context);
-    final height = rowHeight(context);
+    final height = ChoiceList.rowHeight(context);
     return ListenableBuilder(
       listenable: Listenable.merge([text, highlight]),
       builder: (context, _) {
@@ -187,6 +221,7 @@ class ChoiceList extends StatelessWidget {
         }
         return ListView.builder(
           key: collectionChoicesKey,
+          controller: _scroll,
           padding: EdgeInsets.zero,
           shrinkWrap: true,
           itemExtent: height,

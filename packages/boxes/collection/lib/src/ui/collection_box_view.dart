@@ -780,18 +780,27 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
     final (records, fields) = target;
     final outcome = _editor.write((commands) => commands.paste(rows, records: records, fields: fields, more: more));
     if (outcome case CollectionChanged(records: final ids) when ids.isNotEmpty) {
-      final notice = _editor.notice, left = _editor.columnOf(field);
+      final left = _editor.columnOf(field);
       final width = rows.fold(1, (most, row) => math.max(most, row.length));
       _selectRecords(ids, left: left, right: math.min(left + width, _editor.fields.length) - 1);
-      if (notice != null) _editor.say(notice.text, isProblem: notice.isProblem);
     }
   }
 
   @override
-  void addRecord() => run(CollectionTool.addRecord);
+  void addRecord() => _runHere(CollectionTool.addRecord);
 
   @override
-  void addField() => run(CollectionTool.addField);
+  void addField() => _runHere(CollectionTool.addField);
+
+  // Runs [tool] from a button in the box, which may not be worked in yet.
+  void _runHere(CollectionTool tool) {
+    if (_active) return run(tool);
+    _grid.requestFocus();
+    _afterFrame(() {
+      _syncActive();
+      run(tool);
+    });
+  }
 
   static String? _problemOf(CollectionOutcome outcome) => outcome is CollectionRefused ? outcome.message : null;
 
@@ -911,7 +920,7 @@ class CollectionBoxViewState extends State<CollectionBoxView> implements Collect
 
   @override
   void fieldMenu(Rect at) {
-    // The heading may have been used without the keyboard being here.
+    // The box may not be worked in yet.
     _grid.requestFocus();
     _afterFrame(() {
       _syncActive();

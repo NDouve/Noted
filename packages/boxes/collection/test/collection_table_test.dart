@@ -254,6 +254,34 @@ void main() {
       expect((w.cell('r1', 'choice'), w.draft), ('Lamp', null));
     });
 
+    testWidgets('a choice: the arrows scroll a long list', (t) async {
+      final w = await open(
+        t,
+        box(
+          {'r1': {}},
+          fields: [
+            {
+              'id': 'c',
+              'name': 'C',
+              'type': 'choice',
+              'options': [
+                for (var i = 0; i < 200; i++) {'id': 'c$i', 'name': 'Choice $i'},
+              ],
+            },
+          ],
+        ),
+      );
+      await w.click('r1', 'c');
+      await w.key(LogicalKeyboardKey.f2);
+      for (var i = 0; i <= 40; i++) {
+        await w.key(LogicalKeyboardKey.arrowDown);
+      }
+      final list = t.getRect(find.byKey(collectionChoicesKey));
+      expect(list.contains(t.getCenter(find.byKey(const ValueKey('collection-choice-c40')))), isTrue);
+      await w.enter();
+      expect(w.cell('r1', 'c'), 'Choice 40');
+    });
+
     testWidgets('several choices stays open and ticks each', (t) async {
       final w = await open(t, one(CollectionFieldType.choices));
       await w.click('r1', 'choices');

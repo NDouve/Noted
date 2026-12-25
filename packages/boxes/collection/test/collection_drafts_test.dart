@@ -173,6 +173,16 @@ void main() {
     });
   });
 
+  testWidgets('Undo doesn\'t go over what another device wrote (0204)', (t) async {
+    final w = await typing(t);
+    await w.enter();
+    w.outsideEdit((c) => c.commitText('r2', 'text', 'theirs'));
+    await t.pump();
+    w.c.undo();
+    await t.pump();
+    expect(w.cell('r2', 'text'), 'theirs');
+  });
+
   testWidgets('Focus view keeps it, both ways', (t) async {
     final w = await typing(t);
     final state = w.state;

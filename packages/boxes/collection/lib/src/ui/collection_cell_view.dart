@@ -213,6 +213,7 @@ class CollectionHeadingView extends StatelessWidget {
     required this.isSelected,
     required this.sort,
     required this.menuWidth,
+    required this.hasIcon,
     this.onSelect,
     this.onMenu,
   });
@@ -223,6 +224,9 @@ class CollectionHeadingView extends StatelessWidget {
 
   /// The width of the menu button; 0 for none.
   final double menuWidth;
+
+  /// Whether there is room for the icon of the field's type.
+  final bool hasIcon;
   final VoidCallback? onSelect;
   final VoidCallback? onMenu;
 
@@ -259,8 +263,7 @@ class CollectionHeadingView extends StatelessWidget {
               child: ExcludeSemantics(
                 child: Row(
                   children: [
-                    Icon(fieldTypeIcon(field.type), size: 14, color: color),
-                    const SizedBox(width: 4),
+                    if (hasIcon) ...[Icon(fieldTypeIcon(field.type), size: 14, color: color), const SizedBox(width: 4)],
                     Flexible(
                       child: Text(
                         field.heading,

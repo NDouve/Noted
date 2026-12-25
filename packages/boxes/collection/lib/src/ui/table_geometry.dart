@@ -176,6 +176,9 @@ final class TableWindow {
 
   Rect cellRect(int row, int column) => rectOf(row, column, row, column);
 
+  /// Whether a heading has room for its menu button, beside its name.
+  bool hasMenu(int column) => canAdd && geometry.widthOf(column) >= 2 * sizes.button + 24;
+
   /// Whether any of a cell can be seen.
   bool shows(int row, int column) => row >= firstRow && row <= lastRow && column >= firstColumn && column <= lastColumn;
 
@@ -194,10 +197,7 @@ final class TableWindow {
       }
       if (inColumns) {
         final width = geometry.widthOf(column);
-        return ColumnHeadingHit(
-          column,
-          isMenu: canAdd && width >= 2 * sizes.button && point.dx > x(column) + width - sizes.button,
-        );
+        return ColumnHeadingHit(column, isMenu: hasMenu(column) && point.dx > x(column) + width - sizes.button);
       }
       return canAdd && point.dx < x(geometry.columns) + sizes.button ? const AddFieldHit() : const NothingHit();
     }
