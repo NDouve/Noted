@@ -27,6 +27,9 @@ final class MapNavigation {
   /// What was taken is let go: dropped where it is, or left where it was.
   final void Function({required bool drop})? release;
 
+  /// How far a press on what was taken travels before it drags it.
+  static const double _dragSlop = 6;
+
   bool _hasGrabbed = false;
   bool _isDragging = false;
 
@@ -85,7 +88,8 @@ final class MapNavigation {
     if (event.pointer != _pressed) return;
     if (_hasGrabbed) {
       final by = event.localPosition - _start;
-      _isDragging |= by.distance > computeHitSlop(event.kind, null);
+      // A click that shakes must not move what was taken.
+      _isDragging |= by.distance > math.max(_dragSlop, computeHitSlop(event.kind, null));
       if (_isDragging) drag?.call(by);
     } else if (_isPanning) {
       view.panBy(event.localDelta);
@@ -100,8 +104,10 @@ final class MapNavigation {
     if (event.pointer == _pressed) {
       _pressed = null;
       final isClick = !_isPanning && !_isDragging && event is PointerUpEvent;
+      final wasGrabbed = _hasGrabbed;
       _letGo(drop: _isDragging && event is PointerUpEvent);
-      if (isClick) onClick(event.localPosition, event.kind);
+      // On what was taken, though it was let go beside it.
+      if (isClick) onClick(wasGrabbed ? _start : event.localPosition, event.kind);
     }
     _fingers.remove(event.pointer);
     if (_fingers.isEmpty) _twoFingers = false;

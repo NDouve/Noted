@@ -332,6 +332,51 @@ void main() {
     });
   }
 
+  for (final (selected, shake) in [(false, 1.5), (true, 1.5), (false, 5.5), (true, 5.5)]) {
+    testWidgets('a click that shakes $shake px on a ${selected ? '' : 'not '}selected pin moves and pans nothing', (
+      t,
+    ) async {
+      final w = await _open(t);
+      if (selected) await w.click(_head(w, 'q'));
+      final before = w.record!.data!.text, camera = w.view.camera;
+      // From the edge of the pin, so that the release is beside it.
+      bool isHit(Offset at) {
+        final here = at - t.getTopLeft(w.surface);
+        return hitsMapPin(w.view.camera, w.saved['q']! as MapPin, here.dx, here.dy, radius: mapHitRadius);
+      }
+
+      var from = _head(w, 'q');
+      while (isHit(from - const Offset(1, 0))) {
+        from -= const Offset(1, 0);
+      }
+      final to = from - Offset(shake, 0);
+      expect(isHit(to), isFalse);
+      final gesture = await t.startGesture(from, kind: PointerDeviceKind.mouse, buttons: kPrimaryButton);
+      await gesture.moveTo(to);
+      await w.settle();
+      expect(w.map.dragged.value, isNull);
+      await gesture.up();
+      await w.settle();
+      expect(w.record!.data!.text, before);
+      expect((w.view.camera.longitude, w.view.camera.latitude), (camera.longitude, camera.latitude));
+      expect(w.map.selectedPin?.id, 'q');
+    });
+  }
+
+  testWidgets('past 6 px the pin follows the pointer from where it was taken', (t) async {
+    final w = await _open(t);
+    final from = _head(w, 'q');
+    final gesture = await t.startGesture(from, kind: PointerDeviceKind.mouse, buttons: kPrimaryButton);
+    await gesture.moveTo(from + const Offset(7, 0));
+    await w.settle();
+    final pin = _saved(w, 'q');
+    Offset dragged() => w.place(w.map.dragged.value!.longitude, w.map.dragged.value!.latitude);
+    expect(dragged().dx - w.place(pin.longitude, pin.latitude).dx, closeTo(7, 0.1));
+    await gesture.up();
+    await w.settle();
+    expect(_head(w, 'q').dx - from.dx, closeTo(7, 0.1));
+  });
+
   testWidgets('Escape ends a drag of a pin that was not selected, without a write', (t) async {
     final w = await _open(t);
     final before = w.record!.data!.text, camera = w.view.camera;
