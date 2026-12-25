@@ -37,6 +37,7 @@ Map<String, Object?> doc(String text) => {
 };
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized(); // the canvas asks the scheduler
   late ModuleRegistry modules;
   BoxCodec<Object?> note() => modules.codecs.codecFor('noted.note')!;
 

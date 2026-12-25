@@ -41,8 +41,8 @@ void main() {
 
   Future<void> inHungWorld(Future<void> Function() body) => IOOverrides.runWithIOOverrides(() => clock.run(body), io);
 
-  Future<Notebook> start() async {
-    final nb = w.make(leaveLimit: const Duration(seconds: 5), busyWindow: const Duration(seconds: 5));
+  Future<Notebook> start({Duration backoff = const Duration(hours: 1)}) async {
+    final nb = w.make(leaveLimit: const Duration(seconds: 5), busyWindow: const Duration(seconds: 5), backoffFirst: backoff, backoffMax: backoff);
     await nb.load();
     nb.recoveryStoreForTest!.uptime = () => clock.now;
     return nb;
@@ -334,7 +334,10 @@ void main() {
     expect(disk.hung, 1, reason: 'one copy is tried');
     expect(holds('typed words'), isTrue);
     expect(clock.now, lessThan(const Duration(seconds: 5)));
-    await expectStoreWorks(nb);
+    // Later edits are kept meanwhile.
+    nb.current!.insertBox(words('typed more'));
+    await nb.flush();
+    expect((holds('typed more'), disk.hung), (true, 1));
     // Its slot is free again when the write goes on.
     for (final f in w.rec.listSync().whereType<File>()) {
       if (f.path.endsWith('.entry') && f.readAsStringSync().contains('typed words')) f.deleteSync();
@@ -343,6 +346,7 @@ void main() {
     await realIoUntil(() => w.rec.listSync().every((f) => !f.path.endsWith('.tmp')), 'the late copy to go');
     expect(kept(), hasLength(1), reason: 'the older entry');
     expectFilesKeptOf(nb.currentId!, 2);
+    await expectStoreWorks(nb);
   }));
 
   test('an entry of the same page in another folder does not let the last holder go', () => inHungWorld(() async {
@@ -490,6 +494,156 @@ void main() {
     await realIoUntil(() => kept().isEmpty, 'the entries to go');
     expect(File('${w.pages.path}/${disk.id}.canvas').readAsStringSync(), contains('typed more'));
   }));
+
+  // What a look without an answer keeps is asked about again, with nothing else
+  // happening: the backoff's wait is real here, and nobody calls recovery.
+  group('kept for want of an answer: tried again', () {
+    const soon = Duration(milliseconds: 50);
+
+    // An entry of [page] that is there only for its files.
+    Future<RecoveryEntry> keptCopy(Notebook nb, NotedPage page, String folder) => nb.recoveryStoreForTest!.write(
+      folder: folder,
+      page: page,
+      baseText: writePage(page),
+      time: DateTime.utc(2026),
+      freshSlot: true,
+      landed: RecoveryLanded.settle(out: writePage(page), superseded: true),
+    );
+
+    Future<void> goesOnceAnswered(Notebook nb) async {
+      expect(kept(), isNotEmpty, reason: 'nothing answered: kept');
+      io.hung = false;
+      await realIoUntil(() => kept().isEmpty, 'the entries to go');
+      await expectStoreWorks(nb);
+    }
+
+    test('a kept copy', () => inHungWorld(() async {
+      final disk = closed('disk');
+      final nb = await start(backoff: soon);
+      await keptCopy(nb, withFile(disk, 0), w.pages.path);
+      io.hung = true;
+      await nb.recoverNowForTest();
+      await goesOnceAnswered(nb);
+    }));
+
+    test('an entry that was deleted for the user, whose file is still looked for', () => inHungWorld(() async {
+      final disk = closed('disk');
+      final nb = await start(backoff: soon);
+      final e = await nb.recoveryStoreForTest!.write(folder: w.pages.path, page: withFile(disk, 0), baseText: null, time: DateTime.utc(2026));
+      nb.recoveryStoreForTest!.markLanded(e.gen);
+      io.hung = true;
+      await nb.recoverNowForTest();
+      await goesOnceAnswered(nb);
+    }));
+
+    test('an entry whose edits a later save holds', () => inHungWorld(() async {
+      final nb = await start(backoff: soon);
+      final disk = closed('disk');
+      final saved = typed(disk, 'typed words');
+      File('${w.pages.path}/disk.canvas').writeAsStringSync(writePage(saved));
+      await nb.recoveryStoreForTest!.write(
+        folder: w.pages.path,
+        page: saved,
+        baseText: writePage(disk),
+        time: DateTime.utc(2026),
+        landed: RecoveryLanded.settle(out: writePage(saved), superseded: true),
+      );
+      hangAtDelete(nb);
+      await nb.recoverNowForTest();
+      expect(io.hung, isTrue, reason: 'set-up');
+      nb.recoveryStoreForTest!.hook = null;
+      await goesOnceAnswered(nb);
+    }));
+
+    test('an entry that was written again for the folder its page is in now', () => inHungWorld(() async {
+      final disk = closed('disk');
+      final nb = await start(backoff: soon);
+      await nb.addStandaloneFolder(w.other.path);
+      final rec = nb.recoveryStoreForTest!;
+      final page = withFile(disk, 0);
+      // The page's folder has the same entry already, so the one here goes.
+      for (final folder in [w.pages.path, w.other.path]) {
+        await rec.write(folder: folder, page: page, baseText: writePage(page), time: DateTime.utc(2026));
+      }
+      await nb.open((await nb.createPage()));
+      expect(nb.backoffScheduledForTest, isFalse, reason: 'set-up');
+      io.hung = true;
+      await nb.recoverNowForTest(onlyLoc: w.other.path);
+      expect(kept(), hasLength(2), reason: 'nothing answered: kept');
+      expect(nb.backoffScheduledForTest, isTrue);
+    }));
+
+    test('the whole list, when the recovery folder could not be listed', () => inHungWorld(() async {
+      final nb = await start(backoff: soon);
+      final disk = closed('disk');
+      await nb.recoveryStoreForTest!.write(folder: w.pages.path, page: typed(disk, 'typed words'), baseText: writePage(disk), time: DateTime.utc(2026));
+      var failed = 0;
+      nb.recoveryStoreForTest!.hook = (point) async {
+        if (point == 'list' && failed++ == 0) throw accessDenied();
+      };
+      await nb.recoverNowForTest();
+      expect(failed, 1, reason: 'set-up');
+      await realIoUntil(() => kept().isEmpty, 'the edits to land');
+      expect(File('${w.pages.path}/disk.canvas').readAsStringSync(), contains('typed words'));
+    }));
+  });
+
+  // The two-key rule: a page that is listed nowhere is not made in one folder
+  // while an entry for it waits in another.
+  group('a page listed nowhere, kept for two folders', () {
+    for (final editsFirst in [true, false]) {
+      test('a kept copy is no second key: the edits land (${editsFirst ? 'the edits' : 'the copy'} listed first)', () => inHungWorld(() async {
+        final nb = await start();
+        await nb.addStandaloneFolder(w.other.path);
+        final rec = nb.recoveryStoreForTest!;
+        // The order of the list is the file system's: the folders and the
+        // order of writing change until it is the one asked for.
+        late Directory at;
+        var found = false;
+        for (var n = 0; n < 200 && !found; n++) {
+          final page = NotedPage.create(PageMeta.create(id: 'gone$n', title: 'gone', order: 5));
+          at = n.isEven ? w.other : w.pages;
+          Future<void> copy() => rec.write(
+            folder: n.isEven ? w.pages.path : w.other.path,
+            page: page,
+            baseText: writePage(page),
+            time: DateTime.utc(2026),
+            landed: RecoveryLanded.settle(out: writePage(page), superseded: true),
+          );
+          Future<void> edits() => rec.write(folder: at.path, page: typed(page, 'typed words'), baseText: writePage(page), time: DateTime.utc(2026));
+          for (final write in n % 4 < 2 ? [copy, edits] : [edits, copy]) {
+            await write();
+          }
+          final listed = (await rec.transaction((tx) => tx.list())).entries;
+          expect(listed, hasLength(2));
+          found = (listed.first.folder == at.path) == editsFirst;
+          if (!found) {
+            for (final e in listed) {
+              e.file.deleteSync();
+            }
+          }
+        }
+        expect(found, isTrue, reason: 'set-up: that order');
+        await nb.recoverNowForTest();
+        expect(kept(), isEmpty);
+        final made = at.listSync().whereType<File>().where((f) => f.path.contains('gone'));
+        expect(made.single.readAsStringSync(), contains('typed words'));
+      }));
+    }
+
+    test('edits in both wait, and land once the other entry is gone', () => inHungWorld(() async {
+      final nb = await start(backoff: const Duration(milliseconds: 50));
+      await nb.addStandaloneFolder(w.other.path);
+      final page = NotedPage.create(PageMeta.create(id: 'gone', title: 'gone', order: 5));
+      final there = await nb.recoveryStoreForTest!.write(folder: w.pages.path, page: typed(page, 'other words'), baseText: writePage(page), time: DateTime.utc(2026));
+      await nb.recoveryStoreForTest!.write(folder: w.other.path, page: typed(page, 'typed words'), baseText: writePage(page), time: DateTime.utc(2026));
+      await nb.recoverNowForTest();
+      expect(kept(), hasLength(2), reason: 'neither makes the page');
+      there.file.deleteSync();
+      await realIoUntil(() => kept().isEmpty, 'the edits to land');
+      expect(File('${w.other.path}/gone.canvas').readAsStringSync(), contains('typed words'));
+    }));
+  });
 }
 
 /// A clock that stands still, except while a [_HungFolder] is waited for: then
