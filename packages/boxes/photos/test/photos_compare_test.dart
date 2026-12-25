@@ -239,7 +239,8 @@ void main() {
   });
 
   testWidgets('a pen that comes while a finger pans draws where it is, and nothing jumps', (t) async {
-    final w = await _open(t);
+    // Photos of another form have another scale.
+    final w = await _open(t, data: _house(more: {'three': {'width': 150, 'height': 400}}));
     await w.wheel(w.placeOn(_before, 200, 150), -600);
     await w.tool(PhotosTool.pan);
     final finger = await t.startGesture(w.placeOn(_before, 200, 150), kind: _touch, pointer: 1);
@@ -251,10 +252,11 @@ void main() {
     await finger.moveBy(const Offset(5, 0));
     await w.settle();
     expect(w.active.paneOf(_before)!.viewport.center.distanceTo(center), lessThan(0.01));
+    final start = w.active.paneOf(_after)!.viewport.center;
     await pen.moveBy(const Offset(20, 0));
     await w.settle();
     final moved = w.active.paneOf(_after)!;
-    expect(center.x - moved.viewport.center.x, closeTo(20 / moved.viewport.scale, 0.5));
+    expect(start.x - moved.viewport.center.x, closeTo(20 / moved.viewport.scale, 0.5));
     await pen.up();
     await finger.up();
     await w.settle();

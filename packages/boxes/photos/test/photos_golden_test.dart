@@ -287,7 +287,13 @@ void main() {
         ], kind: kind);
         await t.pumpAndSettle();
         expect(w.active.lineUpRefusal, isNotNull);
-        await matches(t, 'line_up_refused_$look');
+        // The bar alone where the window is wide.
+        final box = t.getRect(find.byType(PhotosBoxView));
+        await matches(
+          t,
+          'line_up_refused_$look',
+          area: isPhone ? null : Rect.fromLTWH(box.left, box.top, box.width / 2, 90),
+        );
       }, skip: skip);
 
       testWidgets('a line-up under way, $look', (t) async {
