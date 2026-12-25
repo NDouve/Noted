@@ -410,6 +410,7 @@ void main() {
       final file = temp(at: inAnHour())..writeAsStringSync(_more);
       final nb = w.make()..unfinishedAheadWait = Duration.zero;
       await nb.load();
+      await nb.unfinishedIdleForTest; // the first look finds the file
       await nb.checkFolders();
       await nb.unfinishedIdleForTest;
       expect(nb.unfinishedSaves.map((u) => u.path), [file.path]);
