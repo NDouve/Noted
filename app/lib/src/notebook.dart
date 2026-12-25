@@ -18386,6 +18386,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Set<String> _pageTemps = {};
   final Set<String> _pageTempAsides = {};
   final Set<String> _pageCopies = {};
+  final Map<String, _AheadTemp> _aheadTemps = {};
+
+  /// How long a page temp dated ahead of the clock stays as it is before it is
+  /// taken for an unfinished save, and not for one another computer is making.
+  @visibleForTesting
+  Duration unfinishedAheadWait = const Duration(minutes: 1);
   final Map<String, _SeenPage> _seenPages = {};
   List<_Unfinished> _unfinishedSaves = const [];
   final Map<String, Future<void>> _unfinishedRuns = {}, _unfinishedWaiting = {};
@@ -25591,6 +25597,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!_disposed) await _strayCheck(); // O
     if (!_disposed) await _retryOwed(); // what an Undo could not put back (in this session)
     if (!_disposed) await _scanAside(); // kept attachments of listed pages
+    if (!_disposed) await _checkUnfinished();
   }
 
   // Whether the checked binder [b], disabled for want of its file, is to be read
