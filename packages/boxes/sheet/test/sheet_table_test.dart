@@ -137,4 +137,13 @@ void main() {
     }
     expect(resultsOf(data), isNull);
   });
+
+  test('kept results that read the clock are of their moment: calculated again', () async {
+    final data = box([[_f('=TODAY()'), _f('=A1+1')]]);
+    keepResults(data, (SheetCalculation(data, clock: () => DateTime(2024, 3, 1))..run()).result!);
+    final table = SheetTable.of(data, 'id-Main')!;
+    expect((table.status, table.isPending(0, 0)), (CalculationStatus.running, true));
+    expect(await table.calculate(clock: () => DateTime(2024, 3, 2)), CalculationStatus.done);
+    expect(table.valueAt(0, 0), DateValue.of(2024, 3, 2));
+  });
 }

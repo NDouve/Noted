@@ -167,7 +167,9 @@ module knows is shown from its snapshot and not rewritten.
   reads the page file. One exception, for reading: a box that shows what another
   box on the page holds reads it through `PageBoxes` (`CanvasController.boxes`,
   in an export `ExportContext.page`), only the boxes it says on screen it uses,
-  and never changes the data object it gets.
+  and never changes the data object it gets. `PageBoxes.changes` comes at most once
+  per microtask turn, which can be several times in a frame: coalesce your own work
+  per frame.
 - **Keep unknown fields.** The core passes the data of box types it can't run
   through load, save, sync and encryption byte-for-byte. Your module owes the
   same to its own data: when `decode` finds keys it doesn't know (written by a

@@ -18,9 +18,9 @@ import 'sheet_snapshot.dart' show keepResults, resultsOf;
 /// Making one calculates nothing, so a caller can refuse by [cellCount] first.
 /// Then [calculate] gives the formulas their results.
 final class SheetTable {
-  SheetTable._(this.data, this._area, this.hasHeader)
-    : _shown = ShownValues(data, resultsOf(data)),
-      _status = resultsOf(data) == null ? CalculationStatus.running : CalculationStatus.done;
+  SheetTable._(this.data, this._area, this.hasHeader) {
+    if (_reusable(data) case final kept?) _finish(kept);
+  }
 
   /// The sheet of [data] with the id [sheet]; null when there is none.
   ///
@@ -43,8 +43,8 @@ final class SheetTable {
   /// Whether the first row names the columns.
   final bool hasHeader;
 
-  ShownValues _shown;
-  CalculationStatus _status;
+  late ShownValues _shown = ShownValues(data);
+  CalculationStatus _status = CalculationStatus.running;
 
   int get _top => _area.top + (hasHeader ? 1 : 0);
 
@@ -52,7 +52,7 @@ final class SheetTable {
   int get columnCount => _area.columns;
   int get cellCount => rowCount * columnCount;
 
-  /// How [calculate] ended, or `done` when the results were kept with [data];
+  /// How [calculate] ended, or `done` when [data] had results to reuse;
   /// `running` before that. While it isn't `done`, no formula has a value.
   CalculationStatus get status => _status;
 
@@ -91,9 +91,9 @@ final class SheetTable {
   /// other work running in between, and gives how it ended. [isCancelled] is
   /// asked before every slice.
   ///
-  /// Results kept with [data] are taken as they are. New ones are kept there,
-  /// as the box itself does, but not when a formula reads the clock: nothing
-  /// would calculate those again while the box isn't on the screen.
+  /// Results kept with [data] are taken, and new ones are kept there as the box
+  /// itself does. Not so when a formula reads the clock: those are of their
+  /// moment, so each table calculates them.
   Future<CalculationStatus> calculate({
     DateTime Function() clock = DateTime.now,
     bool Function()? isCancelled,
@@ -101,7 +101,7 @@ final class SheetTable {
     int slice = 20000,
   }) async {
     if (_status == CalculationStatus.done) return _status;
-    if (!_any((_) => true, only: _area)) return _status = CalculationStatus.done;
+    if (!_any(data, _area, (_) => true)) return _status = CalculationStatus.done;
     final calculation = SheetCalculation(data, clock: clock, limits: limits);
     while (true) {
       if (isCancelled?.call() ?? false) {
@@ -109,13 +109,13 @@ final class SheetTable {
         return _status = calculation.status;
       }
       // The box may have finished its own meanwhile.
-      if (resultsOf(data) case final kept?) return _finish(kept);
+      if (_reusable(data) case final kept?) return _finish(kept);
       if (calculation.step(slice) != CalculationStatus.running) break;
       await Future<void>.delayed(Duration.zero);
     }
     final results = calculation.result;
     if (results == null) return _status = calculation.status;
-    if (!_any((formula) => Formula.of(formula).isVolatile)) keepResults(data, results);
+    if (!_readsClock(data)) keepResults(data, results);
     return _finish(results);
   }
 
@@ -124,19 +124,30 @@ final class SheetTable {
     return _status = CalculationStatus.done;
   }
 
-  /// Whether [test] holds for a formula in [only], or anywhere in the box.
-  bool _any(bool Function(FormulaContent formula) test, {CellRange? only}) {
+  static final Expando<bool> _clock = Expando();
+
+  /// Whether a formula of the box reads the clock.
+  static bool _readsClock(SheetData data) => _clock[data] ??= [
+    for (var sheet = 0; sheet < data.sheetCount; sheet++) CellRange(sheet, 0, 0, maxRows - 1, maxColumns - 1),
+  ].any((all) => _any(data, all, (formula) => Formula.of(formula).isVolatile));
+
+  /// The results kept with [data], unless they are of an earlier moment.
+  static CalculationResult? _reusable(SheetData data) {
+    final kept = resultsOf(data);
+    return kept == null || _readsClock(data) ? null : kept;
+  }
+
+  /// Whether [test] holds for a formula in [area].
+  static bool _any(SheetData data, CellRange area, bool Function(FormulaContent formula) test) {
     var found = false;
-    for (var sheet = only?.sheet ?? 0; sheet <= (only?.sheet ?? data.sheetCount - 1) && !found; sheet++) {
-      data.visitCells(
-        sheet,
-        top: only?.top ?? 0,
-        left: only?.left ?? 0,
-        bottom: only?.bottom ?? maxRows - 1,
-        right: only?.right ?? maxColumns - 1,
-        visit: (_, _, content) => !(found = content is FormulaContent && test(content)),
-      );
-    }
+    data.visitCells(
+      area.sheet,
+      top: area.top,
+      left: area.left,
+      bottom: area.bottom,
+      right: area.right,
+      visit: (_, _, content) => !(found = content is FormulaContent && test(content)),
+    );
     return found;
   }
 }

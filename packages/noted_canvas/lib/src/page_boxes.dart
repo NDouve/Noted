@@ -69,7 +69,8 @@ final class PageBoxes {
   /// Tells of every change of the page, a content commit included.
   ///
   /// It comes in a microtask after the change, so it needs no frame, never
-  /// runs during a build, and comes once for all changes made in one go. After
+  /// runs during a build, and comes at most once in a microtask turn. There can be
+  /// several in a frame: a reader coalesces its own work for each frame. After
   /// the page is closed nothing is told.
   Listenable get changes => _changes;
 
@@ -197,8 +198,8 @@ final class PageBox {
   };
 
   /// What the list of boxes under a point shows for it: its type and the first
-  /// words of its snapshot, and for an encrypted box its type only. Empty once
-  /// the box is gone.
+  /// words of its snapshot. In another state than [PageBoxState.live] its type
+  /// only, and empty once the box is gone. Reads [state], so it can decode.
   String get title {
     final box = _record;
     if (box == null) return '';
@@ -206,6 +207,7 @@ final class PageBox {
       box,
       typeName: (id) => _boxes.typeName?.call(id),
       known: _boxes._controller.modules.codecs.codecFor(typeId) != null,
+      words: state == PageBoxState.live,
     );
   }
 

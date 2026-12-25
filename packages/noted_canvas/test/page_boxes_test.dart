@@ -128,9 +128,10 @@ void main() {
       final c = open([_box('a', 'one'), _box('b', 'two')]);
       final a = c.boxes['a']!;
       expect([for (final b in c.boxes.ofType(_type)) b.id], ['a', 'b']);
-      expect((a.id, a.typeId, a.title), ('a', _type, 'Box · words of a'));
+      expect((a.id, a.typeId), ('a', _type));
       expect(decoded(), isEmpty);
       expect(a.state, PageBoxState.live);
+      expect(a.title, 'Box · words of a');
       expect((a.data! as _Data).text, 'one');
       expect(decoded(), ['one']);
       expect(c.boxes['nobody'], isNull);
@@ -191,6 +192,26 @@ void main() {
         expect((c.boxes[id]!.state, c.boxes[id]!.data), (PageBoxState.unreadable, null), reason: id);
       }
       expect(decoded(), ['3']);
+    });
+
+    test('the title of a box that is not live is its type only', () {
+      final c = open([
+        _box('a', 'one', type: _hidden),
+        _box('b', 'two'),
+        _box('c', 'three', type: _offType),
+        _box('d', 4, type: 'test.bad'),
+        _box('e', 'five', type: 'test.unknown'),
+      ]);
+      modules.register(_Module('test.bad'));
+      c.fileDisallowedTypes = {_type};
+      c.boxes.typeName = (id) => id == 'test.unknown' ? null : 'Name of $id';
+      expect({for (final n in c.page.nodes) c.boxes[n.id]!.state: c.boxes[n.id]!.title}, {
+        PageBoxState.encrypted: 'Encrypted box',
+        PageBoxState.notAllowed: 'Name of $_type',
+        PageBoxState.off: 'Name of $_offType',
+        PageBoxState.unreadable: 'Unsupported box',
+      });
+      expect((c.boxes['d']!.state, c.boxes['d']!.title), (PageBoxState.unreadable, 'Name of test.bad'));
     });
 
     test('a sealed and a conflicted box are live in their current version', () {
@@ -504,7 +525,7 @@ void main() {
       final c = open([_box('a', 'one')]);
       expect(raised(c, () => c.requestBounds('a', const Bounds(50, 50, 200, 90))), isFalse, reason: 'height');
 
-      BoxRecord laidOut(String id, double y, String order) => _box(id, id).withBounds(Bounds(0, y, 400, 60)).withRawLayout(
+      BoxRecord laidOut(String id, double y, String order) => _box(id, id).withBounds(Bounds(0, y, LayoutArea.fromX(0).width, 60)).withRawLayout(
         BoxLayout(area: LayoutArea.fromX(0), order: order).toRaw(),
       );
       final managed = CanvasController(
@@ -516,6 +537,22 @@ void main() {
       );
       addTearDown(managed.dispose);
       expect(raised(managed, managed.reflow), isFalse, reason: 'reflow');
+    });
+
+    test('stays for the measured height of a box whose height was estimated', () {
+      final area = LayoutArea.fromX(0);
+      final c = CanvasController(
+        _page([
+          _box('a', 'one').withBounds(Bounds(area.x, 50, area.width, 60)).withRawLayout(
+            BoxLayout(area: area, order: 'a').withEstimated(true).toRaw(),
+          ),
+        ], meta: PageMeta.create(id: 'p', title: 'T', order: 0).withManaged(true)),
+        modules,
+      );
+      addTearDown(c.dispose);
+      expect((c.page.node('a')! as BoxRecord).layout!.estimated, isTrue);
+      expect(raised(c, () => c.requestBounds('a', Bounds(area.x, 50, area.width, 40))), isFalse);
+      expect((c.page.node('a')! as BoxRecord).layout!.estimated, isFalse);
     });
   });
 
