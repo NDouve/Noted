@@ -732,6 +732,21 @@ void main() {
       expect(file.readAsStringSync(), guarded);
     });
 
+    // Discovery 2026-12-22, R-11: the chain after a move holds the header as moved.
+    test('a move to the top of the binder that would loosen is refused; one that would not goes in', () async {
+      final priv = await nb.createPage(binderPath: binderPath);
+      await nb.setAiAccess(priv, AiAccess.privileged);
+      final y = await nb.createPage(binderPath: binderPath, parentId: priv);
+      final z = await nb.createPage(binderPath: binderPath, parentId: stewardPage);
+      await nb.flush();
+      String? parentOf(String id) => readPage(File('$binderPath/$id.canvas').readAsStringSync()).meta.parentId;
+      expect((await tool(code, 'move_page', {'page_id': y})).ok, isFalse);
+      expect(parentOf(y), priv);
+      final r = await tool(code, 'move_page', {'page_id': z});
+      expect(r.ok, isTrue, reason: '$r');
+      expect(parentOf(z), isNull);
+    });
+
     test('the destination\'s chain loosens mid-write: the move is refused', () async {
       final priv = await nb.createPage(binderPath: binderPath);
       await nb.setAiAccess(priv, AiAccess.privileged);

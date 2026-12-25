@@ -241,30 +241,39 @@ String flowLayoutLine(FlowData data) => 'Layout: ${data.layoutMode.value} · dir
 
 final RegExp _mdLink =RegExp(r'\[([^\]\n]*)\]\(([^)\s]+)\)');
 final RegExp _bareNoted = RegExp(r'noted:[^\s)\]]+');
+final RegExp _bareNotedAnyCase = RegExp(r'noted:[^\s)\]]+', caseSensitive: false);
 
 /// [text] with each link passed through [linkTarget]: a markdown link whose
 /// target is refused keeps only its text, and a bare refused `noted:` address
-/// is cut. Null [linkTarget] keeps every link.
-String _filterLinks(String text, String? Function(String href)? linkTarget) {
+/// is cut, with [anyCase] also one whose scheme isn't in lower case. Null
+/// [linkTarget] keeps every link.
+String _filterLinks(String text, String? Function(String href)? linkTarget, bool anyCase) {
   if (linkTarget == null) return text;
   final kept = text.replaceAllMapped(_mdLink, (m) {
     final href = linkTarget(m.group(2)!);
     return href == null ? m.group(1)! : '[${m.group(1)}]($href)';
   });
-  return kept.replaceAllMapped(_bareNoted, (m) => linkTarget(m.group(0)!) ?? '');
+  return kept.replaceAllMapped(anyCase ? _bareNotedAnyCase : _bareNoted, (m) => linkTarget(m.group(0)!) ?? '');
 }
 
 /// What an AI reads of a flow box: the snapshot, then the canonical data in a
 /// fenced `json` block, both without `settings`. The fence is one backtick longer than the longest run
 /// of backticks in the data, and at least three. Links in notes go through
-/// [linkTarget] in both parts (the MCP server's filter; none in the app).
+/// [linkTarget] in both parts (the MCP server's filter; none in the app). With
+/// [anyCase] a bare address goes through it whatever the case of its scheme, as
+/// `parseNotedLink` reads it (a remote connection's reads).
 ///
 /// A tracker adds, between the snapshot and the data, [flowTrackerText]: its
 /// structure, [proposals] with their derived state, and the checks.
-String flowAiText(FlowData data, {String? Function(String href)? linkTarget, List<TrackerProposalView> proposals = const []}) {
+String flowAiText(
+  FlowData data, {
+  String? Function(String href)? linkTarget,
+  bool anyCase = false,
+  List<TrackerProposalView> proposals = const [],
+}) {
   var shown = data.top.containsKey(flowSettingsKey) ? data.withTop(const {flowSettingsKey: null}) : data;
   if (linkTarget != null) {
-    String f(String s) => _filterLinks(s, linkTarget);
+    String f(String s) => _filterLinks(s, linkTarget, anyCase);
     Object? filtered(Object? v) => v is String
         ? f(v)
         : v is Map
@@ -296,7 +305,7 @@ String flowAiText(FlowData data, {String? Function(String href)? linkTarget, Lis
   // Whether an exit line is confirmed is worked out from the saved data: the
   // text shown may be filtered, and its hash then differs.
   final confirmed = {for (final p in data.phases) if (p.exitConfirmed) p.id};
-  final tracker = flowTrackerText(shown, proposals: proposals, linkTarget: linkTarget, confirmedPhases: confirmed);
+  final tracker = flowTrackerText(shown, proposals: proposals, linkTarget: linkTarget, anyCase: anyCase, confirmedPhases: confirmed);
   return '$snapshot\n\n${tracker == null ? '' : '$tracker\n\n'}${fence}json\n$json\n$fence';
 }
 
@@ -316,9 +325,10 @@ String? flowTrackerText(
   FlowData data, {
   List<TrackerProposalView> proposals = const [],
   String? Function(String href)? linkTarget,
+  bool anyCase = false,
   Set<String>? confirmedPhases,
 }) {
-  String one(String s) => flowOneLine(_filterLinks(s, linkTarget));
+  String one(String s) => flowOneLine(_filterLinks(s, linkTarget, anyCase));
   void writeProposals(StringBuffer b) {
     b.write('\nProposals (${proposals.length}):');
     for (final v in proposals.take(_textProposals)) {

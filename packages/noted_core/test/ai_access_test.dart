@@ -157,6 +157,31 @@ void main() {
     expect(allowedOwnAiAccess(inheritedAiAccess([orphan])?.value), [AiAccess.guarded]);
   });
 
+  // Discovery 2026-12-22, R-11 (0109): inside a binder too.
+  test('in a binder, a page whose recorded parent cannot be read starts from Guarded', () {
+    PageMeta under(String id, String parent, [AiAccess? ai]) =>
+        PageMeta.create(id: id, title: id, order: 0, parentId: parent).withAiAccess(ai);
+    const guarded = EffectiveAiAccess(AiAccess.guarded, ConfigSource.appDefault);
+    for (final b in [binder(AiAccess.open), binder(AiAccess.privileged)]) {
+      // Missing or unreadable: the chain ends at a page that records a parent.
+      final orphan = under('orphan', 'gone', AiAccess.open);
+      expect(effectiveAiAccess([orphan], binder: b), guarded);
+      expect(effectiveAiAccess([under('sub', 'orphan', AiAccess.open), orphan], binder: b), guarded);
+      expect(inheritedAiAccess([orphan], binder: b), guarded);
+      expect(inheritedAiAccess([under('sub', 'orphan'), orphan], binder: b), guarded);
+      expect(allowedOwnAiAccess(inheritedAiAccess([orphan], binder: b)?.value), [AiAccess.guarded]);
+      // Looping: every page of the chain records a parent.
+      final loop = [under('a', 'b', AiAccess.open), under('b', 'a', AiAccess.open)];
+      expect(effectiveAiAccess(loop, binder: b), guarded);
+      expect(inheritedAiAccess(loop, binder: b), guarded);
+    }
+    // Complete chains, and a question about the binder alone, are as before.
+    final open = binder(AiAccess.open);
+    expect(effectiveAiAccess(const [], binder: open), const EffectiveAiAccess(AiAccess.open, ConfigSource.binder));
+    expect(effectiveAiAccess([under('sub', 'top'), meta('top')], binder: open).value, AiAccess.open);
+    expect(inheritedAiAccess([under('sub', 'top'), meta('top')], binder: open), const EffectiveAiAccess(AiAccess.open, ConfigSource.binder));
+  });
+
   test('legacy values count through inheritance', () {
     expect(effectiveAiAccess([withRaw('"page"')]).value, AiAccess.open);
     expect(effectiveAiAccess([withRaw('"off"')]).value, AiAccess.guarded);
