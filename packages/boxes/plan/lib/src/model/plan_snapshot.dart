@@ -333,13 +333,18 @@ final class _Places {
   static bool _isNear(double value, double a, double b) =>
       value >= math.min(a, b) - joinDistance && value <= math.max(a, b) + joinDistance;
 
-  /// The names on each face, by its key.
-  late final Map<String, List<String>> _namesByKey = () {
-    final names = <String, List<String>>{};
+  /// The faces with more than one name.
+  late final Set<PlanFace> _severalNames = () {
+    final once = <String>{}, again = <String>{};
     for (final room in _data.rooms) {
-      (names[keyText(room.face)] ??= []).add(oneLine(room.name));
+      final key = keyText(room.face);
+      if (!once.add(key)) again.add(key);
     }
-    return names;
+    return {
+      if (again.isNotEmpty)
+        for (final face in _faces)
+          if (again.contains(keyText(face.key))) face,
+    };
   }();
 
   /// The name of each face with one name; empty when it has none.
@@ -360,8 +365,7 @@ final class _Places {
   String _nameOf(PlanFace face) {
     final name = _names[face] ?? '';
     if (name.isEmpty) {
-      final several = (_namesByKey[keyText(face.key)]?.length ?? 0) > 1;
-      return several ? 'a room with more than one name' : 'a room without a name';
+      return _severalNames.contains(face) ? 'a room with more than one name' : 'a room without a name';
     }
     return switch (_count[name]!) {
       1 => name,

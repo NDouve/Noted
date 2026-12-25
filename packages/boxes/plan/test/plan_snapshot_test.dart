@@ -7,6 +7,7 @@ import 'dart:math' show Random;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_plan/plan_model.dart';
+import 'package:noted_box_plan/src/model/plan_walls.dart' show debugKeyTexts;
 import 'package:noted_core/noted_core.dart' show AiText;
 
 import 'plan_test_support.dart';
@@ -306,6 +307,23 @@ Items that need repair: 3''');
       final name = 'A Walls: B${'x' * 90}';
       expect(lines(data, 'Door').single, endsWith(', between $name and Hall'));
       expect(lines(data, 'A Walls').single, startsWith('$name: '));
+    });
+
+    test('with the key of a room written once, however many items are in it', () {
+      final long = rectangle(0, 0, 4, 3, prefix: 'w' * 30000);
+      final data = planOf(
+        walls: long,
+        rooms: [
+          for (var i = 0; i < 2; i++) room('r$i', 'Den $i', [for (final wall in long) wall['id']! as String]),
+          named(long, 1, 1, 'Third')!,
+        ],
+        symbols: [for (var i = 0; i < 2000; i++) symbol('y$i', 'outlet', 'electrical', 1, 1)],
+      );
+      expect(data.analysis.repairCount, 3);
+      data.analysis.faceOfRoom;
+      debugKeyTexts = 0;
+      expect(codec.snapshotText(data), endsWith('- Outlet, in a room with more than one name: 2000\nItems that need repair: 3'));
+      expect(debugKeyTexts, data.rooms.length + 1);
     });
 
     test('unless that is too much work, or leaves items out', () {
