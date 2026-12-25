@@ -27,15 +27,16 @@ final class ConnectorStore {
 
   /// Reads the store, and compacts it.
   static ConnectorStore open(StoreFiles files) {
-    final (journal, rows) = Journal.open(files);
     ConnectorState? state;
-    try {
-      for (final r in rows) {
-        state = ConnectorState.after(state, r.seq, r.event, r.data);
+    final (journal, rows) = Journal.open(files, (rows) {
+      try {
+        for (final r in rows) {
+          state = ConnectorState.after(state, r.seq, r.event, r.data);
+        }
+      } on FormatException {
+        throw const StoreUnavailable('The store holds a change this version doesn\'t know. Nothing was changed.');
       }
-    } on FormatException {
-      throw const StoreUnavailable('The store holds a change this version doesn\'t know. Nothing was changed.');
-    }
+    });
     if (rows.length > 1) journal.compact(state!.toJson());
     return ConnectorStore._(journal, state!);
   }

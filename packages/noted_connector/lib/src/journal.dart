@@ -71,8 +71,9 @@ final class Journal {
   /// complete rows that continue the chain are accepted, and one torn last line
   /// of either file, which was never confirmed, is left out of a new file while
   /// the damaged one is kept. Anything else throws [StoreUnavailable] and leaves every
-  /// file as it is.
-  static (Journal, List<JournalRow>) open(StoreFiles files) {
+  /// file as it is; so does [validate], which gets every row before anything is
+  /// repaired and throws for one it can't take.
+  static (Journal, List<JournalRow>) open(StoreFiles files, void Function(List<JournalRow> rows) validate) {
     if (!files.exists(stateName) || !files.exists(headsName)) {
       throw const StoreUnavailable('A file of the store is missing. Restore the whole data folder, or start with a new one.');
     }
@@ -104,6 +105,7 @@ final class Journal {
     }
     final confirmed = heads.isEmpty ? 0 : heads.last.seq;
     if (first.seq > confirmed + 1) throw _damaged;
+    validate([for (final r in rows) r.row]);
 
     if (stateTorn) _rewrite(files, stateName, stateBytes, _join(stateLines));
     final confirmedHeads = [...headLines];

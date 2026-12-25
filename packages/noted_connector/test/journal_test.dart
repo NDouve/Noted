@@ -36,17 +36,17 @@ void main() {
     ..append('a', {'n': 1})
     ..append('b', {'n': 2});
 
-  List<String> events() => [for (final r in Journal.open(files).$2) r.event];
+  List<String> events() => [for (final r in Journal.open(files, (_) {}).$2) r.event];
 
   void expectRefusedUntouched() {
     final before = filesOf(folder.path);
-    expect(() => Journal.open(files), throwsA(isA<StoreUnavailable>()));
+    expect(() => Journal.open(files, (_) {}), throwsA(isA<StoreUnavailable>()));
     expect(filesOf(folder.path), before, reason: 'nothing is written into a store that is refused');
   }
 
   test('what was appended is read back, and the next change continues the chain', () {
     three();
-    final (journal, rows) = Journal.open(files);
+    final (journal, rows) = Journal.open(files, (_) {});
     expect([for (final r in rows) (r.seq, r.event, r.data['n'])], [(1, 'init', 0), (2, 'a', 1), (3, 'b', 2)]);
     journal.append('c', {'n': 3});
     expect(events(), ['init', 'a', 'b', 'c']);
@@ -80,9 +80,9 @@ void main() {
     test('a second torn row keeps the first damaged file', () {
       three();
       put(Journal.stateName, '${text(Journal.stateName)}{"v":1');
-      Journal.open(files);
+      Journal.open(files, (_) {});
       put(Journal.stateName, '${text(Journal.stateName)}{"v":1,"seq"');
-      Journal.open(files);
+      Journal.open(files, (_) {});
       expect(text('state.v1.damaged-1.jsonl'), endsWith('{"v":1'));
       expect(text('state.v1.damaged-2.jsonl'), endsWith('{"v":1,"seq"'));
     });
@@ -205,10 +205,32 @@ void main() {
     });
     test('a change this version doesn\'t know', () {
       ConnectorStore.create(files);
-      Journal.open(files).$1.append('something_new', const {});
+      Journal.open(files, (_) {}).$1.append('something_new', const {});
       final before = filesOf(folder.path);
       expect(() => ConnectorStore.open(files), throwsA(isA<StoreUnavailable>()));
       expect(filesOf(folder.path), before);
+    });
+    test('a change this version doesn\'t know, when the files need a repair too', () {
+      void refused(String reason) {
+        final before = filesOf(folder.path);
+        expect(() => ConnectorStore.open(files), throwsA(isA<StoreUnavailable>()), reason: reason);
+        expect(filesOf(folder.path), before, reason: reason);
+      }
+
+      // Complete, but its head was never written, or only a part of it.
+      ConnectorStore.create(files);
+      final journal = Journal.open(files, (_) {}).$1;
+      files.failAt = (op) => op == 'append ${Journal.headsName}';
+      expect(() => journal.append('something_new', const {}), throwsA(isA<StoreUnavailable>()));
+      files.failAt = null;
+      refused('no head');
+      final heads = text(Journal.headsName);
+      put(Journal.headsName, '$heads{"seq":2');
+      refused('a torn head');
+      // Known to a head, and something torn after it.
+      put(Journal.headsName, heads);
+      put(Journal.stateName, '${text(Journal.stateName)}{"v":1');
+      refused('no head, a torn row after it');
     });
   });
 
@@ -235,7 +257,7 @@ void main() {
       expect(text(Journal.previousState), before[Journal.stateName]);
       expect(text(Journal.previousHeads), before[Journal.headsName]);
       journal.append('c', const {});
-      expect([for (final r in Journal.open(files).$2) (r.seq, r.event)], [(4, 'snapshot'), (5, 'c')]);
+      expect([for (final r in Journal.open(files, (_) {}).$2) (r.seq, r.event)], [(4, 'snapshot'), (5, 'c')]);
     });
 
     test('a stop or a full disk at every step leaves a journal that opens with nothing lost', () {
@@ -257,7 +279,7 @@ void main() {
         final found = events();
         expect(found, anyOf(equals(['init', 'a', 'b']), equals(['snapshot'])), reason: steps[at]);
         // And it can be used and compacted again.
-        Journal.open(files).$1
+        Journal.open(files, (_) {}).$1
           ..append('d', const {})
           ..compact({'all': 2});
         expect(events(), ['snapshot'], reason: steps[at]);
