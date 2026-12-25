@@ -35,6 +35,7 @@ import 'search_scope.dart';
 import 'storage_check.dart';
 import 'working_copies.dart';
 
+part 'notebook_folders.dart';
 part 'notebook_inbox.dart';
 part 'notebook_steward.dart';
 part 'notebook_tracker.dart';
@@ -1322,8 +1323,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   void _logHoldError(Object e) => debugPrint('Starting the work of a binder hold failed: $e');
 
-  Future<T> _lockRunRaw<T>(Directory folder, Future<T> Function() job) {
+  Future<T> _lockRunRaw<T>(Directory folder, Future<T> Function() inTurn) {
     _assertNoZipJob('a folder job');
+    final queuedFor = _recordedAt(folder);
+    Future<T> job() => _inTurn(folder, queuedFor, inTurn);
     final mark = Zone.current[_userActionKey];
     if (mark is! _UserAction || !mark.active || _disposed) return folderLocks.run(folder, job);
     var counted = false;
@@ -2897,6 +2900,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The binder id of each listed binder, by the key of its folder.
   final Map<String, String> _binderIds = {};
+  // Folders a binder left by a rename in this session, by key, with its id: no
+  // job runs there until that binder's file is back in it, or the folder is
+  // taken for something else.
+  final Map<String, String> _leftFolders = {};
   // Ids of binders this device took out of its list (oldest first): discovery
   // never adds them again.
   final List<String> _removedBinders = [];
