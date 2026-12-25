@@ -4,6 +4,7 @@
 
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -253,6 +254,8 @@ void main() {
     shows(['Select and type (V)', 'Pen (P)', 'Eraser (E)', 'Undo (Ctrl+Z)']);
 
     expect(checked('Select and type (V)'), isTrue);
+    // The letters wait for a press on the page (the middle button does nothing else).
+    await t.tapAt(t.getCenter(find.byKey(PageCanvas.overlayKey)), kind: PointerDeviceKind.mouse, buttons: kMiddleMouseButton);
     await t.sendKeyEvent(LogicalKeyboardKey.keyP);
     await t.pump();
     expect(checked('Pen (P)'), isTrue);
