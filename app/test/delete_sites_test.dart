@@ -273,6 +273,18 @@ const List<Site> deleteSites = [
     _emptyDir,
   ),
   (
+    'packages/noted_core/lib/src/storage/exclusive_move.dart',
+    'Directory(made.path).deleteSync();',
+    1,
+    'removeMadeFolderIfIntact: a folder this app made, still plain, empty and the same one (its identity), checked in the same synchronous call inside the removal grant; a non-recursive delete refuses a non-empty folder',
+  ),
+  (
+    'packages/noted_core/lib/src/storage/exclusive_move.dart',
+    'Directory(path).deleteSync();',
+    1,
+    'removeEmptyFolder: a plain, empty folder, checked in the same synchronous call inside the removal grant; a non-recursive delete refuses a non-empty folder',
+  ),
+  (
     'app/lib/src/webdav_sync.dart',
     'await store.delete(conn.passwordKey);',
     1,
