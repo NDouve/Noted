@@ -142,7 +142,7 @@ final class _Decoder {
     int? unknownStyle;
     if (json.containsKey('s')) {
       final index = json['s'];
-      if (index is! num || !index.isFinite || index != index.truncate()) _bad('Not a style index.');
+      if (index is! num || !index.isFinite || index != index.toInt()) _bad('Not a style index.');
       if (index >= 0 && index < _styles.length) style = _styles[index.toInt()];
       // An empty style may be the place kept for such an index, so the index
       // stays with the cell.
@@ -172,7 +172,7 @@ final class _Decoder {
   static List<Object?> _list(Object? json) => json is List ? json : _bad('Not a list.');
 
   static int _count(Object? json, int most) {
-    if (json is! num || !(json >= 1 && json <= most) || json != json.truncate()) _bad('Not a count of blanks.');
+    if (json is! num || !(json >= 1 && json <= most) || json != json.toInt()) _bad('Not a count of blanks.');
     return json.toInt();
   }
 }

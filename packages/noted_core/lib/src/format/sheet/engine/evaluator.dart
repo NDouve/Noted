@@ -409,7 +409,7 @@ final class Arguments {
 
   /// A number without its fraction, kept in the range an int holds exactly on
   /// every platform.
-  int integer(int i) => number(i).clamp(-9e15, 9e15).truncate();
+  int integer(int i) => number(i).clamp(-9e15, 9e15).toInt();
 
   bool logical(int i) => once(() => evaluator.toLogical(evaluator.scalar(nodes[i])));
 
