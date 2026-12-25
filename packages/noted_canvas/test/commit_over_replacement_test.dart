@@ -240,6 +240,35 @@ void main() {
       }
     });
 
+    testWidgets('an AI, steward or tracker write of the same frame: both are kept', (t) async {
+      await open(t);
+      expect(c.replaceBoxData({_id: 'AI text'}, keepStored: true), 1);
+      final theirs = live();
+      edit('one', 'one typed');
+      await t.pumpAndSettle();
+      holdsBoth(c.page, 'one typed', theirs);
+      c.undo();
+      expect(live().toRaw(), theirs.toRaw());
+    });
+
+    testWidgets('a write by whoever then edits, in one frame, is no conflict', (t) async {
+      await open(t);
+      c.replaceBoxData({_id: 'mine'});
+      edit('mine', 'mine typed');
+      expect((text(live()), live().isConflicted), ('mine typed', false));
+      c.replaceBoxData({_id: 'mine typed'}); // the same content again
+      edit('mine typed', 'mine typed more');
+      expect((text(live()), live().isConflicted), ('mine typed more', false));
+    });
+
+    // The next save embeds the file again (putRepairedBoxes).
+    testWidgets('a file embedded again in the same frame is no conflict', (t) async {
+      await open(t);
+      c.putRepairedBoxes([_box('one, embedded', 'r2')]);
+      edit('one', 'one typed');
+      expect((text(live()), live().isConflicted), ('one typed', false));
+    });
+
     testWidgets('undo gives back the replacement as it came', (t) async {
       await open(t);
       final theirs = _box('theirs', 'r2');

@@ -1019,6 +1019,8 @@ class CanvasController extends ChangeNotifier {
           ? before.single
           : PageChange.group(before, independent: true),
     );
+    // The writer is seldom the box's module, which may not be built with it yet.
+    _noteReplaced(_page, page);
     _set(page);
     return before.length;
   }
@@ -1047,7 +1049,9 @@ class CanvasController extends ChangeNotifier {
   /// Puts [boxes], as the page file holds them after a save embedded their
   /// files again, in place of the boxes with their ids. Host only. Not an undo
   /// step, and no step goes stale: it is this window's own unrecorded change, as
-  /// [commit] is (0204). Nothing is left to save, so [onChanged] is not called.
+  /// [commit] is (0204). An [editBox] of the same frame, made from the box
+  /// before, is written over it with no conflict: the next save embeds the file
+  /// again. Nothing is left to save, so [onChanged] is not called.
   /// False when nothing was applied: a read-only page, or no such box.
   bool putRepairedBoxes(Iterable<BoxRecord> boxes) {
     if (_readOnly || _disposed) return false;
