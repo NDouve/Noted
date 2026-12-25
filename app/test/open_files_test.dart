@@ -489,7 +489,7 @@ void main() {
         String n(String p) => p.replaceAll(r'\', '/').toLowerCase();
         expect(
           entries.whereType<ReadablePage>().single.path.endsWith(
-            s.orig.split(RegExp(r'[\/]')).last,
+            s.orig.split(RegExp(r'[\\/]')).last,
           ),
           isTrue,
         );

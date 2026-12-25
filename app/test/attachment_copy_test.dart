@@ -347,7 +347,7 @@ void main() {
       await sweepAttachmentLeftovers(from, r);
       expect(left.readAsBytesSync(), data, reason: 'the only good copy stays under its name');
       expect(f(from, hashName).readAsBytesSync(), [9, 9, 9, 9]);
-      expect(r.keptAside.map((p) => p.replaceAll(r'\', '/')), ['${from.path.replaceAll(r'\', '/')}/${left.path.split(RegExp(r'[\/]')).last}']);
+      expect(r.keptAside.map((p) => p.replaceAll(r'\', '/')), ['${from.path.replaceAll(r'\', '/')}/${left.path.split(RegExp(r'[\\/]')).last}']);
     });
 
     test('(regression) the duplicate leftover goes when the target still holds it', () async {

@@ -1,0 +1,142 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+import 'support/busy_retry.dart';
+
+/// An operation that fails [times] times with [code], on a clock that only
+/// moves when the helper waits.
+class _Held {
+  _Held(this.code, {this.times = 1000000});
+
+  final int code;
+  final int times;
+  int attempts = 0;
+  DateTime time = DateTime(2000);
+
+  Future<String> read() async {
+    if (++attempts <= times) {
+      throw FileSystemException(
+        'Cannot open file',
+        'a.txt',
+        OSError('held', code),
+      );
+    }
+    return 'text';
+  }
+
+  Future<String> run({bool windows = true, String? path}) => retryWhileHeld(
+    read,
+    windows: windows,
+    path: path,
+    now: () => time,
+    wait: (d) async => time = time.add(d),
+  );
+}
+
+Matcher _fails(int code, [String message = 'Cannot open file']) => throwsA(
+  isA<FileSystemException>()
+      .having((e) => e.osError?.errorCode, 'code', code)
+      .having((e) => e.path, 'path', 'a.txt')
+      .having((e) => e.message, 'message', message),
+);
+
+void main() {
+  for (final code in [5, 32, 33]) {
+    test('a file held with errno $code is read once it is free', () async {
+      final h = _Held(code, times: 3);
+      expect(await h.run(), 'text');
+      expect(h.attempts, 4);
+    });
+  }
+
+  test(
+    'a file that stays held fails after the limit, with path and attempts',
+    () async {
+      final h = _Held(32);
+      await expectLater(
+        h.run(),
+        _fails(32, 'Cannot open file (still held after 202 attempts)'),
+      );
+      expect(
+        h.time.difference(DateTime(2000)),
+        const Duration(milliseconds: 5025),
+      );
+    },
+  );
+
+  for (final code in [2, 3, 145]) {
+    test('errno $code is thrown at once', () async {
+      final h = _Held(code);
+      await expectLater(h.run(), _fails(code));
+      expect(h.attempts, 1);
+    });
+  }
+
+  test('giving up keeps the type of the error', () async {
+    var time = DateTime(2000);
+    await expectLater(
+      retryWhileHeld<void>(
+        () async => throw const PathAccessException(
+          'a.txt',
+          OSError('held', 5),
+          'Cannot open file',
+        ),
+        windows: true,
+        now: () => time,
+        wait: (d) async => time = time.add(d),
+      ),
+      throwsA(
+        isA<PathAccessException>().having(
+          (e) => e.message,
+          'message',
+          'Cannot open file (still held after 202 attempts)',
+        ),
+      ),
+    );
+  });
+
+  test('nothing is retried off Windows', () async {
+    final h = _Held(32);
+    await expectLater(h.run(windows: false), _fails(32));
+    expect(h.attempts, 1);
+  });
+
+  group('on real files', () {
+    late Directory dir;
+    setUp(() => dir = Directory.systemTemp.createTempSync('noted_busy'));
+    tearDown(() => deleteFolderWhenFree(dir));
+
+    test('text, bytes and JSON are the file as it is', () async {
+      final f = File('${dir.path}/a.json')..writeAsStringSync('{"a":1}');
+      expect(await readStringWhenFree(f), '{"a":1}');
+      expect(await readBytesWhenFree(f), utf8.encode('{"a":1}'));
+      expect(await readJsonWhenFree(f), {'a': 1});
+    });
+
+    test('a missing file and wrong content are not hidden', () async {
+      await expectLater(
+        readStringWhenFree(File('${dir.path}/none')),
+        throwsA(isA<PathNotFoundException>()),
+      );
+      final f = File('${dir.path}/b.json')..writeAsStringSync('{');
+      await expectLater(readJsonWhenFree(f), throwsFormatException);
+    });
+
+    test(
+      'a folder is deleted with what is in it, and a gone one is left',
+      () async {
+        final sub = Directory('${dir.path}/sub')..createSync();
+        File('${sub.path}/a').writeAsStringSync('x');
+        await deleteFolderWhenFree(sub);
+        expect(sub.existsSync(), isFalse);
+        await deleteFolderWhenFree(sub);
+      },
+    );
+  });
+}
