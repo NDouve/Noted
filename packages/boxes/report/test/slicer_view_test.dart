@@ -282,6 +282,20 @@ void main() {
       expect(world.chart(), 'sum 10');
     });
 
+    testWidgets('says that a pick of none lets nothing pass', (t) async {
+      final world = await open(t, [
+        _sheet,
+        _visual,
+        _slicer(_on('Region', pick: {'mode': 'none'})),
+      ]);
+      expect(world.chart(), 'No rows match.');
+      expect(world.text('Nothing passes.'), findsOneWidget);
+      expect(world.key('slicer-clear'), findsOneWidget);
+      await world.pick('South');
+      expect(world.storedPick(), values(['South']));
+      expect(world.text('Nothing passes.'), findsNothing);
+    });
+
     testWidgets('keeps a missing value apart from empty text', (t) async {
       final rows = _records(['', null, null, 'a']);
       final world = await open(t, [
