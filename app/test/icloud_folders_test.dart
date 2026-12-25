@@ -359,6 +359,27 @@ void main() {
       expect(keptLists(), isEmpty);
     });
 
+    for (final (name, same) in [('of the same folder stays as it is', true), ('of another folder is kept beside the change', false)]) {
+      test('a list replaced once right after the publish: a newer entry $name', () async {
+        final f = make();
+        final a = dir('A'), b = dir('B');
+        await f.pick(pickDirectory: () async => a.path);
+        final newer = listOf({real(a): entries().single['bookmark']! as String, real(same ? b : dir('C')): 'newer'});
+        var publishes = 0;
+        f.beforeListFinalCheck = (_) async {
+          if (publishes++ == 0) access.writeAsStringSync(newer);
+        };
+        await f.pick(pickDirectory: () async => b.path);
+        f.beforeListFinalCheck = null;
+        if (same) {
+          expect(access.readAsStringSync(), newer);
+        } else {
+          expect({for (final e in entries()) e['path']}, {real(a), real(b), real(dir('C'))});
+        }
+        expect(publishes, same ? 1 : 2);
+      });
+    }
+
     test('at the start a kept list goes when every folder of it is in the list; any other stays', () async {
       access.parent.createSync(recursive: true);
       access.writeAsStringSync(listOf({'/a': 'x', '/b': 'y'}));

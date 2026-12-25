@@ -6,6 +6,7 @@
 // is published exclusively, a taken name is replaced only after Noted's own
 // prompt and only if it is unchanged, and every outcome has a message.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -146,6 +147,25 @@ void main() {
       expect(r.message, 'out.txt changed since you chose it. Nothing was written.');
       expect(File(target).readAsStringSync(), 'changed meanwhile, longer');
       expect(names(), ['out.txt'], reason: 'the temp is removed');
+    });
+
+    test('a large one never holds the screen for as long as reading it takes', () async {
+      File(target).writeAsBytesSync(List.filled(24 << 20, 1));
+      final sw = Stopwatch()..start();
+      ContentIdentity.ofFileSync(target);
+      final whole = sw.elapsedMilliseconds;
+      sw.reset();
+      var last = 0, longest = 0;
+      final timer = Timer.periodic(const Duration(milliseconds: 1), (_) {
+        final gap = sw.elapsedMilliseconds - last;
+        if (gap > longest) longest = gap;
+        last = sw.elapsedMilliseconds;
+      });
+      final r = await write(writer(), 'new');
+      await Future(() {}); // the timer, late when the end held the isolate
+      timer.cancel();
+      expect(r.kind, ExportWriteKind.exported);
+      expect(longest, lessThan(whole ~/ 2));
     });
 
     test('one replaced by a file of the same length while the prompt was open is not replaced either', () async {
