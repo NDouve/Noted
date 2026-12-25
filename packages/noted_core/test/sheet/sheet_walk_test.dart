@@ -147,6 +147,7 @@ void main() {
       1048574,
       ['s0-A1048576;'],
     ]);
+    expect(restOf(linesOf(json)), ["'Main'!XFD1"]);
     final walked = walk(json);
     expect(walked.cells..sort(), ['s0-A1048576;', 's0-A1;', 's0-XFD1;']);
     expect(walked.answers, 2);

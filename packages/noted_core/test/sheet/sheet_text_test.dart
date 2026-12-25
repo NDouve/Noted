@@ -218,6 +218,11 @@ void main() {
   });
 
   group('caps:', () {
+    test('their sizes', () {
+      expect((sheetTextBytes, sheetTextColumns, sheetTextRestLines, sheetTextSheetLines), (16384, 40, 10, 50));
+      expect((sheetTextCellLength, sheetTextOneCellBytes, sheetTextHeaderBytes), (500, 32768, 4096));
+    });
+
     test('16 KiB of cells and 40 columns', () {
       final long = mainOf([
         for (var row = 0; row < 3000; row++) ['é' * 20],
