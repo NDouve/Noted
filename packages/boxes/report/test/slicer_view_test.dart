@@ -689,6 +689,19 @@ void main() {
       expect(world.storedPick(), values(['North']));
     });
 
+    testWidgets('perhaps there, in the other version of a chart: the pick stays', (t) async {
+      final rows = _records(['North', 'South']);
+      final owner = _fileVisual(rows);
+      final world = await open(t, [
+        boxOf('w', VisualCodec.id, 'secret', isEncrypted: true),
+        visual('v', sumJson()).withConflicts([BoxConflict.other(node: owner.toRaw(), at: 5)]),
+        _sheet,
+        _slicer(_fileSlicer(rows, pick: values(['North']))),
+      ]);
+      expect(world.storedPick(), values(['North']));
+      expect(world.c.canUndo, isFalse);
+    });
+
     testWidgets('encrypted, for a sealed box: nothing is written', (t) async {
       final world = await open(t, [
         boxOf('s', SheetCodec.id, 'secret', isEncrypted: true),

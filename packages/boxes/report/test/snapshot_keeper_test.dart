@@ -509,7 +509,7 @@ void main() {
         reportTest('not while $name may have the file', [sealedVisual, other, ofFile], (rig) async {
           before?.call(rig);
           expect(await settle(rig), isEmpty);
-          expect(rig.snapshot('f'), 'Slicer\nRegion: North');
+          expect(rig.snapshot('f'), 'Chart filter (slicer)\nRegion: North');
           final reader = rig.readSlicer('f');
           await rig.wait();
           expect((reader.settled! as SlicerBlocked).why, isA<SourceGone>());

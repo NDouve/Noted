@@ -8,7 +8,9 @@
 // and opened again.
 
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
@@ -215,6 +217,41 @@ void main() {
     expect(_inFilter(find.widgetWithText(TextButton, 'Region')), findsOneWidget);
     await w.close(t);
   });
+
+  testWidgets('Clear in the toolbar gives up what is typed in a range; undo brings the pick back', (t) async {
+    final isMouse = defaultTargetPlatform == TargetPlatform.windows;
+    final kind = isMouse ? PointerDeviceKind.mouse : PointerDeviceKind.touch;
+    // Wide enough for the whole Insert tab.
+    final w = await ShellWorld.open(t, size: const Size(3600, 900));
+    w.nb.current!.insertBox(_sheet());
+    await w.settle(t);
+    await _chart(t, w);
+    w.canvas(t).commands[SlicerCommandIds.insert]!.run();
+    await w.settle(t);
+    await t.tap(_inFilter(find.widgetWithText(TextButton, 'Amount')));
+    final from = _inFilter(find.byKey(const ValueKey('slicer-from')));
+    await _until(t, () => from.evaluate().isNotEmpty);
+    await t.enterText(from, '1000');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await w.settle(t);
+    final picked = _filter(w).json['pick'];
+    expect(picked, {'mode': 'range', 'min': 1000});
+
+    await t.tap(find.text('Insert').first, kind: kind);
+    await w.settle(t);
+    await t.tap(from, kind: kind);
+    await t.enterText(from, '2000');
+    await w.settle(t);
+    expect(find.byTooltip('Clear chart filter').hitTestable(), findsOneWidget, reason: 'not in More');
+    await t.tap(find.byTooltip('Clear chart filter'), kind: kind);
+    await w.settle(t);
+    expect(_filter(w).pick, isA<PickAll>());
+    expect(t.widget<TextField>(from).controller!.text, '');
+    w.canvas(t).commands['canvas.undo']!.run();
+    await w.settle(t);
+    expect(_filter(w).json['pick'], picked);
+    await w.close(t);
+  }, variant: TargetPlatformVariant({TargetPlatform.android, TargetPlatform.windows}));
 
   for (final style in ToolbarStyle.values) {
     testWidgets('a Sheet, a chart and a filter: pick, save, open again, undo, ${style.value}', (t) async {

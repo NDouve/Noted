@@ -131,7 +131,10 @@ class _SlicerBoxViewState extends State<SlicerBoxView> implements SlicerTarget {
     if (canvas == null) return;
     canvas.boxes.changes.addListener(_changed);
     canvas.editorFocusHeld.addListener(_focusHeld);
-    _reader = SlicerReader(PageReport.of(canvas.boxes))..addListener(_changed);
+    _reader = SlicerReader(
+      PageReport.of(canvas.boxes),
+      isConflicted: (id) => canvas.conflictedBoxes.any((box) => box.id == id),
+    )..addListener(_changed);
     _show();
     _schedule();
   }
