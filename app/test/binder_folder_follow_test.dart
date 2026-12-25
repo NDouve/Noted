@@ -335,6 +335,42 @@ void main() {
       });
     }
 
+    test('while its write hangs it stays held: closing Noted asks, a newer one typed meanwhile is given after it, and neither twice', () async {
+      final t = await kept();
+      final go = Completer<void>();
+      var writes = 0;
+      registerCoordinator(
+        root.path,
+        _Stalled((w) => w.intents.any((i) => i.path.contains(t.page)), () {
+          writes++;
+          return go.future;
+        }),
+      );
+      Directory('${root.path}${sep}gone').renameSync(at('Old'));
+      final asked = <String>[];
+      t.nb.questioner = (q, title) async {
+        asked.add(title);
+        return false;
+      };
+      expect(await t.nb.prepareToExit(limit: const Duration(milliseconds: 300)), isFalse);
+      expect(writes, 1);
+      expect(asked, ['Typed']);
+      expect(t.nb.heldTitleOf(t.page), 'Typed');
+      expect(t.nb.holdTitle(t.page, 'Newer', 'Typed', awayIn: t.id), isTrue);
+      final said = <String>[];
+      final sub = t.nb.attachmentNotices.listen(said.add);
+      go.complete();
+      await realIoUntil(() => t.nb.heldTitleOf(t.page) == null, 'both titles to be given');
+      await t.nb.flush();
+      expect(titleIn(at('Old'), t.page), 'Newer');
+      expect(said, isEmpty);
+      final before = writes;
+      await t.nb.checkFolders();
+      await t.nb.flush();
+      expect(writes, before);
+      await sub.cancel();
+    });
+
     test('closing Noted asks before it is lost', () async {
       final t = await kept();
       final asked = <(UserQuestion, String)>[];
@@ -826,6 +862,20 @@ class _Refuser implements StorageCoordinator {
   @override
   Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) {
     if (refuse(write)) throw StorageBusy(StorageBusyReason.coordination, const []);
+    return body();
+  }
+}
+
+// Holds each write that [when] picks until what [wait] gives completes.
+class _Stalled implements StorageCoordinator {
+  _Stalled(this.when, this.wait);
+
+  final bool Function(CoordinatedWrite write) when;
+  final Future<void> Function() wait;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    if (when(write)) await wait();
     return body();
   }
 }

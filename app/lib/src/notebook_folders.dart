@@ -864,20 +864,30 @@ extension NotebookFolders on Notebook {
       final now = open?.page.meta.title ?? _metas[page]?.title;
       // Nobody would see the notice while Noted closes: it is asked about instead.
       if (_exiting && now != held.was && now != held.title) continue;
-      _heldTitles.remove(key);
       if (now != held.was) {
+        _heldTitles.remove(key);
         if (now != held.title && !_notices.isClosed) {
           _notices.add('The title "${held.title}" wasn\'t used: the page was renamed to "$now" meanwhile.');
         }
         notifyListeners();
         continue;
       }
+      // Held until it is written: a write can hang, and exit counts what is held.
       try {
         await rename(page, held.title);
       } on Object catch (e) {
         debugPrint('Giving page $page the title typed for it failed: $e');
-        if (!_disposed) _heldTitles.putIfAbsent(key, () => held);
+        continue;
       }
+      final typed = _heldTitles[key];
+      if (typed == held) {
+        _heldTitles.remove(key);
+      } else if (typed != null) {
+        // Typed since: given next, over the one that just landed.
+        _heldTitles[key] = (title: typed.title, was: held.title);
+        unawaited(_giveHeldTitles());
+      }
+      if (!_disposed) notifyListeners();
     }
   }
 
