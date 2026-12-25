@@ -51,6 +51,6 @@ void main() {
   test('the texts name the host and what it learns', () {
     expect(imageryConsentText, contains('basemap.nationalmap.gov'));
     expect(imageryConsentText, contains('reveal the area you view'));
-    expect(imageryCredit, 'USGS The National Map');
+    expect(imageryCredit, 'USDA, USGS The National Map');
   });
 }

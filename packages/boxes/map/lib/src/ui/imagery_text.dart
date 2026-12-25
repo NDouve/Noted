@@ -8,7 +8,7 @@ library;
 import 'imagery_address.dart';
 
 /// Shown on the map while imagery is.
-const String imageryCredit = 'USGS The National Map';
+const String imageryCredit = 'USDA, USGS The National Map';
 
 /// Shown instead of the credit while no tile is on the screen.
 const String imageryLoadingText = 'Loading imagery…';
