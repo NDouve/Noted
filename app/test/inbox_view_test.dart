@@ -16,6 +16,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
+import 'support/settle_saves.dart';
 
 // The Inbox page as the user sees it (design 2026-12-17-01-t4-inbox-part1).
 void main() {
@@ -81,7 +82,18 @@ void main() {
   void writeInbox(List<String> entries) =>
       File('$binderPath${sep}Inbox.md').writeAsStringSync('$inboxHeaderLine\n\n${entries.join('\n')}');
 
+  // The notebook does not report a read of the inbox, but the page shows it.
   Future<void> settle(WidgetTester t) async {
+    await settleIdle(t, [nb], turns: 25);
+    await pumpUntil(t, () => find.text('Reading the inbox…').evaluate().isEmpty, 'the inbox to be read');
+  }
+
+  Future<void> untilShown(WidgetTester t, String key) =>
+      pumpUntil(t, () => find.byKey(ValueKey(key)).evaluate().isNotEmpty, key);
+
+  // For a check that something did not happen: nothing says when a read or a
+  // filing that should not run is over, so it gets real time.
+  Future<void> settleLong(WidgetTester t) async {
     for (var i = 0; i < 25; i++) {
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
       await t.pump(const Duration(milliseconds: 100));
@@ -154,10 +166,11 @@ void main() {
     writeInbox([a]);
     await show(t);
     await t.tap(find.byKey(ValueKey('inbox-file-${idOf(a)}')));
+    await untilShown(t, 'inbox-page-pick-$pageId');
     await settle(t);
     expect(find.byKey(ValueKey('inbox-page-pick-$pageId')), findsOneWidget);
     await t.tap(find.byKey(const ValueKey('inbox-page-pick-cancel')));
-    await settle(t);
+    await settleLong(t);
     expect(find.byKey(const ValueKey('inbox-page-pick-cancel')), findsNothing);
     final p = readPage(File('$binderPath$sep$pageId.canvas').readAsStringSync());
     expect(p.nodes.whereType<BoxRecord>(), isEmpty);
@@ -282,6 +295,7 @@ void main() {
     writeInbox([a]);
     await show(t);
     await t.tap(find.byKey(ValueKey('inbox-file-${idOf(a)}')));
+    await untilShown(t, 'inbox-page-pick-$pageId');
     await settle(t);
     expect(find.byKey(ValueKey('inbox-page-pick-$pageId')), findsOneWidget);
     expect(find.byKey(ValueKey('inbox-page-pick-$second')), findsNothing);
@@ -324,6 +338,7 @@ void main() {
     });
     expect(nb.stewardViewOf(binderPath), isNull, reason: 'nothing has loaded the steward yet');
     await show(t);
+    await untilShown(t, 'steward-entry-$id');
     expect(find.byKey(ValueKey('steward-entry-$id')), findsOneWidget);
   });
 
@@ -340,12 +355,13 @@ void main() {
     unawaited(key.currentState!.push(route));
     await settle(t);
     await t.tap(find.byKey(ValueKey('inbox-file-${idOf(a)}')));
+    await untilShown(t, 'inbox-page-pick-$pageId');
     await settle(t);
     key.currentState!.removeRoute(route);
     await settle(t);
     expect(find.byType(InboxPage), findsNothing);
     await t.tap(find.byKey(ValueKey('inbox-page-pick-$pageId')));
-    await settle(t);
+    await settleLong(t);
     expect(t.takeException(), isNull);
     final p = readPage(File('$binderPath$sep$pageId.canvas').readAsStringSync());
     expect(p.nodes.whereType<BoxRecord>(), isEmpty, reason: 'the page was left: nothing is filed');
@@ -423,6 +439,7 @@ void main() {
     await io(t, () async => nb.discoveryIdle);
     binderPath = old.path;
     await show(t);
+    await untilShown(t, 'steward-entry-$stewardId');
     expect(find.byKey(ValueKey('steward-entry-$stewardId')), findsOneWidget);
     await io(t, () async {
       old.renameSync(moved);
@@ -431,6 +448,7 @@ void main() {
     });
     await io(t, () => nb.refreshInbox(moved));
     await settle(t);
+    await untilShown(t, 'steward-entry-$stewardId');
     expect(find.byKey(ValueKey('steward-entry-$stewardId')), findsOneWidget, reason: 'the steward section follows the binder to its new path');
   });
 
@@ -454,6 +472,7 @@ void main() {
       await t.runAsync(() => settleNotebooks(notebooks: [nb]));
     });
     // The page asked for the right view (the one it holds is another binder's).
+    await untilShown(t, 'steward-entry-$id');
     await settle(t);
     expect(find.byKey(ValueKey('steward-entry-$id')), findsOneWidget, reason: 'its own view is shown once read');
     // RV-6: the page reloads a view whose binderId isn't its binder's.
@@ -466,9 +485,9 @@ void main() {
     await show(t);
     final before = inboxReadCountForTest;
     await t.tap(find.byKey(ValueKey('inbox-dismiss-${idOf(a)}')));
-    await settle(t);
-    await settle(t);
-    await settle(t);
+    await settleLong(t);
+    await settleLong(t);
+    await settleLong(t);
     expect(find.byKey(ValueKey('inbox-entry-${idOf(a)}')), findsNothing);
     // The action's own check read and the one refresh that ends its job; the
     // dialog adds none.

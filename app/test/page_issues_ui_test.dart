@@ -17,7 +17,6 @@ import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'search_ui_test.dart' show noteBox, notePage;
-import 'support/real_io.dart';
 import 'support/settle_saves.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
@@ -29,7 +28,16 @@ void main() {
   Future<void> settle(WidgetTester t) async {
     for (var i = 0; i < 6; i++) {
       await t.pump(const Duration(milliseconds: 100));
-      await t.runAsync(() => realIoPause(30));
+    }
+    // Changes stay on the one-hour autosave timer, so all but that must end.
+    await pumpUntil(
+      t,
+      () => (nb.inFlightForTest ?? '').split('; ').every((p) => p.isEmpty || p.contains('autosave timer')),
+      'the notebook to be idle but for its autosave',
+    );
+    for (var i = 0; i < 3; i++) {
+      await t.pump(const Duration(milliseconds: 10));
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
     }
   }
 
@@ -68,7 +76,6 @@ void main() {
 
   Future<void> finish(WidgetTester t) async {
     await t.pumpWidget(const SizedBox());
-    await settle(t);
     await settleSaves(t, nb);
     await t.runAsync(() async {
       nb.dispose();
@@ -98,10 +105,12 @@ void main() {
     await t.tap(find.byKey(const ValueKey('issues-icon')));
     await settle(t);
     await t.tap(find.byKey(const ValueKey('conflict-keep-mine')));
-    await settle(t);
-    await t.tap(find.byKey(const ValueKey('issue-leave')));
-    await settle(t);
-    expect(find.byKey(const ValueKey('issues-dialog')), findsNothing);
+    final leave = find.byKey(const ValueKey('issue-leave'));
+    await pumpUntil(t, () => leave.hitTestable().evaluate().isNotEmpty, 'the second issue');
+    await t.tap(leave);
+    final dialog = find.byKey(const ValueKey('issues-dialog'));
+    await pumpUntil(t, () => dialog.evaluate().isEmpty, 'the dialog to close');
+    expect(dialog, findsNothing);
     expect(find.byKey(const ValueKey('issues-icon')), findsNothing);
     expect(nb.current!.issues(), isEmpty);
     await finish(t);

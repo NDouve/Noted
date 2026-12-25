@@ -11,8 +11,8 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/settle_saves.dart';
-import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
+import 'support/trouble_world.dart';
 
 void main() {
   late Directory root;
@@ -92,16 +92,16 @@ void main() {
 
   testWidgets('settleSaves fails and names the page of a save that never finishes', (t) async {
     final stuck = Completer<void>();
-    late _StuckStore stuckStore;
+    late FailStore stuckStore;
     await t.runAsync(() async {
       root = await Directory.systemTemp.createTemp('noted_settle_saves');
-      stuckStore = _StuckStore(await Directory('${root.path}/pages').create());
+      stuckStore = FailStore(await Directory('${root.path}/pages').create());
       store = stuckStore;
       nb = Notebook(store, buildModules(), bindersFile: File('${root.path}/binders.json'));
       await nb.load();
       id = nb.currentId!;
     });
-    stuckStore.hold = stuck.future;
+    stuckStore.stall = stuck;
     nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
 
     String? message;
@@ -114,20 +114,53 @@ void main() {
     expect(message, contains('started and not finished'));
 
     stuck.complete();
-    stuckStore.hold = null;
+    stuckStore.stall = null;
     await settleSaves(t, nb);
     await cleanUp(t);
   });
-}
 
-// A store whose saves wait for [hold], to model a save that never finishes.
-class _StuckStore extends PageStore {
-  _StuckStore(super.directory);
+  testWidgets('settleIdle outlasts a slow save, and fails naming one that never finishes', (t) async {
+    late FailStore slow;
+    await t.runAsync(() async {
+      root = await Directory.systemTemp.createTemp('noted_settle_saves');
+      store = slow = FailStore(await Directory('${root.path}/pages').create());
+      nb = Notebook(store, buildModules(), saveDelay: Duration.zero, bindersFile: File('${root.path}/binders.json'));
+      await nb.load();
+      id = nb.currentId!;
+    });
+    // Longer than the turns the helper always makes.
+    final landed = slow.stall = Completer<void>();
+    await t.runAsync(() async => Timer(const Duration(milliseconds: 400), landed.complete));
+    nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    await settleIdle(t, [nb]);
+    expect(nb.inFlightForTest, isNull);
+    expect(await boxesOnDisk(t), 1);
 
-  Future<void>? hold;
+    final stuck = slow.stall = Completer<void>();
+    nb.current!.createBoxAt(const Bounds(40, 400, 0, 0));
+    String? message;
+    try {
+      await settleIdle(t, [nb], limit: const Duration(milliseconds: 200));
+    } on TestFailure catch (e) {
+      message = e.message;
+    }
+    expect(message, contains('save of page $id'));
+    stuck.complete();
+    slow.stall = null;
+    await settleSaves(t, nb);
+    await cleanUp(t);
+  });
 
-  Future<void> save(NotedPage page) async {
-    await hold;
-    await savePageDirect(this, page);
-  }
+  testWidgets('pumpUntil ends as soon as the condition holds, and fails naming one that never does', (t) async {
+    var turns = 0;
+    await pumpUntil(t, () => ++turns > 3, 'the turns');
+    expect(turns, 4);
+    String? message;
+    try {
+      await pumpUntil(t, () => false, 'the impossible', limit: const Duration(milliseconds: 50));
+    } on TestFailure catch (e) {
+      message = e.message;
+    }
+    expect(message, contains('the impossible'));
+  });
 }
