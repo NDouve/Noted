@@ -155,8 +155,12 @@ class PullEngine {
   Set<String> _binderKeys = {};
   int _tmpCounter = 0;
 
-  /// The versions the remote gave no file for, since this engine was made.
+  /// With [binderRoot], the listed versions the remote gave no file for, since this
+  /// engine was made.
   final Set<String> _refused = {};
+
+  /// How many versions the engine keeps as refused.
+  int get refusedForTest => _refused.length;
 
   /// Kept copies whose set-aside file was reported (once per run).
   final Set<String> _asideWarned = {};
@@ -220,6 +224,10 @@ class PullEngine {
           !_refused.contains(_versionOf(d)) &&
           (_journal!.mismatches[d.key] ?? 0) < 3,
     );
+  }
+
+  void _refuse(DesiredFile d) {
+    if (binderRoot) _refused.add(_versionOf(d));
   }
 
   static String _versionOf(DesiredFile d) => '${d.item.id} ${d.item.cTag}';
@@ -388,6 +396,9 @@ class PullEngine {
     j.endpoint = fetched.endpoint;
     j.seq = fetched.seq;
     final view = _viewOf(j);
+    if (_refused.isNotEmpty) {
+      _refused.retainAll({for (final d in view.desired.values) _versionOf(d)});
+    }
     if (fetched.resync?.uploadDifferences ?? false) {
       // A path missing remotely is kept and listed, never turned into a delete.
       for (final e in j.files.entries) {
@@ -1313,7 +1324,7 @@ class PullEngine {
       return null;
     } on RemoteException catch (x) {
       if (!_itemLevel(x)) rethrow;
-      _refused.add(_versionOf(d));
+      _refuse(d);
       _issue(rel, '$_name refused this file (${x.statusCode}); left alone');
       return null;
     } finally {
@@ -1405,7 +1416,7 @@ class PullEngine {
       return;
     }
     if (!_hasHash(d.item)) {
-      _refused.add(_versionOf(d));
+      _refuse(d);
       _issue(rel, '$_name sent no checksum; left alone');
       return;
     }
@@ -1460,7 +1471,7 @@ class PullEngine {
   /// be applied.
   Future<_Download?> _download(DesiredFile d, String rel) async {
     if (!_hasHash(d.item)) {
-      _refused.add(_versionOf(d));
+      _refuse(d);
       _issue(rel, '$_name sent no checksum; not applied');
       return null;
     }
@@ -1484,7 +1495,7 @@ class PullEngine {
         return null;
       }
       if (e is RemoteException && _itemLevel(e)) {
-        _refused.add(_versionOf(d));
+        _refuse(d);
         _issue(rel, '$_name refused this file (${e.statusCode}); left alone');
         return null;
       }

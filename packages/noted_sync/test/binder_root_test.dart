@@ -101,6 +101,34 @@ void main() {
     expect(await state(), (false, false));
   });
 
+  test('a refused version is kept while it is listed, and with a binder root '
+      'only', () async {
+    h.fake
+      ..addFile('Trips/a.canvas', b('one'))
+      ..addFile('Trips/b.canvas', b('one'))
+      ..failDownloads(status: 403, times: 1000);
+    await h.round();
+    expect(h.engine.refusedForTest, 2);
+    for (final text in ['two', 'three']) {
+      h.fake.replaceFile('Trips/a.canvas', b(text));
+      await h.round();
+      expect(h.engine.refusedForTest, 2, reason: text);
+    }
+    h.fake.delete('Trips/b.canvas');
+    await h.round();
+    expect(h.engine.refusedForTest, 1);
+
+    final whole = await Harness.create();
+    addTearDown(whole.close);
+    whole.fake
+      ..addFile('Noted/B/noted-binder.json', b('{}'))
+      ..addFile('Noted/B/a.canvas', b('one'))
+      ..failDownloads(status: 403, times: 1000);
+    await whole.round();
+    expect('${whole.issueText()}', contains('refused this file'));
+    expect(whole.engine.refusedForTest, 0);
+  });
+
   test('a file whose version moved is not held until that version is, even '
       'with the same hash', () async {
     h.fake.addFile('Trips/a.canvas', b('one'));
