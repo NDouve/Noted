@@ -18543,6 +18543,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       debugPrint('Recovered page ${e.pageId} not accepted: ${ex.detail ?? ex.why}');
       _replayProblems[key] = (path: path, why: ex.why, line: null, transient: ex.transient);
       if (!ex.transient) _replayHardFailure.add(e.pageId);
+      if (ex.transient) _replayLater();
     } on _OriginalBad catch (ex) {
       // The merge redo met a file of another page: nothing was written.
       debugPrint('Recovering page ${e.pageId} refused: ${ex.message}');
@@ -18563,8 +18564,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         line: null,
         transient: false,
       );
+      _replayLater();
     }
     return false;
+  }
+
+  // An entry that failed to land is tried again after the backoff. In a backoff
+  // tick the tick itself schedules the next one, once it is done.
+  void _replayLater() {
+    if (!_disposed && !_backoffTicking) _backoff.schedule();
   }
 
   // Tries the delete of a superseded generation again. The entry goes only
@@ -26923,11 +26931,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Backoff: tries everything that is waiting again --------------------------
 
+  bool _backoffTicking = false;
+
   Future<void> _backoffTick() async {
     if (_disposed) return;
     _wakeIssueRetries();
     final rec = _recovery;
     var again = false;
+    _backoffTicking = true;
     try {
       final lockOk = _lockProblem() == null;
       final c = _current;
@@ -26955,6 +26966,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object catch (e) {
       debugPrint('Trying the kept changes again failed: $e');
       again = true;
+    } finally {
+      _backoffTicking = false;
     }
     if (again && !_disposed) _backoff.schedule();
   }
