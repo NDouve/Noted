@@ -100,7 +100,7 @@ abstract interface class GrantStore {
 
 /// One binder folder's files as saved, read at one moment.
 final class BinderFolder {
-  BinderFolder(this.binderId, this.folderId, this.state, Map<String, List<int>?> files, {this.granted = true})
+  BinderFolder(this.binderId, this.folderId, this.state, Map<String, List<int>?> files, {this.granted = true, this.isElsewhere = false})
     : files = Map.unmodifiable(files);
 
   final String binderId;
@@ -110,6 +110,10 @@ final class BinderFolder {
   /// The files directly in the folder, by name; null for one that is there but
   /// can't be read (or isn't downloaded).
   final Map<String, List<int>?> files;
+
+  /// Whether [files] come from another folder than the one [folderId] names, since
+  /// the binder is there now. It is read, and nothing is filed to it.
+  final bool isElsewhere;
 
   /// False for another binder the connector serves: its files count when page
   /// ids with two copies are found, and nothing else of it is used.

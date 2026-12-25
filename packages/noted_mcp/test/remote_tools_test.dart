@@ -1096,6 +1096,23 @@ void main() {
       expect([for (final e in w.log) (e.op, e.result)], [('read_page', 'storage_unavailable'), ('file_to_inbox', 'not_filed')]);
     });
 
+    test('a binder read from another folder than the granted one is read, and nothing is filed to it', () async {
+      final s = _Served(_binder('Trips'), [_note(_page, 'Trip page', _box, '$_word plans')]);
+      final w = _World([s]);
+      w.grants = [w.grant(s, Permission.readAndFile)];
+      expect((await w.file()).$1, 'filed');
+      expect(w.inbox.requests.single.binderFile, s.files[binderFileName]);
+      w.changeFolders = (read) => [for (final f in read) BinderFolder(f.binderId, f.folderId, f.state, f.files, isElsewhere: true)];
+      expect((await w.call('read_page', {'page_id': _page})).$1, 'ok');
+      for (final holds in [false, true]) {
+        final store = _Explained(holds: holds);
+        final tools = RemoteTools(_Grants(w), _Folders(w), store, _Audit(w));
+        final out = jsonDecode((await tools.call('c1', 'file_to_inbox', {'text': 'x', 'entry_id': 'e'})).text) as Map<String, Object?>;
+        expect([out['status'], store.filed], [holds ? 'unknown' : 'not_filed', 0]);
+        expect(out['data'], allOf(contains('in another folder now'), contains('setup page')));
+      }
+    });
+
     test('an answer from an earlier copy carries its warning beside the status; one that isn\'t has none', () async {
       final a = _Served(_binder('A'), [_note(_page, 'Pa', _box, _word)]);
       final w = _World([a]);

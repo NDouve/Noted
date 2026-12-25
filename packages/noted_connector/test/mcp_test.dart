@@ -232,6 +232,19 @@ void main() {
       expect(utf8.decode(bench.inbox.files['b1/Trips']!.bytes), contains('Book it.'));
     });
 
+    for (final isOther in [false, true]) {
+      test('a binder folder with another name now, ${isOther ? 'another binder in' : 'nothing under'} the old one: read, not filed to', () async {
+        give('b1', 'Trips', Permission.readAndFile);
+        final c = await connected();
+        bench.binderFolder('Trips').renameSync(bench.binderFolder('Moved').path);
+        if (isOther) bench.putBinder('b9', 'Other', folder: 'Trips');
+        expect((await c.call('read_page', {'page_id': lisbon})).$1, 'ok');
+        final (status, why) = await c.call('file_to_inbox', {'text': 'x', 'entry_id': 'e1'});
+        expect([status, why], ['not_filed', contains('in another folder now')]);
+        expect(bench.inbox.writes, 0);
+      });
+    }
+
     test('one connection\'s token never reaches another\'s binders', () async {
       give('b1', 'Trips', Permission.readAndFile);
       final a = await connected();

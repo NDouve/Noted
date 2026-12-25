@@ -58,6 +58,8 @@ final class RemoteFiling implements ExplainedInboxStore {
   static const String busy = 'OneDrive is too busy now. Call again later with the same entry_id.';
   static const String noFolder = 'The binder\'s folder isn\'t on OneDrive any more, or this server can\'t open it.';
   static const String withdrawn = 'What this server may do changed before the entry was sent, so it wasn\'t sent. Call again.';
+  static const String binderChanged = 'The binder changed on OneDrive before the entry was added, so it wasn\'t added. Call again with the same entry_id.';
+  static const String denied = 'Microsoft doesn\'t let this server open the binder\'s folder now. Its owner can look at it on OneDrive.';
   static const String refused = 'OneDrive refused the change. The file or the account may be read-only or locked.';
   static const String full = 'The OneDrive of this server\'s owner is full.';
   static const String changing = 'The inbox kept changing while the entry was to be added. Call again with the same entry_id.';
@@ -159,7 +161,7 @@ final class RemoteFiling implements ExplainedInboxStore {
           final done = await _write(r, inbox, folder, found, write, mayGo);
           if (done != null) return done;
         case InboxWrite():
-          final why = await _make(inbox, folder, mayGo);
+          final why = await _make(r, inbox, folder, mayGo);
           if (why != null) return _unsent(r, why);
       }
     }
@@ -169,10 +171,11 @@ final class RemoteFiling implements ExplainedInboxStore {
   // Makes an inbox without an entry, so the entry is added at a version like every
   // other. Whether it was this server that made it doesn't matter: the next try
   // looks. Returns why there can be none.
-  Future<String?> _make(RemoteInbox inbox, String folder, bool Function() mayGo) async {
+  Future<String?> _make(InboxRequest r, RemoteInbox inbox, String folder, bool Function() mayGo) async {
+    final check = _BinderCheck(r, inbox, folder);
     try {
-      final (:end, wasSent: _) = await inbox.create(folder, inboxNewFileBytes(), mayGo);
-      return _whyEnded(end);
+      final (:end, wasSent: _) = await inbox.create(folder, inboxNewFileBytes(), mayGo, mayCommit: check.isSame);
+      return check.why ?? _whyEnded(end);
     } on Exception catch (e) {
       return _whyOf(e);
     }
@@ -188,9 +191,10 @@ final class RemoteFiling implements ExplainedInboxStore {
     bool Function() mayGo,
   ) async {
     _keep(r, write.receipt);
+    final check = _BinderCheck(r, inbox, folder);
     final RemoteWriteEnd end;
     try {
-      (:end, wasSent: _) = await inbox.replace(folder, found, write.bytes, mayGo);
+      (:end, wasSent: _) = await inbox.replace(folder, found, write.bytes, mayGo, mayCommit: check.isSame);
     } on Exception catch (e) {
       // No commit went out.
       _keep(r, write.ifRefused);
@@ -206,7 +210,7 @@ final class RemoteFiling implements ExplainedInboxStore {
       case RemoteWriteEnd.changed || RemoteWriteEnd.stopped || RemoteWriteEnd.refused || RemoteWriteEnd.full:
         // Not sent, or refused for certain.
         _keep(r, write.ifRefused);
-        final why = _whyEnded(end);
+        final why = check.why ?? _whyEnded(end);
         return why == null ? null : _unsent(r, why);
     }
   }
@@ -242,6 +246,7 @@ final class RemoteFiling implements ExplainedInboxStore {
     SignedOutException() || RemoteUnauthorized() => signedOut,
     RemoteThrottled() => busy,
     RemoteNotFound() => noFolder,
+    RemoteException(statusCode: 403) => denied,
     _ => unreachable,
   };
 
@@ -265,5 +270,28 @@ final class RemoteFiling implements ExplainedInboxStore {
           null => noFit,
         };
     }
+  }
+}
+
+// The look at the binder file right before a commit: it allowed the filing, as it
+// was when the call read it.
+final class _BinderCheck {
+  _BinderCheck(this._request, this._inbox, this._folder);
+
+  final InboxRequest _request;
+  final RemoteInbox _inbox;
+  final String _folder;
+
+  /// Why nothing may be committed.
+  String? why;
+
+  Future<bool> isSame() async {
+    final file = _request.binderFile;
+    try {
+      if (file == null || !await _inbox.hasBinderFile(_folder, file)) why = RemoteFiling.binderChanged;
+    } on Exception catch (e) {
+      why = RemoteFiling._whyOf(e);
+    }
+    return why == null;
   }
 }

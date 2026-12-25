@@ -19,20 +19,28 @@ abstract interface class RemoteInbox {
   ///
   /// [mayGo] is asked before each request, once its connection is there and in the
   /// same uninterrupted step as it is sent; once it says no, nothing more goes out.
+  /// [mayCommit] is asked once, right before the commit and before the last
+  /// [mayGo]; it doesn't throw.
   Future<RemoteWrite> create(
     String folderId,
     Uint8List bytes,
-    bool Function() mayGo,
-  );
+    bool Function() mayGo, {
+    Future<bool> Function()? mayCommit,
+  });
 
   /// Replaces [found] with [bytes], if the inbox is still at its version.
-  /// [mayGo] as for [create].
+  /// [mayGo] and [mayCommit] as for [create].
   Future<RemoteWrite> replace(
     String folderId,
     RemoteInboxFile found,
     Uint8List bytes,
-    bool Function() mayGo,
-  );
+    bool Function() mayGo, {
+    Future<bool> Function()? mayCommit,
+  });
+
+  /// Whether the binder file of the folder [folderId] is there with [bytes] now.
+  /// Throws as [read].
+  Future<bool> hasBinderFile(String folderId, List<int> bytes);
 }
 
 /// What stands at the inbox's name.
@@ -90,7 +98,7 @@ enum RemoteWriteEnd {
   /// The store refused it, because the inbox had changed (or was there already).
   changed,
 
-  /// `mayGo` said no.
+  /// `mayGo` or `mayCommit` said no.
   stopped,
 
   /// The store refused it for another reason.

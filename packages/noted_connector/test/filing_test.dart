@@ -394,6 +394,142 @@ void main() {
     });
   });
 
+  group('a binder that is in another chosen folder now', () {
+    // Trips is allowed in its first folder; a sync leaves it in the second.
+    Future<void> moved({List<int>? instead, bool keepsInbox = false}) async {
+      await start();
+      final trips = d.graph.lookup('Noted/Trips/$binderFileName')!.bytes;
+      d.graph.addFile('Noted/Moved/$binderFileName', binderFile('b5', 'Before'));
+      await d.press('folder', {'item': d.graph.idOf('Noted/Moved')});
+      d.graph.replaceFile('Noted/Moved/$binderFileName', trips);
+      d.move('Noted/Trips/$lisbon.canvas', 'Noted/Moved');
+      instead == null ? d.graph.delete('Noted/Trips/$binderFileName') : d.graph.replaceFile('Noted/Trips/$binderFileName', instead);
+      if (!keepsInbox) d.graph.delete(DriveBench.inbox);
+    }
+
+    for (final (what, isOther, keepsInbox) in [
+      ('its old one empty', false, false),
+      ('its old one with nothing but the inbox', false, true),
+      ('another binder in its old one', true, true),
+    ]) {
+      test('$what: read as before, not filed, and no write request goes out', () async {
+        await moved(instead: isOther ? binderFile('b9', 'Other') : null, keepsInbox: keepsInbox);
+        final before = d.bytes;
+        expect((await d.ai.call('read_page', {'page_id': lisbon})).$1, 'ok');
+        final (status, why) = await d.file('Ours', 'e');
+        expect(steps(), isEmpty);
+        expect([status, why], ['not_filed', allOf(contains('in another folder now'), contains('setup page'))]);
+        expect(d.bytes, before);
+        expect(d.graph.lookup('Noted/Moved/$inboxFileName'), isNull);
+        expect(d.receipt('e'), isNull);
+      });
+    }
+
+    test('after a lost answer it is unknown, and nothing is written', () async {
+      await start();
+      d.graph.refuse[WriteStep.commit] = [(503, 'x')];
+      expect((await d.file('Ours', 'e')).$1, 'unknown');
+      final writes = steps().length, trips = d.graph.lookup('Noted/Trips/$binderFileName')!.bytes;
+      d.graph.addFile('Noted/Moved/$binderFileName', binderFile('b5', 'Before'));
+      await d.press('folder', {'item': d.graph.idOf('Noted/Moved')});
+      d.graph
+        ..replaceFile('Noted/Moved/$binderFileName', trips)
+        ..delete('Noted/Trips/$binderFileName')
+        ..delete('Noted/Trips/$lisbon.canvas');
+      expect((await d.file('Ours', 'e')).$1, 'unknown');
+      expect([steps().length, d.texts], [writes, ['Milk']]);
+    });
+
+    test('and is filed to once the owner allows it there', () async {
+      await moved();
+      await d.press('grant', {'connection': d.ai.connectionId, 'binder': 'b1', 'permission': 'readAndFile'});
+      expect((await d.file('Ours', 'e')).$1, 'filed');
+      expect([d.bytes, d.graph.lookup('Noted/Moved/$inboxFileName')], [isNull, isNotNull]);
+    });
+  });
+
+  group('the binder file isn\'t the one the call was decided by', () {
+    void other() => d.graph.replaceFile('Noted/Trips/$binderFileName', binderFile('b9', 'Other'));
+    const changed = 'The binder changed on OneDrive';
+
+    test('any more when a call that waited gets its turn: neither is committed', () async {
+      await start();
+      final second = await d.connect();
+      late final Future<(String, String?)> waiting;
+      at(WriteStep.upload, () async {
+        waiting = d.file('Two', 'e', by: second);
+        while (d.logged.length < 2) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        other();
+      });
+      final said = [await d.file('One', 'e'), await waiting];
+      expect(d.graph.writes(WriteStep.commit), isEmpty);
+      expect([for (final (status, why) in said) '$status $why'], everyElement(startsWith('not_filed $changed')));
+      expect(d.texts, ['Milk']);
+      expect([d.receipt('e')!.progress, d.receipt('e', of: second)!.progress], everyElement(InboxProgress.refused));
+    });
+
+    for (final (what, change, why) in <(String, void Function(), String)>[
+      ('another binder\'s', other, changed),
+      ('gone', () => d.graph.delete('Noted/Trips/$binderFileName'), changed),
+      ('named otherwise', () => d.graph.rename('Noted/Trips/$binderFileName', 'NOTED-BINDER.JSON'), changed),
+      ('one that can\'t be read', () => d.graph.failDownloads(status: 500), RemoteFiling.unreachable),
+      ('refused', () => d.graph.failDownloads(status: 403), RemoteFiling.denied),
+      ('damaged on its way', () => d.graph.corruptContent = true, changed),
+    ]) {
+      for (final isMissing in [false, true]) {
+        test('between session and commit: $what, ${isMissing ? 'no inbox yet' : 'an inbox'}', () async {
+          await start(isMissing: isMissing);
+          at(WriteStep.upload, change);
+          final (status, said) = await d.file('Ours', 'e');
+          expect(steps(), [WriteStep.session, WriteStep.upload]);
+          expect([status, said], ['not_filed', startsWith(why)]);
+          expect(d.receipt('e')?.progress, isMissing ? isNull : InboxProgress.refused);
+        });
+      }
+    }
+
+    test('at a second try after another\'s edit', () async {
+      await start();
+      at(WriteStep.commit, () {
+        d.put(inboxWith(['Milk', 'Bread']));
+        other();
+      });
+      expect((await d.file('Ours', 'e')).$1, 'not_filed');
+      expect([d.graph.writes(WriteStep.commit).length, d.texts], [1, ['Milk', 'Bread']]);
+    });
+
+    test('at a retry after a lost answer: it stays unknown and isn\'t sent again', () async {
+      await start();
+      d.graph.refuse[WriteStep.commit] = [(503, 'x')];
+      expect((await d.file('Ours', 'e')).$1, 'unknown');
+      at(WriteStep.upload, other);
+      final (status, why) = await d.file('Ours', 'e');
+      expect([d.graph.writes(WriteStep.commit).length, d.texts], [1, ['Milk']]);
+      expect([status, why, d.receipt('e')!.progress], ['unknown', startsWith(changed), InboxProgress.pending]);
+    });
+
+    test('an earlier commit is still found', () async {
+      await start();
+      d.graph.loseAnswer[WriteStep.commit] = 1;
+      expect((await d.file('Ours', 'e')).$1, 'unknown');
+      final inbox = '/items/${d.graph.idOf(DriveBench.inbox)}/content';
+      d.graph.onRequest = (path) => path.endsWith(inbox) ? other() : null;
+      expect(await d.file('Ours', 'e'), ('already_filed', null));
+      expect(steps(), whole);
+    });
+
+    test('and no longer says that the user chose the headerless inbox', () async {
+      await start(holding: utf8.encode('My notes\n'), adopted: true);
+      at(WriteStep.upload, () => d.graph.replaceFile('Noted/Trips/$binderFileName', binderFile('b1', 'Trips')));
+      expect((await d.file('Ours', 'e')).$1, 'not_filed');
+      expect([d.graph.writes(WriteStep.commit), utf8.decode(d.bytes!)], [isEmpty, 'My notes\n']);
+      expect(await d.file('Ours', 'e'), ('not_filed', RemoteFiling.notChosen));
+    });
+  });
+
   group('invalidInbox', () {
     for (final (what, bytes, why) in [
       ('no header, not chosen by the user', utf8.encode('My notes\n'), RemoteFiling.notChosen),

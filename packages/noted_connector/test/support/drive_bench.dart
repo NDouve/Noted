@@ -100,6 +100,19 @@ final class DriveBench {
     return (status, data as String?);
   }
 
+  /// Moves a file to another folder of the drive, which the old one's delta tells as
+  /// a deletion.
+  void move(String path, String folder) {
+    final item = graph.lookup(path)!;
+    graph
+      ..logRaw({
+        'id': item.id,
+        'parentReference': {'id': item.parent},
+        'deleted': <String, Object?>{},
+      })
+      ..move(path, folder);
+  }
+
   void put(List<int> bytes) => graph.replaceFile(inbox, bytes);
 
   Uint8List? get bytes => switch (graph.lookup(inbox)) {
@@ -143,3 +156,7 @@ Uint8List inboxWith(List<String> texts) => Uint8List.fromList([
 /// [bytes] with one more entry after them.
 Uint8List withEntry(List<int> bytes, String text) =>
     Uint8List.fromList([...bytes, ...utf8.encode('\n## 2026-12-09T08:00:00Z · Phone\n$text\n')]);
+
+/// The file of an open binder without pages of its own.
+List<int> binderFile(String id, String title) =>
+    utf8.encode(Binder.create(id: id, title: title, color: binderPalette.first).withAiAccess(AiAccess.open).write());

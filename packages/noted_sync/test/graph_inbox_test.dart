@@ -60,6 +60,95 @@ void main() {
   String now() => utf8.decode(fake.lookup(at)!.bytes);
   const landed = (end: RemoteWriteEnd.landed, wasSent: true);
 
+  group('hasBinderFile', () {
+    const binder = 'Noted/Trips/noted-binder.json';
+    Future<bool> has() => inbox.hasBinderFile(folder, text('one'));
+
+    test('is so for the same bytes under the exact name only', () async {
+      expect(await has(), isFalse);
+      fake.addFile(binder, text('one'));
+      expect(await has(), isTrue);
+      fake.replaceFile(binder, text('two'));
+      expect(await has(), isFalse, reason: 'other bytes as long');
+      fake.replaceFile(binder, text('one more'));
+      expect(await has(), isFalse);
+      fake.replaceFile(binder, text('one'));
+      fake.rename(binder, 'Noted-Binder.json');
+      expect(await has(), isFalse);
+      fake.delete(binder);
+      fake.addFolder(binder);
+      expect(await has(), isFalse);
+      fake.delete(binder);
+      fake.addSpecial(binder, 'remoteItem');
+      expect(await has(), isFalse);
+    });
+
+    test('is not so when it changes while it is read', () async {
+      for (final change in <void Function()>[
+        () => fake.replaceFile(binder, text('two')),
+        () => fake.rename(binder, 'Other.json'),
+        () => fake.move(binder, 'Noted'),
+      ]) {
+        fake.addFile(binder, text('one'));
+        fake.onRequest = (path) {
+          if (!path.startsWith('/storage/')) return;
+          fake.onRequest = null;
+          change();
+        };
+        expect(await has(), isFalse);
+        for (final left in [binder, 'Noted/noted-binder.json']) {
+          if (fake.lookup(left) != null) fake.delete(left);
+        }
+      }
+    });
+
+    test('throws while OneDrive doesn\'t show it', () async {
+      fake.addFile(binder, text('one'));
+      for (final part in ['/items', '/content']) {
+        for (final status in [403, 500]) {
+          fake.fail(part, status: status);
+          await expectLater(has(), throwsA(isA<RemoteException>()));
+        }
+      }
+    });
+  });
+
+  group('mayCommit', () {
+    test('is asked once, when only the commit is left; a no sends none', () async {
+      fake.addFile(at, text('one'));
+      final old = await found();
+      for (final isAllowed in [false, true]) {
+        for (final isNew in [true, false]) {
+          final before = fake.writes().length;
+          var asked = 0;
+          Future<bool> may() async {
+            asked++;
+            expect(fake.writes().length, before + 2);
+            return isAllowed;
+          }
+
+          final to = isNew ? fake.addFolder('Noted/New$isAllowed') : folder;
+          final done = isNew
+              ? await inbox.create(to, text('two'), go, mayCommit: may)
+              : await inbox.replace(to, old, text('two'), go, mayCommit: may);
+          expect(done, isAllowed ? landed : (end: RemoteWriteEnd.stopped, wasSent: false));
+          expect([asked, fake.writes().length], [1, before + (isAllowed ? 3 : 2)]);
+        }
+      }
+    });
+
+    test('mayGo has the last word', () async {
+      fake.addFile(at, text('one'));
+      var isAllowed = true;
+      final done = await inbox.replace(folder, await found(), text('two'), () => isAllowed, mayCommit: () async {
+        isAllowed = false;
+        return true;
+      });
+      expect(done, (end: RemoteWriteEnd.stopped, wasSent: false));
+      expect(now(), 'one');
+    });
+  });
+
   group('read', () {
     test('a file comes whole, with the entity tag as its version', () async {
       final id = fake.addFile(at, text('one'));

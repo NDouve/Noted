@@ -23,6 +23,7 @@ final class InboxRequest {
     required this.text,
     this.title,
     this.adopted = false,
+    this.binderFile,
   });
 
   final String connectionId;
@@ -43,6 +44,9 @@ final class InboxRequest {
   /// Whether the user chose the binder's `Inbox.md` though it has no header
   /// line (the binder file's `inboxState`).
   final bool adopted;
+
+  /// The binder file the call was decided by, as it was read.
+  final List<int>? binderFile;
 }
 
 enum InboxOutcome {

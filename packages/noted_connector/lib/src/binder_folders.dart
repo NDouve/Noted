@@ -79,7 +79,8 @@ List<BinderFolder> servedFolders(List<Grant> grants, List<HeldFolder> folders) {
       out.add(BinderFolder(g.binderId, g.folderId, FolderState.absent, const {}));
       continue;
     }
-    out.add(BinderFolder(g.binderId, g.folderId, found.files == null ? FolderState.failed : FolderState.listed, found.files ?? const {}));
+    final state = found.files == null ? FolderState.failed : FolderState.listed;
+    out.add(BinderFolder(g.binderId, g.folderId, state, found.files ?? const {}, isElsewhere: key != folderNameOf(g.folderId)));
   }
   for (final f in folders) {
     if (used.contains(f)) continue;

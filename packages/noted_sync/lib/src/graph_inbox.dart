@@ -8,7 +8,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:noted_core/noted_core.dart'
-    show QuickXorHash, inboxFileMaxBytes, inboxFileName;
+    show QuickXorHash, binderFileName, inboxFileMaxBytes, inboxFileName;
 
 import 'graph_client.dart';
 import 'remote_driver.dart';
@@ -91,11 +91,36 @@ final class GraphInbox implements RemoteInbox {
   }
 
   @override
+  Future<bool> hasBinderFile(String folderId, List<int> bytes) async {
+    bool isIt(RemoteItem i) =>
+        !i.deleted &&
+        !i.isFolder &&
+        !i.isSpecial &&
+        i.name == binderFileName &&
+        i.parentId == folderId &&
+        i.size == bytes.length;
+    final item = await _graph.childNamed(driveId, folderId, binderFileName);
+    if (item == null || !isIt(item)) return false;
+    final now = await _graph.downloadBytes(
+      driveId,
+      item.id,
+      limit: bytes.length,
+    );
+    if (now.length != bytes.length) return false;
+    for (var i = 0; i < now.length; i++) {
+      if (now[i] != bytes[i]) return false;
+    }
+    final after = await _graph.getItem(driveId, item.id);
+    return isIt(after) && after.eTag == item.eTag;
+  }
+
+  @override
   Future<RemoteWrite> create(
     String folderId,
     Uint8List bytes,
-    bool Function() mayGo,
-  ) => _write(
+    bool Function() mayGo, {
+    Future<bool> Function()? mayCommit,
+  }) => _write(
     session: _named(folderId)
         .replace(path: '${_named(folderId).path}:/createUploadSession'),
     folderId: folderId,
@@ -103,6 +128,7 @@ final class GraphInbox implements RemoteInbox {
     version: null,
     bytes: bytes,
     mayGo: mayGo,
+    mayCommit: mayCommit,
   );
 
   @override
@@ -110,14 +136,16 @@ final class GraphInbox implements RemoteInbox {
     String folderId,
     RemoteInboxFile found,
     Uint8List bytes,
-    bool Function() mayGo,
-  ) => _write(
+    bool Function() mayGo, {
+    Future<bool> Function()? mayCommit,
+  }) => _write(
     session: _at('${Uri.encodeComponent(found.id)}/createUploadSession'),
     folderId: folderId,
     behavior: 'replace',
     version: found.version,
     bytes: bytes,
     mayGo: mayGo,
+    mayCommit: mayCommit,
   );
 
   Future<RemoteWrite> _write({
@@ -127,6 +155,7 @@ final class GraphInbox implements RemoteInbox {
     required String? version,
     required Uint8List bytes,
     required bool Function() mayGo,
+    required Future<bool> Function()? mayCommit,
   }) async {
     const stopped = (end: RemoteWriteEnd.stopped, wasSent: false);
 
@@ -169,6 +198,7 @@ final class GraphInbox implements RemoteInbox {
 
     // 3. The commit, sent once whatever the answer is.
     final token = await _graph.token();
+    if (mayCommit != null && !await mayCommit()) return stopped;
     final commit = _request('PUT', _named(folderId), mayGo, token: token, ifMatch: version)
       ..headers['Content-Type'] = 'application/json'
       ..body = jsonEncode({

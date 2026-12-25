@@ -345,6 +345,8 @@ In setup, choose OneDrive as the storage, sign in, then choose the binder folder
 - **What is left alone**, with `not_filed`: an `Inbox.md` that isn't the binder's inbox (no header, and not chosen in Noted), of a newer Noted, not UTF-8, full (16 MB), not a file, or named in other case.
 - **The answers.** `filed` and `already_filed` are given only after the entry was seen in the file or its receipt says so. `not_filed` means nothing of it was or will be written. `unknown` means it may have been: the AI calls again with the same `entry_id`, which adds nothing twice. An entry that isn't in a file others have changed since stays `unknown`, and the user looks.
 - **Access that is taken back** (a revoked connection, a removed binder, sign-out, another account) holds until the last request, the one that changes the inbox, is sent.
+- **A binder that moved.** When a binder is read from another chosen folder than the one the owner allowed, nothing is filed to it until the owner chooses it on the setup page.
+- **Right before the commit** the server reads the folder's binder file on OneDrive once more. Unless it is the one the call was decided by, byte for byte, nothing is written. No condition can span two files: a change to the binder file in the moment between that look and the commit isn't noticed.
 - **Out of reach**, nothing is filed: restrictions made meanwhile can't be known.
 - **Receipts.** The data folder keeps one per filing until its connection is revoked. It has the entry's text only while the outcome is open, but the journal keeps that row until the server has been started twice more.
 

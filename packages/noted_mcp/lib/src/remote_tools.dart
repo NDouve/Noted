@@ -214,7 +214,7 @@ final class RemoteTools {
     ];
     final _Result result;
     if (tool == 'file_to_inbox') {
-      result = await _file(snapshot, permissions, binders, args, warning);
+      result = await _file(snapshot, permissions, read, binders, args, warning);
     } else {
       result = _read(NotedTools.remote(library, permissions), binders, tool, args);
       if (!await _stillGranted(snapshot)) return _refused(connectionId, tool, 'try_again');
@@ -330,11 +330,15 @@ final class RemoteTools {
   static const String _staleCopy =
       'The storage can\'t be reached now, so nothing was sent. Call again later with the same entry_id.';
 
+  static const String _elsewhere =
+      'The binder is in another folder now than the one the owner of this server allowed, so nothing was sent. The owner can choose it there on the setup page.';
+
   // [warning] is there when the folders are an earlier copy: what the user has
   // restricted since isn't in it, so nothing is filed by it.
   Future<_Result> _file(
     GrantSnapshot snapshot,
     Map<String, Permission> permissions,
+    List<BinderFolder> read,
     List<LibraryLocation> binders,
     Map<String, Object?> args,
     String? warning,
@@ -367,6 +371,8 @@ final class RemoteTools {
     final binder = to.binder!;
     final target = [_binder(to)];
     if (warning != null) return _Result(_unsent(snapshot.connection.id, args).wire, _staleCopy, target);
+    final folder = read.singleWhere((f) => f.granted && f.folderId == to.path);
+    if (folder.isElsewhere) return _Result(_unsent(snapshot.connection.id, args).wire, _elsewhere, target);
     // A filing is logged before it is sent: one that can't be isn't sent.
     if (!await _log(snapshot.connection.id, 'file_to_inbox', _Result('started', null, target))) return _Result('unavailable', null, target);
     if (!await _stillGranted(snapshot)) return _Result('try_again', null, target);
@@ -380,6 +386,7 @@ final class RemoteTools {
       text: args['text']! as String,
       title: args['title'] as String?,
       adopted: binder.inboxState.adopted,
+      binderFile: folder.files[binderFileName],
     );
     InboxOutcome outcome;
     String? why;
