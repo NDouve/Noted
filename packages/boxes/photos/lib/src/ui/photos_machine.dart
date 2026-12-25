@@ -597,6 +597,16 @@ final class PhotosMachine extends ChangeNotifier {
     box.announce('Point ${_placed.length}');
   }
 
+  /// Whether the corners that were placed make an outline.
+  bool get canFinishOutline => box.tool == PhotosTool.outline && _placed.length > 1;
+
+  /// Ends the outline on its last corner.
+  void finishOutline() {
+    if (!canFinishOutline) return;
+    _finishOutline(isClosed: false);
+    notifyListeners();
+  }
+
   void _finishOutline({required bool isClosed}) {
     final points = _placed;
     _placed = [];
@@ -701,6 +711,11 @@ final class PhotosMachine extends ChangeNotifier {
     if (box.photo == null) return false;
     if (box.tool == PhotosTool.select) return box.editSelection();
     if (!box.tool.draws) return false;
+    // The pointer places corners by its own press.
+    if (canFinishOutline && _pointer != null) {
+      finishOutline();
+      return true;
+    }
     final at = _cursor;
     at == null ? _crosshairTo(_middle) : _put(at, PhotoAim.fine);
     return true;

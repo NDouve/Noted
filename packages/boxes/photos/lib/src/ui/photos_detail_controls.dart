@@ -16,16 +16,16 @@ Key photosFieldKey(String name) => ValueKey('photos-field-$name');
 
 /// Has the outline of the theme's buttons around a control that isn't one, while
 /// it has the keyboard.
-class _FocusRing extends StatefulWidget {
-  const _FocusRing({required this.child});
+class PhotosFocusRing extends StatefulWidget {
+  const PhotosFocusRing({super.key, required this.child});
 
   final Widget child;
 
   @override
-  State<_FocusRing> createState() => _FocusRingState();
+  State<PhotosFocusRing> createState() => _PhotosFocusRingState();
 }
 
-class _FocusRingState extends State<_FocusRing> {
+class _PhotosFocusRingState extends State<PhotosFocusRing> {
   bool _hasFocus = false;
 
   @override
@@ -49,9 +49,12 @@ class _FocusRingState extends State<_FocusRing> {
 /// One line of the panel: what it is, and its control or its value. The control
 /// is under a label that has no room beside it.
 class PhotosDetailRow extends StatelessWidget {
-  const PhotosDetailRow({super.key, required this.label, required this.child});
+  const PhotosDetailRow({super.key, required this.label, this.isWide = false, required this.child});
 
   final String label;
+
+  /// The control has all the width, whatever room its label leaves.
+  final bool isWide;
   final Widget child;
 
   @override
@@ -62,7 +65,7 @@ class PhotosDetailRow extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth, room = width - metrics.space2;
-          final isUnder = room * 2 / 5 < _widestWord(context);
+          final isUnder = isWide || room * 2 / 5 < _widestWord(context);
           // The same widgets either way: a field keeps what is typed in it.
           return ConstrainedBox(
             constraints: BoxConstraints(minHeight: metrics.controlSize),
@@ -356,6 +359,7 @@ class PhotosDetailMenu<T> extends StatelessWidget {
     required this.value,
     required this.choices,
     required this.onChosen,
+    this.isWide = false,
   });
 
   final String label;
@@ -363,15 +367,19 @@ class PhotosDetailMenu<T> extends StatelessWidget {
   final Map<T, String> choices;
   final void Function(T value) onChosen;
 
+  /// It has the width of the panel, for long names.
+  final bool isWide;
+
   @override
   Widget build(BuildContext context) {
     final metrics = NotedMetrics.of(context), type = NotedTypography.of(context);
     final values = [...choices.keys];
     return PhotosDetailRow(
       label: label,
+      isWide: isWide,
       child: Semantics(
         label: label,
-        child: _FocusRing(
+        child: PhotosFocusRing(
           child: PopupMenuButton<int>(
             tooltip: '',
             // By its place: a menu tells of no null that is chosen.
@@ -397,7 +405,12 @@ class PhotosDetailMenu<T> extends StatelessWidget {
               child: Row(
                 children: [
                   Expanded(
-                    child: Text(choices[value]!, style: type.body, overflow: TextOverflow.ellipsis),
+                    child: Tooltip(
+                      // For a name that has no room.
+                      message: choices[value],
+                      excludeFromSemantics: true,
+                      child: Text(choices[value]!, style: type.body, overflow: TextOverflow.ellipsis),
+                    ),
                   ),
                   Icon(Icons.arrow_drop_down_rounded, size: metrics.icon),
                 ],

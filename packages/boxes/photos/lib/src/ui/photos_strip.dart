@@ -12,6 +12,7 @@ import '../../photos_model.dart';
 import 'active_photos.dart' show photoWordsOf;
 import 'canvas_focus_hold.dart';
 import 'photo_pictures.dart';
+import 'photos_detail_controls.dart' show PhotosFocusRing;
 
 const Key photosStripKey = ValueKey('photos-strip');
 const Key photosAddTileKey = ValueKey('photos-add-tile');
@@ -249,7 +250,9 @@ class PhotosTile extends StatelessWidget {
         excludeSemantics: true,
         child: Material(
           type: MaterialType.transparency,
-          child: InkWell(onTap: onTap, borderRadius: metrics.borderMd, child: tile),
+          child: PhotosFocusRing(
+            child: InkWell(onTap: onTap, borderRadius: metrics.borderMd, child: tile),
+          ),
         ),
       ),
     );
@@ -374,16 +377,18 @@ class _AddTile extends StatelessWidget {
         alignment: Alignment.topCenter,
         child: SizedBox.fromSize(
           size: PhotosStripSize.picture,
-          child: IconButton(
-            key: photosAddTileKey,
-            tooltip: 'Add photos',
-            onPressed: onAdd,
-            style: IconButton.styleFrom(
-              shape: RoundedRectangleBorder(borderRadius: metrics.borderMd),
-              side: BorderSide(color: NotedColors.of(context).outlineControl),
-              foregroundColor: colors.onSurface,
+          child: PhotosFocusRing(
+            child: IconButton(
+              key: photosAddTileKey,
+              tooltip: 'Add photos',
+              onPressed: onAdd,
+              style: IconButton.styleFrom(
+                shape: RoundedRectangleBorder(borderRadius: metrics.borderMd),
+                side: BorderSide(color: NotedColors.of(context).outlineControl),
+                foregroundColor: colors.onSurface,
+              ),
+              icon: const Icon(Icons.add_photo_alternate_outlined),
             ),
-            icon: const Icon(Icons.add_photo_alternate_outlined),
           ),
         ),
       ),

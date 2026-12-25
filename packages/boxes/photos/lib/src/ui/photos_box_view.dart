@@ -35,6 +35,12 @@ const Key photosSurfaceKey = ValueKey('photos-surface');
 /// The key of the line under it.
 const Key photosLineKey = ValueKey('photos-line');
 
+/// The key of how many photos have no room under a box on the page.
+const Key photosMoreKey = ValueKey('photos-more');
+
+/// The key of the button that ends an outline.
+const Key photosFinishKey = ValueKey('photos-finish');
+
 /// The key of `Compare photos`, or of `Add photos` in an empty box.
 const Key photosOpenButtonKey = ValueKey('photos-open');
 const Key photosFitButtonKey = ValueKey('photos-fit');
@@ -220,6 +226,9 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     _afterFrame(() {
       if (!identical(active, _active)) return;
       module.active.enter(active);
+      final session = _sight.session, added = session.added;
+      session.added = const [];
+      if (added.isNotEmpty) active.added(added);
       if (active.notice case final notice?) _announce(notice.text);
     });
   }
@@ -267,9 +276,16 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       notify: (message) {
         if (mounted) widget.box.attachments?.notify(message);
       },
-      onAdded: (ids) => _active?.added(ids),
+      onAdded: _added,
     )..isBusy.addListener(_busyChanged);
     canvas!.addFileTaker(widget.box.boxId, _taker = adding.taker);
+  }
+
+  // On the page it waits until Focus view is entered.
+  void _added(List<String> ids) {
+    if (_active case final active?) return active.added(ids);
+    final session = _sight.session;
+    session.added = [...session.added, ...ids];
   }
 
   void _dropTaker() {
@@ -562,12 +578,16 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     );
   }
 
-  // On the page nothing scrolls: the latest that fit show, and the one that is
-  // shown large.
+  // On the page nothing scrolls: the one that is shown large, those without a
+  // date after it, and the latest before it, as many as fit.
   Widget _lastDates(PhotosStripSize strip, double width) {
-    final photos = _data.shown.photos, newest = _photo!;
-    final end = photos.indexOf(newest) + 1, count = math.max(1, width ~/ strip.tile);
+    final look = PhotosLook.of(context, onCanvas: false), room = look.scaler.scale(look.small.fontSize! * 3.5);
+    final photos = _data.shown.photos, newest = _photo!, at = photos.indexOf(newest);
+    final isAll = _data.shown.morePhotos == 0 && photos.length * strip.tile <= width;
+    final count = isAll ? photos.length : math.max(1, (width - room) ~/ strip.tile);
+    final end = math.min(photos.length, at + count);
     final shown = photos.sublist(math.max(0, end - count), end);
+    final more = photos.length + _data.shown.morePhotos - shown.length;
     _inStrip = shown;
     return IgnorePointer(
       child: Row(
@@ -576,6 +596,15 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
             SizedBox(
               width: strip.tile,
               child: PhotosTile(photo: photo, data: _data, isChosen: photo.id == newest.id, pictures: _pictures),
+            ),
+          if (more > 0)
+            Expanded(
+              child: Text(
+                '+$more more',
+                key: photosMoreKey,
+                textAlign: TextAlign.center,
+                style: look.small.copyWith(color: look.muted),
+              ),
             ),
         ],
       ),
@@ -626,7 +655,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       children: [
         ColoredBox(color: look.background),
         _surfaceOf(pane, look),
-        if (pane == null && _canAdd && !_isBusy) _empty(),
+        if (pane == null && _canAdd && !_isBusy) _empty(look),
         if (text != null && pane != null)
           PhotosTextField(key: ObjectKey(text), box: active!, entry: text, pane: pane, focus: _field),
         if (notice != null) PhotosNoticeCard(box: active!, notice: notice),
@@ -636,15 +665,45 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
 
   bool get _isBusy => _adding?.isBusy.value ?? false;
 
-  Widget _empty() {
-    final metrics = NotedMetrics.of(context);
-    return Center(
-      child: FilledButton.icon(
-        key: _inFocusView ? null : photosOpenButtonKey,
-        onPressed: _adding?.pick,
-        style: FilledButton.styleFrom(minimumSize: Size(0, metrics.controlSize)),
-        icon: Icon(Icons.add_photo_alternate_outlined, size: metrics.icon),
-        label: const Text('Add photos'),
+  Widget _empty(PhotosLook look) {
+    final metrics = NotedMetrics.of(context), type = NotedTypography.of(context);
+    final button = FilledButton.icon(
+      key: _inFocusView ? null : photosOpenButtonKey,
+      onPressed: _adding?.pick,
+      style: FilledButton.styleFrom(minimumSize: Size(0, metrics.controlSize)),
+      icon: Icon(Icons.add_photo_alternate_outlined, size: metrics.icon),
+      label: const Text('Add photos'),
+    );
+    return Padding(
+      padding: EdgeInsets.all(metrics.space3),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final line = look.scaler.scale(type.body.fontSize! * type.body.height!);
+          // What it is for shows where it has room.
+          if (constraints.maxWidth < 14 * line || constraints.maxHeight < 7 * line + metrics.controlSize) {
+            return Center(child: button);
+          }
+          return Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              IgnorePointer(
+                child: Column(
+                  children: [
+                    Text('Photo comparison', style: type.bodyStrong.copyWith(color: look.text)),
+                    SizedBox(height: metrics.space1),
+                    Text(
+                      'Add photos of the same thing over time to compare and measure them.',
+                      textAlign: TextAlign.center,
+                      style: look.small.copyWith(color: look.muted),
+                    ),
+                  ],
+                ),
+              ),
+              SizedBox(height: metrics.space3),
+              button,
+            ],
+          );
+        },
       ),
     );
   }
@@ -750,9 +809,10 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       PhotosTool.pin => 'Pin: $presses the photo',
       PhotosTool.arrow => 'Arrow: drag, or $presses both ends',
       PhotosTool.line => 'Line: drag, or $presses both ends',
-      PhotosTool.outline => 'Outline: draw it, or $presses its corners',
+      PhotosTool.outline when NotedMetrics.of(context).touch => 'Draw, or tap corners, then Finish',
+      PhotosTool.outline => 'Outline: draw it, or click its corners; Enter or a double click ends it',
       PhotosTool.text => 'Text: $presses the photo',
-      PhotosTool.setScale => 'Scale: draw along a known length',
+      PhotosTool.setScale => 'Scale: draw along a known length. The unit is for the whole box.',
       PhotosTool.select || PhotosTool.pan || null => null,
     };
     final caption = oneLine(photo.caption, PhotosLimits.captionLength);
@@ -796,6 +856,17 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
               ),
             ),
             if (_canCompare && _photo != null) _openButton(context, isNarrow: width < 280),
+            if (active != null && metrics.touch)
+              ListenableBuilder(
+                listenable: active.input,
+                builder: (context, _) => active.input.canFinishOutline
+                    ? TextButton(
+                        key: photosFinishKey,
+                        onPressed: active.input.finishOutline,
+                        child: const Text('Finish'),
+                      )
+                    : const SizedBox.shrink(),
+              ),
             if (active != null)
               Semantics(
                 toggled: active.showsDetails,

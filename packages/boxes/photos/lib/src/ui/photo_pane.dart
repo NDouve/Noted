@@ -75,12 +75,16 @@ final class PhotoTexts {
 
   final Map<(String, Color), TextPainter> _kept = {};
   PhotosLook? _look;
+  double _room = 0;
 
-  TextPainter of(PhotosLook look, String text, Color color) {
+  /// [text] laid out in up to [room] pixels.
+  TextPainter of(PhotosLook look, String text, Color color, double room) {
+    final width = math.max(0.0, math.min(look.scaler.scale(_widestTag), room));
     // A shown view may still have the dropped ones, so nothing is disposed here.
-    if (look != _look || _kept.length > limit) {
+    if (look != _look || width != _room || _kept.length > limit) {
       _kept.clear();
       _look = look;
+      _room = width;
     }
     return _kept[(text, color)] ??= TextPainter(
       text: TextSpan(
@@ -95,18 +99,21 @@ final class PhotoTexts {
       textScaler: look.scaler,
       maxLines: 1,
       ellipsis: '…',
-    )..layout(maxWidth: look.scaler.scale(_widestTag));
+    )..layout(maxWidth: width);
   }
 }
 
 /// A [MarkShape] with its places on the screen.
 final class LaidMark {
-  LaidMark(PhotoPane pane, this.shape, {this.mark, PhotoTexts? texts})
+  LaidMark(PhotoPane pane, MarkShape shape, {PhotoMark? mark, PhotoTexts? texts})
+    : this._(pane, shape, mark, texts ?? pane.texts, pane.viewport.size.width - 2 * pane.look.scaler.scale(6) - 2);
+
+  LaidMark._(PhotoPane pane, this.shape, this.mark, PhotoTexts texts, double room)
     : points = [for (final point in shape.points) _bounded(pane.toScreen(point))],
       number = shape.kind == MarkKind.pin
-          ? (texts ?? pane.texts).of(pane.look, '${shape.number}', shape.color.edge)
+          ? texts.of(pane.look, '${shape.number}', shape.color.edge, room)
           : null,
-      tag = shape.tag.isEmpty ? null : (texts ?? pane.texts).of(pane.look, shape.tag, shape.color.edge),
+      tag = shape.tag.isEmpty ? null : texts.of(pane.look, shape.tag, shape.color.edge, room),
       _corner = Offset(pane.look.scaler.scale(6), pane.look.scaler.scale(2)),
       _view = Offset.zero & pane.viewport.size;
 
@@ -134,7 +141,25 @@ final class LaidMark {
   late final double radius = number == null ? 0 : math.max(_pinRadius, math.max(number!.width, number!.height) / 2 + 3);
 
   /// Around the words beside it; null without any.
-  late final Rect? tagArea = _tagArea();
+  Rect? get tagArea => _tag;
+  late Rect? _tag = _tagArea();
+
+  /// Has the words go above or below what is [taken], when they would cover it,
+  /// there is room near, and they aren't the mark itself.
+  void moveTagOff(List<Rect> taken) {
+    final area = _tag;
+    if (area == null || shape.kind == MarkKind.text || !_view.overlaps(area)) return;
+    bool isFree(Rect place) => !taken.any(place.overlaps);
+    if (isFree(area)) return;
+    final step = area.height / 2 + 2;
+    for (var by = 1; by <= 6; by++) {
+      for (final place in [area.translate(0, -by * step), area.translate(0, by * step)]) {
+        if (place.top < 0 || place.bottom > _view.height || !isFree(place)) continue;
+        _tag = place;
+        return;
+      }
+    }
+  }
 
   Rect? _tagArea() {
     final text = tag;
@@ -149,8 +174,8 @@ final class LaidMark {
       MarkKind.outline => _beside(points.reduce((a, b) => b.dy < a.dy ? b : a), const Offset(0, -1), size),
     };
     final area = Rect.fromCenter(center: middle, width: size.width, height: size.height);
-    // Beside a mark at the edge of the view it stays in it. A text is where it is.
-    if (shape.kind == MarkKind.text || !_view.overlaps(area) || !_view.contains(first)) return area;
+    // Beside a mark at the edge of the view it stays in it.
+    if (!_view.overlaps(area) || !_view.contains(first)) return area;
     double shift(double low, double high, double room) => high - low > room
         ? 0
         : low < 0
@@ -292,9 +317,32 @@ final class PhotoPane {
   final PhotoTransform place;
 
   /// The marks with their places on the screen, the topmost last.
-  late final List<LaidMark> laid = List.unmodifiable([
-    for (final mark in marks) LaidMark(this, MarkShape.of(mark, photo, unit), mark: mark),
-  ]);
+  late final List<LaidMark> laid = List.unmodifiable(_lay());
+
+  /// The most marks whose words make way for each other.
+  static const int _mostApart = 60;
+
+  List<LaidMark> _lay() {
+    final laid = [for (final mark in marks) LaidMark(this, MarkShape.of(mark, photo, unit), mark: mark)];
+    final view = Offset.zero & viewport.size;
+    final shown = [
+      for (final mark in laid)
+        if (mark.tagArea?.overlaps(view) ?? mark.number != null) mark,
+    ];
+    if (shown.length > _mostApart) return laid;
+    final taken = [
+      for (final mark in shown)
+        if (mark.shape.kind == MarkKind.text)
+          mark.tagArea!
+        else if (mark.number != null)
+          Rect.fromCircle(center: mark.points.first, radius: mark.radius),
+    ];
+    for (final mark in shown) {
+      mark.moveTagOff(taken);
+      if (mark.shape.kind != MarkKind.text && mark.tagArea != null) taken.add(mark.tagArea!);
+    }
+    return laid;
+  }
 
   /// Logical pixels to a pixel of the photo.
   double get scale => viewport.scale * place.scale;

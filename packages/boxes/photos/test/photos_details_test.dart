@@ -166,10 +166,62 @@ void main() {
       final w = await _open(t);
       await _press(w, 'Delete photo');
       expect((w.saved.photo('one'), w.active.photo!.id), (null, 'two'));
-      expect(w.active.notice!.text, contains('3'));
-      w.active.undo();
+      expect(w.active.notice!.text, 'Photo of 2026-05-01 and its 3 marks deleted');
+      await t.tap(find.text('Undo'));
       await w.settle();
       expect(w.saved, _house());
+    });
+
+    testWidgets('a photo without marks or a date, and Undo after another change', (t) async {
+      final w = await _open(t, photo: 'y');
+      await _press(w, 'Delete photo');
+      final notice = w.active.notice!;
+      expect(notice.text, 'Photo without a date deleted');
+      w.active.setUnit(PhotosUnit.m);
+      await w.settle();
+      expect(w.active.notice, isNull);
+      notice.action!();
+      await w.settle();
+      expect((w.saved.unit, w.saved.photo('y')), (PhotosUnit.m, null), reason: 'it undoes only its own step');
+    });
+
+    testWidgets('the unit is above the length, and is said to be for all', (t) async {
+      final w = await _open(t);
+      final unit = t.getTopLeft(find.text('Unit')).dy;
+      expect(unit, lessThan(t.getTopLeft(find.byKey(photosFieldKey('scale'))).dy));
+      expect(unit, greaterThan(t.getTopLeft(find.text('Scale')).dy));
+      await w.tool(PhotosTool.setScale);
+      expect(w.line, contains('The unit is for the whole box.'));
+    });
+
+    testWidgets('Follow as has all the width, and tells a long name', (t) async {
+      final name = 'Crack by the door ${'of the long corridor ' * 3}'.trim();
+      final w = await _open(
+        t,
+        data: boxOf(
+          tracks: [track('t1', name)],
+          photos: [
+            photo('one', date: '2026-05-01', marks: [line('a', 100, track: 't1')]),
+          ],
+        ),
+      );
+      w.active
+        ..select(['a'])
+        ..showDetailsTab(PhotosDetailsTab.marks);
+      await t.pumpAndSettle();
+      final menu = find.widgetWithText(PhotosDetailMenu<String?>, 'Follow as');
+      final button = find.descendant(of: menu, matching: find.byType(PhotosFocusRing));
+      expect(t.getSize(button).width, t.getSize(menu).width);
+      expect(find.byTooltip(name), findsWidgets);
+    });
+
+    testWidgets('the tabs stay on one line at 200 %', (t) async {
+      final w = PhotosWorld(t, _house(), details: true);
+      await w.pump(textScale: 2);
+      await w.enter();
+      final tops = {for (final tab in PhotosDetailsTab.values) t.getCenter(find.byKey(photosDetailsTabKey(tab))).dy};
+      expect(tops, hasLength(1));
+      expect(t.takeException(), isNull);
     });
 
     testWidgets('what can\'t be shown is told, kept, and can be deleted', (t) async {

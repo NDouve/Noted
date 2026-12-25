@@ -92,10 +92,8 @@ class PhotosDetailsPanel extends StatelessWidget {
       padding: EdgeInsets.symmetric(horizontal: metrics.space1),
       child: Row(
         children: [
-          // On a second line where large text needs it, so that no name is cut short.
           Expanded(
-            child: Wrap(
-              alignment: WrapAlignment.spaceAround,
+            child: _Shrinking(
               children: [
                 for (final tab in PhotosDetailsTab.values)
                   Semantics(
@@ -179,14 +177,15 @@ class PhotosDetailsPanel extends StatelessWidget {
           PhotosDetailButton(text: 'Next photo without a date', onPressed: () => box.choosePhoto(undated.id)),
         _field('caption', 'Caption', CaptionText(photo.id), item: photo.id),
         const PhotosDetailHeading('Scale'),
+        PhotosDetailMenu<PhotosUnit>(
+          label: 'Unit',
+          value: data.unit,
+          choices: {for (final unit in PhotosUnit.values) unit: unitLabel(unit)},
+          onChosen: box.setUnit,
+        ),
+        const PhotosDetailText('The unit is for all photos of this box.'),
         ..._scale(photo),
       ],
-      PhotosDetailMenu<PhotosUnit>(
-        label: 'Unit',
-        value: data.unit,
-        choices: {for (final unit in PhotosUnit.values) unit: unitLabel(unit)},
-        onChosen: box.setUnit,
-      ),
       if (photo != null) PhotosDetailButton(text: 'Delete photo', onPressed: box.deletePhoto),
       if (data.shown.morePhotos > 0) PhotosDetailText(PhotosShown.moreText(data.shown.morePhotos)),
       if (unusable.isNotEmpty) ...[
@@ -309,6 +308,7 @@ class PhotosDetailsPanel extends StatelessWidget {
         if (box.data.shown.tracks.isNotEmpty)
           PhotosDetailMenu<String?>(
             label: 'Follow as',
+            isWide: true,
             value: track?.id,
             choices: {
               null: 'Nothing',
@@ -402,33 +402,35 @@ class _Row extends StatelessWidget {
       label: [title, ?value, ?more].join(', '),
       onTap: onTap,
       excludeSemantics: true,
-      child: Material(
-        color: isSelected ? colors.primaryContainer : Colors.transparent,
-        borderRadius: metrics.borderMd,
-        child: InkWell(
+      child: PhotosFocusRing(
+        child: Material(
+          color: isSelected ? colors.primaryContainer : Colors.transparent,
           borderRadius: metrics.borderMd,
-          onTap: onTap,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: metrics.controlSize),
-            child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: metrics.space2, vertical: metrics.space1),
-              child: Row(
-                children: [
-                  if (icon != null) ...[
-                    Icon(icon, size: metrics.icon, color: colors.onSurfaceVariant),
-                    SizedBox(width: metrics.space2),
-                  ],
-                  Expanded(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(title, style: type.body),
-                        if (under.isNotEmpty) Text(under, style: muted),
-                      ],
+          child: InkWell(
+            borderRadius: metrics.borderMd,
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: metrics.controlSize),
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: metrics.space2, vertical: metrics.space1),
+                child: Row(
+                  children: [
+                    if (icon != null) ...[
+                      Icon(icon, size: metrics.icon, color: colors.onSurfaceVariant),
+                      SizedBox(width: metrics.space2),
+                    ],
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(title, style: type.body),
+                          if (under.isNotEmpty) Text(under, style: muted),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -436,4 +438,22 @@ class _Row extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A line of [children] over all the width, made smaller when it has no room.
+class _Shrinking extends StatelessWidget {
+  const _Shrinking({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => FittedBox(
+      fit: BoxFit.scaleDown,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minWidth: constraints.maxWidth),
+        child: Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: children),
+      ),
+    ),
+  );
 }

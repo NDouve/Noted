@@ -13,6 +13,7 @@ import 'package:noted_box_photos/src/ui/photo_viewport.dart';
 import 'package:noted_box_photos/src/ui/photos_detail_controls.dart';
 import 'package:noted_box_photos/src/ui/photos_details.dart';
 import 'package:noted_box_photos/src/ui/photos_look.dart';
+import 'package:noted_box_photos/src/ui/photos_session.dart';
 import 'package:noted_box_photos/src/ui/photos_strip.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -66,10 +67,35 @@ void main() {
       expect((w.pane.photo.id, w.pane.marks.single.id), ('two', 'pin'));
       expect(w.line, '2026-06-01 · After');
       expect(find.text('2026-05-01'), findsOneWidget);
-      expect(find.text(noDateText), findsNothing, reason: 'it is after the newest');
+      expect(find.text(noDateText), findsOneWidget);
+      expect(find.byKey(photosMoreKey), findsNothing);
       expect((w.state.active, find.byKey(photosStripKey).evaluate().length), (null, 0));
       // Nothing of it takes the focus from the canvas.
       expect(w.state.surfaceFocus.canRequestFocus, isFalse);
+    });
+
+    testWidgets('photos that have no room are counted, and the first without a date shows', (t) async {
+      final all = _many(30).json['photos']! as List;
+      final w = PhotosWorld(t, boxOf(photos: [...all, photo('none'), photo('none2')]));
+      await w.pump();
+      final tiles = t.widgetList<PhotosTile>(find.byType(PhotosTile)).map((tile) => tile.photo.id).toList();
+      expect(tiles, containsAllInOrder(['p29', 'none', 'none2']));
+      expect(find.text('+${32 - tiles.length} more'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('a box without photos says what it is for, where it has room', (t) async {
+      const line = 'Add photos of the same thing over time to compare and measure them.';
+      final title = find.descendant(of: find.byType(PhotosBoxView), matching: find.text('Photo comparison'));
+      await PhotosWorld(t, boxOf(), store: MemoryStore()).pump();
+      expect(title, findsOneWidget);
+      expect(find.text(line), findsOneWidget);
+      for (final size in const [Size(40, 40), Size(130, 90), Size(200, 200), Size(1200, 90)]) {
+        await t.pumpWidget(const SizedBox());
+        await PhotosWorld(t, boxOf(), size: size, store: MemoryStore()).pump(window: const Size(1400, 700), textScale: 2);
+        expect(t.takeException(), isNull, reason: '$size');
+        expect(title, findsNothing, reason: '$size');
+      }
     });
 
     testWidgets('the button and a double click open Focus view', (t) async {
@@ -118,6 +144,28 @@ void main() {
   });
 
   group('files', () {
+    testWidgets('photos added on the page are asked about once, when Focus view opens', (t) async {
+      final store = MemoryStore(), w = PhotosWorld(t, boxOf(), store: store);
+      await w.pump();
+      store.toPick = [
+        IncomingFile('dated.png', pictures.pngOf(40, 30, taken: '2026:05:01 10:30:00')),
+        _file('wall.png', _gray),
+      ];
+      await t.tap(find.text('Add photos'));
+      await w.load();
+      expect(w.pane.photo.width, 40, reason: 'the newest with a date');
+      await w.enter();
+      expect((w.active.photo!.width, w.active.detailsTab), (400, PhotosDetailsTab.photo));
+      expect(find.text('When was this taken?'), findsOneWidget);
+      w.active
+        ..stepPhoto(-1)
+        ..showsDetails = false;
+      w.c.leaveFocusView();
+      await w.settle();
+      await w.enter();
+      expect((w.active.photo!.width, w.active.showsDetails), (40, false));
+    });
+
     testWidgets('an empty box asks for photos; the first without a date is asked for its date', (t) async {
       final store = MemoryStore(), w = PhotosWorld(t, boxOf(), store: store);
       await w.pump();
@@ -348,6 +396,42 @@ void main() {
     expect(w.pane.photo.id, 'c');
     await w.enter();
     expect(w.active.photo!.id, 'c');
+  });
+
+  group('the photo in sight', () {
+    PhotoSight sightAfter(List<List<Object?>> steps) {
+      final sight = PhotoSight(PhotosSession());
+      addTearDown(sight.view.dispose);
+      for (final photos in steps) {
+        sight.sync(boxOf(photos: photos));
+      }
+      return sight;
+    }
+
+    final early = photo('b', date: '2023-01-01'), a = photo('a', date: '2024-01-01');
+
+    test('stays after the only photo was deleted and others came', () {
+      final sight = sightAfter([
+        [photo('x', date: '2022-01-01')],
+        [],
+        [a],
+      ]);
+      expect((sight.photo!.id, sight.session.photoId), ('a', 'a'));
+      sight.sync(boxOf(photos: [early, a]));
+      expect(sight.photo!.id, 'a');
+    });
+
+    test('stays after the first one was undone and another came', () {
+      final sight = sightAfter([
+        [],
+        [photo('x', date: '2022-01-01')],
+        [],
+        [a, photo('b', date: '2025-01-01')],
+      ]);
+      expect(sight.photo!.id, 'b');
+      sight.sync(boxOf(photos: [early, a]));
+      expect(sight.photo!.id, 'b');
+    });
   });
 
   testWidgets('the photo, the zoom and the place are kept for the session, for each photo', (t) async {

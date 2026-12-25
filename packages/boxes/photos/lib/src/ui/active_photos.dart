@@ -9,6 +9,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart' show BoxCodec, BoxRecord, RawJson;
 
 import '../../photos_model.dart';
+import '../model/photos_data.dart' show PhotosChanges;
 import 'live_record.dart';
 import 'photo_navigation.dart';
 import 'photo_pane.dart';
@@ -372,7 +373,14 @@ final class ActivePhotos extends ChangeNotifier {
   PhotosOutcome? edit(PhotosOutcome Function(PhotosCommands commands) change, {String? done}) =>
       _edit(change, done: done);
 
-  PhotosOutcome? _edit(PhotosOutcome Function(PhotosCommands commands) change, {String? done, bool isText = false}) {
+  // [tells] makes the notice of what was done, in place of the edit's own note,
+  // from what the box holds then.
+  PhotosOutcome? _edit(
+    PhotosOutcome Function(PhotosCommands commands) change, {
+    String? done,
+    PhotosNotice Function(RawJson? left)? tells,
+    bool isText = false,
+  }) {
     if (_isWriting || _isDisposed) return null;
     _isWriting = true;
     try {
@@ -409,7 +417,9 @@ final class ActivePhotos extends ChangeNotifier {
           }
           _live.own = record.data;
           _take(data);
-          if (note != null) {
+          if (tells != null) {
+            say(tells(record.data));
+          } else if (note != null) {
             say(PhotosNotice(note));
           } else if (done != null) {
             announce(done);
@@ -424,12 +434,18 @@ final class ActivePhotos extends ChangeNotifier {
 
   static const String blockedText = 'The photos can\'t be changed now.';
 
-  bool _changes(PhotosOutcome Function(PhotosCommands commands) change, {String? done}) =>
-      _edit(change, done: done) is PhotosChanged;
+  bool _changes(
+    PhotosOutcome Function(PhotosCommands commands) change, {
+    String? done,
+    PhotosNotice Function(RawJson? left)? tells,
+  }) => _edit(change, done: done, tells: tells) is PhotosChanged;
 
   // An edit from a key or a button: what was under way is over.
-  bool _act(PhotosOutcome Function(PhotosCommands commands) change, {String? done}) =>
-      _ready() && _changes(change, done: done);
+  bool _act(
+    PhotosOutcome Function(PhotosCommands commands) change, {
+    String? done,
+    PhotosNotice Function(RawJson? left)? tells,
+  }) => _ready() && _changes(change, done: done, tells: tells);
 
   // Ends what is open before something else is done.
   bool _ready() {
@@ -538,8 +554,26 @@ final class ActivePhotos extends ChangeNotifier {
 
   bool deletePhoto() => switch (photo?.id) {
     null => false,
-    final id => _act((commands) => commands.deletePhoto(id), done: 'Photo deleted'),
+    final id => _deletePhoto(id),
   };
+
+  bool _deletePhoto(String id) {
+    final photo = _data.photo(id)!, marks = _data.marksStoredOn(id), date = photo.date?.day;
+    final what = [
+      date == null ? 'Photo without a date' : 'Photo of $date',
+      if (marks > 0) 'and its ${marks == 1 ? 'mark' : '$marks marks'}',
+      'deleted',
+    ].join(' ');
+    return _act(
+      (commands) => commands.deletePhoto(id),
+      tells: (left) => PhotosNotice(
+        what,
+        actionLabel: 'Undo',
+        // Only while that is the last change of the box.
+        action: () => identical(_record, left) ? undo() : dismissNotice(),
+      ),
+    );
+  }
 
   bool setUnit(PhotosUnit unit) => _act((commands) => commands.setUnit(unit), done: 'Unit changed');
 

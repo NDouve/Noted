@@ -12,6 +12,7 @@ import 'package:noted_box_photos/src/ui/photos_controls.dart';
 import 'package:noted_box_photos/src/ui/photos_detail_controls.dart';
 import 'package:noted_box_photos/src/ui/photos_details.dart';
 import 'package:noted_box_photos/src/ui/photos_overlay.dart';
+import 'package:noted_box_photos/src/ui/photos_strip.dart';
 
 import 'photos_test_support.dart';
 import 'photos_ui_support.dart';
@@ -453,6 +454,78 @@ void main() {
       expect((_added(w).last.points.length, _added(w).last.isClosed), (3, true));
     });
 
+    testWidgets('an outline ends with Enter by mouse, a double click, or its button by touch', (t) async {
+      final w = await _open(t);
+      Future<void> corners(PointerDeviceKind kind) async {
+        for (final (x, y) in const [(50, 150), (90, 150), (90, 190)]) {
+          await w.click(w.place(x, y), kind: kind);
+        }
+      }
+
+      await w.tool(PhotosTool.outline);
+      expect(w.line, contains('Enter or a double click'));
+      await corners(_mouse);
+      expect(find.byKey(photosFinishKey), findsNothing);
+      await w.key(LogicalKeyboardKey.enter);
+      expect((_added(w).single.points.length, _added(w).single.isClosed), (3, false));
+      expect(w.input.isDrawing, isFalse);
+      await w.click(w.place(150, 30));
+      await t.tapAt(w.place(190, 70), kind: _mouse);
+      await t.pump(const Duration(milliseconds: 60));
+      await t.tapAt(w.place(190, 70), kind: _mouse);
+      await w.settle();
+      expect((_added(w).length, _added(w).last.points.length), (2, 2));
+
+      final touch = PhotosWorld(t, _house());
+      await t.pumpWidget(const SizedBox());
+      await touch.pump(touch: true);
+      await touch.enter();
+      touch.active.choosePhoto('one');
+      await touch.tool(PhotosTool.outline);
+      expect(touch.line, contains('Finish'));
+      expect(find.byKey(photosFinishKey), findsNothing);
+      for (final (x, y) in const [(50, 150), (90, 150), (90, 190)]) {
+        await touch.click(touch.place(x, y), kind: _touch);
+      }
+      await t.tap(find.byKey(photosFinishKey));
+      await touch.settle();
+      expect(_added(touch).single.points, hasLength(3));
+      expect(find.byKey(photosFinishKey), findsNothing);
+    });
+
+    testWidgets('words make way for each other, and stay in the view', (t) async {
+      final w = PhotosWorld(
+        t,
+        boxOf(
+          photos: [
+            photo(
+              'one',
+              date: '2026-05-01',
+              marks: [
+                for (final (index, y) in const [100, 106, 112].indexed)
+                  {
+                    ...mark('l$index', 'arrow', [
+                      [200, y],
+                      [100, y],
+                    ]),
+                    'label': 'A long label of the arrow $index',
+                  },
+              ],
+            ),
+          ],
+        ),
+      );
+      await w.pump(window: const Size(420, 700), textScale: 2);
+      await w.enter();
+      // The strip of the canvas above the box, with the wide letters of a test.
+      t.takeException();
+      final areas = [for (final mark in w.pane.laid) mark.tagArea!];
+      for (final (index, area) in areas.indexed) {
+        expect(areas.skip(index + 1).any(area.overlaps), isFalse, reason: '$areas');
+        expect((area.left >= 0, area.right <= w.viewport.size.width), (true, true), reason: '$area');
+      }
+    });
+
     testWidgets('an outline by hand is thinned, and closes when it comes back', (t) async {
       final w = await _open(t);
       await w.tool(PhotosTool.outline);
@@ -892,6 +965,61 @@ void main() {
       await t.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
       await w.settle();
       expect((_pinAt(w), w.input.isBusy), (at(100, 100), false));
+    });
+
+    testWidgets('Tab goes on from the marks through the strip and the details, with a ring, and back', (t) async {
+      final w = PhotosWorld(t, _house(), details: true, store: MemoryStore());
+      await w.pump();
+      await w.enter();
+      w.active.choosePhoto('one');
+      w.active.showDetailsTab(PhotosDetailsTab.marks);
+      await w.settle();
+      Finder ring(Finder at) => find.descendant(
+        of: at,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is DecoratedBox &&
+              widget.position == DecorationPosition.foreground &&
+              switch (widget.decoration) {
+                ShapeDecoration(shape: RoundedRectangleBorder(:final side)) => side.width == 2 && side.style != BorderStyle.none,
+                _ => false,
+              },
+        ),
+      );
+      bool isAt(Finder at) => at.evaluate().any((element) {
+        final focus = FocusManager.instance.primaryFocus!.context!;
+        var isIn = focus == element;
+        focus.visitAncestorElements((one) => !(isIn = isIn || one == element));
+        return isIn;
+      });
+      Future<void> tab() => w.key(LogicalKeyboardKey.tab);
+      for (var i = 0; i < 4; i++) {
+        await tab();
+      }
+      expect(isAt(find.byType(PhotosTile)), isTrue);
+      expect(ring(find.byType(PhotosTile)), findsOneWidget);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tab();
+      await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      expect(w.hasFocus, isTrue, reason: 'back to the photo');
+      w.active.select(const []);
+      final add = find.ancestor(of: find.byKey(photosAddTileKey), matching: find.byType(PhotosFocusRing));
+      final row = find.ancestor(of: find.text('Pin 1'), matching: find.byType(PhotosFocusRing));
+      var stops = 0;
+      final seen = <String>{};
+      while (stops++ < 40 && !seen.contains('row')) {
+        await tab();
+        if (isAt(add)) {
+          seen.add('add');
+          expect(ring(add), findsOneWidget);
+        }
+        if (isAt(find.byKey(photosDetailsTabKey(PhotosDetailsTab.marks)))) seen.add('tabs');
+        if (isAt(row)) {
+          seen.add('row');
+          expect(ring(row), findsOneWidget);
+        }
+      }
+      expect(seen, ['add', 'tabs', 'row']);
     });
 
     testWidgets('Tab goes through the marks and on, Ctrl+A takes all, Delete deletes them', (t) async {

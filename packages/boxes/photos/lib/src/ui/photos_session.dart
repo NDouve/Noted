@@ -11,8 +11,11 @@ import 'photo_viewport.dart';
 /// What the user looks at in one box, for as long as the app runs. It is never
 /// saved.
 final class PhotosSession {
-  /// The photo the user chose; the newest until then.
+  /// The photo that shows, or showed last; null until one did.
   String? photoId;
+
+  /// The photos that were added on the page and not looked at since.
+  List<String> added = const [];
 
   /// Where the user left each photo, by its id.
   final Map<String, PhotoPlaceInView> places = {};
@@ -70,12 +73,12 @@ final class PhotoSight {
     final shown = data.shown.photos, old = _photo;
     final next = shown.isEmpty
         ? null
-        : _shownPhoto(data, session.photoId ?? old?.id) ??
+        : _shownPhoto(data, session.photoId) ??
               (old == null ? newestPhoto(data)! : shown[math.min(_index, shown.length - 1)]);
     _photo = next;
+    session.photoId = next?.id;
     if (next == null) return old != null;
     _index = shown.indexOf(next);
-    if (old != null) session.photoId = next.id;
     if (old?.id == next.id && old?.width == next.width && old?.height == next.height) return false;
     view.show(Rect.fromLTWH(0, 0, next.width.toDouble(), next.height.toDouble()), session.places[next.id]);
     return true;
