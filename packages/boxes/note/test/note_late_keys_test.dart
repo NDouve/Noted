@@ -359,7 +359,7 @@ void main() {
       await p.pumpLines(['']);
       await p.edit();
       final engine = LateEngine(t, lag: 2);
-      await engine.type('a${space}b${space}');
+      await engine.type('a${space}b$space');
       await p.caret([0], 0);
       await engine.settle();
       await engine.type(space);
