@@ -2891,6 +2891,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<String, Timer> _coverTimers = {};
   // Folders whose cover changes stopped being tried by themselves (keeps changing).
   final Set<String> _coverHalted = {};
+  // Cover changes published in doubt during a quit, as the question names them:
+  // the notice alone would go with the window.
+  final List<String> _coverUnsureAtExit = [];
   // Rechecks of a missing binder file that stands under an aside.
   final Map<String, Timer> _asideTimers = {};
   // Conflict copies found by a scan, to be merged once the folders are set up.
@@ -12049,6 +12052,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             _coverHalted.remove(key);
             _recompute(s);
             _notices.add('Binder ${s.title}: ${r.reason}.');
+            if (_exiting) _coverUnsureAtExit.add(_coverLabel(s, c));
             notifyListeners();
             reconcile = true; // the screen takes what the file holds
             extraKept = await _removeTemps(store, key, c.delta);
@@ -28124,6 +28128,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   Future<bool> _prepareToExit(Duration? limit) async {
     final bound = limit ?? leaveSaveLimit;
+    _coverUnsureAtExit.clear();
     // Before anything else: what the open cover has typed and not sent is taken
     // (the cover sends only on focus loss, Enter or when it closes). After a
     // Cancel the cover stays open and its later typing is recorded as usual.
@@ -28153,6 +28158,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final c in List<CoverChange>.of(_coverPending[key] ?? const [])) {
         if (!await _ask(UserQuestion.leaveCoverUnsaved, _coverLabel(s, c))) return false;
       }
+    }
+    for (final label in List<String>.of(_coverUnsureAtExit)) {
+      if (!await _ask(UserQuestion.leaveCoverUnsure, label)) return false;
     }
     // Past every question: an open that is still waiting installs nothing
     // during the steps that remain.

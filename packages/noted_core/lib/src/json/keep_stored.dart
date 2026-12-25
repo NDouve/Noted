@@ -19,7 +19,9 @@ import 'raw_json.dart';
 /// Stored items can decode alike and still differ as written, in a number that
 /// can't be decoded exactly. When some of them went, the items before and after
 /// say which one is left; when they don't, it is encoded from its value, so that
-/// it never gets a number of an item that went.
+/// it never gets a number of an item that went. A number too large for a double
+/// can't be encoded: it takes the text of a stored one in its place, whichever
+/// that is, else a number that reads the same ([_fresh]).
 ///
 /// For a write into a box's content (invariant 2): what the write isn't about
 /// keeps its bytes. Call it only for data the caller may decode.
@@ -29,7 +31,34 @@ String _encode(Object? value, String stored, Object? decoded) {
   if (jsonValuesEqual(value, decoded)) return stored;
   if (value is Map && decoded is Map) return _encodeObject(value, stored, decoded);
   if (value is List && decoded is List) return _encodeList(value, stored, decoded);
-  return jsonEncode(value);
+  return _fresh(value);
+}
+
+// [value] encoded. Never fails for a number JSON can't write: infinity, which
+// is what a number too large for a double decodes to, takes the text it has at
+// the same place in [stored] ([decoded]), else one that decodes to it; NaN, which
+// no JSON decodes to, is null.
+String _fresh(Object? value, [String? stored, Object? decoded]) {
+  if (value is num && !value.isFinite) {
+    if (stored != null && value == decoded) return stored;
+    return value.isNaN ? 'null' : (value.isNegative ? '-1e999' : '1e999');
+  }
+  try {
+    return jsonEncode(value);
+  } on JsonUnsupportedObjectError {
+    if (value is Map) {
+      final members = {
+        if (stored != null && decoded is Map)
+          for (final (key, from, to) in JsonSpanReader.objectEntrySpans(stored)) key: stored.substring(from, to),
+      };
+      return '{${[for (final e in value.entries) '${jsonEncode('${e.key}')}:${_fresh(e.value, members['${e.key}'], decoded is Map ? decoded[e.key] : null)}'].join(',')}}';
+    }
+    if (value is List) {
+      final items = stored != null && decoded is List ? JsonSpanReader.readArray(stored) : const <RawJson>[];
+      return '[${[for (var i = 0; i < value.length; i++) i < items.length ? _fresh(value[i], items[i].text, (decoded! as List)[i]) : _fresh(value[i])].join(',')}]';
+    }
+    rethrow;
+  }
 }
 
 String _encodeObject(Map<Object?, Object?> value, String stored, Map<Object?, Object?> decoded) {
@@ -50,7 +79,7 @@ String _encodeObject(Map<Object?, Object?> value, String stored, Map<Object?, Ob
     out.add('${stored.substring(from, start)}${_encode(value[key], stored.substring(start, end), decoded[key])}');
   }
   for (final e in value.entries) {
-    if (!last.containsKey(e.key)) out.add('${jsonEncode('${e.key}')}:${jsonEncode(e.value)}');
+    if (!last.containsKey(e.key)) out.add('${jsonEncode('${e.key}')}:${_fresh(e.value)}');
   }
   return '{${out.join(',')}}';
 }
@@ -74,7 +103,7 @@ String _encodeList(List<Object?> value, String stored, List<Object?> decoded) {
     final at = equal[key];
     if (at != null && alike.unclear(key, at)) {
       final i = alike.storedAt(k);
-      out.add(i == null ? jsonEncode(item) : texts[i].text);
+      out.add(i == null ? _fresh(item, texts[at.first].text, decoded[at.first]) : texts[i].text);
       continue;
     }
     final n = taken[key] ?? 0;
@@ -86,13 +115,18 @@ String _encodeList(List<Object?> value, String stored, List<Object?> decoded) {
     final ids = byId[_idOf(item)];
     // An id written twice names no one item: no inexact number is taken by it.
     final unknown = ids == null || ids.length > 1 && ids.any((i) => !_decodesExactly(texts[i].text));
-    out.add(unknown ? jsonEncode(item) : _encode(item, texts[ids.first].text, decoded[ids.first]));
+    if (unknown) {
+      final like = ids?.first ?? at?.first;
+      out.add(like == null ? _fresh(item) : _fresh(item, texts[like].text, decoded[like]));
+    } else {
+      out.add(_encode(item, texts[ids.first].text, decoded[ids.first]));
+    }
   }
   return '[${out.join(',')}]';
 }
 
 // The stored items of a list that decode alike but differ as written, when the
-// changed list has more or fewer of them.
+// changed list has fewer of them.
 final class _AlikeItems {
   _AlikeItems(this.value, this.decoded, this.texts, this.equal);
 
@@ -129,7 +163,7 @@ final class _AlikeItems {
       at.length > 1 &&
       (_unclear[key] ??=
           at.any((i) => texts[i].text != texts[at.first].text) &&
-          _count[key] != at.length &&
+          _count[key]! < at.length &&
           at.any((i) => !jsonTextsEqual(texts[i].text, texts[at.first].text)));
 
   /// The stored item that item [k] of the changed list is by the items before it
@@ -186,7 +220,7 @@ bool jsonValuesEqual(Object? a, Object? b) {
 /// for a text that is no JSON.
 bool jsonTextsEqual(String a, String b) => a == b || _exact(a) == _exact(b);
 
-bool _decodesExactly(String text) => _exact(text) == _exact(jsonEncode(jsonDecode(text)));
+bool _decodesExactly(String text) => _exact(text) == _exact(_fresh(jsonDecode(text)));
 
 // [text] with one spelling for each value: object keys sorted (the last of a key
 // written twice), strings decoded and encoded, numbers as digits and exponent.

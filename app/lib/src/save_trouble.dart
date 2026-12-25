@@ -376,6 +376,10 @@ enum UserQuestion {
   /// Leaving with a cover change that could not be written. True: leave.
   leaveCoverUnsaved,
 
+  /// Leaving with a cover change that was published at quit and couldn't be
+  /// confirmed: its notice would go with the window. True: leave.
+  leaveCoverUnsure,
+
   /// Deleting a copy of a binder file. True: delete.
   deleteBinderCopy,
 

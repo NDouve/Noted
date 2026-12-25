@@ -21,6 +21,7 @@ import 'package:noted/src/binder_cover.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/save_trouble.dart';
+import 'package:noted/src/save_trouble_bar.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/binder_seams.dart';
@@ -1524,6 +1525,39 @@ void main() {
       expect(asked, isEmpty);
       expect(fileText(), contains('Typed at quit'));
       await end(t);
+    });
+
+    testWidgets('typing published in doubt at quit: told before leaving; Cancel keeps Noted open, and it is not written or asked again', (t) async {
+      await begin(t);
+      final older = (await t.runAsync(() async => fileText()))!;
+      seams.beforeFinalCheck = (path) async {
+        if (path.contains('.cas-')) binderFile().writeAsStringSync(older);
+      };
+      await t.enterText(find.byKey(const ValueKey('cover-title')), 'Typed at quit');
+      await t.pump();
+      answer = false;
+      expect(await run(t, () => nb.prepareToExit()), isFalse);
+      expect(asked.single.$1, UserQuestion.leaveCoverUnsure);
+      expect(asked.single.$2, contains('title'));
+      asked.clear();
+      expect(await run(t, () => nb.prepareToExit()), isTrue);
+      expect(asked, isEmpty);
+      seams.beforeFinalCheck = null;
+      expect(seams.updates, 1);
+      await settleNotebooks(tester: t, notebooks: [nb]);
+      await end(t);
+    });
+
+    testWidgets('the question for a change in doubt never says it was not saved', (t) async {
+      final navigator = GlobalKey<NavigatorState>();
+      await t.pumpWidget(MaterialApp(navigatorKey: navigator, home: const Scaffold(body: SizedBox())));
+      final a = showTroubleQuestion(navigator, UserQuestion.leaveCoverUnsure, 'binder "Work" (title)');
+      await t.pumpAndSettle();
+      expect(find.textContaining('may have been saved'), findsOneWidget);
+      expect(find.textContaining("couldn't be saved"), findsNothing);
+      await t.tap(find.byKey(const ValueKey('trouble-question-yes')));
+      await t.pumpAndSettle();
+      expect(await a, isTrue);
     });
 
     testWidgets('quit refused for the typing: the question names it', (t) async {
