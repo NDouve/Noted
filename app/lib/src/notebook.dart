@@ -9851,7 +9851,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!await BinderStore(Directory(_normalizePath(path))).file.exists()) {
       throw const NotebookException('That folder has no binder. Use "New binder in another folder…" to make one.');
     }
-    final section = await addBinder(path);
+    final section = (await addBinderChecked(path, create: false)).section;
     if (section.available) showCover(section.path);
     return section;
   }

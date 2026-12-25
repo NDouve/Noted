@@ -110,7 +110,7 @@ Future<void> openExistingFile(Notebook nb, String raw) async {
           .where((b) => key(b.path) == dirKey)
           .map((b) => b.path)
           .firstOrNull;
-      final result = await nb.addBinderChecked(listed ?? dir);
+      final result = await nb.addBinderChecked(listed ?? dir, create: false);
       final section = result.section;
       if (result.added) added = section.path;
       addedWasRemoved = result.wasRemoved;

@@ -148,6 +148,11 @@ void main() {
     );
     addTearDown(runner.dispose);
     expect((runner as EngineRunner).engine.locks, same(nb.folderLocks));
+    // A pull makes a binder folder only under the notebook's claim.
+    final claim = await runner.engine.claimBinderFolder!('${top.path}/wc/Theirs');
+    expect(nb.claimsForTest, 1);
+    claim!.release();
+    expect(nb.claimsForTest, 0);
   });
 
   test('the pull starts after the notebook has loaded, and only when there is one', () async {

@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/open_files.dart' show openExistingFile;
 import 'package:noted/src/recovery_lock.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
@@ -726,6 +727,87 @@ void main() {
       expect((await nb.folderNamesIn(root.path)).claim('Work'), isNull);
     });
 
+    test('V-1. a sync pull gets no claim on a reserved name: a listed binder, a recovery entry\'s folder, or a folder being made', () async {
+      final nb = make();
+      await nb.load();
+      Object? during = 'not asked';
+      nb.binderHook = (point, path) async {
+        if (point == 'made') during = await nb.claimFolderForPull(path);
+      };
+      final s = await nb.createBinder();
+      nb.binderHook = null;
+      expect(during, isNull, reason: 'being made');
+      expect(await nb.claimFolderForPull(s.path), isNull, reason: 'a listed binder');
+      final absent = '${nb.defaultBinderFolderPath}${sep}Work';
+      await nb.recoveryStoreForTest!.write(folder: absent, page: stray(), baseText: null, time: DateTime.now());
+      expect(await nb.claimFolderForPull(absent), isNull, reason: 'a recovery entry\'s folder');
+      expect(nb.claimsForTest, 0);
+    });
+
+    test('a pull\'s claim: before the folder is there any recovery write ends it; after that only an edit kept for the folder', () async {
+      final nb = make();
+      await nb.load();
+      final path = '${nb.defaultBinderFolderPath}${sep}Pulled';
+      Future<void> keep(String folder, String id) => nb.recoveryStoreForTest!.write(
+        folder: folder,
+        page: NotedPage.create(PageMeta.create(id: id, title: 'Waits', order: 0)),
+        baseText: null,
+        time: DateTime.now(),
+      );
+      final early = (await nb.claimFolderForPull(path))!;
+      expect(early.valid(), isTrue);
+      await keep(nb.defaultFolderPath, 'aaaaaaaaaaaaaaa1');
+      expect(early.valid(), isFalse, reason: 'what is kept changed before the make');
+      early.release();
+      final claim = (await nb.claimFolderForPull(path))!;
+      Directory(path).createSync(recursive: true);
+      await keep(nb.defaultFolderPath, 'aaaaaaaaaaaaaaa2');
+      expect(claim.valid(), isTrue, reason: 'an edit kept elsewhere does not stop the round');
+      await nb.discoverBinders();
+      await expectLater(nb.addBinder(path), throwsA(isA<NotebookException>()), reason: 'the pull holds it');
+      await keep(path, 'aaaaaaaaaaaaaaa3');
+      expect(claim.valid(), isFalse, reason: 'an edit kept for this folder');
+      claim.release();
+      expect(nb.claimsForTest, 0);
+    });
+
+    test('a pull may take a folder in a pull-only root, where New binder may not', () async {
+      final top = Directory('${root.path}/wc')..createSync();
+      final nb = Notebook(
+        PageStore(Directory('${root.path}/pages')),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: binders(),
+        settings: AppSettings(File('${root.path}/app/settings.json'))..defaultBinderFolder = top.path,
+        readOnlyRoots: [top.path],
+        folderCheckInterval: Duration.zero,
+      );
+      addTearDown(nb.dispose);
+      await nb.load();
+      await expectLater(nb.createBinder(), throwsA(isA<NotebookException>()));
+      final claim = (await nb.claimFolderForPull('${top.path}${sep}Theirs'))!;
+      expect(claim.valid(), isTrue);
+      claim.release();
+      expect(claim.valid(), isFalse);
+    });
+
+    test('Open binder… and opening a binder file make no binder when the file goes after it was seen', () async {
+      final nb = make();
+      await nb.load();
+      final dir = Directory('${root.path}/Gone')..createSync();
+      final f = File('${dir.path}$sep$binderFileName')..writeAsStringSync(Binder.create(title: 'Gone', color: 'blue').write());
+      nb.binderHook = (point, path) async {
+        if (point == 'recheck' && f.existsSync()) f.deleteSync();
+      };
+      pickAnswer = dir.path;
+      await expectLater(nb.openBinder(), throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('has no binder'))));
+      expect(dir.listSync(), isEmpty);
+      f.writeAsStringSync(Binder.create(title: 'Gone', color: 'blue').write());
+      await expectLater(openExistingFile(nb, f.path), throwsA(anything));
+      expect(dir.listSync(), isEmpty);
+      expect(nb.binders, isEmpty);
+    });
+
     test('listed rollback: a step failing after the new binder was listed keeps it, its pages and its files', () async {
       final nb = make();
       await nb.load();
@@ -764,6 +846,18 @@ void main() {
   // Codex discovery 3 (D-6): a binder file replaced after the scan is caught
   // before the registration is committed, or by the reconcile after it.
   group('a binder file replaced after the scan (D-6)', () {
+    test('damaged right after it was listed: the creation fails, and nothing stays listed', () async {
+      final nb = make();
+      await nb.load();
+      File? file;
+      nb.binderHook = (point, path) async {
+        if (point == 'listed') (file = File('$path$sep$binderFileName')).writeAsStringSync('{ damaged');
+      };
+      await expectLater(nb.createBinder(), throwsA(isA<NotebookException>()));
+      expect(nb.binders, isEmpty);
+      expect(file!.readAsStringSync(), '{ damaged');
+    });
+
     for (final point in ['opened', 'listed']) {
       test('replaced at $point: the creation fails, nothing stays listed, the other binder\'s file is kept', () async {
         final nb = make();

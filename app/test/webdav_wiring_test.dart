@@ -211,6 +211,11 @@ void main() {
         addTearDown(runner.dispose);
         final engine = (runner as EngineRunner).engine;
         expect(engine.locks, same(nb.folderLocks));
+        // A pull makes a binder folder only under the notebook's claim.
+        final claim = await engine.claimBinderFolder!('${top.path}/wc/Theirs');
+        expect(nb.claimsForTest, 1);
+        claim!.release();
+        expect(nb.claimsForTest, 0);
         expect(engine.driver, isA<WebDavDriver>());
         expect((engine.driver as WebDavDriver).idKind, DavIdKind.fileId);
         expect(engine.driver.rootId, '0042');

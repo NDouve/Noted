@@ -13,7 +13,7 @@ import 'package:noted_sync/noted_sync.dart';
 
 import 'cloud_sync.dart';
 import 'device_storage.dart';
-import 'notebook.dart' show Notebook;
+import 'notebook.dart' show Notebook, NotebookFolders;
 import 'onedrive_sync.dart' show ChosenRoot, FolderSource;
 import 'secure_token_store.dart';
 
@@ -282,6 +282,8 @@ class WebDavSync extends CloudSync {
                   rootId: connection.rootId,
                 ),
                 clock: clock,
+                // A binder folder is made only while the notebook holds its name for the pull.
+                claimBinderFolder: notebook.claimFolderForPull,
               ),
               client,
             );

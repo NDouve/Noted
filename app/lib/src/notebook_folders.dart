@@ -148,8 +148,11 @@ extension NotebookFolders on Notebook {
         at(settings?.defaultPageFolder) ||
         _leftFolders.containsKey(Notebook._key(path)) ||
         (kept?.reserves(path) ?? false) ||
-        (_recovery?.indexEntries.any((e) => FolderReservations.within(e.folder, path)) ?? false);
+        _editKeptFor(path);
   }
+
+  // Whether recovery holds an edit for a folder at or under [path], as last listed.
+  bool _editKeptFor(String path) => _recovery?.indexEntries.any((e) => FolderReservations.within(e.folder, path)) ?? false;
 
   static const _beingMade = NotebookException('That folder is being made into a binder. Try again.');
   static const _beingOpened = NotebookException('That folder is being opened. Try again.');
@@ -490,6 +493,37 @@ extension NotebookFolders on Notebook {
     final refused = r.refused;
     if (refused != null) throw NotebookException(refused);
     return (section: r.section!, added: r.added, wasRemoved: r.wasRemoved);
+  }
+
+  /// Lists the folder of [claim], which its caller just filled with the binder
+  /// [binderId]: only while it holds that binder, and nothing in it is made or
+  /// swept.
+  Future<({BinderSection section, bool added, bool wasRemoved})> addClaimed(FolderClaim claim, {required String binderId}) {
+    claim._filled();
+    return _listClaimed(claim, made: binderId);
+  }
+
+  /// Takes the folder [path] for a sync pull that is about to make it, or null
+  /// when the name is taken. Until the folder is there the claim is good only
+  /// while recovery keeps nothing new; after that, while no edit is kept for it.
+  /// Pull-only folders are the pull's to write.
+  Future<({bool Function() valid, void Function() release})?> claimFolderForPull(String path) async {
+    // Not a wait for the creation that holds it.
+    if (_claimed(path)) return null;
+    final claim = await inNamingTurn(
+      () async => _claimFolder(path, _FolderUse.name, kept: await _reservationsForNames()),
+    );
+    if (claim == null) return null;
+    bool valid() {
+      if (!claim._held || _disposed || !_mayTouch(claim.path)) return false;
+      if (!Directory(claim.path).existsSync()) {
+        final kept = claim._kept;
+        return kept == null || _reservationsHold(kept);
+      }
+      return !_editKeptFor(claim.path);
+    }
+
+    return (valid: valid, release: claim.release);
   }
 
   // The binder id recorded for [folder] now, captured when a job is queued.
