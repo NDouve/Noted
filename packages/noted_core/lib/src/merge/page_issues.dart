@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
+
 import '../ai/box_settings.dart';
 import '../box_api/box_codec.dart';
 import '../box_api/codec_registry.dart';
@@ -331,10 +333,29 @@ NotedPage keepOther(
   return page.replaceNode(r);
 }
 
+// [place], moved down until no box of [page] lies there: below the lowest of those
+// in the way, whatever their order in the page. A foreign node isn't in the way
+// (a group is a frame around boxes).
+Bounds _clearBelow(NotedPage page, Bounds place) {
+  // A box not measured yet has no size, but does have a place.
+  Bounds solid(Bounds b) => Bounds(b.x, b.y, math.max(b.width, 1), math.max(b.height, 1));
+  final boxes = [for (final n in page.nodes) if (n is BoxRecord) solid(n.bounds)];
+  var at = place;
+  // Each step passes a box at least, so there are no more steps than boxes.
+  for (var i = 0; i < boxes.length; i++) {
+    final inTheWay = [for (final b in boxes) if (boundsOverlap(solid(at), b)) b.bottom];
+    if (inTheWay.isEmpty) break;
+    at = Bounds(at.x, inTheWay.reduce(math.max) + placeBothGap, at.width, at.height);
+  }
+  return at;
+}
+
 /// Place both: keep this version and add the other as a new box with a fresh
 /// id, just above this one in the z-order. It goes to the right of this box
 /// with a [placeBothGap] gap, or below it if that would pass
-/// [placeBothMaxRight]. Its own conflicts and `landed` marker are cleared.
+/// [placeBothMaxRight], and from there down past the boxes that lie in the way.
+/// The place follows from the page alone, so two devices with the same page
+/// choose the same. Its own conflicts and `landed` marker are cleared.
 /// With [codec] the kept box's settings become the merge of both versions'
 /// settings (see [keepMine]), and the copy's lose their codes, owner and
 /// auto-commit and keep their tombstones ([boxSettingsForCopy]); without it (a
@@ -366,6 +387,7 @@ NotedPage placeBoth(
   if (place.right > maxRight) {
     place = Bounds(mine.x, mine.bottom + placeBothGap, size.width, size.height);
   }
+  place = _clearBelow(page, place);
   // Every copy is unsealed, decoded or not, before the codec branch; its
   // label is kept.
   var added = BoxRecord.unsealedCopy(other, newId: newId())
