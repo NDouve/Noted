@@ -35,7 +35,25 @@ void main() {
   late String code;
   final gates = <GateStore>[];
 
+  // The setup's saved changes ask for the steward to be read again after a
+  // short timer, which settling does not see: that reading would be counted
+  // as one of the test's. The timers are noted here, so the setup can end them.
+  Future<void> readAgainEnded(List<Timer> timers) async {
+    do {
+      await until(() => !timers.any((t) => t.isActive), what: 'the setup\'s steward refresh timers');
+      await settleNotebooks(notebooks: [nb]);
+    } while (timers.any((t) => t.isActive));
+  }
+
   setUp(() async {
+    final timers = <Timer>[];
+    final noted = ZoneSpecification(
+      createTimer: (self, parent, zone, duration, f) {
+        final timer = parent.createTimer(zone, duration, f);
+        timers.add(timer);
+        return timer;
+      },
+    );
     root = await Directory.systemTemp.createTemp('noted_steward_reads');
     data = await Directory('${root.path}/data').create();
     service = AiAccessService(dataFolder: data);
@@ -53,14 +71,16 @@ void main() {
       aiAccess: service,
     );
     nb.aiApprover = (r) async => true;
-    await nb.load();
-    final folder = await Directory('${root.path}/Work').create();
-    binderPath = (await nb.addBinder(folder.path)).path;
-    await nb.setBinderAiAccess(binderPath, AiAccess.open);
-    page = await nb.createPage(binderPath: binderPath);
-    await nb.open(page);
-    code = await nb.connectBinderSteward(binderPath, 'A');
-    await settleNotebooks(notebooks: [nb]);
+    await runZoned(() async {
+      await nb.load();
+      final folder = await Directory('${root.path}/Work').create();
+      binderPath = (await nb.addBinder(folder.path)).path;
+      await nb.setBinderAiAccess(binderPath, AiAccess.open);
+      page = await nb.createPage(binderPath: binderPath);
+      await nb.open(page);
+      code = await nb.connectBinderSteward(binderPath, 'A');
+    }, zoneSpecification: noted);
+    await readAgainEnded(timers);
   });
   tearDown(() async {
     NotebookSteward.stewardPageReadHookForTest = null;

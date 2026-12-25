@@ -52,3 +52,6 @@ app.*.map.json
 
 # Local Codex config (never committed)
 .codex/
+
+# Golden test output
+**/test/**/failures/
