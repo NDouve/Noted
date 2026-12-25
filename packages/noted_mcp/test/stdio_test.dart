@@ -16,17 +16,34 @@ import 'fixture.dart';
 
 // The executable itself, over stdio, as Claude Code starts it.
 void main() {
+  // `dart run` compiles the server at each start, so it is compiled once here.
+  late Directory out;
+  late String server;
+  setUpAll(() async {
+    out = Directory.systemTemp.createTempSync('noted_mcp_server');
+    server = '${out.path}${Platform.pathSeparator}noted_mcp.dill';
+    final r = await Process.run('dart', ['compile', 'kernel', 'bin/noted_mcp.dart', '-o', server], runInShell: true);
+    if (r.exitCode != 0) throw StateError('could not compile the server: ${r.stderr}');
+  });
+  tearDownAll(() {
+    try {
+      out.deleteSync(recursive: true);
+    } on FileSystemException {
+      // On Windows a server that is still ending can hold the file.
+    }
+  });
+
   Future<ServerConnection> connect(Directory data, {Map<String, String>? environment}) async {
     final process = await Process.start(
       'dart',
-      ['run', 'bin/noted_mcp.dart', '--data-dir', data.path, '--alias-dir', '${data.path}${Platform.pathSeparator}no-aliases'],
+      [server, '--data-dir', data.path, '--alias-dir', '${data.path}${Platform.pathSeparator}no-aliases'],
       runInShell: true,
       environment: environment,
     );
     addTearDown(process.kill);
     final client = MCPClient(Implementation(name: 'test client', version: '0.0.1'));
-    final server = client.connectServer(stdioChannel(input: process.stdout, output: process.stdin));
-    final init = await server
+    final connection = client.connectServer(stdioChannel(input: process.stdout, output: process.stdin));
+    final init = await connection
         .initialize(
           InitializeRequest(
             protocolVersion: ProtocolVersion.latestSupported,
@@ -38,8 +55,8 @@ void main() {
     expect(init.serverInfo.name, 'noted');
     expect(init.serverInfo.version, '0.14.0');
     expect(init.capabilities.tools, isNotNull);
-    server.notifyInitialized();
-    return server;
+    connection.notifyInitialized();
+    return connection;
   }
 
   String textOf(CallToolResult r) => (r.content.single as TextContent).text;
