@@ -66,4 +66,71 @@ void main() {
     final older = {...kept}..remove('names');
     expect(ConnectorState.after(null, 13, 'snapshot', older).toJson(), older);
   });
+
+  group('OneDrive', () {
+    const init = ('init', {'owner': 'owner', 'salt': 'salt', 'registration': 'registration'});
+    const connect = (
+      'connect',
+      {
+        'id': 'c1', 'label': 'AI', 'clientName': 'Claude', 'clientHost': 'claude.ai', 'clientHash': 'client', 'redirectHost': 'claude.ai', //
+        'resource': 'https://noted.example.com/mcp', 'scope': 'noted', 'created': 5,
+        'code': {'hash': 'code', 'challenge': 'challenge', 'redirectUri': 'https://claude.ai/api/mcp/auth_callback', 'expires': 9},
+      },
+    );
+    const allow = ('default', {'binder': 'b1', 'permission': 'read', 'folder': 'b1/One', 'name': 'One'});
+    (String, Map<String, Object?>) account(String id) => ('account', {'account': id, 'drive': 'drive-$id', 'personal': true});
+    ConnectorState after(List<(String, Map<String, Object?>)> events) {
+      ConnectorState? state;
+      var seq = 0;
+      for (final (event, data) in events) {
+        state = ConnectorState.after(state, ++seq, event, data);
+      }
+      return state!;
+    }
+
+    // What the setup page and a connection can still reach.
+    (Map<String, String>, Map<String, Object?>) allowed(ConnectorState s) => (s.folders, s.connections['c1']!.grants);
+
+    final chosen = [
+      init, ('storage', {'kind': 'onedrive'}), account('a'),
+      ('folder', {'item': 'i1', 'name': 'Noted/One'}), ('folder', {'item': 'i2', 'name': 'Noted/Two'}), allow, connect, //
+    ];
+
+    test('the account and the chosen folders are kept in a snapshot, and one of before them still opens', () {
+      final s = after([...chosen, ('folder_removed', {'item': 'i2'}), ('signed_out', <String, Object?>{})]);
+      final json = jsonDecode(jsonEncode(s.toJson())) as Map<String, Object?>;
+      expect(json['oneDrive'], {
+        'account': 'a', 'drive': 'drive-a', 'personal': true, 'signedIn': false, //
+        'folders': {'i1': 'Noted/One'},
+      });
+      expect(ConnectorState.after(null, 9, 'snapshot', json).toJson(), json);
+      expect(after([init]).toJson().containsKey('oneDrive'), isFalse);
+    });
+
+    test('accountSwitch: another account starts with no folder and nothing allowed; the same one goes on', () {
+      final (folders, grants) = allowed(after(chosen));
+      expect(folders, isNotEmpty);
+      expect(grants, isNotEmpty);
+
+      final same = after([...chosen, ('signed_out', <String, Object?>{}), account('a')]);
+      expect(same.oneDrive!.folders.keys, ['i1', 'i2']);
+      expect(same.connections['c1']!.grants, isNotEmpty);
+
+      final another = after([...chosen, account('b')]);
+      expect(another.oneDrive!.folders, isEmpty);
+      expect((another.folders.length, another.defaults.length, another.connections['c1']!.grants.length), (0, 0, 0));
+    });
+
+    test('another kind of storage takes away what was allowed; choosing the same one again doesn\'t', () {
+      expect(after([...chosen, ('storage', {'kind': 'onedrive'})]).connections['c1']!.grants, isNotEmpty);
+      final other = after([...chosen, ('storage', {'kind': 'local'})]);
+      expect((other.folders.length, other.defaults.length, other.connections['c1']!.grants.length), (0, 0, 0));
+    });
+
+    test('a folder without an account is no state', () {
+      for (final event in [('folder', {'item': 'i', 'name': 'n'}), ('folder_removed', {'item': 'i'}), ('signed_out', <String, Object?>{})]) {
+        expect(() => after([init, event]), throwsFormatException, reason: event.$1);
+      }
+    });
+  });
 }

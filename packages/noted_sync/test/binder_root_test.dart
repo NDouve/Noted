@@ -70,6 +70,35 @@ void main() {
     expect(h.contentRequests(), mirrored.length);
   });
 
+  test('a file that isn\'t here is awaited, unless the remote refuses it, gives '
+      'no checksum or keeps sending something else', () async {
+    Future<(bool, bool)> state() async {
+      final f = h.engine.binderCopy!.files.single;
+      return (f.path != null, f.isAwaited);
+    }
+
+    h.fake.addFile('Trips/a.canvas', b('one'));
+    h.fake.corruptContent = true;
+    for (final awaited in [true, true, false]) {
+      await h.round();
+      expect(await state(), (false, awaited));
+    }
+    h.fake.corruptContent = false;
+    await h.round();
+    expect(await state(), (true, false));
+
+    h.fake.replaceFile('Trips/a.canvas', b('two'));
+    h.fake.failDownloads(status: 403, times: 1000);
+    await h.round();
+    expect(await state(), (false, false));
+
+    h.fake
+      ..includeHashes = false
+      ..replaceFile('Trips/a.canvas', b('three'));
+    await h.round();
+    expect(await state(), (false, false));
+  });
+
   test('a file whose version moved is not held until that version is, even '
       'with the same hash', () async {
     h.fake.addFile('Trips/a.canvas', b('one'));

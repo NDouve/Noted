@@ -39,12 +39,15 @@ class _MoveHolder {
 }
 
 /// One of a binder's files as OneDrive lists it: [path] and [identity] say where
-/// that very version is on this device, null when it isn't.
+/// that very version is on this device, null when it isn't. [isAwaited] is whether
+/// a later round may still bring it: false for one that is here, that OneDrive
+/// refuses or gives no checksum for, or whose name can't be a file's here.
 typedef HeldFile = ({
   String name,
   String? version,
   String? path,
   ContentIdentity? identity,
+  bool isAwaited,
 });
 
 /// What a [PullEngine] with `binderRoot` holds: every file the binder's folder
@@ -151,6 +154,9 @@ class PullEngine {
   Set<String> _binderKeys = {};
   int _tmpCounter = 0;
 
+  /// The versions the remote gave no file for, since this engine was made.
+  final Set<String> _refused = {};
+
   /// Kept copies whose set-aside file was reported (once per run).
   final Set<String> _asideWarned = {};
 
@@ -184,7 +190,13 @@ class PullEngine {
       files: [
         for (final d in view.desired.values) _held(d, j.files[d.key]),
         for (final n in view.unusable)
-          (name: n, version: null, path: null, identity: null),
+          (
+            name: n,
+            version: null,
+            path: null,
+            identity: null,
+            isAwaited: false,
+          ),
       ],
     );
   }
@@ -199,11 +211,17 @@ class PullEngine {
         _sameRemote(rec, d.item);
     return (
       name: d.item.name,
-      version: '${d.item.id} ${d.item.cTag}',
+      version: _versionOf(d),
       path: held ? _abs(rec.path) : null,
       identity: held ? base : null,
+      isAwaited:
+          !held &&
+          !_refused.contains(_versionOf(d)) &&
+          (_journal!.mismatches[d.key] ?? 0) < 3,
     );
   }
+
+  static String _versionOf(DesiredFile d) => '${d.item.id} ${d.item.cTag}';
 
   /// Runs one round. Never overlaps: a call during a round returns the
   /// running one. Never throws; [RoundResult.error] says what stopped it.
@@ -1279,6 +1297,7 @@ class PullEngine {
       return null;
     } on RemoteException catch (x) {
       if (!_itemLevel(x)) rethrow;
+      _refused.add(_versionOf(d));
       _issue(rel, '$_name refused this file (${x.statusCode}); left alone');
       return null;
     } finally {
@@ -1370,6 +1389,7 @@ class PullEngine {
       return;
     }
     if (!_hasHash(d.item)) {
+      _refused.add(_versionOf(d));
       _issue(rel, '$_name sent no checksum; left alone');
       return;
     }
@@ -1424,6 +1444,7 @@ class PullEngine {
   /// be applied.
   Future<_Download?> _download(DesiredFile d, String rel) async {
     if (!_hasHash(d.item)) {
+      _refused.add(_versionOf(d));
       _issue(rel, '$_name sent no checksum; not applied');
       return null;
     }
@@ -1447,6 +1468,7 @@ class PullEngine {
         return null;
       }
       if (e is RemoteException && _itemLevel(e)) {
+        _refused.add(_versionOf(d));
         _issue(rel, '$_name refused this file (${e.statusCode}); left alone');
         return null;
       }

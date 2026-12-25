@@ -110,6 +110,9 @@ final class FolderMirror {
   // doesn't start it again and again.
   final Set<(String, String?)> _damagedOnce = {};
 
+  // The files that were listed and not here, by the refresh that first found it so.
+  Map<(String, String?), int> _awaited = {};
+
   /// Moves with everything that may change the copy's files.
   int get rounds => _rounds;
   int _rounds = 0;
@@ -211,9 +214,21 @@ final class FolderMirror {
   }
 
   /// The files of [copy] that count, each null when it can't be read. Null when one
-  /// isn't what was put there: the next refresh makes the copy anew.
+  /// isn't what was put there, or was listed and isn't here yet: the next refresh
+  /// tries again, and makes the copy anew when that didn't help.
   Future<Map<String, List<int>?>?> read(BinderCopy copy) async {
     final before = _rounds;
+    final awaited = {
+      for (final f in copy.files)
+        if (f.isAwaited && countsAsBinderFile(f.name)) (f.name, f.version): _awaited[(f.name, f.version)] ?? triedAt,
+    };
+    _awaited = awaited;
+    if (awaited.isNotEmpty) {
+      for (final MapEntry(key: file, value: at) in awaited.entries) {
+        if (at < triedAt && _damagedOnce.add(file)) _isDamaged = true;
+      }
+      return null;
+    }
     final out = <String, List<int>?>{};
     for (final f in copy.files) {
       if (!countsAsBinderFile(f.name)) continue;

@@ -11,6 +11,7 @@ import 'package:noted_connector/src/data_folder.dart';
 import 'package:noted_connector/src/microsoft.dart';
 import 'package:noted_connector/src/onedrive.dart';
 import 'package:noted_connector/src/store.dart';
+import 'package:noted_core/noted_core.dart' show noFileStampsForTest;
 import 'package:noted_core/noted_core_read.dart';
 
 import 'support/bench.dart';
@@ -411,6 +412,24 @@ void main() {
     expect(data, contains('The tram is yellow.'));
   });
 
+  test('partialRound: a file of somebody else in a page\'s place doesn\'t hide the page', () async {
+    final c = await connected();
+    final work = File(cached().singleWhere((p) => p.endsWith('$lisbon.canvas') && p.contains('work'))).parent.path;
+    File('$work/$form.canvas').writeAsStringSync('mine');
+    microsoft.graph.addFile('Noted/Trips/$form.canvas', pageBytes(note(form, 'Form 12', 'Due in March.')));
+    final (status, data) = await read(c, form);
+    expect((status, data.contains('Due in March.')), ('ok', true));
+  });
+
+  test('a page OneDrive refuses to give is left out, and the others are read', () async {
+    final c = await connected();
+    microsoft.graph
+      ..addFile('Noted/Trips/$form.canvas', pageBytes(note(form, 'Form 12', 'Due in March.')))
+      ..fail('/items/${microsoft.graph.idOf('Noted/Trips/$form.canvas')}/content', status: 403, times: 1000);
+    expect((await read(c, form)).$1, 'no_such_page');
+    expect((await read(c)).$1, 'ok');
+  });
+
   test('a file nobody knows in the copy is left there and named on the page', () async {
     await connected();
     final work = Directory('${bench.dataPath}/cache').listSync(recursive: true).whereType<Directory>().firstWhere((d) => d.path.endsWith('work'));
@@ -468,8 +487,6 @@ void main() {
   });
 
   test('allowedOrigins, onlyInboxWrites: only the sign-in gets a POST and only Graph gets the token', () async {
-    final elsewhere = await HttpServer.bind('127.0.0.1', 0);
-    addTearDown(() => elsewhere.close(force: true));
     final c = await connected();
     expect((await read(c)).$1, 'ok');
     await owner.browser.get('/setup?folder=');
@@ -524,7 +541,47 @@ void main() {
     final (status, _) = await read(c);
     expect(status, 'storage_unavailable');
     go.complete();
-    await _until(() => true);
+  });
+
+  for (final (what, stamps) in [('with file stamps', true), ('without them', false)]) {
+    test('volumeMatrix: $what a copy is read, renewed, kept over a restart and deleted, and the token renewed', () async {
+      noFileStampsForTest = !stamps;
+      addTearDown(() => noFileStampsForTest = false);
+      final c = await connected();
+      expect((await read(c)).$2, contains('The tram is yellow.'));
+      microsoft.graph
+        ..replaceFile('Noted/Trips/$lisbon.canvas', pageBytes(note(lisbon, 'Lisbon', 'The tram is red.')))
+        ..addFile('Noted/Trips/$form.canvas', pageBytes(note(form, 'Form 12', 'Due in March.')));
+      expect((await read(c)).$2, contains('The tram is red.'));
+      expect((await read(c, form)).$1, 'ok');
+      microsoft.graph.delete('Noted/Trips/$form.canvas');
+      expect((await read(c, form)).$1, 'no_such_page');
+      clock.time = clock.time.add(const Duration(hours: 2));
+      expect((await read(c)).$1, 'ok');
+      expect(File('${bench.dataPath}/${FileTokenStore.name}').readAsStringSync(), contains(microsoft.refresh));
+      await bench.restart();
+      expect((await read(c)).$2, contains('The tram is red.'));
+      owner = Owner(bench);
+      await owner.signIn();
+      await done('microsoft-signout');
+      await _until(() => cached().isEmpty);
+      expect(drive().leftFiles, isEmpty);
+    });
+  }
+
+  test('volumeMatrix: a page another program has open is renewed or kept as it was, and never read half', () async {
+    final c = await connected();
+    final at = cached().singleWhere((p) => p.endsWith('$lisbon.canvas') && p.contains('work'));
+    final open = File(at).openSync();
+    try {
+      microsoft.graph.replaceFile('Noted/Trips/$lisbon.canvas', pageBytes(note(lisbon, 'Lisbon', 'The tram is red.')));
+      final (status, data) = await read(c);
+      // Windows can refuse to replace a file that is open; the others replace it.
+      expect((status, data.contains('The tram is red.')), anyOf(('ok', true), Platform.isWindows ? ('storage_unavailable', false) : ('ok', true)));
+    } finally {
+      open.closeSync();
+    }
+    expect((await read(c)).$2, contains('The tram is red.'));
   });
 }
 
