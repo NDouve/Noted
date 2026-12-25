@@ -1,0 +1,86 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:noted_core/noted_core_read.dart' show newProjectSalt;
+import 'package:noted_mcp/noted_mcp.dart';
+
+import 'data_folder.dart';
+import 'journal.dart';
+import 'state.dart';
+import 'tokens.dart';
+
+/// The connector's state with the journal it is kept in.
+final class ConnectorStore {
+  ConnectorStore._(this._journal, this._state);
+
+  final Journal _journal;
+  ConnectorState _state;
+
+  /// Makes the store of a new data folder. Returns the owner key, which is kept
+  /// nowhere.
+  static String create(StoreFiles files) {
+    final key = newToken();
+    Journal.create(files, 'init', {'owner': hashOf(key), 'salt': newProjectSalt(), 'registration': newToken()});
+    return key;
+  }
+
+  /// Reads the store, and compacts it.
+  static ConnectorStore open(StoreFiles files) {
+    final (journal, rows) = Journal.open(files);
+    ConnectorState? state;
+    try {
+      for (final r in rows) {
+        state = ConnectorState.after(state, r.seq, r.event, r.data);
+      }
+    } on FormatException {
+      throw const StoreUnavailable('The store holds a change this version doesn\'t know. Nothing was changed.');
+    }
+    if (rows.length > 1) journal.compact(state!.toJson());
+    return ConnectorStore._(journal, state!);
+  }
+
+  /// The state now. Throws [StoreUnavailable] once a change couldn't be
+  /// written: what is on the disk is then not known, and nothing is served.
+  ConnectorState get state => _journal.isBroken ? throw const StoreUnavailable('The store can\'t be written.') : _state;
+
+  /// Records a change, then makes it: one uninterrupted step.
+  void change(String event, Map<String, Object?> data) {
+    final next = ConnectorState.after(state, _journal.sequence + 1, event, data);
+    _journal.append(event, data);
+    _state = next;
+  }
+
+  /// Gives the store a new owner key and returns it. Grants and connections
+  /// stay.
+  String replaceOwner() {
+    final key = newToken();
+    change('owner', {'owner': hashOf(key)});
+    return key;
+  }
+}
+
+/// The store as the remote tools see it: the grants of one connection, and
+/// nothing of keys, tokens or other connections.
+final class ConnectionGrants implements GrantStore {
+  ConnectionGrants(this._store);
+
+  final ConnectorStore _store;
+
+  @override
+  Future<GrantSnapshot?> read(String connectionId) async {
+    final s = _store.state;
+    final c = s.connections[connectionId];
+    if (c == null) return null;
+    return GrantSnapshot(Connection(c.id, c.label), '${c.revision}', s.salt, [
+      for (final g in c.grants.entries) Grant(g.key, s.folders[g.key]!, g.value, s.bindings[g.key]),
+    ]);
+  }
+
+  /// The revision of the connection's grants now, or null when it is gone: for
+  /// the check that shares one uninterrupted step with what depends on it.
+  String? revisionOf(String connectionId) => switch (_store.state.connections[connectionId]) {
+    final c? => '${c.revision}',
+    null => null,
+  };
+}

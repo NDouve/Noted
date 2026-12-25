@@ -1,0 +1,30 @@
+name: noted_connector
+description: "Noted's remote MCP server: OAuth sign-in, setup and consent pages, and the remote tools over HTTP, over the user's own binder folder. Pure Dart, no Flutter."
+publish_to: none
+version: 0.1.0
+resolution: workspace
+
+environment:
+  sdk: ^3.13.0
+
+executables:
+  noted_connector:
+
+# noted_core and noted_mcp must never depend on this package (invariant 4); a
+# test in noted_mcp checks it.
+
+dependencies:
+  # SHA-256 and HMAC-SHA256 for tokens and the journal (BSD-3-Clause, the Dart
+  # team).
+  crypto: 3.0.7
+  # The Dart team's MCP implementation (BSD-3-Clause).
+  dart_mcp: ^0.5.2
+  noted_core:
+    path: ../noted_core
+  noted_mcp:
+    path: ../noted_mcp
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
