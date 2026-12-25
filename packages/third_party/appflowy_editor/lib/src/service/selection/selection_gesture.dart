@@ -14,6 +14,7 @@ class SelectionGestureDetector extends StatefulWidget {
     this.onDoubleTapDown,
     this.onTripleTapDown,
     this.onSecondaryTapDown,
+    this.takesSecondaryTap,
     this.onPanStart,
     this.onPanUpdate,
     this.onPanEnd,
@@ -32,6 +33,10 @@ class SelectionGestureDetector extends StatefulWidget {
   final GestureTapDownCallback? onDoubleTapDown;
   final GestureTapDownCallback? onTripleTapDown;
   final GestureTapDownCallback? onSecondaryTapDown;
+
+  /// Noted patch: asked at each secondary press; false leaves it to what is
+  /// behind the editor. Null takes them all.
+  final bool Function()? takesSecondaryTap;
   final GestureDragStartCallback? onPanStart;
   final GestureDragUpdateCallback? onPanUpdate;
   final GestureDragEndCallback? onPanEnd;
@@ -88,7 +93,11 @@ class SelectionGestureDetectorState extends State<SelectionGestureDetector> {
           ),
         TapGestureRecognizer:
             GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-          () => TapGestureRecognizer(),
+          () => TapGestureRecognizer(
+            allowedButtonsFilter: (buttons) =>
+                buttons & kSecondaryButton == 0 ||
+                (widget.takesSecondaryTap?.call() ?? true),
+          ),
           (recognizer) {
             recognizer.onTapDown = _tapDownDelegate;
             recognizer.onSecondaryTapDown = widget.onSecondaryTapDown;

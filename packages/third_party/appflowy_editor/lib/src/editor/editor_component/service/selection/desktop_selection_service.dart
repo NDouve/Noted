@@ -127,6 +127,11 @@ class _DesktopSelectionServiceWidgetState
       onPanEnd: _onPanEnd,
       onTapDown: _onTapDown,
       onSecondaryTapDown: _onSecondaryTapDown,
+      // Noted patch: an editor nobody is in (no selection) and without a menu
+      // of its own leaves the press to the canvas, which has the box's menu.
+      takesSecondaryTap: () =>
+          widget.contextMenuBuilder != null ||
+          editorState.selectionNotifier.value != null,
       onDoubleTapDown: _onDoubleTapDown,
       onTripleTapDown: _onTripleTapDown,
       child: widget.child,

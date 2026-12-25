@@ -209,3 +209,13 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   counts them.
 - Why: each pasted line became a block of the cell, and a cell showed and
   measured only its first block.
+
+## 16. A right-click on an editor nobody is in goes to the canvas
+
+- Files: `selection_gesture.dart` (`takesSecondaryTap`),
+  `desktop_selection_service.dart`.
+- What: the editor takes a secondary press only while it has a selection or a
+  context menu of its own.
+- Why: a note the light view can't draw (a nested list, a table that was
+  edited) stays an editor while it is idle. Its right-click put a hidden caret
+  in the note, and the box menu never opened (decisions 0168, 0173).
