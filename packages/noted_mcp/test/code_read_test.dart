@@ -14,8 +14,9 @@ import 'fixture.dart';
 
 // Lane mcp-code-read: the server reads the code block (`noted.code`) and the
 // text file box (`noted.textfile`) through a separate read table, and writes
-// neither. Groups are named "new behaviour" (fails without the change) or
-// "regression pin" (passes without it, by design).
+// neither. The closed-write pins cover the Plan box (`noted.plan`) and the
+// Sheet box (`noted.sheet`) too. Groups are named "new behaviour" (fails
+// without the change) or "regression pin" (passes without it, by design).
 
 const _open = 'f0000000000000c1';
 const _priv = 'f0000000000000c2';
@@ -26,6 +27,8 @@ const _codeMark = 'CODE-DATA-MARK';
 const _tfMark = 'TF-DATA-MARK';
 const _noteMark = 'NOTE-DATA-MARK';
 const _draftMark = 'DRAFTWORD';
+const _planMark = 'PLAN-DATA-MARK';
+const _sheetMark = 'SHEET-DATA-MARK';
 
 const _at = Bounds(0, 0, 100, 40);
 
@@ -273,7 +276,7 @@ void main() {
     });
   });
 
-  group('regression pin: closed writes refuse both types', () {
+  group('regression pin: closed writes refuse every read-only type and the sheet', () {
     late String trips;
     late String binderId;
     const live = Ids.binderPage;
@@ -294,9 +297,18 @@ void main() {
 
     Future<ToolOutput> call(String op, [Map<String, Object?> args = const {}]) => toolbox().steward(op, code: token(_stewardId), args: args);
 
-    List<CanvasNode> both() => [
+    const ids = ['code1', 'tf1', 'plan1', 'sheet1'];
+    void noneDecoded(String why) {
+      for (final mark in [_codeMark, _tfMark, 'LEAK-HASH', _planMark, _sheetMark]) {
+        expect(decodedAny(mark), isFalse, reason: '$why $mark');
+      }
+    }
+
+    List<CanvasNode> held() => [
       boxV('code1', 'noted.code', codeData(), at: const Bounds(0, 300, 200, 100)),
       boxV('tf1', 'noted.textfile', tfData(draft: 'd', draftBy: 'DEV'), at: const Bounds(0, 420, 200, 100)),
+      boxV('plan1', 'noted.plan', {'v': 1, 'x': _planMark}, at: const Bounds(0, 720, 200, 100)),
+      boxV('sheet1', 'noted.sheet', {'sheets': <Object?>[], 'x': _sheetMark}, at: const Bounds(0, 840, 200, 100)),
     ];
 
     setUp(() {
@@ -335,7 +347,7 @@ void main() {
         rev: 'r-inb',
       );
       var p = load(live).insertNode(steward).insertNode(inbox);
-      for (final n in [...both(), boxV('ctl', 'noted.note', simpleNote('control $_noteMark'), at: const Bounds(0, 600, 200, 100))]) {
+      for (final n in [...held(), boxV('ctl', 'noted.note', simpleNote('control $_noteMark'), at: const Bounds(0, 600, 200, 100))]) {
         p = p.insertNode(n);
       }
       save(live, p);
@@ -358,19 +370,17 @@ void main() {
       );
     });
 
-    // Runs [op] against each of the two boxes: refused, page bytes unchanged,
-    // neither one's data decoded.
+    // Runs [op] against each of the boxes: refused, page bytes unchanged, no
+    // data decoded.
     Future<void> refused(String op, Map<String, Object?> Function(String id) args, {String? text}) async {
-      for (final id in ['code1', 'tf1']) {
+      for (final id in ids) {
         final before = File(tripsPath(live)).readAsBytesSync();
         final out = await call(op, args(id));
         expect(out.isError, isTrue, reason: '$op $id: ${out.text}');
         if (text != null) expect(out.text, contains(text), reason: '$op $id');
         expect(File(tripsPath(live)).readAsBytesSync(), before, reason: '$op $id');
       }
-      expect(decodedAny(_codeMark), isFalse, reason: op);
-      expect(decodedAny(_tfMark), isFalse, reason: op);
-      expect(decodedAny('LEAK-HASH'), isFalse, reason: op);
+      noneDecoded(op);
     }
 
     const notWritable = 'This box does not take writes from an AI right now';
@@ -412,12 +422,13 @@ void main() {
         (id) => {'page_id': live, 'box_id': id, 'reason': 'r', 'archive_page': archive},
         text: 'Only note and AI boxes can be rolled over.',
       );
-      expect(load(archive).nodes.whereType<BoxRecord>().where((b) => b.typeId == 'noted.code'), isEmpty);
+      final types = {for (final h in held()) (h as BoxRecord).typeId};
+      expect(load(archive).nodes.whereType<BoxRecord>().where((b) => types.contains(b.typeId)), isEmpty);
     });
 
-    test('create_box with type code or textfile writes nothing', () async {
+    test('create_box with a read-only type writes nothing', () async {
       final before = File(tripsPath(live)).readAsBytesSync();
-      for (final type in ['code', 'textfile']) {
+      for (final type in ['code', 'textfile', 'plan', 'sheet']) {
         final out = await call('create_box', {'page_id': live, 'type': type, 'content': 'x'});
         expect(out.isError, isTrue, reason: type);
         expect(out.text, contains('type must be'));
@@ -426,7 +437,7 @@ void main() {
     });
 
     test('request_delete files an inbox entry; the boxes are unchanged', () async {
-      for (final id in ['code1', 'tf1']) {
+      for (final id in ids) {
         final before = load(live);
         final out = await call('request_delete', {'page_id': live, 'box_id': id, 'reason': 'tidy'});
         expect(out.isError, isFalse, reason: out.text);
@@ -436,49 +447,47 @@ void main() {
       // The filed entries: one per box, each a delete request naming its own box.
       final inbox = StewardInboxData.decode((load(live).node('inb')! as BoxRecord).data!.decode());
       expect(inbox.entries.map((e) => (e.type, e.json['source'], e.json['reason'])).toList(), [
-        ('delete_request', 'page:$live box:code1', 'tidy'),
-        ('delete_request', 'page:$live box:tf1', 'tidy'),
+        for (final id in ids) ('delete_request', 'page:$live box:$id', 'tidy'),
       ]);
-      expect(decodedAny(_codeMark), isFalse);
+      noneDecoded('request_delete');
     });
 
-    test('rename_page and move_page succeed; both boxes keep their bytes', () async {
-      final raw = {for (final id in ['code1', 'tf1']) id: load(live).node(id)!.toRaw().text};
+    test('rename_page and move_page succeed; the boxes keep their bytes', () async {
+      final raw = {for (final id in ids) id: load(live).node(id)!.toRaw().text};
       expect((await call('rename_page', {'page_id': live, 'title': 'Renamed'})).isError, isFalse);
       expect((await call('move_page', {'page_id': live, 'parent_id': archive})).isError, isFalse);
       for (final id in raw.keys) {
         expect(load(live).node(id)!.toRaw().text, raw[id], reason: id);
       }
-      expect(decodedAny(_codeMark), isFalse);
+      noneDecoded('rename_page, move_page');
     });
 
-    test('set_page_layout holds both boxes, their records unchanged, no decode', () async {
+    test('set_page_layout holds the boxes, their records unchanged, no decode', () async {
       final created = await call('create_page', {'title': 'Fresh'});
       expect(created.isError, isFalse, reason: created.text);
       final id = (jsonDecode(created.text) as Map)['page']! as String;
       var p = load(id);
       p = p.withMeta(p.meta.withManaged(false));
-      for (final n in both()) {
+      for (final n in held()) {
         p = p.insertNode(n);
       }
       p = p.insertNode(boxV('ctl', 'noted.note', simpleNote('control $_noteMark'), at: const Bounds(0, 600, 200, 100)));
       save(id, p);
-      final raw = {for (final b in ['code1', 'tf1']) b: load(id).node(b)!.toRaw().text};
+      final raw = {for (final b in ids) b: load(id).node(b)!.toRaw().text};
       final out = await call('set_page_layout', {'page_id': id, 'layout': 'managed'});
       expect(out.isError, isFalse, reason: out.text);
       final answer = jsonDecode(out.text) as Map;
-      expect(answer['held'], greaterThanOrEqualTo(2));
+      expect(answer['held'], greaterThanOrEqualTo(4));
       for (final b in raw.keys) {
         expect(load(id).node(b)!.toRaw().text, raw[b], reason: b);
         expect((load(id).node(b)! as BoxRecord).layout, isNull, reason: b);
       }
-      expect(decodedAny(_codeMark), isFalse);
-      expect(decodedAny(_tfMark), isFalse);
+      noneDecoded('set_page_layout');
       expect(decodedAny(_noteMark), isTrue, reason: 'control: a note box is decoded');
     });
 
-    test('an AI write_box whose Writer code names a code box is not_writable, no decode', () async {
-      for (final id in ['code1', 'tf1']) {
+    test('an AI write_box whose Writer code names one of them is not_writable, no decode', () async {
+      for (final id in ids) {
         writeStore(
           data,
           [codeOf(idWriter, AiCodeTarget.box(id, page: live), role: 'writer')],
@@ -492,8 +501,7 @@ void main() {
         expect(out.text, 'This box does not take writes from an AI right now. Nothing was changed.', reason: id);
         expect(File(tripsPath(live)).readAsBytesSync(), before, reason: id);
       }
-      expect(decodedAny(_codeMark), isFalse);
-      expect(decodedAny(_tfMark), isFalse);
+      noneDecoded('write_box');
     });
   });
 }

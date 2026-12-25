@@ -14,10 +14,11 @@ import 'support/notebook_folder.dart';
 
 // Regression pins (lane mcp-code-read, design rev. 3, section 4, the "running"
 // rows): with Noted running, every steward and AI write op over the link
-// refuses the code block (`noted.code`) and the text file box
-// (`noted.textfile`), on the open page and on a closed one, and leaves the
-// box's record as it was. They pass on unchanged code by design: the lane
-// makes both types readable over MCP and must not make them writable.
+// refuses the code block (`noted.code`), the text file box
+// (`noted.textfile`), the Plan box (`noted.plan`) and the Sheet box
+// (`noted.sheet`), on the open page and on a closed one, and leaves the
+// box's record as it was. They pass on unchanged code by design: reading over
+// MCP is a table of its own and must not make a type writable.
 
 void main() {
   late Directory root;
@@ -76,9 +77,9 @@ void main() {
     return e.message;
   }
 
-  // A code block and a text file box, as the app's own codecs create them,
+  // One box of each type, as the app's own codecs create them,
   // on [page] (the open page, or a closed one).
-  const types = {'cb': 'noted.code', 'tf': 'noted.textfile'};
+  const types = {'cb': 'noted.code', 'tf': 'noted.textfile', 'pl': 'noted.plan', 'sh': 'noted.sheet'};
 
   for (final placed in ['open', 'closed']) {
     group('the box on the $placed page', () {
@@ -187,18 +188,18 @@ void main() {
         });
       }
 
-      test('set_page_layout holds both boxes and leaves their records as they were', () async {
+      test('set_page_layout holds the boxes and leaves their records as they were', () async {
         await nb.flush();
         final records = {for (final id in types.keys) id: recordOf(page, id)};
         final r = await tool('set_page_layout', {'page_id': page, 'layout': 'managed'});
         expect(r, isA<AiLinkStewardDone>(), reason: '$r');
         final result = (r as AiLinkStewardDone).result;
-        // `held` counts the Noted boxes left without a layout (at least these
-        // two; the open home page also holds the steward box and its inbox);
-        // `held_boxes` lists only those move_box could bring in, so neither of
+        // `held` counts the Noted boxes left without a layout (at least these;
+        // the open home page also holds the steward box and its inbox);
+        // `held_boxes` lists only those move_box could bring in, so none of
         // these is there. Their records below are unchanged, so no layout.
         expect(result['adopted'], 0, reason: '$result');
-        expect(result['held'], greaterThanOrEqualTo(2), reason: '$result');
+        expect(result['held'], greaterThanOrEqualTo(types.length), reason: '$result');
         expect(result['held_boxes'], isEmpty, reason: '$result');
         await nb.flush();
         for (final id in types.keys) {
