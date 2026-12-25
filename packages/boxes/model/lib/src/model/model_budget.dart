@@ -44,6 +44,9 @@ final class ModelShare {
   /// Whether the box is in Focus view.
   bool isFocused = false;
 
+  /// Whether an edit of the box waits for its picture: the model stays.
+  bool Function()? isWaiting;
+
   /// The box was selected, or opened: it is the last one now.
   void touch() => _budget._shares
     ..remove(this)
@@ -59,7 +62,7 @@ final class ModelShare {
     final own = _budget._shares.indexOf(this);
     for (final (index, share) in _budget._shares.indexed) {
       if (over <= 0) break;
-      if (identical(share, this) || share.isFocused || share.heldBytes == 0 || (!isFocused && index > own)) continue;
+      if (identical(share, this) || share.isFocused || (share.isWaiting?.call() ?? false) || share.heldBytes == 0 || (!isFocused && index > own)) continue;
       victims.add(share);
       over -= share.heldBytes;
     }

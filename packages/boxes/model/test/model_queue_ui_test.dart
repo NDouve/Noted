@@ -34,6 +34,18 @@ Future<(ModelWorld, FakeRenderers)> _waiting(WidgetTester t, {Map<String, Object
   return (w, fake);
 }
 
+/// Caps with room for [all] bytes of all models.
+ModelLimits _shared(int all) => ModelLimits(
+  stlBytes: 1 << 28,
+  threeMfBytes: 1 << 27,
+  partBytes: 1 << 27,
+  unpackedBytes: 1 << 28,
+  triangles: 2000000,
+  vertices: 3000000,
+  heldBytes: 1 << 28,
+  allHeldBytes: all,
+);
+
 /// The edit is in, without a picture.
 void _inWithoutPicture(ModelWorld w) {
   expect(w.saved.hidden, {'1'});
@@ -242,6 +254,76 @@ void main() {
     expect(w.c.hasOpenEditorCommits, isFalse);
     expect(w.saved.picture, isNotNull);
   });
+
+  testWidgets('a model with a waiting edit keeps its memory; the next one loads when it is done', (t) async {
+    final folder = ModelFolder(),
+        fake = FakeRenderers()
+          ..holdsPictures = true
+          ..heldBytes = 700;
+    final w = ModelWorld(
+      t,
+      folder: folder,
+      fake: fake,
+      data: modelData(folder, rackStl()),
+      limits: _shared(1000),
+      boxes: 2,
+    );
+    await w.pump();
+    await w.select(w.ids[0]);
+    w.state(0).control.setHidden(['1'], hidden: true);
+    await w.settle();
+    await w.select(w.ids[1]);
+    expect((w.state(0).control.hasModel, w.state(1).control.hasModel), (true, false));
+    expect(find.text('Shown as a picture: other models are using the memory'), findsOneWidget);
+    fake.finishPicture(90);
+    await w.settle();
+    expect(
+      const ModelCodec().decode((w.c.page.node(w.ids[0])! as BoxRecord).data!.decode(), 1).pictureBytes,
+      testPng(90),
+    );
+    expect((w.state(0).control.hasModel, w.state(1).control.hasModel), (false, true));
+    expect(find.text('Shown as a picture: other models are using the memory'), findsNothing);
+  });
+
+  testWidgets('a title waits behind the pictures, which are still made', (t) async {
+    final (w, fake) = await _waiting(t);
+    await t.enterText(find.byType(TextField), 'Rack');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await w.settle();
+    expect(w.saved.title, isEmpty);
+    expect(w.saved.hidden, isEmpty);
+    expect(find.widgetWithText(TextField, 'Rack'), findsOneWidget);
+    fake.finishPicture(90);
+    await w.settle();
+    expect(w.saved.title, 'Rack');
+    expect(w.saved.hidden, {'1'});
+    expect(w.saved.pictureBytes, testPng(90));
+  });
+
+  for (final flushed in [false, true]) {
+    testWidgets('a waiting part to hide is dropped when the file is replaced${flushed ? ', also when flushed' : ''}', (
+      t,
+    ) async {
+      final (w, fake) = await _waiting(t);
+      w.control.setTitle('Rack');
+      final other = modelData(w.folder, partsStl(), name: 'other.stl');
+      w.c.applyExternal(w.c.page.replaceNode(commitBox(w.record, w.module.codec, other)), save: false);
+      if (flushed) w.c.commitOpenEditors();
+      await w.settle();
+      for (var i = 0; i < 2; i++) {
+        for (final picture in fake.made.expand((worker) => worker.pictures)) {
+          if (!picture.isCompleted) picture.complete(testPicture(90));
+        }
+        await w.settle();
+      }
+      expect(w.saved.fileName, 'other.stl');
+      expect(w.saved.hidden, isEmpty);
+      expect(w.saved.pictureBytes, other.pictureBytes);
+      expect(w.saved.title, 'Rack');
+      expect(w.folder.notices, ['A change to a model was dropped: its file was replaced.']);
+      expect(w.c.hasOpenEditorCommits, isFalse);
+    });
+  }
 
   group('adding a file', () {
     Future<(ModelWorld, FakeRenderers)> open(

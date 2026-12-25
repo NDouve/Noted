@@ -46,6 +46,7 @@ final class ModelControl extends ChangeNotifier {
       maker: module.renderer,
       isBrowser: module.isBrowser,
     )..addListener(_tell);
+    loader.share.isWaiting = () => edits?.isWaiting ?? false;
     if (canvas case final canvas?) {
       edits = ModelEdits(
         canvas: canvas,
@@ -124,7 +125,7 @@ final class ModelControl extends ChangeNotifier {
     if (!canEdit || renderer == null || description == null) return;
     notice = null;
     _noticed = _store();
-    edits!.add(change, picture: (after) => _picture(renderer, description, after));
+    edits!.add(change, file: loader.hash, picture: (after) => _picture(renderer, description, after));
     _tell();
   }
 

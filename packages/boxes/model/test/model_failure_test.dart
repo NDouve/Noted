@@ -288,6 +288,17 @@ void main() {
       expect(a.heldBytes, 600);
     });
 
+    test('takes nothing from one with a waiting edit, in Focus view either', () {
+      final a = share('a')..touch(), b = share('b')..isFocused = true;
+      a.isWaiting = () => true;
+      expect(a.take(600), isTrue);
+      expect(b.take(600), isFalse);
+      expect(a.heldBytes, 600);
+      a.isWaiting = () => false;
+      expect(b.take(600), isTrue);
+      expect(said, ['a evicted']);
+    });
+
     test('takes nothing away when that would not make it fit', () {
       final a = share('a')..touch(), b = share('b')..touch();
       expect(a.take(600), isTrue);

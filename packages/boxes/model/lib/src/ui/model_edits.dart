@@ -18,12 +18,16 @@ typedef ModelChange = ModelOutcome Function(ModelCommands commands, ModelPicture
 typedef ModelPictureMaker = Future<ModelPicture?> Function(ModelData after);
 
 final class _Waiting {
-  _Waiting(this.change, this.picture, this.done);
+  _Waiting(this.change, this.picture, this.done, this.file);
 
   final ModelChange change;
 
   /// Null for an edit that changes nothing the picture shows.
   final ModelPictureMaker? picture;
+
+  /// The content hash of the file the picture's edit was asked for: its keys
+  /// mean nothing on another.
+  final String? file;
 
   /// Told once, when it leaves the queue; with whether it was written.
   final void Function(bool written)? done;
@@ -86,9 +90,11 @@ final class ModelEdits extends ChangeNotifier {
   }
 
   /// Asks for [change]. With [picture] it shows in the box's picture.
-  void add(ModelChange change, {ModelPictureMaker? picture, void Function(bool written)? done}) {
+  /// An edit with a picture is for the file [file], by its content hash, or for
+  /// a box that has none, and is dropped if the box has another by then.
+  void add(ModelChange change, {ModelPictureMaker? picture, String? file, void Function(bool written)? done}) {
     if (_isDisposed) return done?.call(false);
-    _queue.add(_Waiting(change, picture, done));
+    _queue.add(_Waiting(change, picture, done, file));
     if (_queue.length == 1) {
       // Without a picture to wait for it goes in at once.
       _takeReady();
@@ -112,6 +118,8 @@ final class ModelEdits extends ChangeNotifier {
     final data = current;
     if (data == null) {
       notify(ModelText.dropped);
+    } else if (next.picture != null && data.fileHash != next.file) {
+      notify(ModelText.replaced);
     } else {
       switch (next.change(ModelCommands(data), picture)) {
         case ModelChanged(data: final changed, :final undo, :final note):

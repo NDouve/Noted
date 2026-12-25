@@ -27,6 +27,7 @@ abstract final class ModelText {
   static const String openLabel = 'Open';
   static const String changed = 'The model changed. Try again.';
   static const String dropped = 'A change to a model was dropped: the box can\'t be changed now.';
+  static const String replaced = 'A change to a model was dropped: its file was replaced.';
   static const String blocked = 'This model can\'t be changed now.';
 }
 
