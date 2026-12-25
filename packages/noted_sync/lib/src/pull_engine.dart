@@ -679,7 +679,7 @@ class PullEngine {
     String name,
   ) async {
     final path = _abs(name);
-    final waiting = 'The folder "$name" is being made into a binder here; waiting';
+    final changed = 'Something changed on this device while the folder "$name" was being made; it is tried again at the next check';
     final BinderFolderClaim? claim;
     try {
       claim = await claimer(path);
@@ -692,7 +692,11 @@ class PullEngine {
       return null;
     }
     if (claim == null) {
-      _issue(name, waiting);
+      _issue(
+        name,
+        'The name "$name" is taken on this device, by another binder or folder in the sidebar or by unsaved edits '
+        'Noted keeps. If this stays, remove that one from the sidebar, or rename the binder\'s folder on $_name',
+      );
       return null;
     }
     _Made? out;
@@ -707,7 +711,7 @@ class PullEngine {
       if (made.folder != null) {
         out = _Made(claim, name, made.folder!);
       } else if (!_claimHolds(claim)) {
-        _issue(name, waiting);
+        _issue(name, changed);
       } else if (made.outcome == CreateOutcome.exists) {
         _issue(name, _takenText(name));
       } else {

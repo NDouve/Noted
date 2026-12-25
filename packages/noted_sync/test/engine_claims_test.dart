@@ -288,7 +288,7 @@ void _cases(RemoteKind kind) {
       await h.round();
       expect(dir('B1').existsSync(), isFalse);
       expect(host.askedNames, ['B1'], reason: 'one answer for both files');
-      expect(issues(), contains('being made into a binder here; waiting'));
+      expect(issues(), allOf(contains('The name "B1" is taken on this device'), contains('rename the binder')));
       host.taken = false;
       await h.round();
       expect(h.tree(), ['B1/b.canvas', 'B1/noted-binder.json']);
@@ -308,7 +308,7 @@ void _cases(RemoteKind kind) {
       host.valid = false;
       await h.round();
       expect(dir('B1').existsSync(), isFalse);
-      expect(issues(), contains('waiting'));
+      expect(issues(), contains('it is tried again at the next check'));
       host.valid = true;
       at('blobWritten', () => host.valid = false);
       await h.round();
