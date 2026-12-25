@@ -6,6 +6,7 @@
 // file is on disk or in recovery afterwards.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show VoidCallback;
@@ -50,7 +51,7 @@ void main() {
       final page = NotedPage.create(PageMeta.create(id: id, title: 'P', order: 0));
       File('${folder.path}/$binderFileName').writeAsStringSync(Binder.create(title: 'Work', color: binderPalette.first).write());
       at('other').writeAsStringSync(writePage(page));
-      File('${top.path}/binders.json').writeAsStringSync('{"binders":["${folder.path}"]}');
+      File('${top.path}/binders.json').writeAsStringSync(jsonEncode({'binders': [folder.path]}));
       nb = Notebook(
         PageStore(Directory('${top.path}/pages')..createSync()),
         buildModules(),

@@ -18561,7 +18561,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // The first question to the drive; the synchronous looks come after it.
     await FileSystemEntity.type(path, followLinks: false);
     if (_isPlaceholder(path)) return unknown;
-    switch (await _read(path)) {
+    // In turn with the saves: Windows can't replace a file that is open for reading.
+    switch (await _readUnderFolderLock(st.directory, () => _read(path))) {
       case final StoredBytes b:
         final p = _tryRead(b.pageText);
         return p == null || p.id != id ? unknown : (page: p, known: true);
@@ -18791,7 +18792,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return true;
     }
     if (_isBusy(id) || _isLocked(loc) || _deleteHolds(id)) return true;
-    final text = await _storeOf(loc).readText(id);
+    final st = _storeOf(loc);
+    final text = await _readUnderFolderLock(st.directory, () => st.readText(id)); // as [_pageFileSoon]
     final page = _tryRead(text);
     if (page == null || page.id != id) return false;
     final risk = _attachmentRisk(older, [page], entry: true, under: [if (copy) page]);

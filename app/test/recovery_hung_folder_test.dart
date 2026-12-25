@@ -36,7 +36,8 @@ void main() {
 
   tearDown(() async {
     io.hung = false;
-    await clock.run(w.dispose);
+    // In real time: it waits for what still runs, and no wait ends on a clock that stands still.
+    await w.dispose();
   });
 
   Future<void> inHungWorld(Future<void> Function() body) => IOOverrides.runWithIOOverrides(() => clock.run(body), io);
@@ -256,6 +257,9 @@ void main() {
       io
         ..hung = false
         ..onAsk = null;
+      // No process is killed here: what still runs must not write into the next start.
+      Future<void> ended() => realIoUntil(() => nb.inFlightForTest == null, 'the notebook to end');
+      await ended();
       st.failWith = null;
 
       for (final (i, (point, files)) in moments.indexed) {
@@ -269,7 +273,12 @@ void main() {
         nb = await start();
         await nb.recoverNowForTest();
         await nb.open(id);
-        await nb.flush();
+        // A file given back to the page is a save of its own, and a save moves the
+        // page file aside for a moment.
+        await realIoUntil(() {
+          unawaited(nb.flush());
+          return nb.inFlightForTest == null;
+        }, 'the saves to end');
         final page = readPage(file.readAsStringSync());
         final text = writePage(page);
         final newer = text.contains('typed words');
@@ -283,6 +292,7 @@ void main() {
           expect(holds(base64Encode(ref.bytes!)) || text.contains(base64Encode(ref.bytes!)) || File('${w.pages.path}/$id.assets/${ref.hash}.txt').existsSync(), isTrue, reason: '$why: the file');
         }
         w.crash(nb);
+        await ended();
       }
     }));
   }
