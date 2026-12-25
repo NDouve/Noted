@@ -240,7 +240,7 @@ class EdgeDraggingAutoScroller {
     _currentDuration = null;
   }
 
-  Future<void> _scroll() async {
+  Future<void> _scroll([double lastDelta = 0]) async {
     try {
       final RenderBox scrollRenderBox =
           scrollable.context.findRenderObject()! as RenderBox;
@@ -365,6 +365,14 @@ class EdgeDraggingAutoScroller {
           return;
         }
       }
+      // Noted patch: a target taller than the view is over both its ends, so
+      // the view went up and down by turns, for ever; at once, with no frame
+      // between, that froze the app.
+      if (_currentDuration == Duration.zero && delta * lastDelta < 0) {
+        _scrolling = false;
+
+        return;
+      }
       await scrollable.position.moveTo(
         newOffset,
         duration: _currentDuration ?? _animationDuration,
@@ -373,7 +381,7 @@ class EdgeDraggingAutoScroller {
       );
       onScrollViewScrolled?.call();
       if (_scrolling) {
-        await _scroll();
+        await _scroll(delta);
       }
     } catch (e) {
       debugPrint(e.toString());
