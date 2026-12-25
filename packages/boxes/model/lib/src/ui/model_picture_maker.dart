@@ -13,9 +13,10 @@ import '../render/model_renderer.dart';
 import 'model_viewport.dart';
 
 /// The saved picture of [data] in a box of [size], or null when none can be
-/// made or the model is too dense to draw whole. Where the renderer makes none (the browser) or fails at it, an image is
-/// drawn and made a PNG, smaller until the box takes it. [onTooDense] is told
-/// when there is none because the model takes more than a picture's work.
+/// made or the model is too dense to draw whole. Where the renderer makes none
+/// (the browser) or fails at it, an image is drawn and made a PNG, smaller until
+/// the box takes it. [onTooDense] is told when there is none because the model
+/// takes more than a picture's work.
 Future<ModelPicture?> makeBoxPicture(
   ModelRenderer renderer,
   ModelDescription description,
