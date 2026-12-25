@@ -827,6 +827,7 @@ class PageCanvasState extends State<PageCanvas>
   void initState() {
     super.initState();
     _c.addListener(_changed);
+    _c.boxes.typeName = widget.boxTypeName;
     _tools.addListener(_toolChanged);
     _find = _makeFind();
     _buildCommands();
@@ -889,6 +890,7 @@ class PageCanvasState extends State<PageCanvas>
   @override
   void didUpdateWidget(PageCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _c.boxes.typeName = widget.boxTypeName;
     if (oldWidget.controller != widget.controller || (widget.readOnly && !oldWidget.readOnly)) {
       _issuesClose.value = true;
       _pickClose.value = true;
