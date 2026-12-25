@@ -295,7 +295,9 @@ A user saves a code in Noted under a name (an alias); the AI passes the name as 
 
 **What an AI sees.** Pages that are Open or Privileged in effect, in the binders its connection was given; no code is asked for. Guarded pages and locked binders are never served.
 
-**Filing isn't there yet:** `file_to_inbox` answers `not_filed`, and no binder file is written.
+**Copies and folders that can't be read.** A page that more than one folder holds is given to no AI, and a folder counts for this even when its binder file is missing, not downloaded or not readable for now. Such a folder serves nothing itself. An answer comes from one state of the folders: they are read until two passes in a row are the same, and a folder that never holds still answers `unavailable`. A file that isn't downloaded is never fetched. Setup and the consent page name the folders when two hold one binder, and nothing can be allowed until one is moved away.
+
+**Filing isn't there yet:** `file_to_inbox` answers `not_filed`, and no binder file is written. The AI's instructions, setup and the consent page say so.
 
 ### Starting it
 
@@ -305,14 +307,15 @@ noted_connector init --data-dir DIR
 noted_connector --data-dir DIR --binder-root DIR --public-origin https://noted.example.com [--listen 127.0.0.1] [--port 8787]
 ```
 
-- `init` makes the data folder and prints the owner key once. The connector keeps only its hash. `replace-owner` prints a new one and ends the owner's sessions; connections stay. Both need the server stopped.
+- `init` makes the data folder and prints the owner key once. The connector keeps only its hash. `replace-owner` prints a new one and ends the owner's sessions; connections stay. Both need the server stopped. `init` takes a new or empty folder.
 - It speaks plain HTTP and listens on this computer only unless told otherwise. A tunnel or a proxy with a certificate gives it its public address and must pass the `Host` header on: another `Host` gets 421.
-- The data folder holds the connections, the hashes and the access log. It must be outside the binder folder. On macOS and Linux the connector makes it for its owner only (0700, files 0600) and refuses to start when others can open it. On Windows the rights of the folder above apply, so keep it in your user profile. The start says which folder it uses.
+- The data folder holds the connections, the hashes and the access log. It must be outside the binder folder and can't be a binder's folder or in one; a folder that isn't right is refused before anything is made in it, the lock included. On macOS and Linux the connector makes it for its owner only (0700, files 0600) and refuses to start when others can open it. On Windows the rights of the folder above apply, so keep it in your user profile. The start says which folder it uses.
 - One server at a time uses a data folder. Keep it on a local disk.
+- A stop takes no new request and saves no further change, gives the running ones a moment to end, then lets the data folder go.
 
 ### Setting it up
 
-At `/setup`, signed in with the owner key (30 minutes): choose the storage, what each binder gives new connections (read, or read and file), and optionally a project phrase per binder, with what a chat without it gets. Each connection can be given more or less, renamed or revoked. A change holds from the connection's next call; an answer or a filing that was under way when access was taken back is not given or written. Setup says when all pages of a binder are Guarded.
+At `/setup`, signed in with the owner key (30 minutes): choose the storage, what each binder gives new connections (nothing, read, or read and file), and optionally a project phrase per binder, with what a chat without it gets. Each connection can be given more or less, renamed or revoked. What takes access away is confirmed in a second step that says what stops. A change holds from the connection's next call; an answer or a filing that was under way when access was taken back is not given or written. Setup says when all pages of a binder are Guarded.
 
 In Claude, add a custom connector with the address `https://noted.example.com/mcp`. The consent page shows who asks, who confirmed the name, where the answer goes, when it was asked and what the AI gets. Allow only what you started yourself, just now: someone could send you a link that began in their own Claude account. That such an answer isn't accepted there is up to Claude, which checks the `state` it gave out.
 
@@ -321,9 +324,9 @@ Claude's own callback and callbacks on this computer (Claude Code) are allowed; 
 ### How it protects itself
 
 - **Tokens.** An access token lasts an hour, a code five minutes and one use. PKCE (S256) and the `resource` are required. A refresh gives a new pair; repeating the last refresh gives the same pair, and using an older one ends the connection's tokens. Only hashes are stored.
-- **The journal.** Every change is a row in a hash chain, flushed before it counts. A start repairs only what was never confirmed (one torn last line) and keeps the damaged file; anything else that doesn't fit stops the start and changes nothing.
-- **The one address it contacts** is a client's metadata address: HTTPS, public addresses only, checked and then connected to without asking the name again, no redirects, 64 KiB, 5 seconds.
-- **The access log** (`access-log.jsonl`) has the time, connection, tool, binder and outcome of each call, never a page's text, a phrase or a token. A call that can't be logged gives nothing.
+- **The journal.** Every change is a row in a hash chain, flushed before it counts. A start repairs only what was never confirmed (one torn last line) and keeps the damaged file; anything else that doesn't fit stops the start and changes nothing, not even that line.
+- **The one address it contacts** is a client's metadata address: HTTPS, public addresses only, all checked and then connected to in turn without asking the name again, no redirects, 64 KiB, 5 seconds.
+- **The access log** (`access-log.jsonl`) has the time, connection, tool, binder and outcome of each call, refused ones too, never what was sent, a page's text, a phrase or a token. The binder is the one that was read. A call that can't be logged gives nothing.
 - **Project phrases** are worked out two at a time, connections taking turns; nothing is refused for coming often.
 - **A long answer** is cut to what Claude takes and names the boxes that are cut or missing, to be read with `read_box`. The rest of a single box that is too long can't be read here.
 
