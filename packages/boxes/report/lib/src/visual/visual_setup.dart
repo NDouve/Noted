@@ -159,6 +159,7 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
         value: _data.title,
         canvas: _edits.canvas,
         boxId: _edits.boxId,
+        notice: _edits.notice,
         onDone: (text, {required isLast}) {
           _edits.change((now) => VisualCommands.setTitle(now, text.trim()));
           return null;
@@ -194,7 +195,8 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
         text: 'Pick another source',
         onPressed: () => setState(() => _isReplacing = true),
       ),
-      ...switch (source) {
+      // Also while it is still being read.
+      ...switch (_edits.asked) {
         final SheetRef ref => _sheet(ref),
         final FileRef ref when ref.isCsv => _file(ref),
         _ => const <Widget>[],
@@ -202,15 +204,20 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
     ];
   }
 
-  static SheetRef _with(SheetRef ref, {SheetArea? range, required bool header}) =>
-      SheetRef(box: ref.box, sheet: ref.sheet, range: range, header: header);
+  Future<bool> _setHeader(bool header) => _edits.pickOption(
+    (now) => switch (now) {
+      final SheetRef ref => ref.having(range: ref.range, header: header),
+      final FileRef ref => FileRef(file: ref.file, isCsv: ref.isCsv, delimiter: ref.delimiter, header: header),
+      _ => now,
+    },
+  );
 
   List<Widget> _sheet(SheetRef ref) => [
     SetupSwitch(
       key: setupKey('header'),
       label: 'First row has the names',
       value: ref.header,
-      onChanged: (value) => _edits.pick(_with(ref, range: ref.range, header: value)),
+      onChanged: _setHeader,
     ),
     SetupField(
       name: 'range',
@@ -219,6 +226,7 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
       value: areaText(ref.range),
       canvas: _edits.canvas,
       boxId: _edits.boxId,
+      notice: _edits.notice,
       onDone: (text, {required isLast}) {
         final SheetArea? area;
         try {
@@ -226,10 +234,13 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
         } on ReportRefusal catch (refusal) {
           return refusal.sentence;
         }
-        final now = _edits.live?.source;
-        if (now is! SheetRef || now.range == area) return null;
-        final next = _with(now, range: area, header: now.header);
-        isLast ? _edits.pickUnread(next) : _edits.pick(next);
+        final now = _edits.asked;
+        if (now is! SheetRef || (now.range == area && !isLast)) return null;
+        if (isLast) {
+          _edits.pickRangeUnread(area);
+        } else {
+          _edits.pickOption((now) => now is SheetRef ? now.having(range: area, header: now.header) : now);
+        }
         return null;
       },
     ),
@@ -242,25 +253,25 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
     DelimitedTable.noDelimiter: 'None',
   };
 
-  List<Widget> _file(FileRef ref) {
-    FileRef withParts({String? delimiter, bool? header}) =>
-        FileRef(file: ref.file, isCsv: true, delimiter: delimiter ?? ref.delimiter, header: header ?? ref.header);
-    return [
-      SetupMenu<String>(
-        key: setupKey('separator'),
-        label: 'Separator',
-        value: ref.delimiter,
-        choices: _delimiters,
-        onChosen: (value) => _edits.pick(withParts(delimiter: value)),
+  List<Widget> _file(FileRef ref) => [
+    SetupMenu<String>(
+      key: setupKey('separator'),
+      label: 'Separator',
+      value: ref.delimiter,
+      choices: _delimiters,
+      onChosen: (value) => _edits.pickOption(
+        (now) => now is FileRef
+            ? FileRef(file: now.file, isCsv: now.isCsv, delimiter: value, header: now.header)
+            : now,
       ),
-      SetupSwitch(
-        key: setupKey('header'),
-        label: 'First row has the names',
-        value: ref.header,
-        onChanged: (value) => _edits.pick(withParts(header: value)),
-      ),
-    ];
-  }
+    ),
+    SetupSwitch(
+      key: setupKey('header'),
+      label: 'First row has the names',
+      value: ref.header,
+      onChanged: _setHeader,
+    ),
+  ];
 
   // Chart ---------------------------------------------------------------------
 
@@ -467,6 +478,7 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
         hint: measureName(_data, VisualMeasure(id: id, field: measure.field, aggregation: measure.aggregation)),
         canvas: _edits.canvas,
         boxId: _edits.boxId,
+        notice: _edits.notice,
         onDone: (text, {required isLast}) {
           _edits.change((now) => VisualCommands.setMeasureName(now, id, text.trim()));
           return null;
@@ -522,6 +534,7 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
         isNumber: true,
         canvas: _edits.canvas,
         boxId: _edits.boxId,
+        notice: _edits.notice,
         onDone: (text, {required isLast}) {
           final typed = text.trim(), n = int.tryParse(typed);
           if (typed.isNotEmpty && (n == null || n < 1 || n > 1000000)) {
@@ -578,6 +591,7 @@ class _VisualSetupPanelState extends State<VisualSetupPanel> {
           value: field.unit ?? '',
           canvas: _edits.canvas,
           boxId: _edits.boxId,
+          notice: _edits.notice,
           onDone: (text, {required isLast}) {
             _edits.change((now) => VisualCommands.setUnit(now, id, text.trim()));
             return null;

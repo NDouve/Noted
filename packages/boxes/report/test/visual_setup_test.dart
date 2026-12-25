@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_report/noted_box_report.dart';
 import 'package:noted_box_report/src/chart/chart_view.dart' show canDraw;
+import 'package:noted_box_report/src/visual/setup_controls.dart' show SetupMenu, SetupSwitch;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -310,7 +311,118 @@ void main() {
     expect(w.c.canUndo, isFalse);
   });
 
+  // Nothing is awaited between two options: the first is still being read.
+  void setHeader(VisualWorld w, bool value) => w.t.widget<SetupSwitch>(w.control('header')).onChanged(value);
+
+  testWidgets('a range and the header row picked at once both hold, and are one step back', (t) async {
+    final w = await open(t);
+    final before = w.saved;
+    await w.type('range', 'A1:C3');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    setHeader(w, false);
+    await w.settle();
+    final source = w.saved.source! as SheetRef;
+    expect((source.range, source.header), ((top: 0, left: 0, bottom: 2, right: 2), false));
+    w.c.undo();
+    await w.settle();
+    expect((w.saved, w.c.canUndo), (before, false));
+
+    // The other way round, with the page saved while the header is read.
+    await w.type('range', 'A1:D3');
+    setHeader(w, false);
+    w.c.commitOpenEditors();
+    expect((w.saved.source! as SheetRef).range, isNotNull);
+    await w.settle();
+    final both = w.saved.source! as SheetRef;
+    expect((both.range, both.header), ((top: 0, left: 0, bottom: 2, right: 3), false));
+    w.c.undo();
+    await w.settle();
+    final first = w.saved.source! as SheetRef;
+    expect((first.range, first.header), (both.range, true));
+    expect(find.byKey(visualStatusKey), findsOneWidget);
+  });
+
+  testWidgets('the separator and the header row of a file picked at once both hold', (t) async {
+    final files = PageFiles()..picksText('a.csv', 'Region;Amount\nNorth;1\nSouth;2\n');
+    final w = await open(t, files: files);
+    await w.press(w.control('replace'));
+    await w.press(find.byKey(chooseFileKey));
+    final before = w.saved;
+    t.widget<SetupMenu<String>>(w.control('separator')).onChosen(',');
+    setHeader(w, false);
+    await w.settle();
+    expect((w.saved.file!.delimiter, w.saved.file!.header), (',', false));
+    w.c.undo();
+    await w.settle();
+    expect(w.saved, before);
+    // The same file, chosen again, is read as it was.
+    setHeader(w, false);
+    await w.settle();
+    await w.choose('separator', 'Comma');
+    final now = w.saved;
+    await w.press(w.control('replace'));
+    await w.press(find.byKey(chooseFileKey));
+    expect(w.saved, now);
+    // Another one is read anew.
+    files.picksText('b.csv', 'Region;Amount\nEast;1\n');
+    await w.press(w.control('replace'));
+    await w.press(find.byKey(chooseFileKey));
+    expect((w.saved.file!.delimiter, w.saved.file!.header), (';', true));
+  });
+
+  testWidgets('the sheet it is already, picked again, keeps its range, header row and chart', (t) async {
+    final w = await open(
+      t,
+      data: {
+        ..._json({'kind': 'pie'}),
+        'source': {
+          ...mainSheet,
+          'range': {'top': 0, 'left': 0, 'bottom': 2, 'right': 3},
+        },
+      },
+    );
+    final before = w.saved;
+    await w.press(w.control('replace'));
+    await w.press(find.byKey(sheetOfferKey('s', 'id-Main')));
+    expect((w.saved, w.c.canUndo), (before, false));
+    expect(w.control('replace'), findsOneWidget);
+    // The header row is taken as the user set it, not guessed again.
+    setHeader(w, false);
+    await w.settle();
+    await w.press(w.control('replace'));
+    await w.press(find.byKey(sheetOfferKey('s', 'id-Main')));
+    expect((w.saved.source! as SheetRef).header, isFalse);
+  });
+
   // Typing -------------------------------------------------------------------
+
+  for (final (name, text, sentence) in [
+    ('range', 'here', '“Cells” of the chart wasn\'t changed. Type the first and the last cell, such as A1:D20.'),
+    ('top', '0', '“Show top” of the chart wasn\'t changed. Type a whole number from 1, or nothing for all.'),
+  ]) {
+    for (final (how, leave) in <(String, Future<void> Function(VisualWorld w))>[
+      ('the setup closes', (w) => w.press(w.control('close'))),
+      ('the box is left', (w) async => w.c.leaveFocusView()),
+      ('the page is saved and closed', (w) async {
+        w.c.commitOpenEditors();
+        await w.settle();
+        await w.t.pumpWidget(const SizedBox());
+      }),
+    ]) {
+      testWidgets('text in $name that isn\'t taken is said once when $how', (t) async {
+        final files = PageFiles();
+        final w = await open(t, files: files);
+        final before = w.saved;
+        await w.type(name, text);
+        expect(files.notices, isEmpty);
+        await leave(w);
+        await w.settle();
+        expect(files.notices, [sentence]);
+        expect(w.saved, before);
+        expect(t.takeException(), isNull);
+      });
+    }
+  }
 
   for (final (how, leave) in <(String, Future<void> Function(WidgetTester t, VisualWorld w))>[
     ('on Enter', (t, w) => t.testTextInput.receiveAction(TextInputAction.done)),

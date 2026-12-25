@@ -4,6 +4,7 @@
 
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart' show BoxScrollScope;
 
@@ -15,10 +16,14 @@ import 'chart_look.dart';
 
 /// Where the legend of a chart goes, and how much room it takes.
 final class LegendPlan {
-  const LegendPlan._(this.size, this.isBeside, this.columns, this.rows, this.rowHeight);
+  const LegendPlan._(this.size, this.isBeside, this.columns, this.rows, this.rowHeight, {this.line});
 
   /// The space between the legend and the plot.
   static const double gap = 12;
+
+  /// The least height that a legend of one line leaves between the axes, or a
+  /// third of the chart where that is less.
+  static const double leastPlot = 100;
 
   /// The names that are measured for the width of the columns: the first ones,
   /// which show before anything is scrolled.
@@ -43,7 +48,7 @@ final class LegendPlan {
       if (most < 1) return null;
       return LegendPlan._(Size(beside, area.height), true, 1, math.min(most, count), rowHeight);
     }
-    if (area.height < 150 * s || area.width < 140 * s) return null;
+    if (area.height < 150 * s || area.width < 140 * s) return _inLine(data, area, look, labels, rowHeight);
     final columns = math.max(1, area.width ~/ math.min(cell, math.min(220 * s, area.width)));
     final rows = (count / columns).ceil(), most = math.max(1, area.height * 0.3 ~/ rowHeight);
     // Half a row shows that there is more.
@@ -51,8 +56,40 @@ final class LegendPlan {
     return LegendPlan._(Size(area.width, height), false, columns, math.min(rows, most), rowHeight);
   }
 
+  /// One line below, which scrolls sideways. A plot this low has no titles.
+  static LegendPlan? _inLine(ChartData data, Size area, ChartLook look, ChartLabels labels, double rowHeight) {
+    final axis = data.isRound ? 0 : 1.5 * look.line + 8, plot = area.height - rowHeight - gap - axis;
+    if (plot < math.min(leastPlot, area.height / 3) || area.width < 72 * look.scale) return null;
+    final count = legendLength(data), most = 160 * look.scale;
+    final share = data.isRound ? 52 * look.scale : 0;
+    // How many show before anything is scrolled, and whether that is all.
+    final more = labels.of('+${groupDigits('$count')} more', look).width;
+    var used = 0.0, shown = 0, fits = true;
+    for (var i = 0; i < count; i++) {
+      final cell = math.min(labels.of(legendName(data, i), look).width, most) + share + swatchWidth + 6 + 14;
+      if (used + cell > area.width) {
+        fits = false;
+        break;
+      }
+      used += cell;
+      if (used + more <= area.width) shown = i + 1;
+    }
+    return LegendPlan._(
+      Size(area.width, rowHeight),
+      false,
+      count,
+      1,
+      rowHeight,
+      line: (shown: fits ? count : shown, widest: most),
+    );
+  }
+
   final Size size;
   final bool isBeside;
+
+  /// There when the names are in one line: how many a picture has room for, and
+  /// how wide a name gets.
+  final ({int shown, double widest})? line;
   final int columns;
 
   /// The whole rows there is room for.
@@ -78,6 +115,7 @@ class ChartLegend extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (plan.line case final line?) return _inLine(context, line.shown, line.widest);
     final count = legendLength(data), rows = (count / plan.columns).ceil();
     final fits = rows * plan.rowHeight <= plan.size.height + 0.5;
     final shownRows = offscreen ? math.min(rows, math.max(1, plan.size.height ~/ plan.rowHeight)) : rows;
@@ -109,6 +147,39 @@ class ChartLegend extends StatelessWidget {
     );
   }
 
+  Widget _inLine(BuildContext context, int shown, double widest) {
+    final count = legendLength(data), fits = shown == count;
+    final list = ListView.builder(
+      scrollDirection: Axis.horizontal,
+      padding: EdgeInsets.zero,
+      itemCount: offscreen && !fits ? shown + 1 : count,
+      physics: offscreen || fits ? const NeverScrollableScrollPhysics() : null,
+      itemBuilder: (context, index) => Center(
+        child: ConstrainedBox(
+          // A name is cut, not its share.
+          constraints: BoxConstraints(maxWidth: widest + (data.isRound ? 52 * look.scale : 0) + swatchWidth + 6 + 14),
+          child: _entry(index, count, offscreen ? shown : count),
+        ),
+      ),
+    );
+    return ExcludeSemantics(
+      child: SizedBox.fromSize(
+        size: plan.size,
+        child: BoxScrollScope(
+          child: Builder(
+            builder: (context) => ScrollConfiguration(
+              // A mouse has no wheel that goes sideways.
+              behavior: ScrollConfiguration.of(
+                context,
+              ).copyWith(dragDevices: PointerDeviceKind.values.toSet(), scrollbars: false),
+              child: list,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _entry(int index, int count, int shown) {
     if (index >= count || index > shown) return const SizedBox();
     if (index == shown) {
@@ -119,6 +190,7 @@ class ChartLegend extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(right: 14),
       child: Row(
+        mainAxisSize: plan.line == null ? MainAxisSize.max : MainAxisSize.min,
         children: [
           SeriesSwatch(
             data.isRound ? data.styleOf(point!) : data.series[index].style,

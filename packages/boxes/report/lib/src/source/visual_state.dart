@@ -138,15 +138,19 @@ final class ReadingFailed extends VisualState {
 
 /// The chart can't be drawn, or [isNewer]: a newer version made it.
 final class CannotDraw extends VisualState {
-  const CannotDraw(this.text) : isNewer = false;
+  const CannotDraw(this.text) : isNewer = false, isOfDevice = false;
 
-  const CannotDraw.newer() : text = 'A newer version of Noted made this chart.', isNewer = true;
+  const CannotDraw.newer() : text = 'A newer version of Noted made this chart.', isNewer = true, isOfDevice = true;
+
+  /// Its kind is known, and isn't drawn yet.
+  const CannotDraw.notYet() : text = 'This kind of chart can\'t be drawn yet.', isNewer = false, isOfDevice = true;
 
   @override
   final String text;
-
-  /// Says something of this device, not of the chart.
   final bool isNewer;
+
+  /// Says something of this device, not of the chart: another one may draw it.
+  final bool isOfDevice;
 }
 
 /// No row passes the slicers, or the source has none.

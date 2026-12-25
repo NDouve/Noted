@@ -5,12 +5,15 @@
 // The chart as a widget: what it says, its details, its keyboard, its
 // semantics and what it costs.
 
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_report/report_data.dart';
+import 'package:noted_box_report/src/chart/axis_plot.dart';
 import 'package:noted_box_report/src/chart/chart_card.dart';
 import 'package:noted_box_report/src/chart/chart_labels.dart';
 import 'package:noted_box_report/src/chart/chart_legend.dart';
@@ -359,9 +362,56 @@ void main() {
       expect(t.getRect(find.byType(ChartLegend)).left, greaterThan(plot().right));
       await t.pumpChart(asked, size: const Size(300, 300));
       expect(t.getRect(find.byType(ChartLegend)).top, greaterThan(plot().bottom));
-      await t.pumpChart(asked, size: const Size(160, 110));
+      await t.pumpChart(asked, size: const Size(160, 68));
       expect(find.byType(ChartLegend), findsNothing);
       expect(stateOf(t).plot.labels, isNotEmpty);
+    });
+
+    testWidgets('that has no room leaves the names to the details, with their colour', (t) async {
+      await t.pumpChart(await made(t, twoSeries), size: const Size(160, 68));
+      expect(find.byType(ChartLegend), findsNothing);
+      await mouse(t, markAt(t, 1));
+      expect(card(t), ['North', 'Web', '7 €']);
+      expect(find.descendant(of: find.byType(ChartCard), matching: find.byType(SeriesSwatch)), findsOneWidget);
+    });
+
+    testWidgets('is one line where the room is low, and the titles go before it', (t) async {
+      final asked = await made(t, twoSeries);
+      final names = find.descendant(of: find.byType(ChartLegend), matching: find.byType(Text));
+      for (final (size, scale) in const [(Size(160, 110), 1.0), (Size(300, 140), 1.0), (Size(370, 210), 2.0)]) {
+        await t.pumpChart(asked, size: size, textScale: scale);
+        final plot = stateOf(t).plot as AxisPlot;
+        expect(names, findsNWidgets(2), reason: '$size');
+        expect(t.getTopLeft(names.first).dy, t.getTopLeft(names.last).dy, reason: '$size');
+        expect(plot.plot.height, greaterThanOrEqualTo(math.min(100, size.height / 3)), reason: '$size');
+        expect(plot.labels.map((label) => label.painter.plainText), isNot(contains(startsWith('Sum of'))));
+        expect(t.takeException(), isNull);
+      }
+    });
+
+    testWidgets('of one line scrolls sideways, also by mouse, and a picture counts what it leaves out', (t) async {
+      final asked = await made(
+        t,
+        () => ask(ChartKind.line, [
+          for (var i = 0; i < 180; i++) ['a', 'Series ${'$i'.padLeft(3, '0')}', i],
+        ], series: true),
+      );
+      const size = Size(320, 130);
+      await t.pumpChart(asked, size: size);
+      expect(t.getSize(find.byType(ChartLegend)).height, lessThan(24));
+      expect(find.byType(SeriesSwatch).evaluate().length, lessThan(20));
+      for (var i = 0; i < 40 && find.text('Series 179').evaluate().isEmpty; i++) {
+        await t.drag(find.byType(ChartLegend), const Offset(-1000, 0), kind: PointerDeviceKind.mouse);
+        await t.pump();
+      }
+      expect(find.text('Series 179'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+      await t.pumpChart(asked, size: size, offscreen: true);
+      final shown = find.byType(SeriesSwatch).evaluate().length;
+      expect(shown, greaterThan(0));
+      final rest = find.text('+${180 - shown} more');
+      expect(rest, findsOneWidget);
+      expect(t.getRect(rest).right, lessThanOrEqualTo(t.getRect(find.byType(ChartLegend)).right));
     });
 
     testWidgets('is only there for more than one series', (t) async {

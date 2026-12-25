@@ -342,6 +342,29 @@ void main() {
     });
   });
 
+  for (final kind in ['matrix', 'histogram', 'combo']) {
+    reportTest(
+      'a $kind that is stored isn\'t worked out, and its rows stay',
+      [
+        sheet(regions),
+        visual('v', sumJson(chart: {'kind': kind, 'x': 'a', 'series': 'r'}), text: shownRows),
+      ],
+      (rig) async {
+        final reader = rig.watch('v');
+        await rig.wait();
+        final state = reader.settled!;
+        expect(state, isA<CannotDraw>());
+        expect(state.text, 'This kind of chart can\'t be drawn yet.');
+        rig.editSheet([
+          ...regions,
+          ['East', 9],
+        ]);
+        await rig.wait();
+        expect((rig.report.queries, rig.commits.length, rig.snapshot('v')), (0, 0, shownRows));
+      },
+    );
+  }
+
   reportTest(
     'a histogram without bins gets round ones',
     [
@@ -352,7 +375,10 @@ void main() {
       visual('v', sumJson(chart: {'kind': 'histogram', 'x': 'a'})),
     ],
     (rig) async {
-      final reader = rig.read('v');
+      // As it will be once they are drawn.
+      final reader = VisualReader(rig.report, isDrawn: (_) => true);
+      addTearDown(reader.dispose);
+      reader.show(rig.visualData('v'));
       await rig.wait();
       final rows = rowsOf(reader.state);
       expect(rows.length, greaterThan(2));
