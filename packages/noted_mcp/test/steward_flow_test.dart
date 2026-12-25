@@ -273,6 +273,38 @@ void main() {
     expect((await call('move_box', {'page_id': Ids.binderPriv, 'box_id': boxes['organize'], 'x': 5, 'y': 5})).isError, isFalse);
   });
 
+  // Class of area-data-integrity-3 2026-12-21, R-5.
+  test('a closed flow edit keeps the stored bytes of what it does not change', () async {
+    install();
+    final id = usersBox('write');
+    approve(levels: [(Ids.binderPriv, id, 'write')]);
+    final file = File(pagePath(Ids.binderPriv));
+    final page = pageOf(Ids.binderPriv);
+    final box = page.node(id)! as BoxRecord;
+    final obj = RawObject.parse(box.data!.text);
+    final items = JsonSpanReader.readArray(obj['items']!.text);
+    // As another tool may write them: a member of the changed item, and another item.
+    const member = r'"later" : [ "\u0041", 12345678901234567890 ]';
+    final at = items.indexWhere((r) => RawObject.parse(r.text).string('id') == 's1');
+    final texts = [for (final r in items) r.text];
+    texts[at] = '${texts[at].substring(0, texts[at].length - 1)},$member}';
+    final other = at == 0 ? 1 : 0;
+    texts[other] = '${texts[other].substring(0, texts[other].length - 1)}, $member }';
+    final data1 = obj.set('items', RawJson.trusted('[${texts.join(',')}]')).set('future', const RawJson.trusted('{ "x" : 1E2 }')).toRaw();
+    file.writeAsStringSync(writePage(page.replaceNode(box.withContent(data: data1, dataVersion: flowDataVersion, snapshotText: box.snapshotText, newRev: 'r-user'))));
+    final out = await call('edit_box', {
+      'page_id': Ids.binderPriv,
+      'box_id': id,
+      'ops': [tick],
+    });
+    expect(out.isError, isFalse, reason: out.text);
+    expect(flowOf(Ids.binderPriv, id).itemsById['s1']!.status, 'done');
+    final after = file.readAsStringSync();
+    expect(after, contains(texts[other]));
+    expect(after, contains('{ "x" : 1E2 }'));
+    expect(member.allMatches(after), hasLength(2));
+  });
+
   test('a level loosened on another computer and not confirmed here is pending_approval', () async {
     install();
     final id = usersBox('organize');
