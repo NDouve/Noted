@@ -80,6 +80,7 @@ void main() {
   Future<Notebook> start({RecoveryLock? lock}) async {
     final nb = w.make(lock: lock);
     await nb.load();
+    await nb.unfinishedIdleForTest;
     return nb;
   }
 
@@ -148,6 +149,14 @@ void main() {
       var nb = await start();
       nb = await restart(nb);
       expect(nb.unfinishedSaves.single.title, 'Plan');
+      expect(
+        nb.unfinishedSaves.single.tooltip,
+        allOf(
+          contains('The page is not here any more.'),
+          contains('Keep both makes the page again.'),
+          isNot(contains('page file')),
+        ),
+      );
       expect(nb.tree[_id], isNull);
       expect(page().existsSync(), isFalse);
     });
@@ -386,6 +395,166 @@ void main() {
     });
   });
 
+  group('beside the replay:', () {
+    // Quits when Keep both has written its entry and has not deleted the temp.
+    Future<void> cutShort() async {
+      page().writeAsStringSync(_since);
+      temp().writeAsStringSync(_more);
+      final nb = await start();
+      final reached = Completer<void>();
+      nb.syncHook = (p, _) async {
+        if (p != 'unfinished-kept') return;
+        reached.complete();
+        await Completer<void>().future;
+      };
+      unawaited(nb.keepUnfinishedSave(temp().path).catchError((Object _) {}));
+      await reached.future;
+      w.crash(nb);
+    }
+
+    test(
+      'the entry of Keep both waits while its save cannot be read',
+      () async {
+        await cutShort();
+        var nb = w.make();
+        var held = true;
+        nb.syncHook = (p, path) async {
+          if (held && p == 'unfinished-read' && path == temp().path) {
+            throw accessDenied(path);
+          }
+        };
+        await nb.load();
+        await nb.unfinishedIdleForTest;
+        expect(page().readAsStringSync(), _since);
+        expect(w.recFiles(), hasLength(1));
+        expect(temp().existsSync(), isTrue);
+        held = false;
+        await nb.recoverNowForTest();
+        expect(boxes('00000000000000b1'), 1);
+        expect((w.recFiles().length, temp().existsSync()), (0, false));
+        // The box is deleted after it landed: it is not offered once more.
+        page().writeAsStringSync(_since);
+        nb = await restart(nb);
+        expect(nb.unfinishedSaves, isEmpty);
+        expect(page().readAsStringSync(), _since);
+      },
+    );
+
+    test(
+      'an entry Keep both did not write lands, and a save with its text stays',
+      () async {
+        page().writeAsStringSync(_since);
+        var nb = await start();
+        await nb.recoveryStoreForTest!.transaction(
+          (tx) => tx.write(
+            folder: w.pages.absolute.path,
+            page: readPage(_more),
+            baseText: null,
+            time: DateTime.now(),
+            freshSlot: true,
+          ),
+        );
+        temp().writeAsStringSync(_more);
+        nb = await restart(nb);
+        expect((boxes('00000000000000b1'), boxes('00000000000000c1')), (1, 1));
+        expect(w.recFiles(), isEmpty);
+        expect(temp().readAsStringSync(), _more);
+        expect(nb.unfinishedSaves, hasLength(1));
+      },
+    );
+
+    for (final stamps in [true, false]) {
+      test(
+        '300 pages and 50 saves are read once, ${stamps ? 'and one that changed again' : 'also without file stamps'}',
+        () async {
+          noFileStampsForTest = !stamps;
+          addTearDown(() => noFileStampsForTest = false);
+          String idOf(int i) => i.toRadixString(16).padLeft(16, '0');
+          for (var i = 1; i <= 300; i++) {
+            final id = idOf(i);
+            page(id).writeAsStringSync(_page([], id: id));
+            if (i > 50) continue;
+            temp(id: id).writeAsStringSync(
+              _page([_note('00000000000000b1', 'only in the save')], id: id),
+            );
+          }
+          final reads = <String>[];
+          final nb = w.make();
+          nb.syncHook = (p, path) async {
+            if (p == 'unfinished-read') reads.add(path);
+          };
+          await nb.load();
+          await nb.unfinishedIdleForTest;
+          expect(nb.unfinishedSaves, hasLength(50));
+          expect(reads.toSet(), hasLength(reads.length), reason: 'each once');
+          expect(reads, hasLength(100), reason: '50 saves and their pages');
+          reads.clear();
+          await nb.recoverNowForTest();
+          await nb.unfinishedIdleForTest;
+          expect(reads, isEmpty, reason: 'the second pass');
+          final one = temp(id: idOf(7));
+          one.writeAsStringSync(
+            _page([
+              _note('00000000000000b1', 'another text, longer'),
+            ], id: idOf(7)),
+          );
+          await nb.recoverNowForTest(onlyLoc: '${w.root.path}/elsewhere');
+          await nb.unfinishedIdleForTest;
+          expect(reads, isEmpty, reason: 'a pass of another folder');
+          await nb.recoverNowForTest();
+          await nb.unfinishedIdleForTest;
+          expect(reads, stamps ? [one.path] : isEmpty);
+          // An action always reads: what was listed is not there any more.
+          reads.clear();
+          if (!stamps) {
+            nb.questioner = (_, _) async => true;
+            await expectLater(
+              nb.deleteUnfinishedSave(one.path),
+              throwsA(isA<NotebookException>()),
+            );
+            expect(reads, contains(one.path));
+            expect(one.existsSync(), isTrue);
+          }
+        },
+      );
+    }
+
+    test('a folder that answers slowly holds up neither the first page nor another folder', () async {
+      page().writeAsStringSync(_since);
+      final first = await start();
+      await first.addBinder(w.other.path);
+      final other = await first.createPage(binderPath: w.other.absolute.path);
+      await first.flush();
+      w.crash(first);
+      final text = page(other, w.other).readAsStringSync();
+      final slow = temp(id: other, dir: w.other)
+        ..writeAsStringSync(
+          writePage(
+            readPage(text).insertNode(
+              readPage(_more).node('00000000000000b1')! as BoxRecord,
+            ),
+          ),
+        );
+      temp().writeAsStringSync(_more);
+      final nb = w.make();
+      final gate = Completer<void>();
+      nb.syncHook = (p, path) async {
+        if (p == 'unfinished-read' && path == slow.path) await gate.future;
+      };
+      await nb.load().timeout(const Duration(seconds: 20));
+      expect(nb.currentId, _id);
+      await until(
+        () => nb.unfinishedSaves.length == 1,
+        what: 'the quick folder',
+      );
+      await nb.keepUnfinishedSave(temp().path);
+      expect(boxes('00000000000000b1'), 1);
+      gate.complete();
+      await nb.unfinishedIdleForTest;
+      expect(nb.unfinishedSaves.single.path, slow.path);
+    });
+  });
+
   test('Delete asks first, and deletes only that save', () async {
     page().writeAsStringSync(_old);
     temp().writeAsStringSync(_more);
@@ -463,6 +632,7 @@ void main() {
       final (file, same) = await inBinder();
       final nb = downloadOnly();
       await nb.load();
+      await nb.unfinishedIdleForTest;
       await refused(nb, file);
       expect(same.existsSync(), isTrue);
     });
@@ -473,6 +643,7 @@ void main() {
           .writeAsStringSync(_more);
       final nb = downloadOnly();
       await nb.load();
+      await nb.unfinishedIdleForTest;
       expect(nb.unfinishedSaves, isEmpty);
       expect(file.existsSync(), isTrue);
     });
@@ -519,18 +690,20 @@ void main() {
   });
 
   testWidgets(
-    'its row names the page and the time, has Keep both and Delete, and Delete asks',
+    'its row names the page and the time, Delete asks, and Keep both adds it to the page',
     (t) async {
       t.view.physicalSize = const Size(1280, 800);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       late Directory root;
       late Notebook nb;
-      late File file;
+      late File file, kept;
       await t.runAsync(() async {
         root = await Directory.systemTemp.createTemp('noted_unfinished');
         final pages = await Directory('${root.path}/pages').create();
         File('${pages.path}/$_id.canvas').writeAsStringSync(_old);
+        kept = File('${pages.path}/$_id.canvas.${_begun + 60000000}-0.tmp')
+          ..writeAsStringSync(_since);
         file = File('${pages.path}/$_id.canvas.$_begun-0.tmp')
           ..writeAsStringSync(_more);
         nb = Notebook(
@@ -542,6 +715,7 @@ void main() {
           folderCheckInterval: Duration.zero,
         );
         await nb.load();
+        await nb.unfinishedIdleForTest;
       });
       await t.pumpWidget(NotedApp(notebook: nb));
       Future<void> settle() async {
@@ -554,7 +728,7 @@ void main() {
       await settle();
       expect(
         find.textContaining('Unfinished save of "Plan", 2023-11-1'),
-        findsOneWidget,
+        findsNWidgets(2),
       );
       expect(find.textContaining('only in the save'), findsNothing);
       expect(
@@ -574,12 +748,23 @@ void main() {
       await settle();
       await t.tap(find.byKey(const ValueKey('trouble-question-yes')));
       await settle();
-      for (var i = 0; i < 20 && nb.unfinishedSaves.isNotEmpty; i++) {
+      for (var i = 0; i < 20 && nb.unfinishedSaves.length > 1; i++) {
         await settle();
       }
       await settle();
       expect(file.existsSync(), isFalse);
+      expect(find.textContaining('Unfinished save'), findsOneWidget);
+      await t.tap(find.byKey(ValueKey('unfinished-save-keep-${kept.path}')));
+      for (var i = 0; i < 20 && nb.unfinishedSaves.isNotEmpty; i++) {
+        await settle();
+      }
+      await settle();
       expect(find.textContaining('Unfinished save'), findsNothing);
+      expect(kept.existsSync(), isFalse);
+      expect(
+        File('${kept.parent.path}/$_id.canvas').readAsStringSync(),
+        contains('only in the page'),
+      );
       await t.pumpWidget(const SizedBox());
       await settleSaves(t, nb);
       await t.runAsync(() async {

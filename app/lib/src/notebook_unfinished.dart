@@ -10,7 +10,8 @@ part of 'notebook.dart';
 // or deletes it. Nothing here can tell whether that text was published, thrown
 // away or deleted since, so it never lands by itself and is never called newer.
 //
-// Only one that holds the text of the page file is removed unasked.
+// Only one that holds the text of the page file is removed unasked, and the one
+// the user chose Keep both for.
 
 /// A page save that was never finished, listed under "Can't open".
 class UnfinishedSave {
@@ -20,6 +21,7 @@ class UnfinishedSave {
     required this.title,
     required this.time,
     required this.canAct,
+    this.pageGone = false,
   });
 
   /// The temporary file.
@@ -36,6 +38,9 @@ class UnfinishedSave {
   /// download only, held or away, nor without the recovery lock.
   final bool canAct;
 
+  /// Whether the page itself is not there any more.
+  final bool pageGone;
+
   String get _when {
     final l = time.toLocal();
     String two(int n) => n.toString().padLeft(2, '0');
@@ -45,25 +50,52 @@ class UnfinishedSave {
   String get label => 'Unfinished save of "$title", $_when';
 
   /// The sidebar's explanation, ending with what can be done.
-  String get tooltip =>
-      'Noted stopped while it was saving "$title" on $_when. The page file holds something else. '
-      '${canAct ? 'Keep both adds what was in this save to the page. Delete removes it.' : "Nothing can be changed here now, so it stays as it is."}';
+  String get tooltip => [
+    'Noted stopped while it was saving "$title" on $_when.',
+    pageGone
+        ? 'The page is not here any more.'
+        : 'The page file holds something else.',
+    if (!canAct)
+      'Nothing can be changed here now, so it stays as it is.'
+    else if (pageGone)
+      'Keep both makes the page again. Delete removes this save.'
+    else
+      'Keep both adds what was in this save to the page. Delete removes it.',
+  ].join(' ');
 }
 
-// A listed unfinished save with what it was listed for.
+// A listed unfinished save with what it was listed for. [text] is the hash of its
+// page's text as this version writes it.
 typedef _Unfinished = ({
   String path,
   String loc,
   int micros,
-  List<int> bytes,
-  NotedPage page,
+  ContentIdentity identity,
+  String pageId,
+  String title,
+  String text,
 });
+
+// What the last read of a page file or a page temp found. Kept while the file's
+// stamp is the same; where files have no stamps it is read once per start, and
+// again before anything is done with it.
+typedef _SeenPage = ({
+  FileStamp? stamp,
+  _Seen state,
+  ContentIdentity? identity,
+  String? pageId,
+  String? title,
+  String? text,
+});
+
+enum _Seen { page, notPage, missing, notNow }
 
 // The temporary name of a page save: the page file's, the time in microseconds
 // and a number. A name a sweep gave it is one too.
 final RegExp _pageTempName = RegExp(
   r'^(.+\.canvas)\.(\d{16})-\d+(?:-(?:recovered|conflict)-[0-9a-f]+)?\.tmp$',
 );
+final RegExp _setAsideName = RegExp(r'\.[^.]+\.cas-(?:old|verified)$');
 
 // Page saves that began later are this process's own, or belong to another one
 // that is running: they are never touched.
@@ -76,17 +108,24 @@ extension NotebookUnfinishedSaves on Notebook {
       if (_locOfFolder(File(u.path).parent.path) == u.loc)
         UnfinishedSave(
           path: u.path,
-          pageId: u.page.id,
-          title: Notebook._titleOrUntitled(
-            _metas[u.page.id]?.title ?? u.page.meta.title,
-          ),
+          pageId: u.pageId,
+          title: Notebook._titleOrUntitled(_metas[u.pageId]?.title ?? u.title),
           time: DateTime.fromMicrosecondsSinceEpoch(u.micros),
           canAct: _mayActOnUnfinished(u),
+          pageGone: _pageGoneFor(u),
         ),
   ];
 
+  /// Completes when the unfinished saves of every folder have been looked at.
+  @visibleForTesting
+  Future<void> get unfinishedIdleForTest async {
+    while (_unfinishedRuns.isNotEmpty) {
+      await Future.wait(_unfinishedRuns.values.toList());
+    }
+  }
+
   bool _mayActOnUnfinished(_Unfinished u) {
-    final home = _loc[u.page.id];
+    final home = _loc[u.pageId];
     if (_recovery == null ||
         _isLocked(u.loc) ||
         (home != null && _isLocked(home))) {
@@ -95,9 +134,26 @@ extension NotebookUnfinishedSaves on Notebook {
     return recoveryLock?.check() ?? true;
   }
 
-  // Lists the page temps of [st]'s folder, in the scan's turn at it. [sweep]: a
-  // temp whose own delete was cut short is put back first.
-  Future<void> _findUnfinished(PageStore st, {required bool sweep}) async {
+  // Not listed, and not among the files that can't be opened either.
+  bool _pageGoneFor(_Unfinished u) {
+    if (_loc.containsKey(u.pageId)) return false;
+    final file = Notebook._key(
+      '${File(u.path).parent.path}${Platform.pathSeparator}${u.pageId}.canvas',
+    );
+    return ![
+      ...unreadable,
+      ...?_binders[u.loc]?.unreadable,
+    ].any((x) => Notebook._key(x.path) == file);
+  }
+
+  // Lists the page temps of [st]'s folder, in the scan's turn at it, and the names
+  // of the page's copies. [sweep]: a temp whose own delete was cut short is put
+  // back first, under the coordination the scan decided with.
+  Future<void> _findUnfinished(
+    PageStore st, {
+    required bool sweep,
+    required CoordinationCheck expect,
+  }) async {
     final dir = st.directory;
     final before = _unfinishedBefore;
     bool ours(String name) {
@@ -105,87 +161,207 @@ extension NotebookUnfinishedSaves on Notebook {
       return m != null && int.parse(m[2]!) < before;
     }
 
-    final found = <String>{};
+    final temps = <String>{}, asides = <String>{}, copies = <String>{};
     try {
       if (sweep) {
         await sweepAsideFiles(
           dir,
           extension: '.tmp',
           only: ours,
-          expect: captureCoordinationCheck([dir.path]),
+          expect: expect,
           stillAllowed: () => !_disposed,
         );
       }
       if (await dir.exists()) {
         await for (final f in dir.list(followLinks: false)) {
-          if (f is File && ours(_nameOfFile(f.path))) found.add(f.path);
+          if (f is! File) continue;
+          final name = _nameOfFile(f.path);
+          if (ours(name)) {
+            temps.add(f.path);
+          } else if (_setAsideName.hasMatch(name) &&
+              ours(name.replaceFirst(_setAsideName, ''))) {
+            asides.add(f.path);
+          } else if (conflictCopyOriginalNames(name).isNotEmpty) {
+            copies.add(f.path);
+          }
         }
       }
+    } on StorageBusy {
+      return; // what was known stays
     } on FileSystemException catch (e) {
       debugPrint('Looking for unfinished saves in a page folder failed: $e');
       return;
     }
     final key = Notebook._key(dir.path);
-    _pageTemps.removeWhere((p) => Notebook._key(File(p).parent.path) == key);
-    _pageTemps.addAll(found);
+    for (final (all, now) in [
+      (_pageTemps, temps),
+      (_pageTempAsides, asides),
+      (_pageCopies, copies),
+    ]) {
+      all.removeWhere((p) => Notebook._key(File(p).parent.path) == key);
+      if (now.isNotEmpty) all.addAll(now);
+    }
   }
 
   static String _nameOfFile(String path) => path.split(RegExp(r'[\\/]')).last;
 
-  // The page a temp holds. Null: it can't be read now, is cut short, or is no
-  // page of the file it was written for; it is then left alone.
-  Future<_Unfinished?> _readUnfinished(String path) async {
-    final loc = _locOfFolder(File(path).parent.path);
-    final name = _pageTempName.firstMatch(_nameOfFile(path));
-    if (loc == null || name == null || !_mayTouch(loc)) return null;
+  static String _textHash(String text) => contentHash(utf8.encode(text));
+
+  // The page file or page temp at [path], read only if it changed since the last
+  // look, or when [fresh].
+  Future<_SeenPage> _seePage(String path, {bool fresh = false}) async {
+    final stamp = fileStamp(path);
+    final known = _seenPages[path];
+    if (!fresh && known != null && known.stamp == stamp) return known;
+    _SeenPage seen(_Seen state, [ContentIdentity? identity, NotedPage? page]) =>
+        (
+          stamp: stamp,
+          state: state,
+          identity: identity,
+          pageId: page?.id,
+          title: page?.meta.title,
+          text: page == null ? null : _textHash(writePage(page)),
+        );
     try {
-      final r = await _read(path);
-      if (r is! StoredBytes) return null;
-      final page = readPage(r.pageText);
-      final target = name[1]!;
-      final own = '${page.id}.canvas';
-      if (target != own &&
-          !conflictCopyOriginalNames(target).contains(own) &&
-          _pathId[Notebook._key(
-                '${File(path).parent.path}${Platform.pathSeparator}$target',
-              )] !=
-              page.id) {
-        return null;
+      await syncHook?.call('unfinished-read', path);
+      switch (await _read(path)) {
+        case final StoredBytes r:
+          final identity = ContentIdentity.ofBytes(r.bytes);
+          NotedPage? page;
+          try {
+            page = readPage(r.pageText);
+          } on FormatException {
+            page = null;
+          }
+          return _seenPages[path] = seen(
+            page == null ? _Seen.notPage : _Seen.page,
+            identity,
+            page,
+          );
+        case StoredMissing():
+          _seenPages.remove(path);
+          return seen(_Seen.missing);
+        default:
+          return seen(_Seen.notNow);
       }
-      return (
-        path: path,
-        loc: loc,
-        micros: int.parse(name[2]!),
-        bytes: r.bytes,
-        page: page,
-      );
-    } on Object {
-      return null;
+    } on StorageBusy {
+      return seen(_Seen.notNow);
+    } on FileSystemException {
+      return seen(_Seen.notNow);
     }
   }
 
-  // Looks at the temps found again: one that holds what its page file holds is
-  // removed, one whose text a copy of the page or recovery holds is not listed.
-  Future<void> _refreshUnfinished() async {
+  // Whether the temp at [path] was written for a file of page [id].
+  bool _tempIsOf(String path, String id) {
+    final target = _pageTempName.firstMatch(
+      _nameOfFile(path).replaceFirst(_setAsideName, ''),
+    )?[1];
+    if (target == null) return false;
+    return target == '$id.canvas' ||
+        conflictCopyOriginalNames(target).contains('$id.canvas') ||
+        _pathId[Notebook._key(
+              '${File(path).parent.path}${Platform.pathSeparator}$target',
+            )] ==
+            id;
+  }
+
+  static int _microsOf(String path) => int.parse(
+    _pageTempName.firstMatch(
+      _nameOfFile(path).replaceFirst(_setAsideName, ''),
+    )![2]!,
+  );
+
+  // The page a temp holds. Null: it can't be read now, is cut short, or is no
+  // page of the file it was written for; it is then left alone.
+  _Unfinished? _unfinishedOf(String path, String loc, _SeenPage seen) {
+    final id = seen.pageId;
+    if (seen.state != _Seen.page || id == null || !_tempIsOf(path, id)) {
+      return null;
+    }
+    return (
+      path: path,
+      loc: loc,
+      micros: _microsOf(path),
+      identity: seen.identity!,
+      pageId: id,
+      title: seen.title!,
+      text: seen.text!,
+    );
+  }
+
+  // Looks at the temps again, each folder on its own and beside whatever asked:
+  // neither a replay nor the first page waits for a slow folder.
+  void _lookAtUnfinished({String? onlyLoc}) {
     if (_pageTemps.isEmpty && _unfinishedSaves.isEmpty) return;
-    final run = ++_unfinishedSavesRun;
+    final locs = {
+      for (final p in _pageTemps) ?_locOfFolder(File(p).parent.path),
+      for (final u in _unfinishedSaves) u.loc,
+    };
+    for (final loc in locs) {
+      if (onlyLoc != null && loc != onlyLoc) continue;
+      _spawnOutside(() => unawaited(_refreshUnfinished(loc)));
+    }
+  }
+
+  // One look at a folder at a time; one that waits takes later requests along.
+  Future<void> _refreshUnfinished(String loc) {
+    if (_unfinishedWaiting[loc] case final waiting?) return waiting;
+    final running = _unfinishedRuns[loc];
+    late final Future<void> run;
+    run = (running ?? Future<void>.value())
+        .then((_) {
+          if (identical(_unfinishedWaiting[loc], run)) {
+            unawaited(_unfinishedWaiting.remove(loc));
+          }
+          return _inFlight('refreshUnfinished', () => _refreshNow(loc));
+        })
+        .catchError((Object e) {
+          debugPrint('Looking at unfinished saves failed: $e');
+        })
+        .whenComplete(() {
+          if (identical(_unfinishedRuns[loc], run)) {
+            unawaited(_unfinishedRuns.remove(loc));
+          }
+        });
+    if (running != null) _unfinishedWaiting[loc] = run;
+    return _unfinishedRuns[loc] = run;
+  }
+
+  // One that holds what its page file holds is removed, one whose text a copy of
+  // the page or recovery holds is not listed.
+  Future<void> _refreshNow(String loc) async {
     final listed = <_Unfinished>[];
     for (final path in _pageTemps.toList()..sort()) {
-      final u = await _readUnfinished(path);
-      if (_disposed || run != _unfinishedSavesRun) return;
-      if (u == null || await _isHeldElsewhere(u)) continue;
-      listed.add(u);
+      if (_disposed) return;
+      if (_locOfFolder(File(path).parent.path) != loc || !_mayTouch(loc)) {
+        continue;
+      }
+      final seen = await _seePage(path);
+      if (_disposed) return;
+      if (seen.state == _Seen.missing) _pageTemps.remove(path);
+      // One listed before that can't be read just now stays listed.
+      final u = seen.state == _Seen.notNow
+          ? _unfinishedSaves.where((u) => u.path == path).firstOrNull
+          : _unfinishedOf(path, loc, seen);
+      if (u != null && !await _isHeldElsewhere(u)) listed.add(u);
     }
-    if (_disposed || run != _unfinishedSavesRun) return;
-    listed.sort((a, b) => a.micros.compareTo(b.micros));
-    _unfinishedSaves = listed;
+    if (_disposed) return;
+    final now = [
+      for (final u in _unfinishedSaves)
+        if (u.loc != loc) u,
+      ...listed,
+    ]..sort((a, b) => a.micros.compareTo(b.micros));
+    if (listEquals(now, _unfinishedSaves)) return;
+    _unfinishedSaves = now;
     notifyListeners();
   }
 
   Future<bool> _isHeldElsewhere(_Unfinished u) async {
-    final id = u.page.id;
-    final text = writePage(u.page);
-    if (_recovery?.entriesOfPage(id).any((e) => e.pageText == text) ?? false) {
+    final id = u.pageId;
+    if (_recovery
+            ?.entriesOfPage(id)
+            .any((e) => _textHash(e.pageText) == u.text) ??
+        false) {
       return true;
     }
     // The page file: where the page is listed now, and in the temp's own folder.
@@ -198,42 +374,37 @@ extension NotebookUnfinishedSaves on Notebook {
       }
     }
     for (final file in files) {
-      final r = await _read(file);
-      if (r is! StoredBytes) continue;
-      if (listEquals(r.bytes, u.bytes)) {
+      final seen = await _seePage(file);
+      if (seen.identity == u.identity) {
         if (_mayActOnUnfinished(u) &&
             _lockProblem() == null &&
             !_isBusy(id) &&
             !_deleteHolds(id)) {
-          await _deleteTemp(u, stillRedundant: () => _readHolds(file, u.bytes));
+          await _deleteTemp(
+            u,
+            stillRedundant: () => _fileHolds(file, u.identity),
+          );
         }
         return true;
       }
-      if (_samePageText(r, text)) return true;
+      if (seen.text == u.text) return true;
     }
-    // The page's readable copies.
+    // The page's readable copies, as the last scan listed them.
     final own = {for (final f in files) _nameOfFile(f), '$id.canvas'};
-    try {
-      await for (final f in File(u.path).parent.list(followLinks: false)) {
-        if (f is! File ||
-            !conflictCopyOriginalNames(_nameOfFile(f.path)).any(own.contains)) {
-          continue;
-        }
-        if (_samePageText(await _read(f.path), text)) return true;
+    for (final copy in _pageCopies.toList()) {
+      if (_locOfFolder(File(copy).parent.path) == u.loc &&
+          conflictCopyOriginalNames(_nameOfFile(copy)).any(own.contains) &&
+          (await _seePage(copy)).text == u.text) {
+        return true;
       }
-    } on FileSystemException {
-      // Not listed now: the save is, which loses nothing.
     }
     return false;
   }
 
-  static bool _samePageText(StoredRead r, String text) {
-    if (r is! StoredBytes) return false;
-    try {
-      return writePage(readPage(r.pageText)) == text;
-    } on Object {
-      return false;
-    }
+  // Whether the file at [path] holds exactly what [identity] says, read now.
+  bool _fileHolds(String path, ContentIdentity identity) {
+    final r = _readSync(path);
+    return r is StoredBytes && ContentIdentity.ofBytes(r.bytes) == identity;
   }
 
   // Deletes the temp of [u] while it holds what was read. False: it is still
@@ -248,41 +419,77 @@ extension NotebookUnfinishedSaves on Notebook {
         st,
         () => deleteFileIfMatches(
           u.path,
-          bytes: u.bytes,
+          identity: u.identity,
           stillRedundant: stillRedundant,
           expect: captureCoordinationCheck([u.path]),
         ),
       );
       if (!r.deleted && r.outcome != DeleteOutcome.absent) return false;
       _pageTemps.remove(u.path);
+      _seenPages.remove(u.path);
       return true;
-    } on Object catch (e) {
+    } on StorageBusy {
+      return false; // nothing was changed
+    } on FileSystemException catch (e) {
       debugPrint('Deleting an unfinished save failed: $e');
       // It may be under its set-aside name: put back, so it is seen again.
-      await _underFolderLock(
-        st,
-        () => _findUnfinished(st, sweep: true),
-      ).catchError((Object _) {});
+      await _putTempsBack(st);
       return false;
     }
   }
 
-  // Whether entry [e] may be merged into its page now. Keep both writes such an
-  // entry (no base) and then deletes the temp: when that was cut short the temp
-  // goes first, or the same text would be offered again after it landed.
+  Future<void> _putTempsBack(PageStore st) async {
+    try {
+      await _underFolderLock(
+        st,
+        () => _findUnfinished(
+          st,
+          sweep: true,
+          expect: captureCoordinationCheck([st.directory.path]),
+        ),
+      );
+    } on StorageBusy {
+      // The next scan does it.
+    } on FileSystemException {
+      // The next scan does it.
+    }
+  }
+
+  // Whether entry [e] may be merged into its page now. Keep both writes an entry
+  // with no base and then deletes the temp: when that was cut short the temp goes
+  // first, or the same text would be offered again after it landed. Its entry is
+  // known by the time: the one in the temp's name, to the microsecond (an entry a
+  // failed save writes has the time it was written).
   Future<bool> _tempGoneFor(RecoveryStore rec, RecoveryEntry e) async {
-    if (_pageTemps.isEmpty || e.baseText != null || e.ai != null) return true;
-    for (final path in _pageTemps.toList()) {
-      final u = await _readUnfinished(path);
-      if (u == null ||
-          u.page.id != e.pageId ||
-          writePage(u.page) != e.pageText) {
+    if (e.baseText != null || e.ai != null) return true;
+    bool its(String path) =>
+        _microsOf(path) == e.time.microsecondsSinceEpoch &&
+        _tempIsOf(path, e.pageId);
+    bool wait() {
+      if (!_disposed) _backoff.schedule();
+      return false;
+    }
+
+    for (final path in _pageTempAsides.where(its).toList()) {
+      final loc = _locOfFolder(File(path).parent.path);
+      if (loc == null || _isLocked(loc)) return wait();
+      await _putTempsBack(_storeOf(loc));
+      if (_pageTempAsides.contains(path)) return wait();
+    }
+    for (final path in _pageTemps.where(its).toList()) {
+      final loc = _locOfFolder(File(path).parent.path);
+      if (loc == null || _isLocked(loc)) return wait();
+      final seen = await _seePage(path, fresh: true);
+      if (seen.state == _Seen.missing) {
+        _pageTemps.remove(path);
         continue;
       }
-      if (_isLocked(u.loc) ||
-          !await _deleteTemp(u, stillRedundant: () => rec.entryHoldsText(e))) {
-        if (!_disposed) _backoff.schedule();
-        return false;
+      // While it can't be read it may hold what the entry holds.
+      if (seen.state == _Seen.notNow) return wait();
+      final u = _unfinishedOf(path, loc, seen);
+      if (u == null || u.text != _textHash(e.pageText)) continue;
+      if (!await _deleteTemp(u, stillRedundant: () => rec.entryHoldsText(e))) {
+        return wait();
       }
     }
     return true;
@@ -298,7 +505,7 @@ extension NotebookUnfinishedSaves on Notebook {
       );
     }
     _assertWritable(listed.loc);
-    final id = listed.page.id;
+    final id = listed.pageId;
     if (_loc[id] case final home?) _assertWritable(home);
     final problem = _recovery == null
         ? 'recovery is not available'
@@ -313,14 +520,14 @@ extension NotebookUnfinishedSaves on Notebook {
         'Noted is still working on this page. Try again in a moment.',
       );
     }
-    final now = await _readUnfinished(path);
-    if (now == null || !listEquals(now.bytes, listed.bytes)) {
-      await _refreshUnfinished();
+    final now = await _seePage(path, fresh: true);
+    if (now.identity != listed.identity) {
+      await _refreshUnfinished(listed.loc);
       throw const NotebookException(
         "The unfinished save has changed or can't be read now, so it was left as it is.",
       );
     }
-    return now;
+    return listed;
   }
 
   /// "Keep both": what the unfinished save at [path] holds is added to its page,
@@ -338,14 +545,23 @@ extension NotebookUnfinishedSaves on Notebook {
       await _keepUnfinished(u);
     } finally {
       _keepingUnfinished = false;
-      if (!_disposed) await _refreshUnfinished();
+      if (!_disposed) await _refreshUnfinished(u.loc);
     }
   }
 
   Future<void> _keepUnfinished(_Unfinished u) async {
     final path = u.path;
     final rec = _recovery!;
-    final id = u.page.id;
+    final id = u.pageId;
+    // Read once more: the text that goes to recovery is the text that is deleted.
+    final read = await _read(path);
+    if (read is! StoredBytes ||
+        ContentIdentity.ofBytes(read.bytes) != u.identity) {
+      throw const NotebookException(
+        "The unfinished save has changed or can't be read now, so it was left as it is.",
+      );
+    }
+    final page = readPage(read.pageText);
     final wasOpen = _isEditableOpen(id);
     if (wasOpen) {
       // The open page's edits must be saved or kept before the editor goes (0137).
@@ -365,7 +581,7 @@ extension NotebookUnfinishedSaves on Notebook {
       final written = await rec.transaction(
         (tx) => tx.write(
           folder: folder,
-          page: u.page,
+          page: page,
           baseText: null,
           time: DateTime.fromMicrosecondsSinceEpoch(u.micros),
           freshSlot: true,
@@ -385,11 +601,15 @@ extension NotebookUnfinishedSaves on Notebook {
         stillRedundant: () => rec.entryHoldsText(entry),
       )) {
         // Not both: the entry goes again while the file still holds the text.
-        if (_readHolds(path, u.bytes)) {
-          await rec.transaction((tx) => _deleteExactly(rec, tx, entry));
+        if (_fileHolds(path, u.identity) &&
+            await rec.transaction((tx) => _deleteExactly(rec, tx, entry))) {
+          throw const NotebookException(
+            "The unfinished save couldn't be removed, so it was left as it is. Try again in a moment.",
+          );
         }
+        _backoff.schedule();
         throw const NotebookException(
-          "The unfinished save couldn't be removed, so it was left as it is. Try again in a moment.",
+          'The unfinished save is kept in recovery, and is added to the page when its file can be removed.',
         );
       }
       await syncHook?.call('unfinished-removed', path);
@@ -416,12 +636,12 @@ extension NotebookUnfinishedSaves on Notebook {
     final u = await _unfinishedNow(path);
     if (!await _ask(
       UserQuestion.deleteUnfinishedSave,
-      Notebook._titleOrUntitled(_metas[u.page.id]?.title ?? u.page.meta.title),
+      Notebook._titleOrUntitled(_metas[u.pageId]?.title ?? u.title),
     )) {
       return false;
     }
     final gone = await _deleteTemp(await _unfinishedNow(path));
-    await _refreshUnfinished();
+    await _refreshUnfinished(u.loc);
     if (!gone) {
       throw const NotebookException(
         "The unfinished save couldn't be deleted. Try again in a moment.",

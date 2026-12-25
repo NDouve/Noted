@@ -906,6 +906,7 @@ void main() {
       'app/lib/src/working_copies.dart',
       'packages/noted_core/lib/src/template/template.dart',
       'app/lib/src/notebook.dart',
+      'app/lib/src/notebook_unfinished.dart',
       'app/lib/src/export/export_write.dart',
       'app/lib/src/recovery_store.dart',
     ]) {

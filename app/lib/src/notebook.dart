@@ -18342,13 +18342,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // own session holds its edits.
   Future<void> _recoverPending({String? onlyLoc}) => _inFlight('recoverPending', () async {
     await _recoverPendingInner(onlyLoc: onlyLoc);
-    await _refreshUnfinished();
+    _lookAtUnfinished(onlyLoc: onlyLoc);
   });
 
   // Page temps found by the scans, and those listed (notebook_unfinished.dart).
   final Set<String> _pageTemps = {};
+  final Set<String> _pageTempAsides = {};
+  final Set<String> _pageCopies = {};
+  final Map<String, _SeenPage> _seenPages = {};
   List<_Unfinished> _unfinishedSaves = const [];
-  int _unfinishedSavesRun = 0;
+  final Map<String, Future<void>> _unfinishedRuns = {}, _unfinishedWaiting = {};
   bool _keepingUnfinished = false;
 
   Future<void> _recoverPendingInner({String? onlyLoc}) async {
@@ -20849,17 +20852,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (oc != null && of != null && _orphanLoc != null && !registered.containsKey(oc) && _key(File(of).parent.path) == dir) {
         registered[oc] = of;
       }
-      // The coordination check is taken in the step that decides to sweep (t2c):
-      // the arguments below are evaluated with no await between. The scan asks
-      // the check again after each await and before each OS call of the sweep.
-      bool maySweep() => sweep && _sweepOff == 0 && mayWrite && _mayTouch(st.directory.path) && (opening || !_heldAt(s?.path ?? ''));
-      if (_mayTouch(st.directory.path)) await _findUnfinished(st, sweep: maySweep());
+      // The coordination check is taken in the step that decides to sweep (t2c),
+      // with no await between. The scan asks the check again after each await and
+      // before each OS call of the sweep.
+      final maySweep = sweep && _sweepOff == 0 && mayWrite && _mayTouch(st.directory.path) && (opening || !_heldAt(s?.path ?? ''));
+      final expect = captureCoordinationCheck([st.directory.path]);
+      if (_mayTouch(st.directory.path)) await _findUnfinished(st, sweep: maySweep, expect: expect);
       final entries = await st.scan(
         createFolder: createFolder && !_pullOnly(st.directory.path),
         stamps: true,
-        sweep: maySweep(),
+        sweep: maySweep,
         registered: registered,
-        expect: captureCoordinationCheck([st.directory.path]),
+        expect: expect,
         stillAllowed: () => !_disposed,
       );
       // A chosen file that now holds another page: the open or a busy page
