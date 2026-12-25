@@ -1,0 +1,100 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import '../data/aggregate.dart' show Aggregation;
+import '../data/data_value.dart';
+import '../data/query_result.dart';
+import 'visual_data.dart';
+import 'visual_query.dart';
+
+/// What stands for no value.
+const String noValueText = '—';
+
+/// What stands for an empty text, which is a value.
+const String emptyText = '(empty text)';
+
+/// A value as a chart, its snapshot and its semantics show it, the same on every
+/// device: numbers with grouping and rounded as [shownNumber] says, dates ISO.
+String shownValue(Object? value) => switch (value) {
+  null || DataFault() => noValueText,
+  '' => emptyText,
+  final num number => shownNumber(number.toDouble()),
+  _ => '$value',
+};
+
+/// `1,234.5`: at most two decimals from 100 up, four from 1 up, and six digits
+/// below. Numbers of 16 digits and more, and very small ones, have an exponent.
+String shownNumber(double value) {
+  if (value == 0) return '0';
+  final size = value.abs();
+  if (size >= 1e15 || size < 1e-6) {
+    final [digits, exponent] = value.toStringAsExponential(4).split('e');
+    return '${_trimmed(digits)}e${exponent.replaceFirst('+', '')}';
+  }
+  final decimals = size >= 100 ? 2 : (size >= 1 ? 4 : 5 - int.parse(size.toStringAsExponential().split('e').last));
+  final text = _trimmed(value.toStringAsFixed(decimals)), point = text.indexOf('.');
+  final whole = (point < 0 ? text : text.substring(0, point)).replaceAllMapped(_thousands, (_) => ',');
+  return point < 0 ? whole : '$whole${text.substring(point)}';
+}
+
+final RegExp _thousands = RegExp(r'(?<=\d)(?=(\d{3})+$)');
+
+/// Without the zeros behind the last decimal.
+String _trimmed(String number) => number.contains('.') ? number.replaceFirst(RegExp(r'\.?0+$'), '') : number;
+
+/// What a column of a result holds.
+final class ResultColumn {
+  const ResultColumn(this.key, this.label, [this.unit]);
+
+  /// The key in [QueryResult.keys].
+  final String key;
+  final String label;
+  final String? unit;
+
+  /// `Sum of Weight (kg)`. The values themselves have no unit.
+  String get header => unit == null ? label : '$label ($unit)';
+}
+
+/// The columns of a [result] of [data], in order.
+List<ResultColumn> resultColumns(VisualData data, QueryResult result) {
+  final chart = data.chart;
+  ResultColumn ofField(String key, String? id, [String more = '']) {
+    final field = data.field(id);
+    return ResultColumn(key, '${field?.name ?? ''}$more', field?.unit);
+  }
+
+  final isBucketed = chart.bucket != null && (data.field(chart.dimension)?.type.isTemporal ?? false);
+  return [
+    for (final key in result.keys)
+      switch (key) {
+        'dimension' => ofField(key, chart.dimension, isBucketed ? ' by ${chart.bucket!.name}' : ''),
+        'series' => ofField(key, chart.series),
+        'x' => ofField(key, chart.x),
+        'y' => ofField(key, chart.y),
+        'lower' => ofField(key, chart.x, ' from'),
+        'upper' => ofField(key, chart.x, ' to'),
+        'count' => ResultColumn(key, 'Rows'),
+        _ => switch (chart.measures.where((measure) => measure.id == key).firstOrNull) {
+          null => ofField(key, key),
+          final measure => ResultColumn(key, measureName(data, measure), unitOf(data, measure)),
+        },
+      },
+  ];
+}
+
+/// The name of a value: the user's, or `Sum of Amount`.
+String measureName(VisualData data, VisualMeasure measure) {
+  if (measure.name case final name? when name.isNotEmpty) return name;
+  if (measure.field == null) return 'Rows';
+  final field = data.field(measure.field)?.name ?? '';
+  return switch (measure.aggregation) {
+    Aggregation.sum => 'Sum of $field',
+    Aggregation.average => 'Average of $field',
+    Aggregation.min => 'Lowest $field',
+    Aggregation.max => 'Highest $field',
+    Aggregation.median => 'Median of $field',
+    Aggregation.count => 'Count of $field',
+    Aggregation.distinctCount => 'Different $field',
+  };
+}
