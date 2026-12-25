@@ -124,4 +124,78 @@ void main() {
     await w.close(t);
     expect(inDialog, isTrue);
   });
+
+  // Types [word] as keys, as someone who starts writing does.
+  Future<void> type(WidgetTester t, String word) async {
+    for (final unit in word.codeUnits) {
+      await t.sendKeyEvent(LogicalKeyboardKey(unit), character: String.fromCharCode(unit));
+    }
+    await t.pump();
+  }
+
+  testWidgets('W-1: words typed after Enter in the page title pick no drawing tool', (t) async {
+    final w = await ShellWorld.open(t);
+    await t.tap(title);
+    await t.enterText(title, 'Named');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await w.settle(t);
+    await type(t, 'the pave');
+    final typed = w.canvas(t).tools.active?.id;
+    // A press on the page: the letters are the tools' again.
+    await t.tapAt(w.canvasOrigin(t) + const Offset(400, 400), kind: PointerDeviceKind.mouse, buttons: kMiddleMouseButton);
+    await t.pump();
+    await type(t, 'p');
+    final pressed = w.canvas(t).tools.active?.id;
+    // The pen is still picked; the title and Enter end that press's effect.
+    await t.tap(title);
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await w.settle(t);
+    await type(t, 'leave');
+    final kept = w.canvas(t).tools.active?.id;
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pump();
+    final escaped = w.canvas(t).tools.active?.id;
+    await type(t, 'pe');
+    final after = w.canvas(t).tools.active?.id;
+    await w.close(t);
+    expect(typed, isNull);
+    expect(pressed, 'noted.drawing.pen');
+    expect(kept, 'noted.drawing.pen');
+    expect(escaped, isNull);
+    expect(after, isNull);
+  });
+
+  testWidgets('W-1: words typed after a menu was closed pick no tool; Tab and Escape to the canvas bring the letters back', (t) async {
+    final w = await ShellWorld.open(t);
+    await w.addNote(t, 'a', 'note text');
+    await t.tapAt(w.canvasOrigin(t) + const Offset(400, 400), kind: PointerDeviceKind.mouse, buttons: kMiddleMouseButton);
+    w.canvas(t).focusCanvas();
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.f10);
+    await w.settle(t);
+    final inMenu = FocusManager.instance.primaryFocus?.debugLabel;
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await w.settle(t);
+    final back = FocusManager.instance.primaryFocus?.debugLabel;
+    await type(t, 'pe');
+    final menu = w.canvas(t).tools.active?.id;
+    for (var i = 0; i < 40 && FocusManager.instance.primaryFocus?.debugLabel != 'BoxHost chrome'; i++) {
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      await t.pump();
+    }
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await w.settle(t);
+    final editing = w.nb.current!.editingId;
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await w.settle(t);
+    w.nb.current!.select(null);
+    await type(t, 'p');
+    final keyboard = w.canvas(t).tools.active?.id;
+    await w.close(t);
+    expect(inMenu, isNot('PageCanvas'));
+    expect(back, 'PageCanvas');
+    expect(menu, isNull);
+    expect(editing, 'a');
+    expect(keyboard, 'noted.drawing.pen');
+  });
 }

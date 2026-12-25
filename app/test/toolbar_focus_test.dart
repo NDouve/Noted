@@ -65,11 +65,18 @@ void main() {
       await t.tapAt(const Offset(500, 700), kind: PointerDeviceKind.mouse);
       await t.pumpAndSettle();
       final closed = find.byKey(const ValueKey('menu-noted.plan.insert')).evaluate().isEmpty;
-      // P picks the pen while the canvas has the keyboard.
+      // The canvas has the keyboard, but it came by itself: P picks the pen only
+      // once the page was pressed (W-1).
+      final focus = FocusManager.instance.primaryFocus?.debugLabel;
+      await press(t, LogicalKeyboardKey.keyP);
+      final unpressed = w.nb.tools.active?.id;
+      await t.tapAt(const Offset(700, 600), kind: PointerDeviceKind.mouse, buttons: kMiddleMouseButton);
       await press(t, LogicalKeyboardKey.keyP);
       final tool = w.nb.tools.active?.id;
       await w.close(t);
       expect(closed, isTrue);
+      expect(focus, 'PageCanvas');
+      expect(unpressed, isNull);
       expect(tool, 'noted.drawing.pen');
     }, variant: desktop);
   }

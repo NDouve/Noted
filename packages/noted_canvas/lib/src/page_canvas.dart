@@ -323,6 +323,41 @@ class PageCanvasState extends State<PageCanvas>
   @override
   void focusCanvas() => _focus.requestFocus();
 
+  // Whether the letters that pick a tool work. Off from the start and whenever
+  // the keyboard leaves the page (for the title, a menu, a dialog): it comes back
+  // by itself, and words typed then would pick a tool unseen. A press on the page,
+  // Tab to it, Escape out of a box or a picked tool turns them on.
+  bool _toolLetters = false;
+  FocusNode? _focusSeen;
+
+  // Whether [node] is the canvas or in one of its boxes, not in its header, a
+  // panel or the find bar.
+  bool _onPage(FocusNode? node) {
+    if (node == null) return false;
+    if (node == _focus) return true;
+    final at = node.context;
+    return at != null && at.mounted && at.findAncestorWidgetOfExactType<BoxHost>() != null;
+  }
+
+  void _focusMoved() {
+    final now = FocusManager.instance.primaryFocus;
+    // The window is behind another one: the focus comes back where it was.
+    if (now == _focusSeen || now == FocusManager.instance.rootScope) return;
+    final was = _pageHadFocus;
+    _focusSeen = now;
+    _pageHadFocus = _onPage(now);
+    if (!_pageHadFocus) {
+      if (was) _toolLetters = false;
+      return;
+    }
+    final keys = HardwareKeyboard.instance.logicalKeysPressed;
+    if (keys.contains(LogicalKeyboardKey.tab) || (was && keys.contains(LogicalKeyboardKey.escape))) {
+      _toolLetters = true;
+    }
+  }
+
+  bool _pageHadFocus = false;
+
   @override
   AttachmentStore? get attachments => widget.attachments;
 
@@ -972,6 +1007,7 @@ class PageCanvasState extends State<PageCanvas>
     _c.addListener(_changed);
     _c.placeInserted = _placeInserted;
     _tools.addListener(_toolChanged);
+    FocusManager.instance.addListener(_focusMoved);
     _find = _makeFind();
     _buildCommands();
     _focusShown = _c.focusViewId;
@@ -1052,6 +1088,7 @@ class PageCanvasState extends State<PageCanvas>
       _centreGiven = null;
       _emptied = null;
       _hadContent = false;
+      _toolLetters = false;
       _view = null;
       _pageView = null;
       _focusShown = _c.focusViewId;
@@ -1122,6 +1159,7 @@ class PageCanvasState extends State<PageCanvas>
     _c.removeListener(_changed);
     if (_c.placeInserted == _placeInserted) _c.placeInserted = null;
     _tools.removeListener(_toolChanged);
+    FocusManager.instance.removeListener(_focusMoved);
     _cancelSession();
     _autoPan?.dispose();
     _multiTouchActive.dispose();
@@ -1273,6 +1311,7 @@ class PageCanvasState extends State<PageCanvas>
     // Picking a tool ends text editing and drops the selection: the tool gets
     // every pointer, and the letters are the tools' (see [_typedAtBox]).
     if (_tools.active != null) {
+      _toolLetters = true;
       _focus.requestFocus();
       _c.select(null);
     }
@@ -2347,6 +2386,10 @@ class PageCanvasState extends State<PageCanvas>
     return area.localToGlobal(local);
   }
 
+  // V, or the plain letter of a tool.
+  bool _isToolLetter(Command command) =>
+      command.id == CanvasCommands.select || _c.modules.tools.any((t) => t.id == command.id);
+
   // Whether [command] picks a tool (its key is a plain letter) while a box is
   // selected: the letter was typed at the box, and a tool picked unseen makes
   // the next click ink or erase. V always works: it only puts a tool away. While
@@ -2389,6 +2432,7 @@ class PageCanvasState extends State<PageCanvas>
       return KeyEventResult.ignored;
     }
     if (command == null) return KeyEventResult.ignored;
+    if (!_toolLetters && _isToolLetter(command)) return KeyEventResult.ignored;
     if (_typedAtBox(command)) return KeyEventResult.ignored;
     // In Focus view a key never removes the box shown: Delete there is meant for
     // something in the box. The menus and the toolbar still delete it.
@@ -2563,7 +2607,11 @@ class PageCanvasState extends State<PageCanvas>
   }
 
   Widget _canvasArea(ColorScheme scheme) {
-    return KeyedSubtree(key: _areaKey, child: _canvasLayout(scheme));
+    return Listener(
+      key: _areaKey,
+      onPointerDown: (_) => _toolLetters = true,
+      child: _canvasLayout(scheme),
+    );
   }
 
   final GlobalKey _areaKey = GlobalKey();
