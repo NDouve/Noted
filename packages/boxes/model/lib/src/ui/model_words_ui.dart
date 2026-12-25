@@ -24,7 +24,7 @@ abstract final class ModelText {
   static const String browser3mf = '3MF files can\'t be opened in the browser yet';
   static const String incomplete = 'Some surfaces aren\'t drawn';
   static const String tryAgain = 'Try again';
-  static const String open = 'Open';
+  static const String openLabel = 'Open';
   static const String changed = 'The model changed. Try again.';
   static const String dropped = 'A change to a model was dropped: the box can\'t be changed now.';
   static const String blocked = 'This model can\'t be changed now.';

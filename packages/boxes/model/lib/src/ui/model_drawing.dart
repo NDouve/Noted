@@ -277,7 +277,7 @@ class ModelDrawing extends StatelessWidget {
               ),
             ),
             if (onOpen != null)
-              ModelIconButton(label: ModelText.open, icon: Icons.open_in_full_rounded, onPressed: onOpen),
+              ModelIconButton(label: ModelText.openLabel, icon: Icons.open_in_full_rounded, onPressed: onOpen),
             if (control.isInFocusView) ...[
               ModelIconButton(
                 label: 'Fit all',
