@@ -678,6 +678,14 @@ void main() {
         }
       });
 
+      test('not of a drawing over the whole page, but of a box on it', () {
+        final drawing = box('d', 'ink', at: const Bounds(-20, -20, 3000, 9000));
+        final p = pageOf([a.withConflicts([version('one', 1), version('two', 2)]), drawing]);
+        final once = placeBoth(p, 'a');
+        expect(placed(p, once), const Bounds(124, 0, 100, 50));
+        expect(placed(once, placeBoth(once, 'a')), const Bounds(124, 74, 100, 50));
+      });
+
       test('not of a group around the boxes (guard)', () {
         final p = pageOf([
           readNode(
@@ -704,6 +712,10 @@ void main() {
           ([box('h', 'here', at: const Bounds(130, 10, 50, 100))], []),
           (
             [box('h', 'here', at: const Bounds(130, 10, 50, 100))],
+            [box('t', 'there', at: const Bounds(150, 60, 50, 200))],
+          ),
+          (
+            [box('h', 'ink', at: const Bounds(-20, -20, 3000, 9000))],
             [box('t', 'there', at: const Bounds(150, 60, 50, 200))],
           ),
         ]) {
@@ -736,6 +748,9 @@ void main() {
           }
           for (final b in [...here, ...there]) {
             expect(boxOf(file, b.id).bounds, b.bounds);
+          }
+          for (final b in [...at('snap:first'), ...at('snap:second')]) {
+            expect(b.y, lessThan(1000), reason: 'far out of sight');
           }
         }
       });

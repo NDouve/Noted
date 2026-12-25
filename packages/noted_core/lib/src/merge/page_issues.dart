@@ -335,11 +335,14 @@ NotedPage keepOther(
 
 // [place], moved down until no box of [page] lies there: below the lowest of those
 // in the way, whatever their order in the page. A foreign node isn't in the way
-// (a group is a frame around boxes).
-Bounds _clearBelow(NotedPage page, Bounds place) {
+// (a group is a frame around boxes), nor is a box around [kept], which already
+// lies on or in it.
+Bounds _clearBelow(NotedPage page, Bounds kept, Bounds place) {
   // A box not measured yet has no size, but does have a place.
   Bounds solid(Bounds b) => Bounds(b.x, b.y, math.max(b.width, 1), math.max(b.height, 1));
-  final boxes = [for (final n in page.nodes) if (n is BoxRecord) solid(n.bounds)];
+  bool around(Bounds b) =>
+      b.x <= kept.x && b.y <= kept.y && b.right >= kept.right && b.bottom >= kept.bottom;
+  final boxes = [for (final n in page.nodes) if (n is BoxRecord && !around(n.bounds)) solid(n.bounds)];
   var at = place;
   // Each step passes a box at least, so there are no more steps than boxes.
   for (var i = 0; i < boxes.length; i++) {
@@ -353,7 +356,8 @@ Bounds _clearBelow(NotedPage page, Bounds place) {
 /// Place both: keep this version and add the other as a new box with a fresh
 /// id, just above this one in the z-order. It goes to the right of this box
 /// with a [placeBothGap] gap, or below it if that would pass
-/// [placeBothMaxRight], and from there down past the boxes that lie in the way.
+/// [placeBothMaxRight], and from there down past the boxes that lie in the way
+/// (not one around this box, such as a drawing over the whole page).
 /// The place follows from the page alone, so two devices with the same page
 /// choose the same. Its own conflicts and `landed` marker are cleared.
 /// With [codec] the kept box's settings become the merge of both versions'
@@ -387,7 +391,7 @@ NotedPage placeBoth(
   if (place.right > maxRight) {
     place = Bounds(mine.x, mine.bottom + placeBothGap, size.width, size.height);
   }
-  place = _clearBelow(page, place);
+  place = _clearBelow(page, mine, place);
   // Every copy is unsealed, decoded or not, before the codec branch; its
   // label is kept.
   var added = BoxRecord.unsealedCopy(other, newId: newId())
