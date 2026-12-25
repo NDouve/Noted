@@ -78,6 +78,10 @@ class _Recognised {
   /// Folder records (as in [Journal.folders]) with no verified file yet, the
   /// binder's own first.
   final Map<String, String> pending;
+
+  /// The files a re-path brought in, by key: the old key, the record as it was
+  /// there, and the bytes that moved.
+  final Map<String, (String, FileRecord, ContentIdentity)> movedIn = {};
 }
 
 enum _Local { absent, aside, same, differs, notFile }
@@ -861,15 +865,29 @@ class PullEngine {
 
   /// Takes the records of the folders this round recognised and then held (one
   /// changed or was exchanged meanwhile, or a save failed) out of the journal
-  /// again: all of them are this round's, and the next one looks at the folder
-  /// afresh.
+  /// again, so the next one looks at the folder afresh. All of them are this
+  /// round's, but for a file a re-path brought in: its record goes back to what
+  /// it was while its old file is still there, and else stays while the folder is
+  /// the same one (the page's only copy is in it).
   Future<void> _disown() async {
     final j = _journal!;
     var changed = false;
-    for (final k in _recognised.keys) {
+    for (final MapEntry(key: k, value: r) in _recognised.entries) {
       if (_tops[k] != _Top.held) continue;
+      final stay = <String>{};
+      for (final MapEntry(key: key, value: (oldKey, before, identity)) in r.movedIn.entries) {
+        if (!j.files.containsKey(key)) continue;
+        final now = j.files[oldKey];
+        if ((now == null || now.itemId == before.itemId) && _holdsSync(_abs(before.path), identity)) {
+          j.files[oldKey] = before;
+        } else if (_sameFolder(r.folder)) {
+          stay.add(key);
+        }
+      }
       bool under(String key, Object _) {
-        final mine = key == k || key.startsWith('$k$_sep');
+        final mine =
+            (key == k || key.startsWith('$k$_sep')) &&
+            !stay.any((s) => s == key || s.startsWith('$key$_sep'));
         changed = changed || mine;
         return mine;
       }
@@ -2290,6 +2308,7 @@ class PullEngine {
       return;
     }
     final rec = j.files[srcKey]!;
+    final before = rec.copy();
     final oldRel = rec.path;
     final oldAbs = _abs(oldRel);
     final newRel = _localPathFor(d.segs);
@@ -2410,17 +2429,17 @@ class PullEngine {
           ..path = newRel
           ..itemId = d.item.id
           ..retained = false;
-        final before = rec.retained;
-        await record(
+        final saved = await record(
           () {
             rec.retained = true;
             j.files[d.key] = moved;
           },
           () {
-            rec.retained = before;
+            rec.retained = before.retained;
             j.files.remove(d.key);
           },
         );
+        if (saved) _movedIn(d.key, srcKey, before, identity);
         return;
       }
       _changed(newAbs);
@@ -2453,6 +2472,7 @@ class PullEngine {
         rec.path = newRel;
         rec.itemId = d.item.id;
         j.files[d.key] = rec;
+        _movedIn(d.key, srcKey, before, identity);
         await _save();
       } else {
         _issue(oldRel, 'Changed after it was copied; both copies stay');
@@ -2462,6 +2482,9 @@ class PullEngine {
       _dropTemp(copy);
     }
   }
+
+  void _movedIn(String key, String oldKey, FileRecord before, ContentIdentity identity) =>
+      _recognised[key.split(_sep).first]?.movedIn[key] = (oldKey, before, identity);
 
   // --- Folders and strays --------------------------------------------------
 

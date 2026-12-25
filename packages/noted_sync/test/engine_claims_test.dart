@@ -1087,6 +1087,65 @@ void _cases(RemoteKind kind) {
       expect(h.read('B2/b.canvas'), 'B');
     });
 
+    for (final restart in [false, true]) {
+      final again = restart ? 'after a restart' : 'on the same engine';
+
+      /// Moves [what] on the remote from B1 into B2, which is here with its own
+      /// binder file only, and runs [change] during a later download into it.
+      Future<void> movedThen(String what, void Function() change) async {
+        h.remote.addFile('Noted/B2/noted-binder.json', Harness.b('{"id":2}'));
+        h.remote.addFile('Noted/B2/z.canvas', Harness.b('Z'));
+        h.write('B2/noted-binder.json', '{"id":2}');
+        h.remote.move('Noted/B1/$what', 'Noted/B2');
+        at('blobWritten', change);
+        expect((await h.round()).error, isNull);
+        expect(h.has('B2/z.canvas'), isFalse);
+        if (restart) engine();
+      }
+
+      renameTest('an edited page moved into a recognised folder whose binder file then changes keeps its record $again', () async {
+        seedBinder();
+        await h.round();
+        h.write('B1/b.canvas', 'B edited here');
+        await movedThen('b.canvas', () => h.write('B2/noted-binder.json', '[]'));
+        expect(owned('b2'), ['b2', 'b2/b.canvas']);
+        await h.round();
+        expect(h.read('B2/b.canvas'), 'B edited here');
+        expect(h.engine.issues, hasIssue('B2/b.canvas'));
+        expect(issues(), contains('Changed on this device'));
+        h.write('B2/b.canvas', 'B');
+        h.remote.replaceFile('Noted/B2/b.canvas', Harness.b('B v2'));
+        await h.round();
+        expect(h.read('B2/b.canvas'), 'B v2');
+      });
+
+      renameTest('a page moved into a recognised folder that is then exchanged: the other folder is not owned $again', () async {
+        seedBinder();
+        await h.round();
+        await movedThen('b.canvas', () {
+          exchange('B2');
+          h.write('B2/mine.txt', 'mine');
+        });
+        expect(owned('b2'), isEmpty);
+        await h.round();
+        expect(h.tree(), ['B1/noted-binder.json', 'B2/mine.txt']);
+        expect(issues(), refuses('B2'));
+      });
+
+      renameTest('an attachment moved into a recognised folder whose binder file then changes has its old record back $again', () async {
+        seedBinder();
+        h.remote.addFile('Noted/B1/b.assets/x.bin', Harness.b('X'));
+        await h.round();
+        final before = (journal()['files'] as Map)['b1/b.assets/x.bin'];
+        await movedThen('b.assets', () => h.write('B2/noted-binder.json', '[]'));
+        expect((journal()['files'] as Map)['b1/b.assets/x.bin'], before);
+        expect(owned('b2'), isEmpty);
+        await h.round();
+        expect(h.read('B1/b.assets/x.bin'), 'X');
+        expect(issues(), refuses('B2'));
+      });
+    }
+
     renameTest('a page moved into a new binder: that binder\'s own file goes first', () async {
       seedBinder();
       h.remote.addFile('Noted/B1/c.canvas', Harness.b('C'));
