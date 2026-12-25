@@ -249,19 +249,22 @@ class PhotosDetailsPanel extends StatelessWidget {
   }
 
   List<Widget> _lineUp(Photo photo) {
-    final text = photo.alignText(box.data.unit);
+    if (!box.canCompare && photo.align == null) return const [];
     return [
-      if (text != null || box.canCompare) const PhotosDetailHeading('Line-up'),
-      if (text != null) PhotosDetailText(text) else if (box.canCompare) const PhotosDetailText('Not lined up'),
-      if (box.canCompare && box.input.lineUp == null)
-        PhotosDetailButton(
-          text: 'Line up two photos',
-          onPressed: () {
-            box.toggleLineUp();
-            if (box.input.lineUp != null) onLeave();
-          },
-        ),
-      if (photo.align != null) PhotosDetailButton(text: 'Reset line-up', onPressed: box.resetLineUp),
+      const PhotosDetailHeading('Line-up'),
+      // Each keeps its place, whatever the text below, so a second click never
+      // does something else.
+      PhotosDetailButton(
+        text: 'Line up two photos',
+        onPressed: !box.canCompare || box.input.lineUp != null
+            ? null
+            : () {
+                box.toggleLineUp();
+                if (box.input.lineUp != null) onLeave();
+              },
+      ),
+      PhotosDetailButton(text: 'Reset line-up', onPressed: photo.align == null ? null : box.resetLineUp),
+      PhotosDetailText(photo.alignText(box.data.unit) ?? 'Not lined up'),
     ];
   }
 

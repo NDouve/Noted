@@ -90,7 +90,7 @@ void main() {
     expect(worst, greaterThan(0.5));
     expect(b.alignError!.pixels, closeTo(worst / align.transform.scale, 1e-9));
     expect(b.alignError!.meters, closeTo(b.alignError!.pixels * 0.01, 1e-12));
-    expect(b.alignText(PhotosUnit.cm), matches(r'^Off by up to 0\.\d pixels \(0\.\d\d cm\) to the lined-up photos$'));
+    expect(b.alignText(PhotosUnit.cm), matches(r'^Off by up to 0\.\d pixels \(0\.\d\d cm\)$'));
   });
 
   test('two pairs always fit, so there is no error to tell', () {

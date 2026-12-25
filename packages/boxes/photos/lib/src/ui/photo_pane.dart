@@ -162,7 +162,8 @@ final class LaidMark {
   void moveTagOff(List<Rect> taken) {
     final area = _tag;
     if (area == null || shape.kind == MarkKind.text || !_view.overlaps(area)) return;
-    bool isFree(Rect place) => !taken.any(place.overlaps);
+    // With the dashes around them.
+    bool isFree(Rect place) => !taken.any((shape.isDashed ? place.inflate(4) : place).overlaps);
     if (isFree(area)) return;
     final step = area.height / 2 + 2;
     for (var by = 1; by <= 6; by++) {
@@ -328,6 +329,7 @@ final class PhotoPane {
     required this.texts,
     this.place = PhotoTransform.identity,
     this.isDashed = false,
+    this.over,
   });
 
   final Photo photo;
@@ -346,6 +348,10 @@ final class PhotoPane {
   /// Its marks are told apart from those of the photo over it.
   final bool isDashed;
 
+  /// The pane whose marks are drawn over these; null for none. The words of these
+  /// make way for them.
+  final PhotoPane? over;
+
   /// The marks with their places on the screen, the topmost last.
   late final List<LaidMark> laid = List.unmodifiable(_lay());
 
@@ -361,6 +367,10 @@ final class PhotoPane {
     ];
     if (shown.length > _mostApart) return laid;
     final taken = [
+      for (final mark in (over?.laid ?? const <LaidMark>[]).take(_mostApart)) ...[
+        if (mark.number != null) Rect.fromCircle(center: mark.points.first, radius: mark.radius),
+        ?mark.tagArea,
+      ],
       for (final mark in shown)
         if (mark.shape.kind == MarkKind.text)
           mark.tagArea!
@@ -406,6 +416,7 @@ final class PhotoPane {
           viewport == other.viewport &&
           look == other.look &&
           isDashed == other.isDashed &&
+          identical(over, other.over) &&
           place.offset == other.place.offset &&
           place.turn == other.place.turn &&
           place.scale == other.place.scale;

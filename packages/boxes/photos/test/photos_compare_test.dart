@@ -7,6 +7,7 @@
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_photos/src/ui/photo_pane.dart';
@@ -64,7 +65,7 @@ Future<PhotosWorld> _open(
   return w;
 }
 
-(String?, String?) _shown(PhotosWorld w) => (w.state.session.sides[_before], w.state.session.sides[_after]);
+(String?, String?) _shown(PhotosWorld w) => (w.active.sight.pair?.before.id, w.active.sight.pair?.after.id);
 
 /// What a point of the photo on [side] is on the surface, from its own corner.
 Offset _onSide(PhotosWorld w, PhotoSide side, num x, num y) => w.active.paneOf(side)!.toScreen(at(x, y));
@@ -151,6 +152,113 @@ void main() {
         expect((w.active.mode, w.state.otherPane == null), (mode, mode == CompareMode.single));
       }
     });
+  });
+
+  group('the first and the newest', () {
+    Future<void> date(PhotosWorld w, String id, String date) async {
+      w.active.edit((commands) => commands.setDate(id, PhotoDate.tryParse(date)));
+      await w.settle();
+    }
+
+    testWidgets('are compared however the user goes through the photos to date them', (t) async {
+      final w = await _open(
+        t,
+        data: boxOf(photos: [for (final id in ['a', 'b', 'c']) photo(id)]),
+        details: true,
+        window: const Size(1300, 900),
+      );
+      final next = find.text('Next photo without a date');
+      expect((_shown(w), w.active.photo!.id), (('a', 'c'), 'c'));
+      await date(w, 'c', '2026-09-20');
+      await w.click(t.getCenter(next));
+      expect((_shown(w), w.active.photo!.id), (('a', 'c'), 'a'));
+      await date(w, 'a', '2026-01-10');
+      await w.click(t.getCenter(next));
+      expect((_shown(w), w.active.photo!.id), (('b', 'c'), 'b'), reason: 'it shows while it is worked on');
+      await date(w, 'b', '2026-05-12');
+      expect(_shown(w), ('b', 'c'));
+      await w.key(LogicalKeyboardKey.pageDown);
+      expect(_shown(w), ('b', 'c'), reason: 'there is none after it but the other one');
+      await w.key(LogicalKeyboardKey.pageUp);
+      expect((_shown(w), w.active.photo!.id), (('a', 'c'), 'a'));
+      expect(w.state.session.sides, isEmpty);
+    });
+
+    testWidgets('follow the dates, but for the photo that is worked on and one that was picked', (t) async {
+      final w = await _open(t);
+      await date(w, 'three', '2026-05-15');
+      expect((_shown(w), w.active.photo!.id), (('one', 'three'), 'three'), reason: 'it stays while it is worked on');
+      await w.mode(CompareMode.single);
+      await w.mode(CompareMode.sideBySide);
+      expect(_shown(w), ('one', 'two'));
+      await w.click(t.getCenter(find.byKey(photosTileKey('none'))));
+      expect(_shown(w), ('one', 'none'));
+      await date(w, 'two', '2026-01-01');
+      expect(_shown(w), ('two', 'none'), reason: 'the one that wasn\'t picked still follows');
+    });
+  });
+
+  testWidgets('the page shows the newest photo by its date and caption after each comparison', (t) async {
+    final semantics = t.ensureSemantics();
+    final w = await _open(t, data: _house(more: {'three': {'caption': 'North wall'}}));
+    for (final mode in CompareMode.values) {
+      await w.enter();
+      await w.mode(mode);
+      w.active.choosePhoto('one');
+      await w.settle();
+      w.c.leaveFocusView();
+      await w.settle();
+      expect(w.line, '2026-07-01 · North wall', reason: mode.name);
+      for (final side in PhotoSide.values) {
+        expect(find.textContaining(side.label), findsNothing, reason: mode.name);
+      }
+      expect((w.pane.photo.id, w.state.otherPane, w.state.areas.length), ('three', null, 0), reason: mode.name);
+      final summary = t.getSemantics(w.surface).label;
+      expect(summary, allOf(contains('2026-07-01'), isNot(contains('ined up')), isNot(contains('Worked on'))));
+    }
+    semantics.dispose();
+  });
+
+  testWidgets('a pen on one photo moves nothing that fingers have on the other', (t) async {
+    // Only looked at, where the pen is one more finger.
+    final w = await _open(t, mode: CompareMode.sideBySide, sealed: true);
+    final origin = t.getTopLeft(w.surface), before = w.state.areas[_before]!, after = w.state.areas[_after]!;
+    final one = await t.startGesture(origin + before.center, kind: _touch, pointer: 1);
+    final two = await t.startGesture(origin + before.center + const Offset(80, 0), kind: _touch, pointer: 2);
+    await two.moveBy(const Offset(40, 0));
+    await w.settle();
+    final scale = w.pane.viewport.scale;
+    final pen = await t.startGesture(origin + after.center, kind: PointerDeviceKind.stylus, pointer: 3);
+    await two.moveBy(const Offset(1, 0));
+    await w.settle();
+    expect(w.pane.viewport.scale, closeTo(scale, scale * 0.05));
+    for (final pointer in [pen, one, two]) {
+      await pointer.up();
+    }
+    await w.settle();
+  });
+
+  testWidgets('a pen that comes while a finger pans draws where it is, and nothing jumps', (t) async {
+    final w = await _open(t);
+    await w.wheel(w.placeOn(_before, 200, 150), -600);
+    await w.tool(PhotosTool.pan);
+    final finger = await t.startGesture(w.placeOn(_before, 200, 150), kind: _touch, pointer: 1);
+    await finger.moveBy(const Offset(30, 0));
+    await w.settle();
+    final center = w.active.paneOf(_before)!.viewport.center;
+    final at = t.getTopLeft(w.surface) + w.state.areas[_after]!.center;
+    final pen = await t.startGesture(at, kind: PointerDeviceKind.stylus, pointer: 2);
+    await finger.moveBy(const Offset(5, 0));
+    await w.settle();
+    expect(w.active.paneOf(_before)!.viewport.center.distanceTo(center), lessThan(0.01));
+    await pen.moveBy(const Offset(20, 0));
+    await w.settle();
+    final moved = w.active.paneOf(_after)!;
+    expect(center.x - moved.viewport.center.x, closeTo(20 / moved.viewport.scale, 0.5));
+    await pen.up();
+    await finger.up();
+    await w.settle();
+    expect(w.c.canUndo, isFalse);
   });
 
   group('side by side', () {
@@ -383,10 +491,43 @@ void main() {
       expect((w.active.paneOf(_before)!.isDashed, w.active.paneOf(_after)!.isDashed), (true, false));
       expect(w.active.paneOf(_before)!.laid.every((mark) => mark.shape.isDashed), isTrue);
       expect(w.active.paneOf(_after)!.laid.any((mark) => mark.shape.isDashed), isFalse);
-      expect(w.line, contains('Dashed marks are of Before'));
+      expect(w.line, contains('Dashed: Before'));
       await w.mode(CompareMode.sideBySide);
       expect(w.active.paneOf(_before)!.laid.any((mark) => mark.shape.isDashed), isFalse);
       expect(w.line, 'Not lined up');
+    });
+
+    testWidgets('a click on a slider gives it the arrow keys, not the photo', (t) async {
+      final w = await _open(t, mode: CompareMode.slider), session = w.state.session;
+      final handle = find.descendant(of: find.byKey(photosDividerKey), matching: find.byType(GestureDetector));
+      await w.click(w.middle + const Offset(120, 0));
+      await w.click(t.getCenter(handle));
+      await w.key(LogicalKeyboardKey.arrowLeft);
+      expect(session.divider.value, closeTo(0.49, 1e-9));
+      await w.mode(CompareMode.overlay);
+      await w.wheel(w.middle, -300);
+      await w.click(w.middle);
+      expect(w.hasFocus, isTrue);
+      await w.click(t.getCenter(find.byKey(photosStrengthKey)));
+      final strength = session.strength.value, place = w.pane.viewport;
+      await w.key(LogicalKeyboardKey.arrowRight);
+      expect(session.strength.value, greaterThan(strength));
+      expect(w.pane.viewport, place);
+      // The photo has it again after a press there.
+      await w.click(w.middle);
+      expect(w.hasFocus, isTrue);
+    });
+
+    testWidgets('no length covers one of the other photo', (t) async {
+      final w = await _open(t, mode: CompareMode.overlay);
+      for (final photo in ['one', 'three']) {
+        w.active.choosePhoto(photo);
+        await w.settle();
+        final after = [for (final mark in w.active.paneOf(_after)!.laid) ?mark.tagArea];
+        final before = [for (final mark in w.active.paneOf(_before)!.laid) ?mark.tagArea];
+        expect((before.length, after.length), (1, 1));
+        expect(before.single.inflate(3).overlaps(after.single), isFalse);
+      }
     });
 
     testWidgets('a move of the divider or the strength draws, decodes and lays out nothing', (t) async {
@@ -510,6 +651,42 @@ void main() {
     await w.settle();
     for (final id in [PhotosCommandIds.mode(CompareMode.slider), PhotosCommandIds.lineUp, PhotosCommandIds.swap]) {
       expect(command(id).enabled, isFalse, reason: id);
+    }
+  });
+
+  testWidgets('in a narrow window the whole line shows, and the names cover no photo', (t) async {
+    // Its length is in the letters of the app.
+    await t.runAsync(loadFonts);
+    final points = alignOf([
+      ([0, 0], [10, 10]),
+      ([300, 0], [312, 14]),
+      ([100, 200], [111, 205]),
+    ]);
+    // Of one that was matched through another photo.
+    final through = alignOf([
+      ([0, 0], [10.123, 10]),
+      ([300, 0], [312, 14]),
+      ([100, 200], [111, 205]),
+    ]);
+    final w = await _open(
+      t,
+      data: _house(more: {'one': through, 'two': frame, 'three': points}),
+      window: const Size(420, 760),
+      touch: true,
+    );
+    for (final mode in CompareMode.values.skip(1)) {
+      await w.mode(mode);
+      expect(w.line, matches(r'to the lined-up photos\. Off by up to [\d.]+ pixels \([\d.]+ cm\)$'));
+      final line = find.descendant(of: find.byKey(photosLineKey), matching: find.byType(RichText)).first;
+      expect(t.renderObject<RenderParagraph>(line).didExceedMaxLines, isFalse, reason: '${mode.name} ${t.getSize(line)} ${w.line}');
+      final origin = t.getTopLeft(w.surface);
+      final photos = mode == CompareMode.sideBySide
+          ? [for (final area in w.state.areas.values) area.shift(origin)]
+          : [t.getRect(w.surface)];
+      for (final side in PhotoSide.values) {
+        final name = t.getRect(find.byKey(photosSideKey(side)));
+        expect(photos.any(name.overlaps), isFalse, reason: '${mode.name} ${side.name}');
+      }
     }
   });
 

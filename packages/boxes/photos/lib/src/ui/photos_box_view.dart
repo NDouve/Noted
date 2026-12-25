@@ -95,7 +95,13 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
   // Where each photo of a comparison is, and the one the pointers are on.
   Map<PhotoSide, Rect> _areas = const {};
   PhotoSide? _pointed;
-  final Set<int> _pointers = {};
+
+  // The photo that each pointer that is down has its place on.
+  final Map<int, PhotoSide?> _pointers = {};
+
+  // How high the name above each photo is when they are below each other.
+  double _name = 0;
+  bool _isStacked = false;
 
   // The pictures that are asked for: of the pane and of the tiles in view.
   final PhotoPictures _pictures = PhotoPictures();
@@ -121,6 +127,10 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
 
   /// The photo in sight: on the page the newest one.
   Photo? get _photo => _inFocusView ? _sight.photo : newestPhoto(widget.box.data);
+
+  // The comparison, which is only in Focus view.
+  PhotosPair? get _pair => _inFocusView ? _sight.pair : null;
+  CompareMode get _mode => _inFocusView ? _sight.mode : CompareMode.single;
 
   /// What was drawn last.
   @visibleForTesting
@@ -383,7 +393,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
 
   void _choose(String id) {
     if (_active case final active?) {
-      active.choosePhoto(id);
+      active.choosePhoto(id, picks: true);
     } else {
       setState(() => _sight.choose(id, _data));
     }
@@ -403,7 +413,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     for (final MapEntry(key: side, value: area) in _areas.entries) {
       if (area.contains(at)) return side;
     }
-    return _sight.pair == null ? null : _sight.side;
+    return _pair == null ? null : _sight.side;
   }
 
   // An event has its place on the photo it is on, whose view moves with it: a
@@ -421,21 +431,24 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     _focusSurface();
     // A pen counts more than the hand beside it.
     final isPen = event.kind == PointerDeviceKind.stylus || event.kind == PointerDeviceKind.invertedStylus;
-    if (_pointers.isEmpty || isPen) _pointed = _sideAt(event.localPosition);
-    _pointers.add(event.pointer);
-    final active = _active, on = _on(_pointed, event);
+    final active = _active;
+    // Where only looking is done, the pen is one more finger.
+    if (_pointers.isEmpty || isPen && active != null) _pointed = _sideAt(event.localPosition);
+    _pointers[event.pointer] = _pointed;
+    // The pen ends what the hand had under way.
+    if (isPen && active != null && _pointed != null) _navigation.view = _sight.viewOf(_pointed!);
+    final on = _on(_pointed, event);
     active == null ? _navigation.down(on) : active.input.down(on, side: _pointed);
   }
 
   void _onMove(PointerMoveEvent whole) {
-    final event = _on(_pointed, whole);
+    final event = _on(_pointers[whole.pointer], whole);
     final active = _active;
     active == null ? _navigation.move(event) : active.input.move(event);
   }
 
   void _onUp(PointerUpEvent whole) {
-    final event = _on(_pointed, whole);
-    _pointers.remove(whole.pointer);
+    final event = _on(_pointers.remove(whole.pointer), whole);
     final active = _active;
     final wasOpen = active?.text?.isInPanel ?? false;
     active == null ? _navigation.up(event) : active.input.up(event);
@@ -443,8 +456,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
   }
 
   void _onCancel(PointerCancelEvent whole) {
-    final event = _on(_pointed, whole);
-    _pointers.remove(whole.pointer);
+    final event = _on(_pointers.remove(whole.pointer), whole);
     final active = _active;
     active == null ? _navigation.up(event) : active.input.cancel(event);
   }
@@ -477,8 +489,8 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       LogicalKeyboardKey.pageDown => 1,
       _ => 0,
     };
-    if (by == 0 || _data.shown.photos.isEmpty) return KeyEventResult.ignored;
-    if (_sight.stepped(by, _data) case final photo?) _choose(photo.id);
+    if (by == 0 || !_inFocusView || _data.shown.photos.isEmpty) return KeyEventResult.ignored;
+    if (_sight.stepped(by, _data) case final photo?) setState(() => _sight.visit(photo.id, _data));
     return KeyEventResult.handled;
   }
 
@@ -616,7 +628,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
         size.height >= (_active == null ? 3 : 2) * line &&
         size.width >= 120;
     final lineUp = _active?.input.lineUp, isLiningUp = lineUp != null;
-    final hasStrength = _inFocusView && _sight.mode == CompareMode.overlay && size.height >= 4 * line;
+    final hasStrength = _mode == CompareMode.overlay && size.height >= 4 * line;
     final strip = PhotosStripSize.of(context), below = (hasLine ? line : 0.0) + (hasStrength ? line : 0.0);
     // Another photo would end a line-up.
     final hasStrip =
@@ -630,13 +642,34 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
         Expanded(
           child: LayoutBuilder(
             builder: (context, constraints) {
-              _layPanes(constraints.biggest, look);
-              return _view(_pane, look);
+              final whole = constraints.biggest, hasNames = _pair != null && whole.height >= 4 * line;
+              _isStacked = _mode == CompareMode.sideBySide && isStackedIn(whole);
+              _name = hasNames && _isStacked ? line : 0;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (hasNames && !_isStacked) _names(look),
+                  Expanded(
+                    // What is under way stays when the names come and go.
+                    key: const ValueKey('photos-area-view'),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        _layPanes(constraints.biggest, look);
+                        return _view(_pane, look);
+                      },
+                    ),
+                  ),
+                ],
+              );
             },
           ),
         ),
         if (hasStrength) SizedBox(height: line, child: PhotosStrengthBar(strength: _sight.session.strength)),
-        if (hasLine) SizedBox(height: line, child: _line(context, look, size.width)),
+        if (hasLine)
+          ConstrainedBox(
+            constraints: BoxConstraints(minHeight: line),
+            child: _line(context, look, size.width),
+          ),
         if (hasStrip)
           SizedBox(
             height: strip.height,
@@ -647,7 +680,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
                       data: _data,
                       chosen: _photo?.id,
                       sides: {
-                        if (_sight.pair case final pair?)
+                        if (_pair case final pair?)
                           for (final side in PhotoSide.values) pair[side].id: side,
                       },
                       pictures: _pictures,
@@ -697,14 +730,14 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
 
   void _layPanes(Size whole, PhotosLook look) {
     _areas = const {};
-    final photo = _photo, pair = _inFocusView ? _sight.pair : null;
+    final photo = _photo, pair = _pair;
     if (photo == null) {
       _pane = _otherPane = null;
       return;
     }
     var size = whole;
-    if (pair != null && _sight.mode == CompareMode.sideBySide) {
-      final (:before, :after) = sideBySideAreas(whole);
+    if (pair != null && _mode == CompareMode.sideBySide) {
+      final (:before, :after) = sideBySideAreas(whole, isStacked: _isStacked, name: _name);
       _areas = {PhotoSide.before: before, PhotoSide.after: after};
       size = before.size;
     }
@@ -731,7 +764,14 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       _otherPane = active.otherPane;
       return;
     }
-    PhotoPane pane(PhotoPane? last, Photo photo, PhotoViewport viewport, PhotoTexts texts, PhotoSide side) {
+    PhotoPane pane(
+      PhotoPane? last,
+      Photo photo,
+      PhotoViewport viewport,
+      PhotoTexts texts,
+      PhotoSide side, {
+      PhotoPane? over,
+    }) {
       final next = PhotoPane(
         photo: photo,
         marks: _data.shown.marksOf(photo),
@@ -740,16 +780,28 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
         look: look,
         texts: texts,
         place: pair?.placeOf(side) ?? PhotoTransform.identity,
-        isDashed: pair != null && _sight.mode == CompareMode.overlay && side == PhotoSide.before,
+        isDashed: over != null,
+        over: over,
       );
       return last?.isLike(next) ?? false ? last! : next;
     }
 
-    final side = _sight.side;
-    _pane = pane(_pane, photo, viewport, _texts, side);
-    _otherPane = pair == null
-        ? null
-        : pane(_otherPane, pair[side.other], _sight.otherView.viewport, _previewTexts, side.other);
+    final side = _sight.side, last = _pane, lastOther = _otherPane;
+    if (pair == null) {
+      _pane = pane(last, photo, viewport, _texts, side);
+      _otherPane = null;
+      return;
+    }
+    PhotoPane other({PhotoPane? over}) =>
+        pane(lastOther, pair[side.other], _sight.otherView.viewport, _previewTexts, side.other, over: over);
+    // Of two over each other, the marks of Before make way for those of After.
+    if (_mode == CompareMode.overlay && side == PhotoSide.before) {
+      final over = _otherPane = other();
+      _pane = pane(last, photo, viewport, _texts, side, over: over);
+    } else {
+      final own = _pane = pane(last, photo, viewport, _texts, side);
+      _otherPane = other(over: _mode == CompareMode.overlay ? own : null);
+    }
   }
 
   // The panes by their sides; empty when one photo shows alone.
@@ -767,7 +819,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       children: [
         ColoredBox(color: look.background),
         _surfaceOf(pane, look),
-        ..._overTheSurface(look),
+        ..._overTheSurface(),
         if (pane == null && _canAdd && !_isBusy) _empty(look),
         if (text != null && pane != null)
           Positioned.fromRect(
@@ -781,56 +833,53 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
     );
   }
 
-  Widget _label(PhotoSide side, VoidCallback? onTap) => PhotosSideLabel(
-    side: side,
-    photo: _sight.pair![side],
-    isChosen: side == _sight.side && onTap != null,
-    onTap: onTap,
-  );
+  Widget _nameOf(PhotoSide side, {bool isRight = false}) {
+    // Another photo would end a line-up.
+    final isLiningUp = _active?.input.lineUp != null, photo = _pair![side];
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: NotedMetrics.of(context).space2),
+      child: Align(
+        alignment: isRight ? Alignment.centerRight : Alignment.centerLeft,
+        heightFactor: 1,
+        child: PhotosSideLabel(
+          side: side,
+          photo: photo,
+          isChosen: side == _sight.side && !isLiningUp,
+          onTap: isLiningUp ? null : () => _choose(photo.id),
+        ),
+      ),
+    );
+  }
 
-  // In the corner of its photo, side by side.
-  Widget _nameOf(PhotoSide side) => Padding(
-    padding: EdgeInsets.all(NotedMetrics.of(context).space2),
-    child: Align(
-      alignment: Alignment.topLeft,
-      child: _label(side, _active?.input.lineUp != null ? null : () => _choose(_sight.pair![side].id)),
+  // The names of two photos that aren't below each other. They cover nothing of
+  // them.
+  Widget _names(PhotosLook look) => ColoredBox(
+    color: look.background,
+    child: Padding(
+      padding: EdgeInsets.symmetric(vertical: NotedMetrics.of(context).space1),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: photosGap,
+        children: [
+          for (final side in PhotoSide.values)
+            Expanded(
+              child: _nameOf(side, isRight: side == PhotoSide.after && _mode != CompareMode.sideBySide),
+            ),
+        ],
+      ),
     ),
   );
 
-  // The names of the photos that are compared, and the divider.
-  List<Widget> _overTheSurface(PhotosLook look) {
-    final pair = _inFocusView ? _sight.pair : null;
-    // The points of a line-up are over the names.
-    if (pair == null || _active?.input.lineUp != null) return const [];
-    if (_areas.isNotEmpty) {
-      return [
-        for (final MapEntry(key: side, value: area) in _areas.entries)
-          Positioned.fromRect(rect: area, child: _nameOf(side)),
-      ];
-    }
-    Widget label(PhotoSide side) => _label(side, () => _choose(pair[side].id));
-    final space = NotedMetrics.of(context).space2;
-    return [
-      if (_sight.mode == CompareMode.slider) PhotosDivider(divider: _sight.session.divider),
-      Positioned(
-        top: space,
-        left: space,
-        right: space,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: space,
-          children: [
-            Expanded(
-              child: Align(alignment: Alignment.topLeft, heightFactor: 1, child: label(PhotoSide.before)),
-            ),
-            Expanded(
-              child: Align(alignment: Alignment.topRight, heightFactor: 1, child: label(PhotoSide.after)),
-            ),
-          ],
+  // The names of two photos below each other, and the divider.
+  List<Widget> _overTheSurface() => [
+    if (_name > 0)
+      for (final MapEntry(key: side, value: area) in _areas.entries)
+        Positioned.fromRect(
+          rect: Rect.fromLTWH(area.left, area.top - _name, area.width, _name),
+          child: _nameOf(side),
         ),
-      ),
-    ];
-  }
+    if (_mode == CompareMode.slider) PhotosDivider(divider: _sight.session.divider),
+  ];
 
   bool get _isBusy => _adding?.isBusy.value ?? false;
 
@@ -879,7 +928,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
 
   MouseCursor get _cursor => _active?.input.lineUp != null && !_spaceHeld
       ? SystemMouseCursors.precise
-      : _spaceHeld || !_sight.mode.takesMarks
+      : _spaceHeld || !_mode.takesMarks
       ? SystemMouseCursors.grab
       : switch (_active?.tool) {
           null => widget.isEditing ? MouseCursor.defer : SystemMouseCursors.grab,
@@ -911,7 +960,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
         if (active != null) _drawnOver(PhotosOverlayPainter(active, pane, _previewTexts)),
       ];
     }
-    return switch (_sight.mode) {
+    return switch (_mode) {
       CompareMode.slider => [
         for (final MapEntry(key: side, value: pane) in compared.entries)
           ClipRect(clipper: PhotosDividerClip(session.divider, side), child: _picture(pane)),
@@ -938,7 +987,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
         Positioned.fromRect(
           rect: _areas.values.last.left > 0
               ? Rect.fromLTRB(_areas.values.first.right, 0, _areas.values.last.left, _areas.values.last.bottom)
-              : Rect.fromLTRB(0, _areas.values.first.bottom, _areas.values.last.right, _areas.values.last.top),
+              : Rect.fromLTWH(0, _areas.values.first.bottom, _areas.values.last.width, photosGap),
           child: ColoredBox(color: Theme.of(context).colorScheme.outline),
         ),
       ],
@@ -964,7 +1013,6 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
         if (active != null && isChosen && input!.lineUp == null)
           _drawnOver(PhotosOverlayPainter(active, pane, _previewTexts)),
         if (active != null && input!.lineUp != null) ...[
-          _nameOf(side),
           _drawnOver(PhotosLineUpPainter(active, pane, side, (photo) => _pictures.of(photo).image)),
           // On the photo the next point is asked on.
           ListenableBuilder(listenable: input, builder: (context, _) => ring(shows: input.lineUp?.next == side)),
@@ -1034,13 +1082,12 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
           for (final MapEntry(key: side, value: pane) in compared.entries)
             if (_stateOf(pane) case final state when state.isNotEmpty) '${side.label}: $state',
         ].join('\n'),
-        isUnderLabels: true,
       );
     }
     return Stack(
       children: [
         for (final MapEntry(key: side, value: area) in _areas.entries)
-          Positioned.fromRect(rect: area, child: _Said(look, _stateOf(compared[side]!), isUnderLabels: true)),
+          Positioned.fromRect(rect: area, child: _Said(look, _stateOf(compared[side]!))),
       ],
     );
   }
@@ -1073,7 +1120,7 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
 
   // Whether the two photos show the same place at the same place, and how well.
   String _lineUpWords() {
-    final pair = _sight.pair!;
+    final pair = _pair!;
     if (!pair.isLinedUp) return 'Not lined up';
     final fits = [
       for (final photo in [pair.before, pair.after])
@@ -1098,9 +1145,9 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
       PhotosTool.setScale => 'Scale: draw along a known length. The unit is for the whole box.',
       PhotosTool.select || PhotosTool.pan || null => null,
     };
-    if (step == null && _sight.pair != null) {
+    if (step == null && _pair != null) {
       if (active?.input.lineUp != null) return 'The same spots, for viewing only: lengths stay as they are';
-      return [if (_sight.mode == CompareMode.overlay) 'Dashed marks are of Before', _lineUpWords()].join(' · ');
+      return [if (_mode == CompareMode.overlay) 'Dashed: Before', _lineUpWords()].join(' · ');
     }
     final caption = oneLine(photo.caption, PhotosLimits.captionLength);
     return step ?? [photo.date?.text ?? noDateText, if (caption.isNotEmpty) caption].join(' · ');
@@ -1136,7 +1183,8 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
                 excludeFromSemantics: true,
                 child: Text(
                   text,
-                  maxLines: 1,
+                  // How well two photos fit is never cut in a narrow window.
+                  maxLines: _pair == null ? 2 : 3,
                   overflow: TextOverflow.ellipsis,
                   style: look.small.copyWith(color: look.text),
                 ),
@@ -1210,14 +1258,11 @@ class PhotosBoxViewState extends State<PhotosBoxView> {
 
 /// Words on a view that has no picture.
 class _Said extends StatelessWidget {
-  const _Said(this.look, this.text, {this.isInMiddle = false, this.isUnderLabels = false});
+  const _Said(this.look, this.text, {this.isInMiddle = false});
 
   final PhotosLook look;
   final String text;
   final bool isInMiddle;
-
-  /// The names of the photos are at the top.
-  final bool isUnderLabels;
 
   @override
   Widget build(BuildContext context) => text.isEmpty
@@ -1226,7 +1271,7 @@ class _Said extends StatelessWidget {
           // Over what is marked as little as can be.
           alignment: isInMiddle ? Alignment.center : Alignment.topCenter,
           child: Padding(
-            padding: const EdgeInsets.all(20).copyWith(top: isUnderLabels ? 20 + NotedMetrics.of(context).controlSize : 20),
+            padding: const EdgeInsets.all(20),
             child: Text(
               text,
               textAlign: TextAlign.center,

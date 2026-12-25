@@ -69,7 +69,8 @@ final class Photo {
     final error = alignError;
     if (error == null) return '${align!.pairs.length} points: the fit can\'t be checked';
     final length = error.isScaled ? ' (${error.text(unit)})' : '';
-    return 'Off by up to ${fixed(error.pixels, 1)} pixels$length to the lined-up photos';
+    final through = align!.isDirect ? '' : ' to the lined-up photos';
+    return 'Off by up to ${fixed(error.pixels, 1)} pixels$length$through';
   }
 
   /// The length of [mark], one of this photo's.

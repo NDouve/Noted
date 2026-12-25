@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async' show scheduleMicrotask;
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -29,19 +30,30 @@ const Key photosLineUpCancelKey = ValueKey('photos-line-up-cancel');
 /// `50 %`.
 String percentText(double share) => '${(share * 100).round()} %';
 
+/// The line between two photos.
+const double photosGap = 2;
+
+/// Whether two photos in [size] are below each other: the view is taller than
+/// wide.
+bool isStackedIn(Size size) => size.height > size.width;
+
 /// Where the two photos of a comparison are side by side in [size]: beside each
-/// other, or in a view that is taller than wide, below each other.
-({Rect before, Rect after}) sideBySideAreas(Size size) {
-  const gap = 2.0;
-  if (size.height > size.width) {
-    final high = math.max(0.0, (size.height - gap) / 2);
-    return (before: Rect.fromLTWH(0, 0, size.width, high), after: Rect.fromLTWH(0, high + gap, size.width, high));
+/// other, or when [isStacked] below each other, each under a name as high as
+/// [name].
+({Rect before, Rect after}) sideBySideAreas(Size size, {required bool isStacked, double name = 0}) {
+  const gap = photosGap;
+  if (isStacked) {
+    final high = math.max(0.0, (size.height - gap) / 2 - name);
+    return (
+      before: Rect.fromLTWH(0, name, size.width, high),
+      after: Rect.fromLTWH(0, 2 * name + high + gap, size.width, high),
+    );
   }
   final wide = math.max(0.0, (size.width - gap) / 2);
   return (before: Rect.fromLTWH(0, 0, wide, size.height), after: Rect.fromLTWH(wide + gap, 0, wide, size.height));
 }
 
-/// Says over a photo which one of the comparison it is, and when it was taken. A
+/// Says above a photo which one of the comparison it is, and when it was taken. A
 /// press works on that one from then on.
 class PhotosSideLabel extends StatelessWidget {
   PhotosSideLabel({required this.side, required this.photo, required this.isChosen, required this.onTap})
@@ -61,7 +73,6 @@ class PhotosSideLabel extends StatelessWidget {
     final metrics = NotedMetrics.of(context), colors = Theme.of(context).colorScheme;
     final text = '${side.label} · ${photo.date?.text ?? noDateText}';
     final color = isChosen ? colors.primary : colors.onSurface;
-    // A tap for a line-up goes through it.
     return IgnorePointer(
       ignoring: onTap == null,
       child: Semantics(
@@ -90,7 +101,7 @@ class PhotosSideLabel extends StatelessWidget {
                 side: BorderSide(color: isChosen ? colors.primary : NotedColors.of(context).outlineControl),
               ),
             ),
-            child: Text(text, maxLines: 2, overflow: TextOverflow.ellipsis),
+            child: Text(text, maxLines: 3, overflow: TextOverflow.ellipsis),
           ),
         ),
       ),
@@ -179,29 +190,30 @@ class _PhotosDividerState extends State<PhotosDivider> {
           onFocusChange: (hasFocus) => setState(() => _hasFocus = hasFocus),
           child: MouseRegion(
             cursor: SystemMouseCursors.resizeLeftRight,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              excludeFromSemantics: true,
-              dragStartBehavior: DragStartBehavior.down,
-              onTapDown: (_) => _focus.requestFocus(),
-              onHorizontalDragStart: (_) => _focus.requestFocus(),
-              onHorizontalDragUpdate: (details) => _moveTo(_at + details.delta.dx / math.max(1, width)),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  Container(width: 4, color: colors.surface),
-                  Container(width: 2, color: colors.primary),
-                  Container(
-                    width: 28,
-                    height: 28,
-                    decoration: BoxDecoration(
-                      color: colors.surface,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: colors.primary, width: _hasFocus ? 3 : 1.5),
+            child: _TakesFocus(
+              node: _focus,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
+                dragStartBehavior: DragStartBehavior.down,
+                onHorizontalDragUpdate: (details) => _moveTo(_at + details.delta.dx / math.max(1, width)),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Container(width: 4, color: colors.surface),
+                    Container(width: 2, color: colors.primary),
+                    Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: colors.surface,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: colors.primary, width: _hasFocus ? 3 : 1.5),
+                      ),
+                      child: Icon(Icons.code_rounded, size: 18, color: colors.primary),
                     ),
-                    child: Icon(Icons.code_rounded, size: 18, color: colors.primary),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -236,14 +248,46 @@ class _PhotosDividerState extends State<PhotosDivider> {
   }
 }
 
+/// Gives [node] the keyboard at a press, so that the arrow keys go on with what
+/// the press began.
+class _TakesFocus extends StatelessWidget {
+  const _TakesFocus({required this.node, required this.child});
+
+  final FocusNode node;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    // After the press was told to all, as for the photo.
+    onPointerDown: (_) => scheduleMicrotask(() {
+      if (node.context?.mounted ?? false) node.requestFocus();
+    }),
+    child: child,
+  );
+}
+
 /// How much of After there is over Before.
-class PhotosStrengthBar extends StatelessWidget {
+class PhotosStrengthBar extends StatefulWidget {
   const PhotosStrengthBar({super.key, required this.strength});
 
   final ValueNotifier<double> strength;
 
   @override
+  State<PhotosStrengthBar> createState() => _PhotosStrengthBarState();
+}
+
+class _PhotosStrengthBarState extends State<PhotosStrengthBar> {
+  final FocusNode _focus = FocusNode(debugLabel: 'Photos strength');
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final strength = widget.strength;
     final metrics = NotedMetrics.of(context), colors = Theme.of(context).colorScheme;
     final style = NotedTypography.of(context).small.copyWith(color: colors.onSurface);
     Widget end(PhotoSide side) => ExcludeSemantics(child: Text(side.label, style: style));
@@ -261,11 +305,15 @@ class PhotosStrengthBar extends StatelessWidget {
                 builder: (context, value, _) => MergeSemantics(
                   child: Semantics(
                     label: 'How much of After shows',
-                    child: Slider(
-                      key: photosStrengthKey,
-                      value: value,
-                      semanticFormatterCallback: percentText,
-                      onChanged: (value) => strength.value = value,
+                    child: _TakesFocus(
+                      node: _focus,
+                      child: Slider(
+                        key: photosStrengthKey,
+                        focusNode: _focus,
+                        value: value,
+                        semanticFormatterCallback: percentText,
+                        onChanged: (value) => strength.value = value,
+                      ),
                     ),
                   ),
                 ),
@@ -313,7 +361,9 @@ class PhotosLineUpBar extends StatelessWidget {
           builder: (context, _) {
             final lineUp = box.input.lineUp;
             if (lineUp == null) return const SizedBox.shrink();
-            final fit = box.lineUpText;
+            final refusal = box.lineUpRefusal, step = lineUp.textFor(isTouch: box.isTouch);
+            // What is wrong is said first, and then what to do about it.
+            final fit = refusal == null ? box.lineUpText : 'Drag a point to move it.';
             final words = Semantics(
               liveRegion: true,
               child: Column(
@@ -321,8 +371,8 @@ class PhotosLineUpBar extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    lineUp.textFor(isTouch: box.isTouch),
-                    style: type.bodyStrong.copyWith(color: colors.onSurface),
+                    refusal ?? step,
+                    style: type.bodyStrong.copyWith(color: refusal == null ? colors.onSurface : colors.error),
                   ),
                   if (fit != null) Text(fit, style: type.small.copyWith(color: colors.onSurfaceVariant)),
                 ],
@@ -340,7 +390,7 @@ class PhotosLineUpBar extends StatelessWidget {
                 SizedBox(width: metrics.space2),
                 FilledButton(
                   key: photosLineUpFinishKey,
-                  onPressed: lineUp.pairs < 2 ? null : box.finishLineUp,
+                  onPressed: lineUp.pairs < 2 || refusal != null ? null : box.finishLineUp,
                   style: FilledButton.styleFrom(minimumSize: Size(0, metrics.controlSize)),
                   child: const Text('Finish'),
                 ),
@@ -442,12 +492,12 @@ final class PhotosLineUpPainter extends CustomPainter {
     text.paint(canvas, middle - Offset(text.width / 2, text.height / 2));
   }
 
-  // In the corner that is farthest from it, below the name of the photo.
+  // In the corner that is farthest from it.
   void _magnify(Canvas canvas, Size size, Offset at, MarkColor color) {
     final radius = math.min(_loupe, size.shortestSide / 4), space = radius + 8;
     final middle = Offset(
       at.dx > size.width / 2 ? space : size.width - space,
-      at.dy > size.height / 2 ? math.min(space + 40, size.height - space) : size.height - space,
+      at.dy > size.height / 2 ? space : size.height - space,
     );
     canvas
       ..save()

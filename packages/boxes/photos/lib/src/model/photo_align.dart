@@ -82,6 +82,13 @@ final class PhotoAlign {
   /// From the photo's pixels to the frame.
   final PhotoTransform transform;
 
+  /// Whether the places were matched on the frame photo itself. Those are finer
+  /// than a photo's own places when they went through the line-up of another
+  /// photo, whose error they have too.
+  bool get isDirect => pairs.every(
+    (pair) => roundTo(pair.to.x, 100) == pair.to.x && roundTo(pair.to.y, 100) == pair.to.y,
+  );
+
   /// The greatest distance left between a matched pair, in the photo's pixels.
   /// Null for the frame photo, and for two pairs: they always fit exactly.
   double? get errorPixels {

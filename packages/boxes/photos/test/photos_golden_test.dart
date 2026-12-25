@@ -170,11 +170,44 @@ void main() {
     await expectLater(image, matchesGoldenFile('goldens/photos_$name.png'));
   }
 
+  PhotosData linedUp(MemoryStore store) {
+    final house = _house(store);
+    return decoded({
+      ...house.json,
+      'photos': [
+        for (final photo in house.json['photos']! as List)
+          {
+            ...photo as Map<String, Object?>,
+            if (photo['id'] == 'a') ...frame,
+            if (photo['id'] == 'c')
+              ...alignOf([
+                ([220, 60], [214, 70]),
+                ([500, 330], [499, 325]),
+                ([90, 380], [92, 384]),
+              ]),
+          },
+      ],
+    });
+  }
+
   for (final brightness in Brightness.values) {
     final look = brightness.name;
     testWidgets('a box on the page, $look', (t) async {
       await open(t, brightness, inFocusView: false, window: const Size(700, 560));
       await matches(t, 'page_$look');
+    }, skip: skip);
+
+    testWidgets('the page after a comparison, $look', (t) async {
+      final store = MemoryStore();
+      final w = await open(t, brightness, window: const Size(700, 560), data: linedUp(store), files: store);
+      w.active
+        ..setMode(CompareMode.overlay)
+        ..choosePhoto('a');
+      await t.pumpAndSettle();
+      w.c.leaveFocusView();
+      await w.load();
+      await t.pumpAndSettle();
+      await matches(t, 'page_compared_$look');
     }, skip: skip);
 
     testWidgets('an empty box on the page, $look', (t) async {
@@ -225,26 +258,6 @@ void main() {
   }
 
   // The two photos were taken from places a little apart.
-  PhotosData linedUp(MemoryStore store) {
-    final house = _house(store);
-    return decoded({
-      ...house.json,
-      'photos': [
-        for (final photo in house.json['photos']! as List)
-          {
-            ...photo as Map<String, Object?>,
-            if (photo['id'] == 'a') ...frame,
-            if (photo['id'] == 'c')
-              ...alignOf([
-                ([220, 60], [214, 70]),
-                ([500, 330], [499, 325]),
-                ([90, 380], [92, 384]),
-              ]),
-          },
-      ],
-    });
-  }
-
   for (final brightness in Brightness.values) {
     for (final isPhone in [false, true]) {
       final look = '${isPhone ? 'phone' : 'wide'}_${brightness.name}';
@@ -258,6 +271,24 @@ void main() {
           await matches(t, '${mode.name}_$look');
         }, skip: skip);
       }
+
+      testWidgets('a line-up that is refused, $look', (t) async {
+        final w = await open(t, brightness, isPhone: isPhone, details: false);
+        w.active.toggleLineUp();
+        await w.load();
+        final kind = isPhone ? PointerDeviceKind.touch : PointerDeviceKind.mouse;
+        for (final (x, y) in const [(150.0, 150.0), (420.0, 300.0)]) {
+          await w.click(w.placeOn(PhotoSide.before, x, y), kind: kind);
+          await w.click(w.placeOn(PhotoSide.after, x, y), kind: kind);
+        }
+        // The second is dragged to the first.
+        await w.drag([
+          for (final (x, y) in const [(420.0, 300.0), (300.0, 200.0), (154.0, 150.0)]) w.placeOn(PhotoSide.before, x, y),
+        ], kind: kind);
+        await t.pumpAndSettle();
+        expect(w.active.lineUpRefusal, isNotNull);
+        await matches(t, 'line_up_refused_$look');
+      }, skip: skip);
 
       testWidgets('a line-up under way, $look', (t) async {
         final w = await open(t, brightness, isPhone: isPhone, details: false);

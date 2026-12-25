@@ -235,6 +235,7 @@ final class ActivePhotos extends ChangeNotifier {
   PhotoPane? _paneAt(Photo? photo, PhotoViewController view, PhotoSide side) {
     final look = _look;
     if (photo == null || look == null || !view.isLaidOut) return null;
+    final isUnder = mode == CompareMode.overlay && side == PhotoSide.before;
     final next = PhotoPane(
       photo: photo,
       marks: _data.shown.marksOf(photo),
@@ -243,7 +244,8 @@ final class ActivePhotos extends ChangeNotifier {
       look: look,
       texts: _texts[side]!,
       place: sight.pair?.placeOf(side) ?? PhotoTransform.identity,
-      isDashed: mode == CompareMode.overlay && side == PhotoSide.before,
+      isDashed: isUnder,
+      over: isUnder ? paneOf(PhotoSide.after) : null,
     );
     final last = _panes[side];
     return last != null && last.isLike(next) ? last : _panes[side] = next;
@@ -533,13 +535,15 @@ final class ActivePhotos extends ChangeNotifier {
   /// Goes to the photo with [id]; in a comparison it comes in the place of the
   /// one that is worked on, or that one is the other one now. What is half made is
   /// dropped, and a text is written.
-  void choosePhoto(String id) {
+  /// Goes to the photo with [id]. When the user [picks] it, it is one that is
+  /// compared from now on.
+  void choosePhoto(String id, {bool picks = false}) {
     if (id == photo?.id) return;
     if (!commitOrRecall()) return;
     input.reset();
     _dropQuestion();
     _selection = const {};
-    sight.choose(id, _data);
+    picks ? sight.choose(id, _data) : sight.visit(id, _data);
     announce([if (mode != CompareMode.single) sight.side.label, photoWords(photo!)].join(', '));
     _tell();
   }
@@ -644,7 +648,7 @@ final class ActivePhotos extends ChangeNotifier {
 
   /// Works on the other photo of the comparison.
   void goToOtherSide() {
-    if (sight.pair case final pair?) choosePhoto(pair[sight.side.other].id);
+    if (sight.pair case final pair?) choosePhoto(pair[sight.side.other].id, picks: true);
   }
 
   /// Asks for the same places on both photos, or stops asking.
@@ -674,26 +678,33 @@ final class ActivePhotos extends ChangeNotifier {
 
   /// What the line-up would come to with the points there are now: how good its
   /// fit is, or why there is none. Null while there are too few.
-  String? get lineUpText {
+  String? get lineUpText => _lineUpNow?.text;
+
+  /// Why the places that were taken can't be lined up; null when they can, and
+  /// while there are too few.
+  String? get lineUpRefusal => switch (_lineUpNow) {
+    (:final text, isRefused: true) => text,
+    _ => null,
+  };
+
+  ({String text, bool isRefused})? get _lineUpNow {
     final points = input.lineUp;
     if (points == null || points.pairs < 2 || sight.pair == null) return null;
     // It is asked for at every move of the pointer.
     final key = (points, points.revision, _data);
-    if (_lineUpFit case (final last, final text) when last == key) return text;
-    final text = _textOfLineUp;
-    _lineUpFit = (key, text);
-    return text;
+    if (_lineUpFit case (final last, final fit) when last == key) return fit;
+    final fit = _fitOfLineUp;
+    _lineUpFit = (key, fit);
+    return fit;
   }
 
-  ((PhotosLineUp, int, PhotosData), String)? _lineUpFit;
+  ((PhotosLineUp, int, PhotosData), ({String text, bool isRefused}))? _lineUpFit;
 
-  String get _textOfLineUp {
-    return switch (_lineUp(PhotosCommands(_data))) {
-      PhotosRefused(:final message) => message,
-      PhotosChanged(:final data) => _alignTextOf(data),
-      PhotosUnchanged() => _alignTextOf(_data),
-    };
-  }
+  ({String text, bool isRefused}) get _fitOfLineUp => switch (_lineUp(PhotosCommands(_data))) {
+    PhotosRefused(:final message) => (text: message, isRefused: true),
+    PhotosChanged(:final data) => (text: _alignTextOf(data), isRefused: false),
+    PhotosUnchanged() => (text: _alignTextOf(_data), isRefused: false),
+  };
 
   // Of the photo that isn't the frame, or was moved now.
   String _alignTextOf(PhotosData data) {

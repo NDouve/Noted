@@ -13,7 +13,7 @@ import '../model/photos_text.dart' show counted;
 import 'photo_pane.dart';
 import 'photo_pictures.dart';
 import 'photo_viewport.dart';
-import 'photos_compare.dart' show percentText, sideBySideAreas;
+import 'photos_compare.dart' show isStackedIn, percentText, sideBySideAreas;
 import 'photos_look.dart';
 import 'photos_session.dart';
 
@@ -34,13 +34,11 @@ final class PhotosSubject {
       divider = session.divider.value,
       strength = session.strength.value;
 
-  /// The comparison [session] has of two photos that are in [data]; null for
-  /// none.
-  static PhotosSubject? comparisonOf(PhotosSession session, PhotosData data) {
-    final pair = session.pairOf(data);
-    final isThere = pair != null && PhotoSide.values.every((side) => pair[side].id == session.sides[side]);
-    return isThere ? PhotosSubject.comparison(pair, session) : null;
-  }
+  /// The comparison [session] has of the photos in [data]; null for none.
+  static PhotosSubject? comparisonOf(PhotosSession session, PhotosData data) => switch (session.pairOf(data)) {
+    final pair? => PhotosSubject.comparison(pair, session),
+    null => null,
+  };
 
   /// What the page shows.
   static PhotosSubject ofPage(PhotosData data) => switch (newestPhoto(data)) {
@@ -293,7 +291,7 @@ final class PhotosPictureLayout {
       _titles.add((text, Offset(isRight ? area.right - _side - text.width : area.left + _side, area.top + _above)));
     }
 
-    void lay(Photo photo, PhotoSide? side, Rect area) {
+    void lay(Photo photo, PhotoSide? side, Rect area, {PhotoPane? over}) {
       final content = pair == null
           ? Rect.fromLTWH(0, 0, photo.width.toDouble(), photo.height.toDouble())
           : pair.contentOf(side!);
@@ -306,7 +304,8 @@ final class PhotosPictureLayout {
           look: look,
           texts: PhotoTexts(),
           place: side == null ? PhotoTransform.identity : pair!.placeOf(side),
-          isDashed: subject.mode == CompareMode.overlay && side == PhotoSide.before,
+          isDashed: over != null,
+          over: over,
         ),
         area,
       ));
@@ -323,14 +322,15 @@ final class PhotosPictureLayout {
       return lay(subject.photo!, null, below(all));
     }
     if (subject.mode == CompareMode.sideBySide) {
-      final (:before, :after) = sideBySideAreas(all.size);
+      final (:before, :after) = sideBySideAreas(all.size, isStacked: isStackedIn(all.size));
       for (final (side, area) in [(PhotoSide.before, before), (PhotoSide.after, after)]) {
         name(pair[side], side, area);
         lay(pair[side], side, below(area));
       }
       return;
     }
-    for (final side in PhotoSide.values) {
+    // The marks of Before make way for those over them.
+    for (final side in PhotoSide.values.reversed) {
       final isRight = side == PhotoSide.after;
       name(
         pair[side],
@@ -338,8 +338,10 @@ final class PhotosPictureLayout {
         Rect.fromLTRB(isRight ? all.width / 2 : 0, 0, isRight ? all.width : all.width / 2, all.height),
         isRight: isRight,
       );
-      lay(pair[side], side, below(all));
+      final isUnder = subject.mode == CompareMode.overlay && side == PhotoSide.before;
+      lay(pair[side], side, below(all), over: isUnder ? panes.single.$1 : null);
     }
+    panes.setAll(0, panes.reversed.toList());
   }
 
   void dispose() {

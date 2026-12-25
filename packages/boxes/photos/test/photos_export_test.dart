@@ -225,10 +225,10 @@ void main() {
       await pumpPicture(t, data, module: other);
       expect((drawn().mode, drawn().photo!.id), (CompareMode.single, 'c'));
       await t.pumpWidget(const SizedBox());
-      // One whose photo is gone is none.
+      // In the place of a photo that is gone is the newest, as in Focus view.
       compare(module, after: 'gone');
       await pumpPicture(t, data, module: module);
-      expect((drawn().pair, drawn().photo!.id), (null, 'c'));
+      expect((drawn().pair!.before.id, drawn().pair!.after.id), ('a', 'c'));
     });
 
     test('dates, the followed marks, the line-up and the scale are in words', () {
@@ -261,6 +261,20 @@ void main() {
       final all = _words(none, _subject(none, CompareMode.slider)).join('\n');
       expect(all, contains('$noScaleText: lengths are in pixels of the photo.'));
       expect(all, isNot(contains('surface the scale')));
+    });
+
+    test('in an overlay no length covers one of the other photo', () {
+      final data = _house();
+      final layout = PhotosPictureLayout(
+        data,
+        _subject(data, CompareMode.overlay),
+        newPhotosBoxSize,
+        PhotosLook.ofPicture(notedThemeData(Brightness.light)),
+      );
+      addTearDown(layout.dispose);
+      final [(before, _), (after, _)] = layout.panes;
+      expect((before.photo.id, after.photo.id), ('a', 'c'));
+      expect(before.laid.single.tagArea!.inflate(3).overlaps(after.laid.single.tagArea!), isFalse);
     });
 
     test('an overlay says how strong it is and whose marks are dashed', () {

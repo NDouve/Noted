@@ -57,8 +57,13 @@ final class PhotosSession {
 
   CompareMode mode = CompareMode.single;
 
-  /// The ids of the photos to compare; null until there was a comparison.
+  /// The ids of the photos the user picked to compare. A side without one has
+  /// the first photo or the newest, whichever those are now.
   final Map<PhotoSide, String?> sides = {};
+
+  /// A photo the user went to that isn't one of the two: it has the place of
+  /// that side until the user goes on, and nothing was picked.
+  ({PhotoSide side, String id})? visit;
 
   /// Where the user left the comparison; null for all of it. It is of the frame
   /// when [isShareOfFrame], else of each photo.
@@ -72,8 +77,17 @@ final class PhotosSession {
   final ValueNotifier<double> strength = ValueNotifier(0.5);
 
   /// The photos that are compared, of those in [data]; null for no comparison.
-  /// One that was never chosen, or is gone, is the first one or the newest.
+  /// One that was never picked, or is gone, is the first one or the newest.
   PhotosPair? pairOf(PhotosData data) {
+    final pair = pickedOf(data), visit = this.visit;
+    if (pair == null || visit == null || pair.has(visit.id)) return pair;
+    final photo = data.shown.photos.where((photo) => photo.id == visit.id).firstOrNull;
+    if (photo == null) return pair;
+    return visit.side == PhotoSide.before ? PhotosPair(photo, pair.after) : PhotosPair(pair.before, photo);
+  }
+
+  /// The same without a photo that is only visited.
+  PhotosPair? pickedOf(PhotosData data) {
     final shown = data.shown.photos;
     if (mode == CompareMode.single || shown.length < 2) return null;
     Photo? find(PhotoSide side) => switch (sides[side]) {
@@ -82,9 +96,10 @@ final class PhotosSession {
     };
     var before = find(PhotoSide.before), after = find(PhotoSide.after);
     if (before != null && before.id == after?.id) after = null;
-    before ??= shown.firstWhere((photo) => photo.id != after?.id);
+    // A single photo with a date is the first of the row, and the newest.
     final newest = newestPhoto(data)!;
-    after ??= newest.id != before.id ? newest : shown.lastWhere((photo) => photo.id != before!.id);
+    after ??= newest.id != before?.id ? newest : shown.lastWhere((photo) => photo.id != before!.id);
+    before ??= shown.firstWhere((photo) => photo.id != after!.id);
     return PhotosPair(before, after);
   }
 }
@@ -98,6 +113,8 @@ final class PhotosPair {
   final Photo after;
 
   Photo operator [](PhotoSide side) => side == PhotoSide.before ? before : after;
+
+  bool has(String? id) => before.id == id || after.id == id;
 
   /// Whether they share a frame, so the same place is at the same place.
   bool get isLinedUp => before.align != null && after.align != null;
@@ -236,13 +253,18 @@ final class PhotoSight {
   /// place comes. True when another photo shows.
   bool sync(PhotosData data) {
     final shown = data.shown.photos, old = _photo, oldPair = _pair;
-    final pair = _pair = session.pairOf(data);
+    var pair = session.pairOf(data);
+    // A photo that is worked on may be neither the first nor the newest any
+    // more.
+    if (pair != null && oldPair != null && !pair.has(session.photoId)) {
+      if (session.photoId case final id?) session.visit = (side: _side, id: id);
+      pair = session.pairOf(data);
+    }
+    _pair = pair;
     if (pair != null) {
       // What was worked on stays in sight, in the side it is on.
       if (pair.before.id == session.photoId) _side = PhotoSide.before;
       if (pair.after.id == session.photoId) _side = PhotoSide.after;
-      session.sides[PhotoSide.before] = pair.before.id;
-      session.sides[PhotoSide.after] = pair.after.id;
     }
     final next = pair != null
         ? pair[_side]
@@ -290,10 +312,28 @@ final class PhotoSight {
     );
   }
 
-  /// Goes to the photo with [id]. In a comparison it takes the place of the one
-  /// in sight, unless it is there already.
+  /// Picks the photo with [id]. In a comparison it takes the place of the one in
+  /// sight, unless it is there already.
   void choose(String id, PhotosData data) {
-    if (_pair case final pair? when pair[_side.other].id != id) session.sides[_side] = id;
+    if (_pair case final pair? when pair[_side.other].id != id) {
+      // The other one stays, though it is only visited.
+      final visit = session.visit;
+      if (visit != null && visit.side != _side && pair[visit.side].id == visit.id) session.sides[visit.side] = visit.id;
+      session
+        ..visit = null
+        ..sides[_side] = id;
+    }
+    session.photoId = id;
+    sync(data);
+  }
+
+  /// Goes to the photo with [id], one of a row that the user goes through. In a
+  /// comparison it shows in the place of the one in sight, and the photos that
+  /// are compared come back when the user goes on to one of them.
+  void visit(String id, PhotosData data) {
+    if (_pair != null) {
+      session.visit = session.pickedOf(data)!.has(id) ? null : (side: _side, id: id);
+    }
     session.photoId = id;
     sync(data);
   }
@@ -308,6 +348,7 @@ final class PhotoSight {
 
   void setMode(CompareMode mode, PhotosData data) {
     session.mode = mode;
+    if (mode == CompareMode.single) session.visit = null;
     sync(data);
   }
 
@@ -315,6 +356,7 @@ final class PhotoSight {
   void swap(PhotosData data) {
     final pair = _pair;
     if (pair == null) return;
+    session.visit = null;
     session.sides[PhotoSide.before] = pair.after.id;
     session.sides[PhotoSide.after] = pair.before.id;
     sync(data);

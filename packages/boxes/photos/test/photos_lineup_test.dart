@@ -77,7 +77,7 @@ void main() {
     await _pair(w, 200, 260, off: 8);
     expect(_bar(t), 'Drag a point to move it, or finish.');
     expect(
-      find.textContaining(RegExp(r'^Off by up to [\d.]+ pixels \([\d.]+ cm\) to the lined-up photos$')),
+      find.textContaining(RegExp(r'^Off by up to [\d.]+ pixels \([\d.]+ cm\)$')),
       findsOneWidget,
     );
     expect(w.saved, start, reason: 'nothing is saved yet');
@@ -159,17 +159,18 @@ void main() {
     expect((points.before.length, points.after.length), (1, 1));
   });
 
-  testWidgets('the name of a photo takes no point away from it', (t) async {
+  testWidgets('the name of a photo is beside it, and ends no line-up', (t) async {
     final w = await _open(t);
-    // There the name is on the photo.
-    await w.pump(window: const Size(390, 740));
-    final at = t.getCenter(find.byKey(photosSideKey(_before))), pane = w.active.paneOf(_before)!;
-    final point = pane.toPhoto(at - t.getTopLeft(w.surface));
-    expect(pane.photo.contains(point), isTrue);
-    await w.click(at);
-    expect(w.input.lineUp?.before.single, isNotNull);
-    _near(w.input.lineUp!.before.single, point.x, point.y);
-    expect(w.active.photo!.id, 'three', reason: 'it works on no other photo');
+    for (final window in const [Size(1000, 700), Size(390, 740)]) {
+      await w.pump(window: window);
+      final origin = t.getTopLeft(w.surface);
+      for (final side in PhotoSide.values) {
+        final name = t.getRect(find.byKey(photosSideKey(side)));
+        expect(w.state.areas.values.any((area) => area.shift(origin).overlaps(name)), isFalse, reason: '$window');
+        await w.click(name.center);
+      }
+    }
+    expect((w.input.lineUp?.isEmpty, w.active.photo!.id), (true, 'three'));
   });
 
   testWidgets('by keys alone', (t) async {
@@ -214,8 +215,11 @@ void main() {
   group('Finish is refused in words, and the points stay:', () {
     Future<void> refused(PhotosWorld w, String words) async {
       final points = w.input.lineUp!, start = w.saved;
-      expect(find.textContaining(words), findsOneWidget, reason: 'it is said before');
-      await w.click(w.t.getCenter(find.byKey(photosLineUpFinishKey)));
+      expect(_bar(w.t), contains(words), reason: 'it is what is said first');
+      expect(find.text('Drag a point to move it.'), findsOneWidget);
+      expect(_canFinish(w.t), isFalse);
+      // By keys it is said again.
+      await w.key(LogicalKeyboardKey.enter);
       expect(w.input.lineUp, same(points));
       expect(points.pairs, 2);
       expect((w.active.notice!.isProblem, w.active.notice!.text), (true, w.active.lineUpText));
@@ -263,14 +267,23 @@ void main() {
     await w.pump(window: const Size(1300, 900));
     await w.enter();
     expect(find.text('2 points: the fit can\'t be checked'), findsOneWidget);
-    await w.click(t.getCenter(find.text('Reset line-up')));
+    Rect place(String text) => t.getRect(find.widgetWithText(OutlinedButton, text));
+    final reset = place('Reset line-up'), start = place('Line up two photos');
+    await w.click(reset.center);
     expect((w.saved.photo('three')!.align, w.saved.photo('one')!.align), (null, null));
-    expect(find.text('Reset line-up'), findsNothing);
+    expect(t.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Reset line-up')).enabled, isFalse);
+    expect((place('Reset line-up'), place('Line up two photos')), (reset, start));
     w.active.undo();
     await w.settle();
     expect(w.saved.photo('three')!.align, isNotNull);
-    await w.click(t.getCenter(find.text('Line up two photos')));
+    // A double click does it once, and resets nothing.
+    await t.tapAt(start.center, kind: _mouse);
+    await t.pump(const Duration(milliseconds: 50));
+    await t.pump();
+    await t.tapAt(start.center, kind: _mouse);
+    await w.settle();
     expect((w.active.mode, w.input.lineUp?.isEmpty), (CompareMode.sideBySide, true));
+    expect(w.saved.photo('three')!.align, isNotNull);
   });
 
   group('the points that are placed', () {
