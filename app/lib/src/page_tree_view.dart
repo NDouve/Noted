@@ -127,7 +127,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     }
     final binder = _nb.binderOfPage(id);
     if (binder != null && _nb.binders.any((b) => b.path == binder && b.available)) {
-      if (_collapsed.contains('binder:$binder')) return 'binder:$binder';
+      if (_collapsed.contains(_binderKey(binder))) return _binderKey(binder);
     }
     for (final a in chain.reversed) {
       if (_collapsed.contains(a)) return a;
@@ -143,7 +143,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       if (shown.contains(up)) return up;
     }
     final binder = _nb.binderOfPage(id);
-    return binder != null && shown.contains('binder:$binder') ? 'binder:$binder' : null;
+    return binder != null && shown.contains(_binderKey(binder)) ? _binderKey(binder) : null;
   }
 
   // Lists the rows the tree shows, in order: the standalone pages, then each
@@ -186,10 +186,10 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       walk(standalone, _nb.tree, r, 0, null, null, const []);
     }
     for (final b in _nb.binders) {
-      final collapsed = _collapsed.contains(_binderKey(b));
+      final collapsed = _collapsed.contains(_binderKey(b.path));
       if (b.available) {
         final h = _Entry(
-          id: _binderKey(b),
+          id: _binderKey(b.path),
           binder: b,
           depth: 0,
           inBinder: b,
@@ -204,7 +204,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       if (!b.available && !b.readOnly && !b.missing) continue;
       if (collapsed) continue;
       for (final r in b.tree.roots) {
-        walk(list, b.tree, r, 0, b.available ? _binderKey(b) : null, b.available ? b : null, const []);
+        walk(list, b.tree, r, 0, b.available ? _binderKey(b.path) : null, b.available ? b : null, const []);
       }
     }
     return (all, standalone, pagesOf, headerOf);
@@ -547,7 +547,8 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     }
   }
 
-  String _binderKey(BinderSection b) => 'binder:${b.path}';
+  // The row of the binder in [path], also after its folder is renamed.
+  String _binderKey(String path) => 'binder:${_nb.binderKeyOf(path)}';
 
   /// Runs [action], showing a [NotebookException] in a SnackBar.
   Future<void> _guard(Future<void> Function() action) async {
@@ -1002,7 +1003,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       onAcceptWithDetails: (d) {
         setState(() {
           _hoverHeader = null;
-          _collapsed.remove(_binderKey(b));
+          _collapsed.remove(_binderKey(b.path));
         });
         _guard(() => _nb.moveToLocation(d.data, binderPath: b.path));
       },
@@ -1108,7 +1109,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
 
   @override
   Future<void> binderNewPage(BinderSection b) async {
-    setState(() => _collapsed.remove(_binderKey(b)));
+    setState(() => _collapsed.remove(_binderKey(b.path)));
     await _guard(() => _nb.createPage(binderPath: b.path, focusTitle: true));
   }
 
@@ -1116,7 +1117,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   Future<void> binderNewPageFromTemplate(BinderSection b) => _guard(() async {
     final t = await _pickTemplate(TemplateKind.page, 'New page from template', binderPath: b.path);
     if (t == null) return;
-    setState(() => _collapsed.remove(_binderKey(b)));
+    setState(() => _collapsed.remove(_binderKey(b.path)));
     await _nb.createPageFromTemplate(t.template, binderPath: b.path, focusTitle: true);
   });
 

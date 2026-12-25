@@ -96,9 +96,11 @@ final class FolderNames {
   /// Takes the folder [name], or null when the name is taken: on disk, by a
   /// listed or default folder, by another claim, by a folder a binder left, or
   /// by an edit recovery keeps for it.
-  FolderClaim? claim(String name) {
+  ///
+  /// [forId] is the binder the name is for: a folder that binder left itself is free.
+  FolderClaim? claim(String name, {String? forId}) {
     if (_there.contains(name.toLowerCase())) return null;
-    return _notebook._claimFolder('$_parent${Platform.pathSeparator}$name', _FolderUse.name, kept: _kept);
+    return _notebook._claimFolder('$_parent${Platform.pathSeparator}$name', _FolderUse.name, kept: _kept, forId: forId);
   }
 }
 
@@ -130,12 +132,12 @@ extension NotebookFolders on Notebook {
 
   // The one way to take a folder: a claim on [path], or null when it is taken.
   // Synchronous, so nothing changes between the check and the claim.
-  FolderClaim? _claimFolder(String path, _FolderUse use, {FolderReservations? kept}) {
+  FolderClaim? _claimFolder(String path, _FolderUse use, {FolderReservations? kept, String? forId}) {
     path = _normalizePath(path);
     final key = _claimKey(path);
     if (_claims.containsKey(key)) return null;
     if (use == _FolderUse.name) {
-      if (_nameKept(path, kept)) return null;
+      if (_nameKept(path, kept, forId)) return null;
     } else {
       // A folder that is there again is taken for what it holds now.
       if (Directory(path).existsSync()) _leftFolders.remove(Notebook._key(path));
@@ -146,14 +148,14 @@ extension NotebookFolders on Notebook {
   // Whether a new folder may not be named [path], whatever is on disk: a listed
   // or default folder is there or inside it (its disk may be away), a binder
   // left it in this session, or recovery keeps an edit for it.
-  bool _nameKept(String path, FolderReservations? kept) {
+  bool _nameKept(String path, FolderReservations? kept, [String? forId]) {
     bool at(String? p) => p != null && FolderReservations.within(_normalizePath(p), path);
     return _binders.keys.any(at) ||
         _folders.keys.any(at) ||
         at(defaultFolderPath) ||
         at(defaultBinderFolderPath) ||
         at(settings?.defaultPageFolder) ||
-        _leftFolders.containsKey(Notebook._key(path)) ||
+        (_leftFolders[Notebook._key(path)] ?? forId) != forId ||
         (kept?.reserves(path) ?? false) ||
         _editKeptFor(path);
   }
@@ -713,13 +715,14 @@ extension NotebookFolders on Notebook {
   // Whether something only this session knows is tied to the folder [path]: a
   // delete that isn't settled, a page being opened, moved or put back, a pass over
   // its inbox, or the open page's edits that aren't saved. Then the binder's folder
-  // stays the one listed.
-  bool _tiedTo(String path) {
+  // stays the one listed. With [pageOpen] the open page and its edits do not count.
+  bool _tiedTo(String path, {bool pageOpen = false}) {
     bool of(DeletedPages d) => d._location == path || d._locations.containsValue(path);
     final last = _lastDeleted;
     if ((last != null && of(last)) || _held.any(of) || _undoRuns.values.any(of) || _undoing.keys.any(of)) return true;
     if (_openingLoc == path || _retryingOwed || _leaving > 0 || (_inboxTidies[path]?.running ?? false)) return true;
     if (_loc.entries.any((e) => e.value == path && (_isBusy(e.key) || _deleting.containsKey(e.key)))) return true;
+    if (pageOpen) return false;
     final open = _openIn(path);
     return open != null &&
         (_preview != null || _pendingSave != null || (_saveTimer?.isActive ?? false) || (_trouble.isTrouble && _trouble.pageId == open));
@@ -887,6 +890,344 @@ extension NotebookFolders on Notebook {
     return out;
   }
 
+  // Renaming a binder's folder to its title (0280) ------------------------------
+
+  static const _inUse = 'The folder is in use. Try again.';
+  static const _keptHere = "This binder has kept edits, so its folder can't be renamed yet.";
+  static const _changesHere = 'This binder has unsaved changes. Try again.';
+
+  /// What a view keeps by binder is kept under this key: the binder's id, which
+  /// stays when its folder is renamed, or [path] while no id is known.
+  String binderKeyOf(String path) => _binderIds[Notebook._key(path)] ?? path;
+
+  /// Runs [job], which works in a binder's folder in several steps: no folder is
+  /// renamed until it ends.
+  Future<T> holdingFolderNames<T>(Future<T> Function() job) async {
+    _folderWork++;
+    try {
+      return await job();
+    } finally {
+      _folderWork--;
+      if (_folderWork == 0) _askRenames();
+    }
+  }
+
+  // The listed binder with [id].
+  BinderSection? _binderWithId(String id) => _binders.values.where((b) => _binderIds[Notebook._key(b.path)] == id).firstOrNull;
+
+  // Where the binder that was in [path] is now, when its folder got another name in
+  // this session: a view drawn before that still says [path]. With [id] only when it
+  // was that binder.
+  String _whereNow(String path, [String? id]) {
+    final left = _binders.containsKey(path) ? null : _leftFolders[Notebook._key(_normalizePath(path))];
+    return left == null || (id != null && id != left) ? path : _binderWithId(left)?.path ?? path;
+  }
+
+  // The end of the rename that is moving the page [page], or the folder [path]; null
+  // when there is none to wait for.
+  Future<void>? _renameEnd({String? page, String? path}) {
+    final r = _renaming;
+    if (r == null) return null;
+    return r.pages.contains(page) || (path != null && Notebook._key(_normalizePath(path)) == Notebook._key(r.from)) ? r.done.future : null;
+  }
+
+  // Whether the folder name [folder] is the one for [title], with or without a
+  // number, ignoring case.
+  static bool _nameFits(String folder, String title) {
+    final name = folder.toLowerCase();
+    if (binderFolderNameForTitle(title)?.toLowerCase() == name) return true;
+    final n = int.tryParse(RegExp(r' (\d{1,3})$').firstMatch(name)?[1] ?? '') ?? 0;
+    return n > 1 && binderFolderNameForTitle(title, number: n)?.toLowerCase() == name;
+  }
+
+  // Whether [folder] still has a name Noted gave it: directly in the default binder
+  // folder, and called "New binder" or like a binder template. Any other folder is
+  // the user's to name.
+  Future<bool> _hasDefaultName(String folder) async {
+    if (!_inDefaultFolder(folder)) return false;
+    final name = _folderName(folder);
+    if (_nameFits(name, 'New binder')) return true;
+    final templates = await listTemplates(TemplateKind.binder);
+    return templates.items.any((t) => _nameFits(name, t.template.name));
+  }
+
+  bool _inDefaultFolder(String folder) {
+    final parent = Notebook._key(Directory(folder).parent.path);
+    return parent == Notebook._key(defaultBinderFolderPath) || parent == Notebook._key(builtinBinderFolderPath);
+  }
+
+  // Why the folder of [section] can't be renamed now, or null. Synchronous: also the
+  // last thing asked before the OS call. [open]: a page of the binder may still be
+  // open (the command leaves it first).
+  String? _renameBlocker(BinderSection section, {bool open = false}) {
+    final path = section.path;
+    final key = Notebook._key(path);
+    bool inside(String? p) => p != null && FolderReservations.within(_normalizePath(p), path);
+    if (_disposed || _exiting) return 'Noted is closing.';
+    if (!_loaded.isCompleted || _settingsHeld != null) return 'Noted is still reading its binder list. Try again.';
+    final id = _binderIds[key];
+    if (!identical(_binders[path], section) || id == null || !section.available || section.missing) return 'That binder is not available.';
+    if (_pullOnly(path)) return pullOnlyMessageFor(path);
+    if (section._hold != null || section.other != null) return 'That binder is not available.';
+    if (!_mayTouch(path)) return _untestedMessage(path);
+    // After a stop between the move and the save, only the id finds it again.
+    if (_savedIds[key] != id) return "The binder list isn't saved yet. Try again.";
+    if (_editKeptFor(path)) return _keptHere;
+    // The command saves what the open page and the cover hold, and asks again.
+    final unsaved = open ? _trouble.isTrouble && _openIn(path) == _trouble.pageId : binderHasUnsavedEdits(path);
+    if (unsaved || section.pending.isNotEmpty || (_coverPending[key]?.isNotEmpty ?? false)) return _changesHere;
+    if (!open && _coverTypingPath == path) {
+      final typed = _coverTyping?.call();
+      if (typed != null && typed.text != typed.applied) return _changesHere;
+    }
+    if (_folderWork > 0 || _stewardJobs.isNotEmpty) return _inUse;
+    if ((!open && _openIn(path) != null) || _tiedTo(path, pageOpen: open)) return _inUse;
+    if (_assetsOwed.any((d) => d._assetsLeft.any((p) => d._records[p]?.loc == path || inside(d._assets[p]?.path)))) return _inUse;
+    if (_adoptedFiles.values.any(inside)) {
+      return 'A page of this binder uses a file you chose for it. Start Noted again, then try again.';
+    }
+    if (_folders.keys.any(inside) || inside(defaultFolderPath) || inside(settings?.defaultPageFolder) || inside(settings?.defaultBinderFolder) || _binders.keys.any((p) => p != path && inside(p))) {
+      return 'This folder is, or has in it, another folder Noted uses, so it keeps its name.';
+    }
+    final access = icloud;
+    if (access != null) {
+      if (access.entries.any((e) => inside(e.path) && Notebook._key(_normalizePath(e.path)) != key)) {
+        return 'This folder is, or has in it, another folder Noted uses, so it keeps its name.';
+      }
+      if (access.statusOf(Directory(path).parent.path) != null) return 'Noted has no access to the folder it is in.';
+    }
+    return null;
+  }
+
+  /// Why the folder of the binder in [path] keeps its name, or null when "Rename
+  /// folder to match title" can name it now. With `passes` it is worth a try all the
+  /// same: what is in the way ends by itself, and nothing says when.
+  ({String text, bool passes})? binderFolderRenameReason(String path) {
+    final section = _binders[path];
+    final binder = section?.binder;
+    final why = switch (binder) {
+      _ when section == null || binder == null => 'That binder is not available.',
+      Binder(:final title) when binderFolderNameForTitle(title) == null => 'The binder has no title.',
+      Binder(:final title) when _nameFits(_folderName(path), title) => "The folder has the binder's title.",
+      _ => _renameBlocker(section, open: true),
+    };
+    return why == null ? null : (text: why, passes: why == _inUse || why == _changesHere);
+  }
+
+  /// Renames the folder of the binder in [path] to its title, whatever its name is
+  /// now. An open page of it is saved and left first, and the cover is shown.
+  /// Throws a [NotebookException] with the reason when the name stays.
+  Future<void> renameBinderFolderToTitle(String path) async {
+    path = _normalizePath(path);
+    final id = _binderIds[Notebook._key(path)];
+    if (_coverTypingPath == path) _takeCoverTyping();
+    await _tryCovers(path);
+    await flush();
+    final section = _binders[path];
+    if (section == null || id == null) throw const NotebookException('That binder is not available.');
+    if (_renameBlocker(section, open: true) case final why?) throw NotebookException(why);
+    if (_openIn(path) != null) {
+      if (!await _leaveOpenPage(stayIfUnsafe: true)) throw const NotebookException(_changesHere);
+      if (_disposed) return;
+      if (_openIn(path) != null) _disposeCurrent();
+      showCover(path);
+    }
+    final r = await _renameBinderFolder(id, byUser: true);
+    if (r.reason case final why?) throw NotebookException(why);
+  }
+
+  // A folder of the binder [id] may be named after the binder's title now: asked
+  // when a cover change lands, when the list is read, and when a folder is back.
+  void _wantRename(String? id) {
+    if (id == null || _disposed) return;
+    _renameWanted.add(id);
+    _askRenames();
+  }
+
+  // Tries the renames that wait, each by itself. One that something in Noted holds
+  // up keeps waiting: this is asked again when a page is left, when work in the
+  // folders ends, and at each folder check. One the OS refused is not: the next open
+  // of the binder asks again.
+  void _askRenames() {
+    if (_renameWanted.isEmpty || _disposed || _exiting || !_loaded.isCompleted || _settingsHeld != null) return;
+    for (final id in _renameWanted.toList()) {
+      final s = _binderWithId(id);
+      final title = s?.binder?.title;
+      if (s == null || title == null || !_inDefaultFolder(s.path) || _nameFits(_folderName(s.path), title)) {
+        _renameWanted.remove(id);
+        continue;
+      }
+      if (_renameBlocker(s) != null || !_renameRuns.add(id)) continue;
+      _renameWanted.remove(id);
+      _spawnOutside(() => unawaited(_renameWaiting(id)));
+    }
+  }
+
+  Future<void> _renameWaiting(String id) async {
+    var again = false;
+    try {
+      final r = await _renameBinderFolder(id, byUser: false);
+      again = r.again;
+      if (r.reason != null) debugPrint("A binder's folder keeps its name: ${r.reason}");
+    } on Object catch (e) {
+      debugPrint("Renaming a binder's folder failed: $e");
+    } finally {
+      _renameRuns.remove(id);
+    }
+    if (again) _renameWanted.add(id);
+  }
+
+  // Names the folder of the binder [id] after its title, unless it is already.
+  // Returns why it was not, or null; [again] when only something that passes stood
+  // in the way. Without [byUser] only a folder with a default name is renamed.
+  Future<_RenameEnd> _renameBinderFolder(String id, {required bool byUser}) async {
+    final path = _binderWithId(id)?.path;
+    if (path == null) return const (reason: 'That binder is not available.', again: false);
+    // Inbox work that is under way ends first; what comes after it waits or is refused.
+    await _inboxQueue[path];
+    // The turn at naming comes before the queue, as for a new folder.
+    final end = await _namingTurn();
+    try {
+      return await _queued(() => _renameNow(id, byUser: byUser)) ?? const (reason: 'Noted is closing.', again: false);
+    } on NotebookException catch (e) {
+      return (reason: e.message, again: true);
+    } on FileSystemException catch (e) {
+      debugPrint('Renaming the folder $path failed: $e');
+      return (reason: _inUse, again: false);
+    } finally {
+      end();
+    }
+  }
+
+  // One `_checking` job, in the caller's turn at naming.
+  Future<_RenameEnd> _renameNow(String id, {required bool byUser}) async {
+    const done = (reason: null, again: false);
+    final section = _binderWithId(id);
+    if (section == null) return const (reason: 'That binder is not available.', again: false);
+    if (_renameBlocker(section) case final why?) return (reason: why, again: true);
+    final from = section.path;
+    final parent = Directory(from).parent.path;
+    // The title as it is on disk, not as a section last read it.
+    final title = await _lockRunUngated(Directory(from), () => _titleOnDisk(from, id));
+    if (title == null) return const (reason: "The binder's file can't be read now. Try again.", again: true);
+    if (_nameFits(_folderName(from), title)) return done;
+    if (!byUser && !await _hasDefaultName(from)) return done;
+    if (appleMode()) {
+      final walk = folderWalk(from);
+      if (walk.hasNotDownloaded) {
+        for (final p in walk.notDownloaded) {
+          askSafely(p, askDownload);
+        }
+        return const (reason: "Some files aren't downloaded yet. Try again.", again: false);
+      }
+    }
+    final names = await folderNamesIn(parent);
+    if (names._kept?.reserves(from) ?? false) return const (reason: _keptHere, again: true);
+    final room = _nameRoom(parent, _nameRoom(parent, 0) == null ? 0 : await _longestPathIn(from));
+    for (var n = 1; n <= 999; n++) {
+      final name = binderFolderNameForTitle(title, number: n, maxUnits: room);
+      if (name == null) return const (reason: 'The folder path would be too long.', again: false);
+      if (name.toLowerCase() == _folderName(from).toLowerCase()) return done;
+      final claim = names.claim(name, forId: id);
+      if (claim == null) continue;
+      try {
+        final r = await _moveFolderOf(section, id, title, claim);
+        if (r != null) return r;
+      } finally {
+        claim.release();
+      }
+    }
+    return const (reason: 'Every name for it is taken.', again: false);
+  }
+
+  // Moves the folder of [section] to the one of [claim] and lists it there. Null
+  // when the name was taken meanwhile. What the binder is, is asked again right
+  // before the move; from the move to the end of [_listAt] nothing is awaited, so
+  // no job sees the old folder listed and gone.
+  Future<_RenameEnd?> _moveFolderOf(BinderSection section, String id, String title, FolderClaim claim) async {
+    final from = section.path, to = claim.path;
+    final r = _renaming = _FolderRename(from, {
+      for (final e in _loc.entries)
+        if (e.value == from) e.key,
+    });
+    _renameSeq++;
+    var asked = false, moved = false;
+    _RenameEnd? end;
+    try {
+      // The watcher holds the folder open, which makes the move fail on Windows.
+      await _watchers.remove(from)?.cancel();
+      await _binderSeam('rename-claimed', to);
+      var listed = false;
+      final outcome = await _lockRunUngated(Directory(from), () async {
+        if (await _titleOnDisk(from, id) != title) {
+          end = const (reason: "The binder's file changed. Try again.", again: true);
+          return MoveOutcome.busy;
+        }
+        final expect = captureCoordinationCheck([from, to]);
+        final o = await moveExclusive(
+          from,
+          to,
+          ask: askDownload,
+          expect: expect,
+          beforeOsCall: () {
+            final why = claim.problem()?.message ?? _renameBlocker(section);
+            if (why != null) {
+              end = (reason: why, again: true);
+              throw StorageBusy(StorageBusyReason.coordination, [from], why);
+            }
+            asked = true;
+          },
+        );
+        if (o == MoveOutcome.moved) {
+          moved = true;
+          listed = _listAt(section, to, id);
+        }
+        return o;
+      });
+      if (!moved) {
+        if (outcome == MoveOutcome.targetExists) return null;
+        return end ?? const (reason: _inUse, again: false);
+      }
+      claim._filled(); // what recovery keeps for a new name no longer matters
+      await _binderSeam('rename-moved', to);
+      if (listed && !_disposed) {
+        await icloud?.bookmarkCreated(to);
+        await _binderSeam('rename-bookmarked', to);
+        await _saveSettings();
+        await _binderSeam('rename-saved', to);
+      }
+      return const (reason: null, again: false);
+    } finally {
+      _renameSeq++;
+      r.over = true;
+      try {
+        if (!_disposed && (moved || asked)) await _binderBack(moved ? to : from);
+        if (moved) _cloudReleased(from);
+      } finally {
+        if (!_disposed) _syncWatchers();
+        _renaming = null;
+        r.done.complete();
+        if (!_disposed) notifyListeners();
+      }
+    }
+  }
+
+  // The title in the binder file of [folder], or null when it isn't the binder [id]'s
+  // or can't be read now. The caller holds the folder's turn.
+  Future<String?> _titleOnDisk(String folder, String id) async {
+    final b = await _binderOnDisk(Directory(folder));
+    return b?.id == id ? b!.title : null;
+  }
+
+  // The longest path in [folder], counted from it.
+  Future<int> _longestPathIn(String folder) async {
+    var longest = 0;
+    await for (final e in Directory(folder).list(recursive: true, followLinks: false)) {
+      longest = max(longest, e.path.length - folder.length - 1);
+    }
+    return longest;
+  }
+
   // The binder id recorded for [folder] now, captured when a job is queued.
   String? _recordedAt(Directory folder) => _binderIds.isEmpty ? null : _binderIds[Notebook._key(_normalizePath(folder.path))];
 
@@ -919,11 +1260,14 @@ extension NotebookFolders on Notebook {
 
   // The id of the binder file in [folder], or null when there is none that can
   // be read now.
-  Future<String?> _idOnDisk(Directory folder) async {
+  Future<String?> _idOnDisk(Directory folder) async => (await _binderOnDisk(folder))?.id;
+
+  // The binder file in [folder] as it is now, or null when it can't be read.
+  Future<Binder?> _binderOnDisk(Directory folder) async {
     final text = (await _readBinderText(_binderStore(folder).file)).text;
     if (text == null) return null;
     try {
-      return Binder.parse(text).id;
+      return Binder.parse(text);
     } on BinderFormatException {
       return null;
     }
@@ -950,4 +1294,25 @@ extension NotebookFolders on Notebook {
   /// The binder id `binders.json` holds on disk for the folder [path].
   @visibleForTesting
   String? savedBinderIdForTest(String path) => _savedIds[Notebook._key(_normalizePath(path))];
+
+  /// Whether a binder's folder is being renamed, or about to be.
+  @visibleForTesting
+  bool get renamingForTest => _renaming != null || _renameRuns.isNotEmpty;
+}
+
+// How a rename of a binder's folder ended: why it kept its name, or null.
+typedef _RenameEnd = ({String? reason, bool again});
+
+// The rename that runs now.
+class _FolderRename {
+  _FolderRename(this.from, this.pages);
+
+  final String from;
+
+  // The binder's pages: they are not listed for a moment.
+  final Set<String> pages;
+  final Completer<void> done = Completer<void>();
+
+  // Past the move: the folder may be watched again.
+  bool over = false;
 }
