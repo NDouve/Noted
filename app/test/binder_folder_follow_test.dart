@@ -349,6 +349,48 @@ void main() {
       await realIoUntil(() => last(byId(t.nb, t.id).path) == 'New' && byId(t.nb, t.id).available, 'the look after the draft');
     });
 
+    test('text that is in the open page but was neither saved nor kept: the page stays until it is left', () async {
+      final t = await started();
+      await t.nb.open(t.page);
+      final open = t.nb.current!;
+      renameOnDisk('Old', 'New');
+      t.nb.binderHook = (point, _) async {
+        if (point != 'find-kept-read') return;
+        // What an editor gives the page as it turns read-only, with no save to come.
+        open.applyExternal(open.page.withMeta(open.page.meta.withTitle('Only on screen')), save: false);
+      };
+      for (var i = 0; i < 2; i++) {
+        await t.nb.checkFolders();
+        stillAway(t.nb, t.id, 'text only on screen');
+        expect(t.nb.current, same(open));
+        expect(open.page.meta.title, 'Only on screen');
+      }
+      t.nb.binderHook = null;
+      await t.nb.open(standalone(t.nb));
+      await realIoUntil(() => last(byId(t.nb, t.id).path) == 'New' && byId(t.nb, t.id).available, 'the look after the page closed');
+    });
+
+    test('a page that only looks different holds nothing: an older format, an unknown box, numbers written another way', () async {
+      final t = await started();
+      final f = File('${at('Old')}$sep${t.page}.canvas');
+      await t.nb.open(standalone(t.nb));
+      final json = jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
+      (json['nodes']! as List<Object?>).add({'id': 'strange', 'type': 'hologram', 'x': 1.50, 'y': 2, 'width': 30, 'height': 40, 'extra': 7});
+      (json['noted']! as Map<String, Object?>)['format'] = 0;
+      f.writeAsStringSync(const JsonEncoder.withIndent('     ').convert(json).replaceAll('1.5', '1.50e0'));
+      await t.nb.checkFolders();
+      await t.nb.open(t.page);
+      expect(t.nb.currentId, t.page);
+      expect(t.nb.readOnlyReason, isNull);
+      final before = f.readAsStringSync();
+      expect(before, isNot(writePage(t.nb.current!.page)), reason: 'the file is not what Noted would write');
+      renameOnDisk('Old', 'New');
+      await t.nb.checkFolders();
+      expect(last(byId(t.nb, t.id).path), 'New');
+      expect(t.nb.currentId, t.page);
+      expect(File('${at('New')}$sep${t.page}.canvas').readAsStringSync(), before);
+    });
+
     test('a page typed in after the folder went: what is typed stays, and lands when the folder is named back', () async {
       final t = await started();
       await t.nb.open(t.page);

@@ -728,12 +728,16 @@ extension NotebookFolders on Notebook {
         (_draftIn(path) || _preview != null || _pendingSave != null || (_saveTimer?.isActive ?? false) || (_trouble.isTrouble && _trouble.pageId == open));
   }
 
-  // Whether an editor on the open page, one of the folder [path], holds typed text
-  // that is not in the page yet: a cell of a flow box, or the page's title.
+  // Whether the open page, one of the folder [path], has text that would be lost with it:
+  // typed in an editor that has not given it to the page (a cell of a flow box, the page's
+  // title), or in the page but not in what was last read or saved ([_base]).
   bool _draftIn(String path) {
     final open = _openIn(path);
     if (open == null) return false;
-    return (_current?.hasOpenEditorCommits ?? false) || (_titleTypingPage == open && (_titleTyping?.call() ?? false));
+    final c = _current!, b = _base;
+    return c.hasOpenEditorCommits ||
+        (_titleTypingPage == open && (_titleTyping?.call() ?? false)) ||
+        (!identical(b, c.page) && (b == null || _baseWritten(b) != writePage(c.page)));
   }
 
   // A missing binder waits for the draft on its open page: looked for again when

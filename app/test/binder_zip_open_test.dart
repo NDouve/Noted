@@ -376,6 +376,24 @@ void main() {
       expect(Directory(first).existsSync(), isFalse);
     });
 
+    test('every name for the folder is taken: the refusal says what to do, and nothing is left', () async {
+      final nb = await started();
+      nb.folderSeams.list = (d) => Stream.fromIterable([
+        for (var n = 1; n <= 99; n++) Directory('${d.path}$sep${n == 1 ? 'Shared' : 'Shared ($n)'}'),
+      ]);
+      await expectLater(
+        opener(nb, standardZip()).run(),
+        throwsA(
+          isA<BinderZipException>().having(
+            (e) => e.message,
+            'message',
+            "Couldn't make the binder's folder: every name for it is taken. Choose another folder, then try again.",
+          ),
+        ),
+      );
+      expect(parent.listSync(), isEmpty);
+    });
+
     // Run 2026-12-19-02, task 1 (run-diff-11 R-5): claims have owners.
     test('R-5: a name another owner claims is taken: the open lands in " (2)", and the other claim outlives it', () async {
       final nb = await started();

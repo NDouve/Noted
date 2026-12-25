@@ -924,6 +924,19 @@ void main() {
       expect(Directory(at('Work')).listSync(), isEmpty);
     });
 
+    test('every name for the title is taken: the reason says what to do', () async {
+      final nb = await started();
+      final b = await nb.createBinder();
+      nb.folderSeams.list = (d) => Stream.fromIterable([
+        for (var n = 1; n <= 999; n++) Directory('${d.path}$sep${n == 1 ? 'Work' : 'Work $n'}'),
+      ]);
+      expect(await title(nb, b.path, 'Work'), 'New binder');
+      await expectLater(
+        nb.renameBinderFolderToTitle(b.path),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'Every name for it is taken. Change the title, then try again.')),
+      );
+    });
+
     test('an edit that recovery keeps for the new name while it is taken: not moved there', () async {
       final nb = await started();
       final b = await nb.createBinder();
