@@ -156,6 +156,7 @@ class SetupField extends StatefulWidget {
     required this.canvas,
     required this.boxId,
     required this.onDone,
+    required this.notice,
     this.hint,
     this.isNumber = false,
   }) : super(key: ValueKey(('visual-setup-field', name)));
@@ -172,6 +173,9 @@ class SetupField extends StatefulWidget {
   /// Makes [text] a change, and gives why it can't be one. [isLast] when the page
   /// is about to be saved or left, so nothing can be waited for.
   final String? Function(String text, {required bool isLast}) onDone;
+
+  /// Says why text wasn't taken when this can't: it closes, or its page does.
+  final void Function(String message)? notice;
   final String? hint;
   final bool isNumber;
 
@@ -186,6 +190,9 @@ class _SetupFieldState extends State<SetupField> {
   /// What the page had when the typing began; null while nothing is typed.
   String? _before;
   String? _problem;
+
+  /// The text that a notice was about.
+  String? _said;
 
   @override
   void didUpdateWidget(SetupField oldWidget) {
@@ -202,14 +209,19 @@ class _SetupFieldState extends State<SetupField> {
       ..removeListener(_onFocus)
       ..dispose();
     if (_before != null && widget.value == _before) {
-      final text = _text.text, onDone = widget.onDone;
+      final text = _text.text, widget = this.widget, isSaid = _said == text;
       // Nothing can change while the tree is built.
-      WidgetsBinding.instance.addPostFrameCallback((_) => onDone(text, isLast: true));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final problem = widget.onDone(text, isLast: true);
+        if (problem != null && !isSaid) widget.notice?.call(_notTaken(widget.label, problem));
+      });
     }
     _end();
     _text.dispose();
     super.dispose();
   }
+
+  static String _notTaken(String label, String problem) => '“$label” of the chart wasn\'t changed. $problem';
 
   void _follow() {
     if (_text.text != widget.value) _text.value = TextEditingValue(text: widget.value, selection: _all(widget.value));
@@ -247,6 +259,10 @@ class _SetupFieldState extends State<SetupField> {
     _end();
     final problem = widget.onDone(_text.text, isLast: isLast);
     if (!mounted || problem == null) return true;
+    if (isLast && _said != _text.text) {
+      _said = _text.text;
+      widget.notice?.call(_notTaken(widget.label, problem));
+    }
     _before = before;
     widget.canvas.addEditorCommit(_save, boxId: widget.boxId);
     setState(() => _problem = problem);

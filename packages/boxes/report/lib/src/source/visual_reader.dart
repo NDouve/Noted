@@ -6,6 +6,7 @@ import 'dart:async';
 
 import 'package:noted_canvas/noted_canvas.dart';
 
+import '../chart/chart_data.dart' show canDraw;
 import '../data/chart_query.dart';
 import '../data/query.dart';
 import '../data/query_run.dart';
@@ -27,17 +28,21 @@ import 'visual_state.dart';
 /// What one Visual shows: its source, filtered by the Slicers of the page and
 /// summed up.
 final class VisualReader extends SourceReader<VisualData, VisualState> {
-  VisualReader(super.report);
+  VisualReader(super.report, {this.isDrawn = canDraw});
+
+  /// Whether a kind is drawn by this version. Another one isn't worked out.
+  final bool Function(ChartKind kind) isDrawn;
 
   @override
   VisualState blocked(VisualState why) => why;
 
   @override
-  VisualState? blockedBy(VisualData data) => data.isNewer
-      ? const CannotDraw.newer()
-      : data.source == null
-      ? const NoSource()
-      : null;
+  VisualState? blockedBy(VisualData data) => switch (data.chart.kind) {
+    _ when data.isNewer => const CannotDraw.newer(),
+    _ when data.source == null => const NoSource(),
+    final kind? when !isDrawn(kind) => const CannotDraw.notYet(),
+    _ => null,
+  };
 
   @override
   ReportSource? targetOf(VisualData data) => data.source;

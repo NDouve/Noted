@@ -102,6 +102,19 @@ void main() {
     });
   }
 
+  testWidgets('a kind that isn\'t drawn yet is refused, as a picture and as CSV', (t) async {
+    final (w, data, context) = page(t, [
+      placed(visual('v', sumJson(chart: {'kind': 'matrix', 'series': 'r'}))),
+      sheetAt(regions),
+    ]);
+    for (final format in [ExportFormat.png, ExportFormat.csv]) {
+      expect(
+        (await ended(t, w.module.export(data, format, context))).$2,
+        isA<ExportRefused>().having((e) => '$e', 'text', contains('This kind of chart can\'t be drawn yet.')),
+      );
+    }
+  });
+
   test('a kept file goes from the folder into the page and back, and nothing else changes', () async {
     final files = PageFiles(), module = VisualModule();
     final json = {

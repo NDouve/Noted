@@ -85,7 +85,7 @@ final class SnapshotKeeper {
     NoSource() ||
     Calculating() ||
     ReadingFailed() ||
-    CannotDraw(isNewer: true) => SnapshotRows.keep,
+    CannotDraw(isOfDevice: true) => SnapshotRows.keep,
     SourceGone() ||
     SourceEncrypted() ||
     SourceNotAllowed() ||

@@ -102,6 +102,26 @@ void main() {
     await expectGolden('phone_large_fields');
   });
 
+  for (final (name, scale) in [('', 1.0), ('_large', 2.0)]) {
+    testWidgets('small boxes, down to the smallest, with text at ${scale * 100}%', (t) async {
+      final w = VisualWorld(t, [
+        for (final (i, at) in const [
+          Bounds(20, 20, 360, 260),
+          Bounds(400, 20, 300, 200),
+          Bounds(720, 20, 220, 160),
+          Bounds(400, 240, 160, 110),
+          Bounds(580, 240, 100, 70),
+          Bounds(700, 240, 60, 24),
+        ].indexed)
+          placed(visual('v$i', _chart), at),
+        sheetAt(_sales),
+      ]);
+      await w.pump(textScale: scale);
+      expect(t.takeException(), isNull);
+      await expectGolden('small$name');
+    });
+  }
+
   testWidgets('the setup beside the chart, with text at 200%', (t) async {
     final w = VisualWorld(t, page());
     await w.pump(window: const Size(1100, 1500), textScale: 2);

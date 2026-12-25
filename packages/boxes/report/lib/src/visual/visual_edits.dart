@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async' show unawaited;
 import 'dart:convert' show base64Encode;
 
 import 'package:flutter/foundation.dart';
@@ -19,6 +20,12 @@ import '../model/visual_commands.dart';
 import '../model/visual_data.dart';
 import '../source/source_reader.dart' show SourceFields;
 import '../source/visual_reader.dart';
+
+extension SheetRefOptions on SheetRef {
+  /// The same sheet, read in another way.
+  SheetRef having({required SheetArea? range, required bool header}) =>
+      SheetRef(box: box, sheet: sheet, range: range, header: header);
+}
 
 /// What the user does to one Visual. Each change is made to what the page holds
 /// at that moment, and is one undo step.
@@ -40,6 +47,9 @@ final class VisualEdits extends ChangeNotifier {
   // The last source asked for: an answer for an older one changes nothing.
   int _asked = 0;
   int _picks = 0;
+
+  // That source while it is being read, and how it is kept with the page.
+  (ReportSource, Future<ReportSource?> Function())? _pending;
 
   /// Why the last thing the user did changed nothing; null when it did.
   String? get problem => _problem;
@@ -120,9 +130,27 @@ final class VisualEdits extends ChangeNotifier {
     return _accept();
   }
 
+  /// The source the user asked for last: one that is still being read, or else
+  /// that of the page.
+  ReportSource? get asked => _pending?.$1 ?? live?.source;
+
   /// Reads [ref] and makes it the source, with what its columns are named and
-  /// hold.
-  Future<bool> pick(ReportSource ref) => _pick(ref, () async => ref);
+  /// hold. The sheet it is already keeps its range and header row.
+  Future<bool> pick(SheetRef ref) {
+    final now = asked;
+    final isSame = now is SheetRef && now.box == ref.box && now.sheet == ref.sheet;
+    final next = isSame ? now : ref;
+    return _pick(next, () async => next);
+  }
+
+  /// Reads the source [asked] for in another way. The options that are being
+  /// read already stay in it.
+  Future<bool> pickOption(ReportSource Function(ReportSource now) option) async {
+    final now = asked;
+    if (now == null) return false;
+    final next = option(now);
+    return _pick(next, _pending?.$2 ?? () async => next);
+  }
 
   /// Asks for a CSV or JSON file, keeps it with the page and makes it the
   /// source. A file that isn't a table isn't kept.
@@ -149,8 +177,17 @@ final class VisualEdits extends ChangeNotifier {
     // Read from memory first. The stored file has the same hash, so it isn't
     // read again.
     final read = AttachmentRef(name: file.name, size: file.bytes.length, hash: contentHash(file.bytes));
+    // The file it is already keeps how it is read.
+    final now = this.asked;
+    final same = now is FileRef && now.hash == read.hash && now.isCsv == isCsv ? now : null;
+    final ref = FileRef(
+      file: {...read.toJson(), 'data': base64Encode(file.bytes)},
+      isCsv: isCsv,
+      delimiter: same?.delimiter,
+      header: same?.header ?? true,
+    );
     try {
-      return await _pick(FileRef(file: {...read.toJson(), 'data': base64Encode(file.bytes)}, isCsv: isCsv), () async {
+      return await _pick(ref, () async {
         final kept = await storeIncomingOrNotify(file, store);
         return kept == null ? null : FileRef(file: kept.toJson(), isCsv: isCsv);
       });
@@ -162,6 +199,19 @@ final class VisualEdits extends ChangeNotifier {
 
   Future<bool> _pick(ReportSource ref, Future<ReportSource?> Function() keep) async {
     final asked = ++_asked;
+    _pending = (ref, keep);
+    _tell();
+    try {
+      return await _read(ref, keep, asked);
+    } finally {
+      if (asked == _asked && _pending != null) {
+        _pending = null;
+        _tell();
+      }
+    }
+  }
+
+  Future<bool> _read(ReportSource ref, Future<ReportSource?> Function() keep, int asked) async {
     // Gives up a [look] that is under way.
     _lookedAt = _columns = null;
     final SourceFields? fields;
@@ -194,17 +244,31 @@ final class VisualEdits extends ChangeNotifier {
     return change((now) => VisualCommands.pickSource(now, source, fields!.columns, fields.types));
   }
 
-  /// Makes [ref], another part of the same sheet, the source without reading it:
-  /// the page is about to be saved or left. The fields stay, and one that isn't
-  /// in it any more is named by the box.
-  bool pickUnread(SheetRef ref) => change(
-    (now) => VisualCommands.pickSource(
-      now,
-      ref,
-      [for (final field in now.fields) TableColumn(field.name, field.nth, field.of)],
-      [for (final field in now.fields) field.type],
-    ),
-  );
+  /// Makes [range] the part of the sheet that is read, without reading it: the
+  /// page is about to be saved or left. The fields stay, and one that isn't in it
+  /// any more is named by the box. What is being read already goes on, with the
+  /// range.
+  void pickRangeUnread(SheetArea? range) {
+    final source = live?.source;
+    if (source is! SheetRef) return;
+    if (source.range != range) {
+      change(
+        (now) => VisualCommands.pickSource(
+          now,
+          source.having(range: range, header: source.header),
+          [for (final field in now.fields) TableColumn(field.name, field.nth, field.of)],
+          [for (final field in now.fields) field.type],
+        ),
+      );
+    }
+    if (_pending?.$1 case final SheetRef pending when pending.box == source.box && pending.sheet == source.sheet) {
+      unawaited(pickOption((_) => pending.having(range: range, header: pending.header)));
+    }
+  }
+
+  /// Says something through the page's notice, when the box may be gone from the
+  /// screen.
+  void Function(String message)? get notice => files()?.notify;
 
   /// Says why nothing was changed.
   bool refuse(String why) => _refuse(why);
