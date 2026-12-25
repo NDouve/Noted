@@ -90,7 +90,8 @@ KeyEventResult _command(ActivePlan plan, LogicalKeyboardKey key, {required bool 
   final VoidCallback? run = switch (key) {
     LogicalKeyboardKey.keyZ => shift ? plan.redo : plan.undo,
     LogicalKeyboardKey.keyY when !shift => plan.redo,
-    LogicalKeyboardKey.keyA when !shift => plan.selectAll,
+    // While a number is typed, it is that number's "select all".
+    LogicalKeyboardKey.keyA when !shift => plan.input.isTyping ? plan.input.markTyped : plan.selectAll,
     LogicalKeyboardKey.keyD when !shift => isRepeat ? () {} : plan.duplicate,
     _ => null,
   };
