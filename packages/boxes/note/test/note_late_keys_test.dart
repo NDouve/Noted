@@ -435,6 +435,33 @@ void main() {
     });
   }
 
+  for (final platform in [TargetPlatform.windows, TargetPlatform.linux, TargetPlatform.android]) {
+    testWidgets('a composition that begins with the selected letter replaces only that (${platform.name})', (t) async {
+      NonDeltaTextInputService.debugPlatform = platform;
+      final p = NotePage(t);
+      await p.pumpLines(['bhelo']);
+      await p.edit([0], 2);
+      final engine = LateEngine(t, phone: platform == TargetPlatform.android);
+      p.editor
+          .updateSelectionWithReason(
+            Selection.single(path: [0], startOffset: 1, endOffset: 2),
+            reason: SelectionUpdateReason.uiEvent,
+          )
+          .ignore();
+      await t.idle();
+      engine.read();
+      for (final s in ['h', 'he', 'hel']) {
+        await engine.compose(s);
+        await t.pump(const Duration(milliseconds: 11));
+        engine.read();
+      }
+      await engine.compose('hel', commit: true);
+      await t.pump(const Duration(milliseconds: 11));
+      expect(p.text, 'bhelelo');
+      await p.frames(); // a phone scrolls to the caret 250 ms later
+    });
+  }
+
   testWidgets('Ctrl+A works right after a composition (android)', (t) async {
     NonDeltaTextInputService.debugPlatform = TargetPlatform.android;
     final p = NotePage(t);

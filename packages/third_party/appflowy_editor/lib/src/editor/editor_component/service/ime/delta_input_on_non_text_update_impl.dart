@@ -24,7 +24,9 @@ Future<void> onNonTextUpdate(
 
   if (PlatformExtension.isWindows) {
     if (selection != null &&
-        nonTextUpdate.composing == TextRange.empty &&
+        // Noted patch: a composition may begin with the selected letter.
+        (nonTextUpdate.composing == TextRange.empty ||
+            !selection.isCollapsed) &&
         nonTextUpdate.selection.isCollapsed) {
       editorState.selection = Selection.collapsed(
         _positionAt(editorState, selection, nonTextUpdate.selection.start),

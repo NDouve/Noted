@@ -20,8 +20,8 @@ const _seeds = int.fromEnvironment('SEEDS', defaultValue: 5);
 const _first = int.fromEnvironment('FIRST', defaultValue: 3);
 
 // Seeds that found a fault once: 127 a phone's second composition, 3459 a caret
-// update that never ended.
-const _found = [127, 3459];
+// update that never ended, 11206 a composition over the same letter (Windows).
+const _found = [127, 3459, 11206];
 const _steps = 40;
 const _selecting = bool.fromEnvironment('SELECTING', defaultValue: true);
 
@@ -220,8 +220,6 @@ void main() {
           final cursor = Random(seed + 1000003);
           var all = false;
           for (var step = 0; step < _steps; step++) {
-            final wasAll = all;
-            all = false;
             // A phone's keyboard moves the caret itself, also out of a selection.
             if (phone && !late && cursor.nextInt(8) == 0) {
               final to = 1 + cursor.nextInt(engine.value.text.length);
@@ -244,7 +242,7 @@ void main() {
               await engine.type('\n');
             } else if (op < 66) {
               // With everything selected it also clears the list style.
-              if (wasAll && want.lines.first.list) continue;
+              if (all && want.selected && want.lines.first.list) continue;
               log.add('Backspace');
               if (!phone) await press(LogicalKeyboardKey.backspace);
               if (!phone || await engine.backspace()) want.backspace();
@@ -286,6 +284,7 @@ void main() {
               // What a double click selects.
               if (want.line.text.isEmpty) continue;
               final start = r.nextInt(want.line.text.length);
+              all = false;
               want.anchor = (want.at, start);
               want.caret = start + 1 + r.nextInt(want.line.text.length - start);
               log.add('select ${want.at}:$start-${want.caret}');
@@ -299,6 +298,7 @@ void main() {
               engine.read();
             } else if (op >= 100) {
               final left = r.nextInt(3) > 0;
+              final (anchor, at, caret) = (want.anchor, want.at, want.caret);
               for (var i = 1 + r.nextInt(3); i > 0; i--) {
                 log.add('Shift+${left ? 'Left' : 'Right'}');
                 want.extend(left ? want.left : want.right);
@@ -307,6 +307,7 @@ void main() {
                   held: LogicalKeyboardKey.shiftLeft,
                 );
               }
+              all = all && (want.anchor, want.at, want.caret) == (anchor, at, caret);
             } else {
               final steps = phone || r.nextBool() ? ['h', 'he', 'hel'] : ['´', 'é'];
               log.add('compose ${steps.last}');

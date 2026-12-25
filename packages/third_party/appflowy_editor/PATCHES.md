@@ -164,7 +164,8 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   waits as the caret goes elsewhere makes a new line (not in a table cell). A
   phone's new composition starts with its own range. A caret the engine moves
   ends any selection, on the line it is in (`_positionAt`), and the shortcuts
-  are back right after a composition. `PlatformExtension.debugPlatform` stands in
+  are back right after a composition. On Windows a composition that begins with
+  the selected letter ends the selection too. `PlatformExtension.debugPlatform` stands in
   for the platform in tests, for all of the editor.
 - Why: a list shortcut, Enter, a paste or an undo replaces the engine's text.
   Keys it had already taken arrive as edits of the old text. Upstream compared
