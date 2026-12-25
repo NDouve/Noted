@@ -530,6 +530,11 @@ class IcloudFolders extends ChangeNotifier {
   /// A test seam awaited at the start of every write of the list.
   @visibleForTesting
   Future<void> Function()? beforeListWrite;
+
+  /// A test seam awaited once a list is published, before the one it replaced
+  /// goes.
+  @visibleForTesting
+  Future<void> Function(String path)? beforeListFinalCheck;
   final DateTime Function() _now;
 
   late final ChannelCoordinator coordinator;
@@ -2123,6 +2128,13 @@ class IcloudFolders extends ChangeNotifier {
         }
         if (r.refused) return landed();
         if (r.bytes != null && await landed(r.bytes)) return true;
+        // Another list came after the published one: what it says about a folder
+        // of this change may be newer, and is not written over.
+        if (published != null && !_sameAbout(_parse(from!)!, _parse(published)!, r.entries)) {
+          _entries = List.of(r.entries);
+          await dropEqualKept(kept);
+          return false;
+        }
         final next = change(List.of(r.entries));
         if (_sameEntries(next, r.entries) && r.bytes != null) {
           _entries = next;
@@ -2140,13 +2152,14 @@ class IcloudFolders extends ChangeNotifier {
               continue; // it appeared meanwhile
             }
           } else {
-            final res = await replaceIfUnchanged(tmp, file.path, r.bytes);
+            final res = await replaceIfUnchanged(tmp, file.path, r.bytes, beforeFinalCheck: beforeListFinalCheck);
             if (res.outcome == ReplaceOutcome.publishedUnconfirmed) {
               published = bytes;
               from = r.bytes;
             }
             kept.addAll([?res.keptPath, ...res.alsoKept]);
-            // Unconfirmed too: read again, the change applied to what is there now.
+            // Unconfirmed too: read again, and applied only to a list that says the
+            // same as before about the folders it changes.
             if (res.outcome != ReplaceOutcome.replaced) {
               await _dropTemp(tmp, Uint8List.fromList(bytes));
               continue;
@@ -2184,6 +2197,16 @@ class IcloudFolders extends ChangeNotifier {
     } on FileSystemException {
       // Looked at again at the next start.
     }
+  }
+
+  // Whether [now] says about every folder that differs between [from] and
+  // [made], the list a change made of it, what one of the two says.
+  bool _sameAbout(List<CloudFolderEntry> from, List<CloudFolderEntry> made, List<CloudFolderEntry> now) {
+    String of(List<CloudFolderEntry> list, String path) => jsonEncode([for (final x in list) if (_same(x.path, path)) x.toJson()]);
+    return {for (final x in [...from, ...made]) x.path}.every((p) {
+      final a = of(from, p), b = of(made, p), c = of(now, p);
+      return a == b || c == a || c == b;
+    });
   }
 
   bool _sameEntries(List<CloudFolderEntry> a, List<CloudFolderEntry> b) => jsonEncode([for (final x in a) x.toJson()]) == jsonEncode([for (final x in b) x.toJson()]);

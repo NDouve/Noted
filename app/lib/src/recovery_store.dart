@@ -2456,6 +2456,7 @@ class RecoveryStore {
       return no(LandedMarkOutcome.failed);
     }
     final f = entry.file;
+    _Env? publishedOver; // what a try that couldn't be confirmed was made from
     for (var attempt = 0; attempt < 2; attempt++) {
       final List<int> bytes;
       try {
@@ -2482,6 +2483,10 @@ class RecoveryStore {
           return (outcome: LandedMarkOutcome.published, bytes: bytes);
         }
         return no(LandedMarkOutcome.refused);
+      }
+      // Neither this mark nor what it was published over: it may be newer.
+      if (publishedOver != null && (env.landed != publishedOver.landed || env.consumed != publishedOver.consumed)) {
+        return no(LandedMarkOutcome.failed);
       }
       final String marked;
       try {
@@ -2553,6 +2558,7 @@ class RecoveryStore {
       final now = await _peek(f);
       if (now == null) return no(_occupied(f) ? LandedMarkOutcome.failed : LandedMarkOutcome.gone);
       if (!_holds(now, entry)) return no(LandedMarkOutcome.newer);
+      if (r.outcome == ReplaceOutcome.publishedUnconfirmed) publishedOver = env;
     }
     return no(LandedMarkOutcome.failed);
   }

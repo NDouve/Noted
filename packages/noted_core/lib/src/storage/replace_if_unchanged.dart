@@ -107,7 +107,8 @@ enum ReplaceOutcome {
   /// gone, unreadable, not downloaded, or its identity changed or in doubt. (On
   /// a volume that gives no identity at all, the published bytes confirm it.)
   /// The publication may or may not have landed: the caller neither counts the write as landed nor as certainly not landed
-  /// (it reads the target again). The aside is kept as for [supersededKept]
+  /// (it reads the target again) and never applies its change again by itself:
+  /// what is there now may be a newer version. The aside is kept as for [supersededKept]
   /// (a changed one as a `-recovered-` copy; null [ReplaceResult.keptPath]
   /// when it vanished).
   publishedUnconfirmed,
@@ -274,6 +275,11 @@ Future<void> _dropLeftoverLink(
 /// if, under a name no one else knows, it still holds [bytes] or [identity], and
 /// (for a delete) the copy [stillRedundant] speaks for still does. On any doubt
 /// the file is kept.
+///
+/// With [readInTurns], what was published at [publicationPath], both full reads
+/// are made asynchronously before the last check, which then only asks whether
+/// each file still has the identity, size and time it was read with. A file that
+/// hasn't, or a volume that gives no identity, is read whole there as always.
 Future<DropResult> _dropAside(
   File aside,
   String target, {
@@ -288,21 +294,48 @@ Future<DropResult> _dropAside(
   bool Function()? publicationHolds,
   String? publicationPath,
   Object? Function(String path)? stampOf,
-}) => dropVerified(
-  aside,
-  _dropName(target),
-  (f) async => !isDataless(f.path) && await _matches(f, bytes, identity),
-  (f) => _matchesSync(f, bytes, identity),
-  stillRedundant: stillRedundant,
-  stillAllowed: stillAllowed,
-  publicationHolds: publicationHolds,
-  publicationPath: publicationPath,
-  stampOf: stampOf,
-  beforeRename: beforeAsideDelete,
-  beforeFinalCheck: beforeFinalCheck,
-  afterFinalRead: afterFinalRead,
-  late: late,
-);
+  ContentIdentity? readInTurns,
+}) {
+  Object? published, dropped;
+  bool still(String path, Object? read) => read != null && publicationIdentity(path) == read;
+  return dropVerified(
+    aside,
+    _dropName(target),
+    (f) async {
+      if (readInTurns != null) {
+        published = await _stampHolding(publicationPath!, readInTurns);
+        dropped = await _stampHolding(f.path, identity!);
+        if (dropped != null) return true;
+      }
+      return !isDataless(f.path) && await _matches(f, bytes, identity);
+    },
+    (f) => still(f.path, dropped) || _matchesSync(f, bytes, identity),
+    stillRedundant: stillRedundant,
+    stillAllowed: stillAllowed,
+    publicationHolds: publicationHolds == null
+        ? null
+        : () => publicationPath != null && still(publicationPath, published) || publicationHolds(),
+    publicationPath: publicationPath,
+    stampOf: stampOf,
+    beforeRename: beforeAsideDelete,
+    beforeFinalCheck: beforeFinalCheck,
+    afterFinalRead: afterFinalRead,
+    late: late,
+  );
+}
+
+// The stamp of the file at [path] when it was the same before and after a read
+// that found [content]; null otherwise, and where there are no stamps.
+Future<Object?> _stampHolding(String path, ContentIdentity content) async {
+  try {
+    final before = publicationIdentity(path);
+    if (before == null || before == noStampsHere) return null;
+    if (await ContentIdentity.ofFile(path) != content) return null;
+    return publicationIdentity(path) == before ? before : null;
+  } on FileSystemException {
+    return null;
+  }
+}
 
 /// A fresh name for a verified file about to be dropped. It ends in
 /// [verifiedSuffix], so a leftover is swept like any other verified aside.
@@ -392,6 +425,12 @@ String _asideName(String target) =>
 /// [deleteFileIfMatches]; without it the link is removed unchecked. Windows
 /// moves and Android renames consume [tmp] either way.
 ///
+/// [readInTurns], with [identity], is for a file that may be very large and is
+/// neither a page, a binder file nor a recovery file: nothing holds the isolate
+/// while the files are hashed. The last check before the aside goes then compares
+/// identities, sizes and times with those the files were read with, so a rewrite in
+/// place that also puts the time back is not seen.
+///
 /// It is one coordinated call (see `coordination.dart`): a write on the
 /// target's folder and a move of the target. A [StorageBusy] means nothing was
 /// written.
@@ -411,7 +450,9 @@ Future<ReplaceResult> replaceIfUnchanged(
   bool Function()? stillRedundant,
   CoordinationCheck? expect,
   bool retainLink = false,
+  bool readInTurns = false,
 }) async {
+  if (readInTurns && identity == null) throw ArgumentError('readInTurns needs an identity');
   if (expected != null && identity != null) {
     throw ArgumentError('give at most one of expected and identity');
   }
@@ -436,6 +477,7 @@ Future<ReplaceResult> replaceIfUnchanged(
       stillRedundant,
       expect,
       retainLink,
+      readInTurns,
     ),
     expect: expect,
   );
@@ -529,6 +571,7 @@ Future<ReplaceResult> _replaceIfUnchanged(
   bool Function()? stillRedundant,
   CoordinationCheck? expect,
   bool retainLink,
+  bool readInTurns,
 ) async {
   // R-10: the caller's coordination check rides with every OS call below.
   beforeRestore = _hookAndCheck(beforeRestore, expect);
@@ -553,7 +596,7 @@ Future<ReplaceResult> _replaceIfUnchanged(
   // R-2: what is published, taken from the finished file before anything is
   // displaced (a failure here moves nothing). The aside is dropped only while
   // the target still holds exactly this.
-  final publishing = ContentIdentity.ofFileSync(tmp.path);
+  final publishing = readInTurns ? await ContentIdentity.ofFile(tmp.path) : ContentIdentity.ofFileSync(tmp.path);
   var aside = File(_asideName(target));
   // The compare and the move aside, tried again from the compare while another
   // process holds the file (nothing has moved yet, so each try starts clean).
@@ -703,6 +746,7 @@ Future<ReplaceResult> _replaceIfUnchanged(
     publicationHolds: () => ContentIdentity.ofFileSync(target) == publishing,
     publicationPath: target,
     stampOf: publicationIdentity,
+    readInTurns: readInTurns ? publishing : null,
   );
   // The publication can't be confirmed (replaced, gone, unreadable, not
   // downloaded): the version set aside may be the only durable copy (0128), so

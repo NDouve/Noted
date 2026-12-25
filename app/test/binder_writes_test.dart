@@ -649,7 +649,7 @@ void main() {
     });
 
     // Area-data-integrity 2026-12-20, R-2.
-    test('a binder file put back while a change is cleaned up: the change is applied to it, and the older one is listed, also after a restart', () async {
+    test('a binder file put back while a change is cleaned up: it stays, with a notice, and the replaced one is listed, also after a restart', () async {
       await start();
       final older = fileText();
       // Written on another device: nothing else holds it once sync puts [older] back.
@@ -663,7 +663,7 @@ void main() {
       await nb.setBinderBoxType(section.path, 'image', false);
       await idle();
       Future<void> check(Notebook n) async {
-        expect(Binder.parse(fileText()).boxTypeChoice('image'), isFalse);
+        expect(fileText(), older);
         final s = n.binders.single;
         expect(s.available, isTrue);
         final row = n.binderCopyRows(s).single;
@@ -671,6 +671,7 @@ void main() {
       }
 
       await check(nb);
+      expect(notices, ['Binder Work: $binderUnconfirmedText.']);
       final again = makeNotebook();
       await again.load();
       await check(again);
@@ -1017,6 +1018,90 @@ void main() {
       seams.beforeFinalCheck = null;
       await stop();
     });
+
+    // One replacement, right after the publish: putting the other version back
+    // at every publish hides a change that is applied again.
+    int Function() replaceOnceAfterPublish(void Function() replace) {
+      var publishes = 0;
+      seams.beforeFinalCheck = (path) async {
+        if (path.contains('.cas-') && publishes++ == 0) replace();
+      };
+      return () => publishes;
+    }
+
+    for (final (what, change, theirs, field) in <(String, Future<bool> Function(), Binder Function(Binder), Object? Function(Binder))>[
+      ('cover change', () => nb.updateBinder(section.path, title: 'Mine'), (b) => b.withTitle('Theirs'), (b) => b.title),
+      (
+        'setting',
+        () => nb.setBinderAttachmentStorage(section.path, AttachmentStorage.embedded).then((_) => false),
+        (b) => b.withAttachmentStorage(AttachmentStorage.folder),
+        (b) => b.attachmentStorage,
+      ),
+    ]) {
+      test('a $what replaced once, right after its publish: the newer version stays', () async {
+        await start();
+        final newer = theirs(Binder.parse(fileText()));
+        final publishes = replaceOnceAfterPublish(() => binderFile().writeAsStringSync(newer.write()));
+        expect(await change(), isFalse);
+        await nb.checkBinderFile(binderFile().path, force: true);
+        await idle();
+        nb.retryCovers();
+        await nb.coverHidden();
+        await idle();
+        expect(fileText(), newer.write(), reason: 'the newer version was written over');
+        expect(publishes(), 1);
+        expect(seams.updates, 1);
+        expect(field(section.saved!), field(newer), reason: 'what the file holds is shown');
+        expect(section.pending, isEmpty);
+        expect(nb.coverPendingFor(section.path), isEmpty);
+        expect(notices, ['Binder Work: $binderUnconfirmedText.']);
+        await stop();
+      });
+
+      test('a $what that can\'t be confirmed but is in the file: saved, with no notice', () async {
+        await start();
+        addTearDown(() => stampDoubtForTest = false);
+        final before = field(section.saved!);
+        final publishes = replaceOnceAfterPublish(() => stampDoubtForTest = true);
+        final ok = await change();
+        stampDoubtForTest = false;
+        await idle();
+        if (what == 'cover change') expect(ok, isTrue);
+        expect(publishes(), 1);
+        expect(seams.updates, 1);
+        expect(field(Binder.parse(fileText())), isNot(before));
+        expect(field(section.saved!), field(Binder.parse(fileText())));
+        expect(section.pending, isEmpty);
+        expect(nb.coverPendingFor(section.path), isEmpty);
+        expect(notices, isEmpty);
+        await stop();
+      });
+
+      test('a $what whose file can\'t be read after the publish: told, not written again, also not when the file is back', () async {
+        await start();
+        final newer = theirs(Binder.parse(fileText()));
+        final publishes = replaceOnceAfterPublish(() => binderFile().writeAsStringSync('{oops'));
+        expect(await change(), isFalse);
+        await nb.checkBinderFile(binderFile().path, force: true);
+        await idle();
+        expect(notices.first, 'Binder Work: $binderUnconfirmedText.');
+        expect(notices.where((n) => n.contains("wasn't saved")), isEmpty);
+        expect(section.available, isFalse);
+        expect(fileText(), '{oops');
+        binderFile().writeAsStringSync(newer.write());
+        await nb.checkBinderFile(binderFile().path, force: true);
+        await idle();
+        nb.retryCovers();
+        await nb.coverHidden();
+        await idle();
+        expect(nb.binders.single.available, isTrue);
+        expect(field(nb.binders.single.saved!), field(newer));
+        expect(fileText(), newer.write());
+        expect(publishes(), 1);
+        expect(seams.updates, 1);
+        await stop();
+      });
+    }
 
     test('round 4: removing the binder lifts the halt, so a change after re-adding it is retried', () async {
       await start();

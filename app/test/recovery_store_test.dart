@@ -1852,6 +1852,23 @@ void main() {
       expect(l.problems, isNotEmpty, reason: 'the kept file is reported');
     });
 
+    test('a newer mark set right after a mark\'s publish is not written over', () async {
+      final (_, e) = await one();
+      final s = store();
+      expect(await s.writeLandedMark(e, settle), LandedMarkOutcome.published);
+      final text = e.file.readAsStringSync();
+      expect(await s.writeLandedMark(e, null), LandedMarkOutcome.published);
+      var publishes = 0;
+      final other = store(
+        hook: (p) async {
+          if (p == 'mark-final-check' && publishes++ == 0) e.file.writeAsStringSync(text);
+        },
+      );
+      expect(await other.writeLandedMark(e, done), LandedMarkOutcome.failed);
+      expect(publishes, 1);
+      expect(e.file.readAsStringSync(), text);
+    });
+
     test('F: a leftover whose slot changes before the delete is kept', () async {
       final (_, e) = await one();
       final stem = e.file.path.split(RegExp(r'[\\/]')).last.replaceFirst('.entry', '');

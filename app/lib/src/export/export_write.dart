@@ -333,7 +333,7 @@ class ExportWriter {
   }
 
   static Future<ReplaceResult> _replaceChecked(File tmp, String target, ContentIdentity identity) =>
-      replaceIfUnchanged(tmp, target, null, identity: identity);
+      replaceIfUnchanged(tmp, target, null, identity: identity, readInTurns: true);
 
   Future<void> _removeTemp(String path, Uint8List bytes) async {
     try {
