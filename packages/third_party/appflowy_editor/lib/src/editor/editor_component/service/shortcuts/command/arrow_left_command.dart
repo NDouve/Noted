@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
 
@@ -145,13 +147,26 @@ CommandShortcutEventHandler _moveCursorLeftWordSelectCommandHandler =
   if (isRTL(editorState)) {
     forward = false;
   }
-  final end = selection.end.moveHorizontal(
-    editorState,
-    selectionRange: SelectionRange.word,
-    forward: forward,
-  );
+  Position? next(Position from) => from.moveHorizontal(
+        editorState,
+        selectionRange: SelectionRange.word,
+        forward: forward,
+      );
+  var end = next(selection.end);
   if (end == null) {
     return KeyEventResult.ignored;
+  }
+  // Noted patch: past the spaces, as without Shift. They are a word of their own.
+  final text = editorState.getNodeAtPath(end.path)?.delta?.toPlainText() ?? '';
+  while (end!.path.equals(selection.end.path) &&
+      end.offset > 0 &&
+      end.offset < text.length) {
+    final from = min(end.offset, selection.end.offset);
+    final to = max(end.offset, selection.end.offset);
+    if (text.substring(from, to).trim().isNotEmpty) {
+      break;
+    }
+    end = next(end) ?? end;
   }
   editorState.updateSelectionWithReason(
     selection.copyWith(end: end),

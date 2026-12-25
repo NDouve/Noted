@@ -289,6 +289,28 @@ void main() {
     expect(find.byType(EditableText), findsNothing);
   });
 
+  testWidgets('a lock just after a click on a link: no dialog opens', (t) async {
+    final lock = _Pulse();
+    addTearDown(lock.dispose);
+    await pump(t, options: NoteEditorOptions(lockSignal: lock, copyHandler: (_) => true, privateInput: true));
+    await editNote(t);
+    await t.tapAt(onLink(t));
+    await t.pump(const Duration(milliseconds: 20));
+    lock.fire();
+    await t.pump(const Duration(milliseconds: 220));
+    await frames(t);
+    expect(key, findsNothing);
+  });
+
+  testWidgets('an editor that goes just after a click on a link leaves no timer', (t) async {
+    await pump(t);
+    await editNote(t);
+    await t.tapAt(onLink(t));
+    await t.pump(const Duration(milliseconds: 20));
+    // The test fails if a timer is still pending when it ends.
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('in an encrypted box the field turns keyboard learning off', (t) async {
     await pump(t, options: NoteEditorOptions(copyHandler: (_) => true, privateInput: true));
     await editNote(t);

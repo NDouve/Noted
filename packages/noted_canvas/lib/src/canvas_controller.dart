@@ -4,6 +4,7 @@
 
 import 'dart:async' show scheduleMicrotask;
 import 'dart:collection' show UnmodifiableListView;
+import 'dart:ui' show Rect;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
@@ -714,6 +715,16 @@ class CanvasController extends ChangeNotifier {
   /// Host only. Where [insertBox] puts a box: the canvas showing this page moves
   /// one that a command centred in the view to a free place.
   Bounds Function(BoxRecord box)? placeInserted;
+
+  /// Host only. What [showArea] asks of the canvas showing this page.
+  bool Function(Rect area)? areaShower;
+
+  /// Asks the canvas to pan just enough to show [area], in screen coordinates:
+  /// what the user is at in a box, such as the caret they type with. For their
+  /// own edits and keys only, never for a change from outside. True if the view
+  /// moved. It stays where it is while [area] is in view, while the user pans,
+  /// draws or drags, and in Focus view.
+  bool showArea(Rect area) => areaShower?.call(area) ?? false;
 
   /// Adds a box a tool built, with its content, on top. Recorded for undo.
   /// With [autofocus] the box is selected and its editor takes the keyboard

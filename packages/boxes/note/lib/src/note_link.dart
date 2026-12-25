@@ -114,6 +114,14 @@ class _LinkClicks {
 
 final Expando<_LinkClicks> _linkClicks = Expando<_LinkClicks>('link clicks');
 
+/// Ends the wait for a second click on a link of [editor]: its box locked, or
+/// the editor goes. The timer holds the editor (invariant 3).
+void cancelLinkClick(EditorState editor) {
+  final clicks = _linkClicks[editor];
+  clicks?.timer?.cancel();
+  clicks?.timer = null;
+}
+
 /// Noted's handling of clicks on linked text, in place of appflowy's
 /// `defaultTextSpanDecoratorForAttribute`, whose link menu lives in the root
 /// overlay where no lock can reach it (invariant 3). A second click within

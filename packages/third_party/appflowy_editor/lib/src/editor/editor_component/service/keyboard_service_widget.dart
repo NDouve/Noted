@@ -139,6 +139,10 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
     _attachTextInputService(selection);
   }
 
+  // Noted patch: see [AppFlowyKeyboardService.updateCaretPosition].
+  @override
+  void updateCaretPosition() => _updateCaretPosition(editorState.selection);
+
   @override
   Widget build(BuildContext context) {
     Widget child = widget.child;

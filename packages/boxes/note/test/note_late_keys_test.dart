@@ -355,8 +355,8 @@ void main() {
   }
 
   // The keyboard's Select all also selects the space before the line.
-  for (final platform in [TargetPlatform.windows, TargetPlatform.linux, TargetPlatform.android]) {
-    for (final pasted in ['a\tb', 'a\u2002b', 'a b', 'abcd', 'xabc', 'b']) {
+  for (final platform in [TargetPlatform.windows, TargetPlatform.linux, TargetPlatform.android, TargetPlatform.iOS]) {
+    for (final pasted in ['a\tb', 'a\u2002b', 'a b', 'abcd', 'xabc', 'b', '\tabcd']) {
       testWidgets('"$pasted" pasted over the keyboard\'s Select all is kept (${platform.name})', (t) async {
         NonDeltaTextInputService.debugPlatform = platform;
         final marks = <String>{};
@@ -383,7 +383,10 @@ void main() {
           // Pasted before that answer was read.
           await send(TextEditingValue(text: pasted, selection: TextSelection.collapsed(offset: pasted.length)));
           await p.frames();
-          expect(p.text, pasted, reason: 'mark ${sent.codeUnits.first}');
+          // What the engine would also send had it read the answer and typed a
+          // letter after it: nothing tells the two apart.
+          final typed = pasted != sent && pasted.startsWith(answer['text'] as String);
+          if (!typed) expect(p.text, pasted, reason: 'mark ${sent.codeUnits.first}');
           await t.pumpWidget(const Tooltip(message: ''));
           await p.frames();
         }
@@ -393,7 +396,7 @@ void main() {
   }
 
   // The first letter is the selected one, so the text stays the same.
-  for (final platform in [TargetPlatform.windows, TargetPlatform.linux, TargetPlatform.android]) {
+  for (final platform in [TargetPlatform.windows, TargetPlatform.linux, TargetPlatform.android, TargetPlatform.iOS]) {
     testWidgets('a selected letter typed again ends the selection (${platform.name})', (t) async {
       NonDeltaTextInputService.debugPlatform = platform;
       for (final backwards in [true, false]) {

@@ -8,7 +8,10 @@
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_core/noted_core.dart';
 
 import 'note_editor_support.dart';
 
@@ -101,4 +104,76 @@ void main() {
     await p.frames();
     expect(t.takeException(), isNull);
   }, variant: onWindows);
+
+  group('a cell with several lines keeps its row tall enough', () {
+    Map<String, Object?> tableOf(List<String> lines) {
+      final table = tableBlock([
+        ['Tap', 'Sink'],
+        ['Tile', 'Door'],
+      ]);
+      final cell = (table['children']! as List).first as Map;
+      cell['children'] = [for (final l in lines) block('paragraph', text: l)];
+      return table;
+    }
+
+    Future<NotePage> open(WidgetTester t) async {
+      final p = NotePage(t);
+      await p.pump([
+        tableOf(['Tap', 'bravo', 'charlie']),
+        block('paragraph', text: 'below'),
+      ]);
+      await p.edit([1]);
+      return p;
+    }
+
+    double row(NotePage p) => p.editor.getNodeAtPath([0, 0])!.attributes['height']! as double;
+
+    testWidgets('over a paste and its undo', (t) async {
+      final p = await open(t);
+      final before = row(p);
+      await p.caret([0, 0, 1], 5);
+      await p.paste('one\ntwo');
+      expectShownIn(p, [0, 0], ['Tap', 'bravoone', 'charlie']);
+      expect(row(p), greaterThan(before + 10));
+      await p.key(LogicalKeyboardKey.keyZ, ctrl: true);
+      expectShownIn(p, [0, 0], ['Tap', 'bravo', 'charlie']);
+      expect(row(p), before);
+    }, variant: onWindows);
+
+    testWidgets('over a line that comes later, and what is typed in it', (t) async {
+      final p = await open(t);
+      final before = row(p);
+      final e = p.editor;
+      await e.apply(e.transaction..insertNode([0, 0, 3], paragraphNode(text: 'delta')));
+      await p.frames();
+      expectShownIn(p, [0, 0], ['Tap', 'bravo', 'charlie', 'delta']);
+      final four = row(p);
+      expect(four, greaterThan(before + 10));
+      await e.apply(e.transaction..insertText(e.getNodeAtPath([0, 0, 3])!, 5, ' and a text that is far too long for one line'));
+      await p.frames();
+      expect(row(p), greaterThan(four + 10));
+      expectShownIn(p, [0, 0], ['Tap', 'bravo', 'charlie', 'delta']);
+    }, variant: onWindows);
+
+    testWidgets('over a change from another device', (t) async {
+      final p = await open(t);
+      const codec = NoteCodec();
+      final theirs = codec.decode({
+        'document': {
+          'type': 'page',
+          'children': [
+            tableOf(['Tap', 'bravo', 'new', 'charlie']),
+            block('paragraph', text: 'below'),
+          ],
+        },
+      }, 1);
+      final box = p.c.page.node('n')! as BoxRecord;
+      final before = row(p);
+      p.c.applyExternal(p.c.page.replaceNode(commitBox(box, codec, theirs, device: 'other')));
+      await p.frames(10);
+      expectShownIn(p, [0, 0], ['Tap', 'bravo', 'new', 'charlie']);
+      expect(row(p), greaterThan(before + 10));
+      expect(t.takeException(), isNull);
+    }, variant: onWindows);
+  });
 }

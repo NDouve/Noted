@@ -97,7 +97,9 @@ extension EditorCopyPaste on EditorState {
       }
     }
 
-    if (delta.isEmpty && node.type != ParagraphBlockKeys.type) {
+    // Noted patch: also of a line with text, if what is pasted there is plain.
+    if (node.type != ParagraphBlockKeys.type &&
+        (delta.isEmpty || nodes.first.type == ParagraphBlockKeys.type)) {
       nodes[0] = nodes.first.copyWith(
         type: node.type,
         attributes: {
@@ -107,8 +109,14 @@ extension EditorCopyPaste on EditorState {
       );
     }
 
+    // Noted patch: worked out before the sub-items are added, or the caret went
+    // into the last of them.
+    final path = calculatePath(selection.start.path, nodes);
+
+    // Noted patch: copies. The line's own sub-items were moved out of it before
+    // its deletion was recorded, so Undo brought it back without them.
     for (final child in node.children) {
-      nodes.last.insert(child);
+      nodes.last.insert(child.deepCopy());
     }
 
     transaction.insertNodes(selection.end.path, nodes);
@@ -116,7 +124,6 @@ extension EditorCopyPaste on EditorState {
     // delete the current node.
     transaction.deleteNode(node);
 
-    final path = calculatePath(selection.start.path, nodes);
     transaction.afterSelection = Selection.collapsed(
       Position(
         path: path,

@@ -54,6 +54,15 @@ Future<void> onNonTextUpdate(
     // on iOS, the cursor movement will trigger the `onFloatingCursor` event.
     // so we don't need to handle the non-text update here.
     AppFlowyEditorLog.input.debug('[iOS] onNonTextUpdate: $nonTextUpdate');
+    // Noted patch: a selected letter typed again changes no text, but the
+    // selection is over: the next letter replaced it.
+    if (selection != null &&
+        !selection.isCollapsed &&
+        nonTextUpdate.selection.isCollapsed) {
+      editorState.selection = Selection.collapsed(
+        _positionAt(editorState, selection, nonTextUpdate.selection.start),
+      );
+    }
   }
 }
 

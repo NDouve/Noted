@@ -232,7 +232,8 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - What: lines pasted into a cell go in its one block of text, with line breaks
   as Shift+Enter makes them; blocks that are no text go below the table. A cell
   that holds several blocks already shows all of them, and the row's height
-  counts them.
+  counts them (`_measuredHeight`, used by the measuring
+  of 22 too).
 - Why: each pasted line became a block of the cell, and a cell showed and
   measured only its first block.
 
@@ -310,3 +311,56 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Why: each cell searched all cells (when the table was checked, built,
   measured and asked for its path) and each row that was measured committed
   the whole document. Adding an imported table of 100 by 20 cells took seconds.
+
+## 23. Lines pasted into a list item
+
+- File: `lib/src/editor/editor_component/service/shortcuts/command/copy_paste_extension.dart`
+  (`pasteMultiLineNodes`).
+- What: the line's sub-items are copied under the last pasted line, and the
+  caret is after what was pasted. The first line pasted into a line with text
+  keeps what that line is (a bullet, a ticked box, a heading).
+- Why: they were moved out of the line before its deletion was recorded, so Undo
+  brought the line back without them: the text was gone. The caret went into the
+  last sub-item.
+- Test: `packages/boxes/note/test/note_paste_test.dart`.
+
+## 24. The caret's place is told to the platform on request
+
+- Files: `lib/src/editor/editor_component/service/keyboard_service.dart` and
+  `keyboard_service_widget.dart` (`updateCaretPosition`).
+- What: the keyboard service can be asked to send the caret's place again.
+- Why: it is sent when the selection changes. Noted's page then pans to show the
+  caret, and the window of an input method stayed where the line had been.
+- Test: `packages/boxes/note/test/note_page_follow_test.dart`.
+
+## 25. An editor that goes tells its `/` menu nothing
+
+- Files: `desktop_selection_service.dart`, `mobile_selection_service.dart`
+  (`dispose`).
+- What: the selection service clears what it drew without changing
+  `currentSelection`, which is disposed there anyway.
+- Why: an open `/` menu listens to it and asked the services of the editor that
+  was going: a type error when an encrypted box locked under the menu.
+- Test: "released after lock all: slash menu open" in
+  `packages/boxes/encrypted/test/editor_released_test.dart`, now that an unlocked
+  box has its caret.
+
+## 26. Ctrl+Shift+Left selects the word, not the space before the caret
+
+- File: `lib/src/editor/editor_component/service/shortcuts/command/arrow_left_command.dart`.
+- What: it passes the spaces before the caret and goes to the start of the word,
+  as Ctrl+Left and Ctrl+Backspace do.
+- Why: the text's word boundaries make a space a word of its own, so every second
+  press took only the space.
+- Test: `packages/boxes/note/test/note_word_keys_test.dart`.
+
+## 27. Two leftovers of typing over a selection
+
+- Files, in `lib/src/editor/editor_component/service/ime/`:
+  `non_delta_input_service.dart` (`_overMark`) and
+  `delta_input_on_non_text_update_impl.dart`.
+- What: a paste over the keyboard's Select all that begins with all of the line
+  is a paste. On iOS a selected letter that is typed again ends the selection.
+- Why: the tab at the start of the paste was taken for the marker of the line
+  and went; the letter typed next replaced the selected one again.
+- Test: `packages/boxes/note/test/note_late_keys_test.dart`.
