@@ -126,13 +126,12 @@ class _TableCeBlockWidgetState extends State<TableCelBlockWidget> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: editorState.renderer.build(
-                    context,
-                    widget.node.children.first,
+                // Noted patch: all its blocks; only the first was shown.
+                for (final block in widget.node.children)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: editorState.renderer.build(context, block),
                   ),
-                ),
               ],
             ),
           ),

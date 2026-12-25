@@ -190,7 +190,10 @@ class TableNode {
   }) {
     // The extra 8 is because of paragraph padding
     final double maxHeight = _cells
-        .map<double>((c) => c[row].children.first.rect.height + 8)
+        .map<double>(
+          // Noted patch: all the cell's blocks count, not only the first.
+          (c) => c[row].children.fold(8, (h, block) => h + block.rect.height),
+        )
         .reduce(max);
 
     if (_cells[0][row].attributes[TableCellBlockKeys.height] != maxHeight &&

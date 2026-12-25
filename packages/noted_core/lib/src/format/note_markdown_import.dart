@@ -781,7 +781,7 @@ const Set<Object?> _allowed = {
 /// Links keep their address only for these schemes, and for Noted's own page
 /// and box links (`noted:page/<id>`, `noted:box/<id>`, parsed strictly: every
 /// other `noted:` form is dropped).
-bool _safeHref(Object? href) {
+bool isImportLink(Object? href) {
   if (href is! String) return false;
   if (parseNotedLink(href) != null) return true;
   final m = RegExp(r'^\s*([a-zA-Z][a-zA-Z0-9+.-]*):').firstMatch(href);
@@ -815,7 +815,7 @@ Map<String, Object?> _fix(Map<String, Object?> node) {
         op['insert'] = _inlineMathChar;
       }
       if (op is Map && attrs is Map && attrs.containsKey('href')) {
-        if (!_safeHref(attrs['href'])) attrs.remove('href');
+        if (!isImportLink(attrs['href'])) attrs.remove('href');
         if (attrs.isEmpty) op.remove('attributes');
       }
     }
@@ -953,7 +953,7 @@ class _FileImport {
     if (isLink) {
       final address = node.attributes['href'] ?? '';
       _used.add(_addressKey(address));
-      if (!_safeHref(address)) _left.add(_Left.addresses);
+      if (!isImportLink(address)) _left.add(_Left.addresses);
       if (node.attributes['title']?.isNotEmpty ?? false) _left.add(_Left.titles);
     }
     final children = node.children;
@@ -989,7 +989,7 @@ class _FileImport {
     }
     _left.add(_Left.images);
     // An image in a link has the address of the link already.
-    if (!inLink && _safeHref(address)) {
+    if (!inLink && isImportLink(address)) {
       return md.Element('a', [md.Text(text.isEmpty ? address : text)])..attributes['href'] = address;
     }
     return md.Text(text.isEmpty ? address : '$text ($address)');

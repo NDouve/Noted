@@ -48,6 +48,13 @@ void main() {
     expect(f.bytes, [9]);
   });
 
+  test('the HTML of the clipboard is read, and a failure is no HTML', () async {
+    expect(await readClipboardHtml(reader: () async => '<b>x</b>'), '<b>x</b>');
+    expect(await readClipboardHtml(reader: () async => throw const FormatException('Bad UTF-8')), isNull);
+    // Set where the files are: without it only plain text is pasted.
+    expect(File('lib/main.dart').readAsStringSync(), contains('NoteClipboard.readHtml = readClipboardHtml;'));
+  });
+
   test('dangerous display names are sanitized', () {
     expect(safeAttachmentName('..\\..\\evil.txt'), 'evil.txt');
     expect(safeAttachmentName('..'), 'Pasted file');

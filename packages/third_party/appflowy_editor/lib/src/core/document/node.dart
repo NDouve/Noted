@@ -262,7 +262,15 @@ final class Node extends ChangeNotifier with LinkedListEntry<Node> {
 
   Delta? get delta {
     if (attributes['delta'] is List) {
-      return Delta.fromJson(attributes['delta']);
+      final delta = Delta.fromJson(attributes['delta']);
+      if (delta.every((op) => op is TextInsert)) {
+        return delta;
+      }
+
+      // Noted patch: a line's text is made of inserts. A stored delete or
+      // retain (an old fault) is no text; it stays in the attributes until
+      // the line is edited.
+      return Delta(operations: delta.whereType<TextInsert>().toList());
     }
 
     return null;

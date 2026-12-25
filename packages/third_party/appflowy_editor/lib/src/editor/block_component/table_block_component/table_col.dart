@@ -98,7 +98,9 @@ class _TableColState extends State<TableCol> {
       final node = widget.tableNode.getCell(widget.colIdx, i);
       updateRowHeightCallback(i);
       addListener(node, i);
-      addListener(node.children.first, i);
+      for (final block in node.children) {
+        addListener(block, i);
+      }
 
       cells.addAll([
         widget.editorState.renderer.build(

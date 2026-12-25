@@ -51,6 +51,18 @@ Diff getDiff(String oldText, String newText, int cursorPosition) {
     i++;
   }
 
+  if (i == deleted.length) {
+    // Noted patch: in a run of equal characters only the caret tells where the
+    // text was typed: "el" after the "h" of "he", not "le" after "he".
+    final at = cursorPosition - (inserted.length - i);
+    if (at >= 0 && at <= oldText.length) {
+      final typed = newText.substring(at, cursorPosition);
+      if (oldText.replaceRange(at, at, typed) == newText) {
+        return Diff(at, '', typed);
+      }
+    }
+  }
+
   return i != 0
       ? Diff(start + i, deleted.substring(i), inserted.substring(i))
       : Diff(start, deleted, inserted);

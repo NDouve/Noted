@@ -32,6 +32,51 @@ extension SelectionTransform on EditorState {
     return true;
   }
 
+  /// Noted patch: makes a line of text for what is typed or pasted while the
+  /// selection is only a block without text (a divider, an equation, an image,
+  /// a table): the line goes after the block (after the table, in a cell) and
+  /// gets the caret. The block stays. False if there is no such selection.
+  Future<bool> insertLineAfterSelectedBlock() async {
+    final selection = this.selection?.normalized;
+    if (selection == null || !selection.isSingle) {
+      return false;
+    }
+    var node = getNodeAtPath(selection.start.path);
+    if (node == null || node.delta != null || node.path.isEmpty) {
+      return false;
+    }
+    node = node.findParent((e) => e.type == TableBlockKeys.type) ?? node;
+    final path = node.path.next;
+    final transaction = this.transaction
+      ..insertNode(path, paragraphNode())
+      ..afterSelection = Selection.collapsed(Position(path: path));
+    await apply(transaction);
+
+    return true;
+  }
+
+  /// Noted patch: puts an empty line where the caret is, if a deletion left no
+  /// text there to type into.
+  Future<void> insertLineAtCaretIfNone() async {
+    final selection = this.selection;
+    if (selection == null ||
+        !selection.isCollapsed ||
+        getNodeAtPath(selection.end.path)?.delta != null) {
+      return;
+    }
+    var path = selection.end.path;
+    if (path.length != 1) {
+      return;
+    }
+    if (path.first > document.root.children.length) {
+      path = [document.root.children.length];
+    }
+    final transaction = this.transaction
+      ..insertNode(path, paragraphNode())
+      ..afterSelection = Selection.collapsed(Position(path: path));
+    await apply(transaction);
+  }
+
   /// Deletes the selection.
   ///
   /// If the selection is collapsed, this function does nothing.
@@ -68,6 +113,10 @@ extension SelectionTransform on EditorState {
     // Get the nodes that are fully or partially selected.
     final nodes = getNodesInSelection(selection);
 
+    bool inCell(Node node) =>
+        ignoreNodeTypes.contains(node.type) ||
+        node.findParent((e) => ignoreNodeTypes.contains(e.type)) != null;
+
     // If only one node is selected, then we can just delete the selected text
     // or node.
     if (nodes.length == 1) {
@@ -86,6 +135,27 @@ extension SelectionTransform on EditorState {
       }
     }
 
+    // Noted patch: the selection starts at a block without text (a divider, an
+    // equation): the blocks go, and what is not selected of the last line
+    // stays. (The code below merges that line into the first one's text.)
+    else if (nodes.first.delta == null &&
+        !inCell(nodes.first) &&
+        !inCell(nodes.last)) {
+      final last = nodes.last;
+      for (final node in nodes) {
+        final holdsLast = node.isParentOf(last);
+        if (node.delta != null && (node == last || holdsLast)) {
+          transaction.deleteText(
+            node,
+            0,
+            node == last ? selection.endIndex : node.delta!.length,
+          );
+        } else if (!nodes.any((n) => n.isParentOf(node))) {
+          transaction.deleteNode(node);
+        }
+      }
+    }
+
     // Otherwise, multiple nodes are selected, so we have to do more work.
     else {
       // The nodes are guaranteed to be in order, so we can determine which
@@ -99,12 +169,14 @@ extension SelectionTransform on EditorState {
         if (i != 0) {
           // Never delete a table cell node child
           if (ignoreNodeTypes.contains(node.parent?.type)) {
-            if (!nodes.any((n) => n.id == node.parent?.parent?.id)) {
-              transaction.deleteText(
-                node,
-                0,
-                selection.end.offset,
-              );
+            // Noted patch: only the last node ends at the selection's end; the
+            // others are selected whole.
+            final length = node.id == nodes.last.id
+                ? selection.end.offset
+                : node.delta?.length ?? 0;
+            if (node.delta != null &&
+                !nodes.any((n) => n.id == node.parent?.parent?.id)) {
+              transaction.deleteText(node, 0, length);
             }
           }
           // If first node was inside table cell then it wasn't mergable to last
@@ -225,6 +297,23 @@ extension SelectionTransform on EditorState {
       return;
     }
 
+    // Noted patch: Home and End stay in their line: the caret's, when text is
+    // selected.
+    if (range == SelectionMoveRange.line) {
+      final node = getNodeAtPath(this.selection!.end.path);
+      final position = direction == SelectionMoveDirection.forward
+          ? node?.selectable?.start()
+          : node?.selectable?.end();
+      if (position != null) {
+        updateSelectionWithReason(
+          Selection.collapsed(position),
+          reason: SelectionUpdateReason.uiEvent,
+        );
+      }
+
+      return;
+    }
+
     final node = getNodeAtPath(selection.start.path);
     if (node == null) {
       return;
@@ -322,24 +411,6 @@ extension SelectionTransform on EditorState {
           throw UnimplementedError();
         }
 
-        break;
-
-      case SelectionMoveRange.line:
-        if (delta != null) {
-          // move the cursor to the left or right by one line
-          updateSelectionWithReason(
-            Selection.collapsed(
-              selection.start.copyWith(
-                offset: direction == SelectionMoveDirection.forward
-                    ? 0
-                    : delta.length,
-              ),
-            ),
-            reason: SelectionUpdateReason.uiEvent,
-          );
-        } else {
-          throw UnimplementedError();
-        }
         break;
 
       default:

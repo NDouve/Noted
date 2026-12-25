@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/delta_input_on_floating_cursor_update.dart';
 import 'package:appflowy_editor/src/editor/util/platform_extension.dart';
@@ -48,6 +50,10 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   // previous selection
   Selection? previousSelection;
 
+  // Noted patch: the line a waiting Enter was put in as a tap came, until the
+  // next frame: the place of the tap is still one in the line as it was.
+  ({Path path, int start, int end, int added, int last})? _split;
+
   // use for IME only
   bool enableIMEShortcuts = true;
 
@@ -64,6 +70,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       key: 'keyboard',
       canTap: (details) {
         enableIMEShortcuts = true;
+        _applyPendingEdit();
         focusNode.requestFocus();
         textInputService.close();
 
@@ -122,6 +129,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   // Used in mobile only
   @override
   void closeKeyboard() {
+    _applyPendingEdit();
     textInputService.close();
   }
 
@@ -208,7 +216,190 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
     return KeyEventResult.ignored;
   }
 
+  /// Noted patch: puts what was typed just before the caret is taken elsewhere
+  /// (a tap, an arrow key, the focus lost) where the caret was. As plain text: a
+  /// shortcut in it is not run, but Enter makes a new line.
+  void _applyPendingEdit() {
+    final at = previousSelection?.normalized;
+    final edit = at == null ? null : textInputService.takePendingEdit();
+    if (edit == null) {
+      return;
+    }
+    final node = editorState.getNodeAtPath(at!.start.path);
+    final delta = node?.delta;
+    if (node == null || delta == null) {
+      return;
+    }
+    if (edit.inserted.contains('\n') &&
+        node.parent?.type != TableCellBlockKeys.type) {
+      final same = at.isSingle && delta.toPlainText() == edit.line;
+      final start = same ? edit.start : min(at.startIndex, delta.length);
+      _applyPendingLines(
+        node,
+        start,
+        same ? edit.end : start,
+        edit.inserted.split('\n'),
+      );
+
+      return;
+    }
+    final transaction = editorState.transaction;
+    var start = edit.start;
+    if (at.isSingle && delta.toPlainText() == edit.line) {
+      if (edit.end > start) {
+        transaction.deleteText(node, start, edit.end - start);
+      }
+    } else {
+      start = min(at.startIndex, delta.length);
+    }
+    if (edit.inserted.isNotEmpty) {
+      transaction.insertText(node, start, edit.inserted);
+    }
+    editorState.apply(transaction, withUpdateSelection: false);
+
+    // The caret's new place moves along with the text before it.
+    final to = editorState.selection;
+    if (to != null &&
+        to.isCollapsed &&
+        to != previousSelection &&
+        to.start.path.equals(node.path)) {
+      final length = node.delta?.length ?? 0;
+      final offset = to.startIndex < at.endIndex
+          ? to.startIndex
+          : to.startIndex + length - delta.length;
+      previousSelection = to;
+      editorState.selection = Selection.collapsed(
+        Position(path: node.path, offset: offset.clamp(0, length)),
+      );
+    }
+  }
+
+  /// Noted patch: the text of [node] from [start] to [end] becomes [lines], as
+  /// Enter between them makes them.
+  void _applyPendingLines(Node node, int start, int end, List<String> lines) {
+    const lists = {
+      BulletedListBlockKeys.type,
+      NumberedListBlockKeys.type,
+      TodoListBlockKeys.type,
+    };
+    final delta = node.delta!;
+    final path = node.path;
+    final children = node.children.map((n) => n.deepCopy()).toList();
+    // Enter in an empty list item ends the list.
+    final ends = lists.contains(node.type) &&
+        delta.isEmpty &&
+        lines.length == 2 &&
+        lines.first.isEmpty;
+    final direction = node.attributes[blockComponentTextDirection];
+    final nodes = [
+      for (final (i, text) in lines.indexed.skip(1))
+        Node(
+          type: lists.contains(node.type) && !ends
+              ? node.type
+              : ParagraphBlockKeys.type,
+          attributes: {
+            if (direction != null) blockComponentTextDirection: direction,
+            if (node.type == TodoListBlockKeys.type && !ends)
+              TodoListBlockKeys.checked: false,
+            blockComponentDelta: (i < lines.length - 1
+                    ? (Delta()..insert(text))
+                    : Delta(
+                        operations: [
+                          if (text.isNotEmpty) TextInsert(text),
+                          ...delta.slice(end),
+                        ],
+                      ))
+                .toJson(),
+          },
+          children: i < lines.length - 1 ? const [] : children,
+        ),
+    ];
+    final transaction = editorState.transaction;
+    if (ends) {
+      transaction
+        ..insertNodes(path, nodes)
+        ..deleteNode(node);
+    } else {
+      transaction.deleteText(node, start, delta.length - start);
+      if (lines.first.isNotEmpty) {
+        transaction.insertText(node, start, lines.first);
+      }
+      if (children.isNotEmpty) {
+        transaction.deleteNodes(node.children);
+      }
+      transaction.insertNodes(path.next, nodes);
+    }
+    final to = editorState.selection;
+    editorState.apply(transaction, withUpdateSelection: false);
+    if (to == null || ends) {
+      return;
+    }
+    final added = lines.length - 1;
+    if (to == previousSelection) {
+      _split = (
+        path: path,
+        start: start,
+        end: end,
+        added: added,
+        last: lines.last.length,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) => _split = null);
+
+      return;
+    }
+
+    // The caret's new place moves along with the lines before it.
+    Position moved(Position p) {
+      final depth = path.length - 1;
+      if (p.path.length < path.length ||
+          !p.path.sublist(0, depth).equals(path.sublist(0, depth)) ||
+          p.path[depth] < path[depth]) {
+        return p;
+      }
+      final own = p.path.equals(path);
+      if (own && p.offset <= start) {
+        return p;
+      }
+
+      return Position(
+        path: [...p.path]..[depth] += added,
+        offset: own
+            ? lines.last.length + max(0, p.offset - end)
+            : p.offset,
+      );
+    }
+
+    previousSelection = to;
+    editorState.selection = Selection(
+      start: moved(to.start),
+      end: moved(to.end),
+    );
+  }
+
   void _onSelectionChanged() {
+    final split = _split;
+    _split = null;
+    final tapped = editorState.selection;
+    if (split != null &&
+        tapped != null &&
+        tapped.isCollapsed &&
+        editorState.selectionUpdateReason == SelectionUpdateReason.uiEvent &&
+        tapped.start.path.equals(split.path) &&
+        tapped.start.offset > split.start) {
+      editorState.selection = Selection.collapsed(
+        Position(
+          path: [...split.path]..last += split.added,
+          offset: split.last + max(0, tapped.start.offset - split.end),
+        ),
+      );
+
+      return;
+    }
+    if (editorState.selection == null ||
+        editorState.selectionUpdateReason == SelectionUpdateReason.uiEvent) {
+      _applyPendingEdit();
+    }
+
     final doNotAttach = editorState
         .selectionExtraInfo?[selectionExtraInfoDoNotAttachTextService];
     if (doNotAttach == true) {
@@ -270,6 +461,9 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
   // This function is used to get the current text editing value of the editor
   // based on the given selection.
   TextEditingValue? _getCurrentTextEditingValue(Selection selection) {
+    // Noted patch: of a selection made backwards the lines came in reverse.
+    selection = selection.normalized;
+
     // Get all the editable nodes in the selection.
     final editableNodes = editorState
         .getNodesInSelection(selection)
@@ -298,13 +492,26 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       // Remove the last '\n'.
       text = text.substring(0, text.length - 1);
 
+      // Noted patch: the end is one in the last line.
+      final lastLine = text.length - editableNodes.last.delta!.length;
+
       return TextEditingValue(
         text: text,
         selection: TextSelection(
-          baseOffset: selection.startIndex,
-          extentOffset: selection.endIndex,
+          baseOffset: min(selection.startIndex, text.length),
+          extentOffset: selection.isSingle
+              ? selection.endIndex
+              : min(lastLine + selection.endIndex, text.length),
         ),
         composing: composingTextRange,
+      );
+    }
+
+    // Noted patch: on a block without text the input stays open with an empty
+    // line, so what is typed arrives (see onInsert).
+    if (editorState.getNodeAtPath(selection.start.path) != null) {
+      return const TextEditingValue(
+        selection: TextSelection.collapsed(offset: 0),
       );
     }
 
@@ -332,6 +539,7 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       if (children != null && !children.contains(focusNode)) {
         editorState.selection = null;
       }
+      _applyPendingEdit();
       textInputService.close();
     }
   }

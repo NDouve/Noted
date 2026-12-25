@@ -719,12 +719,12 @@ class _NoteEditorState extends State<_NoteEditor>
 
   @override
   Future<void> insertTable() async {
-    if (canInsert) insertTableAtCaret(_editor!, context);
+    if (canInsert) await insertTableAtCaret(_editor!, context);
   }
 
   @override
   Future<void> insertEquation() async {
-    if (canInsert) insertEquationAtCaret(_editor!, context);
+    if (canInsert) await insertEquationAtCaret(_editor!, context);
   }
 
   // The editor's life ---------------------------------------------------
