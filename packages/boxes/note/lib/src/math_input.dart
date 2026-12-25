@@ -98,7 +98,7 @@ Future<void> _insertMathInline(
   Node node,
   int offset,
   BuildContext dialogContext,
-) async {
+) => givingCaretBack(editor, node, () async {
   if (!dialogContext.mounted) return;
   final formula = await showMathDialog(
     dialogContext,
@@ -127,7 +127,7 @@ Future<void> _insertMathInline(
         Position(path: node.path, offset: at + 1),
       ),
   );
-}
+});
 
 /// Replaces [node] (when empty) or follows it with an equation block and a
 /// fresh line, then asks for the formula. [dialogContext] has to outlive
