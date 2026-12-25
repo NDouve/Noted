@@ -44,6 +44,41 @@ void main() {
     expect(sheetPickerLabel(box, (box.data! as SheetData).sheets.single), 'Main · Box · cells');
   });
 
+  reportTest(
+    'a range says so in the name of its source, and blank rows are no group',
+    [
+      sheet([
+        ...regions,
+        [null, null],
+        [null, null],
+        ['East', formula('=1/0')],
+      ]),
+      visual('v', sumJson()),
+      visual(
+        'w',
+        sumJson(
+          source: {
+            ...mainSheet,
+            'range': {'top': 0, 'left': 0, 'bottom': 2, 'right': 1},
+          },
+        ),
+      ),
+    ],
+    (rig) async {
+      final reader = rig.read('v'), range = rig.read('w');
+      await rig.wait();
+      expect(rowsOf(reader.state), [
+        ['East', null],
+        ..._sums,
+      ]);
+      expect((range.state! as VisualReady).sourceName, 'Main, A1:B3');
+      expect(rowsOf(range.state), [
+        ['North', 1.0],
+        ['South', 2.0],
+      ]);
+    },
+  );
+
   reportTest('it works without a frame, and asks for none', [sheet(regions), visual('v', sumJson())], (rig) async {
     final reader = rig.read('v');
     await rig.wait();
@@ -211,8 +246,13 @@ void main() {
           for (var i = 0; i < 9000; i++) ['North', i],
         ]),
         visual('v', sumJson()),
+        visual('w', sumJson(chart: {'dimension': null, 'kind': 'kpi'})),
       ],
       (rig) async {
+        // The Sheet is read already.
+        rig.read('w');
+        await rig.wait();
+        rig.report.queries = 0;
         final reader = rig.read('v');
         final seen = <VisualState?>[];
         reader.addListener(() => seen.add(reader.state));

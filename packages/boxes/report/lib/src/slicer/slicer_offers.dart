@@ -41,8 +41,6 @@ String _name(PageBoxes boxes, ReportSource source) {
         final at = data.indexOf(sheet);
         if (at >= 0) name = sheetPickerLabel(found, data.sheets[at]);
       }
-      if (range == null) return name;
-      String cell(int row, int column) => '${columnLetters(column)}${row + 1}';
-      return '$name · ${cell(range.top, range.left)}:${cell(range.bottom, range.right)}';
+      return range == null ? name : '$name · ${areaText(range)}';
   }
 }

@@ -39,8 +39,12 @@ final class SourceGone extends SourceProblem {
   final bool isFile;
 
   @override
-  String get text => isFile ? 'No chart on this page has the file.' : 'The Sheet isn\'t on this page any more.';
+  String get text => isFile ? noChartReads : 'The Sheet isn\'t on this page any more.';
 }
+
+/// What a Slicer says whose source no Visual on the page reads: it filters
+/// nothing.
+const String noChartReads = 'No chart on this page uses this data.';
 
 final class SourceEncrypted extends SourceProblem {
   const SourceEncrypted();
@@ -191,6 +195,8 @@ final class VisualReady extends VisualState {
   /// another one than the box holds.
   final VisualData data;
   final QueryResult result;
+
+  /// The name of the file, or of the sheet with its range: `Main, A1:B3`.
   final String sourceName;
   final VisualFilters filters;
 

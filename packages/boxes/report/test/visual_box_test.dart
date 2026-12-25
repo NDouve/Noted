@@ -28,7 +28,9 @@ void main() {
     final places = {'the screen': w.words().join('\n'), 'the saved page': w.text};
     for (final MapEntry(key: place, value: text) in places.entries) {
       for (final value in values) {
-        expect(text, isNot(contains(value)), reason: '$value on $place');
+        // Random ids have digits too.
+        final alone = RegExp('(?<![0-9a-f])${RegExp.escape(value)}(?![0-9a-f])');
+        expect(text, isNot(contains(alone)), reason: '$value on $place');
       }
     }
   }

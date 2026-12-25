@@ -17,6 +17,7 @@ import '../model/shown_value.dart' show measureName;
 import '../model/visual_commands.dart';
 import '../model/visual_data.dart';
 import '../model/visual_query.dart';
+import '../source/source_label.dart' show areaText;
 import 'setup_controls.dart';
 import 'sheet_offers.dart';
 import 'source_picker.dart';
