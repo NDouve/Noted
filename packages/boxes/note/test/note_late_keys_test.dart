@@ -504,6 +504,37 @@ void main() {
     }
   });
 
+  testWidgets('Enter just before a tap is a new line, and the tap keeps its place (android)', (t) async {
+    NonDeltaTextInputService.debugPlatform = TargetPlatform.android;
+    for (final (type, path, offset, wantLines, want) in [
+      ('paragraph', [1], 3, ['paragraph: on', 'paragraph: e', 'paragraph: other'], ([2], 3)),
+      ('paragraph', [0], 1, ['paragraph: on', 'paragraph: e', 'paragraph: other'], ([0], 1)),
+      ('paragraph', [0], 3, ['paragraph: on', 'paragraph: e', 'paragraph: other'], ([1], 1)),
+      ('todo_list', [1], 0, ['todo_list: on', 'todo_list: e', 'paragraph: other'], ([2], 0)),
+      ('heading', [1], 0, ['heading: on', 'paragraph: e', 'paragraph: other'], ([2], 0)),
+    ]) {
+      final p = NotePage(t);
+      await p.pump([
+        block(type, text: 'one', data: {if (type == 'todo_list') 'checked': true, if (type == 'heading') 'level': 1}),
+        block('paragraph', text: 'other'),
+      ]);
+      await p.edit([0], 2);
+      final engine = LateEngine(t, phone: true);
+      await engine.type('\n');
+      await tapText(p, path, offset);
+      await t.pump(const Duration(milliseconds: 20));
+      await p.frames();
+      expect(lines(p), wantLines);
+      expect(p.editor.selection, Selection.collapsed(Position(path: want.$1, offset: want.$2)), reason: '$type $path');
+      if (type == 'todo_list') expect(p.blocks[1].attributes['checked'], false);
+      p.editor.undoManager.undo();
+      await p.frames();
+      expect(lines(p), ['$type: one', 'paragraph: other']);
+      await t.pumpWidget(const Tooltip(message: ''));
+      await p.frames(1);
+    }
+  });
+
   testWidgets('a dead key and a replaced word are what the engine says (no edit of the app)', (t) async {
     final p = NotePage(t);
     await p.pumpLines(['']);
