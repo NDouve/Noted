@@ -76,11 +76,19 @@ void main() {
     final nb = await restart();
     final store = w.storeFor(w.pages);
     final before = store.attempts;
+    final time = Stopwatch()..start();
+    final during = <bool>{};
+    store.onAttempt = () => during.add(nb.backoffScheduledForTest);
     await Future<void>.delayed(const Duration(seconds: 3));
     // Waits of 100, 200, 400, 400 ... ms: at most nine tries in three seconds.
     final tries = store.attempts - before;
     expect(tries, greaterThan(1), reason: 'still tried');
-    expect(tries, lessThanOrEqualTo(9));
+    expect(tries, lessThanOrEqualTo(2 + time.elapsedMilliseconds ~/ 400));
+    // The next wait starts when a try is over, not while it runs.
+    expect(during, {false});
+    for (var i = 0; i < 100 && !nb.backoffScheduledForTest; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
     expect(nb.backoffScheduledForTest, isTrue);
     expect(w.recFiles(), hasLength(1), reason: 'the edits are kept');
   });
